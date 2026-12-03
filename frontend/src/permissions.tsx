@@ -1,0 +1,88 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
+import { apiGet } from "./api";
+import { useAuth } from "./auth";
+
+interface MyPermissions {
+  roles: string[];
+  permissions: string[];
+}
+
+interface PermissionsState {
+  roles: string[];
+  permissions: string[];
+  loading: boolean;
+  /** True if the current user has the "module:action" permission. */
+  hasPerm: (code: string) => boolean;
+}
+
+const PermissionsContext = createContext<PermissionsState | null>(null);
+
+/**
+ * Loads GET /api/permissions/me/ once per login and caches it.
+ * The backend expands roles (incl. admin) into the full permission list,
+ * so hasPerm is plain set membership — no client-side role shortcuts.
+ */
+export function PermissionsProvider({ children }: { children: ReactNode }) {
+  const { token } = useAuth();
+  const [roles, setRoles] = useState<string[]>([]);
+  const [permissions, setPermissions] = useState<string[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (!token) {
+      setRoles([]);
+      setPermissions([]);
+      setLoading(false);
+      return;
+    }
+    let alive = true;
+    setLoading(true);
+    apiGet<MyPermissions>("/permissions/me/")
+      .then((d) => {
+        if (alive) {
+          setRoles(d.roles ?? []);
+          setPermissions(d.permissions ?? []);
+        }
+      })
+      .catch(() => {
+        if (alive) {
+          setRoles([]);
+          setPermissions([]);
+        }
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [token]);
+
+  const hasPerm = useCallback(
+    (code: string) => permissions.includes(code),
+    [permissions],
+  );
+
+  const value = useMemo<PermissionsState>(
+    () => ({ roles, permissions, loading, hasPerm }),
+    [roles, permissions, loading, hasPerm],
+  );
+
+  return (
+    <PermissionsContext.Provider value={value}>{children}</PermissionsContext.Provider>
+  );
+}
+
+export function usePermissions(): PermissionsState {
+  const ctx = useContext(PermissionsContext);
+  if (!ctx) throw new Error("usePermissions must be used inside PermissionsProvider");
+  return ctx;
+}

@@ -1,0 +1,113 @@
+"""نماذج الصلاحيات: الدور، الصلاحية (موديول + إجراء)، الربط بينهما، وإسناد الأدوار."""
+from django.conf import settings
+from django.db import models
+
+
+class Permission(models.Model):
+    """صلاحية واحدة = موديول + إجراء (مثلاً accounting:post)."""
+
+    class Action(models.TextChoices):
+        VIEW = "view", "عرض"
+        CREATE = "create", "إنشاء"
+        EDIT = "edit", "تعديل"
+        DELETE = "delete", "حذف"
+        POST = "post", "ترحيل"
+        REVERSE = "reverse", "عكس"
+        APPROVE = "approve", "اعتماد"
+        MANAGE = "manage", "إدارة"
+
+    module = models.ForeignKey(
+        "modules.Module", on_delete=models.CASCADE, verbose_name="الموديول",
+        related_name="permissions",
+    )
+    action = models.CharField("الإجراء", max_length=16, choices=Action.choices)
+
+    class Meta:
+        verbose_name = "صلاحية"
+        verbose_name_plural = "الصلاحيات"
+        unique_together = [("module", "action")]
+        ordering = ["module__code", "action"]
+
+    def __str__(self):
+        return f"{self.module.code}:{self.action}"
+
+    @property
+    def code(self) -> str:
+        return f"{self.module.code}:{self.action}"
+
+    @property
+    def name_ar(self) -> str:
+        return f"{self.module.name_ar} — {self.get_action_display()}"
+
+
+class Role(models.Model):
+    """دور داخل شركة (افتراضي أو مخصص)."""
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="roles",
+    )
+    code = models.CharField("الكود", max_length=32)
+    name_ar = models.CharField("الاسم", max_length=64)
+    description = models.TextField("الوصف", blank=True)
+    is_default = models.BooleanField("دور افتراضي من النظام", default=False)
+
+    class Meta:
+        verbose_name = "دور"
+        verbose_name_plural = "الأدوار"
+        unique_together = [("company", "code")]
+        ordering = ["company", "code"]
+
+    def __str__(self):
+        return f"{self.company.name} — {self.name_ar}"
+
+
+class RolePermission(models.Model):
+    """ربط دور بصلاحية."""
+
+    role = models.ForeignKey(
+        Role, on_delete=models.CASCADE, verbose_name="الدور",
+        related_name="role_permissions",
+    )
+    permission = models.ForeignKey(
+        Permission, on_delete=models.CASCADE, verbose_name="الصلاحية",
+        related_name="role_permissions",
+    )
+
+    class Meta:
+        verbose_name = "صلاحية دور"
+        verbose_name_plural = "صلاحيات الأدوار"
+        unique_together = [("role", "permission")]
+
+    def __str__(self):
+        return f"{self.role.name_ar} → {self.permission.code}"
+
+
+class UserRole(models.Model):
+    """إسناد دور لمستخدم — داخل شركة (وفرع اختياري)."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, verbose_name="المستخدم",
+        related_name="user_roles",
+    )
+    role = models.ForeignKey(
+        Role, on_delete=models.CASCADE, verbose_name="الدور",
+        related_name="user_roles",
+    )
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="user_roles",
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="الفرع", related_name="user_roles",
+    )
+    assigned_at = models.DateTimeField("تاريخ الإسناد", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "إسناد دور"
+        verbose_name_plural = "إسنادات الأدوار"
+        unique_together = [("user", "role", "company")]
+
+    def __str__(self):
+        return f"{self.user.username} — {self.role.name_ar} ({self.company.name})"

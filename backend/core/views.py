@@ -1,0 +1,197 @@
+"""واجهات النواة: المصادقة، الإعداد الأولي، وCRUD الشركات والفروع."""
+from django.db import transaction
+from rest_framework import status, viewsets
+from rest_framework.authtoken.models import Token
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from .models import Branch, Company, Currency, FiscalYear, Period, User
+from .permissions import CompanyScopedMixin
+from .serializers import (
+    BranchSerializer,
+    CompanySerializer,
+    CurrencySerializer,
+    FiscalYearSerializer,
+    PeriodSerializer,
+    UserCreateSerializer,
+    UserSerializer,
+)
+from .services import create_company_with_setup
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def me(request):
+    """بيانات المستخدم الحالي."""
+    return Response(UserSerializer(request.user).data)
+
+
+class SetupView(APIView):
+    """معالج الإعداد الأولي: شركة + مدير + أنشطة → تفعيل الموديولات.
+
+    POST /api/setup/
+    {
+      "company": {"name": "...", "tax_number": "", "phone": "", "email": "",
+                  "address": "", "currency_code": "EGP"},
+      "admin": {"username": "admin", "password": "********", "first_name": "أحمد"},
+      "activities": ["retail"]
+    }
+    """
+
+    permission_classes = [AllowAny]
+
+    @transaction.atomic
+    def post(self, request):
+        data = request.data
+        company_data = data.get("company") or {}
+        admin_data = data.get("admin") or {}
+        activities = data.get("activities") or []
+
+        name = (company_data.get("name") or "").strip()
+        username = (admin_data.get("username") or "").strip()
+        password = admin_data.get("password") or ""
+        if not name:
+            return Response({"detail": "اسم الشركة مطلوب."}, status=status.HTTP_400_BAD_REQUEST)
+        if not username or len(password) < 6:
+            return Response(
+                {"detail": "اسم المستخدم وكلمة مرور (6 أحرف فأكثر) مطلوبان."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if User.objects.filter(username=username).exists():
+            return Response(
+                {"detail": "اسم المستخدم موجود بالفعل."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # الأنشطة المسموحة فقط
+        from modules.services import VALID_ACTIVITIES
+
+        activities = [a for a in activities if a in VALID_ACTIVITIES]
+
+        company = create_company_with_setup(
+            name=name,
+            currency_code=company_data.get("currency_code") or "EGP",
+            tax_number=company_data.get("tax_number") or "",
+            phone=company_data.get("phone") or "",
+            email=company_data.get("email") or "",
+            address=company_data.get("address") or "",
+            activities=activities,
+        )
+
+        # دليل الحسابات الافتراضي
+        from accounting.services import seed_default_chart
+
+        seed_default_chart(company)
+
+        # تفعيل موديولات النواة + موديولات الأنشطة المختارة
+        from modules.services import activate_activity, activate_core_modules
+
+        activate_core_modules(company)
+        for activity in activities:
+            activate_activity(company, activity)
+
+        branch = company.branches.filter(is_main=True).first()
+        user = User.objects.create_user(
+            username=username,
+            password=password,
+            first_name=admin_data.get("first_name") or "",
+            last_name=admin_data.get("last_name") or "",
+            email=admin_data.get("email") or "",
+            role=User.Role.ADMIN,
+            company=company,
+            branch=branch,
+            is_staff=True,
+            is_superuser=False,
+        )
+        # بذرة الأدوار الافتراضية + إسناد دور المدير للمستخدم المنشئ
+        from permissions.services import assign_role, seed_default_roles
+
+        roles = seed_default_roles(company)
+        assign_role(user, roles["admin"], company, branch)
+        token, _ = Token.objects.get_or_create(user=user)
+        return Response(
+            {
+                "token": token.key,
+                "company": CompanySerializer(company).data,
+                "user": UserSerializer(user).data,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class CompanyViewSet(viewsets.ModelViewSet):
+    queryset = Company.objects.all()
+    serializer_class = CompanySerializer
+    permission_map = {
+        "list": ("core", "view"), "retrieve": ("core", "view"),
+        "create": ("core", "manage"),
+        "update": ("core", "manage"), "partial_update": ("core", "manage"),
+        "destroy": ("core", "manage"),
+    }
+
+    def get_queryset(self):
+        user = self.request.user
+        if user.is_superuser:
+            return Company.objects.all()
+        if user.company_id:
+            return Company.objects.filter(pk=user.company_id)
+        return Company.objects.none()
+
+
+class BranchViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = Branch.objects.select_related("company")
+    serializer_class = BranchSerializer
+    permission_map = {
+        "list": ("core", "view"), "retrieve": ("core", "view"),
+        "create": ("core", "create"),
+        "update": ("core", "edit"), "partial_update": ("core", "edit"),
+        "destroy": ("core", "delete"),
+    }
+
+
+class UserViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = User.objects.select_related("company", "branch")
+    permission_map = {
+        "list": ("core", "view"), "retrieve": ("core", "view"),
+        "create": ("core", "manage"),
+        "update": ("core", "manage"), "partial_update": ("core", "manage"),
+        "destroy": ("core", "manage"),
+    }
+
+    def get_serializer_class(self):
+        if self.action == "create":
+            return UserCreateSerializer
+        return UserSerializer
+
+
+class CurrencyViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = Currency.objects.all()
+    serializer_class = CurrencySerializer
+    permission_map = {"list": ("core", "view"), "retrieve": ("core", "view")}
+
+
+class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = FiscalYear.objects.select_related("company")
+    serializer_class = FiscalYearSerializer
+    permission_map = {
+        "list": ("accounting", "view"), "retrieve": ("accounting", "view"),
+        "create": ("accounting", "create"),
+        "update": ("accounting", "edit"), "partial_update": ("accounting", "edit"),
+        "destroy": ("accounting", "delete"),
+    }
+
+
+class PeriodViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = Period.objects.select_related("fiscal_year")
+    permission_map = {"list": ("accounting", "view"), "retrieve": ("accounting", "view")}
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        fy = self.request.query_params.get("fiscal_year")
+        if fy:
+            qs = qs.filter(fiscal_year_id=fy)
+        return qs
+
+    serializer_class = PeriodSerializer

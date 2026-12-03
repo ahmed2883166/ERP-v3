@@ -1,0 +1,14 @@
+# بناء الواجهة (Vite) ثم خدمتها عبر Caddy: ملفات ثابتة + proxy للـ API.
+# يُبنى بصيغتين عبر ARG CADDYFILE: Caddyfile.lan (HTTP) أو Caddyfile.cloud (HTTPS).
+FROM node:24-alpine AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+FROM caddy:2-alpine
+ARG CADDYFILE=Caddyfile.lan
+COPY --from=build /app/dist /srv
+COPY ${CADDYFILE} /etc/caddy/Caddyfile
+EXPOSE 80 443

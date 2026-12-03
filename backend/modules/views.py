@@ -1,0 +1,113 @@
+"""واجهات محرك الموديولات: الأنشطة، الموديولات المتاحة، التفعيل، القوائم.
+
+ملاحظة: لا نضع permission_classes هنا — تُطبَّق الافتراضيات
+(IsAuthenticated + ModulePermission)، والتفعيل يتطلب ("core","manage").
+"""
+from rest_framework import status
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from core.models import Company
+from core.permissions import company_from_request
+
+from .models import ActivityType, Module
+from .serializers import ActivityTypeSerializer, ModuleSerializer
+from .services import (
+    activate_activity,
+    activate_module,
+    deactivate_module,
+    get_company_menus,
+)
+
+
+def _resolve_company(request):
+    company = company_from_request(request)
+    if company is None:
+        company_id = request.query_params.get("company") or request.data.get("company")
+        if company_id:
+            company = Company.objects.filter(pk=company_id).first()
+    return company
+
+
+class ActivityListView(APIView):
+    def get(self, request):
+        return Response(ActivityTypeSerializer(ActivityType.objects.all(), many=True).data)
+
+
+class AvailableModulesView(APIView):
+    """كل الموديولات مع حالة تفعيلها للشركة: GET ?company=<id>"""
+
+    def get(self, request):
+        company = _resolve_company(request)
+        modules = Module.objects.filter(is_available=True).order_by("is_core", "code")
+        data = ModuleSerializer(modules, many=True, context={"company": company}).data
+        return Response(data)
+
+
+class ActivateModuleView(APIView):
+    required_permission = ("core", "manage")
+
+    def post(self, request):
+        company = _resolve_company(request)
+        code = (request.data.get("code") or "").strip()
+        if company is None or not code:
+            return Response(
+                {"detail": "الشركة وكود الموديول مطلوبان."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            activate_module(company, code)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"ok": True, "code": code, "is_active": True})
+
+
+class DeactivateModuleView(APIView):
+    required_permission = ("core", "manage")
+
+    def post(self, request):
+        company = _resolve_company(request)
+        code = (request.data.get("code") or "").strip()
+        if company is None or not code:
+            return Response(
+                {"detail": "الشركة وكود الموديول مطلوبان."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            deactivate_module(company, code)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"ok": True, "code": code, "is_active": False})
+
+
+class ActivateActivityView(APIView):
+    """تفعيل نشاط كامل: POST {company, activity}"""
+
+    required_permission = ("core", "manage")
+
+    def post(self, request):
+        company = _resolve_company(request)
+        activity = (request.data.get("activity") or "").strip()
+        if company is None or not activity:
+            return Response(
+                {"detail": "الشركة والنشاط مطلوبان."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            activate_activity(company, activity)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        if activity not in (company.activities or []):
+            company.activities = sorted(set(list(company.activities or []) + [activity]))
+            company.save(update_fields=["activities"])
+        return Response({"ok": True, "activity": activity})
+
+
+class MyMenusView(APIView):
+    """قوائم التنقل للشركة من موديولاتها المفعّلة: GET ?company=<id>"""
+
+    def get(self, request):
+        company = _resolve_company(request)
+        if company is None:
+            return Response([])
+        return Response(get_company_menus(company))

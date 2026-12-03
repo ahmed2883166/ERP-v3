@@ -1,0 +1,111 @@
+"""نماذج المحاسبة: دليل الحسابات، القيود، سطور القيود."""
+from decimal import Decimal
+
+from django.conf import settings
+from django.db import models
+
+
+class ChartOfAccount(models.Model):
+    """حساب في دليل الحسابات (هرمي)."""
+
+    class Kind(models.TextChoices):
+        ASSET = "asset", "أصول"
+        LIABILITY = "liability", "خصوم"
+        EQUITY = "equity", "حقوق ملكية"
+        REVENUE = "revenue", "إيرادات"
+        EXPENSE = "expense", "مصروفات"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="accounts",
+    )
+    code = models.CharField("الكود", max_length=32)
+    name_ar = models.CharField("الاسم بالعربية", max_length=255)
+    name_en = models.CharField("الاسم بالإنجليزية", max_length=255, blank=True)
+    kind = models.CharField("النوع", max_length=16, choices=Kind.choices)
+    parent = models.ForeignKey(
+        "self", on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="الحساب الأب", related_name="children",
+    )
+    is_active = models.BooleanField("نشط", default=True)
+
+    class Meta:
+        verbose_name = "حساب"
+        verbose_name_plural = "دليل الحسابات"
+        unique_together = [("company", "code")]
+        ordering = ["company", "code"]
+
+    def __str__(self):
+        return f"{self.code} — {self.name_ar}"
+
+
+class JournalEntry(models.Model):
+    """قيد يومية — كل مستند تجاري يمر من هنا."""
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="journal_entries",
+    )
+    number = models.CharField("رقم القيد", max_length=32)
+    entry_date = models.DateField("تاريخ القيد")
+    status = models.CharField(
+        "الحالة", max_length=16, choices=Status.choices, default=Status.POSTED
+    )
+    description = models.CharField("البيان", max_length=500, blank=True)
+    # مصدر القيد (مستند تجاري): مثلاً sales_invoice / رقم المستند
+    source_type = models.CharField("نوع المصدر", max_length=64, blank=True)
+    source_id = models.CharField("رقم المصدر", max_length=64, blank=True)
+    reversal_of = models.ForeignKey(
+        "self", on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="عكس قيد", related_name="reversals",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأه", related_name="journal_entries",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "قيد يومية"
+        verbose_name_plural = "القيود اليومية"
+        unique_together = [("company", "number")]
+        ordering = ["-entry_date", "-id"]
+
+    def __str__(self):
+        return f"{self.number} ({self.get_status_display()})"
+
+    @property
+    def total_debit(self) -> Decimal:
+        return sum((line.debit for line in self.lines.all()), Decimal("0"))
+
+    @property
+    def total_credit(self) -> Decimal:
+        return sum((line.credit for line in self.lines.all()), Decimal("0"))
+
+
+class JournalLine(models.Model):
+    """سطر قيد: مدين أو دائن (وليس الاثنين معًا)."""
+
+    entry = models.ForeignKey(
+        JournalEntry, on_delete=models.CASCADE, verbose_name="القيد",
+        related_name="lines",
+    )
+    account = models.ForeignKey(
+        ChartOfAccount, on_delete=models.PROTECT, verbose_name="الحساب",
+        related_name="journal_lines",
+    )
+    debit = models.DecimalField("مدين", max_digits=15, decimal_places=2, default=Decimal("0"))
+    credit = models.DecimalField("دائن", max_digits=15, decimal_places=2, default=Decimal("0"))
+    description = models.CharField("البيان", max_length=500, blank=True)
+
+    class Meta:
+        verbose_name = "سطر قيد"
+        verbose_name_plural = "سطور القيود"
+
+    def __str__(self):
+        return f"{self.entry.number} — {self.account.code} ({self.debit}/{self.credit})"

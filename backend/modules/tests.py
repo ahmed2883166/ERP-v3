@@ -1,0 +1,116 @@
+"""اختبارات محرك الموديولات: السجل، التفعيل حسب النشاط، القوائم."""
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from accounting.services import seed_default_chart
+from core.models import User
+from core.services import create_company_with_setup
+from modules.models import CompanyModule, Module
+from modules.registry import ACTIVITIES, MODULE_APPS, REGISTRY, REGISTRY_BY_CODE
+from modules.services import (
+    activate_activity,
+    activate_core_modules,
+    activate_module,
+    deactivate_module,
+    get_company_menus,
+)
+from permissions.services import assign_role, seed_default_roles
+
+
+def make_company():
+    company = create_company_with_setup(name="شركة الاختبار")
+    seed_default_chart(company)
+    activate_core_modules(company)
+    roles = seed_default_roles(company)
+    branch = company.branches.filter(is_main=True).first()
+    user = User.objects.create_user(
+        username="admin", password="pass1234",
+        role=User.Role.ADMIN, company=company, branch=branch,
+    )
+    assign_role(user, roles["admin"], company, branch)
+    return company, user
+
+
+class RegistryTests(TestCase):
+    def test_every_app_has_manifest(self):
+        # كل تطبيق في MODULE_APPS يحمل MODULE_META بكود مطابق لاسم التطبيق
+        self.assertEqual(len(REGISTRY), len(MODULE_APPS))
+        self.assertEqual(
+            {m["code"] for m in REGISTRY}, set(MODULE_APPS),
+        )
+        for entry in REGISTRY:
+            self.assertIn("name_ar", entry)
+            self.assertIn("menus", entry)
+            self.assertIn("version", entry)
+
+    def test_registry_synced_to_db(self):
+        # المزامنة التلقائية (post_migrate) أنشأت كل الموديولات في قاعدة البيانات
+        codes = set(Module.objects.values_list("code", flat=True))
+        self.assertEqual(codes, set(MODULE_APPS))
+        # المثال الحيّ: المطعم موجود كموديول قابل للتفعيل
+        self.assertIn("restaurant", codes)
+        self.assertIn("permissions", codes)
+        self.assertIn("retail", REGISTRY_BY_CODE)
+
+    def test_activities_cover_modules(self):
+        activity_codes = {a["code"] for a in ACTIVITIES}
+        module_activities = {m["activity"] for m in REGISTRY if m["activity"]}
+        self.assertEqual(module_activities, activity_codes)
+
+
+class ActivationTests(TestCase):
+    def setUp(self):
+        self.company, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+
+    def test_activate_retail_activity(self):
+        activate_activity(self.company, "retail")
+        active = set(
+            CompanyModule.objects.filter(company=self.company, is_active=True)
+            .values_list("module__code", flat=True)
+        )
+        self.assertIn("retail", active)
+        # الاعتمادات تُفعّل معه (المحاسبة والخزينة والشركاء من النواة أصلًا)
+        self.assertIn("accounting", active)
+        self.assertIn("treasury", active)
+        self.assertIn("partners", active)
+
+    def test_activate_restaurant_activity(self):
+        # إثبات عملي: نشاط جديد يُفعّل ويظهر في القوائم دون أي تعديل آخر
+        activate_activity(self.company, "restaurant")
+        menus = get_company_menus(self.company)
+        paths = {m["path"] for m in menus}
+        self.assertIn("/restaurant/menu-items", paths)
+        self.assertIn("/restaurant/orders", paths)
+
+    def test_deactivate_core_refused(self):
+        with self.assertRaises(ValueError):
+            deactivate_module(self.company, "accounting")
+
+    def test_deactivate_activity_module(self):
+        activate_module(self.company, "retail")
+        deactivate_module(self.company, "retail")
+        self.assertFalse(
+            CompanyModule.objects.get(
+                company=self.company, module__code="retail"
+            ).is_active
+        )
+
+    def test_available_api_lists_restaurant(self):
+        resp = self.client.get("/api/modules/available/")
+        self.assertEqual(resp.status_code, 200)
+        codes = {m["code"] for m in resp.data}
+        self.assertIn("restaurant", codes)
+        self.assertIn("retail", codes)
+        self.assertIn("permissions", codes)
+
+    def test_my_menus_only_active_modules(self):
+        resp = self.client.get("/api/modules/my-menus/")
+        paths = {m["path"] for m in resp.data}
+        self.assertNotIn("/retail/products", paths)  # التجزئة غير مفعّلة بعد
+        activate_activity(self.company, "retail")
+        resp = self.client.get("/api/modules/my-menus/")
+        paths = {m["path"] for m in resp.data}
+        self.assertIn("/retail/products", paths)
+        self.assertIn("/retail/pos", paths)

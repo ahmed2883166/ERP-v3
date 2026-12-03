@@ -1,0 +1,148 @@
+"""نماذج النواة: الشركة والفرع والمستخدم والسنة المالية والفترات."""
+from django.contrib.auth.models import AbstractUser
+from django.db import models
+
+
+class Currency(models.Model):
+    """عملة (جنيه، دولار، ريال...)."""
+
+    code = models.CharField("الكود", max_length=3, unique=True)
+    name_ar = models.CharField("الاسم بالعربية", max_length=64)
+    name_en = models.CharField("الاسم بالإنجليزية", max_length=64, blank=True)
+    symbol = models.CharField("الرمز", max_length=8, blank=True)
+
+    class Meta:
+        verbose_name = "عملة"
+        verbose_name_plural = "العملات"
+        ordering = ["code"]
+
+    def __str__(self):
+        return f"{self.code} — {self.name_ar}"
+
+
+class Company(models.Model):
+    """شركة — الكيان الأعلى في النظام. كل شركة لها أنشطتها وموديولاتها."""
+
+    name = models.CharField("اسم الشركة", max_length=255)
+    name_en = models.CharField("الاسم بالإنجليزية", max_length=255, blank=True)
+    tax_number = models.CharField("الرقم الضريبي", max_length=64, blank=True)
+    phone = models.CharField("الهاتف", max_length=32, blank=True)
+    email = models.EmailField("البريد الإلكتروني", blank=True)
+    address = models.TextField("العنوان", blank=True)
+    currency = models.ForeignKey(
+        Currency, on_delete=models.PROTECT, verbose_name="العملة", related_name="companies"
+    )
+    # رموز الأنشطة المختارة: ["retail", "services", ...]
+    activities = models.JSONField("الأنشطة", default=list, blank=True)
+    # عدّادات الترقيم التلقائي (تُزاد داخل معاملة ذرية)
+    journal_counter = models.PositiveIntegerField("عدّاد القيود", default=0)
+    invoice_counter = models.PositiveIntegerField("عدّاد الفواتير", default=0)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "شركة"
+        verbose_name_plural = "الشركات"
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class Branch(models.Model):
+    """فرع تابع لشركة."""
+
+    company = models.ForeignKey(
+        Company, on_delete=models.CASCADE, verbose_name="الشركة", related_name="branches"
+    )
+    name = models.CharField("اسم الفرع", max_length=255)
+    address = models.TextField("العنوان", blank=True)
+    phone = models.CharField("الهاتف", max_length=32, blank=True)
+    is_main = models.BooleanField("فرع رئيسي", default=False)
+
+    class Meta:
+        verbose_name = "فرع"
+        verbose_name_plural = "الفروع"
+        ordering = ["company", "name"]
+
+    def __str__(self):
+        return f"{self.company.name} — {self.name}"
+
+
+class User(AbstractUser):
+    """مستخدم النظام — بدور وشركة وفرع."""
+
+    class Role(models.TextChoices):
+        ADMIN = "admin", "مدير النظام"
+        ACCOUNTANT = "accountant", "محاسب"
+        SALES = "sales", "مبيعات"
+        VIEWER = "viewer", "مشاهدة فقط"
+
+    role = models.CharField(
+        "الدور", max_length=20, choices=Role.choices, default=Role.VIEWER
+    )
+    company = models.ForeignKey(
+        Company,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="الشركة",
+        related_name="users",
+    )
+    branch = models.ForeignKey(
+        Branch,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="users",
+    )
+    phone = models.CharField("الهاتف", max_length=32, blank=True)
+
+    class Meta:
+        verbose_name = "مستخدم"
+        verbose_name_plural = "المستخدمون"
+
+    def __str__(self):
+        return self.username
+
+
+class FiscalYear(models.Model):
+    """سنة مالية لشركة."""
+
+    company = models.ForeignKey(
+        Company, on_delete=models.CASCADE, verbose_name="الشركة", related_name="fiscal_years"
+    )
+    name = models.CharField("اسم السنة", max_length=32)
+    start_date = models.DateField("تاريخ البداية")
+    end_date = models.DateField("تاريخ النهاية")
+    is_closed = models.BooleanField("مقفلة", default=False)
+
+    class Meta:
+        verbose_name = "سنة مالية"
+        verbose_name_plural = "السنوات المالية"
+        unique_together = [("company", "name")]
+        ordering = ["company", "start_date"]
+
+    def __str__(self):
+        return f"{self.company.name} — {self.name}"
+
+
+class Period(models.Model):
+    """فترة محاسبية (شهر) داخل سنة مالية."""
+
+    fiscal_year = models.ForeignKey(
+        FiscalYear, on_delete=models.CASCADE, verbose_name="السنة المالية", related_name="periods"
+    )
+    name = models.CharField("اسم الفترة", max_length=32)
+    start_date = models.DateField("تاريخ البداية")
+    end_date = models.DateField("تاريخ النهاية")
+    is_closed = models.BooleanField("مقفلة", default=False)
+
+    class Meta:
+        verbose_name = "فترة محاسبية"
+        verbose_name_plural = "الفترات المحاسبية"
+        unique_together = [("fiscal_year", "name")]
+        ordering = ["fiscal_year", "start_date"]
+
+    def __str__(self):
+        return f"{self.fiscal_year.name} — {self.name}"

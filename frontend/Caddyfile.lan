@@ -1,0 +1,17 @@
+# LAN: HTTP فقط — الواجهة على / والـ API والإدارة على نفس الأصل.
+:80 {
+	handle /api/* {
+		reverse_proxy backend:8000
+	}
+	handle /admin/* {
+		reverse_proxy backend:8000
+	}
+	handle /static/* {
+		reverse_proxy backend:8000
+	}
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

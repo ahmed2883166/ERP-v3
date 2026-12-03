@@ -1,0 +1,130 @@
+"""خدمات محرك الموديولات: المزامنة، التفعيل، القوائم."""
+from django.db import transaction
+from django.utils import timezone
+
+from .models import ActivityType, CompanyModule, Module
+from .registry import ACTIVITIES, REGISTRY, REGISTRY_BY_CODE, VALID_ACTIVITIES
+
+__all__ = ["VALID_ACTIVITIES", "sync_registry", "activate_module",
+           "deactivate_module", "activate_activity", "activate_core_modules",
+           "get_active_modules", "get_company_menus"]
+
+
+def sync_registry(**kwargs):
+    """مزامنة سجل الموديولات (registry.py) إلى قاعدة البيانات.
+    تُستدعى تلقائيًا بعد كل migrate عبر post_migrate."""
+    for activity in ACTIVITIES:
+        ActivityType.objects.update_or_create(
+            code=activity["code"],
+            defaults={
+                "name_ar": activity["name_ar"],
+                "name_en": activity["name_en"],
+                "description_ar": activity.get("description_ar", ""),
+            },
+        )
+    for entry in REGISTRY:
+        activity = None
+        if entry.get("activity"):
+            activity = ActivityType.objects.filter(code=entry["activity"]).first()
+        Module.objects.update_or_create(
+            code=entry["code"],
+            defaults={
+                "name_ar": entry["name_ar"],
+                "name_en": entry["name_en"],
+                "activity": activity,
+                "version": entry["version"],
+                "description_ar": entry.get("description_ar", ""),
+                "is_core": entry.get("is_core", False),
+                "dependencies": entry.get("dependencies", []),
+                "menus": entry.get("menus", []),
+                "is_available": True,
+            },
+        )
+
+
+def _activate_with_deps(company, module, _seen=None):
+    """تفعيل موديول مع كل اعتماداته (تكرار آمن)."""
+    _seen = _seen or set()
+    if module.code in _seen:
+        return
+    _seen.add(module.code)
+    for dep_code in module.dependencies:
+        dep = Module.objects.filter(code=dep_code).first()
+        if dep is not None:
+            _activate_with_deps(company, dep, _seen)
+    CompanyModule.objects.update_or_create(
+        company=company, module=module,
+        defaults={"is_active": True, "activated_at": timezone.now()},
+    )
+
+
+@transaction.atomic
+def activate_module(company, code: str):
+    """تفعيل موديول لشركة (مع اعتماداته). يرفع ValueError للكود غير المعروف."""
+    module = Module.objects.filter(code=code).first()
+    if module is None:
+        raise ValueError(f"موديول غير معروف: {code}")
+    _activate_with_deps(company, module)
+    return module
+
+
+@transaction.atomic
+def deactivate_module(company, code: str):
+    """إيقاف موديول لشركة. موديولات النواة لا يمكن إيقافها."""
+    module = Module.objects.filter(code=code).first()
+    if module is None:
+        raise ValueError(f"موديول غير معروف: {code}")
+    if module.is_core:
+        raise ValueError("لا يمكن إيقاف موديولات النواة.")
+    CompanyModule.objects.update_or_create(
+        company=company, module=module, defaults={"is_active": False}
+    )
+    return module
+
+
+@transaction.atomic
+def activate_activity(company, activity_code: str):
+    """تفعيل كل موديولات نشاط معيّن (مثلاً retail → retail)."""
+    if activity_code not in VALID_ACTIVITIES:
+        raise ValueError(f"نشاط غير معروف: {activity_code}")
+    modules = Module.objects.filter(activity__code=activity_code, is_available=True)
+    for module in modules:
+        _activate_with_deps(company, module)
+
+
+@transaction.atomic
+def activate_core_modules(company):
+    """تفعيل كل موديولات النواة لشركة جديدة."""
+    for module in Module.objects.filter(is_core=True, is_available=True):
+        _activate_with_deps(company, module)
+
+
+def get_active_modules(company):
+    """قائمة الموديولات المفعّلة لشركة (كائنات Module)."""
+    return Module.objects.filter(
+        company_activations__company=company,
+        company_activations__is_active=True,
+        is_available=True,
+    ).distinct()
+
+
+def get_company_menus(company):
+    """قوائم التنقل للشركة — من الموديولات المفعّلة فقط، بالترتيب."""
+    menus = []
+    for module in get_active_modules(company).order_by("is_core", "code"):
+        for menu in module.menus or []:
+            menus.append({
+                "key": menu.get("key"),
+                "label_ar": menu.get("label_ar"),
+                "path": menu.get("path"),
+                "icon": menu.get("icon", ""),
+                "module": module.code,
+            })
+    return menus
+
+
+def is_module_active(company, code: str) -> bool:
+    """هل موديول معيّن مفعّل لهذه الشركة؟"""
+    return CompanyModule.objects.filter(
+        company=company, module__code=code, is_active=True
+    ).exists()

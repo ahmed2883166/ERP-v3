@@ -1,0 +1,50 @@
+# ERP-v3 — وضع الشبكة المحلية (LAN)
+# التشغيل:  ./run-lan.sh        (Linux/macOS)
+#           .\run-lan.ps1       (Windows PowerShell) أو run-lan.bat
+# الواجهة: http://<IP-السيرفر>/  — من أي جهاز على نفس الشبكة، بدون إنترنت.
+# قاعدة البيانات PostgreSQL 19 — منفذها مقيد على السيرفر نفسه فقط (127.0.0.1).
+services:
+  db:
+    image: postgres:19-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-erp}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-erp-secret}
+      POSTGRES_DB: ${POSTGRES_DB:-erp_v3}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-erp}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: sh -c "python manage.py migrate && python manage.py runserver 0.0.0.0:8000"
+    environment:
+      DEBUG: ${DEBUG:-true}
+      SECRET_KEY: ${SECRET_KEY:-dev-only-insecure-key-change-me}
+      DATABASE_URL: postgres://${POSTGRES_USER:-erp}:${POSTGRES_PASSWORD:-erp-secret}@db:5432/${POSTGRES_DB:-erp_v3}
+      ALLOWED_HOSTS: "*"
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.prod
+      args:
+        CADDYFILE: Caddyfile.lan
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+
+volumes:
+  pgdata:

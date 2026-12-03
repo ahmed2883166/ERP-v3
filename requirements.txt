@@ -1,0 +1,11 @@
+# ERP-v3 — pinned versions (verified latest stable 2026-12-03)
+# Target runtime: Python 3.14 (see Dockerfile / docker-compose.yml).
+# The local dev venv may run an older Python (3.12) — the pins below still apply.
+Django==6.1.4
+djangorestframework==3.18.3
+django-cors-headers==4.9.0
+dj-database-url==3.1.2
+psycopg[binary]==3.3.9
+# Production server (cloud compose) + static files (admin) behind Caddy
+gunicorn==27.0.1
+whitenoise==6.12.0

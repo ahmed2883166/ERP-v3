@@ -1,0 +1,68 @@
+"""سجل الموديولات — المصدر الوحيد لتعريف موديولات النظام.
+
+إضافة نشاط جديد = خطوتان فقط، ولا شيء غيرهما:
+  1. تطبيق Django جديد فيه ملف `module_meta.py` يحمل البيان `MODULE_META`
+     (الكود، الاسم العربي، النشاط، القوائم، التبعيات، الوصف).
+  2. سطر واحد هنا في `MODULE_APPS` — اسم التطبيق فقط.
+
+لا حاجة لأي تعديل في `core` أو `accounting` أو أي موديول آخر،
+ولا في `settings.py` ولا في `urls.py`:
+  - `settings.py` يبني `INSTALLED_APPS` من `MODULE_APPS` نفسه.
+  - `erp_v3/urls.py` يضمّ مسارات كل تطبيق في `MODULE_APPS` تلقائيًا.
+  - `migrate` يزامن السجل إلى جدول `Module` تلقائيًا (post_migrate).
+  - API التفعيل (`/api/modules/`) والقوائم (`/api/modules/my-menus/`)
+    ومعالج الإعداد يقرأون من السجل مباشرة — فيلتقطون الموديول الجديد فورًا.
+
+مثال حيّ: موديول `restaurant` في هذا المشروع أُضيف بهذه الطريقة بالضبط
+(انظر `backend/restaurant/` و`README.md`).
+"""
+from importlib import import_module
+
+# كل تطبيق هنا = موديول. الترتيب لا يهم — التبعيات تُحلّ عند التفعيل.
+MODULE_APPS = [
+    "core",
+    "modules",
+    "accounting",
+    "treasury",
+    "partners",
+    "permissions",
+    "retail",
+    "services",
+    "logistics",
+    "medical",
+    "contracting",
+    "restaurant",  # مثال توضيحي على إضافة نشاط جديد (انظر README)
+]
+
+
+def _load_meta(app_label: str) -> dict:
+    meta = import_module(f"{app_label}.module_meta").MODULE_META
+    if meta.get("code", app_label) != app_label:
+        raise ValueError(
+            f"MODULE_META.code في {app_label} يجب أن يساوي اسم التطبيق نفسه."
+        )
+    return meta
+
+
+# السجل — يُبنى من بيانات كل تطبيق، لا من نسخة مكررة هنا.
+REGISTRY = [_load_meta(app) for app in MODULE_APPS]
+
+REGISTRY_BY_CODE = {m["code"]: m for m in REGISTRY}
+
+# الأنشطة المتاحة في معالج الإعداد
+ACTIVITIES = [
+    {"code": "retail", "name_ar": "تجارة وتجزئة", "name_en": "Retail & Trade",
+     "description_ar": "بيع بالتجزئة والجملة، مخزون، نقاط بيع"},
+    {"code": "services", "name_ar": "خدمات", "name_en": "Services",
+     "description_ar": "عقود خدمة وأوامر شغل واشتراكات"},
+    {"code": "logistics", "name_ar": "نقل بضائع", "name_en": "Freight & Logistics",
+     "description_ar": "أسطول ورحلات وشحنات وتتبع"},
+    {"code": "medical", "name_ar": "طبي", "name_en": "Medical",
+     "description_ar": "مرضى ومواعيد وزيارات وكشوفات"},
+    {"code": "contracting", "name_ar": "مقاولات", "name_en": "Contracting",
+     "description_ar": "مشاريع وعقود ومقايسات ومستخلصات ومقاولو باطن"},
+    {"code": "restaurant", "name_ar": "مطعم (مثال)", "name_en": "Restaurant (example)",
+     "description_ar": "قائمة طعام وطلبات طاولات — نشاط مثال يوضح سهولة إضافة نشاط جديد"},
+]
+
+VALID_ACTIVITIES = [a["code"] for a in ACTIVITIES]

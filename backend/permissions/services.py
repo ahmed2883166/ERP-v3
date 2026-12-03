@@ -1,0 +1,140 @@
+"""خدمات الصلاحيات: البذرة، الأدوار الافتراضية، والتحقق من الصلاحية.
+
+القاعدة: المستخدم يملك صلاحية (موديول:إجراء) إذا كان أحد أدواره في الشركة
+يملكها. المشرف العام (superuser) يملك كل شيء. وإن لم تُسند أدوار بعد،
+يُستخدم حقل User.role القديم كاحتياطي بنفس خريطة الأدوار الافتراضية.
+"""
+from django.db import transaction
+
+from modules.registry import REGISTRY
+from modules.services import sync_registry
+
+from .models import Permission, Role, RolePermission, UserRole
+
+# الإجراءات المتاحة لكل موديول
+PER_MODULE_ACTIONS = {
+    "core": ["view", "create", "edit", "delete", "manage"],
+    "modules": ["view", "manage"],
+    "accounting": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
+    "treasury": ["view", "create", "edit", "delete", "post", "reverse"],
+    "partners": ["view", "create", "edit", "delete"],
+    "retail": ["view", "create", "edit", "delete", "post", "reverse"],
+    "services": ["view", "create", "edit", "delete", "post"],
+    "logistics": ["view", "create", "edit", "delete"],
+    "medical": ["view", "create", "edit", "delete"],
+    "contracting": ["view", "create", "edit", "delete", "post"],
+    "permissions": ["view", "create", "edit", "delete", "manage"],
+}
+DEFAULT_ACTIONS = ["view", "create", "edit", "delete"]
+
+# الأدوار الافتراضية: "*" تعني كل الصلاحيات.
+DEFAULT_ROLES = [
+    ("admin", "مدير النظام", "كل الصلاحيات في كل الموديولات."),
+    ("accountant", "محاسب", "المحاسبة والخزينة والشركاء — ترحيل وعكس واعتماد، بلا حذف ولا إدارة."),
+    ("sales", "مبيعات", "التجزئة والشركاء — إنشاء وترحيل فواتير، بلا عكس ولا حذف."),
+    ("viewer", "مشاهدة فقط", "عرض فقط في كل الموديولات."),
+]
+
+# (موديول، إجراء) لكل دور غير المدير/المشاهد
+DEFAULT_ROLE_PERMISSIONS = {
+    "accountant": [
+        ("core", "view"),
+        ("accounting", "view"), ("accounting", "create"), ("accounting", "edit"),
+        ("accounting", "post"), ("accounting", "reverse"), ("accounting", "approve"),
+        ("treasury", "view"), ("treasury", "create"), ("treasury", "edit"),
+        ("treasury", "post"),
+        ("partners", "view"), ("partners", "create"), ("partners", "edit"),
+        ("retail", "view"),
+        ("permissions", "view"),
+    ],
+    "sales": [
+        ("core", "view"),
+        ("accounting", "view"),
+        ("treasury", "view"),
+        ("partners", "view"), ("partners", "create"),
+        ("retail", "view"), ("retail", "create"), ("retail", "edit"), ("retail", "post"),
+    ],
+}
+
+
+def seed_permissions(**kwargs):
+    """بذرة كل (موديول × إجراء) — تُستدعى بعد كل migrate."""
+    sync_registry()
+    from modules.models import Module
+
+    for entry in REGISTRY:
+        module = Module.objects.filter(code=entry["code"]).first()
+        if module is None:
+            continue
+        for action in PER_MODULE_ACTIONS.get(entry["code"], DEFAULT_ACTIONS):
+            Permission.objects.get_or_create(module=module, action=action)
+
+
+@transaction.atomic
+def seed_default_roles(company):
+    """إنشاء الأدوار الأربعة الافتراضية للشركة مع صلاحياتها. يعيد dict بالكود."""
+    roles = {}
+    for code, name_ar, description in DEFAULT_ROLES:
+        role, _ = Role.objects.get_or_create(
+            company=company, code=code,
+            defaults={"name_ar": name_ar, "description": description, "is_default": True},
+        )
+        roles[code] = role
+
+    all_permissions = list(Permission.objects.all())
+    view_permissions = [p for p in all_permissions if p.action == "view"]
+
+    def _grant(role, permissions):
+        for perm in permissions:
+            RolePermission.objects.get_or_create(role=role, permission=perm)
+
+    _grant(roles["admin"], all_permissions)
+    _grant(roles["viewer"], view_permissions)
+    wanted = {
+        code: [p for p in all_permissions if (p.module.code, p.action) in pairs]
+        for code, pairs in DEFAULT_ROLE_PERMISSIONS.items()
+    }
+    for code, permissions in wanted.items():
+        _grant(roles[code], permissions)
+    return roles
+
+
+def assign_role(user, role, company, branch=None):
+    """إسناد دور لمستخدم داخل شركة (وفرع اختياري)."""
+    obj, _ = UserRole.objects.get_or_create(
+        user=user, role=role, company=company,
+        defaults={"branch": branch},
+    )
+    return obj
+
+
+def get_user_permissions(user, company):
+    """مجموعة أكواد الصلاحيات "module:action" لمستخدم داخل شركة."""
+    if user.is_superuser:
+        return {p.code for p in Permission.objects.select_related("module")}
+    role_ids = UserRole.objects.filter(user=user, company=company).values_list(
+        "role_id", flat=True
+    )
+    if role_ids:
+        return {
+            rp.permission.code
+            for rp in RolePermission.objects.filter(role_id__in=role_ids)
+            .select_related("permission__module")
+        }
+    # احتياطي: حقل الدور القديم على المستخدم
+    legacy = (getattr(user, "role", "") or "").lower()
+    if legacy == "admin":
+        return {p.code for p in Permission.objects.select_related("module")}
+    if legacy == "viewer":
+        return {p.code for p in Permission.objects.filter(action="view").select_related("module")}
+    pairs = DEFAULT_ROLE_PERMISSIONS.get(legacy, [])
+    return {f"{module}:{action}" for module, action in pairs}
+
+
+def user_has_permission(user, company, module_code: str, action: str) -> bool:
+    """هل يملك المستخدم هذه الصلاحية في هذه الشركة؟"""
+    if not user or not user.is_authenticated:
+        return False
+    if user.is_superuser:
+        return True
+    return f"{module_code}:{action}" in get_user_permissions(user, company)

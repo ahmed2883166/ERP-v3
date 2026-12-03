@@ -1,0 +1,147 @@
+"""اختبارات التجزئة: ترحيل فاتورة + خصم مخزون + عكس + نقطة بيع."""
+import datetime
+from decimal import Decimal
+
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from accounting.models import ChartOfAccount, JournalEntry
+from accounting.services import get_account, seed_default_chart
+from core.models import User
+from core.services import create_company_with_setup
+from modules.services import activate_activity, activate_core_modules
+from partners.services import create_customer_with_opening
+from permissions.services import assign_role, seed_default_roles
+from retail.models import Product, SalesInvoice, Stock
+from treasury.models import TreasuryAccount
+
+
+def make_company():
+    company = create_company_with_setup(name="شركة الاختبار")
+    seed_default_chart(company)
+    activate_core_modules(company)
+    activate_activity(company, "retail")
+    roles = seed_default_roles(company)
+    branch = company.branches.filter(is_main=True).first()
+    user = User.objects.create_user(
+        username="admin", password="pass1234",
+        role=User.Role.ADMIN, company=company, branch=branch,
+    )
+    assign_role(user, roles["admin"], company, branch)
+    return company, branch, user
+
+
+class RetailInvoiceTests(TestCase):
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.customer = create_customer_with_opening(
+            company=self.company, name="عميل اختبار", opening_balance=0
+        )
+        self.cash = TreasuryAccount.objects.create(
+            company=self.company, name="الصندوق",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.company, "1000"),
+        )
+        self.product = Product.objects.create(
+            company=self.company, name="صنف أ", sku="A1",
+            purchase_price=Decimal("50"), sale_price=Decimal("100"),
+            tax_rate=Decimal("0"),
+        )
+        Stock.objects.create(
+            company=self.company, branch=self.branch,
+            product=self.product, quantity=Decimal("10"),
+        )
+        self.today = str(datetime.date.today())
+
+    def _create_invoice(self, quantity="2", payment_method="CREDIT"):
+        body = {
+            "branch": self.branch.pk,
+            "customer": self.customer.pk,
+            "payment_method": payment_method,
+            "invoice_date": self.today,
+            "lines": [{"product": self.product.pk, "quantity": quantity, "price": "100"}],
+        }
+        if payment_method != "CREDIT":
+            body["treasury_account"] = self.cash.pk
+        return self.client.post("/api/retail/invoices/", body, format="json")
+
+    def _stock(self):
+        return Stock.objects.get(branch=self.branch, product=self.product).quantity
+
+    def test_create_draft_invoice(self):
+        resp = self._create_invoice()
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data["status"], "DRAFT")
+        self.assertEqual(Decimal(resp.data["total"]), Decimal("200"))
+        self.assertEqual(self._stock(), Decimal("10"))  # المسودة لا تخصم
+
+    def test_post_invoice_decrements_stock_and_journal(self):
+        resp = self._create_invoice()
+        invoice_id = resp.data["id"]
+        resp = self.client.post(f"/api/retail/invoices/{invoice_id}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["status"], "POSTED")
+        self.assertEqual(self._stock(), Decimal("8"))
+
+        invoice = SalesInvoice.objects.get(pk=invoice_id)
+        entry = invoice.journal_entry
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.status, JournalEntry.Status.POSTED)
+        lines = {(l.account.code, l.debit, l.credit) for l in entry.lines.all()}
+        # مدين العملاء 200 / دائن مبيعات 200 / تكلفة 100 (مدين 5000، دائن 1200)
+        self.assertIn(("1100", Decimal("200"), Decimal("0")), lines)
+        self.assertIn(("4000", Decimal("0"), Decimal("200")), lines)
+        self.assertIn(("5000", Decimal("100"), Decimal("0")), lines)
+        self.assertIn(("1200", Decimal("0"), Decimal("100")), lines)
+
+    def test_cash_invoice_debits_treasury(self):
+        resp = self._create_invoice(payment_method="CASH")
+        invoice_id = resp.data["id"]
+        self.client.post(f"/api/retail/invoices/{invoice_id}/post/", {}, format="json")
+        invoice = SalesInvoice.objects.get(pk=invoice_id)
+        codes = {l.account.code: l.debit for l in invoice.journal_entry.lines.all()}
+        self.assertEqual(codes["1000"], Decimal("200"))
+
+    def test_insufficient_stock_rejected(self):
+        resp = self._create_invoice(quantity="99")
+        invoice_id = resp.data["id"]
+        resp = self.client.post(f"/api/retail/invoices/{invoice_id}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(self._stock(), Decimal("10"))
+        invoice = SalesInvoice.objects.get(pk=invoice_id)
+        self.assertEqual(invoice.status, SalesInvoice.Status.DRAFT)
+        self.assertIsNone(invoice.journal_entry)
+
+    def test_reverse_restores_stock(self):
+        resp = self._create_invoice()
+        invoice_id = resp.data["id"]
+        self.client.post(f"/api/retail/invoices/{invoice_id}/post/", {}, format="json")
+        self.assertEqual(self._stock(), Decimal("8"))
+        resp = self.client.post(f"/api/retail/invoices/{invoice_id}/reverse/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["status"], "REVERSED")
+        self.assertEqual(self._stock(), Decimal("10"))
+        invoice = SalesInvoice.objects.get(pk=invoice_id)
+        invoice.journal_entry.refresh_from_db()
+        self.assertEqual(invoice.journal_entry.status, JournalEntry.Status.REVERSED)
+
+    def test_pos_sale(self):
+        resp = self.client.post("/api/retail/pos-sale/", {
+            "branch": self.branch.pk,
+            "payment_method": "CASH",
+            "treasury_account": self.cash.pk,
+            "items": [{"product": self.product.pk, "quantity": 3}],
+        }, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data["status"], "POSTED")
+        self.assertEqual(Decimal(resp.data["total"]), Decimal("300"))
+        self.assertEqual(self._stock(), Decimal("7"))
+
+    def test_invoice_number_sequence(self):
+        r1 = self._create_invoice()
+        r2 = self._create_invoice()
+        self.assertEqual(r1.data["number"], "INV-00001")
+        self.assertEqual(r2.data["number"], "INV-00002")
+        self.assertNotEqual(ChartOfAccount.objects.count(), 0)

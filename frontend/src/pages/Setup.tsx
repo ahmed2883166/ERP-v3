@@ -1,0 +1,197 @@
+import { useState, type FormEvent } from "react";
+import { useNavigate } from "react-router-dom";
+import { apiGet, apiPost, type Activity, type User } from "../api";
+import { useAuth } from "../auth";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+
+interface SetupResponse {
+  token: string;
+  company: { id: number; name: string };
+  user: User;
+}
+
+export default function SetupPage() {
+  const { loginWithToken } = useAuth();
+  const navigate = useNavigate();
+  const [step, setStep] = useState(1);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  // Step 1 — company
+  const [companyName, setCompanyName] = useState("");
+  const [taxNumber, setTaxNumber] = useState("");
+  const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
+  const [address, setAddress] = useState("");
+  const [currencyCode, setCurrencyCode] = useState("EGP");
+  // Step 2 — admin
+  const [adminUsername, setAdminUsername] = useState("");
+  const [adminPassword, setAdminPassword] = useState("");
+  const [adminFirstName, setAdminFirstName] = useState("");
+  // Step 3 — activities
+  const [selected, setSelected] = useState<string[]>(["retail"]);
+
+  const activities = useLoad<Activity[]>(() => apiGet<Activity[]>("/modules/activities/"));
+
+  const toggleActivity = (code: string) =>
+    setSelected((prev) =>
+      prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code],
+    );
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setBusy(true);
+    try {
+      const res = await apiPost<SetupResponse>("/setup/", {
+        company: {
+          name: companyName,
+          tax_number: taxNumber,
+          phone,
+          email,
+          address,
+          currency_code: currencyCode,
+        },
+        admin: {
+          username: adminUsername,
+          password: adminPassword,
+          first_name: adminFirstName,
+        },
+        activities: selected,
+      });
+      loginWithToken(res.token, res.user);
+      navigate("/", { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر إنشاء الشركة");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="auth-wrap wide">
+      <Card>
+        <PageHeader title="إعداد شركة جديدة" subtitle="ثلاث خطوات لإنشاء شركتك وبدء العمل" />
+        <div className="steps">
+          <span className={step >= 1 ? "step active" : "step"}>1 — بيانات الشركة</span>
+          <span className={step >= 2 ? "step active" : "step"}>2 — المستخدم المسؤول</span>
+          <span className={step >= 3 ? "step active" : "step"}>3 — الأنشطة</span>
+        </div>
+        <form className="form-col" onSubmit={submit}>
+          {step === 1 && (
+            <>
+              <label className="field">
+                <span>اسم الشركة *</span>
+                <input value={companyName} onChange={(e) => setCompanyName(e.target.value)} required />
+              </label>
+              <label className="field">
+                <span>الرقم الضريبي</span>
+                <input value={taxNumber} onChange={(e) => setTaxNumber(e.target.value)} />
+              </label>
+              <label className="field">
+                <span>الهاتف</span>
+                <input value={phone} onChange={(e) => setPhone(e.target.value)} />
+              </label>
+              <label className="field">
+                <span>البريد الإلكتروني</span>
+                <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+              </label>
+              <label className="field">
+                <span>العنوان</span>
+                <input value={address} onChange={(e) => setAddress(e.target.value)} />
+              </label>
+              <label className="field">
+                <span>العملة</span>
+                <select value={currencyCode} onChange={(e) => setCurrencyCode(e.target.value)}>
+                  <option value="EGP">جنيه مصري (EGP)</option>
+                  <option value="SAR">ريال سعودي (SAR)</option>
+                  <option value="AED">درهم إماراتي (AED)</option>
+                  <option value="USD">دولار أمريكي (USD)</option>
+                  <option value="EUR">يورو (EUR)</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                className="btn btn-primary btn-block"
+                disabled={!companyName.trim()}
+                onClick={() => setStep(2)}
+              >
+                التالي
+              </button>
+            </>
+          )}
+          {step === 2 && (
+            <>
+              <label className="field">
+                <span>اسم المستخدم *</span>
+                <input value={adminUsername} onChange={(e) => setAdminUsername(e.target.value)} required />
+              </label>
+              <label className="field">
+                <span>كلمة المرور *</span>
+                <input
+                  type="password"
+                  value={adminPassword}
+                  onChange={(e) => setAdminPassword(e.target.value)}
+                  required
+                  autoComplete="new-password"
+                />
+              </label>
+              <label className="field">
+                <span>الاسم الأول</span>
+                <input value={adminFirstName} onChange={(e) => setAdminFirstName(e.target.value)} />
+              </label>
+              <div className="row-between">
+                <button type="button" className="btn" onClick={() => setStep(1)}>
+                  رجوع
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!adminUsername.trim() || !adminPassword}
+                  onClick={() => setStep(3)}
+                >
+                  التالي
+                </button>
+              </div>
+            </>
+          )}
+          {step === 3 && (
+            <>
+              <p className="muted">اختر الأنشطة التي تعمل بها شركتك — يمكنك تفعيل وحدات إضافية لاحقًا من صفحة الوحدات.</p>
+              {activities.loading ? (
+                <Loading />
+              ) : activities.error ? (
+                <ErrorBox message={activities.error} />
+              ) : (
+                <div className="checkbox-list">
+                  {(activities.data ?? []).map((a) => (
+                    <label key={a.code} className="checkbox-item">
+                      <input
+                        type="checkbox"
+                        checked={selected.includes(a.code)}
+                        onChange={() => toggleActivity(a.code)}
+                      />
+                      <span>
+                        {a.name_ar} <span className="muted">({a.name_en})</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              )}
+              <ErrorBox message={error} />
+              <div className="row-between">
+                <button type="button" className="btn" onClick={() => setStep(2)}>
+                  رجوع
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={busy}>
+                  {busy ? "جارٍ الإنشاء…" : "إنشاء الشركة وبدء العمل"}
+                </button>
+              </div>
+            </>
+          )}
+          {step !== 3 && <ErrorBox message={error} />}
+        </form>
+      </Card>
+    </div>
+  );
+}

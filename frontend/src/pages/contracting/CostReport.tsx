@@ -1,0 +1,137 @@
+import { useState } from "react";
+import {
+  contractingApi,
+  fmtMoney,
+  type ProjectCostReport,
+} from "../../api";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { useContractingLookups } from "./shared";
+
+function moneyRow(label: string, value: number | string | undefined, strong = false) {
+  return (
+    <tr>
+      <th>{label}</th>
+      <td>{strong ? <strong>{fmtMoney(value)}</strong> : fmtMoney(value)}</td>
+    </tr>
+  );
+}
+
+export default function CostReportPage() {
+  const { projects } = useContractingLookups();
+  const [projectId, setProjectId] = useState("");
+
+  const report = useLoad<ProjectCostReport | null>(
+    () =>
+      projectId
+        ? contractingApi.projects.costReport(Number(projectId))
+        : Promise.resolve(null),
+    [projectId],
+  );
+
+  const r = report.data;
+  const marginPct = r ? Number(r.margin_pct ?? 0) : 0;
+  const billedPct = r ? Number(r.billed_pct ?? 0) : 0;
+
+  return (
+    <div>
+      <PageHeader title="تقارير تكلفة المشاريع" subtitle="إيراد المستخلصات المعتمدة مقابل تكاليف المشروع — الربح الإجمالي والميزانية" />
+
+      <Card title="اختر المشروع">
+        <form className="form-grid" onSubmit={(e) => e.preventDefault()}>
+          <label className="field">
+            <span>المشروع *</span>
+            <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+              <option value="">— اختر المشروع —</option>
+              {(projects.data ?? []).map((p) => (
+                <option key={p.id} value={String(p.id)}>{p.name}</option>
+              ))}
+            </select>
+          </label>
+        </form>
+      </Card>
+
+      {!projectId ? (
+        <p className="muted">اختر مشروعًا أولًا لعرض تقرير تكلفته.</p>
+      ) : report.loading ? (
+        <Loading />
+      ) : report.error ? (
+        <ErrorBox message={report.error} />
+      ) : !r ? (
+        <p className="muted">لا يوجد تقرير لهذا المشروع.</p>
+      ) : (
+        <>
+          <div className="row g-3 mb-3">
+            <div className="col-md-3">
+              <Card title="الإيراد (مستخلصات معتمدة)">
+                <p className="h4 mb-0">{fmtMoney(r.revenue)}</p>
+                <p className="muted small mb-0">
+                  {billedPct.toFixed(1)}% من قيمة العقود السارية ({fmtMoney(r.contract_value)})
+                </p>
+              </Card>
+            </div>
+            <div className="col-md-3">
+              <Card title="إجمالي التكلفة">
+                <p className="h4 mb-0">{fmtMoney(r.total_cost)}</p>
+                <p className="muted small mb-0">
+                  الميزانية {fmtMoney(r.budget)} — الفرق {fmtMoney(r.budget_variance)}
+                </p>
+              </Card>
+            </div>
+            <div className="col-md-3">
+              <Card title="الربح الإجمالي">
+                <p className={`h4 mb-0 ${Number(r.gross_profit ?? 0) < 0 ? "text-danger" : "text-success"}`}>
+                  {fmtMoney(r.gross_profit)}
+                </p>
+                <p className="muted small mb-0">هامش الربح {marginPct.toFixed(1)}%</p>
+              </Card>
+            </div>
+            <div className="col-md-3">
+              <Card title="المستحق على العملاء">
+                <p className="h4 mb-0">{fmtMoney(r.outstanding)}</p>
+                <p className="muted small mb-0">
+                  محصَّل {fmtMoney(r.collected)} من {fmtMoney(r.collectible)}
+                </p>
+              </Card>
+            </div>
+          </div>
+
+          <Card title={`تقرير التكلفة — ${r.project_name}`}>
+            <div className="table-wrap">
+              <table className="table">
+                <tbody>
+                  {moneyRow("قيمة العقود السارية", r.contract_value)}
+                  {moneyRow("الإيراد (مستخلصات معتمدة)", r.revenue, true)}
+                  <tr>
+                    <th>نسبة الفوترة من العقود</th>
+                    <td>{billedPct.toFixed(1)}%</td>
+                  </tr>
+                  {moneyRow("محجوز الضمان المحتجز", r.retention_held)}
+                  {moneyRow("محجوز الضمان المُفرج عنه", r.retention_released)}
+                  {moneyRow("محجوز الضمان المتبقي", r.retention_remaining)}
+                  {moneyRow("القابل للتحصيل (صافي + محجوز مُفرج)", r.collectible)}
+                  {moneyRow("المحصَّل", r.collected)}
+                  {moneyRow("المستحق المتبقي", r.outstanding, true)}
+                  {moneyRow("تكلفة المواد (صرفيات مرحّلة)", r.materials_cost)}
+                  {moneyRow("المصروفات المباشرة", r.direct_expenses)}
+                  {moneyRow("تكلفة مقاولي الباطن (نقدي + محجوز)", r.subcontractor_cost)}
+                  {moneyRow("إجمالي التكلفة", r.total_cost, true)}
+                  {moneyRow("الربح الإجمالي", r.gross_profit, true)}
+                  <tr>
+                    <th>هامش الربح</th>
+                    <td><strong>{marginPct.toFixed(1)}%</strong></td>
+                  </tr>
+                  {moneyRow("الميزانية", r.budget)}
+                  {moneyRow("فرق الميزانية (ميزانية − تكلفة فعلية)", r.budget_variance)}
+                </tbody>
+              </table>
+            </div>
+            <p className="muted small">
+              يُحسب الإيراد من المستخلصات المعتمدة والمدفوعة فقط، والتكاليف من الصرفيات
+              والمصروفات ومدفوعات مقاولي الباطن المرحّلة فقط.
+            </p>
+          </Card>
+        </>
+      )}
+    </div>
+  );
+}

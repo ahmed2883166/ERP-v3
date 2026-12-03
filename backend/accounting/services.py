@@ -40,6 +40,11 @@ DEFAULT_CHART = [
     ("2210", "اشتراكات تأمينات اجتماعية مستحقة", ChartOfAccount.Kind.LIABILITY),
     ("6200", "مصروفات المرتبات والأجور", ChartOfAccount.Kind.EXPENSE),
     ("6210", "حصة صاحب العمل في التأمينات الاجتماعية", ChartOfAccount.Kind.EXPENSE),
+    # حسابات المقاولات.
+    ("1310", "محجوز ضمان مستخلصات — مدين", ChartOfAccount.Kind.ASSET),
+    ("2300", "محجوز ضمان مقاولي الباطن", ChartOfAccount.Kind.LIABILITY),
+    ("4300", "إيرادات عقود المقاولات", ChartOfAccount.Kind.REVENUE),
+    ("6300", "تكاليف المشاريع", ChartOfAccount.Kind.EXPENSE),
 ]
 
 
@@ -75,6 +80,10 @@ _KNOWN_ACCOUNTS = {
     "2210": ("اشتراكات تأمينات اجتماعية مستحقة", ChartOfAccount.Kind.LIABILITY),
     "6200": ("مصروفات المرتبات والأجور", ChartOfAccount.Kind.EXPENSE),
     "6210": ("حصة صاحب العمل في التأمينات الاجتماعية", ChartOfAccount.Kind.EXPENSE),
+    "1310": ("محجوز ضمان مستخلصات — مدين", ChartOfAccount.Kind.ASSET),
+    "2300": ("محجوز ضمان مقاولي الباطن", ChartOfAccount.Kind.LIABILITY),
+    "4300": ("إيرادات عقود المقاولات", ChartOfAccount.Kind.REVENUE),
+    "6300": ("تكاليف المشاريع", ChartOfAccount.Kind.EXPENSE),
 }
 
 

@@ -1,0 +1,218 @@
+import { useState, type FormEvent } from "react";
+import {
+  contractingApi,
+  fmtMoney,
+  type DirectExpense,
+} from "../../api";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import {
+  POSTED_STATUS_AR,
+  StatusPill,
+  today,
+  useContractingLookups,
+} from "./shared";
+
+export default function ExpensesPage() {
+  const { hasPerm } = usePermissions();
+  const canPost = hasPerm("contracting:post");
+  const canReverse = hasPerm("contracting:reverse");
+  const { companyId, projects, branches, treasury } = useContractingLookups();
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [branch, setBranch] = useState("");
+  const [project, setProject] = useState("");
+  const [treasuryAccount, setTreasuryAccount] = useState("");
+  const [description, setDescription] = useState("");
+  const [amount, setAmount] = useState("");
+  const [expenseDate, setExpenseDate] = useState(today());
+  const [notes, setNotes] = useState("");
+  const [projectFilter, setProjectFilter] = useState("");
+
+  const list = useLoad<DirectExpense[]>(
+    () =>
+      contractingApi.directExpenses.list(companyId ?? 0, {
+        project: projectFilter ? Number(projectFilter) : undefined,
+      }),
+    [companyId, projectFilter],
+  );
+
+  const refresh = async () => {
+    list.setData(
+      await contractingApi.directExpenses.list(companyId ?? 0, {
+        project: projectFilter ? Number(projectFilter) : undefined,
+      }),
+    );
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId) return;
+    setFormError(null);
+    setSaving(true);
+    try {
+      await contractingApi.directExpenses.create({
+        branch: Number(branch),
+        project: Number(project),
+        treasury_account: Number(treasuryAccount),
+        description,
+        amount: Number(amount),
+        expense_date: expenseDate,
+        notes: notes || "",
+      });
+      setBranch("");
+      setProject("");
+      setTreasuryAccount("");
+      setDescription("");
+      setAmount("");
+      setExpenseDate(today());
+      setNotes("");
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر تسجيل المصروف");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const reverse = async (ex: DirectExpense) => {
+    if (!window.confirm(`عكس المصروف ${ex.number ?? ex.id} — ${ex.description}؟`)) return;
+    setActionError(null);
+    setBusyId(ex.id);
+    try {
+      await contractingApi.directExpenses.reverse(ex.id);
+      await refresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "تعذّر عكس المصروف");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader title="مصروفات المشاريع" subtitle="مصروفات مباشرة على المشاريع — صرف خزينة مقابل تكاليف المشاريع" />
+
+      {canPost && (
+        <Card title="تسجيل مصروف مباشر">
+          <form className="form-grid" onSubmit={submit}>
+            <label className="field">
+              <span>الفرع *</span>
+              <select value={branch} onChange={(e) => setBranch(e.target.value)} required>
+                <option value="">— اختر الفرع —</option>
+                {(branches.data ?? []).map((b) => (
+                  <option key={b.id} value={String(b.id)}>{b.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>المشروع *</span>
+              <select value={project} onChange={(e) => setProject(e.target.value)} required>
+                <option value="">— اختر المشروع —</option>
+                {(projects.data ?? []).map((p) => (
+                  <option key={p.id} value={String(p.id)}>{p.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>حساب الخزينة *</span>
+              <select value={treasuryAccount} onChange={(e) => setTreasuryAccount(e.target.value)} required>
+                <option value="">— اختر حساب الخزينة —</option>
+                {(treasury.data ?? []).map((t) => (
+                  <option key={t.id} value={String(t.id)}>{t.name} — {fmtMoney(t.current_balance)}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>البيان *</span>
+              <input value={description} onChange={(e) => setDescription(e.target.value)} required />
+            </label>
+            <label className="field">
+              <span>المبلغ *</span>
+              <input type="number" step="0.01" min="0" value={amount} onChange={(e) => setAmount(e.target.value)} required />
+            </label>
+            <label className="field">
+              <span>التاريخ *</span>
+              <input type="date" value={expenseDate} onChange={(e) => setExpenseDate(e.target.value)} required />
+            </label>
+            <label className="field">
+              <span>ملاحظات</span>
+              <input value={notes} onChange={(e) => setNotes(e.target.value)} />
+            </label>
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={saving}>
+                {saving ? "جارٍ الحفظ…" : "تسجيل المصروف"}
+              </button>
+            </div>
+          </form>
+          <ErrorBox message={formError} />
+        </Card>
+      )}
+
+      <Card title="قائمة المصروفات المباشرة">
+        <ErrorBox message={actionError} />
+        <form className="form-grid" onSubmit={(e) => { e.preventDefault(); void refresh(); }}>
+          <label className="field">
+            <span>المشروع</span>
+            <select value={projectFilter} onChange={(e) => setProjectFilter(e.target.value)}>
+              <option value="">— كل المشاريع —</option>
+              {(projects.data ?? []).map((p) => (
+                <option key={p.id} value={String(p.id)}>{p.name}</option>
+              ))}
+            </select>
+          </label>
+        </form>
+        {list.loading ? (
+          <Loading />
+        ) : list.error ? (
+          <ErrorBox message={list.error} />
+        ) : (list.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد مصروفات بعد.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الرقم</th>
+                  <th>المشروع</th>
+                  <th>البيان</th>
+                  <th>المبلغ</th>
+                  <th>التاريخ</th>
+                  <th>الحالة</th>
+                  <th>إجراءات</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(list.data ?? []).map((ex) => (
+                  <tr key={ex.id}>
+                    <td>{ex.number ?? "—"}</td>
+                    <td>{ex.project_name ?? "—"}</td>
+                    <td>{ex.description}</td>
+                    <td>{fmtMoney(ex.amount)}</td>
+                    <td>{ex.expense_date}</td>
+                    <td><StatusPill status={ex.status} labels={POSTED_STATUS_AR} /></td>
+                    <td>
+                      {canReverse && ex.status === "POSTED" && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-danger"
+                          disabled={busyId === ex.id}
+                          onClick={() => void reverse(ex)}
+                        >
+                          {busyId === ex.id ? "جارٍ العكس…" : "عكس"}
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

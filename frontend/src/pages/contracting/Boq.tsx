@@ -1,0 +1,239 @@
+import { useState, type FormEvent } from "react";
+import {
+  contractingApi,
+  fmtMoney,
+  type BoqItem,
+} from "../../api";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { useContractingLookups } from "./shared";
+
+interface BoqForm {
+  code: string;
+  description: string;
+  unit: string;
+  quantity: string;
+  unit_price: string;
+}
+
+const EMPTY_FORM: BoqForm = {
+  code: "",
+  description: "",
+  unit: "م",
+  quantity: "",
+  unit_price: "",
+};
+
+export default function BoqPage() {
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("contracting:create");
+  const canEdit = hasPerm("contracting:edit");
+  const canDelete = hasPerm("contracting:delete");
+  const { companyId, projects } = useContractingLookups();
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState<BoqItem | null>(null);
+  const [form, setForm] = useState<BoqForm>(EMPTY_FORM);
+  const [projectId, setProjectId] = useState("");
+
+  const items = useLoad<BoqItem[]>(
+    () =>
+      contractingApi.boqItems.list(companyId ?? 0, {
+        project: projectId ? Number(projectId) : undefined,
+      }),
+    [companyId, projectId],
+  );
+
+  const refresh = async () => {
+    items.setData(
+      await contractingApi.boqItems.list(companyId ?? 0, {
+        project: projectId ? Number(projectId) : undefined,
+      }),
+    );
+  };
+
+  const projectTotal = (items.data ?? []).reduce(
+    (s, it) => s + Number(it.quantity ?? 0) * Number(it.unit_price ?? 0),
+    0,
+  );
+
+  const setF = <K extends keyof BoqForm>(key: K, value: BoqForm[K]) =>
+    setForm((prev) => ({ ...prev, [key]: value }));
+
+  const startCreate = () => {
+    setEditing(null);
+    setForm(EMPTY_FORM);
+    setFormError(null);
+  };
+
+  const startEdit = (it: BoqItem) => {
+    setEditing(it);
+    setForm({
+      code: it.code,
+      description: it.description,
+      unit: it.unit,
+      quantity: String(it.quantity ?? 0),
+      unit_price: String(it.unit_price ?? 0),
+    });
+    setFormError(null);
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId || !projectId) return;
+    setFormError(null);
+    setSaving(true);
+    try {
+      const body = {
+        project: Number(projectId),
+        code: form.code,
+        description: form.description,
+        unit: form.unit || "م",
+        quantity: Number(form.quantity || 0),
+        unit_price: Number(form.unit_price || 0),
+      };
+      if (editing) await contractingApi.boqItems.update(editing.id, body);
+      else await contractingApi.boqItems.create(body);
+      setForm(EMPTY_FORM);
+      setEditing(null);
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر حفظ البند");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const remove = async (it: BoqItem) => {
+    if (!window.confirm(`حذف البند ${it.code} — ${it.description}؟`)) return;
+    try {
+      await contractingApi.boqItems.remove(it.id);
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر حذف البند");
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader title="بنود المقايسة (BOQ)" subtitle="بنود مقايسة كل مشروع — الكميات والأسعار والإجمالي" />
+
+      <Card title="اختر المشروع">
+        <form className="form-grid" onSubmit={(e) => e.preventDefault()}>
+          <label className="field">
+            <span>المشروع *</span>
+            <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+              <option value="">— اختر المشروع —</option>
+              {(projects.data ?? []).map((p) => (
+                <option key={p.id} value={String(p.id)}>{p.name}</option>
+              ))}
+            </select>
+          </label>
+        </form>
+        {projectId && (
+          <p className="muted">
+            إجمالي المقايسة: <strong>{fmtMoney(projectTotal)}</strong>
+          </p>
+        )}
+      </Card>
+
+      {projectId && (canCreate || canEdit) && (
+        <Card title={editing ? `تعديل البند ${editing.code}` : "إضافة بند مقايسة"}>
+          <form className="form-grid" onSubmit={submit}>
+            <label className="field">
+              <span>كود البند *</span>
+              <input value={form.code} onChange={(e) => setF("code", e.target.value)} required />
+            </label>
+            <label className="field">
+              <span>البيان *</span>
+              <input value={form.description} onChange={(e) => setF("description", e.target.value)} required />
+            </label>
+            <label className="field">
+              <span>الوحدة</span>
+              <input value={form.unit} onChange={(e) => setF("unit", e.target.value)} />
+            </label>
+            <label className="field">
+              <span>الكمية</span>
+              <input type="number" step="0.001" min="0" value={form.quantity} onChange={(e) => setF("quantity", e.target.value)} />
+            </label>
+            <label className="field">
+              <span>سعر الوحدة</span>
+              <input type="number" step="0.01" min="0" value={form.unit_price} onChange={(e) => setF("unit_price", e.target.value)} />
+            </label>
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={saving}>
+                {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ البند"}
+              </button>
+              {editing && (
+                <button type="button" className="btn btn-outline-secondary" onClick={startCreate}>
+                  إلغاء التعديل
+                </button>
+              )}
+            </div>
+          </form>
+          <ErrorBox message={formError} />
+        </Card>
+      )}
+
+      <Card title="بنود المقايسة">
+        {!projectId ? (
+          <p className="muted">اختر مشروعًا أولًا لعرض بنود مقايسته.</p>
+        ) : items.loading ? (
+          <Loading />
+        ) : items.error ? (
+          <ErrorBox message={items.error} />
+        ) : (items.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد بنود مقايسة لهذا المشروع بعد.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الكود</th>
+                  <th>البيان</th>
+                  <th>الوحدة</th>
+                  <th>الكمية</th>
+                  <th>سعر الوحدة</th>
+                  <th>الإجمالي</th>
+                  <th>إجراءات</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(items.data ?? []).map((it) => (
+                  <tr key={it.id}>
+                    <td>{it.code}</td>
+                    <td>{it.description}</td>
+                    <td>{it.unit}</td>
+                    <td>{Number(it.quantity ?? 0)}</td>
+                    <td>{fmtMoney(it.unit_price)}</td>
+                    <td>{fmtMoney(it.total ?? Number(it.quantity ?? 0) * Number(it.unit_price ?? 0))}</td>
+                    <td>
+                      {canEdit && (
+                        <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => startEdit(it)}>
+                          تعديل
+                        </button>
+                      )}{" "}
+                      {canDelete && (
+                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(it)}>
+                          حذف
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <td colSpan={5}><strong>إجمالي المقايسة</strong></td>
+                  <td><strong>{fmtMoney(projectTotal)}</strong></td>
+                  <td />
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

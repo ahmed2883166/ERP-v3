@@ -25,7 +25,7 @@ PER_MODULE_ACTIONS = {
     "services": ["view", "create", "edit", "delete", "post"],
     "logistics": ["view", "create", "edit", "delete"],
     "medical": ["view", "create", "edit", "delete"],
-    "contracting": ["view", "create", "edit", "delete", "post"],
+    "contracting": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "permissions": ["view", "create", "edit", "delete", "manage"],
 }
 DEFAULT_ACTIONS = ["view", "create", "edit", "delete"]
@@ -54,6 +54,9 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("purchasing", "reverse"), ("purchasing", "approve"),
         ("hr", "view"), ("hr", "create"), ("hr", "edit"),
         ("hr", "post"), ("hr", "reverse"), ("hr", "approve"),
+        ("contracting", "view"), ("contracting", "create"),
+        ("contracting", "edit"), ("contracting", "post"),
+        ("contracting", "reverse"), ("contracting", "approve"),
         ("reports", "view"),
         ("permissions", "view"),
     ],

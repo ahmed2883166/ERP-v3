@@ -49,22 +49,29 @@ import SetupPage from "./pages/Setup";
 import StockPage from "./pages/Stock";
 import {
   AppointmentsPage,
-  BillingsPage,
-  BoqItemsPage,
-  ContractingContractsPage,
-  ContractingProjectsPage,
   ContractsPage,
   MenuItemsPage,
   PatientsPage,
   RestaurantOrdersPage,
   ServiceOrdersPage,
   ShipmentsPage,
-  SubcontractorsPage,
   TripsPage,
   VehiclesPage,
   VisitsPage,
 } from "./pages/Stubs";
 import RolesPage from "./pages/Roles";
+import {
+  BillingsPage,
+  BoqPage,
+  ContractsPage as ContractingContractsPage,
+  CostReportPage,
+  ExpensesPage,
+  MaterialIssuesPage,
+  ProjectsPage as ContractingProjectsPage,
+  SubContractsPage,
+  SubcontractorsPage,
+  SubPaymentsPage,
+} from "./pages/contracting";
 import {
   AttendancePage,
   EmployeesPage,
@@ -347,9 +354,14 @@ export default function App() {
                 <Route path="/medical/visits" element={<VisitsPage />} />
                 <Route path="/contracting/projects" element={<ContractingProjectsPage />} />
                 <Route path="/contracting/contracts" element={<ContractingContractsPage />} />
-                <Route path="/contracting/boq" element={<BoqItemsPage />} />
+                <Route path="/contracting/boq" element={<BoqPage />} />
                 <Route path="/contracting/subcontractors" element={<SubcontractorsPage />} />
+                <Route path="/contracting/sub-contracts" element={<SubContractsPage />} />
+                <Route path="/contracting/sub-payments" element={<SubPaymentsPage />} />
                 <Route path="/contracting/billings" element={<BillingsPage />} />
+                <Route path="/contracting/material-issues" element={<MaterialIssuesPage />} />
+                <Route path="/contracting/expenses" element={<ExpensesPage />} />
+                <Route path="/contracting/cost-report" element={<CostReportPage />} />
                 <Route path="/restaurant/menu-items" element={<MenuItemsPage />} />
                 <Route path="/restaurant/orders" element={<RestaurantOrdersPage />} />
                 <Route path="/permissions/roles" element={<RolesPage />} />

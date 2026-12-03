@@ -1,0 +1,238 @@
+import { useState, type FormEvent } from "react";
+import {
+  contractingApi,
+  fmtMoney,
+  type MaterialIssue,
+} from "../../api";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import {
+  POSTED_STATUS_AR,
+  StatusPill,
+  today,
+  useContractingLookups,
+} from "./shared";
+
+export default function MaterialIssuesPage() {
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("contracting:create");
+  const canPost = hasPerm("contracting:post");
+  const canReverse = hasPerm("contracting:reverse");
+  const canDelete = hasPerm("contracting:delete");
+  const { companyId, projects, branches, products } = useContractingLookups();
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [branch, setBranch] = useState("");
+  const [project, setProject] = useState("");
+  const [product, setProduct] = useState("");
+  const [quantity, setQuantity] = useState("");
+  const [issueDate, setIssueDate] = useState(today());
+  const [notes, setNotes] = useState("");
+  const [projectFilter, setProjectFilter] = useState("");
+
+  const list = useLoad<MaterialIssue[]>(
+    () =>
+      contractingApi.materialIssues.list(companyId ?? 0, {
+        project: projectFilter ? Number(projectFilter) : undefined,
+      }),
+    [companyId, projectFilter],
+  );
+
+  const refresh = async () => {
+    list.setData(
+      await contractingApi.materialIssues.list(companyId ?? 0, {
+        project: projectFilter ? Number(projectFilter) : undefined,
+      }),
+    );
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId) return;
+    setFormError(null);
+    setSaving(true);
+    try {
+      await contractingApi.materialIssues.create({
+        branch: Number(branch),
+        project: Number(project),
+        product: Number(product),
+        quantity: Number(quantity),
+        issue_date: issueDate,
+        notes: notes || "",
+      });
+      setBranch("");
+      setProject("");
+      setProduct("");
+      setQuantity("");
+      setIssueDate(today());
+      setNotes("");
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر تسجيل الصرفية");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const act = async (it: MaterialIssue, action: "post" | "reverse") => {
+    setActionError(null);
+    setBusyId(it.id);
+    setBusyAction(action);
+    try {
+      if (action === "post") await contractingApi.materialIssues.post(it.id);
+      else await contractingApi.materialIssues.reverse(it.id);
+      await refresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "تعذّر تنفيذ الإجراء");
+    } finally {
+      setBusyId(null);
+      setBusyAction(null);
+    }
+  };
+
+  const remove = async (it: MaterialIssue) => {
+    if (!window.confirm(`حذف الصرفية ${it.number ?? it.id}؟`)) return;
+    try {
+      await contractingApi.materialIssues.remove(it.id);
+      await refresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "تعذّر حذف الصرفية");
+    }
+  };
+
+  const busy = (id: number, action: string) => busyId === id && busyAction === action;
+
+  return (
+    <div>
+      <PageHeader title="صرفيات المواد" subtitle="صرف مواد من المخزون لمشروع — بتكلفة محرك الجرد المستمر" />
+
+      {canCreate && (
+        <Card title="صرفية مواد جديدة">
+          <form className="form-grid" onSubmit={submit}>
+            <label className="field">
+              <span>الفرع *</span>
+              <select value={branch} onChange={(e) => setBranch(e.target.value)} required>
+                <option value="">— اختر الفرع —</option>
+                {(branches.data ?? []).map((b) => (
+                  <option key={b.id} value={String(b.id)}>{b.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>المشروع *</span>
+              <select value={project} onChange={(e) => setProject(e.target.value)} required>
+                <option value="">— اختر المشروع —</option>
+                {(projects.data ?? []).map((p) => (
+                  <option key={p.id} value={String(p.id)}>{p.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>الصنف *</span>
+              <select value={product} onChange={(e) => setProduct(e.target.value)} required>
+                <option value="">— اختر الصنف —</option>
+                {(products.data ?? []).map((p) => (
+                  <option key={p.id} value={String(p.id)}>{p.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>الكمية *</span>
+              <input type="number" step="0.001" min="0" value={quantity} onChange={(e) => setQuantity(e.target.value)} required />
+            </label>
+            <label className="field">
+              <span>التاريخ *</span>
+              <input type="date" value={issueDate} onChange={(e) => setIssueDate(e.target.value)} required />
+            </label>
+            <label className="field">
+              <span>ملاحظات</span>
+              <input value={notes} onChange={(e) => setNotes(e.target.value)} />
+            </label>
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={saving}>
+                {saving ? "جارٍ الحفظ…" : "تسجيل الصرفية (مسودة)"}
+              </button>
+            </div>
+          </form>
+          <ErrorBox message={formError} />
+          <p className="muted small">تكلفة الوحدة والإجمالي تُحسب من المخزون عند الترحيل — لا تُدخل يدويًا.</p>
+        </Card>
+      )}
+
+      <Card title="قائمة صرفيات المواد">
+        <ErrorBox message={actionError} />
+        <form className="form-grid" onSubmit={(e) => { e.preventDefault(); void refresh(); }}>
+          <label className="field">
+            <span>المشروع</span>
+            <select value={projectFilter} onChange={(e) => setProjectFilter(e.target.value)}>
+              <option value="">— كل المشاريع —</option>
+              {(projects.data ?? []).map((p) => (
+                <option key={p.id} value={String(p.id)}>{p.name}</option>
+              ))}
+            </select>
+          </label>
+        </form>
+        {list.loading ? (
+          <Loading />
+        ) : list.error ? (
+          <ErrorBox message={list.error} />
+        ) : (list.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد صرفيات مواد بعد.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الرقم</th>
+                  <th>المشروع</th>
+                  <th>الصنف</th>
+                  <th>الكمية</th>
+                  <th>تكلفة الوحدة</th>
+                  <th>إجمالي التكلفة</th>
+                  <th>التاريخ</th>
+                  <th>الحالة</th>
+                  <th>إجراءات</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(list.data ?? []).map((it) => (
+                  <tr key={it.id}>
+                    <td>{it.number ?? "—"}</td>
+                    <td>{it.project_name ?? "—"}</td>
+                    <td>{it.product_name ?? it.product}</td>
+                    <td>{Number(it.quantity ?? 0)}</td>
+                    <td>{fmtMoney(it.unit_cost)}</td>
+                    <td>{fmtMoney(it.total_cost)}</td>
+                    <td>{it.issue_date}</td>
+                    <td><StatusPill status={it.status} labels={POSTED_STATUS_AR} /></td>
+                    <td>
+                      {it.status === "DRAFT" && canPost && (
+                        <button type="button" className="btn btn-sm btn-primary" disabled={busy(it.id, "post")} onClick={() => void act(it, "post")}>
+                          {busy(it.id, "post") ? "جارٍ…" : "ترحيل"}
+                        </button>
+                      )}{" "}
+                      {it.status === "POSTED" && canReverse && (
+                        <button type="button" className="btn btn-sm btn-outline-danger" disabled={busy(it.id, "reverse")} onClick={() => void act(it, "reverse")}>
+                          {busy(it.id, "reverse") ? "جارٍ…" : "عكس"}
+                        </button>
+                      )}{" "}
+                      {it.status === "DRAFT" && canDelete && (
+                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(it)}>
+                          حذف
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

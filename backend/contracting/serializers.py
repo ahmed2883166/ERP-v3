@@ -1,6 +1,11 @@
 from rest_framework import serializers
 
-from .models import BOQItem, Contract, ProgressBilling, Project, Subcontractor
+from .models import (
+    BillingCollection, BillingLine, BOQItem, Contract, DirectExpense,
+    MaterialIssue, ProgressBilling, Project, RetentionRelease,
+    Subcontractor, SubcontractorContract, SubcontractorContractLine,
+    SubcontractorPayment,
+)
 
 
 class ProjectSerializer(serializers.ModelSerializer):
@@ -22,7 +27,7 @@ class ContractSerializer(serializers.ModelSerializer):
         model = Contract
         fields = [
             "id", "company", "project", "project_name", "number", "title",
-            "amount", "start_date", "end_date", "status",
+            "amount", "retention_rate", "start_date", "end_date", "status",
         ]
         read_only_fields = ["company"]
 
@@ -40,19 +45,229 @@ class BOQItemSerializer(serializers.ModelSerializer):
 
 
 class SubcontractorSerializer(serializers.ModelSerializer):
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+
     class Meta:
         model = Subcontractor
-        fields = ["id", "company", "name", "phone", "specialty", "tax_number", "is_active"]
+        fields = [
+            "id", "company", "supplier", "supplier_name", "name", "phone",
+            "specialty", "tax_number", "is_active",
+        ]
         read_only_fields = ["company"]
+
+
+class SubcontractorContractLineSerializer(serializers.ModelSerializer):
+    total = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    boq_code = serializers.CharField(source="boq_item.code", read_only=True)
+
+    class Meta:
+        model = SubcontractorContractLine
+        fields = [
+            "id", "contract", "boq_item", "boq_code", "description", "unit",
+            "quantity", "unit_price", "total",
+        ]
+        extra_kwargs = {"contract": {"required": False}}
+
+
+class SubcontractorContractSerializer(serializers.ModelSerializer):
+    subcontractor_name = serializers.CharField(
+        source="subcontractor.name", read_only=True)
+    project_name = serializers.CharField(source="project.name", read_only=True)
+    lines = SubcontractorContractLineSerializer(many=True, required=False)
+    outstanding = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SubcontractorContract
+        fields = [
+            "id", "company", "subcontractor", "subcontractor_name", "project",
+            "project_name", "number", "title", "amount", "retention_rate",
+            "start_date", "end_date", "status", "lines", "outstanding",
+        ]
+        read_only_fields = ["company", "outstanding"]
+        extra_kwargs = {"number": {"required": False}}
+
+    def get_outstanding(self, obj):
+        from .services import subcontractor_outstanding
+
+        return str(subcontractor_outstanding(obj.company, obj))
+
+    def create(self, validated_data):
+        lines = validated_data.pop("lines", [])
+        contract = super().create(validated_data)
+        for line in lines:
+            SubcontractorContractLine.objects.create(contract=contract, **line)
+        return contract
+
+    def update(self, instance, validated_data):
+        lines = validated_data.pop("lines", None)
+        if lines is not None and \
+                instance.status != SubcontractorContract.Status.DRAFT:
+            raise serializers.ValidationError(
+                "لا يمكن تعديل بنود عقد غير مسودة."
+            )
+        contract = super().update(instance, validated_data)
+        if lines is not None:
+            contract.lines.all().delete()
+            for line in lines:
+                SubcontractorContractLine.objects.create(contract=contract, **line)
+        return contract
+
+
+class SubcontractorPaymentSerializer(serializers.ModelSerializer):
+    contract_number = serializers.CharField(source="contract.number", read_only=True)
+    subcontractor_name = serializers.CharField(
+        source="contract.subcontractor.name", read_only=True)
+    certified_amount = serializers.DecimalField(
+        max_digits=15, decimal_places=2, read_only=True)
+
+    class Meta:
+        model = SubcontractorPayment
+        fields = [
+            "id", "company", "branch", "contract", "contract_number",
+            "subcontractor_name", "treasury_account", "treasury_transaction",
+            "reversal_transaction", "number", "payment_date", "amount",
+            "retention_held", "certified_amount", "notes", "status",
+        ]
+        read_only_fields = [
+            "company", "treasury_transaction", "reversal_transaction",
+            "number", "status",
+        ]
+
+
+class BillingLineSerializer(serializers.ModelSerializer):
+    amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    boq_code = serializers.CharField(source="boq_item.code", read_only=True)
+    boq_description = serializers.CharField(
+        source="boq_item.description", read_only=True)
+
+    class Meta:
+        model = BillingLine
+        fields = [
+            "id", "billing", "boq_item", "boq_code", "boq_description",
+            "executed_quantity", "unit_price", "amount",
+        ]
+        extra_kwargs = {"billing": {"required": False}}
 
 
 class ProgressBillingSerializer(serializers.ModelSerializer):
     project_name = serializers.CharField(source="project.name", read_only=True)
+    contract_number = serializers.CharField(source="contract.number", read_only=True)
+    lines = BillingLineSerializer(many=True, required=False)
+    collected = serializers.SerializerMethodField()
+    outstanding = serializers.SerializerMethodField()
+    retention_remaining = serializers.SerializerMethodField()
 
     class Meta:
         model = ProgressBilling
         fields = [
-            "id", "company", "project", "project_name", "contract", "number",
-            "billing_date", "amount", "status",
+            "id", "company", "project", "project_name", "contract",
+            "contract_number", "number", "billing_date", "retention_rate",
+            "amount", "retention_amount", "net_amount", "journal_entry",
+            "status", "lines", "collected", "outstanding",
+            "retention_remaining",
         ]
-        read_only_fields = ["company"]
+        read_only_fields = [
+            "company", "amount", "retention_amount", "net_amount",
+            "journal_entry", "status", "collected", "outstanding",
+            "retention_remaining",
+        ]
+        extra_kwargs = {"number": {"required": False}}
+
+    def get_collected(self, obj):
+        from .services import billing_collected
+
+        return str(billing_collected(obj))
+
+    def get_outstanding(self, obj):
+        from .services import billing_outstanding
+
+        return str(billing_outstanding(obj))
+
+    def get_retention_remaining(self, obj):
+        from .services import retention_remaining
+
+        return str(retention_remaining(obj))
+
+    def create(self, validated_data):
+        lines = validated_data.pop("lines", [])
+        billing = super().create(validated_data)
+        for line in lines:
+            BillingLine.objects.create(billing=billing, **line)
+        return billing
+
+    def update(self, instance, validated_data):
+        lines = validated_data.pop("lines", None)
+        if lines is not None and \
+                instance.status != ProgressBilling.Status.DRAFT:
+            raise serializers.ValidationError(
+                "لا يمكن تعديل سطور مستخلص غير مسودة."
+            )
+        billing = super().update(instance, validated_data)
+        if lines is not None:
+            billing.lines.all().delete()
+            for line in lines:
+                BillingLine.objects.create(billing=billing, **line)
+        return billing
+
+
+class BillingCollectionSerializer(serializers.ModelSerializer):
+    billing_number = serializers.CharField(source="billing.number", read_only=True)
+
+    class Meta:
+        model = BillingCollection
+        fields = [
+            "id", "company", "branch", "billing", "billing_number",
+            "treasury_account", "treasury_transaction", "reversal_transaction",
+            "number", "collection_date", "amount", "notes", "status",
+        ]
+        read_only_fields = [
+            "company", "treasury_transaction", "reversal_transaction",
+            "number", "status",
+        ]
+
+
+class RetentionReleaseSerializer(serializers.ModelSerializer):
+    billing_number = serializers.CharField(source="billing.number", read_only=True)
+
+    class Meta:
+        model = RetentionRelease
+        fields = [
+            "id", "company", "billing", "billing_number", "release_date",
+            "amount", "journal_entry", "status",
+        ]
+        read_only_fields = ["company", "journal_entry", "status"]
+        extra_kwargs = {"release_date": {"required": False}}
+
+
+class MaterialIssueSerializer(serializers.ModelSerializer):
+    project_name = serializers.CharField(source="project.name", read_only=True)
+    product_name = serializers.CharField(source="product.name", read_only=True)
+
+    class Meta:
+        model = MaterialIssue
+        fields = [
+            "id", "company", "branch", "project", "project_name", "product",
+            "product_name", "quantity", "unit_cost", "total_cost",
+            "issue_date", "journal_entry", "number", "notes", "status",
+        ]
+        read_only_fields = [
+            "company", "unit_cost", "total_cost", "journal_entry", "number",
+            "status",
+        ]
+        extra_kwargs = {"number": {"required": False}}
+
+
+class DirectExpenseSerializer(serializers.ModelSerializer):
+    project_name = serializers.CharField(source="project.name", read_only=True)
+
+    class Meta:
+        model = DirectExpense
+        fields = [
+            "id", "company", "branch", "project", "project_name",
+            "treasury_account", "treasury_transaction", "reversal_transaction",
+            "description", "amount", "expense_date", "number", "notes", "status",
+        ]
+        read_only_fields = [
+            "company", "treasury_transaction", "reversal_transaction",
+            "number", "status",
+        ]

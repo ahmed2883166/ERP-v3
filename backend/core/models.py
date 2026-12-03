@@ -65,6 +65,17 @@ class Company(models.Model):
     transfer_counter = models.PositiveIntegerField("عدّاد تحويلات المخزون", default=0)
     adjustment_counter = models.PositiveIntegerField("عدّاد تسويات المخزون", default=0)
     receipt_counter = models.PositiveIntegerField("عدّاد إيصالات العملاء", default=0)
+    billing_counter = models.PositiveIntegerField("عدّاد المستخلصات", default=0)
+    subcontractor_contract_counter = models.PositiveIntegerField(
+        "عدّاد عقود مقاولي الباطن", default=0)
+    subcontractor_payment_counter = models.PositiveIntegerField(
+        "عدّاد مدفوعات مقاولي الباطن", default=0)
+    material_issue_counter = models.PositiveIntegerField(
+        "عدّاد صرفيات مواد المشاريع", default=0)
+    direct_expense_counter = models.PositiveIntegerField(
+        "عدّاد مصروفات المشاريع المباشرة", default=0)
+    billing_collection_counter = models.PositiveIntegerField(
+        "عدّاد تحصيلات المستخلصات", default=0)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
     class Meta:

@@ -1,0 +1,10 @@
+export { default as ProjectsPage } from "./Projects";
+export { default as ContractsPage } from "./Contracts";
+export { default as BoqPage } from "./Boq";
+export { default as SubcontractorsPage } from "./Subcontractors";
+export { default as SubContractsPage } from "./SubContracts";
+export { default as SubPaymentsPage } from "./SubPayments";
+export { default as BillingsPage } from "./Billings";
+export { default as MaterialIssuesPage } from "./MaterialIssues";
+export { default as ExpensesPage } from "./Expenses";
+export { default as CostReportPage } from "./CostReport";

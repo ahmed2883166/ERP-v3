@@ -1,0 +1,402 @@
+import { useState, type FormEvent } from "react";
+import {
+  contractingApi,
+  fmtMoney,
+  type BoqItem,
+  type SubcontractorContract,
+  type SubcontractorContractLine,
+} from "../../api";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import {
+  CONTRACT_STATUS_AR,
+  StatusPill,
+  today,
+  useContractingLookups,
+} from "./shared";
+
+interface LineDraft {
+  boq_item: string;
+  description: string;
+  unit: string;
+  quantity: number;
+  unit_price: number;
+}
+
+const EMPTY_LINE: LineDraft = {
+  boq_item: "",
+  description: "",
+  unit: "م",
+  quantity: 1,
+  unit_price: 0,
+};
+
+interface ContractForm {
+  subcontractor: string;
+  project: string;
+  number: string;
+  title: string;
+  amount: string;
+  retention_rate: string;
+  start_date: string;
+  end_date: string;
+  status: string;
+}
+
+const EMPTY_FORM: ContractForm = {
+  subcontractor: "",
+  project: "",
+  number: "",
+  title: "",
+  amount: "",
+  retention_rate: "5",
+  start_date: today(),
+  end_date: "",
+  status: "DRAFT",
+};
+
+function lineTotal(l: LineDraft): number {
+  return Number(l.quantity || 0) * Number(l.unit_price || 0);
+}
+
+export default function SubContractsPage() {
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("contracting:create");
+  const canEdit = hasPerm("contracting:edit");
+  const canDelete = hasPerm("contracting:delete");
+  const { companyId, projects, subcontractors } = useContractingLookups();
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState<SubcontractorContract | null>(null);
+  const [form, setForm] = useState<ContractForm>(EMPTY_FORM);
+  const [lines, setLines] = useState<LineDraft[]>([EMPTY_LINE]);
+  const [projectFilter, setProjectFilter] = useState("");
+
+  const list = useLoad<SubcontractorContract[]>(
+    () =>
+      contractingApi.subContracts.list(companyId ?? 0, {
+        project: projectFilter ? Number(projectFilter) : undefined,
+      }),
+    [companyId, projectFilter],
+  );
+
+  const boqItems = useLoad<BoqItem[]>(
+    () =>
+      form.project
+        ? contractingApi.boqItems.list(companyId ?? 0, { project: Number(form.project) })
+        : Promise.resolve([] as BoqItem[]),
+    [companyId, form.project],
+  );
+
+  const refresh = async () => {
+    list.setData(
+      await contractingApi.subContracts.list(companyId ?? 0, {
+        project: projectFilter ? Number(projectFilter) : undefined,
+      }),
+    );
+  };
+
+  const setF = <K extends keyof ContractForm>(key: K, value: ContractForm[K]) =>
+    setForm((prev) => ({ ...prev, [key]: value }));
+
+  const setLine = (i: number, patch: Partial<LineDraft>) =>
+    setLines(lines.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
+
+  const pickBoq = (i: number, boqId: string) => {
+    const item = (boqItems.data ?? []).find((b) => String(b.id) === boqId);
+    setLine(i, {
+      boq_item: boqId,
+      description: item ? `${item.code} — ${item.description}` : lines[i].description,
+      unit: item ? item.unit : lines[i].unit,
+      unit_price: item ? Number(item.unit_price) : lines[i].unit_price,
+    });
+  };
+
+  const linesTotal = lines.reduce((s, l) => s + lineTotal(l), 0);
+
+  const startCreate = () => {
+    setEditing(null);
+    setForm(EMPTY_FORM);
+    setLines([EMPTY_LINE]);
+    setFormError(null);
+  };
+
+  const startEdit = (c: SubcontractorContract) => {
+    setEditing(c);
+    setForm({
+      subcontractor: String(c.subcontractor),
+      project: String(c.project),
+      number: c.number,
+      title: c.title,
+      amount: String(c.amount ?? 0),
+      retention_rate: String(c.retention_rate ?? 5),
+      start_date: c.start_date ?? "",
+      end_date: c.end_date ?? "",
+      status: c.status ?? "DRAFT",
+    });
+    setLines(
+      (c.lines ?? []).length > 0
+        ? (c.lines ?? []).map((l: SubcontractorContractLine) => ({
+            boq_item: l.boq_item ? String(l.boq_item) : "",
+            description: l.description,
+            unit: l.unit,
+            quantity: Number(l.quantity ?? 0),
+            unit_price: Number(l.unit_price ?? 0),
+          }))
+        : [EMPTY_LINE],
+    );
+    setFormError(null);
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId) return;
+    setFormError(null);
+    setSaving(true);
+    try {
+      const payloadLines = lines
+        .filter((l) => l.description.trim() !== "")
+        .map((l) => ({
+          boq_item: l.boq_item ? Number(l.boq_item) : null,
+          description: l.description,
+          unit: l.unit || "م",
+          quantity: Number(l.quantity || 0),
+          unit_price: Number(l.unit_price || 0),
+        }));
+      const body = {
+        subcontractor: Number(form.subcontractor),
+        project: Number(form.project),
+        number: form.number || undefined,
+        title: form.title,
+        amount: Number(form.amount || linesTotal),
+        retention_rate: Number(form.retention_rate || 0),
+        start_date: form.start_date || null,
+        end_date: form.end_date || null,
+        status: form.status,
+        lines: payloadLines,
+      };
+      if (editing) await contractingApi.subContracts.update(editing.id, body);
+      else await contractingApi.subContracts.create(body);
+      setForm(EMPTY_FORM);
+      setLines([EMPTY_LINE]);
+      setEditing(null);
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر حفظ العقد");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const remove = async (c: SubcontractorContract) => {
+    if (!window.confirm(`حذف العقد ${c.number} — ${c.title}؟`)) return;
+    try {
+      await contractingApi.subContracts.remove(c.id);
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر حذف العقد");
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader title="عقود مقاولي الباطن" subtitle="عقود مقاولي الباطن — البنود والمبالغ والمستحق المتبقي" />
+
+      {(canCreate || canEdit) && (
+        <Card title={editing ? `تعديل العقد ${editing.number}` : "إضافة عقد مقاول باطن"}>
+          <form className="form-grid" onSubmit={submit}>
+            <label className="field">
+              <span>مقاول الباطن *</span>
+              <select value={form.subcontractor} onChange={(e) => setF("subcontractor", e.target.value)} required>
+                <option value="">— اختر مقاول الباطن —</option>
+                {(subcontractors.data ?? []).map((s) => (
+                  <option key={s.id} value={String(s.id)}>{s.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>المشروع *</span>
+              <select value={form.project} onChange={(e) => setF("project", e.target.value)} required>
+                <option value="">— اختر المشروع —</option>
+                {(projects.data ?? []).map((p) => (
+                  <option key={p.id} value={String(p.id)}>{p.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>رقم العقد (فارغ = تلقائي)</span>
+              <input value={form.number} onChange={(e) => setF("number", e.target.value)} />
+            </label>
+            <label className="field">
+              <span>عنوان العقد *</span>
+              <input value={form.title} onChange={(e) => setF("title", e.target.value)} required />
+            </label>
+            <label className="field">
+              <span>قيمة العقد (فارغ = مجموع البنود)</span>
+              <input type="number" step="0.01" min="0" value={form.amount} onChange={(e) => setF("amount", e.target.value)} />
+            </label>
+            <label className="field">
+              <span>نسبة محجوز الضمان %</span>
+              <input type="number" step="0.01" min="0" max="100" value={form.retention_rate} onChange={(e) => setF("retention_rate", e.target.value)} />
+            </label>
+            <label className="field">
+              <span>تاريخ البداية</span>
+              <input type="date" value={form.start_date} onChange={(e) => setF("start_date", e.target.value)} />
+            </label>
+            <label className="field">
+              <span>تاريخ النهاية</span>
+              <input type="date" value={form.end_date} onChange={(e) => setF("end_date", e.target.value)} />
+            </label>
+            <label className="field">
+              <span>الحالة *</span>
+              <select value={form.status} onChange={(e) => setF("status", e.target.value)}>
+                {Object.entries(CONTRACT_STATUS_AR).map(([v, l]) => (
+                  <option key={v} value={v}>{l}</option>
+                ))}
+              </select>
+            </label>
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={saving}>
+                {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ العقد"}
+              </button>
+              {editing && (
+                <button type="button" className="btn btn-outline-secondary" onClick={startCreate}>
+                  إلغاء التعديل
+                </button>
+              )}
+            </div>
+          </form>
+
+          <h3 className="card-subtitle">بنود العقد</h3>
+          <div>
+            {lines.map((l, i) => (
+              <div key={i} className="line-row">
+                <select value={l.boq_item} onChange={(e) => pickBoq(i, e.target.value)}>
+                  <option value="">— بند مقايسة (اختياري) —</option>
+                  {(boqItems.data ?? []).map((b) => (
+                    <option key={b.id} value={String(b.id)}>
+                      {b.code} — {b.description}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  placeholder="البيان"
+                  value={l.description}
+                  onChange={(e) => setLine(i, { description: e.target.value })}
+                />
+                <input
+                  placeholder="الوحدة"
+                  value={l.unit}
+                  onChange={(e) => setLine(i, { unit: e.target.value })}
+                />
+                <input
+                  type="number"
+                  min="0"
+                  step="0.001"
+                  placeholder="الكمية"
+                  value={l.quantity}
+                  onChange={(e) => setLine(i, { quantity: Number(e.target.value) })}
+                />
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  placeholder="سعر الوحدة"
+                  value={l.unit_price}
+                  onChange={(e) => setLine(i, { unit_price: Number(e.target.value) })}
+                />
+                <span className="line-total">{fmtMoney(lineTotal(l))}</span>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-secondary"
+                  onClick={() => setLines(lines.filter((_, idx) => idx !== i))}
+                  disabled={lines.length === 1}
+                >
+                  حذف
+                </button>
+              </div>
+            ))}
+            <button
+              type="button"
+              className="btn btn-outline-secondary"
+              onClick={() => setLines([...lines, EMPTY_LINE])}
+            >
+              + إضافة سطر
+            </button>
+            <div className="total-bar">
+              إجمالي البنود: <strong>{fmtMoney(linesTotal)}</strong>
+            </div>
+          </div>
+          <ErrorBox message={formError} />
+          {editing && editing.status !== "DRAFT" && (
+            <p className="muted small">العقد ليس مسودة — لا يمكن تعديل بنوده من الخادم.</p>
+          )}
+        </Card>
+      )}
+
+      <Card title="قائمة عقود مقاولي الباطن">
+        <form className="form-grid" onSubmit={(e) => { e.preventDefault(); void refresh(); }}>
+          <label className="field">
+            <span>المشروع</span>
+            <select value={projectFilter} onChange={(e) => setProjectFilter(e.target.value)}>
+              <option value="">— كل المشاريع —</option>
+              {(projects.data ?? []).map((p) => (
+                <option key={p.id} value={String(p.id)}>{p.name}</option>
+              ))}
+            </select>
+          </label>
+        </form>
+        {list.loading ? (
+          <Loading />
+        ) : list.error ? (
+          <ErrorBox message={list.error} />
+        ) : (list.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد عقود مقاولي باطن بعد.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الرقم</th>
+                  <th>العنوان</th>
+                  <th>مقاول الباطن</th>
+                  <th>المشروع</th>
+                  <th>القيمة</th>
+                  <th>المستحق المتبقي</th>
+                  <th>الحالة</th>
+                  <th>إجراءات</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(list.data ?? []).map((c) => (
+                  <tr key={c.id}>
+                    <td>{c.number}</td>
+                    <td>{c.title}</td>
+                    <td>{c.subcontractor_name ?? "—"}</td>
+                    <td>{c.project_name ?? "—"}</td>
+                    <td>{fmtMoney(c.amount)}</td>
+                    <td>{fmtMoney(c.outstanding)}</td>
+                    <td><StatusPill status={c.status} labels={CONTRACT_STATUS_AR} /></td>
+                    <td>
+                      {canEdit && (
+                        <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => startEdit(c)}>
+                          تعديل
+                        </button>
+                      )}{" "}
+                      {canDelete && (
+                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(c)}>
+                          حذف
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

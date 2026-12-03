@@ -1140,3 +1140,359 @@ export function fmtMoney(n: number | string | null | undefined): string {
 export function fmtDate(d: string | null | undefined): string {
   return d ?? "—";
 }
+
+// ---------- Contracting (Phase 4) ----------
+
+export interface ContractingProject {
+  id: number;
+  company?: number;
+  name: string;
+  client?: number | null;
+  client_name?: string;
+  location?: string;
+  start_date?: string | null;
+  end_date?: string | null;
+  budget: number;
+  status?: string;
+}
+
+export interface ContractingContract {
+  id: number;
+  company?: number;
+  project: number;
+  project_name?: string;
+  number: string;
+  title: string;
+  amount: number;
+  retention_rate: number;
+  start_date?: string | null;
+  end_date?: string | null;
+  status?: string;
+}
+
+export interface BoqItem {
+  id: number;
+  company?: number;
+  project: number;
+  code: string;
+  description: string;
+  unit: string;
+  quantity: number;
+  unit_price: number;
+  total?: number;
+}
+
+export interface Subcontractor {
+  id: number;
+  company?: number;
+  supplier?: number | null;
+  supplier_name?: string;
+  name: string;
+  phone?: string;
+  specialty?: string;
+  tax_number?: string;
+  is_active?: boolean;
+}
+
+export interface SubcontractorContractLine {
+  id?: number;
+  contract?: number;
+  boq_item?: number | null;
+  boq_code?: string;
+  description: string;
+  unit: string;
+  quantity: number;
+  unit_price: number;
+  total?: number;
+}
+
+export interface SubcontractorContract {
+  id: number;
+  company?: number;
+  subcontractor: number;
+  subcontractor_name?: string;
+  project: number;
+  project_name?: string;
+  number: string;
+  title: string;
+  amount: number;
+  retention_rate: number;
+  start_date?: string | null;
+  end_date?: string | null;
+  status?: string;
+  lines?: SubcontractorContractLine[];
+  outstanding?: number | string;
+}
+
+export interface SubcontractorPayment {
+  id: number;
+  company?: number;
+  branch: number;
+  contract: number;
+  contract_number?: string;
+  subcontractor_name?: string;
+  treasury_account: number;
+  number?: string;
+  payment_date: string;
+  amount: number;
+  retention_held: number;
+  certified_amount?: number;
+  notes?: string;
+  status?: string;
+}
+
+export interface BillingLine {
+  id?: number;
+  billing?: number;
+  boq_item: number;
+  boq_code?: string;
+  boq_description?: string;
+  executed_quantity: number;
+  unit_price: number;
+  amount?: number;
+}
+
+export interface ProgressBilling {
+  id: number;
+  company?: number;
+  project: number;
+  project_name?: string;
+  contract?: number | null;
+  contract_number?: string;
+  number: string;
+  billing_date: string;
+  retention_rate: number;
+  amount: number;
+  retention_amount: number;
+  net_amount: number;
+  status?: string;
+  lines?: BillingLine[];
+  collected?: number | string;
+  outstanding?: number | string;
+  retention_remaining?: number | string;
+}
+
+export interface BillingCollection {
+  id: number;
+  company?: number;
+  branch: number;
+  billing: number;
+  billing_number?: string;
+  treasury_account: number;
+  number?: string;
+  collection_date: string;
+  amount: number;
+  notes?: string;
+  status?: string;
+}
+
+export interface RetentionRelease {
+  id: number;
+  company?: number;
+  billing: number;
+  billing_number?: string;
+  release_date: string;
+  amount: number;
+  status?: string;
+}
+
+export interface MaterialIssue {
+  id: number;
+  company?: number;
+  branch: number;
+  project: number;
+  project_name?: string;
+  product: number;
+  product_name?: string;
+  quantity: number;
+  unit_cost?: number;
+  total_cost?: number;
+  issue_date: string;
+  number?: string;
+  notes?: string;
+  status?: string;
+}
+
+export interface DirectExpense {
+  id: number;
+  company?: number;
+  branch: number;
+  project: number;
+  project_name?: string;
+  treasury_account: number;
+  description: string;
+  amount: number;
+  expense_date: string;
+  number?: string;
+  notes?: string;
+  status?: string;
+}
+
+export interface ProjectCostReport {
+  project_id: number;
+  project_name: string;
+  budget: number;
+  contract_value: number;
+  revenue: number;
+  billed_pct: number;
+  retention_held: number;
+  retention_released: number;
+  retention_remaining: number;
+  collectible: number;
+  collected: number;
+  outstanding: number;
+  materials_cost: number;
+  direct_expenses: number;
+  subcontractor_cost: number;
+  total_cost: number;
+  gross_profit: number;
+  margin_pct: number;
+  budget_variance: number;
+}
+
+export const contractingApi = {
+  projects: {
+    list: (company: number) =>
+      apiGet<ContractingProject[]>(`/contracting/projects/${qs({ company })}`),
+    get: (id: number) => apiGet<ContractingProject>(`/contracting/projects/${id}/`),
+    create: (body: unknown) => apiPost<ContractingProject>("/contracting/projects/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<ContractingProject>(`/contracting/projects/${id}/`, body),
+    remove: (id: number) => apiDelete(`/contracting/projects/${id}/`),
+    costReport: (id: number) =>
+      apiGet<ProjectCostReport>(`/contracting/projects/${id}/cost_report/`),
+  },
+  contracts: {
+    list: (company: number, opts?: { project?: number }) =>
+      apiGet<ContractingContract[]>(
+        `/contracting/contracts/${qs({ company, project: opts?.project })}`,
+      ),
+    get: (id: number) => apiGet<ContractingContract>(`/contracting/contracts/${id}/`),
+    create: (body: unknown) => apiPost<ContractingContract>("/contracting/contracts/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<ContractingContract>(`/contracting/contracts/${id}/`, body),
+    remove: (id: number) => apiDelete(`/contracting/contracts/${id}/`),
+  },
+  boqItems: {
+    list: (company: number, opts?: { project?: number }) =>
+      apiGet<BoqItem[]>(
+        `/contracting/boq-items/${qs({ company, project: opts?.project })}`,
+      ),
+    create: (body: unknown) => apiPost<BoqItem>("/contracting/boq-items/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<BoqItem>(`/contracting/boq-items/${id}/`, body),
+    remove: (id: number) => apiDelete(`/contracting/boq-items/${id}/`),
+  },
+  subcontractors: {
+    list: (company: number) =>
+      apiGet<Subcontractor[]>(`/contracting/subcontractors/${qs({ company })}`),
+    create: (body: unknown) => apiPost<Subcontractor>("/contracting/subcontractors/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<Subcontractor>(`/contracting/subcontractors/${id}/`, body),
+    remove: (id: number) => apiDelete(`/contracting/subcontractors/${id}/`),
+  },
+  subContracts: {
+    list: (company: number, opts?: { project?: number }) =>
+      apiGet<SubcontractorContract[]>(
+        `/contracting/subcontractor-contracts/${qs({ company, project: opts?.project })}`,
+      ),
+    get: (id: number) =>
+      apiGet<SubcontractorContract>(`/contracting/subcontractor-contracts/${id}/`),
+    create: (body: unknown) =>
+      apiPost<SubcontractorContract>("/contracting/subcontractor-contracts/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<SubcontractorContract>(`/contracting/subcontractor-contracts/${id}/`, body),
+    remove: (id: number) => apiDelete(`/contracting/subcontractor-contracts/${id}/`),
+  },
+  subContractLines: {
+    list: (contract: number) =>
+      apiGet<SubcontractorContractLine[]>(
+        `/contracting/subcontractor-contract-lines/${qs({ contract })}`,
+      ),
+    create: (body: unknown) =>
+      apiPost<SubcontractorContractLine>("/contracting/subcontractor-contract-lines/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<SubcontractorContractLine>(`/contracting/subcontractor-contract-lines/${id}/`, body),
+    remove: (id: number) => apiDelete(`/contracting/subcontractor-contract-lines/${id}/`),
+  },
+  subPayments: {
+    list: (company: number, opts?: { contract?: number }) =>
+      apiGet<SubcontractorPayment[]>(
+        `/contracting/subcontractor-payments/${qs({ company, contract: opts?.contract })}`,
+      ),
+    create: (body: unknown) =>
+      apiPost<SubcontractorPayment>("/contracting/subcontractor-payments/", body),
+    reverse: (id: number) =>
+      apiPostNoBody<SubcontractorPayment>(`/contracting/subcontractor-payments/${id}/reverse/`),
+  },
+  billings: {
+    list: (company: number, opts?: { project?: number }) =>
+      apiGet<ProgressBilling[]>(
+        `/contracting/billings/${qs({ company, project: opts?.project })}`,
+      ),
+    get: (id: number) => apiGet<ProgressBilling>(`/contracting/billings/${id}/`),
+    create: (body: unknown) => apiPost<ProgressBilling>("/contracting/billings/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<ProgressBilling>(`/contracting/billings/${id}/`, body),
+    remove: (id: number) => apiDelete(`/contracting/billings/${id}/`),
+    submit: (id: number) =>
+      apiPostNoBody<ProgressBilling>(`/contracting/billings/${id}/submit/`),
+    approve: (id: number) =>
+      apiPostNoBody<ProgressBilling>(`/contracting/billings/${id}/approve/`),
+    reverse: (id: number) =>
+      apiPostNoBody<ProgressBilling>(`/contracting/billings/${id}/reverse/`),
+    collect: (id: number, body: {
+      branch: number; treasury_account: number; collection_date: string;
+      amount: number; notes?: string;
+    }) => apiPost<BillingCollection>(`/contracting/billings/${id}/collect/`, body),
+    release: (id: number, body: { amount: number; release_date?: string }) =>
+      apiPost<RetentionRelease>(`/contracting/billings/${id}/release/`, body),
+  },
+  billingLines: {
+    list: (billing: number) =>
+      apiGet<BillingLine[]>(`/contracting/billing-lines/${qs({ billing })}`),
+    create: (body: unknown) => apiPost<BillingLine>("/contracting/billing-lines/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<BillingLine>(`/contracting/billing-lines/${id}/`, body),
+    remove: (id: number) => apiDelete(`/contracting/billing-lines/${id}/`),
+  },
+  billingCollections: {
+    list: (company: number, opts?: { billing?: number }) =>
+      apiGet<BillingCollection[]>(
+        `/contracting/billing-collections/${qs({ company, billing: opts?.billing })}`,
+      ),
+    create: (body: unknown) =>
+      apiPost<BillingCollection>("/contracting/billing-collections/", body),
+    reverse: (id: number) =>
+      apiPostNoBody<BillingCollection>(`/contracting/billing-collections/${id}/reverse/`),
+  },
+  retentionReleases: {
+    list: (company: number, opts?: { billing?: number }) =>
+      apiGet<RetentionRelease[]>(
+        `/contracting/retention-releases/${qs({ company, billing: opts?.billing })}`,
+      ),
+    reverse: (id: number) =>
+      apiPostNoBody<RetentionRelease>(`/contracting/retention-releases/${id}/reverse/`),
+  },
+  materialIssues: {
+    list: (company: number, opts?: { project?: number }) =>
+      apiGet<MaterialIssue[]>(
+        `/contracting/material-issues/${qs({ company, project: opts?.project })}`,
+      ),
+    create: (body: unknown) => apiPost<MaterialIssue>("/contracting/material-issues/", body),
+    remove: (id: number) => apiDelete(`/contracting/material-issues/${id}/`),
+    post: (id: number) =>
+      apiPostNoBody<MaterialIssue>(`/contracting/material-issues/${id}/post/`),
+    reverse: (id: number) =>
+      apiPostNoBody<MaterialIssue>(`/contracting/material-issues/${id}/reverse/`),
+  },
+  directExpenses: {
+    list: (company: number, opts?: { project?: number }) =>
+      apiGet<DirectExpense[]>(
+        `/contracting/direct-expenses/${qs({ company, project: opts?.project })}`,
+      ),
+    create: (body: unknown) => apiPost<DirectExpense>("/contracting/direct-expenses/", body),
+    reverse: (id: number) =>
+      apiPostNoBody<DirectExpense>(`/contracting/direct-expenses/${id}/reverse/`),
+  },
+};

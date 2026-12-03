@@ -2,10 +2,18 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from .views import (
+    BillingCollectionViewSet,
+    BillingLineViewSet,
     BOQItemViewSet,
     ContractViewSet,
+    DirectExpenseViewSet,
+    MaterialIssueViewSet,
     ProgressBillingViewSet,
     ProjectViewSet,
+    RetentionReleaseViewSet,
+    SubcontractorContractLineViewSet,
+    SubcontractorContractViewSet,
+    SubcontractorPaymentViewSet,
     SubcontractorViewSet,
 )
 
@@ -14,6 +22,22 @@ router.register("projects", ProjectViewSet, basename="project")
 router.register("contracts", ContractViewSet, basename="contract")
 router.register("boq-items", BOQItemViewSet, basename="boq-item")
 router.register("subcontractors", SubcontractorViewSet, basename="subcontractor")
+router.register(
+    "subcontractor-contracts", SubcontractorContractViewSet,
+    basename="subcontractor-contract")
+router.register(
+    "subcontractor-contract-lines", SubcontractorContractLineViewSet,
+    basename="subcontractor-contract-line")
+router.register(
+    "subcontractor-payments", SubcontractorPaymentViewSet,
+    basename="subcontractor-payment")
 router.register("billings", ProgressBillingViewSet, basename="billing")
+router.register("billing-lines", BillingLineViewSet, basename="billing-line")
+router.register(
+    "billing-collections", BillingCollectionViewSet, basename="billing-collection")
+router.register(
+    "retention-releases", RetentionReleaseViewSet, basename="retention-release")
+router.register("material-issues", MaterialIssueViewSet, basename="material-issue")
+router.register("direct-expenses", DirectExpenseViewSet, basename="direct-expense")
 
 urlpatterns = [path("", include(router.urls))]

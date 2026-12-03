@@ -1,7 +1,26 @@
-"""نماذج المقاولات (المرحلة 1: بيانات أساسية — التدفقات الكاملة في المرحلة 2)."""
+"""نماذج المقاولات — التدفقات الكاملة (المرحلة 4).
+
+التصميم المحاسبي:
+  - المستخلص: عند الاعتماد يرحّل قيدًا — مدين: العملاء (1100) بالصافي
+    + محجوز ضمان مستخلصات (1310) بالمحجوز / دائن: إيرادات عقود (4300)
+    بالإجمالي. التحصيل يقبض الصافي فقط، والمحجوز يُفرَج عنه عند التسليم
+    (مدين 1100 / دائن 1310) ثم يُحصَّل كأي ذمة عميل.
+  - صرف مواد لمشروع: من المخزون بتكلفة محرك الجرد المستمر (FIFO/متوسط/
+    معياري) — مدين: تكاليف المشاريع (6300) / دائن: المخزون (1200).
+  - مصروف مباشر: صرف خزينة مقابل تكاليف المشاريع (6300).
+  - مدفوعات مقاولي الباطن: صرف خزينة مقابل تكاليف المشاريع (6300)؛
+    والمحجوز منهم يُسجَّل مدين 6300 / دائن محجوز ضمان مقاولي الباطن (2300).
+    لا يُستخدم حساب الموردين (2000) لأن الاعتماد لا ينشئ ذمة دائنة سابقة.
+  - العكس دائمًا بقيد عكسي أو بحركة خزينة عكسية — لا حذف صامت أبدًا.
+"""
 from decimal import Decimal
 
+from django.conf import settings
 from django.db import models
+from django.utils import timezone
+
+MONEY = {"max_digits": 15, "decimal_places": 2}
+QTY = {"max_digits": 12, "decimal_places": 3}
 
 
 class Project(models.Model):
@@ -64,6 +83,10 @@ class Contract(models.Model):
     amount = models.DecimalField(
         "قيمة العقد", max_digits=15, decimal_places=2, default=Decimal("0")
     )
+    retention_rate = models.DecimalField(
+        "نسبة محجوز الضمان %", max_digits=5, decimal_places=2,
+        default=Decimal("5.00"),
+    )
     start_date = models.DateField("تاريخ البداية", null=True, blank=True)
     end_date = models.DateField("تاريخ النهاية", null=True, blank=True)
     status = models.CharField(
@@ -122,6 +145,10 @@ class Subcontractor(models.Model):
         "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
         related_name="subcontractors",
     )
+    supplier = models.ForeignKey(
+        "partners.Supplier", on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="المورّد المرتبط", related_name="subcontractors",
+    )
     name = models.CharField("الاسم", max_length=255)
     phone = models.CharField("الهاتف", max_length=32, blank=True)
     specialty = models.CharField("التخصص", max_length=255, blank=True)
@@ -137,14 +164,163 @@ class Subcontractor(models.Model):
         return self.name
 
 
+class SubcontractorContract(models.Model):
+    """عقد مقاول باطن — نطاقه بنود مقايسة من مشروع."""
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        ACTIVE = "ACTIVE", "ساري"
+        COMPLETED = "COMPLETED", "منتهي"
+        CANCELLED = "CANCELLED", "ملغى"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="subcontractor_contracts",
+    )
+    subcontractor = models.ForeignKey(
+        Subcontractor, on_delete=models.CASCADE, verbose_name="مقاول الباطن",
+        related_name="contracts",
+    )
+    project = models.ForeignKey(
+        Project, on_delete=models.CASCADE, verbose_name="المشروع",
+        related_name="subcontractor_contracts",
+    )
+    number = models.CharField("رقم العقد", max_length=64)
+    title = models.CharField("عنوان العقد", max_length=255)
+    amount = models.DecimalField(
+        "قيمة العقد", max_digits=15, decimal_places=2, default=Decimal("0")
+    )
+    retention_rate = models.DecimalField(
+        "نسبة محجوز الضمان %", max_digits=5, decimal_places=2,
+        default=Decimal("5.00"),
+    )
+    start_date = models.DateField("تاريخ البداية", null=True, blank=True)
+    end_date = models.DateField("تاريخ النهاية", null=True, blank=True)
+    status = models.CharField(
+        "الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "عقد مقاول باطن"
+        verbose_name_plural = "عقود مقاولي الباطن"
+        unique_together = [("company", "number")]
+        ordering = ["-id"]
+
+    def __str__(self):
+        return f"{self.number} — {self.title}"
+
+
+class SubcontractorContractLine(models.Model):
+    """بند في عقد مقاول باطن — مرتبط ببند مقايسة أو حر."""
+
+    contract = models.ForeignKey(
+        SubcontractorContract, on_delete=models.CASCADE, verbose_name="العقد",
+        related_name="lines",
+    )
+    boq_item = models.ForeignKey(
+        BOQItem, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="بند المقايسة", related_name="subcontractor_lines",
+    )
+    description = models.CharField("البيان", max_length=500)
+    unit = models.CharField("الوحدة", max_length=32, default="م")
+    quantity = models.DecimalField("الكمية", **QTY, default=Decimal("0"))
+    unit_price = models.DecimalField("سعر الوحدة", **MONEY, default=Decimal("0"))
+
+    class Meta:
+        verbose_name = "بند عقد مقاول باطن"
+        verbose_name_plural = "بنود عقود مقاولي الباطن"
+        ordering = ["contract", "id"]
+
+    @property
+    def total(self) -> Decimal:
+        return self.quantity * self.unit_price
+
+    def __str__(self):
+        return f"{self.description} — {self.total}"
+
+
+class SubcontractorPayment(models.Model):
+    """دفعة لمقاول باطن عبر الخزينة — تكلفة مشروع (6300) تُعترف بها عند الدفع."""
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّلة"
+        REVERSED = "REVERSED", "معكوسة"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="subcontractor_payments",
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع",
+        related_name="subcontractor_payments",
+    )
+    contract = models.ForeignKey(
+        SubcontractorContract, on_delete=models.CASCADE, verbose_name="العقد",
+        related_name="payments",
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount", on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة", related_name="subcontractor_payments",
+    )
+    treasury_transaction = models.ForeignKey(
+        "treasury.TreasuryTransaction", on_delete=models.SET_NULL,
+        null=True, blank=True, verbose_name="حركة الخزينة",
+        related_name="subcontractor_payments",
+    )
+    reversal_transaction = models.ForeignKey(
+        "treasury.TreasuryTransaction", on_delete=models.SET_NULL,
+        null=True, blank=True, verbose_name="حركة العكس",
+        related_name="subcontractor_payment_reversals",
+    )
+    number = models.CharField("رقم الدفعة", max_length=64)
+    payment_date = models.DateField("التاريخ")
+    amount = models.DecimalField("المبلغ المدفوع نقدًا", **MONEY)
+    retention_held = models.DecimalField(
+        "المحجوز من هذه الدفعة", **MONEY, default=Decimal("0")
+    )
+    notes = models.TextField("ملاحظات", blank=True)
+    status = models.CharField(
+        "الحالة", max_length=16, choices=Status.choices, default=Status.POSTED
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "دفعة مقاول باطن"
+        verbose_name_plural = "مدفوعات مقاولي الباطن"
+        unique_together = [("company", "number")]
+        ordering = ["-payment_date", "-id"]
+
+    @property
+    def certified_amount(self) -> Decimal:
+        """المبلغ المعتمَد في هذه الدفعة = النقدي + المحجوز."""
+        return self.amount + self.retention_held
+
+    def __str__(self):
+        return f"{self.number} — {self.amount}"
+
+
 class ProgressBilling(models.Model):
-    """مستخلص أعمال (فاتورة مرحلية) لمشروع."""
+    """مستخلص أعمال (فاتورة مرحلية) لمشروع.
+
+    amount = الإجمالي المنفَّذ (سعر البنود)، retention_amount = المحجوز،
+    net_amount = الصافي القابل للتحصيل فورًا.
+    """
 
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "مسودة"
         SUBMITTED = "SUBMITTED", "مقدَّم"
         APPROVED = "APPROVED", "معتمَد"
         PAID = "PAID", "مدفوع"
+        REVERSED = "REVERSED", "معكوس"
 
     company = models.ForeignKey(
         "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
@@ -160,12 +336,32 @@ class ProgressBilling(models.Model):
     )
     number = models.CharField("رقم المستخلص", max_length=64)
     billing_date = models.DateField("التاريخ")
+    retention_rate = models.DecimalField(
+        "نسبة محجوز الضمان %", max_digits=5, decimal_places=2,
+        default=Decimal("5.00"),
+    )
     amount = models.DecimalField(
-        "المبلغ", max_digits=15, decimal_places=2, default=Decimal("0")
+        "الإجمالي المنفَّذ", max_digits=15, decimal_places=2, default=Decimal("0")
+    )
+    retention_amount = models.DecimalField(
+        "المحجوز", max_digits=15, decimal_places=2, default=Decimal("0")
+    )
+    net_amount = models.DecimalField(
+        "الصافي القابل للتحصيل", max_digits=15, decimal_places=2,
+        default=Decimal("0")
+    )
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry", on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="القيد", related_name="progress_billing",
     )
     status = models.CharField(
         "الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT
     )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
     class Meta:
         verbose_name = "مستخلص"
@@ -175,3 +371,239 @@ class ProgressBilling(models.Model):
 
     def __str__(self):
         return f"{self.number} — {self.amount}"
+
+
+class BillingLine(models.Model):
+    """سطر مستخلص: كمية منفَّذة من بند مقايسة في هذا المستخلص."""
+
+    billing = models.ForeignKey(
+        ProgressBilling, on_delete=models.CASCADE, verbose_name="المستخلص",
+        related_name="lines",
+    )
+    boq_item = models.ForeignKey(
+        BOQItem, on_delete=models.PROTECT, verbose_name="بند المقايسة",
+        related_name="billing_lines",
+    )
+    executed_quantity = models.DecimalField("الكمية المنفَّذة", **QTY)
+    unit_price = models.DecimalField("سعر الوحدة", **MONEY)
+
+    class Meta:
+        verbose_name = "سطر مستخلص"
+        verbose_name_plural = "سطور المستخلصات"
+        ordering = ["billing", "id"]
+
+    @property
+    def amount(self) -> Decimal:
+        return self.executed_quantity * self.unit_price
+
+    def __str__(self):
+        return f"{self.boq_item.code} × {self.executed_quantity}"
+
+
+class BillingCollection(models.Model):
+    """تحصيل من مستخلص عبر الخزينة — مقابل ذمم العميل (1100)."""
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="billing_collections",
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع",
+        related_name="billing_collections",
+    )
+    billing = models.ForeignKey(
+        ProgressBilling, on_delete=models.CASCADE, verbose_name="المستخلص",
+        related_name="collections",
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount", on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة", related_name="billing_collections",
+    )
+    treasury_transaction = models.ForeignKey(
+        "treasury.TreasuryTransaction", on_delete=models.SET_NULL,
+        null=True, blank=True, verbose_name="حركة الخزينة",
+        related_name="billing_collections",
+    )
+    reversal_transaction = models.ForeignKey(
+        "treasury.TreasuryTransaction", on_delete=models.SET_NULL,
+        null=True, blank=True, verbose_name="حركة العكس",
+        related_name="billing_collection_reversals",
+    )
+    number = models.CharField("رقم التحصيل", max_length=64)
+    collection_date = models.DateField("التاريخ")
+    amount = models.DecimalField("المبلغ", **MONEY)
+    notes = models.TextField("ملاحظات", blank=True)
+    status = models.CharField(
+        "الحالة", max_length=16, choices=Status.choices, default=Status.POSTED
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تحصيل مستخلص"
+        verbose_name_plural = "تحصيلات المستخلصات"
+        unique_together = [("company", "number")]
+        ordering = ["-collection_date", "-id"]
+
+    def __str__(self):
+        return f"{self.number} — {self.amount}"
+
+
+class RetentionRelease(models.Model):
+    """إفراج عن محجوز ضمان مستخلص عند التسليم: مدين 1100 / دائن 1310."""
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="retention_releases",
+    )
+    billing = models.ForeignKey(
+        ProgressBilling, on_delete=models.CASCADE, verbose_name="المستخلص",
+        related_name="retention_releases",
+    )
+    release_date = models.DateField("التاريخ")
+    amount = models.DecimalField("المبلغ", **MONEY)
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry", on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="القيد", related_name="retention_release",
+    )
+    status = models.CharField(
+        "الحالة", max_length=16, choices=Status.choices, default=Status.POSTED
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "إفراج عن محجوز ضمان"
+        verbose_name_plural = "إفراجات محجوز الضمان"
+        ordering = ["-release_date", "-id"]
+
+    def __str__(self):
+        return f"إفراج {self.amount} — {self.billing.number}"
+
+
+class MaterialIssue(models.Model):
+    """صرف مواد من المخزون لمشروع — بتكلفة محرك الجرد المستمر."""
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="material_issues",
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع",
+        related_name="material_issues",
+    )
+    project = models.ForeignKey(
+        Project, on_delete=models.CASCADE, verbose_name="المشروع",
+        related_name="material_issues",
+    )
+    product = models.ForeignKey(
+        "retail.Product", on_delete=models.PROTECT, verbose_name="الصنف",
+        related_name="material_issues",
+    )
+    quantity = models.DecimalField("الكمية", **QTY)
+    unit_cost = models.DecimalField(
+        "تكلفة الوحدة", max_digits=15, decimal_places=4, default=Decimal("0")
+    )
+    total_cost = models.DecimalField(
+        "إجمالي التكلفة", max_digits=15, decimal_places=2, default=Decimal("0")
+    )
+    issue_date = models.DateField("التاريخ")
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry", on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="القيد", related_name="material_issue",
+    )
+    number = models.CharField("رقم الصرفية", max_length=64)
+    notes = models.TextField("ملاحظات", blank=True)
+    status = models.CharField(
+        "الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "صرفية مواد لمشروع"
+        verbose_name_plural = "صرفيات مواد المشاريع"
+        unique_together = [("company", "number")]
+        ordering = ["-issue_date", "-id"]
+
+    def __str__(self):
+        return f"{self.number} — {self.product.name} × {self.quantity}"
+
+
+class DirectExpense(models.Model):
+    """مصروف مباشر على مشروع — صرف خزينة مقابل تكاليف المشاريع (6300)."""
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="direct_expenses",
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع",
+        related_name="direct_expenses",
+    )
+    project = models.ForeignKey(
+        Project, on_delete=models.CASCADE, verbose_name="المشروع",
+        related_name="direct_expenses",
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount", on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة", related_name="direct_expenses",
+    )
+    treasury_transaction = models.ForeignKey(
+        "treasury.TreasuryTransaction", on_delete=models.SET_NULL,
+        null=True, blank=True, verbose_name="حركة الخزينة",
+        related_name="direct_expenses",
+    )
+    reversal_transaction = models.ForeignKey(
+        "treasury.TreasuryTransaction", on_delete=models.SET_NULL,
+        null=True, blank=True, verbose_name="حركة العكس",
+        related_name="direct_expense_reversals",
+    )
+    description = models.CharField("البيان", max_length=500)
+    amount = models.DecimalField("المبلغ", **MONEY)
+    expense_date = models.DateField("التاريخ")
+    number = models.CharField("رقم المصروف", max_length=64)
+    notes = models.TextField("ملاحظات", blank=True)
+    status = models.CharField(
+        "الحالة", max_length=16, choices=Status.choices, default=Status.POSTED
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "مصروف مباشر لمشروع"
+        verbose_name_plural = "مصروفات المشاريع المباشرة"
+        unique_together = [("company", "number")]
+        ordering = ["-expense_date", "-id"]
+
+    def __str__(self):
+        return f"{self.description} — {self.amount}"

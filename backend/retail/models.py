@@ -147,6 +147,7 @@ class StockMovement(models.Model):
         TRANSFER_OUT = "TRANSFER_OUT", "تحويل صادر"
         ADJUSTMENT_GAIN = "ADJUSTMENT_GAIN", "تسوية (زيادة)"
         ADJUSTMENT_LOSS = "ADJUSTMENT_LOSS", "تسوية (عجز)"
+        PROJECT_ISSUE = "PROJECT_ISSUE", "صرف لمشروع مقاولات"
         OPENING = "OPENING", "رصيد افتتاحي"
 
     company = models.ForeignKey(

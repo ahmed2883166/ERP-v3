@@ -1,0 +1,209 @@
+import { useState, type FormEvent } from "react";
+import {
+  contractingApi,
+  type Subcontractor,
+} from "../../api";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { useContractingLookups } from "./shared";
+
+interface SubForm {
+  name: string;
+  supplier: string;
+  phone: string;
+  specialty: string;
+  tax_number: string;
+  is_active: boolean;
+}
+
+const EMPTY_FORM: SubForm = {
+  name: "",
+  supplier: "",
+  phone: "",
+  specialty: "",
+  tax_number: "",
+  is_active: true,
+};
+
+export default function SubcontractorsPage() {
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("contracting:create");
+  const canEdit = hasPerm("contracting:edit");
+  const canDelete = hasPerm("contracting:delete");
+  const { companyId, suppliers } = useContractingLookups();
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState<Subcontractor | null>(null);
+  const [form, setForm] = useState<SubForm>(EMPTY_FORM);
+
+  const list = useLoad<Subcontractor[]>(
+    () => contractingApi.subcontractors.list(companyId ?? 0),
+    [companyId],
+  );
+
+  const refresh = async () => {
+    list.setData(await contractingApi.subcontractors.list(companyId ?? 0));
+  };
+
+  const setF = <K extends keyof SubForm>(key: K, value: SubForm[K]) =>
+    setForm((prev) => ({ ...prev, [key]: value }));
+
+  const startCreate = () => {
+    setEditing(null);
+    setForm(EMPTY_FORM);
+    setFormError(null);
+  };
+
+  const startEdit = (s: Subcontractor) => {
+    setEditing(s);
+    setForm({
+      name: s.name,
+      supplier: s.supplier ? String(s.supplier) : "",
+      phone: s.phone ?? "",
+      specialty: s.specialty ?? "",
+      tax_number: s.tax_number ?? "",
+      is_active: s.is_active ?? true,
+    });
+    setFormError(null);
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId) return;
+    setFormError(null);
+    setSaving(true);
+    try {
+      const body = {
+        name: form.name,
+        supplier: form.supplier ? Number(form.supplier) : null,
+        phone: form.phone || "",
+        specialty: form.specialty || "",
+        tax_number: form.tax_number || "",
+        is_active: form.is_active,
+      };
+      if (editing) await contractingApi.subcontractors.update(editing.id, body);
+      else await contractingApi.subcontractors.create(body);
+      setForm(EMPTY_FORM);
+      setEditing(null);
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر حفظ مقاول الباطن");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const remove = async (s: Subcontractor) => {
+    if (!window.confirm(`حذف مقاول الباطن ${s.name}؟`)) return;
+    try {
+      await contractingApi.subcontractors.remove(s.id);
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر حذف مقاول الباطن");
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader title="مقاولو الباطن" subtitle="سجل مقاولي الباطن — التخصص والهاتف والرقم الضريبي والمورّد المرتبط" />
+
+      {(canCreate || canEdit) && (
+        <Card title={editing ? `تعديل مقاول الباطن ${editing.name}` : "إضافة مقاول باطن"}>
+          <form className="form-grid" onSubmit={submit}>
+            <label className="field">
+              <span>الاسم *</span>
+              <input value={form.name} onChange={(e) => setF("name", e.target.value)} required />
+            </label>
+            <label className="field">
+              <span>المورّد المرتبط</span>
+              <select value={form.supplier} onChange={(e) => setF("supplier", e.target.value)}>
+                <option value="">— بدون مورّد —</option>
+                {(suppliers.data ?? []).map((s) => (
+                  <option key={s.id} value={String(s.id)}>{s.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>الهاتف</span>
+              <input value={form.phone} onChange={(e) => setF("phone", e.target.value)} />
+            </label>
+            <label className="field">
+              <span>التخصص</span>
+              <input value={form.specialty} onChange={(e) => setF("specialty", e.target.value)} />
+            </label>
+            <label className="field">
+              <span>الرقم الضريبي</span>
+              <input value={form.tax_number} onChange={(e) => setF("tax_number", e.target.value)} />
+            </label>
+            <label className="field checkbox-field">
+              <span>نشط</span>
+              <input type="checkbox" checked={form.is_active} onChange={(e) => setF("is_active", e.target.checked)} />
+            </label>
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={saving}>
+                {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ مقاول الباطن"}
+              </button>
+              {editing && (
+                <button type="button" className="btn btn-outline-secondary" onClick={startCreate}>
+                  إلغاء التعديل
+                </button>
+              )}
+            </div>
+          </form>
+          <ErrorBox message={formError} />
+        </Card>
+      )}
+
+      <Card title="قائمة مقاولي الباطن">
+        {list.loading ? (
+          <Loading />
+        ) : list.error ? (
+          <ErrorBox message={list.error} />
+        ) : (list.data ?? []).length === 0 ? (
+          <p className="muted">لا يوجد مقاولو باطن بعد.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الاسم</th>
+                  <th>المورّد</th>
+                  <th>الهاتف</th>
+                  <th>التخصص</th>
+                  <th>الرقم الضريبي</th>
+                  <th>نشط</th>
+                  <th>إجراءات</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(list.data ?? []).map((s) => (
+                  <tr key={s.id}>
+                    <td>{s.name}</td>
+                    <td>{s.supplier_name ?? "—"}</td>
+                    <td>{s.phone || "—"}</td>
+                    <td>{s.specialty || "—"}</td>
+                    <td>{s.tax_number || "—"}</td>
+                    <td>{s.is_active ? "نعم" : "لا"}</td>
+                    <td>
+                      {canEdit && (
+                        <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => startEdit(s)}>
+                          تعديل
+                        </button>
+                      )}{" "}
+                      {canDelete && (
+                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(s)}>
+                          حذف
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

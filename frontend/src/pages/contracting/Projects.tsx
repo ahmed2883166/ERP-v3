@@ -1,0 +1,233 @@
+import { useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
+import {
+  contractingApi,
+  fmtMoney,
+  type ContractingProject,
+} from "../../api";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import {
+  PROJECT_STATUS_AR,
+  StatusPill,
+  today,
+  useContractingLookups,
+} from "./shared";
+
+interface ProjectForm {
+  name: string;
+  client: string;
+  location: string;
+  start_date: string;
+  end_date: string;
+  budget: string;
+  status: string;
+}
+
+const EMPTY_FORM: ProjectForm = {
+  name: "",
+  client: "",
+  location: "",
+  start_date: today(),
+  end_date: "",
+  budget: "",
+  status: "PLANNING",
+};
+
+export default function ProjectsPage() {
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("contracting:create");
+  const canEdit = hasPerm("contracting:edit");
+  const canDelete = hasPerm("contracting:delete");
+  const { companyId, customers } = useContractingLookups();
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState<ContractingProject | null>(null);
+  const [form, setForm] = useState<ProjectForm>(EMPTY_FORM);
+
+  const projects = useLoad<ContractingProject[]>(
+    () => contractingApi.projects.list(companyId ?? 0),
+    [companyId],
+  );
+
+  const refresh = async () => {
+    projects.setData(await contractingApi.projects.list(companyId ?? 0));
+  };
+
+  const setF = <K extends keyof ProjectForm>(key: K, value: ProjectForm[K]) =>
+    setForm((prev) => ({ ...prev, [key]: value }));
+
+  const startCreate = () => {
+    setEditing(null);
+    setForm(EMPTY_FORM);
+    setFormError(null);
+  };
+
+  const startEdit = (p: ContractingProject) => {
+    setEditing(p);
+    setForm({
+      name: p.name,
+      client: p.client ? String(p.client) : "",
+      location: p.location ?? "",
+      start_date: p.start_date ?? "",
+      end_date: p.end_date ?? "",
+      budget: String(p.budget ?? 0),
+      status: p.status ?? "PLANNING",
+    });
+    setFormError(null);
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId) return;
+    setFormError(null);
+    setSaving(true);
+    try {
+      const body = {
+        name: form.name,
+        client: form.client ? Number(form.client) : null,
+        location: form.location || "",
+        start_date: form.start_date || null,
+        end_date: form.end_date || null,
+        budget: Number(form.budget || 0),
+        status: form.status,
+      };
+      if (editing) await contractingApi.projects.update(editing.id, body);
+      else await contractingApi.projects.create(body);
+      setForm(EMPTY_FORM);
+      setEditing(null);
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر حفظ المشروع");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const remove = async (p: ContractingProject) => {
+    if (!window.confirm(`حذف المشروع ${p.name}؟`)) return;
+    try {
+      await contractingApi.projects.remove(p.id);
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر حذف المشروع");
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader title="المشاريع" subtitle="مشاريع المقاولات — الميزانية والحالة وتقرير التكلفة لكل مشروع" />
+
+      {(canCreate || canEdit) && (
+        <Card title={editing ? `تعديل المشروع ${editing.name}` : "إضافة مشروع"}>
+          <form className="form-grid" onSubmit={submit}>
+            <label className="field">
+              <span>اسم المشروع *</span>
+              <input value={form.name} onChange={(e) => setF("name", e.target.value)} required />
+            </label>
+            <label className="field">
+              <span>العميل</span>
+              <select value={form.client} onChange={(e) => setF("client", e.target.value)}>
+                <option value="">— بدون عميل —</option>
+                {(customers.data ?? []).map((c) => (
+                  <option key={c.id} value={String(c.id)}>{c.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>الموقع</span>
+              <input value={form.location} onChange={(e) => setF("location", e.target.value)} />
+            </label>
+            <label className="field">
+              <span>تاريخ البداية</span>
+              <input type="date" value={form.start_date} onChange={(e) => setF("start_date", e.target.value)} />
+            </label>
+            <label className="field">
+              <span>تاريخ النهاية</span>
+              <input type="date" value={form.end_date} onChange={(e) => setF("end_date", e.target.value)} />
+            </label>
+            <label className="field">
+              <span>الميزانية</span>
+              <input type="number" step="0.01" min="0" value={form.budget} onChange={(e) => setF("budget", e.target.value)} />
+            </label>
+            <label className="field">
+              <span>الحالة *</span>
+              <select value={form.status} onChange={(e) => setF("status", e.target.value)}>
+                {Object.entries(PROJECT_STATUS_AR).map(([v, l]) => (
+                  <option key={v} value={v}>{l}</option>
+                ))}
+              </select>
+            </label>
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={saving}>
+                {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ المشروع"}
+              </button>
+              {editing && (
+                <button type="button" className="btn btn-outline-secondary" onClick={startCreate}>
+                  إلغاء التعديل
+                </button>
+              )}
+            </div>
+          </form>
+          <ErrorBox message={formError} />
+        </Card>
+      )}
+
+      <Card title="قائمة المشاريع">
+        {projects.loading ? (
+          <Loading />
+        ) : projects.error ? (
+          <ErrorBox message={projects.error} />
+        ) : (projects.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد مشاريع بعد.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>المشروع</th>
+                  <th>العميل</th>
+                  <th>الموقع</th>
+                  <th>البداية</th>
+                  <th>النهاية</th>
+                  <th>الميزانية</th>
+                  <th>الحالة</th>
+                  <th>إجراءات</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(projects.data ?? []).map((p) => (
+                  <tr key={p.id}>
+                    <td>{p.name}</td>
+                    <td>{p.client_name ?? "—"}</td>
+                    <td>{p.location || "—"}</td>
+                    <td>{p.start_date ?? "—"}</td>
+                    <td>{p.end_date ?? "—"}</td>
+                    <td>{fmtMoney(p.budget)}</td>
+                    <td><StatusPill status={p.status} labels={PROJECT_STATUS_AR} /></td>
+                    <td>
+                      <Link className="btn btn-sm btn-outline-primary" to="/contracting/cost-report">
+                        تقرير التكلفة
+                      </Link>{" "}
+                      {canEdit && (
+                        <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => startEdit(p)}>
+                          تعديل
+                        </button>
+                      )}{" "}
+                      {canDelete && (
+                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(p)}>
+                          حذف
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

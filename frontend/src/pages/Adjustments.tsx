@@ -1,0 +1,216 @@
+import { useState, type FormEvent } from "react";
+import {
+  apiGet,
+  apiPost,
+  companyIdOf,
+  type StockAdjustment,
+  type StockRow,
+} from "../api";
+import { useAuth } from "../auth";
+import { usePermissions } from "../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import {
+  statusAr,
+  today,
+  useDocAction,
+  useLookups,
+} from "./commercial";
+
+interface AdjLineDraft {
+  product: string;
+  counted_quantity: number;
+}
+
+export default function AdjustmentsPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("retail:create");
+  const canPost = hasPerm("retail:post");
+  const companyId = companyIdOf(user);
+  const lookups = useLookups(companyId);
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [branch, setBranch] = useState("");
+  const [adjustmentDate, setAdjustmentDate] = useState(today());
+  const [lines, setLines] = useState<AdjLineDraft[]>([{ product: "", counted_quantity: 0 }]);
+
+  const adjustments = useLoad<StockAdjustment[]>(
+    () => apiGet<StockAdjustment[]>(`/retail/adjustments/?company=${companyId}`),
+    [companyId],
+  );
+  // System quantities for the chosen branch, to show next to counted qty.
+  const stock = useLoad<StockRow[]>(
+    () =>
+      branch
+        ? apiGet<StockRow[]>(`/retail/stock/?company=${companyId}&branch=${branch}`)
+        : Promise.resolve([] as StockRow[]),
+    [companyId, branch],
+  );
+  const reload = async () => {
+    adjustments.setData(await apiGet<StockAdjustment[]>(`/retail/adjustments/?company=${companyId}`));
+  };
+  const actions = useDocAction("/retail/adjustments", reload);
+
+  const systemQty = (productId: string): number | null => {
+    if (!productId) return null;
+    const row = (stock.data ?? []).find((r) => String(r.product) === productId);
+    return row ? Number(row.quantity) : 0;
+  };
+
+  const setLine = (i: number, patch: Partial<AdjLineDraft>) =>
+    setLines((prev) => prev.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId) return;
+    const valid = lines.filter((l) => l.product && l.counted_quantity >= 0);
+    if (!branch) return setFormError("اختر الفرع.");
+    if (valid.length === 0) return setFormError("أضف سطرًا واحدًا على الأقل بمنتج.");
+    setFormError(null);
+    setSaving(true);
+    try {
+      await apiPost<StockAdjustment>("/retail/adjustments/", {
+        company: companyId,
+        branch: Number(branch),
+        adjustment_date: adjustmentDate,
+        lines: valid.map((l) => ({
+          product: Number(l.product),
+          counted_quantity: l.counted_quantity,
+        })),
+      });
+      setLines([{ product: "", counted_quantity: 0 }]);
+      await reload();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر حفظ التسوية");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader title="تسويات المخزون" subtitle="جرد فعلي: قارن الكمية المعدودة برصيد النظام وسوِّ الفرق" />
+      {canCreate && (
+        <Card title="تسوية جديدة">
+          <form className="form-col" onSubmit={submit}>
+            <div className="form-grid">
+              <label className="field">
+                <span>الفرع *</span>
+                <select value={branch} onChange={(e) => setBranch(e.target.value)} required>
+                  <option value="">— اختر الفرع —</option>
+                  {(lookups.branches.data ?? []).map((b) => (
+                    <option key={b.id} value={String(b.id)}>{b.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>التاريخ *</span>
+                <input type="date" value={adjustmentDate} onChange={(e) => setAdjustmentDate(e.target.value)} required />
+              </label>
+            </div>
+            <h3 className="sub-title">البنود</h3>
+            {lines.map((l, i) => {
+              const sys = systemQty(l.product);
+              const diff = sys == null ? null : l.counted_quantity - sys;
+              return (
+                <div key={i} className="line-row">
+                  <select value={l.product} onChange={(e) => setLine(i, { product: e.target.value })}>
+                    <option value="">— اختر المنتج —</option>
+                    {(lookups.products.data ?? []).map((p) => (
+                      <option key={p.id} value={String(p.id)}>{p.name}</option>
+                    ))}
+                  </select>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    placeholder="الكمية المعدودة"
+                    value={l.counted_quantity}
+                    onChange={(e) => setLine(i, { counted_quantity: Number(e.target.value) })}
+                  />
+                  <span className="line-total">
+                    {sys == null ? "رصيد النظام: —" : `رصيد النظام: ${sys}`}
+                    {diff != null && diff !== 0 && (
+                      <> — الفرق: <strong>{diff > 0 ? `+${diff}` : diff}</strong></>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline-secondary"
+                    onClick={() => setLines((prev) => prev.filter((_, idx) => idx !== i))}
+                    disabled={lines.length === 1}
+                  >
+                    حذف
+                  </button>
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              className="btn btn-outline-secondary"
+              onClick={() => setLines((prev) => [...prev, { product: "", counted_quantity: 0 }])}
+            >
+              + إضافة سطر
+            </button>
+            <p className="muted small">عند الترحيل يُرفض إذا تغيّر رصيد المخزون منذ إنشاء التسوية.</p>
+            <ErrorBox message={formError} />
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={saving}>
+                {saving ? "جارٍ الحفظ…" : "حفظ التسوية"}
+              </button>
+            </div>
+          </form>
+        </Card>
+      )}
+
+      <Card title="قائمة التسويات">
+        <ErrorBox message={actions.error} />
+        {adjustments.loading ? (
+          <Loading />
+        ) : adjustments.error ? (
+          <ErrorBox message={adjustments.error} />
+        ) : (adjustments.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد تسويات بعد.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الرقم</th><th>التاريخ</th><th>الفرع</th><th>الحالة</th><th>البنود</th>
+                  {canPost && <th>إجراءات</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {(adjustments.data ?? []).map((a) => (
+                  <tr key={a.id}>
+                    <td>{a.number ?? a.id}</td>
+                    <td>{a.adjustment_date}</td>
+                    <td>{a.branch_name ?? "—"}</td>
+                    <td>{statusAr(a.status)}</td>
+                    <td>
+                      {(a.lines ?? []).length === 0
+                        ? "—"
+                        : (a.lines ?? [])
+                            .map((l) => `${l.product_name ?? "?"}: نظام ${l.system_quantity ?? "?"} / معدود ${l.counted_quantity} (فرق ${l.difference ?? "?"})`)
+                            .join("، ")}
+                    </td>
+                    {canPost && (
+                      <td className="row-actions">
+                        {a.status === "DRAFT" && (
+                          <button className="btn btn-sm btn-outline-secondary" disabled={actions.busy(a.id)} onClick={() => void actions.act(a.id, "post")}>
+                            ترحيل
+                          </button>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

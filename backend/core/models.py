@@ -23,6 +23,11 @@ class Currency(models.Model):
 class Company(models.Model):
     """شركة — الكيان الأعلى في النظام. كل شركة لها أنشطتها وموديولاتها."""
 
+    class CostMethod(models.TextChoices):
+        FIFO = "FIFO", "الوارد أولًا يُصرف أولًا (FIFO)"
+        AVG = "AVG", "المتوسط المرجح المتحرك"
+        STD = "STD", "التكلفة المعيارية"
+
     name = models.CharField("اسم الشركة", max_length=255)
     name_en = models.CharField("الاسم بالإنجليزية", max_length=255, blank=True)
     tax_number = models.CharField("الرقم الضريبي", max_length=64, blank=True)
@@ -34,9 +39,24 @@ class Company(models.Model):
     )
     # رموز الأنشطة المختارة: ["retail", "services", ...]
     activities = models.JSONField("الأنشطة", default=list, blank=True)
+    # طريقة تقييم المخزون الافتراضية (جرد مستمر) — يمكن تجاوزها لكل منتج.
+    default_cost_method = models.CharField(
+        "طريقة تقييم المخزون الافتراضية", max_length=8,
+        choices=CostMethod.choices, default=CostMethod.FIFO,
+    )
     # عدّادات الترقيم التلقائي (تُزاد داخل معاملة ذرية)
     journal_counter = models.PositiveIntegerField("عدّاد القيود", default=0)
     invoice_counter = models.PositiveIntegerField("عدّاد الفواتير", default=0)
+    purchase_order_counter = models.PositiveIntegerField("عدّاد أوامر الشراء", default=0)
+    purchase_invoice_counter = models.PositiveIntegerField("عدّاد فواتير الشراء", default=0)
+    purchase_return_counter = models.PositiveIntegerField("عدّاد مرتجعات الموردين", default=0)
+    supplier_payment_counter = models.PositiveIntegerField("عدّاد مدفوعات الموردين", default=0)
+    sales_return_counter = models.PositiveIntegerField("عدّاد مرتجعات المبيعات", default=0)
+    quotation_counter = models.PositiveIntegerField("عدّاد عروض الأسعار", default=0)
+    sales_order_counter = models.PositiveIntegerField("عدّاد أوامر البيع", default=0)
+    transfer_counter = models.PositiveIntegerField("عدّاد تحويلات المخزون", default=0)
+    adjustment_counter = models.PositiveIntegerField("عدّاد تسويات المخزون", default=0)
+    receipt_counter = models.PositiveIntegerField("عدّاد إيصالات العملاء", default=0)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
     class Meta:

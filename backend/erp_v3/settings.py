@@ -5,7 +5,7 @@
   SECRET_KEY    المفتاح السري (إلزامي في الإنتاج)
   DEBUG         true/false (الافتراضي true للتطوير)
   DATABASE_URL  مثال: postgres://user:pass@localhost:5432/erp_v3
-                الافتراضي: SQLite محلي (db.sqlite3) للتطوير
+                إلزامي — قاعدة البيانات PostgreSQL 19 فقط، بلا بديل.
   ALLOWED_HOSTS قائمة مفصولة بفواصل (الافتراضي: *)
   CORS_ALLOWED_ORIGINS قائمة مفصولة بفواصل (الافتراضي: السماح للكل في التطوير)
 """
@@ -107,13 +107,23 @@ TEMPLATES = [
 WSGI_APPLICATION = "erp_v3.wsgi.application"
 ASGI_APPLICATION = "erp_v3.asgi.application"
 
-# قاعدة البيانات: PostgreSQL عند ضبط DATABASE_URL، وإلا SQLite للتطوير.
-DATABASES = {
-    "default": dj_database_url.config(
-        default=f"sqlite:///{BASE_DIR / 'db.sqlite3'}",
-        conn_max_age=600,
+# قاعدة البيانات: PostgreSQL 19 فقط — لا بديل ولا مسار احتياطي.
+# DATABASE_URL إلزامي في كل الأوضاع (تطوير / شبكة محلية / سحابة / اختبارات)؛
+# بدونه يفشل التشغيل فورًا بخطأ واضح بدل الصمت على قاعدة أخرى.
+_database_url = os.environ.get("DATABASE_URL", "").strip()
+if not _database_url:
+    raise ImproperlyConfigured(
+        "DATABASE_URL غير مضبوط — قاعدة البيانات PostgreSQL 19 إلزامية. "
+        "اضبطها في .env (انظر .env.example)؛ وفي Docker تُضبط تلقائيًا "
+        "من متغيرات POSTGRES_* عبر خدمة db."
     )
-}
+_database_config = dj_database_url.parse(_database_url, conn_max_age=600)
+if _database_config.get("ENGINE") != "django.db.backends.postgresql":
+    raise ImproperlyConfigured(
+        "DATABASE_URL يجب أن يشير إلى PostgreSQL — لا يُقبل أي محرك قواعد "
+        "بيانات آخر."
+    )
+DATABASES = {"default": _database_config}
 
 AUTH_USER_MODEL = "core.User"
 

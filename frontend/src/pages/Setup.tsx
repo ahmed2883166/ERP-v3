@@ -112,7 +112,7 @@ export default function SetupPage() {
               </label>
               <button
                 type="button"
-                className="btn btn-primary btn-block"
+                className="btn btn-primary w-100"
                 disabled={!companyName.trim()}
                 onClick={() => setStep(2)}
               >
@@ -141,7 +141,7 @@ export default function SetupPage() {
                 <input value={adminFirstName} onChange={(e) => setAdminFirstName(e.target.value)} />
               </label>
               <div className="row-between">
-                <button type="button" className="btn" onClick={() => setStep(1)}>
+                <button type="button" className="btn btn-outline-secondary" onClick={() => setStep(1)}>
                   رجوع
                 </button>
                 <button
@@ -180,7 +180,7 @@ export default function SetupPage() {
               )}
               <ErrorBox message={error} />
               <div className="row-between">
-                <button type="button" className="btn" onClick={() => setStep(2)}>
+                <button type="button" className="btn btn-outline-secondary" onClick={() => setStep(2)}>
                   رجوع
                 </button>
                 <button type="submit" className="btn btn-primary" disabled={busy}>

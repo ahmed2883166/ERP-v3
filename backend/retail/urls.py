@@ -3,19 +3,39 @@ from rest_framework.routers import DefaultRouter
 
 from .views import (
     CategoryViewSet,
+    CustomerReceiptViewSet,
     PosSaleView,
+    PosSessionViewSet,
     ProductViewSet,
     SalesInvoiceViewSet,
+    SalesOrderViewSet,
+    SalesQuotationViewSet,
+    SalesReturnViewSet,
+    StockAdjustmentViewSet,
+    StockCostLayerViewSet,
+    StockMovementViewSet,
+    StockTransferViewSet,
     StockViewSet,
+    ZReportView,
 )
 
 router = DefaultRouter()
 router.register("categories", CategoryViewSet)
 router.register("products", ProductViewSet)
 router.register("stock", StockViewSet)
+router.register("cost-layers", StockCostLayerViewSet)
+router.register("stock-movements", StockMovementViewSet)
 router.register("invoices", SalesInvoiceViewSet)
+router.register("quotations", SalesQuotationViewSet)
+router.register("orders", SalesOrderViewSet)
+router.register("returns", SalesReturnViewSet)
+router.register("customer-receipts", CustomerReceiptViewSet)
+router.register("transfers", StockTransferViewSet)
+router.register("adjustments", StockAdjustmentViewSet)
+router.register("pos-sessions", PosSessionViewSet)
 
 urlpatterns = [
     path("", include(router.urls)),
     path("pos-sale/", PosSaleView.as_view(), name="pos-sale"),
+    path("z-report/", ZReportView.as_view(), name="z-report"),
 ]

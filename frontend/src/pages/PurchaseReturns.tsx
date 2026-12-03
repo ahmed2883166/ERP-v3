@@ -1,0 +1,218 @@
+import { useState, type FormEvent } from "react";
+import {
+  apiGet,
+  apiPost,
+  companyIdOf,
+  fmtMoney,
+  type PurchaseInvoice,
+  type PurchaseReturn,
+} from "../api";
+import { useAuth } from "../auth";
+import { usePermissions } from "../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import {
+  emptyPricedLine,
+  linesSummary,
+  PricedLinesEditor,
+  statusAr,
+  today,
+  useDocAction,
+  useLookups,
+  type PricedLineDraft,
+} from "./commercial";
+
+export default function PurchaseReturnsPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("purchasing:create");
+  const canPost = hasPerm("purchasing:post");
+  const canReverse = hasPerm("purchasing:reverse");
+  const showActions = canPost || canReverse;
+  const companyId = companyIdOf(user);
+  const lookups = useLookups(companyId);
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [supplier, setSupplier] = useState("");
+  const [branch, setBranch] = useState("");
+  const [returnDate, setReturnDate] = useState(today());
+  const [purchaseInvoice, setPurchaseInvoice] = useState("");
+  const [lines, setLines] = useState<PricedLineDraft[]>([emptyPricedLine()]);
+
+  const returns = useLoad<PurchaseReturn[]>(
+    () => apiGet<PurchaseReturn[]>(`/purchasing/returns/?company=${companyId}`),
+    [companyId],
+  );
+  const invoices = useLoad<PurchaseInvoice[]>(
+    () => apiGet<PurchaseInvoice[]>(`/purchasing/invoices/?company=${companyId}`),
+    [companyId],
+  );
+  const reload = async () => {
+    returns.setData(await apiGet<PurchaseReturn[]>(`/purchasing/returns/?company=${companyId}`));
+  };
+  const actions = useDocAction("/purchasing/returns", reload);
+
+  const pickInvoice = (invoiceId: string) => {
+    setPurchaseInvoice(invoiceId);
+    if (!invoiceId) return;
+    const inv = (invoices.data ?? []).find((x) => String(x.id) === invoiceId);
+    if (!inv) return;
+    setSupplier(String(inv.supplier ?? ""));
+    setLines(
+      (inv.lines ?? []).map((l) => ({
+        product: String(l.product),
+        quantity: l.quantity,
+        unit_price: Number(l.unit_cost),
+        tax_rate: Number(l.tax_rate),
+        discount_amount: 0,
+        link: l.id ?? null,
+        linkLabel: l.product_name ?? "",
+      })),
+    );
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId) return;
+    const valid = lines.filter((l) => l.product && l.quantity > 0);
+    if (!supplier) return setFormError("اختر المورد.");
+    if (!branch) return setFormError("اختر الفرع.");
+    if (valid.length === 0) return setFormError("أضف سطرًا واحدًا على الأقل بمنتج وكمية صحيحة.");
+    setFormError(null);
+    setSaving(true);
+    try {
+      await apiPost<PurchaseReturn>("/purchasing/returns/", {
+        company: companyId,
+        branch: Number(branch),
+        supplier: Number(supplier),
+        purchase_invoice: purchaseInvoice ? Number(purchaseInvoice) : null,
+        return_date: returnDate,
+        lines: valid.map((l) => ({
+          product: Number(l.product),
+          invoice_line: l.link ?? null,
+          quantity: l.quantity,
+          unit_cost: l.unit_price,
+          tax_rate: l.tax_rate,
+        })),
+      });
+      setLines([emptyPricedLine()]);
+      setPurchaseInvoice("");
+      await reload();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر حفظ المرتجع");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader title="مرتجعات الموردين" subtitle="إرجاع بضاعة للموردين وترحيل المرتجع" />
+      {canCreate && (
+        <Card title="مرتجع جديد">
+          <form className="form-col" onSubmit={submit}>
+            <div className="form-grid">
+              <label className="field">
+                <span>فاتورة الشراء (اختياري — يعبئ البنود)</span>
+                <select value={purchaseInvoice} onChange={(e) => pickInvoice(e.target.value)}>
+                  <option value="">— بدون فاتورة —</option>
+                  {(invoices.data ?? []).map((inv) => (
+                    <option key={inv.id} value={String(inv.id)}>
+                      {inv.number ?? inv.id} — {inv.supplier_name ?? ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>المورد *</span>
+                <select value={supplier} onChange={(e) => setSupplier(e.target.value)} required>
+                  <option value="">— اختر المورد —</option>
+                  {(lookups.suppliers.data ?? []).map((s) => (
+                    <option key={s.id} value={String(s.id)}>{s.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>الفرع *</span>
+                <select value={branch} onChange={(e) => setBranch(e.target.value)} required>
+                  <option value="">— اختر الفرع —</option>
+                  {(lookups.branches.data ?? []).map((b) => (
+                    <option key={b.id} value={String(b.id)}>{b.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>التاريخ *</span>
+                <input type="date" value={returnDate} onChange={(e) => setReturnDate(e.target.value)} required />
+              </label>
+            </div>
+            <h3 className="sub-title">البنود</h3>
+            <PricedLinesEditor
+              lines={lines}
+              onChange={setLines}
+              products={lookups.products.data ?? []}
+              priceLabel="تكلفة الوحدة"
+              saleMode={false}
+            />
+            <ErrorBox message={formError} />
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={saving}>
+                {saving ? "جارٍ الحفظ…" : "حفظ المرتجع"}
+              </button>
+            </div>
+          </form>
+        </Card>
+      )}
+
+      <Card title="قائمة المرتجعات">
+        <ErrorBox message={actions.error} />
+        {returns.loading ? (
+          <Loading />
+        ) : returns.error ? (
+          <ErrorBox message={returns.error} />
+        ) : (returns.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد مرتجعات بعد.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الرقم</th><th>التاريخ</th><th>المورد</th><th>الحالة</th>
+                  <th>البنود</th><th>الإجمالي</th><th>رقم القيد</th>
+                  {showActions && <th>إجراءات</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {(returns.data ?? []).map((r) => (
+                  <tr key={r.id}>
+                    <td>{r.number ?? r.id}</td>
+                    <td>{r.return_date}</td>
+                    <td>{r.supplier_name ?? "—"}</td>
+                    <td>{statusAr(r.status)}</td>
+                    <td>{linesSummary(r.lines ?? [])}</td>
+                    <td>{fmtMoney(r.total ?? 0)}</td>
+                    <td>{r.journal_number ?? "—"}</td>
+                    {showActions && (
+                      <td className="row-actions">
+                        {canPost && r.status === "DRAFT" && (
+                          <button className="btn btn-sm btn-outline-secondary" disabled={actions.busy(r.id)} onClick={() => void actions.act(r.id, "post")}>
+                            ترحيل
+                          </button>
+                        )}
+                        {canReverse && r.status === "POSTED" && (
+                          <button className="btn btn-sm btn-outline-danger" disabled={actions.busy(r.id)} onClick={() => void actions.act(r.id, "reverse")}>
+                            عكس
+                          </button>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

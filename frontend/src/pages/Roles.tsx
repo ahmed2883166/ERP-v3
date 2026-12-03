@@ -193,7 +193,7 @@ export default function RolesPage() {
                       <td>
                         {!r.is_default && (
                           <button
-                            className="btn btn-small btn-danger-outline"
+                            className="btn btn-sm btn-outline-danger"
                             disabled={busyId === r.id}
                             onClick={() => void remove(r)}
                           >

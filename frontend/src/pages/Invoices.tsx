@@ -206,7 +206,7 @@ export default function InvoicesPage() {
               <span className="line-total">{fmtMoney(l.quantity * l.price)}</span>
               <button
                 type="button"
-                className="btn btn-small"
+                className="btn btn-sm btn-outline-secondary"
                 onClick={() => setLines((prev) => prev.filter((_, idx) => idx !== i))}
                 disabled={lines.length === 1}
               >
@@ -216,7 +216,7 @@ export default function InvoicesPage() {
           ))}
           <button
             type="button"
-            className="btn"
+            className="btn btn-outline-secondary"
             onClick={() => setLines((prev) => [...prev, { product: "", quantity: 1, price: 0 }])}
           >
             + إضافة سطر
@@ -269,7 +269,7 @@ export default function InvoicesPage() {
                       <td className="row-actions">
                         {canPost && (
                           <button
-                            className="btn btn-small"
+                            className="btn btn-sm btn-outline-secondary"
                             disabled={busyId === inv.id}
                             onClick={() => void act(inv, "post")}
                           >
@@ -278,7 +278,7 @@ export default function InvoicesPage() {
                         )}
                         {canReverse && (
                           <button
-                            className="btn btn-small btn-danger-outline"
+                            className="btn btn-sm btn-outline-danger"
                             disabled={busyId === inv.id}
                             onClick={() => void act(inv, "reverse")}
                           >

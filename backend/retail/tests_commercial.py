@@ -1,0 +1,285 @@
+"""اختبارات التدفقات التجارية: مرتجع مبيعات، عرض→أمر→فاتورة، تحويل،
+تسوية جرد، نقطة بيع كاملة، إيصالات عملاء."""
+import datetime
+from decimal import Decimal
+
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from accounting.models import JournalEntry
+from accounting.services import get_account
+from partners.services import create_customer_with_opening
+from retail.models import (
+    Product, SalesInvoice, SalesInvoiceLine, SalesReturn, Stock,
+)
+from retail.services import post_sales_invoice
+from retail.tests import make_company
+from treasury.models import TreasuryAccount
+
+
+class CommercialFlowTests(TestCase):
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.customer = create_customer_with_opening(
+            company=self.company, name="عميل اختبار", opening_balance=0)
+        self.cash = TreasuryAccount.objects.create(
+            company=self.company, name="الصندوق",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.company, "1000"),
+            current_balance=Decimal("10000"),
+        )
+        self.product = Product.objects.create(
+            company=self.company, name="صنف أ", sku="A1",
+            purchase_price=Decimal("50"), sale_price=Decimal("100"),
+            cost_method="FIFO",
+        )
+        Stock.objects.create(
+            company=self.company, branch=self.branch,
+            product=self.product, quantity=Decimal("10"),
+        )
+        self.today = str(datetime.date.today())
+        self.branch2 = self.company.branches.create(name="فرع 2")
+
+    def _stock(self, branch=None):
+        stock = Stock.objects.filter(
+            branch=branch or self.branch, product=self.product).first()
+        return stock.quantity if stock else Decimal("0")
+
+    def _post_invoice(self, qty="5", payment_method="CREDIT"):
+        body = {
+            "branch": self.branch.pk, "customer": self.customer.pk,
+            "payment_method": payment_method, "invoice_date": self.today,
+            "lines": [{"product": self.product.pk, "quantity": qty,
+                       "unit_price": "100", "tax_rate": "0"}],
+        }
+        if payment_method != "CREDIT":
+            body["treasury_account"] = self.cash.pk
+        resp = self.client.post("/api/retail/invoices/", body, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        resp = self.client.post(
+            f"/api/retail/invoices/{resp.data['id']}/post/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        return resp.data
+
+    # -------------------------------------------------------- مرتجع مبيعات
+    def test_sales_return_restores_stock_and_reverses_journal(self):
+        invoice = self._post_invoice(qty="5")
+        self.assertEqual(self._stock(), Decimal("5"))
+        inv = SalesInvoice.objects.get(pk=invoice["id"])
+        body = {
+            "branch": self.branch.pk, "customer": self.customer.pk,
+            "sales_invoice": inv.pk, "return_date": self.today,
+            "lines": [{"product": self.product.pk,
+                       "invoice_line": inv.lines.first().pk,
+                       "quantity": "2", "unit_price": "100", "tax_rate": "0"}],
+        }
+        resp = self.client.post("/api/retail/returns/", body, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        resp = self.client.post(f"/api/retail/returns/{resp.data['id']}/post/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(self._stock(), Decimal("7"))  # عادت وحدتان للمخزون
+        entry = JournalEntry.objects.get(pk=resp.data["journal_entry"])
+        lines = {line.account.code: (line.debit, line.credit)
+                 for line in entry.lines.all()}
+        self.assertEqual(lines["4000"][0], Decimal("200.00"))  # عكس الإيراد
+        self.assertEqual(lines["1200"][0], Decimal("100.00"))  # عودة التكلفة
+
+    def test_sales_return_more_than_sold_refused(self):
+        invoice = self._post_invoice(qty="2")
+        inv = SalesInvoice.objects.get(pk=invoice["id"])
+        body = {
+            "branch": self.branch.pk, "customer": self.customer.pk,
+            "sales_invoice": inv.pk, "return_date": self.today,
+            "lines": [{"product": self.product.pk,
+                       "invoice_line": inv.lines.first().pk,
+                       "quantity": "3", "unit_price": "100", "tax_rate": "0"}],
+        }
+        resp = self.client.post("/api/retail/returns/", body, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        resp = self.client.post(f"/api/retail/returns/{resp.data['id']}/post/")
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+    # -------------------------------------------------- عرض سعر → أمر → فاتورة
+    def test_quotation_to_order_to_invoice_no_double_post(self):
+        body = {
+            "branch": self.branch.pk, "customer": self.customer.pk,
+            "quotation_date": self.today, "valid_until": self.today,
+            "lines": [{"product": self.product.pk, "quantity": "3",
+                       "unit_price": "100", "tax_rate": "0"}],
+        }
+        resp = self.client.post("/api/retail/quotations/", body, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        qid = resp.data["id"]
+        resp = self.client.post(f"/api/retail/quotations/{qid}/accept/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        resp = self.client.post(
+            f"/api/retail/quotations/{qid}/convert_to_order/")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        oid = resp.data["id"]
+        # التحويل من العرض ينشئ الأمر بحالة CONFIRMED مباشرة
+        resp = self.client.post(
+            f"/api/retail/orders/{oid}/convert_to_invoice/")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        inv_id = resp.data["id"]
+        inv = SalesInvoice.objects.get(pk=inv_id)
+        self.assertEqual(inv.status, SalesInvoice.Status.DRAFT)
+        # لا ترحيل مزدوج: التحويل الثاني مرفوض (لا كميات متبقية)
+        resp = self.client.post(
+            f"/api/retail/orders/{oid}/convert_to_invoice/")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        # ترحيل الفاتورة مرة واحدة يخصم المخزون
+        resp = self.client.post(f"/api/retail/invoices/{inv_id}/post/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(self._stock(), Decimal("7"))
+        # الترحيل الثاني مرفوض
+        resp = self.client.post(f"/api/retail/invoices/{inv_id}/post/")
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+    # ------------------------------------------------------------- تحويل مخزون
+    def test_stock_transfer_moves_quantity_between_branches(self):
+        body = {
+            "from_branch": self.branch.pk, "to_branch": self.branch2.pk,
+            "transfer_date": self.today,
+            "lines": [{"product": self.product.pk, "quantity": "4"}],
+        }
+        resp = self.client.post("/api/retail/transfers/", body, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        resp = self.client.post(f"/api/retail/transfers/{resp.data['id']}/post/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(self._stock(self.branch), Decimal("6"))
+        self.assertEqual(self._stock(self.branch2), Decimal("4"))
+
+    def test_stock_transfer_more_than_available_refused(self):
+        body = {
+            "from_branch": self.branch.pk, "to_branch": self.branch2.pk,
+            "transfer_date": self.today,
+            "lines": [{"product": self.product.pk, "quantity": "99"}],
+        }
+        resp = self.client.post("/api/retail/transfers/", body, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        resp = self.client.post(f"/api/retail/transfers/{resp.data['id']}/post/")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(self._stock(self.branch), Decimal("10"))
+
+    # ------------------------------------------------------------ تسوية المخزون
+    def test_stock_adjustment_gain_and_loss_journals(self):
+        # عجز: العد الفعلي 8 بدل 10 → خسارة 2 × 50 على 5200
+        body = {
+            "branch": self.branch.pk, "adjustment_date": self.today,
+            "lines": [{"product": self.product.pk, "counted_quantity": "8"}],
+        }
+        resp = self.client.post("/api/retail/adjustments/", body, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        resp = self.client.post(
+            f"/api/retail/adjustments/{resp.data['id']}/post/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(self._stock(), Decimal("8"))
+        entry = JournalEntry.objects.get(pk=resp.data["journal_entry"])
+        lines = {line.account.code: (line.debit, line.credit)
+                 for line in entry.lines.all()}
+        self.assertEqual(lines["5200"][0], Decimal("100.00"))
+        self.assertEqual(lines["1200"][1], Decimal("100.00"))
+        # زيادة: العد الفعلي 11 بدل 8 → مكسب 3 × 50 على 4200
+        body2 = {
+            "branch": self.branch.pk, "adjustment_date": self.today,
+            "lines": [{"product": self.product.pk, "counted_quantity": "11"}],
+        }
+        resp = self.client.post("/api/retail/adjustments/", body2, format="json")
+        resp = self.client.post(
+            f"/api/retail/adjustments/{resp.data['id']}/post/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(self._stock(), Decimal("11"))
+        entry = JournalEntry.objects.get(pk=resp.data["journal_entry"])
+        lines = {line.account.code: (line.debit, line.credit)
+                 for line in entry.lines.all()}
+        self.assertEqual(lines["1200"][0], Decimal("150.00"))
+        self.assertEqual(lines["4200"][1], Decimal("150.00"))
+
+    # ------------------------------------------------------- نقطة بيع + Z-report
+    def test_pos_mixed_payment_and_z_report(self):
+        # فتح جلسة برصيد افتتاحي 500 على حساب الصندوق
+        resp = self.client.post("/api/retail/pos-sessions/", {
+            "branch": self.branch.pk, "treasury_account": self.cash.pk,
+            "opening_balance": "500",
+        }, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        session_id = resp.data["id"]
+        # بيع POS: بند واحد 2 × 100 = 200 — نقدي 120 + بطاقة 80
+        body = {
+            "branch": self.branch.pk, "customer": self.customer.pk,
+            "payment_method": "MIXED",
+            "items": [{"product": self.product.pk, "quantity": "2",
+                       "unit_price": "100", "tax_rate": "0"}],
+            "payments": [
+                {"treasury_account": self.cash.pk, "method": "CASH", "amount": "120"},
+            ],
+        }
+        # الدفعة الثانية تحتاج حساب بنك
+        bank = TreasuryAccount.objects.create(
+            company=self.company, name="البنك",
+            kind=TreasuryAccount.Kind.BANK,
+            account=get_account(self.company, "1010"),
+            current_balance=Decimal("0"),
+        )
+        body["payments"].append(
+            {"treasury_account": bank.pk, "method": "BANK", "amount": "80"})
+        resp = self.client.post("/api/retail/pos-sale/", body, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(Decimal(resp.data["total"]), Decimal("200.00"))
+        self.assertEqual(self._stock(), Decimal("8"))
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("10120"))
+        # Z-report لنفس اليوم
+        resp = self.client.get("/api/retail/z-report/", {
+            "company": self.company.pk, "branch": self.branch.pk,
+            "date": self.today,
+        })
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["sales_count"], 1)
+        self.assertEqual(Decimal(resp.data["sales_total"]), Decimal("200.00"))
+        self.assertEqual(Decimal(resp.data["cash_total"]), Decimal("120.00"))
+        self.assertEqual(Decimal(resp.data["bank_total"]), Decimal("80.00"))
+        # إغلاق الجلسة: المتوقع 500 + 120 = 620
+        resp = self.client.post(
+            f"/api/retail/pos-sessions/{session_id}/close/",
+            {"counted_cash": "620"}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(Decimal(resp.data["expected_cash"]), Decimal("620.00"))
+        self.assertEqual(Decimal(resp.data["cash_difference"]), Decimal("0.00"))
+
+    def test_pos_barcode_lookup(self):
+        self.product.barcode = "6221000123456"
+        self.product.save(update_fields=["barcode"])
+        resp = self.client.get("/api/retail/products/", {
+            "barcode": "6221000123456"})
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(len(resp.data), 1)
+        self.assertEqual(resp.data[0]["sku"], "A1")
+
+    # ------------------------------------------------------------ إيصالات العملاء
+    def test_customer_receipt_refused_over_outstanding(self):
+        self._post_invoice(qty="2")  # مستحق 200
+        body = {
+            "branch": self.branch.pk, "customer": self.customer.pk,
+            "treasury_account": self.cash.pk, "receipt_date": self.today,
+            "amount": "250",
+        }
+        resp = self.client.post(
+            "/api/retail/customer-receipts/", body, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        body["amount"] = "150"
+        resp = self.client.post(
+            "/api/retail/customer-receipts/", body, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("10150"))
+
+    def test_low_stock_list(self):
+        self.product.reorder_level = Decimal("12")
+        self.product.save(update_fields=["reorder_level"])
+        resp = self.client.get("/api/retail/stock/", {"low_stock": "1"})
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(len(resp.data), 1)
+        self.assertEqual(resp.data[0]["product"], self.product.pk)

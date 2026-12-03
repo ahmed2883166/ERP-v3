@@ -49,6 +49,18 @@ def create_fiscal_year(company, year: int) -> FiscalYear:
 
 
 @transaction.atomic
+def next_number(company, counter_field: str, prefix: str) -> str:
+    """رقم متسلسل جديد من عدّاد الشركة (داخل معاملة ذرية)."""
+    from .models import Company
+
+    locked = Company.objects.select_for_update().get(pk=company.pk)
+    value = getattr(locked, counter_field) + 1
+    setattr(locked, counter_field, value)
+    locked.save(update_fields=[counter_field])
+    return f"{prefix}-{value:05d}"
+
+
+@transaction.atomic
 def create_company_with_setup(*, name, currency_code="EGP", tax_number="",
                                phone="", email="", address="", activities=None):
     """إنشاء شركة + فرع رئيسي + سنة مالية حالية. لا ينشئ دليل الحسابات

@@ -45,6 +45,20 @@ class Product(models.Model):
     purchase_price = models.DecimalField("سعر الشراء", **MONEY, default=Decimal("0"))
     sale_price = models.DecimalField("سعر البيع", **MONEY, default=Decimal("0"))
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    # طريقة تقييم المخزون (جرد مستمر): فارغة = طريقة الشركة الافتراضية.
+    cost_method = models.CharField(
+        "طريقة التقييم", max_length=8, null=True, blank=True,
+        choices=[
+            ("FIFO", "الوارد أولًا يُصرف أولًا (FIFO)"),
+            ("AVG", "المتوسط المرجح المتحرك"),
+            ("STD", "التكلفة المعيارية"),
+        ],
+    )
+    # التكلفة المعيارية الثابتة (لطريقة STD)؛ صفر = سعر الشراء.
+    standard_cost = models.DecimalField("التكلفة المعيارية", **MONEY, default=Decimal("0"))
+    reorder_level = models.DecimalField(
+        "حد إعادة الطلب", max_digits=14, decimal_places=3, default=Decimal("0")
+    )
     is_active = models.BooleanField("نشط", default=True)
 
     class Meta:
@@ -73,6 +87,10 @@ class Stock(models.Model):
         related_name="stock",
     )
     quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3, default=Decimal("0"))
+    # متوسط التكلفة المرجح المتحرك لهذا الفرع (لطريقة AVG) — يُعاد حسابه عند كل استلام.
+    average_cost = models.DecimalField(
+        "متوسط التكلفة", max_digits=14, decimal_places=4, default=Decimal("0")
+    )
 
     class Meta:
         verbose_name = "مخزون"
@@ -84,11 +102,95 @@ class Stock(models.Model):
         return f"{self.product.name} @ {self.branch.name}: {self.quantity}"
 
 
+class StockCostLayer(models.Model):
+    """طبقة تكلفة (دفعة استلام) — أساس طريقة FIFO.
+
+    كل استلام ينشئ طبقة بكمية وسعر تكلفة؛ والصرف يستهلك الأقدم أولًا.
+    """
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="cost_layers",
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع",
+        related_name="cost_layers",
+    )
+    product = models.ForeignKey(
+        Product, on_delete=models.CASCADE, verbose_name="المنتج",
+        related_name="cost_layers",
+    )
+    quantity = models.DecimalField("الكمية المتبقية", max_digits=14, decimal_places=3)
+    unit_cost = models.DecimalField("تكلفة الوحدة", max_digits=14, decimal_places=4)
+    source_type = models.CharField("نوع المصدر", max_length=64, blank=True)
+    source_id = models.CharField("رقم المصدر", max_length=64, blank=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "طبقة تكلفة"
+        verbose_name_plural = "طبقات التكلفة"
+        ordering = ["created_at", "id"]
+
+    def __str__(self):
+        return f"{self.product.name} @ {self.branch.name}: {self.quantity} × {self.unit_cost}"
+
+
+class StockMovement(models.Model):
+    """سجل حركة مخزون — كل تغيير في الكمية والتكلفة يُسجَّل هنا (جرد مستمر)."""
+
+    class Kind(models.TextChoices):
+        PURCHASE_RECEIPT = "PURCHASE_RECEIPT", "استلام مشتريات"
+        SALE = "SALE", "بيع"
+        SALES_RETURN = "SALES_RETURN", "مرتجع مبيعات"
+        PURCHASE_RETURN = "PURCHASE_RETURN", "مرتجع مشتريات"
+        TRANSFER_IN = "TRANSFER_IN", "تحويل وارد"
+        TRANSFER_OUT = "TRANSFER_OUT", "تحويل صادر"
+        ADJUSTMENT_GAIN = "ADJUSTMENT_GAIN", "تسوية (زيادة)"
+        ADJUSTMENT_LOSS = "ADJUSTMENT_LOSS", "تسوية (عجز)"
+        OPENING = "OPENING", "رصيد افتتاحي"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="stock_movements",
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع",
+        related_name="stock_movements",
+    )
+    product = models.ForeignKey(
+        Product, on_delete=models.CASCADE, verbose_name="المنتج",
+        related_name="stock_movements",
+    )
+    kind = models.CharField("نوع الحركة", max_length=24, choices=Kind.choices)
+    quantity = models.DecimalField("الكمية (موجبة=دخول، سالبة=خروج)", max_digits=14, decimal_places=3)
+    unit_cost = models.DecimalField("تكلفة الوحدة", max_digits=14, decimal_places=4, default=Decimal("0"))
+    source_type = models.CharField("نوع المصدر", max_length=64, blank=True)
+    source_id = models.CharField("رقم المصدر", max_length=64, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "حركة مخزون"
+        verbose_name_plural = "حركات المخزون"
+        ordering = ["-created_at", "-id"]
+
+    @property
+    def total_cost(self) -> Decimal:
+        return (self.quantity * self.unit_cost).quantize(Decimal("0.01"))
+
+    def __str__(self):
+        return f"{self.get_kind_display()} {self.product.name} {self.quantity}"
+
+
 class SalesInvoice(models.Model):
     class PaymentMethod(models.TextChoices):
         CASH = "CASH", "نقدي"
         BANK = "BANK", "بنك"
         CREDIT = "CREDIT", "آجل"
+        MIXED = "MIXED", "مختلط (نقدي + بنك)"
 
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "مسودة"
@@ -107,6 +209,10 @@ class SalesInvoice(models.Model):
         "partners.Customer", on_delete=models.SET_NULL, null=True, blank=True,
         verbose_name="العميل", related_name="sales_invoices",
     )
+    sales_order = models.ForeignKey(
+        "SalesOrder", on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أمر البيع", related_name="invoices",
+    )
     number = models.CharField("رقم الفاتورة", max_length=32)
     invoice_date = models.DateField("التاريخ")
     payment_method = models.CharField(
@@ -121,6 +227,7 @@ class SalesInvoice(models.Model):
         "الحالة", max_length=10, choices=Status.choices, default=Status.DRAFT,
     )
     subtotal = models.DecimalField("الإجمالي قبل الضريبة", **MONEY, default=Decimal("0"))
+    discount_total = models.DecimalField("خصم الفاتورة", **MONEY, default=Decimal("0"))
     tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
     total = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
     journal_entry = models.OneToOneField(
@@ -160,15 +267,514 @@ class SalesInvoiceLine(models.Model):
     quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3)
     unit_price = models.DecimalField("سعر الوحدة", **MONEY)
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    discount_amount = models.DecimalField("خصم البند", **MONEY, default=Decimal("0"))
     line_total = models.DecimalField("إجمالي البند", **MONEY, default=Decimal("0"))
+    # تكلفة البضاعة المباعة الفعلية لهذا البند (من محرك التكلفة عند الترحيل).
+    unit_cost = models.DecimalField("تكلفة الوحدة الفعلية", max_digits=14, decimal_places=4, default=Decimal("0"))
+    cogs_amount = models.DecimalField("تكلفة البند", **MONEY, default=Decimal("0"))
 
     class Meta:
         verbose_name = "بند فاتورة"
         verbose_name_plural = "بنود الفواتير"
 
     def save(self, *args, **kwargs):
-        self.line_total = (self.quantity * self.unit_price).quantize(Decimal("0.01"))
+        gross = self.quantity * self.unit_price
+        self.line_total = (gross - (self.discount_amount or Decimal("0"))).quantize(Decimal("0.01"))
         super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.product.name} × {self.quantity}"
+
+
+class SalesPayment(models.Model):
+    """دفعة على فاتورة مبيعات — تدعم الدفع المختلط (نقدي + بنك)."""
+
+    class Method(models.TextChoices):
+        CASH = "CASH", "نقدي"
+        BANK = "BANK", "تحويل بنكي"
+
+    invoice = models.ForeignKey(
+        SalesInvoice, on_delete=models.CASCADE, verbose_name="الفاتورة",
+        related_name="payments",
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount", on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة/البنك", related_name="sales_payments",
+    )
+    method = models.CharField("الطريقة", max_length=8, choices=Method.choices, default=Method.CASH)
+    amount = models.DecimalField("المبلغ", **MONEY)
+
+    class Meta:
+        verbose_name = "دفعة فاتورة"
+        verbose_name_plural = "دفعات الفواتير"
+
+    def __str__(self):
+        return f"{self.invoice.number} — {self.amount} ({self.get_method_display()})"
+
+# ---------------------------------------------------------------------------
+# مستندات المرحلة التجارية الثانية: عروض أسعار، أوامر بيع، مرتجعات،
+# تحويلات وتسويات مخزون، إيصالات عملاء، وجلسات نقاط البيع.
+# ---------------------------------------------------------------------------
+
+
+class SalesQuotation(models.Model):
+    """عرض سعر — لا يؤثر على المخزون أو الحسابات حتى يُقبل ويتحول لأمر."""
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        SENT = "SENT", "مُرسل"
+        ACCEPTED = "ACCEPTED", "مقبول"
+        REJECTED = "REJECTED", "مرفوض"
+        EXPIRED = "EXPIRED", "منتهي"
+        CONVERTED = "CONVERTED", "تحوّل لأمر بيع"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="sales_quotations",
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع",
+        related_name="sales_quotations",
+    )
+    customer = models.ForeignKey(
+        "partners.Customer", on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="العميل", related_name="sales_quotations",
+    )
+    number = models.CharField("رقم العرض", max_length=32)
+    quotation_date = models.DateField("التاريخ")
+    valid_until = models.DateField("صالح حتى", null=True, blank=True)
+    status = models.CharField(
+        "الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT,
+    )
+    subtotal = models.DecimalField("الإجمالي قبل الضريبة", **MONEY, default=Decimal("0"))
+    discount_total = models.DecimalField("الخصم", **MONEY, default=Decimal("0"))
+    tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
+    total = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "عرض سعر"
+        verbose_name_plural = "عروض الأسعار"
+        unique_together = [("company", "number")]
+        ordering = ["-quotation_date", "-id"]
+
+    def __str__(self):
+        return f"{self.number} — {self.total}"
+
+
+class SalesQuotationLine(models.Model):
+    quotation = models.ForeignKey(
+        SalesQuotation, on_delete=models.CASCADE, verbose_name="العرض",
+        related_name="lines",
+    )
+    product = models.ForeignKey(
+        Product, on_delete=models.PROTECT, verbose_name="المنتج",
+        related_name="quotation_lines",
+    )
+    quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3)
+    unit_price = models.DecimalField("سعر الوحدة", **MONEY)
+    tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    discount_amount = models.DecimalField("خصم البند", **MONEY, default=Decimal("0"))
+    line_total = models.DecimalField("إجمالي البند", **MONEY, default=Decimal("0"))
+
+    class Meta:
+        verbose_name = "بند عرض سعر"
+        verbose_name_plural = "بنود عروض الأسعار"
+
+    def save(self, *args, **kwargs):
+        gross = self.quantity * self.unit_price
+        self.line_total = (gross - (self.discount_amount or Decimal("0"))).quantize(Decimal("0.01"))
+        super().save(*args, **kwargs)
+
+
+class SalesOrder(models.Model):
+    """أمر بيع — من عرض سعر مقبول أو مباشر. لا يرحّل قيدًا ولا يخصم مخزونًا."""
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        CONFIRMED = "CONFIRMED", "مؤكد"
+        INVOICED = "INVOICED", "تم فوترته"
+        CANCELLED = "CANCELLED", "ملغي"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="sales_orders",
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع",
+        related_name="sales_orders",
+    )
+    customer = models.ForeignKey(
+        "partners.Customer", on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="العميل", related_name="sales_orders",
+    )
+    quotation = models.ForeignKey(
+        SalesQuotation, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="عرض السعر", related_name="orders",
+    )
+    number = models.CharField("رقم الأمر", max_length=32)
+    order_date = models.DateField("التاريخ")
+    status = models.CharField(
+        "الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT,
+    )
+    subtotal = models.DecimalField("الإجمالي قبل الضريبة", **MONEY, default=Decimal("0"))
+    discount_total = models.DecimalField("الخصم", **MONEY, default=Decimal("0"))
+    tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
+    total = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "أمر بيع"
+        verbose_name_plural = "أوامر البيع"
+        unique_together = [("company", "number")]
+        ordering = ["-order_date", "-id"]
+
+    def __str__(self):
+        return f"{self.number} — {self.total}"
+
+
+class SalesOrderLine(models.Model):
+    order = models.ForeignKey(
+        SalesOrder, on_delete=models.CASCADE, verbose_name="الأمر",
+        related_name="lines",
+    )
+    product = models.ForeignKey(
+        Product, on_delete=models.PROTECT, verbose_name="المنتج",
+        related_name="order_lines",
+    )
+    quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3)
+    invoiced_quantity = models.DecimalField(
+        "الكمية المُفوترة", max_digits=14, decimal_places=3, default=Decimal("0")
+    )
+    unit_price = models.DecimalField("سعر الوحدة", **MONEY)
+    tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    discount_amount = models.DecimalField("خصم البند", **MONEY, default=Decimal("0"))
+    line_total = models.DecimalField("إجمالي البند", **MONEY, default=Decimal("0"))
+
+    class Meta:
+        verbose_name = "بند أمر بيع"
+        verbose_name_plural = "بنود أوامر البيع"
+
+    def save(self, *args, **kwargs):
+        gross = self.quantity * self.unit_price
+        self.line_total = (gross - (self.discount_amount or Decimal("0"))).quantize(Decimal("0.01"))
+        super().save(*args, **kwargs)
+
+
+class SalesReturn(models.Model):
+    """مرتجع مبيعات — يعيد المخزون بتكلفة البيع الأصلية ويعكس قيد البيع."""
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="sales_returns",
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع",
+        related_name="sales_returns",
+    )
+    customer = models.ForeignKey(
+        "partners.Customer", on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="العميل", related_name="sales_returns",
+    )
+    sales_invoice = models.ForeignKey(
+        SalesInvoice, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="فاتورة البيع", related_name="returns",
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount", on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="حساب رد المبلغ", related_name="sales_returns",
+    )
+    number = models.CharField("رقم المرتجع", max_length=32)
+    return_date = models.DateField("التاريخ")
+    status = models.CharField(
+        "الحالة", max_length=10, choices=Status.choices, default=Status.DRAFT,
+    )
+    subtotal = models.DecimalField("الإجمالي قبل الضريبة", **MONEY, default=Decimal("0"))
+    discount_total = models.DecimalField("الخصم", **MONEY, default=Decimal("0"))
+    tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
+    total = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry", on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="القيد", related_name="sales_return",
+    )
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "مرتجع مبيعات"
+        verbose_name_plural = "مرتجعات المبيعات"
+        unique_together = [("company", "number")]
+        ordering = ["-return_date", "-id"]
+
+    def __str__(self):
+        return f"{self.number} — {self.total}"
+
+
+class SalesReturnLine(models.Model):
+    sales_return = models.ForeignKey(
+        SalesReturn, on_delete=models.CASCADE, verbose_name="المرتجع",
+        related_name="lines",
+    )
+    product = models.ForeignKey(
+        Product, on_delete=models.PROTECT, verbose_name="المنتج",
+        related_name="return_lines",
+    )
+    invoice_line = models.ForeignKey(
+        SalesInvoiceLine, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="بند الفاتورة الأصلي", related_name="return_lines",
+    )
+    quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3)
+    unit_price = models.DecimalField("سعر الوحدة", **MONEY)
+    tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    discount_amount = models.DecimalField("خصم البند", **MONEY, default=Decimal("0"))
+    line_total = models.DecimalField("إجمالي البند", **MONEY, default=Decimal("0"))
+    # تكلفة الوحدة التي عاد بها المخزون (من بند الفاتورة الأصلي).
+    unit_cost = models.DecimalField("تكلفة الوحدة", max_digits=14, decimal_places=4, default=Decimal("0"))
+    cogs_amount = models.DecimalField("التكلفة المستردة", **MONEY, default=Decimal("0"))
+
+    class Meta:
+        verbose_name = "بند مرتجع مبيعات"
+        verbose_name_plural = "بنود مرتجعات المبيعات"
+
+    def save(self, *args, **kwargs):
+        gross = self.quantity * self.unit_price
+        self.line_total = (gross - (self.discount_amount or Decimal("0"))).quantize(Decimal("0.01"))
+        super().save(*args, **kwargs)
+
+
+class CustomerReceipt(models.Model):
+    """إيصال تحصيل من عميل — يخفّض الذمم المدينة (حساب 1100) عبر الخزينة."""
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="customer_receipts",
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع",
+        related_name="customer_receipts",
+    )
+    customer = models.ForeignKey(
+        "partners.Customer", on_delete=models.PROTECT,
+        verbose_name="العميل", related_name="receipts",
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount", on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة/البنك", related_name="customer_receipts",
+    )
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction", on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="حركة الخزينة", related_name="customer_receipt",
+    )
+    number = models.CharField("رقم الإيصال", max_length=32)
+    receipt_date = models.DateField("التاريخ")
+    amount = models.DecimalField("المبلغ", **MONEY)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "إيصال تحصيل"
+        verbose_name_plural = "إيصالات التحصيل"
+        unique_together = [("company", "number")]
+        ordering = ["-receipt_date", "-id"]
+
+    def __str__(self):
+        return f"{self.number} — {self.amount}"
+
+
+class StockTransfer(models.Model):
+    """تحويل مخزون بين فرعين — ينقل الكمية والتكلفة معًا، بلا قيد (نفس الشركة)."""
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        POSTED = "POSTED", "مرحّل"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="stock_transfers",
+    )
+    from_branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="من فرع",
+        related_name="transfers_out",
+    )
+    to_branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="إلى فرع",
+        related_name="transfers_in",
+    )
+    number = models.CharField("رقم التحويل", max_length=32)
+    transfer_date = models.DateField("التاريخ")
+    status = models.CharField(
+        "الحالة", max_length=10, choices=Status.choices, default=Status.DRAFT,
+    )
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تحويل مخزون"
+        verbose_name_plural = "تحويلات المخزون"
+        unique_together = [("company", "number")]
+        ordering = ["-transfer_date", "-id"]
+
+    def __str__(self):
+        return f"{self.number} — {self.from_branch.name} ← {self.to_branch.name}"
+
+
+class StockTransferLine(models.Model):
+    transfer = models.ForeignKey(
+        StockTransfer, on_delete=models.CASCADE, verbose_name="التحويل",
+        related_name="lines",
+    )
+    product = models.ForeignKey(
+        Product, on_delete=models.PROTECT, verbose_name="المنتج",
+        related_name="transfer_lines",
+    )
+    quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3)
+    unit_cost = models.DecimalField("تكلفة الوحدة المنقولة", max_digits=14, decimal_places=4, default=Decimal("0"))
+
+    class Meta:
+        verbose_name = "بند تحويل مخزون"
+        verbose_name_plural = "بنود تحويلات المخزون"
+
+
+class StockAdjustment(models.Model):
+    """تسوية/جرد مخزون — زيادة أو عجز عن الرصيد الدفتري، مع قيد للفرق."""
+
+    class Kind(models.TextChoices):
+        COUNT = "COUNT", "جرد (مطابقة بالفعلي)"
+        ADJUSTMENT = "ADJUSTMENT", "تسوية يدوية"
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        POSTED = "POSTED", "مرحّل"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="stock_adjustments",
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع",
+        related_name="stock_adjustments",
+    )
+    kind = models.CharField("النوع", max_length=12, choices=Kind.choices, default=Kind.COUNT)
+    number = models.CharField("رقم التسوية", max_length=32)
+    adjustment_date = models.DateField("التاريخ")
+    status = models.CharField(
+        "الحالة", max_length=10, choices=Status.choices, default=Status.DRAFT,
+    )
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry", on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="القيد", related_name="stock_adjustment",
+    )
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تسوية مخزون"
+        verbose_name_plural = "تسويات المخزون"
+        unique_together = [("company", "number")]
+        ordering = ["-adjustment_date", "-id"]
+
+    def __str__(self):
+        return f"{self.number} — {self.get_kind_display()}"
+
+
+class StockAdjustmentLine(models.Model):
+    adjustment = models.ForeignKey(
+        StockAdjustment, on_delete=models.CASCADE, verbose_name="التسوية",
+        related_name="lines",
+    )
+    product = models.ForeignKey(
+        Product, on_delete=models.PROTECT, verbose_name="المنتج",
+        related_name="adjustment_lines",
+    )
+    system_quantity = models.DecimalField("الكمية الدفترية", max_digits=14, decimal_places=3)
+    counted_quantity = models.DecimalField("الكمية الفعلية", max_digits=14, decimal_places=3)
+    unit_cost = models.DecimalField("تكلفة الوحدة", max_digits=14, decimal_places=4, default=Decimal("0"))
+
+    class Meta:
+        verbose_name = "بند تسوية مخزون"
+        verbose_name_plural = "بنود تسويات المخزون"
+
+    @property
+    def difference(self) -> Decimal:
+        return self.counted_quantity - self.system_quantity
+
+    @property
+    def difference_value(self) -> Decimal:
+        return (self.difference * self.unit_cost).quantize(Decimal("0.01"))
+
+
+class PosSession(models.Model):
+    """جلسة نقطة بيع (وردية) — رصيد افتتاحي للدرج + إغلاق بمطابقة النقدية."""
+
+    class Status(models.TextChoices):
+        OPEN = "OPEN", "مفتوحة"
+        CLOSED = "CLOSED", "مغلقة"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="pos_sessions",
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع",
+        related_name="pos_sessions",
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount", on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة", related_name="pos_sessions",
+    )
+    status = models.CharField(
+        "الحالة", max_length=8, choices=Status.choices, default=Status.OPEN,
+    )
+    opening_balance = models.DecimalField("رصيد الدرج الافتتاحي", **MONEY, default=Decimal("0"))
+    opened_at = models.DateTimeField("فُتحت في", auto_now_add=True)
+    closed_at = models.DateTimeField("أُغلقت في", null=True, blank=True)
+    counted_cash = models.DecimalField("النقدية المعدودة عند الإغلاق", **MONEY, null=True, blank=True)
+    expected_cash = models.DecimalField("النقدية المتوقعة", **MONEY, null=True, blank=True)
+    cash_difference = models.DecimalField("الفرق", **MONEY, null=True, blank=True)
+    opened_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="فتحها", related_name="opened_pos_sessions",
+    )
+    closed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أغلقها", related_name="closed_pos_sessions",
+    )
+
+    class Meta:
+        verbose_name = "جلسة نقطة بيع"
+        verbose_name_plural = "جلسات نقاط البيع"
+        ordering = ["-opened_at"]
+
+    def __str__(self):
+        return f"جلسة {self.pk} — {self.branch.name} ({self.get_status_display()})"

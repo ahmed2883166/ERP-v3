@@ -147,7 +147,7 @@ export default function JournalsPage() {
               />
               <button
                 type="button"
-                className="btn btn-small"
+                className="btn btn-sm btn-outline-secondary"
                 onClick={() => setLines((prev) => prev.filter((_, idx) => idx !== i))}
                 disabled={lines.length <= 2}
               >
@@ -157,7 +157,7 @@ export default function JournalsPage() {
           ))}
           <button
             type="button"
-            className="btn"
+            className="btn btn-outline-secondary"
             onClick={() => setLines((prev) => [...prev, { account: "", debit: 0, credit: 0 }])}
           >
             + إضافة سطر
@@ -215,7 +215,7 @@ export default function JournalsPage() {
                     {canReverse && (
                       <td>
                         <button
-                          className="btn btn-small btn-danger-outline"
+                          className="btn btn-sm btn-outline-danger"
                           disabled={busyId === j.id}
                           onClick={() => void reverse(j)}
                         >

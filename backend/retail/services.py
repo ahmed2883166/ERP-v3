@@ -1,39 +1,139 @@
-"""خدمات التجزئة: ترحيل فاتورة مبيعات وعكسها ونقطة البيع.
+"""خدمات التجزئة: ترحيل فواتير وعكسها ونقطة بيع ومرتجعات وتحويلات وتسويات.
 
-قيد الفاتورة (آجلة): مدين العملاء 1100 / دائن مبيعات 4000 + ضريبة مستحقة 2100.
-قيد الفاتورة (نقدي/بنك): مدين حساب الخزينة / دائن مبيعات 4000 + ضريبة 2100.
-تكلفة البضاعة: مدين تكلفة مبيعات 5000 / دائن مخزون 1200 (بسعر الشراء).
-العكس يعيد المخزون ويعكس القيد.
+كل القيود تمر عبر post_journal. تكلفة البضاعة من محرك التكلفة (costing.py)
+حسب طريقة كل منتج (FIFO / متوسط متحرك / معيارية) — لا من سعر شراء ثابت.
 """
 import datetime
 from decimal import Decimal
 
 from django.db import transaction
+from django.utils import timezone
 
-from accounting.services import get_account, post_journal, reverse_journal
+from accounting.services import get_account, get_or_create_account, post_journal, reverse_journal
+from core.models import Company
 
-from .models import Product, SalesInvoice, SalesInvoiceLine, Stock
+from .costing import (
+    consume_stock, current_unit_cost, receive_stock, restore_stock,
+    standard_unit_cost, transfer_stock,
+)
+from .models import (
+    CustomerReceipt, PosSession, Product, SalesInvoice, SalesInvoiceLine, SalesOrder,
+    SalesOrderLine, SalesPayment, SalesQuotation, SalesReturn, Stock,
+    StockAdjustment, StockMovement, StockTransfer,
+)
 
 CENT = Decimal("0.01")
 
 
-def compute_invoice_totals(invoice: SalesInvoice) -> SalesInvoice:
-    """حساب الإجماليات من البنود (قبل الضريبة + الضريبة + الإجمالي)."""
+def _next_number(company: Company, counter_field: str, prefix: str) -> str:
+    """رقم متسلسل جديد من عدّاد الشركة (داخل معاملة ذرية)."""
+    locked = Company.objects.select_for_update().get(pk=company.pk)
+    value = getattr(locked, counter_field) + 1
+    setattr(locked, counter_field, value)
+    locked.save(update_fields=[counter_field])
+    return f"{prefix}-{value:05d}"
+
+
+def compute_doc_totals(lines, invoice_discount=Decimal("0")):
+    """إجماليات مستند من بنوده (بعد خصم البنود).
+
+    الخصم على مستوى المستند يوزَّع على البنود بنسبة كل بند من الإجمالي،
+    والضريبة تُحسب على صافي كل بند بعد حصته من الخصم.
+    يعيد (subtotal, discount_total, tax_total, total).
+    """
     subtotal = Decimal("0")
+    for line in lines:
+        subtotal += (line.line_total or Decimal("0"))
+    subtotal = subtotal.quantize(CENT)
+    discount_total = Decimal(str(invoice_discount or "0")).quantize(CENT)
+    if discount_total < 0:
+        raise ValueError("الخصم لا يمكن أن يكون سالبًا.")
+    if discount_total > subtotal:
+        raise ValueError("خصم المستند أكبر من إجمالي البنود.")
     tax_total = Decimal("0")
-    for line in invoice.lines.all():
-        line_total = (line.quantity * line.unit_price).quantize(CENT)
-        subtotal += line_total
-        tax_total += (line_total * line.tax_rate / Decimal("100")).quantize(CENT)
-    invoice.subtotal = subtotal.quantize(CENT)
-    invoice.tax_total = tax_total.quantize(CENT)
-    invoice.total = (subtotal + tax_total).quantize(CENT)
+    for line in lines:
+        share = (
+            (line.line_total / subtotal * discount_total).quantize(CENT)
+            if subtotal > 0 else Decimal("0")
+        )
+        base = line.line_total - share
+        tax_total += (base * line.tax_rate / Decimal("100")).quantize(CENT)
+    net = subtotal - discount_total
+    return subtotal, discount_total, tax_total.quantize(CENT), (net + tax_total).quantize(CENT)
+
+
+def compute_invoice_totals(invoice: SalesInvoice) -> SalesInvoice:
+    """حساب إجماليات الفاتورة من بنودها (خصومات + ضريبة)."""
+    subtotal, discount_total, tax_total, total = compute_doc_totals(
+        invoice.lines.all(), invoice.discount_total
+    )
+    invoice.subtotal = subtotal
+    invoice.discount_total = discount_total
+    invoice.tax_total = tax_total
+    invoice.total = total
     return invoice
+
+
+def customer_outstanding(company, customer) -> Decimal:
+    """رصيد العميل المستحق: افتتاحي + فواتير آجلة مرحّلة − تحصيلات − مرتجعات آجلة."""
+    total = customer.opening_balance or Decimal("0")
+    total += sum(
+        (inv.total for inv in SalesInvoice.objects.filter(
+            company=company, customer=customer,
+            payment_method=SalesInvoice.PaymentMethod.CREDIT,
+            status=SalesInvoice.Status.POSTED,
+        )),
+        Decimal("0"),
+    )
+    total -= sum(
+        (r.amount for r in CustomerReceipt.objects.filter(
+            company=company, customer=customer
+        )),
+        Decimal("0"),
+    )
+    total -= sum(
+        (ret.total for ret in SalesReturn.objects.filter(
+            company=company, customer=customer,
+            status=SalesReturn.Status.POSTED, treasury_account__isnull=True,
+        )),
+        Decimal("0"),
+    )
+    return total.quantize(CENT)
+
+
+def _sync_invoice_payments(invoice: SalesInvoice):
+    """تجهيز دفعات الفاتورة قبل الترحيل حسب طريقة الدفع.
+
+    - آجل: بلا دفعات.
+    - نقدي/بنك: دفعة واحدة من حساب الخزينة بقيمة الإجمالي.
+    - مختلط: دفعات موجودة أصلًا ويجب أن تساوي الإجمالي.
+    """
+    if invoice.payment_method == SalesInvoice.PaymentMethod.CREDIT:
+        invoice.payments.all().delete()
+        return
+    if invoice.payment_method == SalesInvoice.PaymentMethod.MIXED:
+        rows = list(invoice.payments.all())
+        if not rows:
+            raise ValueError("الدفع المختلط يحتاج دفعات (نقدي + بنك).")
+        paid = sum((r.amount for r in rows), Decimal("0"))
+        if paid != invoice.total:
+            raise ValueError(
+                f"مجموع الدفعات ({paid}) لا يساوي إجمالي الفاتورة ({invoice.total})."
+            )
+        return
+    # نقدي أو بنك — دفعة واحدة.
+    if invoice.treasury_account is None:
+        raise ValueError("فاتورة النقد/البنك تحتاج حساب خزينة.")
+    invoice.payments.all().delete()
+    SalesPayment.objects.create(
+        invoice=invoice, treasury_account=invoice.treasury_account,
+        method=invoice.payment_method, amount=invoice.total,
+    )
 
 
 @transaction.atomic
 def post_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInvoice:
-    """ترحيل فاتورة مسودة: خصم المخزون + قيد محاسبي. ذري بالكامل."""
+    """ترحيل فاتورة مسودة: خصم المخزون بتكلفة فعلية + قيد محاسبي. ذري بالكامل."""
     if invoice.status != SalesInvoice.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل فاتورة ليست مسودة.")
     lines = list(invoice.lines.select_related("product").all())
@@ -41,37 +141,41 @@ def post_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInvoic
         raise ValueError("الفاتورة بلا بنود.")
     compute_invoice_totals(invoice)
 
-    # 1) خصم المخزون — صف مقفول لكل منتج، والرصيد غير الكافي يرفض الترحيل.
+    # 1) خصم المخزون بتكلفة فعلية حسب طريقة كل منتج.
     cogs_total = Decimal("0")
     for line in lines:
-        stock = Stock.objects.select_for_update().filter(
-            branch=invoice.branch, product=line.product
-        ).first()
-        available = stock.quantity if stock else Decimal("0")
-        if available < line.quantity:
-            raise ValueError(
-                f"الكمية المتاحة من {line.product.name} غير كافية "
-                f"(المتاح {available}، المطلوب {line.quantity})."
-            )
-        stock.quantity -= line.quantity
-        stock.save(update_fields=["quantity"])
-        cogs_total += line.quantity * line.product.purchase_price
+        cogs = consume_stock(
+            company=invoice.company, branch=invoice.branch, product=line.product,
+            quantity=line.quantity, kind=StockMovement.Kind.SALE,
+            source_type="sales_invoice", source_id=invoice.number,
+            created_by=created_by,
+        )
+        line.unit_cost = (cogs / line.quantity).quantize(Decimal("0.0001")) if line.quantity else Decimal("0")
+        line.cogs_amount = cogs
+        line.save(update_fields=["unit_cost", "cogs_amount"])
+        cogs_total += cogs
 
-    # 2) القيد المحاسبي.
+    # 2) الدفعات.
+    _sync_invoice_payments(invoice)
+
+    # 3) القيد المحاسبي.
     company = invoice.company
+    journal_lines = []
     if invoice.payment_method == SalesInvoice.PaymentMethod.CREDIT:
         if invoice.customer is None:
             raise ValueError("الفاتورة الآجلة تحتاج عميلًا.")
-        debit_account = get_account(company, "1100")  # العملاء
+        journal_lines.append(
+            {"account": get_account(company, "1100"), "debit": invoice.total, "credit": Decimal("0")}
+        )
     else:
-        if invoice.treasury_account is None:
-            raise ValueError("فاتورة النقد/البنك تحتاج حساب خزينة.")
-        debit_account = invoice.treasury_account.account
-
-    journal_lines = [
-        {"account": debit_account, "debit": invoice.total, "credit": Decimal("0")},
-        {"account": get_account(company, "4000"), "debit": Decimal("0"), "credit": invoice.subtotal},
-    ]
+        for payment in invoice.payments.all():
+            journal_lines.append(
+                {"account": payment.treasury_account.account, "debit": payment.amount, "credit": Decimal("0")}
+            )
+    journal_lines.append(
+        {"account": get_account(company, "4000"), "debit": Decimal("0"),
+         "credit": invoice.subtotal - invoice.discount_total}
+    )
     if invoice.tax_total > 0:
         journal_lines.append(
             {"account": get_account(company, "2100"), "debit": Decimal("0"), "credit": invoice.tax_total}
@@ -93,27 +197,60 @@ def post_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInvoic
         source_id=str(invoice.pk),
         created_by=created_by,
     )
+    # تحديث أرصدة الخزينة النقدية/البنكية — القيد وحده لا يكفي،
+    # فرفض الدفع عند عدم كفاية الرصيد يعتمد على current_balance.
+    if invoice.payment_method != SalesInvoice.PaymentMethod.CREDIT:
+        from treasury.models import TreasuryAccount
+
+        for payment in invoice.payments.all():
+            locked = TreasuryAccount.objects.select_for_update().get(
+                pk=payment.treasury_account_id)
+            locked.current_balance += payment.amount
+            locked.save(update_fields=["current_balance"])
     invoice.journal_entry = entry
     invoice.status = SalesInvoice.Status.POSTED
-    invoice.save(update_fields=["subtotal", "tax_total", "total", "journal_entry", "status"])
+    invoice.save(update_fields=["subtotal", "discount_total", "tax_total", "total", "journal_entry", "status"])
+    if invoice.sales_order_id:
+        _refresh_order_status(invoice.sales_order)
     return invoice
+
+
+def _refresh_order_status(order: SalesOrder):
+    """تحديث حالة أمر البيع حسب الكميات المُفوترة."""
+    fully = all(
+        line.invoiced_quantity >= line.quantity for line in order.lines.all()
+    )
+    if fully and order.status != SalesOrder.Status.CANCELLED:
+        order.status = SalesOrder.Status.INVOICED
+        order.save(update_fields=["status"])
 
 
 @transaction.atomic
 def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInvoice:
-    """عكس فاتورة مرحّلة: إعادة المخزون + عكس القيد."""
+    """عكس فاتورة مرحّلة: إعادة المخزون بتكلفته الأصلية + عكس القيد."""
     if invoice.status != SalesInvoice.Status.POSTED:
         raise ValueError("لا يمكن عكس فاتورة غير مرحّلة.")
     if invoice.journal_entry is None:
         raise ValueError("الفاتورة بلا قيد لعكسه.")
     for line in invoice.lines.select_related("product").all():
-        stock, _ = Stock.objects.select_for_update().get_or_create(
+        restore_stock(
             company=invoice.company, branch=invoice.branch, product=line.product,
-            defaults={"quantity": Decimal("0")},
+            quantity=line.quantity,
+            unit_cost=line.unit_cost or current_unit_cost(invoice.company, invoice.branch, line.product),
+            kind=StockMovement.Kind.SALES_RETURN,
+            source_type="sales_invoice_reverse", source_id=invoice.number,
+            created_by=created_by,
         )
-        stock.quantity += line.quantity
-        stock.save(update_fields=["quantity"])
     reverse_journal(invoice.journal_entry, created_by=created_by)
+    # إعادة أرصدة الخزينة كما كانت قبل الترحيل.
+    if invoice.payment_method != SalesInvoice.PaymentMethod.CREDIT:
+        from treasury.models import TreasuryAccount
+
+        for payment in invoice.payments.all():
+            locked = TreasuryAccount.objects.select_for_update().get(
+                pk=payment.treasury_account_id)
+            locked.current_balance -= payment.amount
+            locked.save(update_fields=["current_balance"])
     invoice.status = SalesInvoice.Status.REVERSED
     invoice.save(update_fields=["status"])
     return invoice
@@ -121,13 +258,13 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInv
 
 @transaction.atomic
 def pos_sale(*, company, branch, payment_method, treasury_account=None,
-             items, customer=None, created_by=None) -> SalesInvoice:
+             items, payments=None, customer=None, invoice_discount=Decimal("0"),
+             created_by=None) -> SalesInvoice:
     """بيع سريع (نقطة بيع): إنشاء فاتورة من items وترحيلها فورًا.
 
-    items: قائمة {product (كائن أو id), quantity}.
+    items: قائمة {product (كائن أو id), quantity, discount_amount?}.
+    payments: للدفع المختلط قائمة {method, treasury_account, amount}.
     """
-    from core.models import Company
-
     locked = Company.objects.select_for_update().get(pk=company.pk)
     locked.invoice_counter += 1
     number = f"INV-{locked.invoice_counter:05d}"
@@ -137,6 +274,7 @@ def pos_sale(*, company, branch, payment_method, treasury_account=None,
         company=company, branch=branch, customer=customer, number=number,
         invoice_date=datetime.date.today(),
         payment_method=payment_method, treasury_account=treasury_account,
+        discount_total=Decimal(str(invoice_discount or "0")),
         created_by=created_by,
     )
     for item in items:
@@ -146,8 +284,524 @@ def pos_sale(*, company, branch, payment_method, treasury_account=None,
         SalesInvoiceLine.objects.create(
             invoice=invoice, product=product,
             quantity=Decimal(str(item["quantity"])),
-            unit_price=product.sale_price, tax_rate=product.tax_rate,
+            unit_price=Decimal(str(item.get("unit_price") or product.sale_price)),
+            tax_rate=Decimal(str(item.get("tax_rate", product.tax_rate))),
+            discount_amount=Decimal(str(item.get("discount_amount") or "0")),
         )
+    if payment_method == SalesInvoice.PaymentMethod.MIXED and payments:
+        from treasury.models import TreasuryAccount
+
+        for pay in payments:
+            account = pay["treasury_account"]
+            if isinstance(account, int):
+                account = TreasuryAccount.objects.get(pk=account, company=company)
+            SalesPayment.objects.create(
+                invoice=invoice, treasury_account=account,
+                method=pay.get("method", "CASH"),
+                amount=Decimal(str(pay["amount"])),
+            )
     compute_invoice_totals(invoice)
-    invoice.save(update_fields=["subtotal", "tax_total", "total"])
+    invoice.save(update_fields=["subtotal", "discount_total", "tax_total", "total"])
     return post_sales_invoice(invoice, created_by=created_by)
+
+
+# ---------------------------------------------------------------------------
+# مرتجعات المبيعات
+# ---------------------------------------------------------------------------
+
+def compute_return_totals(sales_return: SalesReturn) -> SalesReturn:
+    """إجماليات المرتجع من بنوده."""
+    subtotal, discount_total, tax_total, total = compute_doc_totals(
+        sales_return.lines.all(), sales_return.discount_total
+    )
+    sales_return.subtotal = subtotal
+    sales_return.discount_total = discount_total
+    sales_return.tax_total = tax_total
+    sales_return.total = total
+    return sales_return
+
+
+@transaction.atomic
+def post_sales_return(sales_return: SalesReturn, *, created_by=None) -> SalesReturn:
+    """ترحيل مرتجع: إعادة المخزون بتكلفة البيع الأصلية + قيد عكس البيع."""
+    if sales_return.status != SalesReturn.Status.DRAFT:
+        raise ValueError("لا يمكن ترحيل مرتجع ليس مسودة.")
+    lines = list(sales_return.lines.select_related("product").all())
+    if not lines:
+        raise ValueError("المرتجع بلا بنود.")
+    compute_return_totals(sales_return)
+
+    # لا يمكن رد كمية أكبر مما بِيع في بند الفاتورة الأصلي.
+    from django.db.models import Sum as _Sum
+
+    from .models import SalesReturnLine
+
+    for line in lines:
+        if line.invoice_line_id:
+            returned_so_far = SalesReturnLine.objects.filter(
+                invoice_line=line.invoice_line,
+                sales_return__status=SalesReturn.Status.POSTED,
+            ).aggregate(total=_Sum("quantity"))["total"] or Decimal("0")
+            if returned_so_far + line.quantity > line.invoice_line.quantity:
+                raise ValueError(
+                    f"كمية المرتجع من {line.product.name} "
+                    f"({returned_so_far + line.quantity}) تتجاوز الكمية المباعة "
+                    f"({line.invoice_line.quantity})."
+                )
+
+    cogs_total = Decimal("0")
+    for line in lines:
+        if line.invoice_line_id:
+            line.unit_cost = line.invoice_line.unit_cost or line.unit_cost
+        if not line.unit_cost:
+            line.unit_cost = current_unit_cost(
+                sales_return.company, sales_return.branch, line.product
+            )
+        restore_stock(
+            company=sales_return.company, branch=sales_return.branch,
+            product=line.product, quantity=line.quantity, unit_cost=line.unit_cost,
+            kind=StockMovement.Kind.SALES_RETURN,
+            source_type="sales_return", source_id=sales_return.number,
+            created_by=created_by,
+        )
+        line.cogs_amount = (line.quantity * line.unit_cost).quantize(CENT)
+        line.save(update_fields=["unit_cost", "cogs_amount"])
+        cogs_total += line.cogs_amount
+
+    company = sales_return.company
+    net_sales = sales_return.subtotal - sales_return.discount_total
+    journal_lines = [
+        {"account": get_account(company, "4000"), "debit": net_sales, "credit": Decimal("0")},
+    ]
+    if sales_return.tax_total > 0:
+        journal_lines.append(
+            {"account": get_account(company, "2100"), "debit": sales_return.tax_total, "credit": Decimal("0")}
+        )
+    if sales_return.treasury_account is not None:
+        # رد نقدي من الخزينة — تحقق من الرصيد وحدّثه.
+        from treasury.models import TreasuryAccount
+
+        locked = TreasuryAccount.objects.select_for_update().get(
+            pk=sales_return.treasury_account.pk
+        )
+        if locked.current_balance < sales_return.total:
+            raise ValueError("رصيد حساب الخزينة لا يكفي لرد المبلغ.")
+        journal_lines.append(
+            {"account": locked.account, "debit": Decimal("0"), "credit": sales_return.total}
+        )
+    elif sales_return.customer is not None:
+        journal_lines.append(
+            {"account": get_account(company, "1100"), "debit": Decimal("0"), "credit": sales_return.total}
+        )
+    else:
+        raise ValueError("المرتجع يحتاج عميلًا أو حساب خزينة لرد المبلغ.")
+    if cogs_total > 0:
+        journal_lines.append(
+            {"account": get_account(company, "1200"), "debit": cogs_total, "credit": Decimal("0")}
+        )
+        journal_lines.append(
+            {"account": get_account(company, "5000"), "debit": Decimal("0"), "credit": cogs_total}
+        )
+
+    entry = post_journal(
+        company=company,
+        entry_date=sales_return.return_date,
+        description=f"مرتجع مبيعات {sales_return.number}",
+        lines=journal_lines,
+        source_type="sales_return",
+        source_id=str(sales_return.pk),
+        created_by=created_by,
+    )
+    if sales_return.treasury_account is not None:
+        locked = TreasuryAccount.objects.select_for_update().get(
+            pk=sales_return.treasury_account.pk
+        )
+        locked.current_balance -= sales_return.total
+        locked.save(update_fields=["current_balance"])
+    sales_return.journal_entry = entry
+    sales_return.status = SalesReturn.Status.POSTED
+    sales_return.save(update_fields=[
+        "subtotal", "discount_total", "tax_total", "total", "journal_entry", "status",
+    ])
+    return sales_return
+
+
+@transaction.atomic
+def reverse_sales_return(sales_return: SalesReturn, *, created_by=None) -> SalesReturn:
+    """عكس مرتجع مرحّل: خصم المخزون مجددًا + عكس قيده + رد مبلغ الخزينة."""
+    if sales_return.status != SalesReturn.Status.POSTED:
+        raise ValueError("لا يمكن عكس مرتجع غير مرحّل.")
+    if sales_return.journal_entry is None:
+        raise ValueError("المرتجع بلا قيد لعكسه.")
+    for line in sales_return.lines.select_related("product").all():
+        consume_stock(
+            company=sales_return.company, branch=sales_return.branch,
+            product=line.product, quantity=line.quantity,
+            kind=StockMovement.Kind.SALES_RETURN,
+            source_type="sales_return_reverse", source_id=sales_return.number,
+            created_by=created_by,
+        )
+    if sales_return.treasury_account is not None:
+        from treasury.models import TreasuryAccount
+
+        locked = TreasuryAccount.objects.select_for_update().get(
+            pk=sales_return.treasury_account.pk
+        )
+        locked.current_balance += sales_return.total
+        locked.save(update_fields=["current_balance"])
+    reverse_journal(sales_return.journal_entry, created_by=created_by)
+    sales_return.status = SalesReturn.Status.REVERSED
+    sales_return.save(update_fields=["status"])
+    return sales_return
+
+
+# ---------------------------------------------------------------------------
+# عروض الأسعار وأوامر البيع
+# ---------------------------------------------------------------------------
+
+def compute_quotation_totals(quotation: SalesQuotation) -> SalesQuotation:
+    subtotal, discount_total, tax_total, total = compute_doc_totals(
+        quotation.lines.all(), quotation.discount_total
+    )
+    quotation.subtotal = subtotal
+    quotation.discount_total = discount_total
+    quotation.tax_total = tax_total
+    quotation.total = total
+    return quotation
+
+
+def compute_order_totals(order: SalesOrder) -> SalesOrder:
+    subtotal, discount_total, tax_total, total = compute_doc_totals(
+        order.lines.all(), order.discount_total
+    )
+    order.subtotal = subtotal
+    order.discount_total = discount_total
+    order.tax_total = tax_total
+    order.total = total
+    return order
+
+
+@transaction.atomic
+def accept_quotation(quotation: SalesQuotation, *, created_by=None) -> SalesQuotation:
+    """قبول عرض سعر (مع التحقق من صلاحيته)."""
+    if quotation.status not in (
+        SalesQuotation.Status.DRAFT, SalesQuotation.Status.SENT,
+    ):
+        raise ValueError("لا يمكن قبول عرض بهذه الحالة.")
+    if quotation.valid_until and quotation.valid_until < datetime.date.today():
+        quotation.status = SalesQuotation.Status.EXPIRED
+        quotation.save(update_fields=["status"])
+        raise ValueError("انتهت صلاحية العرض.")
+    quotation.status = SalesQuotation.Status.ACCEPTED
+    quotation.save(update_fields=["status"])
+    return quotation
+
+
+@transaction.atomic
+def convert_quotation_to_order(quotation: SalesQuotation, *, created_by=None) -> SalesOrder:
+    """تحويل عرض مقبول إلى أمر بيع (بنفس البنود والأسعار)."""
+    if quotation.status != SalesQuotation.Status.ACCEPTED:
+        raise ValueError("لا يمكن تحويل عرض غير مقبول إلى أمر بيع.")
+    number = _next_number(quotation.company, "sales_order_counter", "SO")
+    order = SalesOrder.objects.create(
+        company=quotation.company, branch=quotation.branch,
+        customer=quotation.customer, quotation=quotation, number=number,
+        order_date=datetime.date.today(), status=SalesOrder.Status.CONFIRMED,
+        discount_total=quotation.discount_total,
+        created_by=created_by,
+    )
+    for line in quotation.lines.all():
+        SalesOrderLine.objects.create(
+            order=order, product=line.product, quantity=line.quantity,
+            unit_price=line.unit_price, tax_rate=line.tax_rate,
+            discount_amount=line.discount_amount,
+        )
+    compute_order_totals(order)
+    order.save(update_fields=["subtotal", "discount_total", "tax_total", "total"])
+    quotation.status = SalesQuotation.Status.CONVERTED
+    quotation.save(update_fields=["status"])
+    return order
+
+
+@transaction.atomic
+def convert_order_to_invoice(order: SalesOrder, *, created_by=None) -> SalesInvoice:
+    """إنشاء فاتورة مسودة من أمر بيع — بالكميات غير المُفوترة فقط.
+
+    لا ترحيل هنا (الفاتورة مسودة)، فلا ازدواج في القيد أو المخزون.
+    """
+    if order.status == SalesOrder.Status.CANCELLED:
+        raise ValueError("لا يمكن فوترة أمر ملغي.")
+    remaining = [
+        line for line in order.lines.all()
+        if line.quantity - line.invoiced_quantity > 0
+    ]
+    if not remaining:
+        raise ValueError("كل بنود الأمر مُفوترة بالفعل.")
+    number = _next_number(order.company, "invoice_counter", "INV")
+    invoice = SalesInvoice.objects.create(
+        company=order.company, branch=order.branch, customer=order.customer,
+        sales_order=order, number=number,
+        invoice_date=datetime.date.today(),
+        payment_method=SalesInvoice.PaymentMethod.CREDIT,
+        discount_total=order.discount_total,
+        created_by=created_by,
+    )
+    for line in remaining:
+        qty = line.quantity - line.invoiced_quantity
+        SalesInvoiceLine.objects.create(
+            invoice=invoice, product=line.product, quantity=qty,
+            unit_price=line.unit_price, tax_rate=line.tax_rate,
+            discount_amount=(
+                line.discount_amount * qty / line.quantity
+            ).quantize(CENT) if line.quantity else Decimal("0"),
+        )
+        line.invoiced_quantity = line.quantity
+        line.save(update_fields=["invoiced_quantity"])
+    compute_invoice_totals(invoice)
+    invoice.save(update_fields=["subtotal", "discount_total", "tax_total", "total"])
+    _refresh_order_status(order)
+    return invoice
+
+
+# ---------------------------------------------------------------------------
+# إيصالات العملاء
+# ---------------------------------------------------------------------------
+
+@transaction.atomic
+def create_customer_receipt(*, company, branch, customer, treasury_account,
+                             amount, receipt_date=None, notes="",
+                             created_by=None) -> CustomerReceipt:
+    """إيصال تحصيل: قبض خزينة مقابل ذمم العميل (حساب 1100).
+
+    يُرفض التحصيل الزائد عن المستحق.
+    """
+    from treasury.services import post_treasury_transaction
+
+    amount = Decimal(str(amount))
+    if amount <= 0:
+        raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
+    outstanding = customer_outstanding(company, customer)
+    if amount > outstanding:
+        raise ValueError(
+            f"المبلغ ({amount}) أكبر من المستحق على العميل ({outstanding})."
+        )
+    number = _next_number(company, "receipt_counter", "RCPT")
+    txn = post_treasury_transaction(
+        company=company, treasury_account=treasury_account,
+        kind="RECEIPT", amount=amount,
+        transaction_date=receipt_date or datetime.date.today(),
+        description=f"تحصيل من العميل {customer.name} — {number}",
+        counterpart_account=get_account(company, "1100"),
+        created_by=created_by,
+    )
+    receipt = CustomerReceipt.objects.create(
+        company=company, branch=branch, customer=customer,
+        treasury_account=treasury_account, treasury_transaction=txn,
+        number=number, receipt_date=receipt_date or datetime.date.today(),
+        amount=amount, notes=notes, created_by=created_by,
+    )
+    return receipt
+
+
+# ---------------------------------------------------------------------------
+# تحويلات وتسويات المخزون
+# ---------------------------------------------------------------------------
+
+@transaction.atomic
+def post_stock_transfer(transfer: StockTransfer, *, created_by=None) -> StockTransfer:
+    """ترحيل تحويل مخزون: نقل الكمية والتكلفة بين الفرعين (بلا قيد)."""
+    if transfer.status != StockTransfer.Status.DRAFT:
+        raise ValueError("لا يمكن ترحيل تحويل ليس مسودة.")
+    if transfer.from_branch_id == transfer.to_branch_id:
+        raise ValueError("فرع المصدر والوجهة هما نفس الفرع.")
+    lines = list(transfer.lines.select_related("product").all())
+    if not lines:
+        raise ValueError("التحويل بلا بنود.")
+    for line in lines:
+        total = transfer_stock(
+            company=transfer.company, from_branch=transfer.from_branch,
+            to_branch=transfer.to_branch, product=line.product,
+            quantity=line.quantity,
+            source_type="stock_transfer", source_id=transfer.number,
+            created_by=created_by,
+        )
+        line.unit_cost = (total / line.quantity).quantize(Decimal("0.0001")) if line.quantity else Decimal("0")
+        line.save(update_fields=["unit_cost"])
+    transfer.status = StockTransfer.Status.POSTED
+    transfer.save(update_fields=["status"])
+    return transfer
+
+
+@transaction.atomic
+def post_stock_adjustment(adjustment: StockAdjustment, *, created_by=None) -> StockAdjustment:
+    """ترحيل تسوية/جرد: تطبيق الفروقات على المخزون + قيد للفرق.
+
+    الزيادة: مدين مخزون 1200 / دائن إيرادات أخرى 4200.
+    العجز: مدين فروقات جرد 5200 / دائن مخزون 1200.
+    يُرفض الترحيل إن تغيّر الرصيد الدفتري منذ الجرد (أعد الجرد).
+    """
+    if adjustment.status != StockAdjustment.Status.DRAFT:
+        raise ValueError("لا يمكن ترحيل تسوية ليست مسودة.")
+    lines = list(adjustment.lines.select_related("product").all())
+    if not lines:
+        raise ValueError("التسوية بلا بنود.")
+    gain_value = Decimal("0")
+    loss_value = Decimal("0")
+    journal_lines = []
+    for line in lines:
+        stock = Stock.objects.select_for_update().filter(
+            company=adjustment.company, branch=adjustment.branch,
+            product=line.product,
+        ).first()
+        current_qty = stock.quantity if stock else Decimal("0")
+        if current_qty != line.system_quantity:
+            raise ValueError(
+                f"تغيّر الرصيد الدفتري لـ {line.product.name} منذ الجرد "
+                f"({line.system_quantity} ← {current_qty}) — أعد الجرد."
+            )
+        diff = line.counted_quantity - line.system_quantity
+        if diff == 0:
+            continue
+        if diff > 0:
+            unit_cost = current_unit_cost(
+                adjustment.company, adjustment.branch, line.product
+            )
+            line.unit_cost = unit_cost
+            line.save(update_fields=["unit_cost"])
+            receive_stock(
+                company=adjustment.company, branch=adjustment.branch,
+                product=line.product, quantity=diff, unit_cost=unit_cost,
+                kind=StockMovement.Kind.ADJUSTMENT_GAIN,
+                source_type="stock_adjustment", source_id=adjustment.number,
+                created_by=created_by,
+            )
+            gain_value += (diff * unit_cost).quantize(CENT)
+        else:
+            cogs = consume_stock(
+                company=adjustment.company, branch=adjustment.branch,
+                product=line.product, quantity=-diff,
+                kind=StockMovement.Kind.ADJUSTMENT_LOSS,
+                source_type="stock_adjustment", source_id=adjustment.number,
+                created_by=created_by,
+            )
+            line.unit_cost = (cogs / (-diff)).quantize(Decimal("0.0001"))
+            line.save(update_fields=["unit_cost"])
+            loss_value += cogs
+    if gain_value > 0:
+        journal_lines.append(
+            {"account": get_account(adjustment.company, "1200"), "debit": gain_value, "credit": Decimal("0")}
+        )
+        journal_lines.append(
+            {"account": get_account(adjustment.company, "4200"), "debit": Decimal("0"), "credit": gain_value}
+        )
+    if loss_value > 0:
+        journal_lines.append(
+            {"account": get_or_create_account(adjustment.company, "5200"), "debit": loss_value, "credit": Decimal("0")}
+        )
+        journal_lines.append(
+            {"account": get_account(adjustment.company, "1200"), "debit": Decimal("0"), "credit": loss_value}
+        )
+    if journal_lines:
+        entry = post_journal(
+            company=adjustment.company,
+            entry_date=adjustment.adjustment_date,
+            description=f"تسوية مخزون {adjustment.number}",
+            lines=journal_lines,
+            source_type="stock_adjustment",
+            source_id=str(adjustment.pk),
+            created_by=created_by,
+        )
+        adjustment.journal_entry = entry
+    adjustment.status = StockAdjustment.Status.POSTED
+    adjustment.save(update_fields=["journal_entry", "status"])
+    return adjustment
+
+
+# ---------------------------------------------------------------------------
+# جلسات نقاط البيع والتقرير اليومي (Z)
+# ---------------------------------------------------------------------------
+
+def z_report(*, company, branch, report_date):
+    """تقرير الإغلاق اليومي (Z): مبيعات اليوم والدفعات والمرتجعات."""
+    invoices = SalesInvoice.objects.filter(
+        company=company, branch=branch,
+        invoice_date=report_date, status=SalesInvoice.Status.POSTED,
+    ).prefetch_related("payments", "lines")
+    returns = SalesReturn.objects.filter(
+        company=company, branch=branch,
+        return_date=report_date, status=SalesReturn.Status.POSTED,
+    )
+    sales_total = sum((inv.total for inv in invoices), Decimal("0"))
+    sales_count = invoices.count()
+    discount_total = sum((inv.discount_total for inv in invoices), Decimal("0"))
+    tax_total = sum((inv.tax_total for inv in invoices), Decimal("0"))
+    cash_total = Decimal("0")
+    bank_total = Decimal("0")
+    for inv in invoices:
+        for pay in inv.payments.all():
+            if pay.method == SalesPayment.Method.CASH:
+                cash_total += pay.amount
+            else:
+                bank_total += pay.amount
+    returns_total = sum((r.total for r in returns), Decimal("0"))
+    returns_count = returns.count()
+    cash_returns = sum(
+        (r.total for r in returns if r.treasury_account_id is not None),
+        Decimal("0"),
+    )
+    return {
+        "date": str(report_date),
+        "branch": branch.id,
+        "sales_count": sales_count,
+        "sales_total": sales_total.quantize(CENT),
+        "discount_total": discount_total.quantize(CENT),
+        "tax_total": tax_total.quantize(CENT),
+        "cash_total": cash_total.quantize(CENT),
+        "bank_total": bank_total.quantize(CENT),
+        "returns_count": returns_count,
+        "returns_total": returns_total.quantize(CENT),
+        "cash_returns": cash_returns.quantize(CENT),
+        "net_cash": (cash_total - cash_returns).quantize(CENT),
+        "net_total": (sales_total - returns_total).quantize(CENT),
+    }
+
+
+@transaction.atomic
+def close_pos_session(session: PosSession, *, counted_cash, closed_by=None) -> PosSession:
+    """إغلاق جلسة نقطة بيع: مطابقة النقدية المتوقعة مع المعدودة."""
+    if session.status != PosSession.Status.OPEN:
+        raise ValueError("الجلسة مغلقة بالفعل.")
+    counted_cash = Decimal(str(counted_cash))
+    now = timezone.now()
+    cash_sales = Decimal("0")
+    invoices = SalesInvoice.objects.filter(
+        company=session.company, branch=session.branch,
+        status=SalesInvoice.Status.POSTED,
+        created_at__gte=session.opened_at, created_at__lte=now,
+    ).prefetch_related("payments")
+    for inv in invoices:
+        for pay in inv.payments.all():
+            if (pay.method == SalesPayment.Method.CASH
+                    and pay.treasury_account_id == session.treasury_account_id):
+                cash_sales += pay.amount
+    cash_returns = sum(
+        (r.total for r in SalesReturn.objects.filter(
+            company=session.company, branch=session.branch,
+            status=SalesReturn.Status.POSTED,
+            treasury_account=session.treasury_account,
+            created_at__gte=session.opened_at, created_at__lte=now,
+        )),
+        Decimal("0"),
+    )
+    expected = session.opening_balance + cash_sales - cash_returns
+    session.expected_cash = expected.quantize(CENT)
+    session.counted_cash = counted_cash.quantize(CENT)
+    session.cash_difference = (counted_cash - expected).quantize(CENT)
+    session.status = PosSession.Status.CLOSED
+    session.closed_at = now
+    session.closed_by = closed_by
+    session.save(update_fields=[
+        "expected_cash", "counted_cash", "cash_difference",
+        "status", "closed_at", "closed_by",
+    ])
+    return session

@@ -221,12 +221,17 @@ export interface Category {
 export interface Product {
   id: number;
   name: string;
+  sku?: string;
   barcode?: string;
   sale_price: number;
   cost_price?: number;
+  purchase_price?: number;
   tax_rate?: number;
   category?: number | null;
   category_name?: string;
+  reorder_level?: number;
+  cost_method?: string;
+  standard_cost?: number;
 }
 
 export interface StockRow {
@@ -234,6 +239,8 @@ export interface StockRow {
   quantity: number;
   product?: number;
   branch?: number;
+  branch_name?: string;
+  average_cost?: number;
 }
 
 export interface InvoiceLine {
@@ -254,6 +261,379 @@ export interface Invoice {
   customer_name?: string;
   customer?: number | null;
   lines: InvoiceLine[];
+}
+
+// ---------- Commercial (Phase 2) ----------
+
+export interface SalesInvoiceLine {
+  id?: number;
+  product: number;
+  product_name?: string;
+  quantity: number;
+  unit_price: number;
+  tax_rate: number;
+  discount_amount?: number;
+  line_total?: number;
+  unit_cost?: number;
+  cogs_amount?: number;
+}
+
+export interface SalesPayment {
+  id?: number;
+  treasury_account: number;
+  treasury_account_name?: string;
+  method: string;
+  amount: number;
+}
+
+export interface SalesInvoice {
+  id: number;
+  number?: string;
+  invoice_date: string;
+  status?: string;
+  payment_method?: string;
+  subtotal?: number;
+  discount_total?: number;
+  tax_total?: number;
+  total: number;
+  customer?: number | null;
+  customer_name?: string;
+  branch_name?: string;
+  sales_order?: number | null;
+  treasury_account?: number | null;
+  lines: SalesInvoiceLine[];
+  payments?: SalesPayment[];
+  company_name?: string;
+  company_tax_number?: string;
+  company_phone?: string;
+  company_address?: string;
+}
+
+export interface PurchaseOrderLine {
+  id?: number;
+  product: number;
+  product_name?: string;
+  quantity: number;
+  received_quantity?: number;
+  unit_cost: number;
+  tax_rate: number;
+  line_total?: number;
+}
+
+export interface PurchaseOrder {
+  id: number;
+  number?: string;
+  order_date: string;
+  status?: string;
+  supplier?: number | null;
+  supplier_name?: string;
+  branch_name?: string;
+  subtotal?: number;
+  tax_total?: number;
+  total?: number;
+  lines: PurchaseOrderLine[];
+}
+
+export interface PurchaseInvoiceLine {
+  id?: number;
+  product: number;
+  product_name?: string;
+  purchase_order_line?: number | null;
+  quantity: number;
+  unit_cost: number;
+  tax_rate: number;
+  line_total?: number;
+}
+
+export interface PurchaseInvoice {
+  id: number;
+  number?: string;
+  invoice_date: string;
+  status?: string;
+  supplier?: number | null;
+  supplier_name?: string;
+  purchase_order?: number | null;
+  branch_name?: string;
+  subtotal?: number;
+  tax_total?: number;
+  total?: number;
+  journal_number?: string | null;
+  lines: PurchaseInvoiceLine[];
+}
+
+export interface PurchaseReturnLine {
+  id?: number;
+  product: number;
+  product_name?: string;
+  invoice_line?: number | null;
+  quantity: number;
+  unit_cost: number;
+  tax_rate: number;
+  line_total?: number;
+  removed_cost?: number;
+}
+
+export interface PurchaseReturn {
+  id: number;
+  number?: string;
+  return_date: string;
+  status?: string;
+  supplier?: number | null;
+  supplier_name?: string;
+  purchase_invoice?: number | null;
+  branch_name?: string;
+  subtotal?: number;
+  tax_total?: number;
+  total?: number;
+  journal_number?: string | null;
+  lines: PurchaseReturnLine[];
+}
+
+export interface SupplierPayment {
+  id: number;
+  number?: string;
+  payment_date: string;
+  amount: number;
+  supplier?: number | null;
+  supplier_name?: string;
+  treasury_account?: number | null;
+  treasury_name?: string;
+  branch_name?: string;
+  notes?: string;
+}
+
+export interface QuotationLine {
+  id?: number;
+  product: number;
+  product_name?: string;
+  quantity: number;
+  unit_price: number;
+  tax_rate: number;
+  discount_amount?: number;
+  line_total?: number;
+}
+
+export interface Quotation {
+  id: number;
+  number?: string;
+  quotation_date: string;
+  valid_until?: string | null;
+  status?: string;
+  customer?: number | null;
+  customer_name?: string;
+  branch_name?: string;
+  subtotal?: number;
+  discount_total?: number;
+  tax_total?: number;
+  total?: number;
+  lines: QuotationLine[];
+}
+
+export interface SalesOrderLine extends QuotationLine {
+  invoiced_quantity?: number;
+}
+
+export interface SalesOrder {
+  id: number;
+  number?: string;
+  order_date: string;
+  status?: string;
+  customer?: number | null;
+  customer_name?: string;
+  quotation?: number | null;
+  branch_name?: string;
+  subtotal?: number;
+  discount_total?: number;
+  tax_total?: number;
+  total?: number;
+  lines: SalesOrderLine[];
+}
+
+export interface SalesReturnLine {
+  id?: number;
+  product: number;
+  product_name?: string;
+  invoice_line?: number | null;
+  quantity: number;
+  unit_price: number;
+  tax_rate: number;
+  discount_amount?: number;
+  line_total?: number;
+  unit_cost?: number;
+  cogs_amount?: number;
+}
+
+export interface SalesReturn {
+  id: number;
+  number?: string;
+  return_date: string;
+  status?: string;
+  customer?: number | null;
+  customer_name?: string;
+  sales_invoice?: number | null;
+  treasury_account?: number | null;
+  branch_name?: string;
+  subtotal?: number;
+  discount_total?: number;
+  tax_total?: number;
+  total?: number;
+  lines: SalesReturnLine[];
+}
+
+export interface CustomerReceipt {
+  id: number;
+  number?: string;
+  receipt_date: string;
+  amount: number;
+  customer?: number | null;
+  customer_name?: string;
+  treasury_account?: number | null;
+  treasury_account_name?: string;
+  branch_name?: string;
+  notes?: string;
+}
+
+export interface StockTransferLine {
+  id?: number;
+  product: number;
+  product_name?: string;
+  quantity: number;
+  unit_cost?: number;
+}
+
+export interface StockTransfer {
+  id: number;
+  number?: string;
+  transfer_date: string;
+  status?: string;
+  from_branch?: number | null;
+  from_branch_name?: string;
+  to_branch?: number | null;
+  to_branch_name?: string;
+  lines: StockTransferLine[];
+}
+
+export interface StockAdjustmentLine {
+  id?: number;
+  product: number;
+  product_name?: string;
+  system_quantity?: number;
+  counted_quantity: number;
+  unit_cost?: number;
+  difference?: number;
+  difference_value?: number;
+}
+
+export interface StockAdjustment {
+  id: number;
+  number?: string;
+  adjustment_date: string;
+  status?: string;
+  branch?: number | null;
+  branch_name?: string;
+  kind?: string;
+  lines: StockAdjustmentLine[];
+}
+
+export interface PosSession {
+  id: number;
+  branch?: number | null;
+  branch_name?: string;
+  treasury_account?: number | null;
+  treasury_account_name?: string;
+  status: string;
+  opening_balance: number;
+  expected_cash?: number | null;
+  counted_cash?: number | null;
+  cash_difference?: number | null;
+}
+
+export interface ZReport {
+  date?: string;
+  branch?: number | null;
+  sales_count: number;
+  sales_total: number;
+  discount_total: number;
+  tax_total: number;
+  cash_total: number;
+  bank_total: number;
+  returns_count: number;
+  returns_total: number;
+  cash_returns: number;
+  net_cash: number;
+  net_total: number;
+}
+
+export interface IncomeStatement {
+  revenue: number;
+  cogs: number;
+  gross_profit: number;
+  standard_cost_variance: number;
+  stock_difference: number;
+  other_expenses: number;
+  net_income: number;
+}
+
+export interface BalanceSheet {
+  assets: number;
+  liabilities: number;
+  equity: number;
+  net_income: number;
+  total_equity: number;
+  balanced: boolean;
+  difference: number;
+}
+
+export interface ArAgingBuckets {
+  current: number;
+  "31_60": number;
+  "61_90": number;
+  over_90: number;
+}
+
+export interface ArAgingCustomerRow extends ArAgingBuckets {
+  customer_name: string;
+  total: number;
+}
+
+export interface ArAging {
+  buckets: ArAgingBuckets;
+  total: number;
+  customers: ArAgingCustomerRow[];
+}
+
+export interface SalesByProductRow {
+  product_name: string;
+  sku?: string;
+  quantity: number;
+  revenue: number;
+  cogs: number;
+  gross_profit: number;
+}
+
+export interface SalesByCustomerRow {
+  customer_name: string;
+  invoices_count: number;
+  sales: number;
+  returns: number;
+  net_sales: number;
+}
+
+export interface SalesByPeriodRow {
+  period: string;
+  count: number;
+  total: number;
+}
+
+export interface StockReportRow {
+  product_name: string;
+  sku?: string;
+  branch_name?: string;
+  quantity: number;
+  unit_cost: number;
+  value: number;
+  reorder_level?: number;
+  low_stock?: boolean;
 }
 
 export function companyIdOf(user: User | null | undefined): number | null {

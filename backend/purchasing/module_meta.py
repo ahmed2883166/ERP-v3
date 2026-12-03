@@ -1,0 +1,17 @@
+# بيان الموديول (MODULE_META) — المصدر الوحيد لتعريف هذا الموديول.
+MODULE_META = {
+    "code": "purchasing",
+    "name_ar": "المشتريات",
+    "name_en": "Purchasing",
+    "activity": "retail",
+    "version": "1.0.0",
+    "is_core": False,
+    "dependencies": ["accounting", "treasury", "partners", "retail"],
+    "description_ar": "أوامر شراء، فواتير شراء واستلام بضاعة، مرتجعات موردين، ومدفوعات الموردين.",
+    "menus": [
+        {"key": "purchase-orders", "label_ar": "أوامر الشراء", "path": "/purchasing/orders", "icon": "order"},
+        {"key": "purchase-invoices", "label_ar": "فواتير الشراء", "path": "/purchasing/invoices", "icon": "receipt"},
+        {"key": "purchase-returns", "label_ar": "مرتجعات الموردين", "path": "/purchasing/returns", "icon": "return"},
+        {"key": "supplier-payments", "label_ar": "مدفوعات الموردين", "path": "/purchasing/payments", "icon": "payment"},
+    ],
+}

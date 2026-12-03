@@ -1,18 +1,30 @@
+from django.db.models import F
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.permissions import CompanyScopedMixin
+from core.models import Branch
+from core.permissions import CompanyScopedMixin, company_from_request
 
-from .models import Category, Product, SalesInvoice, Stock
-from .serializers import (
-    CategorySerializer,
-    ProductSerializer,
-    SalesInvoiceSerializer,
-    StockSerializer,
+from .models import (
+    Category, CustomerReceipt, PosSession, Product, SalesInvoice, SalesOrder,
+    SalesQuotation, SalesReturn, Stock, StockAdjustment, StockCostLayer,
+    StockMovement, StockTransfer,
 )
-from .services import pos_sale, post_sales_invoice, reverse_sales_invoice
+from .serializers import (
+    CategorySerializer, CustomerReceiptSerializer, PosSessionSerializer,
+    ProductSerializer, SalesInvoiceSerializer, SalesOrderSerializer,
+    SalesQuotationSerializer, SalesReturnSerializer, StockAdjustmentSerializer,
+    StockCostLayerSerializer, StockMovementSerializer, StockSerializer,
+    StockTransferSerializer,
+)
+from .services import (
+    accept_quotation, close_pos_session, convert_order_to_invoice,
+    convert_quotation_to_order, post_sales_invoice, post_sales_return,
+    post_stock_adjustment, post_stock_transfer, pos_sale,
+    reverse_sales_invoice, reverse_sales_return, z_report,
+)
 
 RETAIL_READ = ("retail", "view")
 
@@ -38,6 +50,21 @@ class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "destroy": ("retail", "delete"),
     }
 
+    def get_queryset(self):
+        qs = super().get_queryset()
+        barcode = self.request.query_params.get("barcode")
+        if barcode:
+            return qs.filter(barcode=barcode)
+        search = self.request.query_params.get("search")
+        if search:
+            from django.db.models import Q
+
+            return qs.filter(
+                Q(name__icontains=search) | Q(sku__icontains=search)
+                | Q(barcode__icontains=search)
+            )
+        return qs
+
 
 class StockViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Stock.objects.select_related("product", "branch").all()
@@ -49,11 +76,53 @@ class StockViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "destroy": ("retail", "delete"),
     }
 
+    def get_queryset(self):
+        qs = super().get_queryset()
+        low = self.request.query_params.get("low_stock")
+        if low == "1":
+            qs = qs.filter(
+                product__reorder_level__gt=0,
+                quantity__lte=F("product__reorder_level"),
+            )
+        return qs
+
+
+class StockCostLayerViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = StockCostLayer.objects.select_related("product", "branch").all()
+    serializer_class = StockCostLayerSerializer
+    permission_map = {"list": RETAIL_READ, "retrieve": RETAIL_READ}
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        product = self.request.query_params.get("product")
+        if product:
+            qs = qs.filter(product_id=product)
+        branch = self.request.query_params.get("branch")
+        if branch:
+            qs = qs.filter(branch_id=branch)
+        return qs
+
+
+class StockMovementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = StockMovement.objects.select_related("product", "branch").all()
+    serializer_class = StockMovementSerializer
+    permission_map = {"list": RETAIL_READ, "retrieve": RETAIL_READ}
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        product = self.request.query_params.get("product")
+        if product:
+            qs = qs.filter(product_id=product)
+        branch = self.request.query_params.get("branch")
+        if branch:
+            qs = qs.filter(branch_id=branch)
+        return qs
+
 
 class SalesInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = SalesInvoice.objects.select_related(
         "customer", "branch", "journal_entry"
-    ).prefetch_related("lines__product").all()
+    ).prefetch_related("lines__product", "payments").all()
     serializer_class = SalesInvoiceSerializer
     permission_map = {
         "list": RETAIL_READ, "retrieve": RETAIL_READ,
@@ -62,6 +131,7 @@ class SalesInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "destroy": ("retail", "delete"),
         "post": ("retail", "post"),
         "reverse": ("retail", "reverse"),
+        "receipt": RETAIL_READ,
     }
 
     @action(detail=True, methods=["post"])
@@ -82,9 +152,25 @@ class SalesInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(invoice).data)
 
+    @action(detail=True, methods=["get"])
+    def receipt(self, request, pk=None):
+        """بيانات إيصال الطباعة: الفاتورة + البنود + الدفعات + الشركة."""
+        from core.models import Company as CompanyModel
+
+        invoice = self.get_object()
+        company = invoice.company
+        data = self.get_serializer(invoice).data
+        data["company_name"] = company.name
+        data["company_tax_number"] = company.tax_number
+        data["company_phone"] = company.phone
+        data["company_address"] = company.address
+        return Response(data)
+
 
 class PosSaleView(APIView):
-    """بيع سريع: {company, branch, payment_method, treasury_account, items:[{product, quantity}]}."""
+    """بيع سريع: {company, branch, payment_method, treasury_account,
+    items:[{product, quantity, discount_amount?}], payments?:[{method, treasury_account, amount}],
+    invoice_discount?}."""
 
     required_permission = ("retail", "post")
 
@@ -97,8 +183,6 @@ class PosSaleView(APIView):
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            from core.models import Branch
-
             branch = Branch.objects.get(pk=request.data.get("branch"), company=company)
         except Exception:
             return Response({"detail": "الفرع غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
@@ -119,15 +203,300 @@ class PosSaleView(APIView):
         if not items:
             return Response({"detail": "لا توجد أصناف للبيع."}, status=status.HTTP_400_BAD_REQUEST)
         try:
+            from decimal import Decimal
+
             invoice = pos_sale(
                 company=company,
                 branch=branch,
                 payment_method=request.data.get("payment_method", "CASH"),
                 treasury_account=treasury_account,
                 items=items,
+                payments=request.data.get("payments"),
                 customer=customer,
+                invoice_discount=Decimal(str(request.data.get("invoice_discount") or "0")),
                 created_by=request.user,
             )
         except (ValueError, Product.DoesNotExist) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
+
+
+class SalesQuotationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = SalesQuotation.objects.select_related(
+        "customer", "branch"
+    ).prefetch_related("lines__product").all()
+    serializer_class = SalesQuotationSerializer
+    permission_map = {
+        "list": RETAIL_READ, "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"), "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+        "send": ("retail", "edit"),
+        "accept": ("retail", "approve"),
+        "reject": ("retail", "edit"),
+        "convert_to_order": ("retail", "create"),
+    }
+
+    @action(detail=True, methods=["post"])
+    def send(self, request, pk=None):
+        quotation = self.get_object()
+        if quotation.status != SalesQuotation.Status.DRAFT:
+            return Response(
+                {"detail": "لا يمكن إرسال عرض بهذه الحالة."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        quotation.status = SalesQuotation.Status.SENT
+        quotation.save(update_fields=["status"])
+        return Response(self.get_serializer(quotation).data)
+
+    @action(detail=True, methods=["post"])
+    def accept(self, request, pk=None):
+        quotation = self.get_object()
+        try:
+            accept_quotation(quotation, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(quotation).data)
+
+    @action(detail=True, methods=["post"])
+    def reject(self, request, pk=None):
+        quotation = self.get_object()
+        if quotation.status not in (
+            SalesQuotation.Status.DRAFT, SalesQuotation.Status.SENT,
+        ):
+            return Response(
+                {"detail": "لا يمكن رفض عرض بهذه الحالة."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        quotation.status = SalesQuotation.Status.REJECTED
+        quotation.save(update_fields=["status"])
+        return Response(self.get_serializer(quotation).data)
+
+    @action(detail=True, methods=["post"])
+    def convert_to_order(self, request, pk=None):
+        from .serializers import SalesOrderSerializer
+
+        quotation = self.get_object()
+        try:
+            order = convert_quotation_to_order(quotation, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(SalesOrderSerializer(order).data, status=status.HTTP_201_CREATED)
+
+
+class SalesOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = SalesOrder.objects.select_related(
+        "customer", "branch", "quotation"
+    ).prefetch_related("lines__product").all()
+    serializer_class = SalesOrderSerializer
+    permission_map = {
+        "list": RETAIL_READ, "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"), "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+        "confirm": ("retail", "edit"),
+        "cancel": ("retail", "edit"),
+        "convert_to_invoice": ("retail", "create"),
+    }
+
+    @action(detail=True, methods=["post"])
+    def confirm(self, request, pk=None):
+        order = self.get_object()
+        if order.status != SalesOrder.Status.DRAFT:
+            return Response(
+                {"detail": "لا يمكن تأكيد أمر بهذه الحالة."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        order.status = SalesOrder.Status.CONFIRMED
+        order.save(update_fields=["status"])
+        return Response(self.get_serializer(order).data)
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        order = self.get_object()
+        if order.status == SalesOrder.Status.INVOICED:
+            return Response(
+                {"detail": "لا يمكن إلغاء أمر تم فوترته."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        order.status = SalesOrder.Status.CANCELLED
+        order.save(update_fields=["status"])
+        return Response(self.get_serializer(order).data)
+
+    @action(detail=True, methods=["post"])
+    def convert_to_invoice(self, request, pk=None):
+        order = self.get_object()
+        try:
+            invoice = convert_order_to_invoice(order, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
+
+
+class SalesReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = SalesReturn.objects.select_related(
+        "customer", "branch", "journal_entry"
+    ).prefetch_related("lines__product").all()
+    serializer_class = SalesReturnSerializer
+    permission_map = {
+        "list": RETAIL_READ, "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"), "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+        "post": ("retail", "post"),
+        "reverse": ("retail", "reverse"),
+    }
+
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        sales_return = self.get_object()
+        try:
+            post_sales_return(sales_return, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(sales_return).data)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        sales_return = self.get_object()
+        try:
+            reverse_sales_return(sales_return, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(sales_return).data)
+
+
+class CustomerReceiptViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = CustomerReceipt.objects.select_related(
+        "customer", "branch", "treasury_account"
+    ).all()
+    serializer_class = CustomerReceiptSerializer
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {
+        "list": RETAIL_READ, "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+    }
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            self.perform_create(serializer)
+        except ValueError as exc:
+            return Response({"detail": str(exc)},
+                            status=status.HTTP_400_BAD_REQUEST)
+        headers = self.get_success_headers(serializer.data)
+        return Response(serializer.data, status=status.HTTP_201_CREATED,
+                        headers=headers)
+
+
+class StockTransferViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = StockTransfer.objects.select_related(
+        "from_branch", "to_branch"
+    ).prefetch_related("lines__product").all()
+    serializer_class = StockTransferSerializer
+    permission_map = {
+        "list": RETAIL_READ, "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"), "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+        "post": ("retail", "post"),
+    }
+
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        transfer = self.get_object()
+        try:
+            post_stock_transfer(transfer, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(transfer).data)
+
+
+class StockAdjustmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = StockAdjustment.objects.select_related(
+        "branch", "journal_entry"
+    ).prefetch_related("lines__product").all()
+    serializer_class = StockAdjustmentSerializer
+    permission_map = {
+        "list": RETAIL_READ, "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"), "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+        "post": ("retail", "post"),
+    }
+
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        adjustment = self.get_object()
+        try:
+            post_stock_adjustment(adjustment, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(adjustment).data)
+
+
+class PosSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = PosSession.objects.select_related("branch", "treasury_account").all()
+    serializer_class = PosSessionSerializer
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {
+        "list": RETAIL_READ, "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "close": ("retail", "post"),
+    }
+
+    def perform_create(self, serializer):
+        company = self.get_company()
+        if PosSession.objects.filter(
+            company=company, branch_id=serializer.validated_data["branch"].pk,
+            status=PosSession.Status.OPEN,
+        ).exists():
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError("توجد جلسة مفتوحة بالفعل لهذا الفرع.")
+        serializer.save(company=company, opened_by=self.request.user)
+
+    @action(detail=True, methods=["post"])
+    def close(self, request, pk=None):
+        from decimal import Decimal
+
+        session = self.get_object()
+        try:
+            counted = Decimal(str(request.data.get("counted_cash")))
+        except Exception:
+            return Response(
+                {"detail": "أدخل النقدية المعدودة."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            close_pos_session(session, counted_cash=counted, closed_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(session).data)
+
+
+class ZReportView(APIView):
+    """تقرير الإغلاق اليومي (Z): GET ?company=&branch=&date=YYYY-MM-DD"""
+
+    required_permission = ("retail", "view")
+
+    def get(self, request):
+        import datetime
+
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "الشركة مطلوبة."}, status=status.HTTP_400_BAD_REQUEST)
+        branch_id = request.query_params.get("branch")
+        if not branch_id:
+            return Response({"detail": "الفرع مطلوب."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            branch = Branch.objects.get(pk=branch_id, company=company)
+        except Branch.DoesNotExist:
+            return Response({"detail": "الفرع غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
+        date_str = request.query_params.get("date") or str(datetime.date.today())
+        try:
+            report_date = datetime.date.fromisoformat(date_str)
+        except ValueError:
+            return Response({"detail": "التاريخ غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(z_report(company=company, branch=branch, report_date=report_date))

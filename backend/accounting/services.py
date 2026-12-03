@@ -29,6 +29,8 @@ DEFAULT_CHART = [
     ("4100", "إيرادات الخدمات", ChartOfAccount.Kind.REVENUE),
     ("4200", "إيرادات أخرى", ChartOfAccount.Kind.REVENUE),
     ("5000", "تكلفة البضاعة المباعة", ChartOfAccount.Kind.EXPENSE),
+    ("5100", "فروقات التكلفة المعيارية", ChartOfAccount.Kind.EXPENSE),
+    ("5200", "فروقات جرد المخزون", ChartOfAccount.Kind.EXPENSE),
     ("6000", "مصروفات عمومية وإدارية", ChartOfAccount.Kind.EXPENSE),
     ("6100", "مصروفات النقل والشحن", ChartOfAccount.Kind.EXPENSE),
 ]
@@ -54,6 +56,31 @@ def get_account(company: Company, code: str) -> ChartOfAccount:
         return ChartOfAccount.objects.get(company=company, code=code)
     except ChartOfAccount.DoesNotExist as exc:
         raise ValueError(f"الحساب {code} غير موجود في دليل حسابات الشركة.") from exc
+
+
+# أسماء الحسابات التي قد تُنشأ عند الحاجة (لشركات أُنشئت قبل إضافتها للدليل).
+_KNOWN_ACCOUNTS = {
+    "5100": ("فروقات التكلفة المعيارية", ChartOfAccount.Kind.EXPENSE),
+    "5200": ("فروقات جرد المخزون", ChartOfAccount.Kind.EXPENSE),
+}
+
+
+def get_or_create_account(company: Company, code: str) -> ChartOfAccount:
+    """حساب بالكود — يُنشأ بالاسم الافتراضي إن كان من الحسابات المعروفة
+    ولم يوجد بعد (لشركات أُنشئت قبل إضافته للدليل الافتراضي)."""
+    try:
+        return ChartOfAccount.objects.get(company=company, code=code)
+    except ChartOfAccount.DoesNotExist:
+        pass
+    known = _KNOWN_ACCOUNTS.get(code)
+    if known is None:
+        raise ValueError(f"الحساب {code} غير موجود في دليل حسابات الشركة.")
+    name_ar, kind = known
+    account, _ = ChartOfAccount.objects.get_or_create(
+        company=company, code=code,
+        defaults={"name_ar": name_ar, "kind": kind},
+    )
+    return account
 
 
 def _check_period_open(company: Company, entry_date):

@@ -1,0 +1,16 @@
+from django.urls import path
+
+from .views import (
+    ArAgingView, BalanceSheetView, IncomeStatementView, SalesByCustomerView,
+    SalesByPeriodView, SalesByProductView, StockReportView,
+)
+
+urlpatterns = [
+    path("income-statement/", IncomeStatementView.as_view(), name="income-statement"),
+    path("balance-sheet/", BalanceSheetView.as_view(), name="balance-sheet"),
+    path("ar-aging/", ArAgingView.as_view(), name="ar-aging"),
+    path("sales-by-product/", SalesByProductView.as_view(), name="sales-by-product"),
+    path("sales-by-customer/", SalesByCustomerView.as_view(), name="sales-by-customer"),
+    path("sales-by-period/", SalesByPeriodView.as_view(), name="sales-by-period"),
+    path("stock/", StockReportView.as_view(), name="stock-report"),
+]

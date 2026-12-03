@@ -18,7 +18,9 @@ PER_MODULE_ACTIONS = {
     "accounting": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "treasury": ["view", "create", "edit", "delete", "post", "reverse"],
     "partners": ["view", "create", "edit", "delete"],
-    "retail": ["view", "create", "edit", "delete", "post", "reverse"],
+    "retail": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
+    "purchasing": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
+    "reports": ["view"],
     "services": ["view", "create", "edit", "delete", "post"],
     "logistics": ["view", "create", "edit", "delete"],
     "medical": ["view", "create", "edit", "delete"],
@@ -45,6 +47,10 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("treasury", "post"),
         ("partners", "view"), ("partners", "create"), ("partners", "edit"),
         ("retail", "view"),
+        ("purchasing", "view"), ("purchasing", "create"),
+        ("purchasing", "edit"), ("purchasing", "post"),
+        ("purchasing", "reverse"), ("purchasing", "approve"),
+        ("reports", "view"),
         ("permissions", "view"),
     ],
     "sales": [
@@ -53,6 +59,9 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("treasury", "view"),
         ("partners", "view"), ("partners", "create"),
         ("retail", "view"), ("retail", "create"), ("retail", "edit"), ("retail", "post"),
+        ("retail", "approve"),
+        ("purchasing", "view"),
+        ("reports", "view"),
     ],
 }
 

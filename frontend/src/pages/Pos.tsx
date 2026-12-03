@@ -1,97 +1,290 @@
-import { useMemo, useState, type FormEvent } from "react";
-import { apiGet, apiPost, companyIdOf, fmtMoney, type Branch, type Invoice, type Product, type TreasuryAccount } from "../api";
+import { useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  apiGet,
+  apiPost,
+  companyIdOf,
+  fmtMoney,
+  type PosSession,
+  type Product,
+  type SalesInvoice,
+  type ZReport,
+} from "../api";
 import { useAuth } from "../auth";
+import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { statusAr, today, useLookups } from "./commercial";
 
 interface CartLine {
   product: Product;
   quantity: number;
+  unit_price: number;
+  tax_rate: number;
+  discount_amount: number;
 }
 
 export default function PosPage() {
   const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canSell = hasPerm("retail:post");
+  const canCreateSession = hasPerm("retail:create");
   const companyId = companyIdOf(user);
+  const lookups = useLookups(companyId);
+
+  const [barcode, setBarcode] = useState("");
   const [search, setSearch] = useState("");
   const [cart, setCart] = useState<CartLine[]>([]);
-  const [branch, setBranch] = useState("");
+  const [invoiceDiscount, setInvoiceDiscount] = useState(0);
   const [paymentMethod, setPaymentMethod] = useState("CASH");
-  const [treasuryAccount, setTreasuryAccount] = useState("");
+  const [customer, setCustomer] = useState("");
+  const [cashAccount, setCashAccount] = useState("");
+  const [bankAccount, setBankAccount] = useState("");
+  const [cashAmount, setCashAmount] = useState("");
+  const [bankAmount, setBankAmount] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<SalesInvoice | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const products = useLoad<Product[]>(
-    () => apiGet<Product[]>(`/retail/products/?company=${companyId}`),
+  // Session
+  const [sessBranch, setSessBranch] = useState("");
+  const [sessTreasury, setSessTreasury] = useState("");
+  const [openingBalance, setOpeningBalance] = useState("0");
+  const [sessError, setSessError] = useState<string | null>(null);
+  const [countedCash, setCountedCash] = useState("");
+  const [closedInfo, setClosedInfo] = useState<PosSession | null>(null);
+
+  // Z-report
+  const [zBranch, setZBranch] = useState("");
+  const [zDate, setZDate] = useState(today());
+  const [zReport, setZReport] = useState<ZReport | null>(null);
+  const [zError, setZError] = useState<string | null>(null);
+  const [zLoading, setZLoading] = useState(false);
+
+  const barcodeRef = useRef<HTMLInputElement>(null);
+
+  const sessions = useLoad<PosSession[]>(
+    () => apiGet<PosSession[]>(`/retail/pos-sessions/?company=${companyId}`),
     [companyId],
   );
-  const branches = useLoad<Branch[]>(
-    () => apiGet<Branch[]>(`/core/branches/?company=${companyId}`),
-    [companyId],
-  );
-  const treasury = useLoad<TreasuryAccount[]>(
-    () => apiGet<TreasuryAccount[]>(`/treasury/accounts/?company=${companyId}`),
-    [companyId],
+  const openSession = useMemo(
+    () => (sessions.data ?? []).find((s) => s.status === "OPEN"),
+    [sessions.data],
   );
 
-  const filtered = useMemo(() => {
+  const products = lookups.products.data ?? [];
+  const searchResults = useMemo(() => {
     const q = search.trim();
-    if (!q) return products.data ?? [];
-    return (products.data ?? []).filter(
-      (p) =>
-        p.name.includes(q) ||
-        (p.barcode ?? "").includes(q) ||
-        String(p.id) === q,
-    );
-  }, [search, products.data]);
+    if (!q) return [];
+    return products
+      .filter(
+        (p) =>
+          p.name.includes(q) ||
+          (p.barcode ?? "").includes(q) ||
+          (p.sku ?? "").includes(q),
+      )
+      .slice(0, 8);
+  }, [search, products]);
 
-  const total = cart.reduce((s, l) => s + l.quantity * Number(l.product.sale_price), 0);
+  const subtotal = cart.reduce((s, l) => s + l.quantity * l.unit_price, 0);
+  const lineDiscounts = cart.reduce((s, l) => s + (l.discount_amount || 0), 0);
+  const taxTotal = cart.reduce(
+    (s, l) => s + ((l.quantity * l.unit_price - (l.discount_amount || 0)) * (l.tax_rate || 0)) / 100,
+    0,
+  );
+  const total = subtotal - lineDiscounts - (invoiceDiscount || 0) + taxTotal;
 
-  const addToCart = (p: Product) =>
+  const addProduct = (p: Product, qty = 1) => {
     setCart((prev) => {
       const hit = prev.find((l) => l.product.id === p.id);
-      if (hit)
+      if (hit) {
         return prev.map((l) =>
-          l.product.id === p.id ? { ...l, quantity: l.quantity + 1 } : l,
+          l.product.id === p.id ? { ...l, quantity: l.quantity + qty } : l,
         );
-      return [...prev, { product: p, quantity: 1 }];
+      }
+      return [
+        ...prev,
+        {
+          product: p,
+          quantity: qty,
+          unit_price: Number(p.sale_price),
+          tax_rate: Number(p.tax_rate ?? 0),
+          discount_amount: 0,
+        },
+      ];
     });
+  };
 
-  const setQty = (id: number, qty: number) =>
-    setCart((prev) =>
-      qty <= 0
-        ? prev.filter((l) => l.product.id !== id)
-        : prev.map((l) => (l.product.id === id ? { ...l, quantity: qty } : l)),
-    );
+  const setCartLine = (id: number, patch: Partial<CartLine>) =>
+    setCart((prev) => prev.map((l) => (l.product.id === id ? { ...l, ...patch } : l)));
 
-  const submit = async (e: FormEvent) => {
+  const removeLine = (id: number) =>
+    setCart((prev) => prev.filter((l) => l.product.id !== id));
+
+  const focusBarcode = () => barcodeRef.current?.focus();
+
+  const submitBarcode = async (e: FormEvent) => {
+    e.preventDefault();
+    const code = barcode.trim();
+    if (!code || !companyId) return;
+    setError(null);
+    try {
+      const found = await apiGet<Product[]>(
+        `/retail/products/?company=${companyId}&barcode=${encodeURIComponent(code)}`,
+      );
+      if (found.length === 0) {
+        setError(`لا يوجد منتج بالباركود ${code}.`);
+      } else {
+        addProduct(found[0]);
+        setBarcode("");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر البحث بالباركود");
+    } finally {
+      focusBarcode();
+    }
+  };
+
+  const submitSearch = async (e: FormEvent) => {
+    e.preventDefault();
+    const q = search.trim();
+    if (!q || !companyId) return;
+    setError(null);
+    try {
+      const found = await apiGet<Product[]>(
+        `/retail/products/?company=${companyId}&search=${encodeURIComponent(q)}`,
+      );
+      if (found.length === 0) {
+        setError(`لا توجد منتجات مطابقة لـ «${q}».`);
+      } else {
+        addProduct(found[0]);
+        setSearch("");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر البحث");
+    } finally {
+      focusBarcode();
+    }
+  };
+
+  const openSessionSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
-    if (cart.length === 0) {
-      setError("أضف منتجًا واحدًا على الأقل.");
-      return;
+    if (!sessBranch) return setSessError("اختر الفرع.");
+    if (!sessTreasury) return setSessError("اختر حساب الخزينة.");
+    setSessError(null);
+    try {
+      await apiPost<PosSession>("/retail/pos-sessions/", {
+        company: companyId,
+        branch: Number(sessBranch),
+        treasury_account: Number(sessTreasury),
+        opening_balance: Number(openingBalance) || 0,
+      });
+      sessions.setData(await apiGet<PosSession[]>(`/retail/pos-sessions/?company=${companyId}`));
+    } catch (err) {
+      setSessError(err instanceof Error ? err.message : "تعذّر فتح الجلسة");
     }
-    if (!branch) {
-      setError("اختر الفرع.");
-      return;
+  };
+
+  const closeSession = async () => {
+    if (!openSession || !companyId) return;
+    if (countedCash === "") return setSessError("أدخل النقدية المعدودة.");
+    setSessError(null);
+    try {
+      const closed = await apiPost<PosSession>(
+        `/retail/pos-sessions/${openSession.id}/close`,
+        { counted_cash: Number(countedCash) },
+      );
+      setClosedInfo(closed);
+      setCountedCash("");
+      sessions.setData(await apiGet<PosSession[]>(`/retail/pos-sessions/?company=${companyId}`));
+    } catch (err) {
+      setSessError(err instanceof Error ? err.message : "تعذّر إغلاق الجلسة");
     }
-    if (!treasuryAccount) {
-      setError("اختر حساب الخزينة / البنك.");
-      return;
+  };
+
+  const loadZ = async () => {
+    if (!companyId) return;
+    const branchId = zBranch || (openSession ? String(openSession.branch) : "");
+    if (!branchId) return setZError("اختر الفرع لتقرير الإغلاق.");
+    setZError(null);
+    setZLoading(true);
+    try {
+      const rep = await apiGet<ZReport>(
+        `/retail/z-report/?company=${companyId}&branch=${branchId}&date=${zDate}`,
+      );
+      setZReport(rep);
+    } catch (err) {
+      setZError(err instanceof Error ? err.message : "تعذّر جلب تقرير الإغلاق");
+    } finally {
+      setZLoading(false);
     }
+  };
+
+  const submitSale = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId) return;
+    if (!openSession) return setError("افتح جلسة نقطة بيع أولًا.");
+    if (cart.length === 0) return setError("أضف منتجًا واحدًا على الأقل.");
+    if (total <= 0) return setError("الإجمالي يجب أن يكون أكبر من صفر.");
+
+    const sessionTreasury = openSession.treasury_account;
+    let payments: { treasury_account: number; method: string; amount: number }[] = [];
+    let treasuryAccount: number | null = null;
+    if (paymentMethod === "CASH") {
+      const acc = Number(cashAccount || sessionTreasury);
+      if (!acc) return setError("اختر حساب الخزينة للنقدية.");
+      treasuryAccount = acc;
+      payments = [{ treasury_account: acc, method: "CASH", amount: total }];
+    } else if (paymentMethod === "BANK") {
+      const acc = Number(bankAccount || sessionTreasury);
+      if (!acc) return setError("اختر حساب البنك.");
+      treasuryAccount = acc;
+      payments = [{ treasury_account: acc, method: "BANK", amount: total }];
+    } else if (paymentMethod === "MIXED") {
+      const cash = Number(cashAmount);
+      const bank = Number(bankAmount);
+      if (!cashAccount) return setError("اختر حساب الخزينة للنقدية.");
+      if (!bankAccount) return setError("اختر حساب البنك.");
+      if (!(cash > 0) || !(bank > 0)) return setError("أدخل مبلغي النقدية والبنك.");
+      if (Math.abs(cash + bank - total) > 0.01)
+        return setError(`مجموع النقدية والبنك (${fmtMoney(cash + bank)}) لا يساوي الإجمالي (${fmtMoney(total)}).`);
+      payments = [
+        { treasury_account: Number(cashAccount), method: "CASH", amount: cash },
+        { treasury_account: Number(bankAccount), method: "BANK", amount: bank },
+      ];
+    }
+    // CREDIT: no payments.
+
     setError(null);
-    setSuccess(null);
     setBusy(true);
     try {
-      const inv = await apiPost<Invoice>("/retail/pos-sale/", {
+      const inv = await apiPost<SalesInvoice>("/retail/pos-sale/", {
         company: companyId,
-        branch: Number(branch),
+        branch: openSession.branch,
+        customer: customer ? Number(customer) : null,
         payment_method: paymentMethod,
-        treasury_account: Number(treasuryAccount),
-        items: cart.map((l) => ({ product: l.product.id, quantity: l.quantity })),
+        treasury_account: treasuryAccount,
+        items: cart.map((l) => ({
+          product: l.product.id,
+          quantity: l.quantity,
+          unit_price: l.unit_price,
+          tax_rate: l.tax_rate,
+          discount_amount: l.discount_amount || 0,
+        })),
+        payments,
+        invoice_discount: invoiceDiscount || 0,
       });
-      setSuccess(`تم إنشاء الفاتورة ${inv.number ?? inv.id} بنجاح — الإجمالي ${fmtMoney(inv.total ?? total)}`);
+      // Receipt data with company header for printing.
+      try {
+        const rec = await apiGet<SalesInvoice>(`/retail/invoices/${inv.id}/receipt/`);
+        setReceipt(rec);
+      } catch {
+        setReceipt(inv);
+      }
       setCart([]);
-      setSearch("");
+      setInvoiceDiscount(0);
+      setCashAmount("");
+      setBankAmount("");
+      setCustomer("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّر إتمام البيع");
     } finally {
@@ -99,114 +292,384 @@ export default function PosPage() {
     }
   };
 
+  const newSale = () => {
+    setReceipt(null);
+    focusBarcode();
+  };
+
+  const treasuryOptions = (value: string, onChange: (v: string) => void, placeholder: string) => (
+    <select value={value} onChange={(e) => onChange(e.target.value)}>
+      <option value="">{placeholder}</option>
+      {(lookups.treasury.data ?? []).map((t) => (
+        <option key={t.id} value={String(t.id)}>
+          {t.name} ({t.kind})
+        </option>
+      ))}
+    </select>
+  );
+
   return (
     <div>
-      <PageHeader title="نقطة البيع (POS)" subtitle="بيع سريع: ابحث بالاسم أو الباركود وأضف إلى السلة" />
-      <div className="pos-layout">
-        <Card title="المنتجات">
-          <input
-            className="search-input"
-            type="text"
-            placeholder="ابحث بالاسم أو الباركود…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-          {products.loading ? (
-            <Loading />
-          ) : products.error ? (
-            <ErrorBox message={products.error} />
-          ) : (
-            <div className="product-grid">
-              {filtered.map((p) => (
-                <button key={p.id} type="button" className="product-tile" onClick={() => addToCart(p)}>
-                  <span className="product-name">{p.name}</span>
-                  <span className="product-price">{fmtMoney(p.sale_price)}</span>
-                  {p.barcode && <span className="muted small">{p.barcode}</span>}
-                </button>
-              ))}
-              {filtered.length === 0 && <p className="muted">لا توجد منتجات مطابقة.</p>}
-            </div>
-          )}
-        </Card>
+      <PageHeader title="نقطة البيع (POS)" subtitle="بيع سريع بالباركود أو البحث — افتح جلسة أولًا ثم بِع" />
 
-        <Card title="السلة">
-          <form className="form-col" onSubmit={submit}>
-            {cart.length === 0 ? (
-              <p className="muted">السلة فارغة.</p>
-            ) : (
+      {/* Session card */}
+      <Card title="جلسة نقطة البيع">
+        {sessions.loading ? (
+          <Loading />
+        ) : sessions.error ? (
+          <ErrorBox message={sessions.error} />
+        ) : openSession ? (
+          <div>
+            <p>
+              جلسة مفتوحة — الفرع: <strong>{openSession.branch_name ?? openSession.branch}</strong>
+              {" — "}الخزينة: <strong>{openSession.treasury_account_name ?? "—"}</strong>
+              {" — "}رصيد الافتتاح: <strong>{fmtMoney(openSession.opening_balance)}</strong>
+            </p>
+            {canSell && (
+              <div className="form-grid">
+                <label className="field">
+                  <span>النقدية المعدودة عند الإغلاق</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={countedCash}
+                    onChange={(e) => setCountedCash(e.target.value)}
+                  />
+                </label>
+                <div className="form-actions">
+                  <button className="btn btn-outline-secondary" type="button" onClick={() => void closeSession()}>
+                    إغلاق الجلسة
+                  </button>
+                </div>
+              </div>
+            )}
+            {closedInfo && (
+              <div className="success-box">
+                أُغلقت الجلسة — المتوقع: {fmtMoney(closedInfo.expected_cash ?? 0)}،
+                المعدود: {fmtMoney(closedInfo.counted_cash ?? 0)}،
+                الفرق: {fmtMoney(closedInfo.cash_difference ?? 0)}
+              </div>
+            )}
+          </div>
+        ) : canCreateSession ? (
+          <form className="form-grid" onSubmit={openSessionSubmit}>
+            <label className="field">
+              <span>الفرع *</span>
+              <select value={sessBranch} onChange={(e) => setSessBranch(e.target.value)} required>
+                <option value="">— اختر الفرع —</option>
+                {(lookups.branches.data ?? []).map((b) => (
+                  <option key={b.id} value={String(b.id)}>{b.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>حساب الخزينة *</span>
+              {treasuryOptions(sessTreasury, setSessTreasury, "— اختر الحساب —")}
+            </label>
+            <label className="field">
+              <span>رصيد الافتتاح</span>
+              <input type="number" step="0.01" min="0" value={openingBalance} onChange={(e) => setOpeningBalance(e.target.value)} />
+            </label>
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit">فتح جلسة</button>
+            </div>
+          </form>
+        ) : (
+          <p className="muted">لا توجد جلسة مفتوحة، وليس لديك صلاحية فتح جلسة.</p>
+        )}
+        <ErrorBox message={sessError} />
+      </Card>
+
+      {receipt ? (
+        <Card title="الإيصال">
+          <div className="receipt">
+            <h3>{receipt.company_name ?? "فاتورة بيع"}</h3>
+            {receipt.company_tax_number && <p className="muted small">الرقم الضريبي: {receipt.company_tax_number}</p>}
+            {receipt.company_phone && <p className="muted small">هاتف: {receipt.company_phone}</p>}
+            {receipt.company_address && <p className="muted small">{receipt.company_address}</p>}
+            <p>
+              فاتورة رقم: <strong>{receipt.number ?? receipt.id}</strong>
+              {" — "}التاريخ: {receipt.invoice_date}
+              {" — "}العميل: {receipt.customer_name ?? "نقدي"}
+              {" — "}الدفع: {receipt.payment_method ?? "—"}
+            </p>
+            <div className="table-wrap">
               <table className="table">
                 <thead>
-                  <tr>
-                    <th>المنتج</th>
-                    <th>الكمية</th>
-                    <th>السعر</th>
-                    <th>المجموع</th>
-                  </tr>
+                  <tr><th>المنتج</th><th>الكمية</th><th>السعر</th><th>الخصم</th><th>المجموع</th></tr>
                 </thead>
                 <tbody>
-                  {cart.map((l) => (
-                    <tr key={l.product.id}>
-                      <td>{l.product.name}</td>
-                      <td>
-                        <input
-                          className="qty-input"
-                          type="number"
-                          min="0"
-                          step="1"
-                          value={l.quantity}
-                          onChange={(e) => setQty(l.product.id, Number(e.target.value))}
-                        />
-                      </td>
-                      <td>{fmtMoney(l.product.sale_price)}</td>
-                      <td>{fmtMoney(l.quantity * Number(l.product.sale_price))}</td>
+                  {(receipt.lines ?? []).map((l, i) => (
+                    <tr key={l.id ?? i}>
+                      <td>{l.product_name ?? l.product}</td>
+                      <td>{l.quantity}</td>
+                      <td>{fmtMoney(l.unit_price)}</td>
+                      <td>{fmtMoney(l.discount_amount ?? 0)}</td>
+                      <td>{fmtMoney(l.line_total ?? l.quantity * Number(l.unit_price))}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
+            </div>
+            <p>المجموع الفرعي: {fmtMoney(receipt.subtotal ?? 0)}</p>
+            <p>الخصم: {fmtMoney(receipt.discount_total ?? 0)}</p>
+            <p>الضريبة: {fmtMoney(receipt.tax_total ?? 0)}</p>
+            <p><strong>الإجمالي: {fmtMoney(receipt.total)}</strong></p>
+            {(receipt.payments ?? []).length > 0 && (
+              <p>
+                الدفعات:{" "}
+                {(receipt.payments ?? []).map((p) => `${p.method === "CASH" ? "نقدي" : "بنك"} ${fmtMoney(p.amount)}`).join(" + ")}
+              </p>
             )}
-            <div className="total-bar">
-              الإجمالي النقدي: <strong>{fmtMoney(total)}</strong>
-            </div>
-            <div className="form-grid">
-              <label className="field">
-                <span>الفرع *</span>
-                <select value={branch} onChange={(e) => setBranch(e.target.value)}>
-                  <option value="">— اختر الفرع —</option>
-                  {(branches.data ?? []).map((b) => (
-                    <option key={b.id} value={String(b.id)}>
-                      {b.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                <span>طريقة الدفع</span>
-                <select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
-                  <option value="CASH">نقدي</option>
-                  <option value="BANK">تحويل بنكي</option>
-                  <option value="CREDIT">آجل</option>
-                </select>
-              </label>
-              <label className="field">
-                <span>حساب الخزينة / البنك *</span>
-                <select value={treasuryAccount} onChange={(e) => setTreasuryAccount(e.target.value)}>
-                  <option value="">— اختر الحساب —</option>
-                  {(treasury.data ?? []).map((t) => (
-                    <option key={t.id} value={String(t.id)}>
-                      {t.name} ({t.kind})
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <ErrorBox message={error} />
-            {success && <div className="success-box">{success}</div>}
-            <button className="btn btn-primary btn-block" type="submit" disabled={busy || cart.length === 0}>
-              {busy ? "جارٍ إتمام البيع…" : "إتمام البيع"}
+          </div>
+          <div className="form-actions">
+            <button className="btn btn-primary" type="button" onClick={() => window.print()}>
+              طباعة
             </button>
-          </form>
+            <button className="btn btn-outline-secondary" type="button" onClick={newSale}>
+              بيع جديد
+            </button>
+          </div>
         </Card>
-      </div>
+      ) : (
+        <div className="pos-layout">
+          <Card title="المنتجات">
+            <form onSubmit={submitBarcode}>
+              <input
+                ref={barcodeRef}
+                className="search-input"
+                type="text"
+                placeholder="امسح الباركود أو اكتبه ثم Enter…"
+                value={barcode}
+                onChange={(e) => setBarcode(e.target.value)}
+                autoFocus
+              />
+            </form>
+            <form onSubmit={submitSearch}>
+              <input
+                className="search-input"
+                type="text"
+                placeholder="ابحث بالاسم أو الكود ثم Enter لإضافة أول نتيجة…"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </form>
+            {searchResults.length > 0 && (
+              <div className="product-grid">
+                {searchResults.map((p) => (
+                  <button key={p.id} type="button" className="product-tile" onClick={() => { addProduct(p); setSearch(""); focusBarcode(); }}>
+                    <span className="product-name">{p.name}</span>
+                    <span className="product-price">{fmtMoney(p.sale_price)}</span>
+                    {p.barcode && <span className="muted small">{p.barcode}</span>}
+                  </button>
+                ))}
+              </div>
+            )}
+            {lookups.products.loading ? (
+              <Loading />
+            ) : lookups.products.error ? (
+              <ErrorBox message={lookups.products.error} />
+            ) : (
+              <p className="muted small">اضغط Enter في خانة الباركود لإضافة المنتج، أو ابحث واختر من النتائج.</p>
+            )}
+          </Card>
+
+          <Card title="السلة">
+            <form className="form-col" onSubmit={submitSale}>
+              {cart.length === 0 ? (
+                <p className="muted">السلة فارغة.</p>
+              ) : (
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead>
+                      <tr><th>المنتج</th><th>الكمية</th><th>السعر</th><th>خصم</th><th>المجموع</th><th></th></tr>
+                    </thead>
+                    <tbody>
+                      {cart.map((l) => {
+                        const lineTotal =
+                          (l.quantity * l.unit_price - (l.discount_amount || 0)) *
+                          (1 + (l.tax_rate || 0) / 100);
+                        return (
+                          <tr key={l.product.id}>
+                            <td>{l.product.name}</td>
+                            <td>
+                              <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setCartLine(l.product.id, { quantity: Math.max(1, l.quantity - 1) })}>−</button>{" "}
+                              <input
+                                className="qty-input"
+                                type="number"
+                                min="1"
+                                step="1"
+                                value={l.quantity}
+                                onChange={(e) => setCartLine(l.product.id, { quantity: Math.max(1, Number(e.target.value) || 1) })}
+                              />{" "}
+                              <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setCartLine(l.product.id, { quantity: l.quantity + 1 })}>+</button>
+                            </td>
+                            <td>{fmtMoney(l.unit_price)}</td>
+                            <td>
+                              <input
+                                className="qty-input"
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={l.discount_amount}
+                                onChange={(e) => setCartLine(l.product.id, { discount_amount: Number(e.target.value) || 0 })}
+                              />
+                            </td>
+                            <td>{fmtMoney(lineTotal)}</td>
+                            <td>
+                              <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => removeLine(l.product.id)}>
+                                حذف
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <div className="form-grid">
+                <label className="field">
+                  <span>خصم الفاتورة</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={invoiceDiscount}
+                    onChange={(e) => setInvoiceDiscount(Number(e.target.value) || 0)}
+                  />
+                </label>
+                <label className="field">
+                  <span>العميل (اختياري)</span>
+                  <select value={customer} onChange={(e) => setCustomer(e.target.value)}>
+                    <option value="">— بيع نقدي بدون عميل —</option>
+                    {(lookups.customers.data ?? []).map((c) => (
+                      <option key={c.id} value={String(c.id)}>{c.name}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  <span>طريقة الدفع</span>
+                  <select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
+                    <option value="CASH">نقدي</option>
+                    <option value="BANK">تحويل بنكي</option>
+                    <option value="MIXED">مختلط (نقدي + بنك)</option>
+                    <option value="CREDIT">آجل</option>
+                  </select>
+                </label>
+                {(paymentMethod === "CASH" || paymentMethod === "MIXED") && (
+                  <label className="field">
+                    <span>حساب النقدية {paymentMethod === "CASH" ? "(افتراضي: خزينة الجلسة)" : "*"}</span>
+                    {treasuryOptions(cashAccount, setCashAccount, paymentMethod === "CASH" ? "— خزينة الجلسة —" : "— اختر الحساب —")}
+                  </label>
+                )}
+                {(paymentMethod === "BANK" || paymentMethod === "MIXED") && (
+                  <label className="field">
+                    <span>حساب البنك {paymentMethod === "BANK" ? "(افتراضي: خزينة الجلسة)" : "*"}</span>
+                    {treasuryOptions(bankAccount, setBankAccount, paymentMethod === "BANK" ? "— خزينة الجلسة —" : "— اختر الحساب —")}
+                  </label>
+                )}
+                {paymentMethod === "MIXED" && (
+                  <>
+                    <label className="field">
+                      <span>مبلغ النقدية *</span>
+                      <input type="number" step="0.01" min="0" value={cashAmount} onChange={(e) => setCashAmount(e.target.value)} />
+                    </label>
+                    <label className="field">
+                      <span>مبلغ البنك *</span>
+                      <input type="number" step="0.01" min="0" value={bankAmount} onChange={(e) => setBankAmount(e.target.value)} />
+                    </label>
+                  </>
+                )}
+              </div>
+              <div className="total-bar">
+                المجموع الفرعي: {fmtMoney(subtotal)} — الخصم: {fmtMoney(lineDiscounts + (invoiceDiscount || 0))} — الضريبة: {fmtMoney(taxTotal)} — <strong>الإجمالي: {fmtMoney(total)}</strong>
+              </div>
+              {!openSession && <ErrorBox message="لا توجد جلسة مفتوحة — افتح جلسة من البطاقة أعلاه قبل البيع." />}
+              <ErrorBox message={error} />
+              <button className="btn btn-primary w-100" type="submit" disabled={busy || cart.length === 0 || !openSession || !canSell}>
+                {busy ? "جارٍ إتمام البيع…" : "إتمام البيع"}
+              </button>
+            </form>
+          </Card>
+        </div>
+      )}
+
+      {/* Z-report card */}
+      <Card title="تقرير الإغلاق اليومي (Z)">
+        <div className="form-grid">
+          <label className="field">
+            <span>الفرع</span>
+            <select value={zBranch} onChange={(e) => setZBranch(e.target.value)}>
+              <option value="">— {openSession ? "فرع الجلسة المفتوحة" : "اختر الفرع"} —</option>
+              {(lookups.branches.data ?? []).map((b) => (
+                <option key={b.id} value={String(b.id)}>{b.name}</option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>التاريخ</span>
+            <input type="date" value={zDate} onChange={(e) => setZDate(e.target.value)} />
+          </label>
+          <div className="form-actions">
+            <button className="btn btn-outline-secondary" type="button" onClick={() => void loadZ()} disabled={zLoading}>
+              {zLoading ? "جارٍ التحميل…" : "عرض التقرير"}
+            </button>
+          </div>
+        </div>
+        <ErrorBox message={zError} />
+        {zReport && (
+          <div className="table-wrap">
+            <table className="table">
+              <tbody>
+                <tr><td>عدد فواتير البيع</td><td>{zReport.sales_count}</td></tr>
+                <tr><td>إجمالي المبيعات</td><td>{fmtMoney(zReport.sales_total)}</td></tr>
+                <tr><td>الخصم</td><td>{fmtMoney(zReport.discount_total)}</td></tr>
+                <tr><td>الضريبة</td><td>{fmtMoney(zReport.tax_total)}</td></tr>
+                <tr><td>النقدية</td><td>{fmtMoney(zReport.cash_total)}</td></tr>
+                <tr><td>البنك</td><td>{fmtMoney(zReport.bank_total)}</td></tr>
+                <tr><td>عدد المرتجعات</td><td>{zReport.returns_count}</td></tr>
+                <tr><td>إجمالي المرتجعات</td><td>{fmtMoney(zReport.returns_total)}</td></tr>
+                <tr><td>مرتجعات نقدية</td><td>{fmtMoney(zReport.cash_returns)}</td></tr>
+                <tr><td>صافي النقدية</td><td><strong>{fmtMoney(zReport.net_cash)}</strong></td></tr>
+                <tr><td>صافي الإجمالي</td><td><strong>{fmtMoney(zReport.net_total)}</strong></td></tr>
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      {/* Recent sessions */}
+      <Card title="الجلسات الأخيرة">
+        {sessions.loading ? (
+          <Loading />
+        ) : (sessions.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد جلسات بعد.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr><th>#</th><th>الفرع</th><th>الخزينة</th><th>الحالة</th><th>رصيد الافتتاح</th><th>المتوقع</th><th>المعدود</th><th>الفرق</th></tr>
+              </thead>
+              <tbody>
+                {(sessions.data ?? []).slice(0, 10).map((s) => (
+                  <tr key={s.id}>
+                    <td>{s.id}</td>
+                    <td>{s.branch_name ?? s.branch}</td>
+                    <td>{s.treasury_account_name ?? "—"}</td>
+                    <td>{statusAr(s.status)}</td>
+                    <td>{fmtMoney(s.opening_balance)}</td>
+                    <td>{s.expected_cash != null ? fmtMoney(s.expected_cash) : "—"}</td>
+                    <td>{s.counted_cash != null ? fmtMoney(s.counted_cash) : "—"}</td>
+                    <td>{s.cash_difference != null ? fmtMoney(s.cash_difference) : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
     </div>
   );
 }

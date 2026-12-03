@@ -1,0 +1,193 @@
+// تجميع قوائم التنقل في مجموعات قابلة للطي حسب النشاط —
+// مستوحاة من تقسيم البرنامج القديم (لوحات: مشتريات / مبيعات / مخزون /
+// خزينة / حسابات / تقارير / شركاء / إعدادات)، مع كتابة كل الكود هنا من جديد.
+import type { MenuItem } from "./api";
+
+/** المسارات الموجودة فعلًا في الواجهة — أي قائمة تشير لمسار غير موجود
+ *  (مثل /accounting/accounts أو /core/companies) تُخفى بدل أن تفتح صفحة 404. */
+export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
+  "/",
+  "/me",
+  "/modules",
+  "/retail/products",
+  "/retail/invoices",
+  "/retail/pos",
+  "/retail/stock",
+  "/retail/quotations",
+  "/retail/orders",
+  "/retail/returns",
+  "/retail/receipts",
+  "/retail/transfers",
+  "/retail/adjustments",
+  "/purchasing/orders",
+  "/purchasing/invoices",
+  "/purchasing/returns",
+  "/purchasing/payments",
+  "/reports/income-statement",
+  "/reports/balance-sheet",
+  "/reports/ar-aging",
+  "/reports/sales-by-product",
+  "/reports/sales-by-customer",
+  "/reports/sales-by-period",
+  "/reports/stock",
+  "/accounting/journals",
+  "/accounting/trial-balance",
+  "/treasury",
+  "/partners",
+  "/services/contracts",
+  "/services/orders",
+  "/logistics/vehicles",
+  "/logistics/shipments",
+  "/logistics/trips",
+  "/medical/patients",
+  "/medical/appointments",
+  "/medical/visits",
+  "/contracting/projects",
+  "/contracting/contracts",
+  "/contracting/boq",
+  "/contracting/subcontractors",
+  "/contracting/billings",
+  "/restaurant/menu-items",
+  "/restaurant/orders",
+  "/permissions/roles",
+]);
+
+/** الاسم العربي لكل موديول (يُستخدم في لوحة المستخدم وقوائم الصلاحيات). */
+export const MODULE_LABELS: Record<string, string> = {
+  core: "النواة",
+  accounting: "الحسابات",
+  treasury: "الخزينة والبنوك",
+  partners: "الشركاء",
+  retail: "المبيعات والمخزون",
+  purchasing: "المشتريات",
+  reports: "التقارير",
+  permissions: "الأدوار والصلاحيات",
+  modules: "إدارة الموديولات",
+  services: "الخدمات",
+  logistics: "نقل البضائع",
+  medical: "القطاع الطبي",
+  contracting: "المقاولات",
+  restaurant: "مطعم (مثال)",
+};
+
+export interface NavGroupDef {
+  key: string;
+  label: string;
+  test: (m: MenuItem) => boolean;
+}
+
+/** ترتيب المجموعات في القائمة الجانبية — المبيعات والمخزون منفصلان
+ *  رغم أنهما من موديول retail نفسه، كما في البرنامج القديم. */
+export const NAV_GROUP_DEFS: NavGroupDef[] = [
+  {
+    key: "sales",
+    label: "المبيعات",
+    test: (m) =>
+      m.module === "retail" &&
+      [
+        "/retail/products",
+        "/retail/invoices",
+        "/retail/quotations",
+        "/retail/orders",
+        "/retail/returns",
+        "/retail/receipts",
+        "/retail/pos",
+      ].includes(m.path),
+  },
+  {
+    key: "inventory",
+    label: "المخزون",
+    test: (m) =>
+      ["/retail/stock", "/retail/transfers", "/retail/adjustments"].includes(m.path),
+  },
+  {
+    key: "purchasing",
+    label: "المشتريات",
+    test: (m) => m.module === "purchasing",
+  },
+  {
+    key: "treasury",
+    label: "الخزينة والبنوك",
+    test: (m) => m.module === "treasury",
+  },
+  {
+    key: "accounting",
+    label: "الحسابات",
+    test: (m) => m.module === "accounting",
+  },
+  {
+    key: "partners",
+    label: "الشركاء",
+    test: (m) => m.module === "partners",
+  },
+  {
+    key: "reports",
+    label: "التقارير",
+    test: (m) => m.module === "reports",
+  },
+  {
+    key: "services",
+    label: "الخدمات",
+    test: (m) => m.module === "services",
+  },
+  {
+    key: "logistics",
+    label: "نقل البضائع",
+    test: (m) => m.module === "logistics",
+  },
+  {
+    key: "medical",
+    label: "القطاع الطبي",
+    test: (m) => m.module === "medical",
+  },
+  {
+    key: "contracting",
+    label: "المقاولات",
+    test: (m) => m.module === "contracting",
+  },
+  {
+    key: "restaurant",
+    label: "مطعم (مثال)",
+    test: (m) => m.module === "restaurant",
+  },
+  {
+    key: "settings",
+    label: "الإعدادات",
+    test: (m) =>
+      m.module === "modules" || m.module === "permissions" || m.module === "core",
+  },
+];
+
+export interface NavGroup {
+  key: string;
+  label: string;
+  items: MenuItem[];
+}
+
+/** يجمّع القوائم حسب NAV_GROUP_DEFS؛ لوحة التحكم ("/") خارج المجموعات
+ *  لأنها رابط ثابت أعلى القائمة. أي عنصر لا يطابق تعريفًا يذهب لمجموعة "أخرى". */
+export function groupMenus(menus: MenuItem[]): NavGroup[] {
+  const groups: NavGroup[] = [];
+  const used = new Set<string>();
+  for (const def of NAV_GROUP_DEFS) {
+    const items = menus.filter((m) => m.path !== "/" && def.test(m));
+    if (items.length === 0) continue;
+    groups.push({ key: def.key, label: def.label, items });
+    for (const item of items) used.add(item.key);
+  }
+  const rest = menus.filter((m) => m.path !== "/" && !used.has(m.key));
+  if (rest.length > 0) groups.push({ key: "other", label: "أخرى", items: rest });
+  return groups;
+}
+
+/** إخفاء عناصر القائمة التي لا يملك المستخدم صلاحية عرضها
+ *  (نفس القاعدة التي كانت في App.tsx قبل التجميع). */
+export function isMenuVisible(
+  m: MenuItem,
+  hasPerm: (code: string) => boolean,
+): boolean {
+  if (m.path === "/modules" || m.module === "modules")
+    return hasPerm("core:manage") || hasPerm("modules:view");
+  if (m.module) return hasPerm(`${m.module}:view`);
+  return true;
+}

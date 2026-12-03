@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Link,
   Navigate,
@@ -8,9 +8,16 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-import { apiGet, companyIdOf, type Company, type MenuItem } from "./api";
+import {
+  apiGet,
+  companyIdOf,
+  type Branch,
+  type Company,
+  type MenuItem,
+} from "./api";
 import { useAuth } from "./auth";
 import { usePermissions } from "./permissions";
+import { groupMenus, isMenuVisible, KNOWN_ROUTES } from "./nav";
 import DashboardPage from "./pages/Dashboard";
 import InvoicesPage from "./pages/Invoices";
 import JournalsPage from "./pages/Journals";
@@ -19,6 +26,25 @@ import ModulesPage from "./pages/Modules";
 import PartnersPage from "./pages/Partners";
 import PosPage from "./pages/Pos";
 import ProductsPage from "./pages/Products";
+import PurchaseInvoicesPage from "./pages/PurchaseInvoices";
+import PurchaseOrdersPage from "./pages/PurchaseOrders";
+import PurchaseReturnsPage from "./pages/PurchaseReturns";
+import QuotationsPage from "./pages/Quotations";
+import SalesOrdersPage from "./pages/SalesOrders";
+import SalesReturnsPage from "./pages/SalesReturns";
+import CustomerReceiptsPage from "./pages/CustomerReceipts";
+import SupplierPaymentsPage from "./pages/SupplierPayments";
+import TransfersPage from "./pages/Transfers";
+import AdjustmentsPage from "./pages/Adjustments";
+import {
+  ArAgingPage,
+  BalanceSheetPage,
+  IncomeStatementPage,
+  SalesByCustomerPage,
+  SalesByPeriodPage,
+  SalesByProductPage,
+  StockReportPage,
+} from "./pages/Reports";
 import SetupPage from "./pages/Setup";
 import StockPage from "./pages/Stock";
 import {
@@ -41,7 +67,10 @@ import {
 import RolesPage from "./pages/Roles";
 import TreasuryPage from "./pages/Treasury";
 import TrialBalancePage from "./pages/TrialBalance";
+import UserPanelPage from "./pages/UserPanel";
 import { Loading } from "./components/ui";
+
+const NAV_OPEN_KEY = "erp_nav_open";
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { user, token, loading } = useAuth();
@@ -54,11 +83,22 @@ function RequireAuth({ children }: { children: ReactNode }) {
 
 function Shell({ children }: { children: ReactNode }) {
   const { user, logout } = useAuth();
-  const { hasPerm } = usePermissions();
+  const { hasPerm, roles } = usePermissions();
   const navigate = useNavigate();
+  const location = useLocation();
   const companyId = companyIdOf(user);
   const [menus, setMenus] = useState<MenuItem[]>([]);
   const [companyName, setCompanyName] = useState<string>("");
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem(NAV_OPEN_KEY);
+      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
 
   useEffect(() => {
     if (!companyId) return;
@@ -74,22 +114,56 @@ function Shell({ children }: { children: ReactNode }) {
         if (typeof user?.company === "object" && user.company?.name)
           setCompanyName(user.company.name);
       });
+    apiGet<Branch[]>(`/core/branches/?company=${companyId}`)
+      .then(setBranches)
+      .catch(() => setBranches([]));
   }, [companyId, user]);
+
+  // Hide menu items the user cannot view, and any item whose route does
+  // not exist in this frontend (it would land on the 404 page).
+  // The "modules" menu comes from /api/modules/my-menus/ (so no fixed
+  // Modules link — it appears once), visible only with core:manage or modules:view.
+  const visibleMenus = useMemo(
+    () =>
+      menus.filter(
+        (m) => KNOWN_ROUTES.has(m.path) && isMenuVisible(m, hasPerm),
+      ),
+    [menus, hasPerm],
+  );
+
+  const groups = useMemo(() => groupMenus(visibleMenus), [visibleMenus]);
+
+  // Persist open/closed groups, and always auto-open the group that
+  // contains the current route.
+  useEffect(() => {
+    try {
+      localStorage.setItem(NAV_OPEN_KEY, JSON.stringify(openGroups));
+    } catch {
+      // Private mode: collapsing still works, it just won't persist.
+    }
+  }, [openGroups]);
+
+  useEffect(() => {
+    const active = groups.find((g) =>
+      g.items.some((it) => it.path === location.pathname),
+    );
+    if (active) {
+      setOpenGroups((prev) =>
+        prev[active.key] ? prev : { ...prev, [active.key]: true },
+      );
+    }
+  }, [location.pathname, groups]);
+
+  const toggleGroup = (key: string) =>
+    setOpenGroups((prev) => ({ ...prev, [key]: !prev[key] }));
 
   const onLogout = () => {
     logout();
     navigate("/login", { replace: true });
   };
 
-  // Hide menu items the user cannot view. The "modules" menu comes from
-  // /api/modules/my-menus/ (so no fixed Modules link — it appears once),
-  // and is visible only with core:manage or modules:view.
-  const visibleMenus = menus.filter((m) => {
-    if (m.path === "/modules" || m.module === "modules")
-      return hasPerm("core:manage") || hasPerm("modules:view");
-    if (m.module) return hasPerm(`${m.module}:view`);
-    return true;
-  });
+  const displayName = user?.first_name || user?.username || "مستخدم";
+  const primaryRole = roles[0] ?? user?.role ?? "مستخدم";
 
   return (
     <div className="shell">
@@ -99,23 +173,97 @@ function Shell({ children }: { children: ReactNode }) {
           <NavLink to="/" end>
             لوحة التحكم
           </NavLink>
-          {visibleMenus.map((m) => (
-            <NavLink key={m.key} to={m.path}>
-              {m.label_ar}
-            </NavLink>
+          {groups.map((g) => (
+            <div key={g.key} className="nav-group">
+              <button
+                type="button"
+                className="nav-group-toggle"
+                aria-expanded={!!openGroups[g.key]}
+                onClick={() => toggleGroup(g.key)}
+              >
+                <span>{g.label}</span>
+                <span className={`caret${openGroups[g.key] ? " open" : ""}`}>▾</span>
+              </button>
+              {openGroups[g.key] && (
+                <div className="nav-group-items">
+                  {g.items.map((m) => (
+                    <NavLink key={m.key} to={m.path}>
+                      {m.label_ar}
+                    </NavLink>
+                  ))}
+                </div>
+              )}
+            </div>
           ))}
         </nav>
       </aside>
       <div className="main">
         <header className="topbar">
           <span className="company-name">{companyName || "شركتي"}</span>
-          <span className="user-chip">
-            {user?.first_name || user?.username}
-            {user?.role ? ` — ${user.role}` : ""}
-          </span>
-          <button className="btn btn-small" onClick={onLogout}>
-            تسجيل الخروج
-          </button>
+          <div className="user-menu">
+            <button
+              type="button"
+              className="user-btn"
+              aria-expanded={userMenuOpen}
+              aria-haspopup="true"
+              onClick={() => setUserMenuOpen((o) => !o)}
+            >
+              <span className="user-avatar" aria-hidden="true">
+                {displayName.trim().charAt(0)}
+              </span>
+              <span className="user-btn-text">
+                <span className="user-btn-name">{displayName}</span>
+                <span className="user-btn-role">{primaryRole}</span>
+              </span>
+              <span className="user-caret" aria-hidden="true">
+                ▾
+              </span>
+            </button>
+            {userMenuOpen && (
+              <>
+                <div
+                  className="dropdown-backdrop"
+                  aria-hidden="true"
+                  onClick={() => setUserMenuOpen(false)}
+                />
+                <div className="user-dropdown" role="menu">
+                  <div className="user-dropdown-head">
+                    <div className="user-dropdown-name">{displayName}</div>
+                    <div className="muted small">@{user?.username}</div>
+                    {roles.length > 0 && (
+                      <div className="tag-list">
+                        {roles.map((r) => (
+                          <span key={r} className="tag">
+                            {r}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <div className="muted small">{companyName || "شركتي"}</div>
+                    {branches.length > 0 && (
+                      <div className="muted small">
+                        الفروع: {branches.map((b) => b.name).join("، ")}
+                      </div>
+                    )}
+                  </div>
+                  <Link
+                    className="user-dropdown-item"
+                    to="/me"
+                    onClick={() => setUserMenuOpen(false)}
+                  >
+                    لوحتي وصلاحياتي
+                  </Link>
+                  <button
+                    type="button"
+                    className="user-dropdown-item danger"
+                    onClick={onLogout}
+                  >
+                    تسجيل الخروج
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
         </header>
         <main className="content">{children}</main>
       </div>
@@ -146,11 +294,29 @@ export default function App() {
             <Shell>
               <Routes>
                 <Route path="/" element={<DashboardPage />} />
+                <Route path="/me" element={<UserPanelPage />} />
                 <Route path="/modules" element={<ModulesPage />} />
                 <Route path="/retail/products" element={<ProductsPage />} />
                 <Route path="/retail/invoices" element={<InvoicesPage />} />
                 <Route path="/retail/pos" element={<PosPage />} />
                 <Route path="/retail/stock" element={<StockPage />} />
+                <Route path="/retail/quotations" element={<QuotationsPage />} />
+                <Route path="/retail/orders" element={<SalesOrdersPage />} />
+                <Route path="/retail/returns" element={<SalesReturnsPage />} />
+                <Route path="/retail/receipts" element={<CustomerReceiptsPage />} />
+                <Route path="/retail/transfers" element={<TransfersPage />} />
+                <Route path="/retail/adjustments" element={<AdjustmentsPage />} />
+                <Route path="/purchasing/orders" element={<PurchaseOrdersPage />} />
+                <Route path="/purchasing/invoices" element={<PurchaseInvoicesPage />} />
+                <Route path="/purchasing/returns" element={<PurchaseReturnsPage />} />
+                <Route path="/purchasing/payments" element={<SupplierPaymentsPage />} />
+                <Route path="/reports/income-statement" element={<IncomeStatementPage />} />
+                <Route path="/reports/balance-sheet" element={<BalanceSheetPage />} />
+                <Route path="/reports/ar-aging" element={<ArAgingPage />} />
+                <Route path="/reports/sales-by-product" element={<SalesByProductPage />} />
+                <Route path="/reports/sales-by-customer" element={<SalesByCustomerPage />} />
+                <Route path="/reports/sales-by-period" element={<SalesByPeriodPage />} />
+                <Route path="/reports/stock" element={<StockReportPage />} />
                 <Route path="/accounting/journals" element={<JournalsPage />} />
                 <Route path="/accounting/trial-balance" element={<TrialBalancePage />} />
                 <Route path="/treasury" element={<TreasuryPage />} />

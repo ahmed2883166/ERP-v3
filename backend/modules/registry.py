@@ -27,6 +27,8 @@ MODULE_APPS = [
     "partners",
     "permissions",
     "retail",
+    "purchasing",
+    "reports",
     "services",
     "logistics",
     "medical",

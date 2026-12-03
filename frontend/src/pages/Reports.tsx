@@ -1,0 +1,524 @@
+// Commercial reports (read-only, reports:view). Seven pages sharing one
+// filter shell: date range (default current month) or as-of date.
+import { useState } from "react";
+import {
+  apiGet,
+  companyIdOf,
+  fmtMoney,
+  type ArAging,
+  type BalanceSheet,
+  type IncomeStatement,
+  type SalesByCustomerRow,
+  type SalesByPeriodRow,
+  type SalesByProductRow,
+  type StockReportRow,
+} from "../api";
+import { useAuth } from "../auth";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { monthStart, today } from "./commercial";
+import type { ReactNode } from "react";
+
+function ReportShell({
+  title,
+  subtitle,
+  children,
+  filters,
+}: {
+  title: string;
+  subtitle: string;
+  children: ReactNode;
+  filters: ReactNode;
+}) {
+  return (
+    <div>
+      <PageHeader title={title} subtitle={subtitle} />
+      <Card title="الفترة">{filters}</Card>
+      <Card title="النتيجة">{children}</Card>
+    </div>
+  );
+}
+
+function useReport<T>(path: string, deps: unknown[]) {
+  // eslint-disable-next-line react-hooks/rules-of-hooks
+  return useLoad<T>(() => apiGet<T>(path), deps);
+}
+
+function PeriodFilters({
+  dateFrom,
+  dateTo,
+  setDateFrom,
+  setDateTo,
+  onApply,
+}: {
+  dateFrom: string;
+  dateTo: string;
+  setDateFrom: (v: string) => void;
+  setDateTo: (v: string) => void;
+  onApply: () => void;
+}) {
+  return (
+    <div className="form-grid">
+      <label className="field">
+        <span>من</span>
+        <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
+      </label>
+      <label className="field">
+        <span>إلى</span>
+        <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
+      </label>
+      <div className="form-actions">
+        <button className="btn btn-primary" type="button" onClick={onApply}>
+          عرض
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function usePeriod() {
+  const [dateFrom, setDateFrom] = useState(monthStart());
+  const [dateTo, setDateTo] = useState(today());
+  const [applied, setApplied] = useState({ from: monthStart(), to: today() });
+  return { dateFrom, dateTo, setDateFrom, setDateTo, applied, apply: () => setApplied({ from: dateFrom, to: dateTo }) };
+}
+
+function MoneyRow({ label, value, bold }: { label: string; value: number; bold?: boolean }) {
+  return (
+    <tr>
+      <td>{label}</td>
+      <td>{bold ? <strong>{fmtMoney(value)}</strong> : fmtMoney(value)}</td>
+    </tr>
+  );
+}
+
+export function IncomeStatementPage() {
+  const { user } = useAuth();
+  const companyId = companyIdOf(user);
+  const p = usePeriod();
+  const rep = useReport<IncomeStatement>(
+    `/reports/income-statement/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}`,
+    [companyId, p.applied.from, p.applied.to],
+  );
+  return (
+    <ReportShell
+      title="قائمة الدخل"
+      subtitle="إيرادات − تكلفة البضاعة − مصروفات = صافي الربح"
+      filters={<PeriodFilters dateFrom={p.dateFrom} dateTo={p.dateTo} setDateFrom={p.setDateFrom} setDateTo={p.setDateTo} onApply={p.apply} />}
+    >
+      {rep.loading ? (
+        <Loading />
+      ) : rep.error ? (
+        <ErrorBox message={rep.error} />
+      ) : !rep.data ? (
+        <p className="muted">لا توجد بيانات.</p>
+      ) : (
+        <div className="table-wrap">
+          <table className="table">
+            <tbody>
+              <MoneyRow label="الإيرادات" value={rep.data.revenue} />
+              <MoneyRow label="تكلفة البضاعة المباعة" value={rep.data.cogs} />
+              <MoneyRow label="مجمل الربح" value={rep.data.gross_profit} bold />
+              <MoneyRow label="فروق التكلفة المعيارية" value={rep.data.standard_cost_variance} />
+              <MoneyRow label="فروق المخزون" value={rep.data.stock_difference} />
+              <MoneyRow label="مصروفات أخرى" value={rep.data.other_expenses} />
+              <MoneyRow label="صافي الربح" value={rep.data.net_income} bold />
+            </tbody>
+          </table>
+        </div>
+      )}
+    </ReportShell>
+  );
+}
+
+export function BalanceSheetPage() {
+  const { user } = useAuth();
+  const companyId = companyIdOf(user);
+  const [asOf, setAsOf] = useState(today());
+  const [applied, setApplied] = useState(today());
+  const rep = useReport<BalanceSheet>(
+    `/reports/balance-sheet/?company=${companyId}&as_of=${applied}`,
+    [companyId, applied],
+  );
+  return (
+    <ReportShell
+      title="الميزانية العمومية"
+      subtitle="الأصول = الخصوم + حقوق الملكية"
+      filters={
+        <div className="form-grid">
+          <label className="field">
+            <span>في تاريخ</span>
+            <input type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} />
+          </label>
+          <div className="form-actions">
+            <button className="btn btn-primary" type="button" onClick={() => setApplied(asOf)}>
+              عرض
+            </button>
+          </div>
+        </div>
+      }
+    >
+      {rep.loading ? (
+        <Loading />
+      ) : rep.error ? (
+        <ErrorBox message={rep.error} />
+      ) : !rep.data ? (
+        <p className="muted">لا توجد بيانات.</p>
+      ) : (
+        <>
+          {!rep.data.balanced && (
+            <ErrorBox message={`الميزانية غير متوازنة — الفرق ${fmtMoney(rep.data.difference)}`} />
+          )}
+          {rep.data.balanced && <div className="success-box">الميزانية متوازنة.</div>}
+          <div className="table-wrap">
+            <table className="table">
+              <tbody>
+                <MoneyRow label="الأصول" value={rep.data.assets} />
+                <MoneyRow label="الخصوم" value={rep.data.liabilities} />
+                <MoneyRow label="حقوق الملكية" value={rep.data.equity} />
+                <MoneyRow label="صافي ربح الفترات" value={rep.data.net_income} />
+                <MoneyRow label="إجمالي حقوق الملكية" value={rep.data.total_equity} bold />
+                <MoneyRow label="الفرق" value={rep.data.difference} />
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </ReportShell>
+  );
+}
+
+export function ArAgingPage() {
+  const { user } = useAuth();
+  const companyId = companyIdOf(user);
+  const [asOf, setAsOf] = useState(today());
+  const [applied, setApplied] = useState(today());
+  const rep = useReport<ArAging>(
+    `/reports/ar-aging/?company=${companyId}&as_of=${applied}`,
+    [companyId, applied],
+  );
+  return (
+    <ReportShell
+      title="أعمار الذمم المدينة"
+      subtitle="مستحقات العملاء حسب عمر الفاتورة"
+      filters={
+        <div className="form-grid">
+          <label className="field">
+            <span>في تاريخ</span>
+            <input type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} />
+          </label>
+          <div className="form-actions">
+            <button className="btn btn-primary" type="button" onClick={() => setApplied(asOf)}>
+              عرض
+            </button>
+          </div>
+        </div>
+      }
+    >
+      {rep.loading ? (
+        <Loading />
+      ) : rep.error ? (
+        <ErrorBox message={rep.error} />
+      ) : !rep.data ? (
+        <p className="muted">لا توجد بيانات.</p>
+      ) : (
+        <>
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الشريحة</th><th>المبلغ</th>
+                </tr>
+              </thead>
+              <tbody>
+                <MoneyRow label="جارية" value={rep.data.buckets.current} />
+                <MoneyRow label="31 – 60 يومًا" value={rep.data.buckets["31_60"]} />
+                <MoneyRow label="61 – 90 يومًا" value={rep.data.buckets["61_90"]} />
+                <MoneyRow label="أكثر من 90 يومًا" value={rep.data.buckets.over_90} />
+                <MoneyRow label="الإجمالي" value={rep.data.total} bold />
+              </tbody>
+            </table>
+          </div>
+          <h3 className="sub-title">حسب العميل</h3>
+          {(rep.data.customers ?? []).length === 0 ? (
+            <p className="muted">لا توجد مستحقات.</p>
+          ) : (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>العميل</th><th>جارية</th><th>31 – 60</th><th>61 – 90</th><th>+90</th><th>الإجمالي</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rep.data.customers.map((c, i) => (
+                    <tr key={`${c.customer_name}-${i}`}>
+                      <td>{c.customer_name}</td>
+                      <td>{fmtMoney(c.current)}</td>
+                      <td>{fmtMoney(c["31_60"])}</td>
+                      <td>{fmtMoney(c["61_90"])}</td>
+                      <td>{fmtMoney(c.over_90)}</td>
+                      <td><strong>{fmtMoney(c.total)}</strong></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+    </ReportShell>
+  );
+}
+
+export function SalesByProductPage() {
+  const { user } = useAuth();
+  const companyId = companyIdOf(user);
+  const p = usePeriod();
+  const rep = useReport<{ rows: SalesByProductRow[]; total_revenue: number }>(
+    `/reports/sales-by-product/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}`,
+    [companyId, p.applied.from, p.applied.to],
+  );
+  return (
+    <ReportShell
+      title="المبيعات حسب المنتج"
+      subtitle="الإيراد وتكلفة البضاعة ومجمل الربح لكل منتج"
+      filters={<PeriodFilters dateFrom={p.dateFrom} dateTo={p.dateTo} setDateFrom={p.setDateFrom} setDateTo={p.setDateTo} onApply={p.apply} />}
+    >
+      {rep.loading ? (
+        <Loading />
+      ) : rep.error ? (
+        <ErrorBox message={rep.error} />
+      ) : (rep.data?.rows ?? []).length === 0 ? (
+        <p className="muted">لا توجد مبيعات في هذه الفترة.</p>
+      ) : (
+        <>
+          <div className="total-bar">
+            إجمالي الإيراد: <strong>{fmtMoney(rep.data?.total_revenue ?? 0)}</strong>
+          </div>
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>المنتج</th><th>الكود</th><th>الكمية</th><th>الإيراد</th><th>التكلفة</th><th>مجمل الربح</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(rep.data?.rows ?? []).map((r, i) => (
+                  <tr key={`${r.product_name}-${i}`}>
+                    <td>{r.product_name}</td>
+                    <td>{r.sku ?? "—"}</td>
+                    <td>{r.quantity}</td>
+                    <td>{fmtMoney(r.revenue)}</td>
+                    <td>{fmtMoney(r.cogs)}</td>
+                    <td>{fmtMoney(r.gross_profit)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </ReportShell>
+  );
+}
+
+export function SalesByCustomerPage() {
+  const { user } = useAuth();
+  const companyId = companyIdOf(user);
+  const p = usePeriod();
+  const rep = useReport<{ rows: SalesByCustomerRow[]; total_net_sales: number }>(
+    `/reports/sales-by-customer/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}`,
+    [companyId, p.applied.from, p.applied.to],
+  );
+  return (
+    <ReportShell
+      title="المبيعات حسب العميل"
+      subtitle="مبيعات كل عميل مطروحًا منها المرتجعات"
+      filters={<PeriodFilters dateFrom={p.dateFrom} dateTo={p.dateTo} setDateFrom={p.setDateFrom} setDateTo={p.setDateTo} onApply={p.apply} />}
+    >
+      {rep.loading ? (
+        <Loading />
+      ) : rep.error ? (
+        <ErrorBox message={rep.error} />
+      ) : (rep.data?.rows ?? []).length === 0 ? (
+        <p className="muted">لا توجد مبيعات في هذه الفترة.</p>
+      ) : (
+        <>
+          <div className="total-bar">
+            إجمالي صافي المبيعات: <strong>{fmtMoney(rep.data?.total_net_sales ?? 0)}</strong>
+          </div>
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>العميل</th><th>عدد الفواتير</th><th>المبيعات</th><th>المرتجعات</th><th>صافي المبيعات</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(rep.data?.rows ?? []).map((r, i) => (
+                  <tr key={`${r.customer_name}-${i}`}>
+                    <td>{r.customer_name}</td>
+                    <td>{r.invoices_count}</td>
+                    <td>{fmtMoney(r.sales)}</td>
+                    <td>{fmtMoney(r.returns)}</td>
+                    <td><strong>{fmtMoney(r.net_sales)}</strong></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </ReportShell>
+  );
+}
+
+export function SalesByPeriodPage() {
+  const { user } = useAuth();
+  const companyId = companyIdOf(user);
+  const p = usePeriod();
+  const [group, setGroup] = useState("month");
+  const [appliedGroup, setAppliedGroup] = useState("month");
+  const rep = useReport<{ rows: SalesByPeriodRow[]; total: number }>(
+    `/reports/sales-by-period/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}&group=${appliedGroup}`,
+    [companyId, p.applied.from, p.applied.to, appliedGroup],
+  );
+  return (
+    <ReportShell
+      title="المبيعات حسب الفترة"
+      subtitle="إجمالي المبيعات مجمّعة بالشهر أو باليوم"
+      filters={
+        <div className="form-grid">
+          <label className="field">
+            <span>من</span>
+            <input type="date" value={p.dateFrom} onChange={(e) => p.setDateFrom(e.target.value)} />
+          </label>
+          <label className="field">
+            <span>إلى</span>
+            <input type="date" value={p.dateTo} onChange={(e) => p.setDateTo(e.target.value)} />
+          </label>
+          <label className="field">
+            <span>التجميع</span>
+            <select value={group} onChange={(e) => setGroup(e.target.value)}>
+              <option value="month">شهري</option>
+              <option value="day">يومي</option>
+            </select>
+          </label>
+          <div className="form-actions">
+            <button className="btn btn-primary" type="button" onClick={() => { p.apply(); setAppliedGroup(group); }}>
+              عرض
+            </button>
+          </div>
+        </div>
+      }
+    >
+      {rep.loading ? (
+        <Loading />
+      ) : rep.error ? (
+        <ErrorBox message={rep.error} />
+      ) : (rep.data?.rows ?? []).length === 0 ? (
+        <p className="muted">لا توجد مبيعات في هذه الفترة.</p>
+      ) : (
+        <>
+          <div className="total-bar">
+            الإجمالي: <strong>{fmtMoney(rep.data?.total ?? 0)}</strong>
+          </div>
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الفترة</th><th>عدد الفواتير</th><th>الإجمالي</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(rep.data?.rows ?? []).map((r) => (
+                  <tr key={r.period}>
+                    <td>{r.period}</td>
+                    <td>{r.count}</td>
+                    <td>{fmtMoney(r.total)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </ReportShell>
+  );
+}
+
+export function StockReportPage() {
+  const { user } = useAuth();
+  const companyId = companyIdOf(user);
+  const [branch, setBranch] = useState("");
+  const [appliedBranch, setAppliedBranch] = useState("");
+  const branches = useLoad<{ id: number; name: string }[]>(
+    () => apiGet<{ id: number; name: string }[]>(`/core/branches/?company=${companyId}`),
+    [companyId],
+  );
+  const rep = useReport<{ rows: StockReportRow[]; total_value: number }>(
+    `/reports/stock/?company=${companyId}${appliedBranch ? `&branch=${appliedBranch}` : ""}`,
+    [companyId, appliedBranch],
+  );
+  return (
+    <ReportShell
+      title="تقرير المخزون"
+      subtitle="قيمة المخزون حسب المنتج والفرع"
+      filters={
+        <div className="form-grid">
+          <label className="field">
+            <span>الفرع</span>
+            <select value={branch} onChange={(e) => setBranch(e.target.value)}>
+              <option value="">— كل الفروع —</option>
+              {(branches.data ?? []).map((b) => (
+                <option key={b.id} value={String(b.id)}>{b.name}</option>
+              ))}
+            </select>
+          </label>
+          <div className="form-actions">
+            <button className="btn btn-primary" type="button" onClick={() => setAppliedBranch(branch)}>
+              عرض
+            </button>
+          </div>
+        </div>
+      }
+    >
+      {rep.loading ? (
+        <Loading />
+      ) : rep.error ? (
+        <ErrorBox message={rep.error} />
+      ) : (rep.data?.rows ?? []).length === 0 ? (
+        <p className="muted">لا توجد أرصدة مخزون.</p>
+      ) : (
+        <>
+          <div className="total-bar">
+            إجمالي قيمة المخزون: <strong>{fmtMoney(rep.data?.total_value ?? 0)}</strong>
+          </div>
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>المنتج</th><th>الكود</th><th>الفرع</th><th>الكمية</th><th>التكلفة</th><th>القيمة</th><th>حد إعادة الطلب</th><th>الحالة</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(rep.data?.rows ?? []).map((r, i) => (
+                  <tr key={`${r.product_name}-${r.branch_name ?? ""}-${i}`}>
+                    <td>{r.product_name}</td>
+                    <td>{r.sku ?? "—"}</td>
+                    <td>{r.branch_name ?? "—"}</td>
+                    <td>{r.quantity}</td>
+                    <td>{fmtMoney(r.unit_cost)}</td>
+                    <td>{fmtMoney(r.value)}</td>
+                    <td>{r.reorder_level ?? "—"}</td>
+                    <td>{r.low_stock ? <span className="badge badge-off">منخفض</span> : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </ReportShell>
+  );
+}

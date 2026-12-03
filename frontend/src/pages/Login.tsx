@@ -51,7 +51,7 @@ export default function LoginPage() {
             />
           </label>
           <ErrorBox message={error} />
-          <button className="btn btn-primary btn-block" type="submit" disabled={busy}>
+          <button className="btn btn-primary w-100" type="submit" disabled={busy}>
             {busy ? "جارٍ تسجيل الدخول…" : "دخول"}
           </button>
         </form>

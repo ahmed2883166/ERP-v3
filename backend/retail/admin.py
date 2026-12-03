@@ -1,6 +1,10 @@
 from django.contrib import admin
 
-from .models import Category, Product, SalesInvoice, SalesInvoiceLine, Stock
+from .models import (
+    Category, CustomerReceipt, PosSession, Product, SalesInvoice,
+    SalesInvoiceLine, SalesOrder, SalesQuotation, SalesReturn, Stock,
+    StockAdjustment, StockCostLayer, StockMovement, StockTransfer,
+)
 
 
 @admin.register(Category)
@@ -32,3 +36,57 @@ class SalesInvoiceAdmin(admin.ModelAdmin):
     list_display = ["number", "company", "invoice_date", "payment_method", "status", "total"]
     list_filter = ["company", "status", "payment_method"]
     inlines = [SalesInvoiceLineInline]
+
+
+@admin.register(StockCostLayer)
+class StockCostLayerAdmin(admin.ModelAdmin):
+    list_display = ["product", "branch", "quantity", "unit_cost", "created_at"]
+    list_filter = ["company", "branch"]
+
+
+@admin.register(StockMovement)
+class StockMovementAdmin(admin.ModelAdmin):
+    list_display = ["product", "branch", "kind", "quantity", "unit_cost", "created_at"]
+    list_filter = ["company", "kind"]
+
+
+@admin.register(SalesQuotation)
+class SalesQuotationAdmin(admin.ModelAdmin):
+    list_display = ["number", "company", "quotation_date", "status", "total"]
+    list_filter = ["company", "status"]
+
+
+@admin.register(SalesOrder)
+class SalesOrderAdmin(admin.ModelAdmin):
+    list_display = ["number", "company", "order_date", "status", "total"]
+    list_filter = ["company", "status"]
+
+
+@admin.register(SalesReturn)
+class SalesReturnAdmin(admin.ModelAdmin):
+    list_display = ["number", "company", "return_date", "status", "total"]
+    list_filter = ["company", "status"]
+
+
+@admin.register(CustomerReceipt)
+class CustomerReceiptAdmin(admin.ModelAdmin):
+    list_display = ["number", "company", "customer", "receipt_date", "amount"]
+    list_filter = ["company"]
+
+
+@admin.register(StockTransfer)
+class StockTransferAdmin(admin.ModelAdmin):
+    list_display = ["number", "company", "from_branch", "to_branch", "status"]
+    list_filter = ["company", "status"]
+
+
+@admin.register(StockAdjustment)
+class StockAdjustmentAdmin(admin.ModelAdmin):
+    list_display = ["number", "company", "branch", "kind", "status"]
+    list_filter = ["company", "status"]
+
+
+@admin.register(PosSession)
+class PosSessionAdmin(admin.ModelAdmin):
+    list_display = ["id", "company", "branch", "status", "opened_at", "closed_at"]
+    list_filter = ["company", "status"]

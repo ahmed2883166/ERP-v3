@@ -1,6 +1,10 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
+// Bootstrap 5 RTL من الحزمة المثبّتة محليًا (npm) — بدون أي CDN،
+// فيُبنى مع التطبيق ويعمل دون إنترنت. يُستورد قبل index.css
+// حتى تتقدّم قواعدنا المخصصة عليه عند التعارض.
+import 'bootstrap/dist/css/bootstrap.rtl.min.css'
 import './index.css'
 import App from './App.tsx'
 import { AuthProvider } from './auth.tsx'

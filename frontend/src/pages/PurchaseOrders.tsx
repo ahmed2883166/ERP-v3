@@ -1,0 +1,176 @@
+import { useState, type FormEvent } from "react";
+import {
+  apiGet,
+  apiPost,
+  companyIdOf,
+  fmtMoney,
+  type PurchaseOrder,
+} from "../api";
+import { useAuth } from "../auth";
+import { usePermissions } from "../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import {
+  emptyPricedLine,
+  linesSummary,
+  PricedLinesEditor,
+  statusAr,
+  today,
+  useDocAction,
+  useLookups,
+  type PricedLineDraft,
+} from "./commercial";
+
+export default function PurchaseOrdersPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("purchasing:create");
+  const canApprove = hasPerm("purchasing:approve");
+  const companyId = companyIdOf(user);
+  const lookups = useLookups(companyId);
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [supplier, setSupplier] = useState("");
+  const [branch, setBranch] = useState("");
+  const [orderDate, setOrderDate] = useState(today());
+  const [lines, setLines] = useState<PricedLineDraft[]>([emptyPricedLine()]);
+
+  const orders = useLoad<PurchaseOrder[]>(
+    () => apiGet<PurchaseOrder[]>(`/purchasing/orders/?company=${companyId}`),
+    [companyId],
+  );
+  const reload = async () => {
+    orders.setData(await apiGet<PurchaseOrder[]>(`/purchasing/orders/?company=${companyId}`));
+  };
+  const actions = useDocAction("/purchasing/orders", reload);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId) return;
+    const valid = lines.filter((l) => l.product && l.quantity > 0);
+    if (!supplier) return setFormError("اختر المورد.");
+    if (!branch) return setFormError("اختر الفرع.");
+    if (valid.length === 0) return setFormError("أضف سطرًا واحدًا على الأقل بمنتج وكمية صحيحة.");
+    setFormError(null);
+    setSaving(true);
+    try {
+      await apiPost<PurchaseOrder>("/purchasing/orders/", {
+        company: companyId,
+        branch: Number(branch),
+        supplier: Number(supplier),
+        order_date: orderDate,
+        lines: valid.map((l) => ({
+          product: Number(l.product),
+          quantity: l.quantity,
+          unit_cost: l.unit_price,
+          tax_rate: l.tax_rate,
+        })),
+      });
+      setLines([emptyPricedLine()]);
+      await reload();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر حفظ أمر الشراء");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader title="أوامر الشراء" subtitle="إنشاء أوامر الشراء للموردين واعتمادها" />
+      {canCreate && (
+        <Card title="أمر شراء جديد">
+          <form className="form-col" onSubmit={submit}>
+            <div className="form-grid">
+              <label className="field">
+                <span>المورد *</span>
+                <select value={supplier} onChange={(e) => setSupplier(e.target.value)} required>
+                  <option value="">— اختر المورد —</option>
+                  {(lookups.suppliers.data ?? []).map((s) => (
+                    <option key={s.id} value={String(s.id)}>{s.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>الفرع *</span>
+                <select value={branch} onChange={(e) => setBranch(e.target.value)} required>
+                  <option value="">— اختر الفرع —</option>
+                  {(lookups.branches.data ?? []).map((b) => (
+                    <option key={b.id} value={String(b.id)}>{b.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>التاريخ *</span>
+                <input type="date" value={orderDate} onChange={(e) => setOrderDate(e.target.value)} required />
+              </label>
+            </div>
+            <h3 className="sub-title">البنود</h3>
+            <PricedLinesEditor
+              lines={lines}
+              onChange={setLines}
+              products={lookups.products.data ?? []}
+              priceLabel="تكلفة الوحدة"
+              saleMode={false}
+            />
+            <ErrorBox message={formError} />
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={saving}>
+                {saving ? "جارٍ الحفظ…" : "حفظ أمر الشراء"}
+              </button>
+            </div>
+          </form>
+        </Card>
+      )}
+
+      <Card title="قائمة أوامر الشراء">
+        <ErrorBox message={actions.error} />
+        {orders.loading ? (
+          <Loading />
+        ) : orders.error ? (
+          <ErrorBox message={orders.error} />
+        ) : (orders.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد أوامر شراء بعد.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الرقم</th><th>التاريخ</th><th>المورد</th><th>الحالة</th>
+                  <th>البنود</th><th>الإجمالي</th>
+                  {canApprove && <th>إجراءات</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {(orders.data ?? []).map((o) => (
+                  <tr key={o.id}>
+                    <td>{o.number ?? o.id}</td>
+                    <td>{o.order_date}</td>
+                    <td>{o.supplier_name ?? "—"}</td>
+                    <td>{statusAr(o.status)}</td>
+                    <td>{linesSummary(o.lines ?? [])}</td>
+                    <td>{fmtMoney(o.total ?? 0)}</td>
+                    {canApprove && (
+                      <td className="row-actions">
+                        {o.status === "DRAFT" && (
+                          <button className="btn btn-sm btn-outline-secondary" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "approve")}>
+                            اعتماد
+                          </button>
+                        )}
+                        {(o.status === "DRAFT" || o.status === "APPROVED") && (
+                          <button className="btn btn-sm btn-outline-danger" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "cancel")}>
+                            إلغاء
+                          </button>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

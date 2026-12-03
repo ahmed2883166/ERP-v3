@@ -1,0 +1,314 @@
+"""خدمات المشتريات — ترحيل فواتير الشراء والمرتجعات ومدفوعات الموردين."""
+from decimal import Decimal
+
+from django.db import transaction
+
+from accounting.services import get_account, post_journal, reverse_journal
+from core.services import next_number
+from retail.costing import consume_stock, receive_stock, remove_receipt_layers
+from treasury.services import post_treasury_transaction
+
+from .models import (
+    PurchaseInvoice, PurchaseOrder, PurchaseReturn, SupplierPayment,
+)
+
+CENT = Decimal("0.01")
+
+
+def compute_totals(lines) -> dict:
+    """إجماليات مستند شراء من بنوده (صافي + ضريبة لكل بند)."""
+    subtotal = Decimal("0")
+    tax_total = Decimal("0")
+    for line in lines:
+        net = (line.quantity * line.unit_cost).quantize(CENT)
+        tax = (net * line.tax_rate / Decimal("100")).quantize(CENT)
+        subtotal += net
+        tax_total += tax
+    return {
+        "subtotal": subtotal.quantize(CENT),
+        "tax_total": tax_total.quantize(CENT),
+        "total": (subtotal + tax_total).quantize(CENT),
+    }
+
+
+def refresh_order_receipt_status(order: PurchaseOrder) -> None:
+    lines = list(order.lines.all())
+    if not lines:
+        return
+    received = sum((l.received_quantity for l in lines), Decimal("0"))
+    ordered = sum((l.quantity for l in lines), Decimal("0"))
+    if received <= 0:
+        return
+    if received >= ordered:
+        order.status = PurchaseOrder.Status.RECEIVED
+    else:
+        order.status = PurchaseOrder.Status.PARTIAL
+    order.save(update_fields=["status"])
+
+
+# ---------------------------------------------------------------- أوامر الشراء
+@transaction.atomic
+def approve_purchase_order(order: PurchaseOrder, user=None) -> PurchaseOrder:
+    if order.status != PurchaseOrder.Status.DRAFT:
+        raise ValueError("لا يمكن اعتماد أمر شراء ليس في حالة مسودة.")
+    if not order.lines.exists():
+        raise ValueError("أمر الشراء بلا بنود.")
+    order.status = PurchaseOrder.Status.APPROVED
+    order.save(update_fields=["status"])
+    return order
+
+
+@transaction.atomic
+def cancel_purchase_order(order: PurchaseOrder) -> PurchaseOrder:
+    if order.status in (PurchaseOrder.Status.RECEIVED, PurchaseOrder.Status.PARTIAL):
+        raise ValueError("لا يمكن إلغاء أمر شراء تم استلام بنود منه.")
+    order.status = PurchaseOrder.Status.CANCELLED
+    order.save(update_fields=["status"])
+    return order
+
+
+# -------------------------------------------------------------- فاتورة الشراء
+@transaction.atomic
+def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoice:
+    """ترحيل فاتورة شراء: استلام البضاعة + قيد Dr مخزون / Dr ضريبة / Cr مورّد.
+
+    فروقات التكلفة المعيارية (STD) تُرحّل على 5100.
+    """
+    if invoice.status != PurchaseInvoice.Status.DRAFT:
+        raise ValueError("فاتورة الشراء هذه ليست في حالة مسودة.")
+    lines = list(invoice.lines.select_related("product").all())
+    if not lines:
+        raise ValueError("فاتورة الشراء بلا بنود.")
+    if invoice.purchase_order_id:
+        po = invoice.purchase_order
+        if po.status not in (
+            PurchaseOrder.Status.APPROVED, PurchaseOrder.Status.PARTIAL,
+        ):
+            raise ValueError("أمر الشراء المرتبط غير معتمد أو مكتمل الاستلام.")
+        for line in lines:
+            if line.purchase_order_line_id:
+                pol = line.purchase_order_line
+                remaining = pol.quantity - pol.received_quantity
+                if line.quantity > remaining:
+                    raise ValueError(
+                        f"الكمية المستلمة من {line.product.name} "
+                        f"تتجاوز المتبقي من أمر الشراء ({remaining})."
+                    )
+
+    totals = compute_totals(lines)
+    invoice.subtotal = totals["subtotal"]
+    invoice.tax_total = totals["tax_total"]
+    invoice.total = totals["total"]
+
+    inventory_value = Decimal("0")
+    variance_total = Decimal("0")
+    for line in lines:
+        result = receive_stock(
+            company=invoice.company, branch=invoice.branch, product=line.product,
+            quantity=line.quantity, unit_cost=line.unit_cost,
+            source_type="purchase_invoice_line", source_id=str(line.pk),
+            created_by=user,
+        )
+        inventory_value += result["inventory_value"]
+        variance_total += result["variance"]
+
+    entry_lines = [
+        {"account": get_account(invoice.company, "1200"),
+         "debit": inventory_value, "credit": Decimal("0")},
+    ]
+    if totals["tax_total"] > 0:
+        entry_lines.append({"account": get_account(invoice.company, "2100"),
+                            "debit": totals["tax_total"], "credit": Decimal("0")})
+    if variance_total > 0:
+        entry_lines.append({"account": get_account(invoice.company, "5100"),
+                            "debit": variance_total, "credit": Decimal("0")})
+    elif variance_total < 0:
+        entry_lines.append({"account": get_account(invoice.company, "5100"),
+                            "debit": Decimal("0"), "credit": -variance_total})
+    entry_lines.append({"account": get_account(invoice.company, "2000"),
+                        "debit": Decimal("0"), "credit": totals["total"]})
+
+    entry = post_journal(
+        company=invoice.company,
+        entry_date=invoice.invoice_date, description=f"فاتورة شراء {invoice.number}",
+        lines=entry_lines, created_by=user,
+    )
+    invoice.journal_entry = entry
+    invoice.status = PurchaseInvoice.Status.POSTED
+    invoice.save(update_fields=[
+        "subtotal", "tax_total", "total", "journal_entry", "status",
+    ])
+
+    if invoice.purchase_order_id:
+        for line in lines:
+            if line.purchase_order_line_id:
+                pol = line.purchase_order_line
+                pol.received_quantity += line.quantity
+                pol.save(update_fields=["received_quantity"])
+        refresh_order_receipt_status(invoice.purchase_order)
+    return invoice
+
+
+@transaction.atomic
+def reverse_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoice:
+    """عكس فاتورة شراء: سحب الكميات المستلمة وعكس قيدها."""
+    if invoice.status != PurchaseInvoice.Status.POSTED:
+        raise ValueError("لا يمكن عكس فاتورة شراء غير مرحّلة.")
+    if not invoice.journal_entry_id:
+        raise ValueError("فاتورة الشراء بلا قيد.")
+    lines = list(invoice.lines.select_related("product").all())
+    for line in lines:
+        remove_receipt_layers(
+            company=invoice.company, branch=invoice.branch, product=line.product,
+            quantity=line.quantity, unit_cost=line.unit_cost,
+            source_type="purchase_invoice_line", source_id=str(line.pk),
+            created_by=user,
+        )
+    reverse_journal(invoice.journal_entry, created_by=user)
+    invoice.status = PurchaseInvoice.Status.REVERSED
+    invoice.save(update_fields=["status"])
+    if invoice.purchase_order_id:
+        for line in lines:
+            if line.purchase_order_line_id:
+                pol = line.purchase_order_line
+                pol.received_quantity -= line.quantity
+                pol.save(update_fields=["received_quantity"])
+        po = invoice.purchase_order
+        if sum((l.received_quantity for l in po.lines.all()), Decimal("0")) == 0:
+            po.status = PurchaseOrder.Status.APPROVED
+            po.save(update_fields=["status"])
+        else:
+            refresh_order_receipt_status(po)
+    return invoice
+
+
+# --------------------------------------------------------------- مرتجع مورّد
+@transaction.atomic
+def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
+    """ترحيل مرتجع مورّد: خصم المخزون بالتكلفة الفعلية + تخفيض الذمم.
+
+    الدائن (المورّد) يُخفَّض بسعر الفاتورة الأصلي؛ فإن اختلفت التكلفة
+    الفعلية المخصومة عن سعر المورّد يُرحَّل الفرق على 4200 (مكسب) أو
+    5200 (خسارة) — وعمليًا يكون الفرق صفرًا ما لم تتغير الأسعار.
+    """
+    if pr.status != PurchaseReturn.Status.DRAFT:
+        raise ValueError("المرتجع ليس في حالة مسودة.")
+    lines = list(pr.lines.select_related("product").all())
+    if not lines:
+        raise ValueError("المرتجع بلا بنود.")
+    totals = compute_totals(lines)
+    pr.subtotal = totals["subtotal"]
+    pr.tax_total = totals["tax_total"]
+    pr.total = totals["total"]
+
+    removed_total = Decimal("0")
+    for line in lines:
+        removed = consume_stock(
+            company=pr.company, branch=pr.branch, product=line.product,
+            quantity=line.quantity, source_type="purchase_return",
+            source_id=str(line.pk), created_by=user,
+        )
+        line.removed_cost = removed
+        line.save(update_fields=["removed_cost"])
+        removed_total += removed
+
+    entry_lines = [
+        {"account": get_account(pr.company, "2000"),
+         "debit": totals["total"], "credit": Decimal("0")},
+    ]
+    entry_lines.append({"account": get_account(pr.company, "1200"),
+                        "debit": Decimal("0"), "credit": removed_total})
+    if totals["tax_total"] > 0:
+        entry_lines.append({"account": get_account(pr.company, "2100"),
+                            "debit": Decimal("0"), "credit": totals["tax_total"]})
+    diff = (totals["subtotal"] - removed_total).quantize(CENT)
+    if diff > 0:
+        entry_lines.append({"account": get_account(pr.company, "4200"),
+                            "debit": Decimal("0"), "credit": diff})
+    elif diff < 0:
+        entry_lines.append({"account": get_account(pr.company, "5200"),
+                            "debit": -diff, "credit": Decimal("0")})
+
+    entry = post_journal(
+        company=pr.company,
+        entry_date=pr.return_date, description=f"مرتجع مورّد {pr.number}",
+        lines=entry_lines, created_by=user,
+    )
+    pr.journal_entry = entry
+    pr.status = PurchaseReturn.Status.POSTED
+    pr.save(update_fields=[
+        "subtotal", "tax_total", "total", "journal_entry", "status",
+    ])
+    return pr
+
+
+@transaction.atomic
+def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
+    """عكس مرتجع مورّد: إعادة الكمية للمخزون وعكس قيد المرتجع."""
+    if pr.status != PurchaseReturn.Status.POSTED:
+        raise ValueError("لا يمكن عكس مرتجع غير مرحّل.")
+    if not pr.journal_entry_id:
+        raise ValueError("المرتجع بلا قيد.")
+    from retail.costing import restore_stock
+
+    lines = list(pr.lines.select_related("product").all())
+    for line in lines:
+        restore_stock(
+            company=pr.company, branch=pr.branch, product=line.product,
+            quantity=line.quantity,
+            unit_cost=line.removed_cost / line.quantity if line.quantity else Decimal("0"),
+            source_type="purchase_return_reversal", source_id=str(line.pk),
+            created_by=user,
+        )
+    reverse_journal(pr.journal_entry, created_by=user)
+    pr.status = PurchaseReturn.Status.REVERSED
+    pr.save(update_fields=["status"])
+    return pr
+
+
+# ------------------------------------------------------------ مدفوعات الموردين
+def supplier_outstanding(company, supplier) -> Decimal:
+    """الرصيد المستحق لمورّد: فواتير مرحّلة − مرتجعات مرحّلة − مدفوعات."""
+    from django.db.models import Sum
+
+    invoices = PurchaseInvoice.objects.filter(
+        company=company, supplier=supplier,
+        status=PurchaseInvoice.Status.POSTED,
+    ).aggregate(total=Sum("total"))["total"] or Decimal("0")
+    returns = PurchaseReturn.objects.filter(
+        company=company, supplier=supplier,
+        status=PurchaseReturn.Status.POSTED,
+    ).aggregate(total=Sum("total"))["total"] or Decimal("0")
+    paid = SupplierPayment.objects.filter(
+        company=company, supplier=supplier,
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    return (invoices - returns - paid).quantize(CENT)
+
+
+@transaction.atomic
+def create_supplier_payment(*, company, branch, supplier, treasury_account,
+                            payment_date, amount, notes="", user=None) -> SupplierPayment:
+    """دفعة لمورّد عبر الخزينة — مرفوضة عند عدم كفاية الرصيد أو تجاوز المستحق."""
+    amount = Decimal(str(amount))
+    if amount <= 0:
+        raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
+    outstanding = supplier_outstanding(company, supplier)
+    if amount > outstanding:
+        raise ValueError(
+            f"المبلغ ({amount}) يتجاوز المستحق للمورّد ({outstanding})."
+        )
+    txn = post_treasury_transaction(
+        company=company, treasury_account=treasury_account,
+        kind="PAYMENT", amount=amount, transaction_date=payment_date,
+        counterpart_account=get_account(company, "2000"),
+        description=f"دفعة للمورّد {supplier.name}",
+        created_by=user,
+    )
+    payment = SupplierPayment.objects.create(
+        company=company, branch=branch, supplier=supplier,
+        treasury_account=treasury_account, treasury_transaction=txn,
+        number=next_number(company, "supplier_payment_counter", "SP"),
+        payment_date=payment_date, amount=amount, notes=notes,
+        created_by=user,
+    )
+    return payment

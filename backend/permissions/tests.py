@@ -43,10 +43,14 @@ class PermissionTests(TestCase):
         return client
 
     def test_default_roles_seeded(self):
-        self.assertEqual(Role.objects.filter(company=self.company).count(), 4)
+        self.assertEqual(Role.objects.filter(company=self.company).count(), 5)
+        self.assertTrue(
+            Role.objects.filter(company=self.company, code="hr").exists()
+        )
         # بذرة الصلاحيات: كل (موديول × إجراء) موجود
         self.assertTrue(Permission.objects.filter(module__code="retail", action="post").exists())
         self.assertTrue(Permission.objects.filter(module__code="permissions", action="manage").exists())
+        self.assertTrue(Permission.objects.filter(module__code="hr", action="post").exists())
         # دور المدير يملك كل شيء
         admin_perms = self.roles["admin"].role_permissions.count()
         self.assertEqual(admin_perms, Permission.objects.count())

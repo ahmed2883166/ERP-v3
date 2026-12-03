@@ -17,6 +17,7 @@ PER_MODULE_ACTIONS = {
     "modules": ["view", "manage"],
     "accounting": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "treasury": ["view", "create", "edit", "delete", "post", "reverse"],
+    "hr": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "partners": ["view", "create", "edit", "delete"],
     "retail": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "purchasing": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
@@ -33,6 +34,7 @@ DEFAULT_ACTIONS = ["view", "create", "edit", "delete"]
 DEFAULT_ROLES = [
     ("admin", "مدير النظام", "كل الصلاحيات في كل الموديولات."),
     ("accountant", "محاسب", "المحاسبة والخزينة والشركاء — ترحيل وعكس واعتماد، بلا حذف ولا إدارة."),
+    ("hr", "مسؤول موارد بشرية", "الموظفين والحضور والإجازات والمرتبات — إنشاء واحتساب واعتماد وترحيل."),
     ("sales", "مبيعات", "التجزئة والشركاء — إنشاء وترحيل فواتير، بلا عكس ولا حذف."),
     ("viewer", "مشاهدة فقط", "عرض فقط في كل الموديولات."),
 ]
@@ -50,8 +52,19 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("purchasing", "view"), ("purchasing", "create"),
         ("purchasing", "edit"), ("purchasing", "post"),
         ("purchasing", "reverse"), ("purchasing", "approve"),
+        ("hr", "view"), ("hr", "create"), ("hr", "edit"),
+        ("hr", "post"), ("hr", "reverse"), ("hr", "approve"),
         ("reports", "view"),
         ("permissions", "view"),
+    ],
+    "hr": [
+        ("core", "view"),
+        ("accounting", "view"),
+        ("treasury", "view"),
+        ("partners", "view"),
+        ("hr", "view"), ("hr", "create"), ("hr", "edit"),
+        ("hr", "post"), ("hr", "approve"),
+        ("reports", "view"),
     ],
     "sales": [
         ("core", "view"),

@@ -24,6 +24,7 @@ export default function SetupPage() {
   const [email, setEmail] = useState("");
   const [address, setAddress] = useState("");
   const [currencyCode, setCurrencyCode] = useState("EGP");
+  const [country, setCountry] = useState("EG");
   // Step 2 — admin
   const [adminUsername, setAdminUsername] = useState("");
   const [adminPassword, setAdminPassword] = useState("");
@@ -51,6 +52,7 @@ export default function SetupPage() {
           email,
           address,
           currency_code: currencyCode,
+          country,
         },
         admin: {
           username: adminUsername,
@@ -110,6 +112,18 @@ export default function SetupPage() {
                   <option value="EUR">يورو (EUR)</option>
                 </select>
               </label>
+              <label className="field">
+                <span>البلد *</span>
+                <select value={country} onChange={(e) => setCountry(e.target.value)}>
+                  <option value="EG">مصر</option>
+                  <option value="SA">السعودية</option>
+                </select>
+              </label>
+              <p className="muted small">
+                بلد الشركة يحدد حزمة الضرائب والتأمينات في المرتبات — مصر:
+                قانون 7 لسنة 2024 للضريبة + التأمينات الاجتماعية، السعودية:
+                لا ضريبة دخل على الرواتب، التأمينات الاجتماعية (GOSI) فقط.
+              </p>
               <button
                 type="button"
                 className="btn btn-primary w-100"

@@ -73,6 +73,7 @@ class SetupView(APIView):
         company = create_company_with_setup(
             name=name,
             currency_code=company_data.get("currency_code") or "EGP",
+            country=company_data.get("country") or "EG",
             tax_number=company_data.get("tax_number") or "",
             phone=company_data.get("phone") or "",
             email=company_data.get("email") or "",
@@ -110,6 +111,11 @@ class SetupView(APIView):
 
         roles = seed_default_roles(company)
         assign_role(user, roles["admin"], company, branch)
+        # بذرة الموارد البشرية للشركة: مجموعة قواعد افتراضية + عناصر المرتبات
+        # القانونية (ضريبة/تأمينات) حسب بلد الشركة — قبل أي احتساب مرتبات.
+        from hr.services import seed_company_hr_defaults
+
+        seed_company_hr_defaults(company)
         token, _ = Token.objects.get_or_create(user=user)
         return Response(
             {

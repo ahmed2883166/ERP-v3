@@ -215,6 +215,53 @@ h3 {
   font-size: 1.05rem;
   margin-bottom: 1.1rem;
 }
+/* عنوان فرعي داخل بطاقة — يمتد على عرض الشبكة كاملًا. */
+.card-subtitle {
+  grid-column: 1 / -1;
+  font-size: 1rem;
+  font-weight: 700;
+  margin: 0.5rem 0 0;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+}
+.card-subtitle:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+/* حقل يمتد على عرض الشبكة كاملًا (مثال: محرر JSON). */
+.field-wide {
+  grid-column: 1 / -1;
+}
+/* حقل خانة اختيار — التسمية والخانة في صف واحد. */
+.checkbox-field {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.6rem;
+}
+.checkbox-field input {
+  width: auto;
+}
+/* صف جدول محدد في قائمة. */
+.row-selected {
+  background: var(--accent-soft);
+}
+/* رقم كبير لعرض رصيد (بطاقة الرصيد المتاح). */
+.big-amount {
+  font-size: 1.8rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  margin: 0.25rem 0;
+}
+/* منتقي + زر مضمّنان في خلية جدول. */
+.inline-pay {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.inline-pay select {
+  width: auto;
+  min-width: 150px;
+}
 .sub-title {
   margin: 0.5rem 0;
 }

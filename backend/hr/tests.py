@@ -1,0 +1,487 @@
+"""اختبارات الموارد البشرية: الموظفون، الحضور، الإجازات، دورات المرتبات،
+التسويات، السلف، الصلاحيات، مجموعات القواعد."""
+import datetime
+from decimal import Decimal
+
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from accounting.models import JournalEntry
+from accounting.services import get_account, seed_default_chart
+from core.models import User
+from core.services import create_company_with_setup, create_fiscal_year
+from hr.models import (
+    Employee, EmployeeComponent, EmployeeLoan, PayrollCycle,
+    PayrollRuleSet,
+)
+from hr.services import assign_default_components, seed_company_hr_defaults
+from modules.services import activate_core_modules
+from permissions.services import assign_role, seed_default_roles
+from treasury.models import TreasuryAccount, TreasuryTransaction
+from treasury.services import post_treasury_transaction
+
+JAN_2027 = (datetime.date(2027, 1, 1), datetime.date(2027, 1, 31))
+
+
+def make_company(country="EG", currency="EGP", username="admin"):
+    company = create_company_with_setup(
+        name="شركة الاختبار", currency_code=currency, country=country,
+    )
+    seed_default_chart(company)
+    activate_core_modules(company)
+    roles = seed_default_roles(company)
+    seed_company_hr_defaults(company)
+    branch = company.branches.filter(is_main=True).first()
+    admin = User.objects.create_user(
+        username=username, password="<redacted>",
+        role=User.Role.ADMIN, company=company, branch=branch,
+    )
+    assign_role(admin, roles["admin"], company, branch)
+    return company, branch, admin, roles
+
+
+def make_user(company, branch, username, role_name, roles):
+    user = User.objects.create_user(
+        username=username, password="<redacted>",
+        role=User.Role.HR, company=company, branch=branch,
+    )
+    assign_role(user, roles[role_name], company, branch)
+    return user
+
+
+class HrTestBase(TestCase):
+    def setUp(self):
+        self.company, self.branch, self.user, self.roles = make_company()
+        # دورات الاختبار في يناير 2027 — تحتاج سنة مالية 2027 بفتراتها.
+        create_fiscal_year(self.company, 2027)
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.cash = TreasuryAccount.objects.create(
+            company=self.company, name="الصندوق",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.company, "1000"),
+        )
+        self.ruleset = PayrollRuleSet.objects.get(company=self.company)
+
+    def _employee(self, code="E001", basic="30000", insured=True,
+                  insurance_wage="30000", hire="2026-01-01"):
+        employee = Employee.objects.create(
+            company=self.company, code=code, full_name_ar="موظف اختبار",
+            branch=self.branch, hire_date=hire, basic_salary=Decimal(basic),
+            currency=self.company.currency, is_insured=insured,
+            insurance_wage=Decimal(insurance_wage),
+        )
+        # الإنشاء المباشر من النموذج يتخطى perform_create — نسند العناصر يدويًا.
+        assign_default_components(employee)
+        return employee
+
+    def _fund(self, amount="100000"):
+        return post_treasury_transaction(
+            company=self.company, treasury_account=self.cash,
+            kind=TreasuryTransaction.Kind.RECEIPT,
+            amount=Decimal(amount), transaction_date=datetime.date(2027, 1, 1),
+            description="تمويل الصندوق",
+        )
+
+    def _cycle(self, period=JAN_2027, payment="2027-02-05"):
+        body = {
+            "period_start": str(period[0]), "period_end": str(period[1]),
+            "payment_date": payment, "rule_set": self.ruleset.pk,
+        }
+        resp = self.client.post("/api/hr/payroll-cycles/", body, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        return resp.data["id"]
+
+    def _run_cycle_to(self, cycle_id, stage):
+        stages = {
+            "calculated": [("calculate", {})],
+            "review": [("calculate", {}), ("send_to_review", {})],
+            "approved": [
+                ("calculate", {}), ("send_to_review", {}), ("approve", {}),
+            ],
+            "posted": [
+                ("calculate", {}), ("send_to_review", {}), ("approve", {}),
+                ("post", {}),
+            ],
+        }
+        for action_name, payload in stages[stage]:
+            resp = self.client.post(
+                f"/api/hr/payroll-cycles/{cycle_id}/{action_name}/",
+                payload, format="json",
+            )
+            self.assertEqual(resp.status_code, 200, resp.content)
+        return PayrollCycle.objects.get(pk=cycle_id)
+
+
+class EmployeeApiTests(HrTestBase):
+    def test_create_employee_assigns_statutory_components(self):
+        body = {
+            "code": "E100", "full_name_ar": "أحمد محمد",
+            "branch": self.branch.pk, "hire_date": "2026-01-01",
+            "basic_salary": "25000", "currency": self.company.currency.pk,
+            "is_insured": True, "insurance_wage": "25000",
+        }
+        resp = self.client.post("/api/hr/employees/", body, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        employee = Employee.objects.get(pk=resp.data["id"])
+        codes = set(
+            EmployeeComponent.objects.filter(employee=employee).values_list(
+                "component__code", flat=True
+            )
+        )
+        self.assertEqual(codes, {"TAX", "INS-EMP", "INS-EMPR"})
+
+    def test_create_uninsured_employee_skips_insurance(self):
+        body = {
+            "code": "E101", "full_name_ar": "موظف غير مؤمن",
+            "branch": self.branch.pk, "hire_date": "2026-01-01",
+            "basic_salary": "25000", "currency": self.company.currency.pk,
+            "is_insured": False, "insurance_wage": "0",
+        }
+        resp = self.client.post("/api/hr/employees/", body, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        employee = Employee.objects.get(pk=resp.data["id"])
+        codes = set(
+            EmployeeComponent.objects.filter(employee=employee).values_list(
+                "component__code", flat=True
+            )
+        )
+        self.assertEqual(codes, {"TAX"})
+
+    def test_direct_salary_change_rejected(self):
+        employee = self._employee()
+        resp = self.client.patch(
+            f"/api/hr/employees/{employee.pk}/",
+            {"basic_salary": "35000"}, format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        employee.refresh_from_db()
+        self.assertEqual(employee.basic_salary, Decimal("30000"))
+
+    def test_change_salary_action_records_history(self):
+        employee = self._employee()
+        resp = self.client.post(
+            f"/api/hr/employees/{employee.pk}/change_salary/",
+            {
+                "new_salary": "35000", "effective_date": "2027-01-01",
+                "change_type": "raise", "reason": "زيادة سنوية",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(
+            Decimal(resp.data["previous_salary"]), Decimal("30000")
+        )
+        self.assertEqual(
+            Decimal(resp.data["new_salary"]), Decimal("35000")
+        )
+        employee.refresh_from_db()
+        self.assertEqual(employee.basic_salary, Decimal("35000"))
+
+    def test_sa_tax_component_rejected(self):
+        company, branch, admin, roles = make_company(
+            country="SA", currency="SAR", username="admin-sa"
+        )
+        client = APIClient()
+        client.force_authenticate(user=admin)
+        resp = client.post("/api/hr/payroll-components/", {
+            "code": "TAX-SA", "name_ar": "ضريبة", "kind": "deduction",
+            "method": "progressive_tax", "default_value": "0",
+        }, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+
+class PayrollCycleTests(HrTestBase):
+    def test_full_cycle_flow_exact_numbers(self):
+        # راتب 30000، أجر تأميني 30000 (يُقيد عند 16700):
+        # تأمين موظف 1837.00، تأمين صاحب عمل 3131.25، ضريبة 4690.73،
+        # صافي 23472.27.
+        self._employee()
+        cycle_id = self._cycle()
+        resp = self.client.post(
+            f"/api/hr/payroll-cycles/{cycle_id}/calculate/", {}, format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["employee_count"], 1)
+        self.assertEqual(resp.data["earnings"], "30000.00")
+        self.assertEqual(resp.data["employee_deductions"], "6527.73")
+        self.assertEqual(resp.data["employer_share"], "3131.25")
+        self.assertEqual(resp.data["net"], "23472.27")
+
+        cycle = self._run_cycle_to(cycle_id, "posted")
+        self.assertEqual(cycle.status, PayrollCycle.Status.POSTED)
+        entry = cycle.journal_entry
+        self.assertEqual(entry.status, JournalEntry.Status.POSTED)
+        lines = {
+            (line.account.code, str(line.debit), str(line.credit))
+            for line in entry.lines.all()
+        }
+        self.assertIn(("6200", "30000.00", "0.00"), lines)
+        self.assertIn(("6210", "3131.25", "0.00"), lines)
+        self.assertIn(("2200", "0.00", "23472.27"), lines)
+        # التأمينات سطران منفصلان: موظف 1837.00 + صاحب عمل 3131.25.
+        self.assertIn(("2210", "0.00", "1837.00"), lines)
+        self.assertIn(("2210", "0.00", "3131.25"), lines)
+        self.assertIn(("2110", "0.00", "4690.73"), lines)
+        total_debit = sum(
+            line.debit for line in entry.lines.all()
+        )
+        total_credit = sum(
+            line.credit for line in entry.lines.all()
+        )
+        self.assertEqual(total_debit, total_credit)
+
+        # ترحيل مكرر مرفوض.
+        resp = self.client.post(
+            f"/api/hr/payroll-cycles/{cycle_id}/post/", {}, format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+        # الصرف يرفض عند عدم كفاية الرصيد، ثم ينجح بعد التمويل.
+        resp = self.client.post(
+            f"/api/hr/payroll-cycles/{cycle_id}/pay/",
+            {"treasury_account": self.cash.pk}, format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self._fund()
+        resp = self.client.post(
+            f"/api/hr/payroll-cycles/{cycle_id}/pay/",
+            {"treasury_account": self.cash.pk}, format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        cycle.refresh_from_db()
+        self.assertEqual(cycle.status, PayrollCycle.Status.PAID)
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("76527.73"))
+
+        # عكس الصرف يعيد الدورة مرحّلة، وعكس الترحيل يعيدها معتمدة.
+        resp = self.client.post(
+            f"/api/hr/payroll-cycles/{cycle_id}/reverse_payment/", {},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        cycle.refresh_from_db()
+        self.assertEqual(cycle.status, PayrollCycle.Status.POSTED)
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("100000.00"))
+        resp = self.client.post(
+            f"/api/hr/payroll-cycles/{cycle_id}/reverse_posting/", {},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        cycle.refresh_from_db()
+        self.assertEqual(cycle.status, PayrollCycle.Status.APPROVED)
+        entry.refresh_from_db()
+        self.assertEqual(entry.status, JournalEntry.Status.REVERSED)
+
+    def test_calculate_refused_when_ruleset_does_not_cover_period(self):
+        self._employee()
+        # مجموعة القواعد سارية من اليوم (2026-12-04)؛ دورة يناير 2026 قبلها.
+        cycle_id = self._cycle(
+            period=(datetime.date(2026, 1, 1), datetime.date(2026, 1, 31)),
+            payment="2026-02-05",
+        )
+        resp = self.client.post(
+            f"/api/hr/payroll-cycles/{cycle_id}/calculate/", {}, format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_unpaid_leave_proration(self):
+        employee = self._employee()
+        resp = self.client.post("/api/hr/leave-requests/", {
+            "employee": employee.pk, "kind": "unpaid",
+            "start_date": "2027-01-10", "end_date": "2027-01-11",
+            "days": 2, "reason": "إجازة بدون راتب",
+        }, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        resp = self.client.post(
+            f"/api/hr/leave-requests/{resp.data['id']}/approve/", {},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        cycle_id = self._cycle()
+        resp = self.client.post(
+            f"/api/hr/payroll-cycles/{cycle_id}/calculate/", {}, format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        # راتب 30000 × 28 يوم / 30 = 28000.
+        cycle = PayrollCycle.objects.get(pk=cycle_id)
+        result = cycle.results.get(employee=employee)
+        self.assertEqual(result.basic_salary_snapshot, Decimal("30000"))
+        basic_line = result.lines.get(code_snapshot="BASIC")
+        self.assertEqual(basic_line.amount, Decimal("28000.00"))
+
+    def test_attendance_locked_after_posting(self):
+        employee = self._employee()
+        cycle_id = self._cycle()
+        self._run_cycle_to(cycle_id, "posted")
+        resp = self.client.post("/api/hr/attendance/", {
+            "employee": employee.pk, "work_date": "2027-01-15",
+            "status": "present", "worked_hours": "8",
+        }, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_loan_installment_deducted_in_cycle(self):
+        employee = self._employee()
+        self._fund()
+        resp = self.client.post("/api/hr/employee-loans/", {
+            "employee": employee.pk, "reference": "LOAN-001",
+            "issue_date": "2027-01-01", "principal": "12000",
+            "installment_count": 12, "installment_amount": "1000",
+        }, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        loan_id = resp.data["id"]
+        resp = self.client.post(
+            f"/api/hr/employee-loans/{loan_id}/disburse/",
+            {"treasury_account": self.cash.pk}, format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data["installments_created"], 12)
+        loan = EmployeeLoan.objects.get(pk=loan_id)
+        self.assertEqual(loan.outstanding_balance, Decimal("12000"))
+        cycle_id = self._cycle()
+        resp = self.client.post(
+            f"/api/hr/payroll-cycles/{cycle_id}/calculate/", {}, format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        # صافي 23472.27 − قسط 1000 = 22472.27.
+        self.assertEqual(resp.data["net"], "22472.27")
+        self.assertEqual(resp.data["employee_deductions"], "7527.73")
+
+
+class SettlementTests(HrTestBase):
+    def _posted_cycle(self):
+        self._employee()
+        cycle_id = self._cycle()
+        self._run_cycle_to(cycle_id, "posted")
+        return cycle_id
+
+    def test_available_balance_settle_and_reverse(self):
+        cycle_id = self._posted_cycle()
+        resp = self.client.get(
+            "/api/hr/payroll-liability-settlements/available-balance/"
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["available_balance"], "23472.27")
+
+        self._fund()
+        resp = self.client.post(
+            "/api/hr/payroll-liability-settlements/",
+            {
+                "cycle": cycle_id, "treasury_account": self.cash.pk,
+                "amount": "10000", "settlement_date": "2027-02-06",
+                "description": "تسوية جزئية",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        settlement_id = resp.data["id"]
+        resp = self.client.get(
+            "/api/hr/payroll-liability-settlements/available-balance/"
+        )
+        self.assertEqual(resp.data["available_balance"], "13472.27")
+
+        # تسوية تتجاوز الرصيد المتاح مرفوضة.
+        resp = self.client.post(
+            "/api/hr/payroll-liability-settlements/",
+            {
+                "cycle": cycle_id, "treasury_account": self.cash.pk,
+                "amount": "20000", "settlement_date": "2027-02-06",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+        resp = self.client.post(
+            f"/api/hr/payroll-liability-settlements/{settlement_id}/reverse/",
+            {}, format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        resp = self.client.get(
+            "/api/hr/payroll-liability-settlements/available-balance/"
+        )
+        self.assertEqual(resp.data["available_balance"], "23472.27")
+
+
+class RuleSetTests(HrTestBase):
+    def test_overlap_refused(self):
+        resp = self.client.post("/api/hr/payroll-rule-sets/", {
+            "country": "EG", "name": "قواعد متداخلة",
+            "effective_from": "2026-06-01", "effective_to": None,
+            "configuration": {"insurance": {
+                "min_base": "2700", "max_base": "16700",
+                "employee_rate": "11", "employer_rate": "18.75",
+            }},
+            "retirement_age": 60, "is_active": True,
+        }, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_tax_key_in_configuration_rejected(self):
+        resp = self.client.post("/api/hr/payroll-rule-sets/", {
+            "country": "EG", "name": "قواعد بضريبة مضمّنة",
+            "effective_from": "2027-01-01", "effective_to": None,
+            "configuration": {"tax": {"annual_personal_exemption": "20000"}},
+            "retirement_age": 60, "is_active": True,
+        }, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_ruleset_immutable_after_cycle_linked(self):
+        self._employee()
+        cycle_id = self._cycle()
+        resp = self.client.patch(
+            f"/api/hr/payroll-rule-sets/{self.ruleset.pk}/",
+            {"name": "اسم جديد"}, format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_sa_ruleset_with_tax_rejected(self):
+        company, branch, admin, roles = make_company(
+            country="SA", currency="SAR", username="admin-sa"
+        )
+        client = APIClient()
+        client.force_authenticate(user=admin)
+        resp = client.post("/api/hr/payroll-rule-sets/", {
+            "country": "SA", "name": "قواعد سعودية بضريبة",
+            "effective_from": "2027-01-01", "effective_to": None,
+            "configuration": {"tax": {"annual_personal_exemption": "0"}},
+            "retirement_age": 60, "is_active": True,
+        }, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+
+class PermissionTests(HrTestBase):
+    def test_hr_role_can_create_employee(self):
+        hr_user = make_user(
+            self.company, self.branch, "hruser", "hr", self.roles
+        )
+        client = APIClient()
+        client.force_authenticate(user=hr_user)
+        resp = client.post("/api/hr/employees/", {
+            "code": "E200", "full_name_ar": "موظف HR",
+            "branch": self.branch.pk, "hire_date": "2026-01-01",
+            "basic_salary": "20000", "currency": self.company.currency.pk,
+            "is_insured": True, "insurance_wage": "16700",
+        }, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+
+    def test_viewer_cannot_create_employee(self):
+        viewer = make_user(
+            self.company, self.branch, "viewer1", "viewer", self.roles
+        )
+        client = APIClient()
+        client.force_authenticate(user=viewer)
+        resp = client.post("/api/hr/employees/", {
+            "code": "E201", "full_name_ar": "موظف",
+            "branch": self.branch.pk, "hire_date": "2026-01-01",
+            "basic_salary": "20000", "currency": self.company.currency.pk,
+        }, format="json")
+        self.assertEqual(resp.status_code, 403, resp.content)
+
+    def test_viewer_can_read_employees(self):
+        viewer = make_user(
+            self.company, self.branch, "viewer2", "viewer", self.roles
+        )
+        client = APIClient()
+        client.force_authenticate(user=viewer)
+        resp = client.get("/api/hr/employees/")
+        self.assertEqual(resp.status_code, 200, resp.content)

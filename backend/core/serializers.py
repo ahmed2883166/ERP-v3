@@ -16,7 +16,7 @@ class CompanySerializer(serializers.ModelSerializer):
         model = Company
         fields = [
             "id", "name", "name_en", "tax_number", "phone", "email",
-            "address", "currency", "currency_code", "activities", "created_at",
+            "address", "currency", "currency_code", "country", "activities", "created_at",
         ]
         read_only_fields = ["id", "created_at"]
 

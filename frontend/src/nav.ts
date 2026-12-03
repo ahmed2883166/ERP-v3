@@ -32,6 +32,13 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/reports/stock",
   "/accounting/journals",
   "/accounting/trial-balance",
+  "/hr/employees",
+  "/hr/attendance",
+  "/hr/leave",
+  "/hr/payroll",
+  "/hr/rules",
+  "/hr/settlements",
+  "/hr/loans",
   "/treasury",
   "/partners",
   "/services/contracts",
@@ -68,6 +75,7 @@ export const MODULE_LABELS: Record<string, string> = {
   medical: "القطاع الطبي",
   contracting: "المقاولات",
   restaurant: "مطعم (مثال)",
+  hr: "الموارد البشرية",
 };
 
 export interface NavGroupDef {
@@ -114,6 +122,11 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
     key: "accounting",
     label: "الحسابات",
     test: (m) => m.module === "accounting",
+  },
+  {
+    key: "hr",
+    label: "الموارد البشرية",
+    test: (m) => m.module === "hr",
   },
   {
     key: "partners",

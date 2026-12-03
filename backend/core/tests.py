@@ -30,8 +30,8 @@ class SetupFlowTests(TestCase):
         fy = FiscalYear.objects.get(company=company)
         self.assertEqual(fy.periods.count(), 12)
 
-        # دليل الحسابات الافتراضي (17 حسابًا — أُضيف 5100 و5200 في المرحلة 2)
-        self.assertEqual(ChartOfAccount.objects.filter(company=company).count(), 17)
+        # دليل الحسابات الافتراضي (23 حسابًا — 17 + 6 حسابات مرتبات من المرحلة 3)
+        self.assertEqual(ChartOfAccount.objects.filter(company=company).count(), 23)
 
         # موديولات النواة مفعّلة
         core_codes = set(
@@ -43,14 +43,15 @@ class SetupFlowTests(TestCase):
         )
         self.assertTrue(core_codes <= active, f"النواة غير مفعّلة بالكامل: {core_codes - active}")
         self.assertIn("permissions", active)
+        self.assertIn("hr", active)  # الموارد البشرية من النواة (المرحلة 3)
 
         # موديولات الأنشطة المختارة مفعّلة — بما فيها المطعم (المثال)
         self.assertIn("retail", active)
         self.assertIn("restaurant", active)
         self.assertNotIn("medical", active)
 
-        # الأدوار الأربعة الافتراضية + إسناد المدير
-        self.assertEqual(Role.objects.filter(company=company).count(), 4)
+        # الأدوار الخمسة الافتراضية + إسناد المدير (أُضيف دور HR في المرحلة 3)
+        self.assertEqual(Role.objects.filter(company=company).count(), 5)
         self.assertTrue(
             UserRole.objects.filter(
                 company=company, user__username="admin", role__code="admin"

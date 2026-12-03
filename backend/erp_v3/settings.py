@@ -158,6 +158,8 @@ REST_FRAMEWORK = {
         "rest_framework.permissions.IsAuthenticated",
         "permissions.permissions.ModulePermission",
     ],
+    # أخطاء تحقق Django (full_clean / save) تصل للعميل كـ 400 لا 500.
+    "EXCEPTION_HANDLER": "core.exceptions.erp_exception_handler",
 }
 
 # CORS — في التطوير نسمح للكل؛ في الإنتاج اضبط CORS_ALLOWED_ORIGINS.

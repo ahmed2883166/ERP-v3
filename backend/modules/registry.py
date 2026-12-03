@@ -24,6 +24,7 @@ MODULE_APPS = [
     "modules",
     "accounting",
     "treasury",
+    "hr",  # الموارد البشرية — من النواة، نشط دائمًا وليس موديول نشاط.
     "partners",
     "permissions",
     "retail",

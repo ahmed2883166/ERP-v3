@@ -66,6 +66,24 @@ export async function apiPostNoBody<T>(path: string): Promise<T> {
   return handle<T>(res);
 }
 
+export async function apiPut<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(`${base()}${path}`, {
+    method: "PUT",
+    headers: headers(),
+    body: JSON.stringify(body),
+  });
+  return handle<T>(res);
+}
+
+export async function apiPatch<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(`${base()}${path}`, {
+    method: "PATCH",
+    headers: headers(),
+    body: JSON.stringify(body),
+  });
+  return handle<T>(res);
+}
+
 export async function apiDelete<T>(path: string): Promise<T> {
   const res = await fetch(`${base()}${path}`, {
     method: "DELETE",
@@ -91,6 +109,7 @@ export interface Company {
   email?: string;
   address?: string;
   currency_code?: string;
+  country?: string;
 }
 
 export interface Activity {
@@ -124,8 +143,11 @@ export interface Branch {
 }
 
 export interface Currency {
+  id: number;
   code: string;
   name?: string;
+  name_ar?: string;
+  name_en?: string;
   symbol?: string;
 }
 
@@ -635,6 +657,470 @@ export interface StockReportRow {
   reorder_level?: number;
   low_stock?: boolean;
 }
+
+// ---------- Human Resources (core module) ----------
+
+export interface Department {
+  id: number;
+  company?: number;
+  code: string;
+  name_ar: string;
+  branch?: number | null;
+  parent?: number | null;
+  is_active?: boolean;
+}
+
+export interface JobGrade {
+  id: number;
+  company?: number;
+  code: string;
+  name_ar: string;
+  min_salary?: number | null;
+  max_salary?: number | null;
+  description?: string;
+  is_active?: boolean;
+}
+
+export interface JobPosition {
+  id: number;
+  company?: number;
+  code: string;
+  name_ar: string;
+  department?: number | null;
+  grade?: number | null;
+  job_level?: string;
+  description?: string;
+  approved_headcount?: number;
+  is_active?: boolean;
+}
+
+export interface Employee {
+  id: number;
+  company?: number;
+  user?: number | null;
+  code: string;
+  full_name_ar: string;
+  full_name_en?: string;
+  birth_date?: string | null;
+  national_id?: string;
+  is_insured?: boolean;
+  insurance_wage?: number;
+  is_saudi_national?: boolean;
+  employment_status?: string;
+  pension_date?: string | null;
+  email?: string;
+  phone?: string;
+  address?: string;
+  branch: number;
+  branch_name?: string;
+  department?: number | null;
+  department_name?: string;
+  position?: number | null;
+  position_name?: string;
+  manager?: number | null;
+  contract_type?: string;
+  hire_date: string;
+  contract_end_date?: string | null;
+  termination_date?: string | null;
+  status?: string;
+  basic_salary: number;
+  currency: number;
+  payment_method?: string;
+  bank_name?: string;
+  bank_account?: string;
+  notes?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface EmployeeContract {
+  id: number;
+  employee: number;
+  contract_type: string;
+  start_date: string;
+  end_date?: string | null;
+  salary: number;
+  notes?: string;
+  created_at?: string;
+}
+
+export interface SalaryHistoryEntry {
+  id: number;
+  employee: number;
+  effective_date: string;
+  previous_salary: number;
+  new_salary: number;
+  change_type: string;
+  reason?: string;
+  changed_by?: number | null;
+  created_at?: string;
+}
+
+export interface PayrollComponent {
+  id: number;
+  company?: number;
+  code: string;
+  name_ar: string;
+  kind: string;
+  method: string;
+  default_value?: number;
+  affects_taxable_base?: boolean;
+  affects_insurance_base?: boolean;
+  pay_during_unpaid_leave?: boolean;
+  is_active?: boolean;
+  expense_account?: number | null;
+  payable_account?: number | null;
+}
+
+export interface EmployeeComponent {
+  id: number;
+  employee: number;
+  component: number;
+  component_name?: string;
+  value?: number | null;
+  effective_from: string;
+  effective_to?: string | null;
+  is_active?: boolean;
+  created_at?: string;
+}
+
+export interface AttendanceRecord {
+  id: number;
+  employee: number;
+  employee_name?: string;
+  work_date: string;
+  status: string;
+  worked_hours?: number;
+  overtime_hours?: number;
+  friday_worked?: boolean;
+  late_minutes?: number;
+  notes?: string;
+}
+
+export interface LeaveRequest {
+  id: number;
+  employee: number;
+  employee_name?: string;
+  kind: string;
+  start_date: string;
+  end_date: string;
+  days: number;
+  reason?: string;
+  status?: string;
+  approved_by?: number | null;
+  approved_at?: string | null;
+  created_at?: string;
+}
+
+export interface LoanInstallment {
+  id: number;
+  loan: number;
+  due_date: string;
+  amount: number;
+  paid_amount?: number;
+  paid_date?: string | null;
+  status?: string;
+  payroll_cycle?: number | null;
+}
+
+export interface EmployeeLoan {
+  id: number;
+  employee: number;
+  employee_name?: string;
+  company?: number;
+  reference: string;
+  issue_date: string;
+  principal: number;
+  installment_count: number;
+  installment_amount: number;
+  receivable_account?: number | null;
+  disbursement_transaction?: number | null;
+  disbursed_at?: string | null;
+  disbursed_by?: number | null;
+  outstanding_balance?: number;
+  status?: string;
+  notes?: string;
+  installments?: LoanInstallment[];
+}
+
+export interface TaxTable {
+  id: number;
+  code: string;
+  country: string;
+  name_ar: string;
+  law_reference?: string;
+}
+
+export interface TaxTableVersion {
+  id: number;
+  tax_table: number;
+  table_code?: string;
+  valid_from: string;
+  valid_to?: string | null;
+  annual_personal_exemption: number;
+  bracket_groups: unknown;
+  created_at?: string;
+}
+
+export interface PayrollRuleSet {
+  id: number;
+  company?: number;
+  country: string;
+  name: string;
+  effective_from: string;
+  effective_to?: string | null;
+  configuration: Record<string, unknown>;
+  retirement_age: number;
+  is_active?: boolean;
+  created_at?: string;
+}
+
+export interface PayrollResultLine {
+  id: number;
+  component?: number | null;
+  code_snapshot: string;
+  name_snapshot: string;
+  kind_snapshot: string;
+  amount: number;
+  display_only?: boolean;
+  calculation_snapshot?: Record<string, unknown>;
+}
+
+export interface PayrollResult {
+  id: number;
+  cycle: number;
+  employee: number;
+  employee_code?: string;
+  employee_name?: string;
+  basic_salary_snapshot: number;
+  earnings_total: number;
+  employee_deductions_total: number;
+  employer_share_total: number;
+  net_pay: number;
+  company_cost: number;
+  calculation_snapshot?: Record<string, unknown>;
+  lines?: PayrollResultLine[];
+}
+
+export interface PayrollCycle {
+  id: number;
+  company?: number;
+  period_start: string;
+  period_end: string;
+  payment_date: string;
+  status: string;
+  status_display?: string;
+  rule_set?: number | null;
+  journal_entry?: number | null;
+  created_by?: number | null;
+  calculated_at?: string | null;
+  reviewed_at?: string | null;
+  approved_at?: string | null;
+  posted_at?: string | null;
+  paid_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+  results?: PayrollResult[];
+  postings?: {
+    id: number;
+    branch?: number | null;
+    branch_name?: string;
+    journal_entry?: number | null;
+  }[];
+}
+
+export interface PayrollLiabilitySettlement {
+  id: number;
+  company?: number;
+  cycle?: number | null;
+  treasury_account: number;
+  amount: number;
+  settlement_date: string;
+  description?: string;
+  status?: string;
+  treasury_transaction?: number | null;
+  reversal_transaction?: number | null;
+  created_by?: number | null;
+  created_at?: string;
+}
+
+export interface LiabilityBalance {
+  available_balance: string | number;
+}
+
+function qs(params: Record<string, string | number | undefined>): string {
+  const parts = Object.entries(params)
+    .filter(([, v]) => v !== undefined && v !== "")
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
+  return parts.length ? `?${parts.join("&")}` : "";
+}
+
+export const hrApi = {
+  departments: {
+    list: (company: number) =>
+      apiGet<Department[]>(`/hr/departments/${qs({ company })}`),
+    create: (body: unknown) => apiPost<Department>("/hr/departments/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<Department>(`/hr/departments/${id}/`, body),
+    remove: (id: number) => apiDelete(`/hr/departments/${id}/`),
+  },
+  jobGrades: {
+    list: (company: number) =>
+      apiGet<JobGrade[]>(`/hr/job-grades/${qs({ company })}`),
+    create: (body: unknown) => apiPost<JobGrade>("/hr/job-grades/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<JobGrade>(`/hr/job-grades/${id}/`, body),
+    remove: (id: number) => apiDelete(`/hr/job-grades/${id}/`),
+  },
+  jobPositions: {
+    list: (company: number) =>
+      apiGet<JobPosition[]>(`/hr/job-positions/${qs({ company })}`),
+    create: (body: unknown) => apiPost<JobPosition>("/hr/job-positions/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<JobPosition>(`/hr/job-positions/${id}/`, body),
+    remove: (id: number) => apiDelete(`/hr/job-positions/${id}/`),
+  },
+  employees: {
+    list: (company: number, opts?: { search?: string; status?: string }) =>
+      apiGet<Employee[]>(
+        `/hr/employees/${qs({ company, search: opts?.search, status: opts?.status })}`,
+      ),
+    get: (id: number) => apiGet<Employee>(`/hr/employees/${id}/`),
+    create: (body: unknown) => apiPost<Employee>("/hr/employees/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<Employee>(`/hr/employees/${id}/`, body),
+    remove: (id: number) => apiDelete(`/hr/employees/${id}/`),
+    changeSalary: (id: number, body: {
+      new_salary: number;
+      effective_date: string;
+      change_type: string;
+      reason?: string;
+    }) => apiPost<SalaryHistoryEntry>(`/hr/employees/${id}/change_salary/`, body),
+  },
+  contracts: {
+    list: (employee: number) =>
+      apiGet<EmployeeContract[]>(`/hr/employee-contracts/${qs({ employee })}`),
+    create: (body: unknown) => apiPost<EmployeeContract>("/hr/employee-contracts/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<EmployeeContract>(`/hr/employee-contracts/${id}/`, body),
+    remove: (id: number) => apiDelete(`/hr/employee-contracts/${id}/`),
+  },
+  salaryHistory: {
+    list: (employee: number) =>
+      apiGet<SalaryHistoryEntry[]>(`/hr/salary-history/${qs({ employee })}`),
+  },
+  payrollComponents: {
+    list: (company: number) =>
+      apiGet<PayrollComponent[]>(`/hr/payroll-components/${qs({ company })}`),
+    create: (body: unknown) => apiPost<PayrollComponent>("/hr/payroll-components/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<PayrollComponent>(`/hr/payroll-components/${id}/`, body),
+    remove: (id: number) => apiDelete(`/hr/payroll-components/${id}/`),
+  },
+  employeeComponents: {
+    list: (employee: number) =>
+      apiGet<EmployeeComponent[]>(`/hr/employee-components/${qs({ employee })}`),
+    create: (body: unknown) => apiPost<EmployeeComponent>("/hr/employee-components/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<EmployeeComponent>(`/hr/employee-components/${id}/`, body),
+    remove: (id: number) => apiDelete(`/hr/employee-components/${id}/`),
+  },
+  attendance: {
+    list: (opts?: { employee?: number | string; date_from?: string; date_to?: string }) =>
+      apiGet<AttendanceRecord[]>(
+        `/hr/attendance/${qs({
+          employee: opts?.employee,
+          date_from: opts?.date_from,
+          date_to: opts?.date_to,
+        })}`,
+      ),
+    create: (body: unknown) => apiPost<AttendanceRecord>("/hr/attendance/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<AttendanceRecord>(`/hr/attendance/${id}/`, body),
+    remove: (id: number) => apiDelete(`/hr/attendance/${id}/`),
+  },
+  leaveRequests: {
+    list: (opts?: { employee?: number | string; status?: string }) =>
+      apiGet<LeaveRequest[]>(
+        `/hr/leave-requests/${qs({ employee: opts?.employee, status: opts?.status })}`,
+      ),
+    create: (body: unknown) => apiPost<LeaveRequest>("/hr/leave-requests/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<LeaveRequest>(`/hr/leave-requests/${id}/`, body),
+    remove: (id: number) => apiDelete(`/hr/leave-requests/${id}/`),
+    approve: (id: number) =>
+      apiPostNoBody<LeaveRequest>(`/hr/leave-requests/${id}/approve/`),
+    reject: (id: number) =>
+      apiPostNoBody<LeaveRequest>(`/hr/leave-requests/${id}/reject/`),
+  },
+  loans: {
+    list: (opts?: { employee?: number | string }) =>
+      apiGet<EmployeeLoan[]>(`/hr/employee-loans/${qs({ employee: opts?.employee })}`),
+    create: (body: unknown) => apiPost<EmployeeLoan>("/hr/employee-loans/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<EmployeeLoan>(`/hr/employee-loans/${id}/`, body),
+    remove: (id: number) => apiDelete(`/hr/employee-loans/${id}/`),
+    disburse: (id: number, treasury_account: number) =>
+      apiPost<{ treasury_transaction_id: number; installments_created: number; loan: EmployeeLoan }>(
+        `/hr/employee-loans/${id}/disburse/`,
+        { treasury_account },
+      ),
+  },
+  taxTables: {
+    list: () => apiGet<TaxTable[]>("/hr/tax-tables/"),
+  },
+  taxTableVersions: {
+    list: () => apiGet<TaxTableVersion[]>("/hr/tax-table-versions/"),
+    create: (body: unknown) => apiPost<TaxTableVersion>("/hr/tax-table-versions/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<TaxTableVersion>(`/hr/tax-table-versions/${id}/`, body),
+  },
+  ruleSets: {
+    list: (company: number, country?: string) =>
+      apiGet<PayrollRuleSet[]>(`/hr/payroll-rule-sets/${qs({ company, country })}`),
+    get: (id: number) => apiGet<PayrollRuleSet>(`/hr/payroll-rule-sets/${id}/`),
+    create: (body: unknown) => apiPost<PayrollRuleSet>("/hr/payroll-rule-sets/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<PayrollRuleSet>(`/hr/payroll-rule-sets/${id}/`, body),
+    remove: (id: number) => apiDelete(`/hr/payroll-rule-sets/${id}/`),
+  },
+  cycles: {
+    list: (company: number) =>
+      apiGet<PayrollCycle[]>(`/hr/payroll-cycles/${qs({ company })}`),
+    get: (id: number) => apiGet<PayrollCycle>(`/hr/payroll-cycles/${id}/`),
+    create: (body: unknown) => apiPost<PayrollCycle>("/hr/payroll-cycles/", body),
+    remove: (id: number) => apiDelete(`/hr/payroll-cycles/${id}/`),
+    calculate: (id: number) =>
+      apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/calculate/`),
+    sendToReview: (id: number) =>
+      apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/send_to_review/`),
+    approve: (id: number) =>
+      apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/approve/`),
+    post: (id: number) =>
+      apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/post/`),
+    pay: (id: number, treasury_account: number) =>
+      apiPost<PayrollCycle>(`/hr/payroll-cycles/${id}/pay/`, { treasury_account }),
+    reversePayment: (id: number) =>
+      apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/reverse_payment/`),
+    reversePosting: (id: number) =>
+      apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/reverse_posting/`),
+  },
+  settlements: {
+    list: (company: number) =>
+      apiGet<PayrollLiabilitySettlement[]>(
+        `/hr/payroll-liability-settlements/${qs({ company })}`,
+      ),
+    availableBalance: () =>
+      apiGet<LiabilityBalance>("/hr/payroll-liability-settlements/available-balance/"),
+    create: (body: unknown) =>
+      apiPost<PayrollLiabilitySettlement>("/hr/payroll-liability-settlements/", body),
+    remove: (id: number) => apiDelete(`/hr/payroll-liability-settlements/${id}/`),
+    reverse: (id: number) =>
+      apiPostNoBody<PayrollLiabilitySettlement>(
+        `/hr/payroll-liability-settlements/${id}/reverse/`,
+      ),
+  },
+};
 
 export function companyIdOf(user: User | null | undefined): number | null {
   if (!user || user.company == null) return null;

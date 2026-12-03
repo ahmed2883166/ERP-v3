@@ -28,6 +28,10 @@ class Company(models.Model):
         AVG = "AVG", "المتوسط المرجح المتحرك"
         STD = "STD", "التكلفة المعيارية"
 
+    class Country(models.TextChoices):
+        EGYPT = "EG", "مصر"
+        SAUDI_ARABIA = "SA", "السعودية"
+
     name = models.CharField("اسم الشركة", max_length=255)
     name_en = models.CharField("الاسم بالإنجليزية", max_length=255, blank=True)
     tax_number = models.CharField("الرقم الضريبي", max_length=64, blank=True)
@@ -36,6 +40,10 @@ class Company(models.Model):
     address = models.TextField("العنوان", blank=True)
     currency = models.ForeignKey(
         Currency, on_delete=models.PROTECT, verbose_name="العملة", related_name="companies"
+    )
+    # بلد الشركة — يحدد حزمة الضرائب والتأمينات التي يستخدمها محرك المرتبات.
+    country = models.CharField(
+        "البلد", max_length=2, choices=Country.choices, default=Country.EGYPT,
     )
     # رموز الأنشطة المختارة: ["retail", "services", ...]
     activities = models.JSONField("الأنشطة", default=list, blank=True)
@@ -94,6 +102,7 @@ class User(AbstractUser):
     class Role(models.TextChoices):
         ADMIN = "admin", "مدير النظام"
         ACCOUNTANT = "accountant", "محاسب"
+        HR = "hr", "موارد بشرية"
         SALES = "sales", "مبيعات"
         VIEWER = "viewer", "مشاهدة فقط"
 

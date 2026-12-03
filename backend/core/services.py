@@ -62,7 +62,8 @@ def next_number(company, counter_field: str, prefix: str) -> str:
 
 @transaction.atomic
 def create_company_with_setup(*, name, currency_code="EGP", tax_number="",
-                               phone="", email="", address="", activities=None):
+                               phone="", email="", address="", activities=None,
+                               country="EG"):
     """إنشاء شركة + فرع رئيسي + سنة مالية حالية. لا ينشئ دليل الحسابات
     (مسؤولية accounting) ولا يفعّل الموديولات (مسؤولية modules)."""
     from .models import Company
@@ -75,6 +76,7 @@ def create_company_with_setup(*, name, currency_code="EGP", tax_number="",
         email=email,
         address=address,
         currency=currency,
+        country=country if country in ("EG", "SA") else "EG",
         activities=list(activities or []),
     )
     Branch.objects.create(company=company, name="الفرع الرئيسي", is_main=True)

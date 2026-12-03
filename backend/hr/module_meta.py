@@ -1,0 +1,21 @@
+# بيان الموديول (MODULE_META) — الموارد البشرية من النواة.
+MODULE_META = {
+    "code": "hr",
+    "name_ar": "الموارد البشرية",
+    "name_en": "Human Resources",
+    "activity": None,  # ليس نشاطًا اختياريًا — جزء من النواة.
+    "version": "1.0.0",
+    "is_core": True,
+    "dependencies": ["core", "accounting", "treasury", "permissions"],
+    "description_ar": "الموظفين والإدارات والوظائف والحضور والإجازات "
+    "والسلف ودورات المرتبات والضرائب والتأمينات وتسويات الالتزامات.",
+    "menus": [
+        {"key": "employees", "label_ar": "الموظفون", "path": "/hr/employees", "icon": "users"},
+        {"key": "attendance", "label_ar": "الحضور", "path": "/hr/attendance", "icon": "clock"},
+        {"key": "leave", "label_ar": "الإجازات", "path": "/hr/leave", "icon": "calendar"},
+        {"key": "loans", "label_ar": "السلف", "path": "/hr/loans", "icon": "loan"},
+        {"key": "payroll", "label_ar": "دورات المرتبات", "path": "/hr/payroll", "icon": "payroll"},
+        {"key": "rules", "label_ar": "قواعد المرتبات والضرائب", "path": "/hr/rules", "icon": "rules"},
+        {"key": "settlements", "label_ar": "تسويات الالتزامات", "path": "/hr/settlements", "icon": "settle"},
+    ],
+}

@@ -45,6 +45,12 @@ DEFAULT_CHART = [
     ("2300", "محجوز ضمان مقاولي الباطن", ChartOfAccount.Kind.LIABILITY),
     ("4300", "إيرادات عقود المقاولات", ChartOfAccount.Kind.REVENUE),
     ("6300", "تكاليف المشاريع", ChartOfAccount.Kind.EXPENSE),
+    # حسابات الأصول الثابتة (المرحلة 5).
+    ("1400", "الأصول الثابتة", ChartOfAccount.Kind.ASSET),
+    ("1410", "مجمع إهلاك الأصول الثابتة", ChartOfAccount.Kind.ASSET),
+    ("6400", "مصروف إهلاك الأصول الثابتة", ChartOfAccount.Kind.EXPENSE),
+    ("4210", "أرباح استبعاد الأصول الثابتة", ChartOfAccount.Kind.REVENUE),
+    ("6401", "خسائر استبعاد الأصول الثابتة", ChartOfAccount.Kind.EXPENSE),
 ]
 
 
@@ -84,6 +90,11 @@ _KNOWN_ACCOUNTS = {
     "2300": ("محجوز ضمان مقاولي الباطن", ChartOfAccount.Kind.LIABILITY),
     "4300": ("إيرادات عقود المقاولات", ChartOfAccount.Kind.REVENUE),
     "6300": ("تكاليف المشاريع", ChartOfAccount.Kind.EXPENSE),
+    "1400": ("الأصول الثابتة", ChartOfAccount.Kind.ASSET),
+    "1410": ("مجمع إهلاك الأصول الثابتة", ChartOfAccount.Kind.ASSET),
+    "6400": ("مصروف إهلاك الأصول الثابتة", ChartOfAccount.Kind.EXPENSE),
+    "4210": ("أرباح استبعاد الأصول الثابتة", ChartOfAccount.Kind.REVENUE),
+    "6401": ("خسائر استبعاد الأصول الثابتة", ChartOfAccount.Kind.EXPENSE),
 }
 
 

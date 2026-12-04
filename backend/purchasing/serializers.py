@@ -94,10 +94,10 @@ class PurchaseInvoiceSerializer(serializers.ModelSerializer):
         fields = ["id", "company", "branch", "branch_name", "supplier",
                   "supplier_name", "purchase_order", "number",
                   "invoice_date", "status", "subtotal", "tax_total",
-                  "total", "journal_entry", "journal_number", "notes",
-                  "lines", "created_at"]
+                  "total", "journal_entry", "journal_number", "asset",
+                  "notes", "lines", "created_at"]
         read_only_fields = ["company", "number", "status", "subtotal", "tax_total",
-                            "total", "journal_entry", "created_at"]
+                            "total", "journal_entry", "asset", "created_at"]
 
     def create(self, validated_data):
         lines_data = validated_data.pop("lines")

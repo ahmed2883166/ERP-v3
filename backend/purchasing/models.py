@@ -114,6 +114,13 @@ class PurchaseInvoice(models.Model):
         "accounting.JournalEntry", on_delete=models.SET_NULL, null=True, blank=True,
         verbose_name="القيد", related_name="purchase_invoice",
     )
+    # أصل ثابت مرتبط بالفاتورة (اقتناء أصل عبر فاتورة مورّد) — علاقة عادية
+    # (FK) لا OneToOne: يجوز لأصل واحد أن ترتبط به عدة فواتير (مثلًا دفعة
+    # أولى ثم دفعة أخيرة)، وفاتورة الأصل لا تستلم مخزونًا ولا تُرحّل على 1200.
+    asset = models.ForeignKey(
+        "assets.Asset", on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="الأصل الثابت", related_name="purchase_invoices",
+    )
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,

@@ -25,6 +25,7 @@ MODULE_APPS = [
     "accounting",
     "treasury",
     "hr",  # الموارد البشرية — من النواة، نشط دائمًا وليس موديول نشاط.
+    "assets",  # الأصول الثابتة — من النواة، نشط دائمًا وليس موديول نشاط.
     "partners",
     "permissions",
     "retail",

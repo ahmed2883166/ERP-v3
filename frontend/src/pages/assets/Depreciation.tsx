@@ -1,0 +1,167 @@
+import { useState, type FormEvent } from "react";
+import {
+  assetsApi,
+  companyIdOf,
+  fmtMoney,
+} from "../../api";
+import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+
+export default function DepreciationPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canPost = hasPerm("assets:post");
+  const companyId = companyIdOf(user);
+
+  const now = new Date();
+  const [year, setYear] = useState(String(now.getFullYear()));
+  const [month, setMonth] = useState(String(now.getMonth() + 1));
+  const [runError, setRunError] = useState<string | null>(null);
+  const [result, setResult] = useState<{
+    assets_posted: number;
+    assets_skipped: number;
+    total_amount: string;
+    posted: { asset: string; amount: string; journal: string | null }[];
+    errors: { asset: string; error: string }[];
+  } | null>(null);
+  const [running, setRunning] = useState(false);
+
+  const depreciations = useLoad(
+    () => assetsApi.depreciations.list(companyId ?? 0),
+    [companyId],
+  );
+
+  const run = async (e: FormEvent) => {
+    e.preventDefault();
+    setRunError(null);
+    setResult(null);
+    setRunning(true);
+    try {
+      const res = await assetsApi.runDepreciation({
+        year: Number(year),
+        month: Number(month),
+      });
+      setResult(res);
+      depreciations.setData(
+        await assetsApi.depreciations.list(companyId ?? 0),
+      );
+    } catch (err) {
+      setRunError(err instanceof Error ? err.message : "تعذّر تشغيل الإهلاك");
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader
+        title="الإهلاك الشهري"
+        subtitle="تشغيل القسط الثابت لكل الأصول النشطة المقتناة — قيد واحد لكل أصل (مصروف الإهلاك / مجمع الإهلاك). إعادة التشغيل للشهر نفسه آمنة: الوحدات المرحّلة تُتخطّى."
+      />
+      {canPost && (
+        <Card title="تشغيل شهر">
+          <ErrorBox message={runError} />
+          <form onSubmit={run} className="form-grid">
+            <label>
+              السنة
+              <input
+                type="number"
+                value={year}
+                onChange={(e) => setYear(e.target.value)}
+                required
+              />
+            </label>
+            <label>
+              الشهر
+              <input
+                type="number"
+                min="1"
+                max="12"
+                value={month}
+                onChange={(e) => setMonth(e.target.value)}
+                required
+              />
+            </label>
+            <button className="btn btn-primary" type="submit" disabled={running}>
+              {running ? "جارٍ التشغيل…" : "تشغيل الإهلاك"}
+            </button>
+          </form>
+          {result && (
+            <p>
+              رُحّل {result.assets_posted} أصلًا بإجمالي{" "}
+              {fmtMoney(result.total_amount)} — وتُخطّي {result.assets_skipped}{" "}
+              بلا قسط مستحق.
+              {result.errors.length > 0 && (
+                <span className="text-danger">
+                  {" "}
+                  أخطاء:{" "}
+                  {result.errors.map((x) => `${x.asset}: ${x.error}`).join("؛ ")}
+                </span>
+              )}
+            </p>
+          )}
+          {result && result.posted.length > 0 && (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>الأصل</th>
+                    <th>المبلغ</th>
+                    <th>القيد</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {result.posted.map((p) => (
+                    <tr key={p.asset}>
+                      <td>{p.asset}</td>
+                      <td>{fmtMoney(p.amount)}</td>
+                      <td>{p.journal ?? "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      )}
+
+      <Card title="أقساط الإهلاك المرحّلة">
+        {depreciations.loading ? (
+          <Loading />
+        ) : depreciations.error ? (
+          <ErrorBox message={depreciations.error} />
+        ) : (depreciations.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد أقساط مرحّلة بعد.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الأصل</th>
+                  <th>المكوّن</th>
+                  <th>التاريخ</th>
+                  <th>المبلغ</th>
+                  <th>جزئي</th>
+                  <th>القيد</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(depreciations.data ?? []).map((d) => (
+                  <tr key={d.id}>
+                    <td>{d.asset_code} — {d.asset_name}</td>
+                    <td>{d.component_code ?? "الجزء الأساسي"}</td>
+                    <td>{d.period_date}</td>
+                    <td>{fmtMoney(d.amount)}</td>
+                    <td>{d.is_partial ? "نعم" : "لا"}</td>
+                    <td>{d.journal_number ?? "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

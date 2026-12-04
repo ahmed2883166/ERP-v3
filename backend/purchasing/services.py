@@ -76,6 +76,37 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoic
     """
     if invoice.status != PurchaseInvoice.Status.DRAFT:
         raise ValueError("فاتورة الشراء هذه ليست في حالة مسودة.")
+    if invoice.asset_id:
+        # فاتورة اقتناء أصل: بلا بنود مخزون — القيد مدين حساب الأصل
+        # (1400 أو حساب الأصل نفسه) / دائن الموردين (2000) بإجمالي الفاتورة.
+        from assets.services import mark_asset_acquired_by_invoice
+
+        if invoice.total is None or Decimal(str(invoice.total)) <= 0:
+            raise ValueError("فاتورة الأصل تحتاج إجماليًا أكبر من صفر.")
+        asset = invoice.asset
+        if asset.company_id != invoice.company_id or asset.branch_id != invoice.branch_id:
+            raise ValueError("الأصل لا يتبع شركة الفاتورة وفرعها.")
+        if asset.status != "ACTIVE":
+            raise ValueError("الأصل مستبعد — لا يمكن ربط فاتورة شراء به.")
+        entry = post_journal(
+            company=invoice.company,
+            entry_date=invoice.invoice_date,
+            description=f"فاتورة شراء أصل {asset.code}: {invoice.number}",
+            lines=[
+                {"account": asset.asset_account, "debit": invoice.total,
+                 "credit": Decimal("0")},
+                {"account": get_account(invoice.company, "2000"),
+                 "debit": Decimal("0"), "credit": invoice.total},
+            ],
+            source_type="purchase_invoice",
+            source_id=str(invoice.pk),
+            created_by=user,
+        )
+        invoice.journal_entry = entry
+        invoice.status = PurchaseInvoice.Status.POSTED
+        invoice.save(update_fields=["journal_entry", "status"])
+        mark_asset_acquired_by_invoice(asset, entry)
+        return invoice
     lines = list(invoice.lines.select_related("product").all())
     if not lines:
         raise ValueError("فاتورة الشراء بلا بنود.")
@@ -156,6 +187,16 @@ def reverse_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInv
         raise ValueError("لا يمكن عكس فاتورة شراء غير مرحّلة.")
     if not invoice.journal_entry_id:
         raise ValueError("فاتورة الشراء بلا قيد.")
+    if invoice.asset_id:
+        # فاتورة أصل: عكس القيد فقط (بلا مخزون). إن كانت هي قيد اقتناء
+        # الأصل فلا يجوز عكسها بعد ترحيل أي إهلاك عليه.
+        from assets.services import unmark_asset_acquired_by_invoice
+
+        unmark_asset_acquired_by_invoice(invoice.asset, invoice.journal_entry)
+        reverse_journal(invoice.journal_entry, created_by=user)
+        invoice.status = PurchaseInvoice.Status.REVERSED
+        invoice.save(update_fields=["status"])
+        return invoice
     lines = list(invoice.lines.select_related("product").all())
     for line in lines:
         remove_receipt_layers(

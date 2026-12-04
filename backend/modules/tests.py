@@ -109,6 +109,10 @@ class ActivationTests(TestCase):
         resp = self.client.get("/api/modules/my-menus/")
         paths = {m["path"] for m in resp.data}
         self.assertNotIn("/retail/products", paths)  # التجزئة غير مفعّلة بعد
+        # الأصول الثابتة من النواة (المرحلة 5): قوائمها ظاهرة لكل شركة.
+        self.assertIn("/assets/register", paths)
+        self.assertIn("/assets/depreciation", paths)
+        self.assertIn("/assets/reports", paths)
         activate_activity(self.company, "retail")
         resp = self.client.get("/api/modules/my-menus/")
         paths = {m["path"] for m in resp.data}

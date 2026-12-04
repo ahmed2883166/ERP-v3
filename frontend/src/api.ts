@@ -1496,3 +1496,238 @@ export const contractingApi = {
       apiPostNoBody<DirectExpense>(`/contracting/direct-expenses/${id}/reverse/`),
   },
 };
+
+// ---------- Fixed Assets (Phase 5) ----------
+
+export interface AssetCategory {
+  id: number;
+  code: string;
+  name_ar: string;
+  is_active?: boolean;
+}
+
+export interface AssetComponent {
+  id: number;
+  asset: number;
+  code: string;
+  name_ar: string;
+  original_cost: number;
+  salvage_value: number;
+  useful_life_months: number;
+  depreciation_start_date?: string | null;
+  status: string;
+  disposed_at?: string | null;
+  accumulated_depreciation?: number;
+  net_book_value?: number;
+}
+
+export interface Asset {
+  id: number;
+  branch: number;
+  branch_name?: string;
+  category: number;
+  category_name?: string;
+  code: string;
+  name_ar: string;
+  description?: string;
+  location?: string;
+  custodian?: string;
+  serial_number?: string;
+  acquisition_date: string;
+  depreciation_start_date: string;
+  base_cost: number;
+  original_cost: number;
+  salvage_value: number;
+  useful_life_months: number;
+  depreciation_method: string;
+  acquisition_source: string;
+  acquisition_journal?: number | null;
+  status: string;
+  disposed_at?: string | null;
+  disposal_proceeds?: number | null;
+  is_acquired: boolean;
+  accumulated_depreciation: number;
+  net_book_value: number;
+  monthly_amount: number;
+  components?: AssetComponent[];
+}
+
+export interface AssetDepreciation {
+  id: number;
+  asset: number;
+  asset_code?: string;
+  asset_name?: string;
+  component?: number | null;
+  component_code?: string | null;
+  period_date: string;
+  amount: number;
+  is_partial: boolean;
+  journal_entry?: number | null;
+  journal_number?: string;
+}
+
+export interface AssetDisposal {
+  id: number;
+  asset: number;
+  asset_code?: string;
+  asset_name?: string;
+  component?: number | null;
+  component_code?: string | null;
+  disposal_date: string;
+  proceeds: number;
+  accumulated_depreciation: number;
+  net_book_value: number;
+  gain: number;
+  loss: number;
+  journal_entry?: number | null;
+  journal_number?: string;
+}
+
+export interface AssetReplacement {
+  id: number;
+  asset: number;
+  asset_code?: string;
+  old_component: number;
+  old_component_code?: string;
+  new_component: number;
+  new_component_code?: string;
+  replacement_date: string;
+  new_cost: number;
+  valuation_amount?: number | null;
+  is_warranty: boolean;
+  purchase_source: string;
+  supplier_invoice?: number | null;
+  purchase_journal_number?: string | null;
+  retirement_journal_number?: string | null;
+}
+
+export interface DepreciationRunResult {
+  year: number;
+  month: number;
+  period_end: string;
+  assets_posted: number;
+  assets_skipped: number;
+  total_amount: string;
+  posted: { asset: string; amount: string; journal: string | null }[];
+  skipped: { asset: string; reason: string }[];
+  errors: { asset: string; error: string }[];
+}
+
+export interface AssetScheduleUnit {
+  component: number | null;
+  component_code: string | null;
+  component_name: string;
+  cost: string;
+  salvage_value: string;
+  useful_life_months: number;
+  monthly_amount: string;
+  accumulated: string;
+  remaining_depreciable: string;
+  net_book_value: string;
+  projection: { period: string; amount: string }[];
+}
+
+export interface AssetSchedule {
+  asset: string;
+  asset_name: string;
+  status: string;
+  as_of: string;
+  units: AssetScheduleUnit[];
+  totals: Record<string, string>;
+}
+
+export interface RegisterReport {
+  rows: {
+    id: number;
+    code: string;
+    name: string;
+    category: string;
+    branch: string;
+    acquisition_date: string;
+    original_cost: string;
+    accumulated: string;
+    net_book_value: string;
+    status: string;
+    is_acquired: boolean;
+  }[];
+  totals: Record<string, string>;
+}
+
+export const assetsApi = {
+  categories: {
+    list: (company: number) =>
+      apiGet<AssetCategory[]>(`/assets/categories/${qs({ company })}`),
+  },
+  assets: {
+    list: (company: number) =>
+      apiGet<Asset[]>(`/assets/assets/${qs({ company })}`),
+    get: (id: number) => apiGet<Asset>(`/assets/assets/${id}/`),
+    create: (body: unknown) => apiPost<Asset>("/assets/assets/", body),
+    remove: (id: number) => apiDelete(`/assets/assets/${id}/`),
+    acquireCash: (id: number, body: { treasury_account: number }) =>
+      apiPost<Asset>(`/assets/assets/${id}/acquire_cash/`, body),
+    acquireInvoice: (
+      id: number,
+      body: {
+        supplier: number;
+        amount: number;
+        invoice_date?: string;
+        invoice_number?: string;
+      },
+    ) => apiPost<{ invoice: number; number: string }>(
+      `/assets/assets/${id}/acquire_invoice/`,
+      body,
+    ),
+    dispose: (
+      id: number,
+      body: {
+        disposal_date: string;
+        proceeds: number;
+        treasury_account?: number | null;
+      },
+    ) => apiPost<AssetDisposal>(`/assets/assets/${id}/dispose/`, body),
+    disposeComponent: (
+      id: number,
+      body: {
+        component: number;
+        disposal_date: string;
+        proceeds: number;
+        treasury_account?: number | null;
+      },
+    ) =>
+      apiPost<AssetDisposal>(
+        `/assets/assets/${id}/dispose_component/`,
+        body,
+      ),
+    replaceComponent: (id: number, body: unknown) =>
+      apiPost<AssetReplacement>(
+        `/assets/assets/${id}/replace_component/`,
+        body,
+      ),
+    schedule: (id: number) =>
+      apiGet<AssetSchedule>(`/assets/assets/${id}/schedule/`),
+  },
+  components: {
+    list: (asset: number) =>
+      apiGet<AssetComponent[]>(`/assets/components/${qs({ asset })}`),
+    create: (body: unknown) => apiPost<AssetComponent>("/assets/components/", body),
+  },
+  depreciations: {
+    list: (company: number, opts?: { asset?: number }) =>
+      apiGet<AssetDepreciation[]>(
+        `/assets/depreciations/${qs({ company, asset: opts?.asset })}`,
+      ),
+  },
+  disposals: {
+    list: (company: number) =>
+      apiGet<AssetDisposal[]>(`/assets/disposals/${qs({ company })}`),
+  },
+  replacements: {
+    list: (company: number) =>
+      apiGet<AssetReplacement[]>(`/assets/replacements/${qs({ company })}`),
+  },
+  runDepreciation: (body: { year: number; month: number }) =>
+    apiPost<DepreciationRunResult>("/assets/depreciation-runs/", body),
+  registerReport: (company: number) =>
+    apiGet<RegisterReport>(`/assets/reports/register/${qs({ company })}`),
+};

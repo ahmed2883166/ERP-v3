@@ -1,0 +1,298 @@
+"""واجهات الأصول الثابتة — كل ViewSet يعلن permission_map لموديول assets."""
+import functools
+
+from django.core.exceptions import ValidationError as DjangoValidationError
+from rest_framework import status, viewsets
+from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError as DRFValidationError
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from core.permissions import CompanyScopedMixin
+from permissions.permissions import ModulePermission
+
+from .models import (
+    Asset, AssetCategory, AssetComponent, AssetDepreciation, AssetDisposal,
+    AssetReplacement,
+)
+from .serializers import (
+    AssetCategorySerializer, AssetComponentSerializer,
+    AssetDepreciationSerializer, AssetDisposalSerializer,
+    AssetReplacementSerializer, AssetSerializer,
+)
+from .services import (
+    acquire_asset_cash, acquire_asset_via_invoice, depreciation_schedule,
+    dispose_asset, dispose_component, register_report, replace_component,
+    run_monthly_depreciation, seed_asset_categories,
+)
+
+READ = ("assets", "view")
+
+
+def _service_error(func):
+    """غلاف يحول ValidationError من الخدمات إلى 400 بدل 500."""
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except DjangoValidationError as exc:
+            raise DRFValidationError(
+                exc.message_dict if hasattr(exc, "message_dict") else str(exc)
+            ) from exc
+        except ValueError as exc:
+            raise DRFValidationError(str(exc)) from exc
+    return wrapper
+
+
+class AssetCategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = AssetCategory.objects.all()
+    serializer_class = AssetCategorySerializer
+    permission_map = {
+        "list": READ, "retrieve": READ,
+        "create": ("assets", "create"),
+        "update": ("assets", "edit"), "partial_update": ("assets", "edit"),
+        "destroy": ("assets", "delete"),
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        company = self.get_company()
+        if company is not None:
+            seed_asset_categories(company)
+        return qs
+
+
+class AssetViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = Asset.objects.select_related(
+        "category", "branch", "company").prefetch_related(
+        "components", "depreciations")
+    serializer_class = AssetSerializer
+    permission_map = {
+        "list": READ, "retrieve": READ,
+        "create": ("assets", "create"),
+        "update": ("assets", "edit"), "partial_update": ("assets", "edit"),
+        "destroy": ("assets", "delete"),
+        "acquire_cash": ("assets", "post"),
+        "acquire_invoice": ("assets", "post"),
+        "dispose": ("assets", "post"),
+        "dispose_component": ("assets", "post"),
+        "replace_component": ("assets", "post"),
+        "schedule": READ,
+    }
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context["company"] = self.get_company()
+        return context
+
+    def perform_destroy(self, instance):
+        if instance.is_acquired:
+            raise DjangoValidationError(
+                "لا يمكن حذف أصل سُجّل اقتناؤه — استبعده بدلًا من ذلك.")
+        if instance.depreciations.exists() or instance.disposals.exists():
+            raise DjangoValidationError(
+                "لا يمكن حذف أصل له حركات إهلاك أو استبعاد.")
+        return super().perform_destroy(instance)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def acquire_cash(self, request, pk=None):
+        """اقتناء نقدي من أي حساب خزينة/بنك نشط."""
+        asset = self.get_object()
+        asset = acquire_asset_cash(
+            asset, request.data.get("treasury_account"), user=request.user)
+        return Response(self.get_serializer(asset).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def acquire_invoice(self, request, pk=None):
+        """اقتناء بفاتورة مورّد (تُنشأ الفاتورة وتُرحّل: مدين الأصل / دائن 2000)."""
+        from partners.models import Supplier
+
+        asset = self.get_object()
+        company = self.get_company()
+        try:
+            supplier = Supplier.objects.get(
+                pk=request.data.get("supplier"), company=company)
+        except (Supplier.DoesNotExist, TypeError, ValueError):
+            return Response({"detail": "المورّد غير موجود."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        invoice = acquire_asset_via_invoice(
+            asset, supplier=supplier,
+            invoice_number=request.data.get("invoice_number") or None,
+            invoice_date=request.data.get("invoice_date") or None,
+            amount=request.data.get("amount"), user=request.user)
+        return Response({"invoice": invoice.id, "number": invoice.number,
+                         "asset": self.get_serializer(
+                             self.get_object()).data})
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def dispose(self, request, pk=None):
+        """استبعاد الأصل كله (قسط جزئي حتى التاريخ + قيد بربح/خسارة)."""
+        asset = self.get_object()
+        disposal = dispose_asset(
+            asset, disposal_date=request.data.get("disposal_date"),
+            proceeds=request.data.get("proceeds") or "0",
+            treasury_account_id=request.data.get("treasury_account"),
+            user=request.user)
+        return Response(AssetDisposalSerializer(disposal).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def dispose_component(self, request, pk=None):
+        """استبعاد مكوّن واحد (جزئيه + قيد تقاعده + مزامنة تكلفة الأصل)."""
+        asset = self.get_object()
+        try:
+            component = AssetComponent.objects.get(
+                pk=request.data.get("component"), asset=asset)
+        except (AssetComponent.DoesNotExist, TypeError, ValueError):
+            return Response({"detail": "المكوّن غير موجود لهذا الأصل."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        disposal = dispose_component(
+            asset, component, disposal_date=request.data.get("disposal_date"),
+            proceeds=request.data.get("proceeds") or "0",
+            treasury_account_id=request.data.get("treasury_account"),
+            user=request.user)
+        return Response(AssetDisposalSerializer(disposal).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def replace_component(self, request, pk=None):
+        """استبدال مكوّن — يرحّل رجل الشراء (نقدي/فاتورة/ضمان) ثم التقاعد."""
+        from partners.models import Supplier
+
+        asset = self.get_object()
+        try:
+            old_component = AssetComponent.objects.get(
+                pk=request.data.get("old_component"), asset=asset)
+        except (AssetComponent.DoesNotExist, TypeError, ValueError):
+            return Response({"detail": "المكوّن القديم غير موجود لهذا الأصل."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        supplier = None
+        supplier_id = request.data.get("supplier")
+        if supplier_id:
+            try:
+                supplier = Supplier.objects.get(
+                    pk=supplier_id, company=self.get_company())
+            except (Supplier.DoesNotExist, TypeError, ValueError):
+                return Response({"detail": "المورّد غير موجود."},
+                                status=status.HTTP_400_BAD_REQUEST)
+        replacement = replace_component(
+            asset, old_component,
+            replacement_date=request.data.get("replacement_date"),
+            new_code=request.data.get("new_code"),
+            new_name=request.data.get("new_name"),
+            new_cost=request.data.get("new_cost"),
+            new_life_months=int(request.data.get("new_life_months") or 0),
+            new_salvage=request.data.get("new_salvage") or "0",
+            purchase_source=request.data.get("purchase_source"),
+            treasury_account_id=request.data.get("treasury_account"),
+            supplier=supplier,
+            invoice_number=request.data.get("invoice_number") or None,
+            warranty=bool(request.data.get("is_warranty")),
+            valuation_amount=request.data.get("valuation_amount") or None,
+            user=request.user)
+        return Response(AssetReplacementSerializer(replacement).data)
+
+    @action(detail=True, methods=["get"])
+    def schedule(self, request, pk=None):
+        """جدول إهلاك الأصل (وحداته + إسقاط شهري)."""
+        asset = self.get_object()
+        return Response(depreciation_schedule(asset))
+
+
+class AssetComponentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = AssetComponent.objects.select_related("asset", "asset__company")
+    serializer_class = AssetComponentSerializer
+    permission_map = {
+        "list": READ, "retrieve": READ,
+        "create": ("assets", "create"),
+        "update": ("assets", "edit"), "partial_update": ("assets", "edit"),
+        "destroy": ("assets", "delete"),
+    }
+    company_field = "asset__company"
+
+    def perform_create(self, serializer):
+        asset = serializer.validated_data["asset"]
+        if asset.company_id != self.get_company().id:
+            raise DjangoValidationError(
+                "المكوّن يجب أن يتبع أصلًا من نفس الشركة.")
+        obj = serializer.save()
+        from .services import sync_asset_cost
+        sync_asset_cost(obj.asset)
+
+    def perform_destroy(self, instance):
+        if instance.depreciations.exists():
+            raise DjangoValidationError(
+                "لا يمكن حذف مكوّن له إهلاك مرحّل — استبعده بدلًا من ذلك.")
+        asset = instance.asset
+        super().perform_destroy(instance)
+        from .services import maybe_retire_empty_asset, sync_asset_cost
+        sync_asset_cost(asset)
+        maybe_retire_empty_asset(asset)
+
+
+class AssetDepreciationViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = AssetDepreciation.objects.select_related(
+        "asset", "component", "journal_entry")
+    serializer_class = AssetDepreciationSerializer
+    permission_map = {"list": READ, "retrieve": READ}
+    company_field = "asset__company"
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        asset_id = self.request.query_params.get("asset")
+        if asset_id:
+            qs = qs.filter(asset_id=asset_id)
+        return qs
+
+
+class AssetDisposalViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = AssetDisposal.objects.select_related(
+        "asset", "component", "journal_entry")
+    serializer_class = AssetDisposalSerializer
+    permission_map = {"list": READ, "retrieve": READ}
+    company_field = "asset__company"
+
+
+class AssetReplacementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = AssetReplacement.objects.select_related(
+        "asset", "old_component", "new_component")
+    serializer_class = AssetReplacementSerializer
+    permission_map = {"list": READ, "retrieve": READ}
+    company_field = "asset__company"
+
+
+class DepreciationRunView(APIView):
+    """تشغيل الإهلاك الشهري — POST {year, month}."""
+    permission_classes = [ModulePermission]
+    required_permission = ("assets", "post")
+
+    @_service_error
+    def post(self, request):
+        company = getattr(request.user, "company", None)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        try:
+            year = int(request.data.get("year"))
+            month = int(request.data.get("month"))
+        except (TypeError, ValueError):
+            return Response({"detail": "أدخل السنة والشهر."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response(run_monthly_depreciation(
+            company, year, month, user=request.user))
+
+
+class RegisterReportView(APIView):
+    """تقرير سجل الأصول + الإجماليات."""
+    permission_classes = [ModulePermission]
+    required_permission = ("assets", "view")
+
+    def get(self, request):
+        company = getattr(request.user, "company", None)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response(register_report(company))

@@ -81,6 +81,11 @@ import {
   RulesPage,
   SettlementsPage,
 } from "./pages/hr";
+import {
+  DepreciationPage as AssetsDepreciationPage,
+  RegisterPage as AssetsRegisterPage,
+  ReportsPage as AssetsReportsPage,
+} from "./pages/assets";
 import TreasuryPage from "./pages/Treasury";
 import TrialBalancePage from "./pages/TrialBalance";
 import UserPanelPage from "./pages/UserPanel";
@@ -335,6 +340,9 @@ export default function App() {
                 <Route path="/reports/stock" element={<StockReportPage />} />
                 <Route path="/accounting/journals" element={<JournalsPage />} />
                 <Route path="/accounting/trial-balance" element={<TrialBalancePage />} />
+                <Route path="/assets/register" element={<AssetsRegisterPage />} />
+                <Route path="/assets/depreciation" element={<AssetsDepreciationPage />} />
+                <Route path="/assets/reports" element={<AssetsReportsPage />} />
                 <Route path="/hr/employees" element={<EmployeesPage />} />
                 <Route path="/hr/attendance" element={<AttendancePage />} />
                 <Route path="/hr/leave" element={<LeavePage />} />

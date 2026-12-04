@@ -76,6 +76,8 @@ class Company(models.Model):
         "عدّاد مصروفات المشاريع المباشرة", default=0)
     billing_collection_counter = models.PositiveIntegerField(
         "عدّاد تحصيلات المستخلصات", default=0)
+    asset_counter = models.PositiveIntegerField(
+        "عدّاد الأصول الثابتة", default=0)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
     class Meta:

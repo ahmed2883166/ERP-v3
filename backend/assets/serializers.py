@@ -1,0 +1,279 @@
+"""مسلسلات الأصول الثابتة."""
+from decimal import Decimal
+
+from rest_framework import serializers
+
+from .models import (
+    Asset, AssetCategory, AssetComponent, AssetDepreciation, AssetDisposal,
+    AssetReplacement,
+)
+from .services import monthly_amount, resolve_asset_accounts, seed_asset_categories
+
+
+class AssetCategorySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AssetCategory
+        fields = ["id", "company", "code", "name_ar", "asset_account",
+                  "accumulated_depreciation_account",
+                  "depreciation_expense_account", "disposal_gain_account",
+                  "disposal_loss_account", "is_active", "created_at"]
+        read_only_fields = ["company", "created_at"]
+
+    def validate(self, attrs):
+        company = self.context.get("company")
+        instance = getattr(self, "instance", None)
+        for field in ("asset_account", "accumulated_depreciation_account",
+                      "depreciation_expense_account", "disposal_gain_account",
+                      "disposal_loss_account"):
+            account = attrs.get(field, getattr(instance, field, None))
+            if account and company and account.company_id != company.id:
+                raise serializers.ValidationError(
+                    {field: "الحساب يجب أن يتبع نفس الشركة."})
+        return attrs
+
+
+class AssetComponentSerializer(serializers.ModelSerializer):
+    accumulated_depreciation = serializers.DecimalField(
+        max_digits=15, decimal_places=2, read_only=True)
+    net_book_value = serializers.DecimalField(
+        max_digits=15, decimal_places=2, read_only=True)
+
+    class Meta:
+        model = AssetComponent
+        fields = ["id", "asset", "code", "name_ar", "original_cost",
+                  "salvage_value", "useful_life_months",
+                  "depreciation_start_date", "status", "disposed_at",
+                  "accumulated_depreciation", "net_book_value", "created_at"]
+        read_only_fields = ["status", "disposed_at", "created_at"]
+
+    def validate(self, attrs):
+        asset = attrs.get("asset", getattr(self.instance, "asset", None))
+        cost = attrs.get("original_cost",
+                         getattr(self.instance, "original_cost", None))
+        salvage = attrs.get("salvage_value",
+                            getattr(self.instance, "salvage_value", Decimal("0")))
+        if cost is not None and salvage is not None and salvage > cost:
+            raise serializers.ValidationError(
+                {"salvage_value": "القيمة التخريدية للمكوّن لا تتجاوز تكلفته."})
+        if asset is not None and self.instance is None:
+            # مكوّن جديد على أصل له إهلاك مرحّل: يُضاف عبر الاستبدال فقط.
+            if asset.depreciations.exists():
+                raise serializers.ValidationError(
+                    "لا يمكن إضافة مكوّن يدويًا بعد بدء الإهلاك — "
+                    "استخدم استبدال المكوّن.")
+            if cost is not None:
+                existing = asset.components.filter(
+                    status=AssetComponent.Status.ACTIVE).exclude(
+                    pk=getattr(self.instance, "pk", None))
+                from django.db.models import Sum
+                allocated = existing.aggregate(
+                    total=Sum("original_cost"))["total"] or Decimal("0")
+                if allocated + cost > asset.original_cost:
+                    raise serializers.ValidationError(
+                        {"original_cost":
+                         "مجموع تكلفة المكونات لا يجوز أن يتجاوز تكلفة الأصل."})
+        if self.instance is not None and self.instance.depreciations.exists():
+            raise serializers.ValidationError(
+                "لا يمكن تعديل مكوّن بعد ترحيل إهلاك عليه.")
+        return attrs
+
+
+class AssetSerializer(serializers.ModelSerializer):
+    category_name = serializers.CharField(source="category.name_ar", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    accumulated_depreciation = serializers.DecimalField(
+        max_digits=15, decimal_places=2, read_only=True)
+    net_book_value = serializers.DecimalField(
+        max_digits=15, decimal_places=2, read_only=True)
+    monthly_amount = serializers.SerializerMethodField()
+    components = AssetComponentSerializer(many=True, read_only=True)
+    # مكونات تُنشأ مع الأصل (كتابة فقط عند الإنشاء — قواميس عادية لأن
+    # مسلسل المكوّن يتطلب حقل asset الذي لا يُرسل داخل الأصل).
+    components_data = serializers.ListField(
+        child=serializers.DictField(), write_only=True, required=False)
+
+    class Meta:
+        model = Asset
+        fields = ["id", "company", "branch", "branch_name", "category",
+                  "category_name", "code", "name_ar", "description", "location",
+                  "custodian", "serial_number", "acquisition_date",
+                  "depreciation_start_date", "base_cost", "original_cost",
+                  "salvage_value", "useful_life_months", "depreciation_method",
+                  "asset_account", "accumulated_depreciation_account",
+                  "depreciation_expense_account", "disposal_gain_account",
+                  "disposal_loss_account", "acquisition_source",
+                  "acquisition_journal", "status", "disposed_at",
+                  "disposal_proceeds", "is_acquired",
+                  "accumulated_depreciation", "net_book_value",
+                  "monthly_amount", "components", "components_data",
+                  "created_at", "updated_at"]
+        read_only_fields = ["company", "code", "base_cost", "acquisition_source",
+                            "acquisition_journal", "status", "disposed_at",
+                            "disposal_proceeds", "is_acquired", "created_at",
+                            "updated_at"]
+        # تُملأ عند الإنشاء من تاريخ الاقتناء وحسابات الفئة/النظام — ليست
+        # مطلوبة في الطلب (التحقق يسبق create()).
+        extra_kwargs = {
+            "depreciation_start_date": {"required": False},
+            "asset_account": {"required": False},
+            "accumulated_depreciation_account": {"required": False},
+            "depreciation_expense_account": {"required": False},
+            "disposal_gain_account": {"required": False},
+            "disposal_loss_account": {"required": False},
+        }
+
+    def get_monthly_amount(self, obj):
+        total = Decimal("0")
+        for _c, cost, salvage, life, _s in obj.units():
+            total += monthly_amount(cost, salvage, life)
+        return total
+
+    def validate(self, attrs):
+        instance = getattr(self, "instance", None)
+        if instance is not None and instance.is_acquired:
+            for field in ("original_cost", "useful_life_months",
+                          "depreciation_method", "acquisition_date",
+                          "depreciation_start_date"):
+                if field in attrs and attrs[field] != getattr(instance, field):
+                    raise serializers.ValidationError(
+                        {field: "لا يمكن تعديل هذا الحقل بعد تسجيل الاقتناء."})
+        comps = attrs.get("components_data") or []
+        cost = attrs.get("original_cost",
+                         getattr(instance, "original_cost", None))
+        if cost is not None and Decimal(str(cost)) <= 0:
+            raise serializers.ValidationError(
+                {"original_cost": "تكلفة الأصل يجب أن تكون أكبر من صفر."})
+        if comps:
+            if instance is not None:
+                raise serializers.ValidationError(
+                    {"components_data": "المكونات تُضاف عند إنشاء الأصل فقط."})
+            total = Decimal("0")
+            for comp in comps:
+                for required in ("code", "name_ar", "original_cost",
+                                 "useful_life_months"):
+                    if required not in comp:
+                        raise serializers.ValidationError(
+                            {"components_data":
+                             f"كل مكوّن يحتاج {required}."})
+                comp_cost = Decimal(str(comp["original_cost"]))
+                if comp_cost <= 0:
+                    raise serializers.ValidationError(
+                        {"components_data": "تكلفة المكوّن أكبر من صفر."})
+                comp_salvage = Decimal(str(comp.get("salvage_value", "0")))
+                if comp_salvage > comp_cost:
+                    raise serializers.ValidationError(
+                        {"components_data":
+                         "القيمة التخريدية للمكوّن لا تتجاوز تكلفته."})
+                total += comp_cost
+            if cost is not None and total > cost:
+                raise serializers.ValidationError(
+                    {"components_data":
+                     "مجموع تكلفة المكونات لا يجوز أن يتجاوز تكلفة الأصل."})
+        salvage = attrs.get("salvage_value",
+                            getattr(instance, "salvage_value", None))
+        if cost is not None and salvage is not None and salvage > cost:
+            raise serializers.ValidationError(
+                {"salvage_value": "القيمة التخريدية لا يمكن أن تتجاوز التكلفة."})
+        start = attrs.get("depreciation_start_date", getattr(
+            instance, "depreciation_start_date", None))
+        acquired = attrs.get("acquisition_date", getattr(
+            instance, "acquisition_date", None))
+        if start and acquired and start < acquired:
+            raise serializers.ValidationError(
+                {"depreciation_start_date": "بداية الإهلاك لا تسبق تاريخ الاقتناء."})
+        return attrs
+
+    def create(self, validated_data):
+        from .services import next_asset_code, sync_asset_cost
+
+        components_data = validated_data.pop("components_data", [])
+        company = validated_data["company"]
+        category = validated_data.get("category")
+        if category is not None:
+            seed_asset_categories(company)
+        accounts = resolve_asset_accounts(
+            company, category=category,
+            explicit={f: validated_data.get(f) for f in (
+                "asset_account", "accumulated_depreciation_account",
+                "depreciation_expense_account", "disposal_gain_account",
+                "disposal_loss_account") if validated_data.get(f)})
+        for field, account in accounts.items():
+            validated_data.setdefault(field, account)
+        validated_data["code"] = next_asset_code(company)
+        if "depreciation_start_date" not in validated_data:
+            validated_data["depreciation_start_date"] = validated_data[
+                "acquisition_date"]
+        total_cost = validated_data["original_cost"]
+        comp_total = sum((Decimal(str(c.get("original_cost", "0")))
+                          for c in components_data), Decimal("0"))
+        validated_data["base_cost"] = total_cost - comp_total
+        asset = Asset.objects.create(**validated_data)
+        for comp in components_data:
+            AssetComponent.objects.create(
+                asset=asset,
+                code=comp["code"],
+                name_ar=comp["name_ar"],
+                original_cost=Decimal(str(comp["original_cost"])),
+                salvage_value=Decimal(str(comp.get("salvage_value", "0"))),
+                useful_life_months=int(comp["useful_life_months"]),
+                depreciation_start_date=comp.get("depreciation_start_date")
+                or asset.depreciation_start_date)
+        sync_asset_cost(asset)
+        return asset
+
+
+class AssetDepreciationSerializer(serializers.ModelSerializer):
+    asset_code = serializers.CharField(source="asset.code", read_only=True)
+    asset_name = serializers.CharField(source="asset.name_ar", read_only=True)
+    component_code = serializers.CharField(
+        source="component.code", read_only=True, default=None)
+    journal_number = serializers.CharField(
+        source="journal_entry.number", read_only=True)
+
+    class Meta:
+        model = AssetDepreciation
+        fields = ["id", "asset", "asset_code", "asset_name", "component",
+                  "component_code", "period_date", "amount", "is_partial",
+                  "journal_entry", "journal_number", "created_at"]
+        read_only_fields = fields
+
+
+class AssetDisposalSerializer(serializers.ModelSerializer):
+    asset_code = serializers.CharField(source="asset.code", read_only=True)
+    asset_name = serializers.CharField(source="asset.name_ar", read_only=True)
+    component_code = serializers.CharField(
+        source="component.code", read_only=True, default=None)
+    journal_number = serializers.CharField(
+        source="journal_entry.number", read_only=True)
+
+    class Meta:
+        model = AssetDisposal
+        fields = ["id", "asset", "asset_code", "asset_name", "component",
+                  "component_code", "disposal_date", "proceeds",
+                  "treasury_account", "accumulated_depreciation",
+                  "net_book_value", "gain", "loss", "journal_entry",
+                  "journal_number", "created_at"]
+        read_only_fields = fields
+
+
+class AssetReplacementSerializer(serializers.ModelSerializer):
+    asset_code = serializers.CharField(source="asset.code", read_only=True)
+    old_component_code = serializers.CharField(
+        source="old_component.code", read_only=True)
+    new_component_code = serializers.CharField(
+        source="new_component.code", read_only=True)
+    purchase_journal_number = serializers.CharField(
+        source="purchase_journal.number", read_only=True, default=None)
+    retirement_journal_number = serializers.CharField(
+        source="retirement_journal.number", read_only=True, default=None)
+
+    class Meta:
+        model = AssetReplacement
+        fields = ["id", "asset", "asset_code", "old_component",
+                  "old_component_code", "new_component", "new_component_code",
+                  "replacement_date", "new_cost", "valuation_amount",
+                  "is_warranty", "purchase_source", "treasury_account",
+                  "supplier_invoice", "purchase_journal",
+                  "purchase_journal_number", "retirement_journal",
+                  "retirement_journal_number", "created_at"]
+        read_only_fields = fields

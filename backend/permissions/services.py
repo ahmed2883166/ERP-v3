@@ -29,6 +29,7 @@ PER_MODULE_ACTIONS = {
     "assets": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "custody": ["view", "create", "edit", "delete", "post", "reverse"],
     "accruals": ["view", "create", "edit", "delete", "post", "reverse"],
+    "import_export": ["view", "create"],
     "permissions": ["view", "create", "edit", "delete", "manage"],
 }
 DEFAULT_ACTIONS = ["view", "create", "edit", "delete"]
@@ -66,6 +67,7 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("custody", "post"), ("custody", "reverse"),
         ("accruals", "view"), ("accruals", "create"), ("accruals", "edit"),
         ("accruals", "post"), ("accruals", "reverse"),
+        ("import_export", "view"), ("import_export", "create"),
         ("medical", "view"), ("medical", "create"), ("medical", "edit"),
         ("medical", "post"), ("medical", "reverse"), ("medical", "approve"),
         ("reports", "view"),
@@ -78,6 +80,7 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("partners", "view"),
         ("hr", "view"), ("hr", "create"), ("hr", "edit"),
         ("hr", "post"), ("hr", "approve"),
+        ("import_export", "view"), ("import_export", "create"),
         ("reports", "view"),
     ],
     "sales": [
@@ -87,6 +90,7 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("partners", "view"), ("partners", "create"),
         ("retail", "view"), ("retail", "create"), ("retail", "edit"), ("retail", "post"),
         ("retail", "approve"),
+        ("import_export", "view"), ("import_export", "create"),
         ("purchasing", "view"),
         ("reports", "view"),
     ],

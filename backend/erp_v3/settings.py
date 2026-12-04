@@ -171,3 +171,7 @@ else:
 
 # عملة النظام الافتراضية
 DEFAULT_CURRENCY_CODE = os.environ.get("DEFAULT_CURRENCY_CODE", "EGP")
+
+# رفع الملفات — حد 12MB ليتسع لملفات Excel حتى 10MB (الافتراضي 2.5MB).
+DATA_UPLOAD_MAX_MEMORY_SIZE = 12 * 1024 * 1024
+FILE_UPLOAD_MAX_MEMORY_SIZE = 12 * 1024 * 1024

@@ -1,0 +1,173 @@
+"""واجهات استيراد وتصدير Excel — كل إجراء يعلن صلاحيته عبر required_permission.
+
+التدفق (بلا حالة محفوظة على الخادم — الملف يُرفَع مع كل خطوة):
+  1. POST upload/   — ملف + كيان → الأعمدة المكتشفة وعدد الصفوف وعينة.
+  2. POST preview/  — ملف + كيان + مطابقة → أول 10 صفوف صالحة + الأخطاء.
+  3. POST import/   — ملف + كيان + مطابقة → الاستيراد الفعلي + تقرير الأخطاء.
+  4. GET  export/?entity=…   — ملف Excel بالبيانات الحالية.
+  5. GET  template/?entity=… — قالب فارغ (عناوين فقط).
+"""
+import json
+
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.http import HttpResponse
+from rest_framework import status
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from core.permissions import company_from_request
+
+from .services import (
+    MAX_FILE_SIZE,
+    entities_list,
+    entity_def,
+    export_workbook,
+    preview_import,
+    read_workbook,
+    run_import,
+    template_workbook,
+)
+
+XLSX_CONTENT_TYPE = (
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+def _service_error(func):
+    """غلاف يحول ValidationError من الخدمات إلى 400 بدل 500."""
+    def wrapper(*args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except DjangoValidationError as exc:
+            return Response(
+                {"detail": exc.messages[0] if exc.messages else str(exc)},
+                status=status.HTTP_400_BAD_REQUEST)
+        except (ValueError, KeyError, json.JSONDecodeError) as exc:
+            return Response({"detail": str(exc)},
+                            status=status.HTTP_400_BAD_REQUEST)
+    wrapper.__name__ = func.__name__
+    return wrapper
+
+
+def _company_or_400(request):
+    company = company_from_request(request)
+    if company is None:
+        raise DjangoValidationError("الشركة غير محددة.")
+    return company
+
+
+def _parse_upload(request):
+    """ملف + كيان + مطابقة من طلب multipart — مع التحقق الأولي."""
+    company = _company_or_400(request)
+    entity_key = request.data.get("entity") or ""
+    entity_def(entity_key)
+    uploaded = request.FILES.get("file")
+    if uploaded is None:
+        raise DjangoValidationError("لم يُرفَع أي ملف.")
+    return company, entity_key, uploaded
+
+
+def _parse_mapping(request):
+    raw = request.data.get("mapping") or "{}"
+    mapping = json.loads(raw) if isinstance(raw, str) else raw
+    if not isinstance(mapping, dict):
+        raise DjangoValidationError("المطابقة غير صالحة.")
+    return {k: (int(v) if v is not None else None) for k, v in mapping.items()}
+
+
+def _jsonable_rows(rows):
+    """صفوف خام بصيغة JSON آمنة للعرض في الواجهة."""
+    out = []
+    for row in rows[:3]:
+        out.append({
+            "row_no": row["row_no"],
+            "values": [_json_value(v) for v in row["values"]],
+        })
+    return out
+
+
+def _json_value(value):
+    if value is None:
+        return ""
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return value
+
+
+class EntitiesView(APIView):
+    """قائمة الكيانات وحقولها — لبناء شاشة المطابقة."""
+    required_permission = ("import_export", "view")
+
+    def get(self, request):
+        return Response({"entities": entities_list()})
+
+
+class UploadView(APIView):
+    """رفع ملف واكتشاف أعمدته — لا يستورد شيئًا."""
+    required_permission = ("import_export", "create")
+
+    @_service_error
+    def post(self, request):
+        company, entity_key, uploaded = _parse_upload(request)
+        columns, rows = read_workbook(uploaded)
+        return Response({
+            "entity": entity_key,
+            "columns": columns,
+            "total_rows": len(rows),
+            "sample_rows": _jsonable_rows(rows),
+        })
+
+
+class PreviewView(APIView):
+    """معاينة الاستيراد — تحقق كامل بلا إنشاء أي سجل."""
+    required_permission = ("import_export", "create")
+
+    @_service_error
+    def post(self, request):
+        company, entity_key, uploaded = _parse_upload(request)
+        mapping = _parse_mapping(request)
+        _, rows = read_workbook(uploaded)
+        return Response(preview_import(entity_key, company, mapping, rows))
+
+
+class ImportRunView(APIView):
+    """الاستيراد الفعلي — الصفوف الصالحة تُنشَأ، والفاسدة تُدرَج في التقرير."""
+    required_permission = ("import_export", "create")
+
+    @_service_error
+    def post(self, request):
+        company, entity_key, uploaded = _parse_upload(request)
+        mapping = _parse_mapping(request)
+        _, rows = read_workbook(uploaded)
+        return Response(run_import(entity_key, company, mapping, rows))
+
+
+def _xlsx_response(buf, filename):
+    response = HttpResponse(buf.getvalue(), content_type=XLSX_CONTENT_TYPE)
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return response
+
+
+class ExportView(APIView):
+    """تصدير بيانات الكيان الحالية كملف Excel."""
+    required_permission = ("import_export", "view")
+
+    @_service_error
+    def get(self, request):
+        company = _company_or_400(request)
+        entity_key = request.query_params.get("entity") or ""
+        entity_def(entity_key)
+        buf = export_workbook(entity_key, company)
+        return _xlsx_response(buf, f"{entity_key}-export.xlsx")
+
+
+class TemplateView(APIView):
+    """قالب فارغ للكيان — عناوين فقط، يُملأ ويُستورَد كما هو."""
+    required_permission = ("import_export", "view")
+
+    @_service_error
+    def get(self, request):
+        _company_or_400(request)
+        entity_key = request.query_params.get("entity") or ""
+        entity_def(entity_key)
+        buf = template_workbook(entity_key)
+        return _xlsx_response(buf, f"{entity_key}-template.xlsx")

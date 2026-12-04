@@ -54,6 +54,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/custody",
   "/accruals",
   "/prepaid",
+  "/import-export",
   "/partners",
   "/services/contracts",
   "/services/orders",
@@ -87,6 +88,7 @@ export const MODULE_LABELS: Record<string, string> = {
   treasury: "الخزينة والبنوك",
   custody: "العهد",
   accruals: "المصروفات المستحقة والمقدمة",
+  import_export: "استيراد وتصدير Excel",
   assets: "الأصول الثابتة",
   partners: "الشركاء",
   retail: "المبيعات والمخزون",
@@ -166,6 +168,11 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
     key: "partners",
     label: "الشركاء",
     test: (m) => m.module === "partners",
+  },
+  {
+    key: "data",
+    label: "البيانات",
+    test: (m) => m.module === "import_export",
   },
   {
     key: "reports",

@@ -1,0 +1,342 @@
+"""اختبارات استيراد وتصدير Excel: المطابقة (10 أعمدة ← 5)، المعاينة،
+تقرير الأخطاء لكل صف، التصدير والقوالب، والصلاحيات.
+
+كل الأرقام والقيم محسوبة يدويًا؛ ملفات Excel تُبنى في الذاكرة بـ openpyxl
+(لا ملفات ثنائية ملتزَم بها).
+"""
+import io
+import json
+
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase
+from openpyxl import Workbook, load_workbook
+from rest_framework.test import APIClient
+
+from core.models import User
+from core.services import create_company_with_setup
+from hr.models import Department, Employee, JobPosition
+from modules.services import activate_core_modules
+from partners.models import Customer
+from permissions.services import assign_role, seed_default_roles
+from retail.models import Category, Product
+from accounting.services import seed_default_chart
+from hr.services import seed_company_hr_defaults
+
+
+def make_company(username="admin"):
+    company = create_company_with_setup(
+        name="شركة الاختبار", currency_code="EGP", country="EG")
+    seed_default_chart(company)
+    activate_core_modules(company)
+    roles = seed_default_roles(company)
+    seed_company_hr_defaults(company)
+    branch = company.branches.filter(is_main=True).first()
+    admin = User.objects.create_user(
+        username=username, password="x123456", role=User.Role.ADMIN,
+        company=company, branch=branch)
+    assign_role(admin, roles["admin"], company, branch)
+    return company, branch, admin, roles
+
+
+def make_user(company, branch, username, role_name, roles):
+    user = User.objects.create_user(
+        username=username, password="x123456", role=User.Role.HR,
+        company=company, branch=branch)
+    assign_role(user, roles[role_name], company, branch)
+    return user
+
+
+def xlsx_file(headers, rows, name="test.xlsx"):
+    wb = Workbook()
+    ws = wb.active
+    ws.append(headers)
+    for row in rows:
+        ws.append(row)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return SimpleUploadedFile(
+        name, buf.getvalue(),
+        content_type="application/vnd.openxmlformats-officedocument."
+        "spreadsheetml.sheet")
+
+
+def read_xlsx(content):
+    wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+    ws = wb.active
+    return [list(r) for r in ws.iter_rows(values_only=True)]
+
+
+PRODUCT_HEADERS_10 = [
+    "اسم المنتج", "كود الصنف", "التصنيف", "الوحدة", "سعر الشراء",
+    "سعر البيع", "نسبة الضريبة %", "الباركود", "حد إعادة الطلب", "ملاحظات زيادة",
+]
+
+
+class ImportExportTestBase(TestCase):
+    def setUp(self):
+        self.company, self.branch, self.user, self.roles = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+
+    def upload(self, entity, headers, rows, mapping=None):
+        data = {"entity": entity, "file": xlsx_file(headers, rows)}
+        if mapping is not None:
+            data["mapping"] = json.dumps(mapping)
+        return self.client.post("/api/import_export/import/", data,
+                                format="multipart")
+
+    def preview(self, entity, headers, rows, mapping):
+        data = {"entity": entity, "file": xlsx_file(headers, rows),
+                "mapping": json.dumps(mapping)}
+        return self.client.post("/api/import_export/preview/", data,
+                                format="multipart")
+
+
+class CoreActivationTests(ImportExportTestBase):
+    def test_core_activation_does_not_drag_retail(self):
+        """تفعيل النواة لا يسحب نشاط التجزئة — الاعتمادات نواة فقط
+        (انحدار: نفس خطأ التقارير في المرحلة 7 مع retail/purchasing)."""
+        from modules.models import CompanyModule
+
+        active = set(CompanyModule.objects.filter(
+            company=self.company, is_active=True
+        ).values_list("module__code", flat=True))
+        self.assertIn("import_export", active)
+        self.assertNotIn("retail", active)
+        self.assertNotIn("purchasing", active)
+
+
+class EntitiesTests(ImportExportTestBase):
+    def test_entities_list(self):
+        res = self.client.get("/api/import_export/entities/")
+        self.assertEqual(res.status_code, 200)
+        keys = [e["key"] for e in res.data["entities"]]
+        self.assertEqual(keys, ["products", "customers", "suppliers", "employees"])
+        products = res.data["entities"][0]
+        required = [f["key"] for f in products["fields"] if f["required"]]
+        self.assertEqual(required, ["name", "sku"])
+
+    def test_upload_detects_columns(self):
+        res = self.client.post("/api/import_export/upload/", {
+            "entity": "products",
+            "file": xlsx_file(PRODUCT_HEADERS_10, [
+                ["قلم", "P001", "قرطاسية", "قطعة", 2, 5, 14, "", 10, "x"],
+                ["دفتر", "P002", "قرطاسية", "قطعة", 3, 7, 14, "", 5, "y"],
+            ]),
+        }, format="multipart")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(res.data["columns"]), 10)
+        self.assertEqual(res.data["columns"][0]["header"], "اسم المنتج")
+        self.assertEqual(res.data["total_rows"], 2)
+        self.assertEqual(len(res.data["sample_rows"]), 2)
+
+    def test_upload_rejects_non_xlsx(self):
+        res = self.client.post("/api/import_export/upload/", {
+            "entity": "products",
+            "file": SimpleUploadedFile("test.txt", b"hello",
+                                       content_type="text/plain"),
+        }, format="multipart")
+        self.assertEqual(res.status_code, 400)
+
+    def test_upload_rejects_unknown_entity(self):
+        res = self.client.post("/api/import_export/upload/", {
+            "entity": "nope",
+            "file": xlsx_file(["a"], [["x"]]),
+        }, format="multipart")
+        self.assertEqual(res.status_code, 400)
+
+
+class ProductsImportTests(ImportExportTestBase):
+    def test_ten_columns_map_five_extra_ignored(self):
+        """ملف من 10 أعمدة — نطابق 5 فقط والباقي يُتجاهل تمامًا."""
+        mapping = {"name": 0, "sku": 1, "category": 2, "sale_price": 5,
+                   "purchase_price": 4}
+        res = self.upload("products", PRODUCT_HEADERS_10, [
+            ["قلم", "P001", "قرطاسية", "قطعة", 2, 5, 14, "BAR1", 10, "تجاهلني"],
+            ["دفتر", "P002", "قرطاسية", "قطعة", 3, 7, 14, "BAR2", 5, "تجاهلني"],
+        ], mapping)
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["created"], 2)
+        self.assertEqual(res.data["skipped"], 0)
+        self.assertEqual(res.data["errors"], [])
+        pen = Product.objects.get(company=self.company, sku="P001")
+        self.assertEqual(pen.name, "قلم")
+        self.assertEqual(str(pen.sale_price), "5.00")
+        self.assertEqual(str(pen.purchase_price), "2.00")
+        self.assertEqual(pen.unit, "قطعة")  # افتراضي — العمود 3 لم يُطابَق
+        self.assertIsNone(pen.barcode)  # العمود 7 لم يُطابَق
+        self.assertEqual(pen.tax_rate, 0)  # العمود 6 لم يُطابَق
+        self.assertTrue(Category.objects.filter(
+            company=self.company, name="قرطاسية").exists())
+
+    def test_required_field_missing_row_reported_others_import(self):
+        mapping = {"name": 0, "sku": 1, "sale_price": 2}
+        res = self.upload("products", ["الاسم", "الكود", "السعر"], [
+            ["قلم", "P001", 5],
+            ["دفتر", "", 7],  # صف Excel رقم 3 — بلا كود
+            ["مسطرة", "P003", 4],
+        ], mapping)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data["created"], 2)
+        self.assertEqual(res.data["skipped"], 1)
+        self.assertEqual(len(res.data["errors"]), 1)
+        err = res.data["errors"][0]
+        self.assertEqual(err["row"], 3)
+        self.assertEqual(err["field"], "sku")
+        self.assertIn("مطلوب", err["message"])
+        self.assertTrue(Product.objects.filter(
+            company=self.company, sku="P003").exists())
+
+    def test_bad_decimal_row_rejected_with_row_number(self):
+        mapping = {"name": 0, "sku": 1, "sale_price": 2}
+        res = self.upload("products", ["الاسم", "الكود", "السعر"], [
+            ["قلم", "P001", "مش رقم"],  # صف Excel رقم 2
+            ["دفتر", "P002", 7],
+        ], mapping)
+        self.assertEqual(res.data["created"], 1)
+        self.assertEqual(res.data["skipped"], 1)
+        err = res.data["errors"][0]
+        self.assertEqual(err["row"], 2)
+        self.assertEqual(err["field"], "sale_price")
+
+    def test_duplicate_sku_in_file_and_in_db(self):
+        mapping = {"name": 0, "sku": 1}
+        Product.objects.create(company=self.company, name="قديم", sku="P009")
+        res = self.upload("products", ["الاسم", "الكود"], [
+            ["جديد", "P009"],  # موجود في قاعدة البيانات — صف 2
+            ["أول", "P010"],  # صف 3
+            ["ثانٍ", "P010"],  # مكرر داخل الملف — صف 4
+        ], mapping)
+        self.assertEqual(res.data["created"], 1)
+        self.assertEqual(res.data["skipped"], 2)
+        self.assertEqual([e["row"] for e in res.data["errors"]], [2, 4])
+
+    def test_required_mapping_missing_is_400_before_import(self):
+        res = self.upload("products", ["الاسم", "الكود"], [
+            ["قلم", "P001"],
+        ], {"name": 0})  # بلا كود الصنف (مطلوب)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("كود الصنف", res.data["detail"])
+        self.assertEqual(Product.objects.filter(company=self.company).count(), 0)
+
+    def test_preview_creates_nothing(self):
+        mapping = {"name": 0, "sku": 1, "sale_price": 2}
+        res = self.preview("products", ["الاسم", "الكود", "السعر"], [
+            ["قلم", "P001", 5],
+            ["دفتر", "", 7],
+        ], mapping)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data["total_rows"], 2)
+        self.assertEqual(res.data["valid_rows"], 1)
+        self.assertEqual(res.data["invalid_rows"], 1)
+        self.assertEqual(len(res.data["preview"]), 1)
+        self.assertEqual(res.data["errors"][0]["row"], 3)
+        self.assertEqual(Product.objects.filter(company=self.company).count(), 0)
+
+
+class PartnersImportTests(ImportExportTestBase):
+    def test_customers_import(self):
+        mapping = {"name": 0, "phone": 1, "credit_limit": 2, "tax_number": 3}
+        res = self.upload("customers", ["الاسم", "الهاتف", "الائتمان", "ضريبي"], [
+            ["أحمد", "01001112222", 5000, "TAX1"],
+            ["محمد", "", 0, ""],
+        ], mapping)
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["created"], 2)
+        c = Customer.objects.get(company=self.company, name="أحمد")
+        self.assertEqual(c.phone, "01001112222")
+        self.assertEqual(str(c.credit_limit), "5000.00")
+
+    def test_suppliers_import(self):
+        res = self.upload("suppliers", ["الاسم", "الهاتف"], [
+            ["مورد 1", "0222333444"],
+        ], {"name": 0, "phone": 1})
+        self.assertEqual(res.data["created"], 1)
+
+
+class EmployeesImportTests(ImportExportTestBase):
+    def setUp(self):
+        super().setUp()
+        self.dept = Department.objects.create(
+            company=self.company, code="D1", name_ar="المبيعات",
+            branch=self.branch)
+        self.pos = JobPosition.objects.create(
+            company=self.company, code="J1", name_ar="مندوب مبيعات",
+            department=self.dept)
+
+    def test_employees_import_resolves_department_and_position(self):
+        mapping = {"code": 0, "full_name_ar": 1, "department": 2,
+                   "position": 3, "hire_date": 4, "basic_salary": 5}
+        res = self.upload("employees",
+                          ["الكود", "الاسم", "الإدارة", "المسمى", "التعيين", "الراتب"], [
+            ["E001", "أحمد علي", "المبيعات", "مندوب مبيعات", "2024-01-15", 8000],
+        ], mapping)
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["created"], 1)
+        emp = Employee.objects.get(company=self.company, code="E001")
+        self.assertEqual(emp.department, self.dept)
+        self.assertEqual(emp.position, self.pos)
+        self.assertEqual(str(emp.hire_date), "2024-01-15")
+
+    def test_unknown_department_is_row_error(self):
+        mapping = {"code": 0, "full_name_ar": 1, "department": 2,
+                   "hire_date": 3}
+        res = self.upload("employees", ["الكود", "الاسم", "الإدارة", "التعيين"], [
+            ["E001", "أحمد", "إدارة وهمية", "2024-01-15"],
+        ], mapping)
+        self.assertEqual(res.data["created"], 0)
+        self.assertEqual(res.data["errors"][0]["field"], "department")
+        self.assertIn("غير موجودة", res.data["errors"][0]["message"])
+
+    def test_duplicate_employee_code(self):
+        Employee.objects.create(
+            company=self.company, code="E001", full_name_ar="قديم",
+            hire_date="2023-01-01", branch=self.branch)
+        mapping = {"code": 0, "full_name_ar": 1, "hire_date": 2}
+        res = self.upload("employees", ["الكود", "الاسم", "التعيين"], [
+            ["E001", "جديد", "2024-01-01"],
+        ], mapping)
+        self.assertEqual(res.data["created"], 0)
+        self.assertEqual(res.data["errors"][0]["field"], "code")
+
+
+class ExportTemplateTests(ImportExportTestBase):
+    def test_export_products_readable_xlsx(self):
+        Product.objects.create(company=self.company, name="قلم", sku="P001",
+                               sale_price=5)
+        Product.objects.create(company=self.company, name="دفتر", sku="P002",
+                               sale_price=7)
+        res = self.client.get("/api/import_export/export/?entity=products")
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("spreadsheetml", res["Content-Type"])
+        rows = read_xlsx(res.content)
+        self.assertEqual(rows[0][0], "اسم المنتج")
+        self.assertEqual(rows[0][1], "كود الصنف")
+        names = [r[0] for r in rows[1:]]
+        self.assertEqual(sorted(names), ["دفتر", "قلم"])
+
+    def test_template_headers_only(self):
+        res = self.client.get("/api/import_export/template/?entity=customers")
+        self.assertEqual(res.status_code, 200)
+        rows = read_xlsx(res.content)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][0], "اسم العميل")
+        self.assertIn("حد الائتمان", rows[0])
+
+    def test_export_unknown_entity_400(self):
+        res = self.client.get("/api/import_export/export/?entity=nope")
+        self.assertEqual(res.status_code, 400)
+
+
+class PermissionsTests(ImportExportTestBase):
+    def test_viewer_cannot_import_but_can_export(self):
+        viewer = make_user(self.company, self.branch, "viewer1", "viewer",
+                           self.roles)
+        self.client.force_authenticate(user=viewer)
+        res = self.client.post("/api/import_export/upload/", {
+            "entity": "products",
+            "file": xlsx_file(["الاسم"], [["قلم"]]),
+        }, format="multipart")
+        self.assertEqual(res.status_code, 403)
+        res = self.client.get("/api/import_export/export/?entity=products")
+        self.assertEqual(res.status_code, 200)

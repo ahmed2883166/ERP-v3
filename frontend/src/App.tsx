@@ -102,6 +102,7 @@ import {
 } from "./pages/assets";
 import { AccrualsPage, PrepaidPage } from "./pages/accruals";
 import { CustodyPage } from "./pages/custody";
+import { ImportExportPage } from "./pages/import_export";
 import TreasuryPage from "./pages/Treasury";
 import TrialBalancePage from "./pages/TrialBalance";
 import UserPanelPage from "./pages/UserPanel";
@@ -378,6 +379,7 @@ export default function App() {
                 <Route path="/custody" element={<CustodyPage />} />
                 <Route path="/accruals" element={<AccrualsPage />} />
                 <Route path="/prepaid" element={<PrepaidPage />} />
+                <Route path="/import-export" element={<ImportExportPage />} />
                 <Route path="/partners" element={<PartnersPage />} />
                 <Route path="/services/contracts" element={<ContractsPage />} />
                 <Route path="/services/orders" element={<ServiceOrdersPage />} />

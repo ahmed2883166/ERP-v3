@@ -1,0 +1,493 @@
+"""استيراد وتصدير Excel — خدمات.
+
+المبدأ (على طريقة أودو): ملف Excel قد يحوي أعمدة أكثر مما يحتاجه المستخدم
+(مثلًا 10 أعمدة وهو يحتاج 5) — فيطابق كل حقل في النظام بعمود من الملف أو
+يتجاهله، والأعمدة غير المطابَقة تُتجاهل تمامًا ولا تؤثر في شيء.
+
+القواعد:
+- الاستيراد بيانات رئيسية فقط (منتجات، عملاء، موردون، موظفون) — لا استيراد
+  لأرصدة افتتاحية مخزنية ولا لحركات في v1.
+- كل صف يُتحقق منه وحده: الصف الصالح يُستورَد، والصف الفاسد يُتخطَّى
+  ويُدرَج في تقرير الأخطاء برقمه وسببه — ولا يفشل الملف كله بسبب صف واحد.
+- لا يُستورَد صف ناقص أو مخالف أبدًا؛ الإنشاء فقط للصفوف النظيفة.
+"""
+import io
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from openpyxl import Workbook, load_workbook
+
+from hr.models import Department, Employee, JobPosition
+from partners.models import Customer, Supplier
+from retail.models import Category, Product
+
+MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB
+MAX_ROWS = 5000
+
+_ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+
+# ---------------------------------------------------------------------------
+# تعريف الكيانات والحقول
+# kind: str | decimal | date
+# ---------------------------------------------------------------------------
+ENTITY_DEFS = {
+    "products": {
+        "label_ar": "المنتجات",
+        "fields": [
+            {"key": "name", "label_ar": "اسم المنتج", "required": True, "kind": "str"},
+            {"key": "sku", "label_ar": "كود الصنف", "required": True, "kind": "str"},
+            {"key": "category", "label_ar": "التصنيف", "required": False, "kind": "str"},
+            {"key": "unit", "label_ar": "الوحدة", "required": False, "kind": "str"},
+            {"key": "purchase_price", "label_ar": "سعر الشراء", "required": False, "kind": "decimal"},
+            {"key": "sale_price", "label_ar": "سعر البيع", "required": False, "kind": "decimal"},
+            {"key": "tax_rate", "label_ar": "نسبة الضريبة %", "required": False, "kind": "decimal"},
+            {"key": "barcode", "label_ar": "الباركود", "required": False, "kind": "str"},
+            {"key": "reorder_level", "label_ar": "حد إعادة الطلب", "required": False, "kind": "decimal"},
+        ],
+    },
+    "customers": {
+        "label_ar": "العملاء",
+        "fields": [
+            {"key": "name", "label_ar": "اسم العميل", "required": True, "kind": "str"},
+            {"key": "phone", "label_ar": "الهاتف", "required": False, "kind": "str"},
+            {"key": "email", "label_ar": "البريد الإلكتروني", "required": False, "kind": "str"},
+            {"key": "tax_number", "label_ar": "الرقم الضريبي", "required": False, "kind": "str"},
+            {"key": "credit_limit", "label_ar": "حد الائتمان", "required": False, "kind": "decimal"},
+            {"key": "opening_balance", "label_ar": "الرصيد الافتتاحي (مدين)", "required": False, "kind": "decimal"},
+        ],
+    },
+    "suppliers": {
+        "label_ar": "الموردون",
+        "fields": [
+            {"key": "name", "label_ar": "اسم المورد", "required": True, "kind": "str"},
+            {"key": "phone", "label_ar": "الهاتف", "required": False, "kind": "str"},
+            {"key": "email", "label_ar": "البريد الإلكتروني", "required": False, "kind": "str"},
+            {"key": "tax_number", "label_ar": "الرقم الضريبي", "required": False, "kind": "str"},
+            {"key": "opening_balance", "label_ar": "الرصيد الافتتاحي (دائن)", "required": False, "kind": "decimal"},
+        ],
+    },
+    "employees": {
+        "label_ar": "الموظفون",
+        "fields": [
+            {"key": "code", "label_ar": "كود الموظف", "required": True, "kind": "str"},
+            {"key": "full_name_ar", "label_ar": "اسم الموظف", "required": True, "kind": "str"},
+            {"key": "department", "label_ar": "الإدارة", "required": False, "kind": "str"},
+            {"key": "position", "label_ar": "المسمى الوظيفي", "required": False, "kind": "str"},
+            {"key": "phone", "label_ar": "الهاتف", "required": False, "kind": "str"},
+            {"key": "email", "label_ar": "البريد الإلكتروني", "required": False, "kind": "str"},
+            {"key": "hire_date", "label_ar": "تاريخ التعيين", "required": True, "kind": "date"},
+            {"key": "basic_salary", "label_ar": "الراتب الأساسي", "required": False, "kind": "decimal"},
+        ],
+    },
+}
+
+
+def entity_def(entity_key):
+    """تعريف كيان أو ValidationError إن كان المفتاح غير معروف."""
+    try:
+        return ENTITY_DEFS[entity_key]
+    except KeyError as exc:
+        raise ValidationError(f"الكيان «{entity_key}» غير معروف.") from exc
+
+
+def entities_list():
+    """قائمة الكيانات مع حقولها — للواجهة (شاشة المطابقة)."""
+    return [
+        {"key": key, "label_ar": defn["label_ar"], "fields": defn["fields"]}
+        for key, defn in ENTITY_DEFS.items()
+    ]
+
+
+# ---------------------------------------------------------------------------
+# قراءة ملف Excel
+# ---------------------------------------------------------------------------
+def _cell_text(value):
+    """نص خلية للعرض: تواريخ وأرقام بصيغة مقروءة."""
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        return value.strftime("%Y-%m-%d")
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
+def read_workbook(uploaded_file):
+    """يقرأ أول ورقة في ملف .xlsx.
+
+    يعيد (columns, rows): columns قائمة {index, header} من صف العناوين،
+    وrows قائمة {row_no, values} — row_no رقم الصف في ملف Excel نفسه
+    (العناوين صف 1، فأول صف بيانات رقمه 2). الصفوف الفارغة تمامًا تُتخطَّى.
+    """
+    name = getattr(uploaded_file, "name", "") or ""
+    if not name.lower().endswith(".xlsx"):
+        raise ValidationError("الملف يجب أن يكون بصيغة Excel (.xlsx).")
+    if getattr(uploaded_file, "size", 0) > MAX_FILE_SIZE:
+        raise ValidationError("حجم الملف يتجاوز الحد المسموح (10MB).")
+    try:
+        wb = load_workbook(uploaded_file, read_only=True, data_only=True)
+    except Exception as exc:
+        raise ValidationError("تعذّرت قراءة الملف — تأكد أنه ملف Excel صالح.") from exc
+    ws = wb.active
+    rows_iter = ws.iter_rows(values_only=True)
+    try:
+        header_row = next(rows_iter)
+    except StopIteration as exc:
+        raise ValidationError("الملف فارغ — لا توجد صفوف.") from exc
+    columns = [
+        {"index": i, "header": _cell_text(v) or f"عمود {i + 1}"}
+        for i, v in enumerate(header_row)
+    ]
+    rows = []
+    for excel_row_no, values in enumerate(rows_iter, start=2):
+        values = list(values)
+        if all(v is None or (isinstance(v, str) and not v.strip()) for v in values):
+            continue
+        rows.append({"row_no": excel_row_no, "values": values})
+        if len(rows) > MAX_ROWS:
+            raise ValidationError(
+                f"عدد الصفوف يتجاوز الحد المسموح ({MAX_ROWS} صف).")
+    if not columns:
+        raise ValidationError("الملف بلا أعمدة — صف العناوين فارغ.")
+    if not rows:
+        raise ValidationError("الملف بلا صفوف بيانات — يوجد صف العناوين فقط.")
+    return columns, rows
+
+
+def _validate_mapping(entity_key, mapping):
+    """مطابقة {حقل: رقم عمود} — كل حقل مطلوب بلا عمود = خطأ واضح قبل أي عمل."""
+    defn = entity_def(entity_key)
+    if not isinstance(mapping, dict):
+        raise ValidationError("المطابقة غير صالحة.")
+    missing = [
+        f["label_ar"] for f in defn["fields"]
+        if f["required"] and mapping.get(f["key"]) is None
+    ]
+    if missing:
+        raise ValidationError(
+            "الحقول المطلوبة التالية بلا عمود مطابَق: " + "، ".join(missing) + ".")
+    known = {f["key"] for f in defn["fields"]}
+    clean = {}
+    for field_key, col in mapping.items():
+        if field_key not in known or col is None:
+            continue
+        if not isinstance(col, int) or col < 0:
+            raise ValidationError(f"المطابقة غير صالحة للحقل «{field_key}».")
+        clean[field_key] = col
+    return clean
+
+
+# ---------------------------------------------------------------------------
+# تحويل القيم والتحقق من الصفوف
+# ---------------------------------------------------------------------------
+def _parse_str(value):
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "نعم" if value else "لا"
+    if isinstance(value, (datetime, date)):
+        return value.isoformat() if isinstance(value, date) else value.strftime("%Y-%m-%d")
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
+def _parse_decimal(value, label):
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, bool):
+        raise ValidationError(f"قيمة غير صالحة في «{label}» — أرقام فقط.")
+    if isinstance(value, (int, float)):
+        return Decimal(str(value))
+    text = str(value).strip().translate(_ARABIC_DIGITS)
+    text = text.replace(",", "").replace("٫", ".").replace("٬", "")
+    try:
+        return Decimal(text)
+    except InvalidOperation as exc:
+        raise ValidationError(f"قيمة غير صالحة في «{label}» — أرقام فقط.") from exc
+
+
+def _parse_date(value, label):
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    text = str(value).strip() if value is not None else ""
+    if not text:
+        return None
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    raise ValidationError(
+        f"تاريخ غير صالح في «{label}» — استخدم YYYY-MM-DD.")
+
+
+def _resolve_department(company, name, errors, row_no):
+    if not name:
+        return None
+    dept = Department.objects.filter(company=company, name_ar=name).first()
+    if dept is None:
+        errors.append({"row": row_no, "field": "department",
+                       "message": f"الإدارة «{name}» غير موجودة — أضفها أولًا."})
+    return dept
+
+
+def _resolve_position(company, name, errors, row_no):
+    if not name:
+        return None
+    pos = JobPosition.objects.filter(company=company, name_ar=name).first()
+    if pos is None:
+        errors.append({"row": row_no, "field": "position",
+                       "message": f"المسمى الوظيفي «{name}» غير موجود — أضفه أولًا."})
+    return pos
+
+
+def validate_rows(entity_key, company, mapping, rows):
+    """يتحقق من كل صف حسب المطابقة.
+
+    يعيد (clean_rows, errors): clean_rows قائمة {row_no, values} جاهزة
+    للإنشاء، وerrors قائمة {row, field, message} لكل صف مرفوض مع سببه.
+    الأعمدة غير المطابَقة لا تُقرأ أصلًا — فملف من 10 أعمدة بمطابقة 5
+    يُعامَل كأنه 5 أعمدة فقط.
+    """
+    defn = entity_def(entity_key)
+    fields = {f["key"]: f for f in defn["fields"]}
+    clean_mapping = _validate_mapping(entity_key, mapping)
+    clean_rows, errors = [], []
+    seen_unique = set()
+    unique_key = {"products": "sku", "employees": "code"}.get(entity_key)
+
+    for row in rows:
+        row_no, values = row["row_no"], row["values"]
+        parsed = {}
+        row_errors = []
+        for field_key, col in clean_mapping.items():
+            field = fields[field_key]
+            raw = values[col] if col < len(values) else None
+            try:
+                if field["kind"] == "decimal":
+                    parsed[field_key] = _parse_decimal(raw, field["label_ar"])
+                elif field["kind"] == "date":
+                    parsed[field_key] = _parse_date(raw, field["label_ar"])
+                else:
+                    parsed[field_key] = _parse_str(raw)
+            except ValidationError as exc:
+                row_errors.append({"row": row_no, "field": field_key,
+                                   "message": str(exc.messages[0])})
+        if row_errors:
+            errors.extend(row_errors)
+            continue
+        # الحقول المطلوبة الفارغة
+        for field_key, field in fields.items():
+            if not field["required"] or field_key not in clean_mapping:
+                continue
+            value = parsed.get(field_key)
+            if value is None or value == "":
+                row_errors.append({"row": row_no, "field": field_key,
+                                   "message": f"الحقل «{field['label_ar']}» مطلوب."})
+        if row_errors:
+            errors.extend(row_errors)
+            continue
+        # التكرار داخل الملف نفسه
+        if unique_key:
+            unique_val = parsed.get(unique_key)
+            if unique_val in seen_unique:
+                errors.append({"row": row_no, "field": unique_key,
+                               "message": f"القيمة «{unique_val}» مكررة في الملف."})
+                continue
+            seen_unique.add(unique_val)
+        # التكرار مع الموجود في قاعدة البيانات
+        if entity_key == "products":
+            if Product.objects.filter(company=company, sku=parsed["sku"]).exists():
+                errors.append({"row": row_no, "field": "sku",
+                               "message": f"كود الصنف «{parsed['sku']}» موجود مسبقًا."})
+                continue
+        if entity_key == "employees":
+            if Employee.objects.filter(company=company, code=parsed["code"]).exists():
+                errors.append({"row": row_no, "field": "code",
+                               "message": f"كود الموظف «{parsed['code']}» موجود مسبقًا."})
+                continue
+        # حلّ الروابط بالاسم
+        if entity_key == "employees":
+            dept = _resolve_department(company, parsed.get("department"), errors, row_no)
+            pos = _resolve_position(company, parsed.get("position"), errors, row_no)
+            if any(e["row"] == row_no for e in errors):
+                continue
+            parsed["department_obj"] = dept
+            parsed["position_obj"] = pos
+        clean_rows.append({"row_no": row_no, "values": parsed})
+    return clean_rows, errors
+
+
+# ---------------------------------------------------------------------------
+# الإنشاء
+# ---------------------------------------------------------------------------
+def _create_row(entity_key, company, values):
+    """ينشئ سجلًا واحدًا من صف نظيف — يُستدعى فقط بعد التحقق."""
+    if entity_key == "products":
+        category = None
+        if values.get("category"):
+            category, _ = Category.objects.get_or_create(
+                company=company, name=values["category"])
+        return Product.objects.create(
+            company=company, name=values["name"], sku=values["sku"],
+            category=category, unit=values.get("unit") or "قطعة",
+            purchase_price=values.get("purchase_price") or Decimal("0"),
+            sale_price=values.get("sale_price") or Decimal("0"),
+            tax_rate=values.get("tax_rate") or Decimal("0"),
+            barcode=values.get("barcode") or None,
+            reorder_level=values.get("reorder_level") or Decimal("0"),
+        )
+    if entity_key == "customers":
+        return Customer.objects.create(
+            company=company, name=values["name"],
+            phone=values.get("phone") or "", email=values.get("email") or "",
+            tax_number=values.get("tax_number") or "",
+            credit_limit=values.get("credit_limit") or Decimal("0"),
+            opening_balance=values.get("opening_balance") or Decimal("0"),
+        )
+    if entity_key == "suppliers":
+        return Supplier.objects.create(
+            company=company, name=values["name"],
+            phone=values.get("phone") or "", email=values.get("email") or "",
+            tax_number=values.get("tax_number") or "",
+            opening_balance=values.get("opening_balance") or Decimal("0"),
+        )
+    if entity_key == "employees":
+        branch = company.branches.filter(is_main=True).first()
+        return Employee.objects.create(
+            company=company, code=values["code"],
+            full_name_ar=values["full_name_ar"],
+            department=values.get("department_obj"),
+            position=values.get("position_obj"),
+            phone=values.get("phone") or "", email=values.get("email") or "",
+            hire_date=values["hire_date"],
+            basic_salary=values.get("basic_salary") or Decimal("0"),
+            branch=branch,
+        )
+    raise ValidationError(f"الكيان «{entity_key}» غير معروف.")
+
+
+def run_import(entity_key, company, mapping, rows):
+    """يستورد الصفوف النظيفة ويتخطى الفاسدة.
+
+    يعيد {created, skipped, errors}: created عدد ما أُنشئ، وskipped عدد
+    ما رُفض، وerrors قائمة الأخطاء (رقم الصف + الحقل + السبب بالعربية).
+    """
+    entity_def(entity_key)
+    clean_rows, errors = validate_rows(entity_key, company, mapping, rows)
+    created = 0
+    for row in clean_rows:
+        with transaction.atomic():
+            _create_row(entity_key, company, row["values"])
+        created += 1
+    return {"created": created, "skipped": len(rows) - created,
+            "errors": errors}
+
+
+def preview_import(entity_key, company, mapping, rows):
+    """معاينة قبل الاستيراد — تحقق كامل بلا إنشاء أي سجل.
+
+    يعيد {total_rows, valid_rows, invalid_rows, preview, errors}:
+    preview أول 10 صفوف صالحة بقيمها المطابَقة، وerrors أول 50 خطأ.
+    """
+    clean_rows, errors = validate_rows(entity_key, company, mapping, rows)
+    defn = entity_def(entity_key)
+    labels = {f["key"]: f["label_ar"] for f in defn["fields"]}
+    preview = []
+    for row in clean_rows[:10]:
+        preview.append({
+            "row_no": row["row_no"],
+            "values": {
+                labels[k]: _display_value(v)
+                for k, v in row["values"].items()
+                if not k.endswith("_obj")
+            },
+        })
+    return {
+        "total_rows": len(rows),
+        "valid_rows": len(clean_rows),
+        "invalid_rows": len(rows) - len(clean_rows),
+        "preview": preview,
+        "errors": errors[:50],
+    }
+
+
+def _display_value(value):
+    if value is None:
+        return ""
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return str(value)
+    return str(value)
+
+
+# ---------------------------------------------------------------------------
+# التصدير والقوالب
+# ---------------------------------------------------------------------------
+def _export_rows(entity_key, company):
+    """صفوف التصدير: (العناوين، صفوف القيم) — نفس حقول الاستيراد."""
+    defn = entity_def(entity_key)
+    headers = [f["label_ar"] for f in defn["fields"]]
+    rows = []
+    if entity_key == "products":
+        qs = Product.objects.filter(company=company).select_related("category")
+        for p in qs:
+            rows.append([p.name, p.sku, p.category.name if p.category else "",
+                         p.unit, p.purchase_price, p.sale_price, p.tax_rate,
+                         p.barcode or "", p.reorder_level])
+    elif entity_key == "customers":
+        for c in Customer.objects.filter(company=company):
+            rows.append([c.name, c.phone, c.email, c.tax_number,
+                         c.credit_limit, c.opening_balance])
+    elif entity_key == "suppliers":
+        for s in Supplier.objects.filter(company=company):
+            rows.append([s.name, s.phone, s.email, s.tax_number, s.opening_balance])
+    elif entity_key == "employees":
+        qs = Employee.objects.filter(company=company).select_related(
+            "department", "position")
+        for e in qs:
+            rows.append([e.code, e.full_name_ar,
+                         e.department.name_ar if e.department else "",
+                         e.position.name_ar if e.position else "",
+                         e.phone, e.email, e.hire_date, e.basic_salary])
+    return headers, rows
+
+
+def build_workbook(headers, rows):
+    """يبني ملف .xlsx في الذاكرة من عناوين وصفوف."""
+    wb = Workbook()
+    ws = wb.active
+    ws.append(headers)
+    for row in rows:
+        ws.append([_workbook_cell(v) for v in row])
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+def _workbook_cell(value):
+    if isinstance(value, Decimal):
+        return float(value)
+    return value
+
+
+def export_workbook(entity_key, company):
+    """ملف Excel ببيانات الكيان الحالية."""
+    headers, rows = _export_rows(entity_key, company)
+    return build_workbook(headers, rows)
+
+
+def template_workbook(entity_key):
+    """قالب فارغ: صف العناوين فقط — يُملأ ويُستورَد كما هو."""
+    defn = entity_def(entity_key)
+    headers = [f["label_ar"] for f in defn["fields"]]
+    return build_workbook(headers, [])

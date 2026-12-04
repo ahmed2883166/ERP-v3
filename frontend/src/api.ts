@@ -92,6 +92,46 @@ export async function apiDelete<T>(path: string): Promise<T> {
   return handle<T>(res);
 }
 
+/** رفع ملف (FormData) — بلا Content-Type ليتولى المتصفح الحد الفاصل. */
+export async function apiUploadForm<T>(path: string, form: FormData): Promise<T> {
+  const h: Record<string, string> = {};
+  const t = getToken();
+  if (t) h["Authorization"] = `Token ${t}`;
+  const res = await fetch(`${base()}${path}`, {
+    method: "POST",
+    headers: h,
+    body: form,
+  });
+  return handle<T>(res);
+}
+
+/** تنزيل ملف — يحفظه المتصفح بالاسم المعطى. */
+export async function apiDownload(path: string, filename: string): Promise<void> {
+  const h: Record<string, string> = {};
+  const t = getToken();
+  if (t) h["Authorization"] = `Token ${t}`;
+  const res = await fetch(`${base()}${path}`, { headers: h });
+  if (!res.ok) {
+    let msg = `خطأ ${res.status}`;
+    try {
+      const d = (await res.json()) as { detail?: string };
+      if (d && typeof d.detail === "string") msg = d.detail;
+    } catch {
+      /* تجاهل — الرسالة الافتراضية كافية */
+    }
+    throw new Error(msg);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 // ---------- Types ----------
 export interface User {
   id: number;
@@ -2147,4 +2187,76 @@ export const accrualsApi = {
   },
   runAmortization: (body: unknown) =>
     apiPost<AmortizationRunResult>("/accruals/amortization-runs/", body),
+};
+
+export interface ImportExportField {
+  key: string;
+  label_ar: string;
+  required: boolean;
+  kind: "str" | "decimal" | "date";
+}
+
+export interface ImportExportEntity {
+  key: string;
+  label_ar: string;
+  fields: ImportExportField[];
+}
+
+export interface ImportColumn {
+  index: number;
+  header: string;
+}
+
+export interface ImportRowError {
+  row: number;
+  field: string;
+  message: string;
+}
+
+export interface ImportPreview {
+  total_rows: number;
+  valid_rows: number;
+  invalid_rows: number;
+  preview: { row_no: number; values: Record<string, string> }[];
+  errors: ImportRowError[];
+}
+
+export interface ImportResult {
+  created: number;
+  skipped: number;
+  errors: ImportRowError[];
+}
+
+export const importExportApi = {
+  entities: () =>
+    apiGet<{ entities: ImportExportEntity[] }>("/import_export/entities/"),
+  upload: (entity: string, file: File) => {
+    const form = new FormData();
+    form.append("entity", entity);
+    form.append("file", file);
+    return apiUploadForm<{
+      entity: string;
+      columns: ImportColumn[];
+      total_rows: number;
+      sample_rows: { row_no: number; values: unknown[] }[];
+    }>("/import_export/upload/", form);
+  },
+  preview: (entity: string, file: File, mapping: Record<string, number>) => {
+    const form = new FormData();
+    form.append("entity", entity);
+    form.append("file", file);
+    form.append("mapping", JSON.stringify(mapping));
+    return apiUploadForm<ImportPreview>("/import_export/preview/", form);
+  },
+  run: (entity: string, file: File, mapping: Record<string, number>) => {
+    const form = new FormData();
+    form.append("entity", entity);
+    form.append("file", file);
+    form.append("mapping", JSON.stringify(mapping));
+    return apiUploadForm<ImportResult>("/import_export/import/", form);
+  },
+  export: (entity: string) =>
+    apiDownload(`/import_export/export/?entity=${entity}`, `${entity}-export.xlsx`),
+  template: (entity: string) =>
+    apiDownload(`/import_export/template/?entity=${entity}`, `${entity}-template.xlsx`),
 };

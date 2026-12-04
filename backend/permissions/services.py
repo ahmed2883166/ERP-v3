@@ -27,6 +27,8 @@ PER_MODULE_ACTIONS = {
     "medical": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "contracting": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "assets": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
+    "custody": ["view", "create", "edit", "delete", "post", "reverse"],
+    "accruals": ["view", "create", "edit", "delete", "post", "reverse"],
     "permissions": ["view", "create", "edit", "delete", "manage"],
 }
 DEFAULT_ACTIONS = ["view", "create", "edit", "delete"]
@@ -60,6 +62,10 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("contracting", "reverse"), ("contracting", "approve"),
         ("assets", "view"), ("assets", "create"), ("assets", "edit"),
         ("assets", "post"), ("assets", "reverse"), ("assets", "approve"),
+        ("custody", "view"), ("custody", "create"), ("custody", "edit"),
+        ("custody", "post"), ("custody", "reverse"),
+        ("accruals", "view"), ("accruals", "create"), ("accruals", "edit"),
+        ("accruals", "post"), ("accruals", "reverse"),
         ("medical", "view"), ("medical", "create"), ("medical", "edit"),
         ("medical", "post"), ("medical", "reverse"), ("medical", "approve"),
         ("reports", "view"),

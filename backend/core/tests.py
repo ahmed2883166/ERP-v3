@@ -30,11 +30,12 @@ class SetupFlowTests(TestCase):
         fy = FiscalYear.objects.get(company=company)
         self.assertEqual(fy.periods.count(), 12)
 
-        # دليل الحسابات الافتراضي (34 حسابًا — 17 + 6 حسابات مرتبات من المرحلة 3
+        # دليل الحسابات الافتراضي (36 حسابًا — 17 + 6 حسابات مرتبات من المرحلة 3
         # + 4 حسابات مقاولات من المرحلة 4: 1310/2300/4300/6300
         # + 5 حسابات أصول ثابتة من المرحلة 5: 1400/1410/6400/4210/6401
-        # + 2 حسابا قطاع طبي من المرحلة 6: 1120/4310)
-        self.assertEqual(ChartOfAccount.objects.filter(company=company).count(), 34)
+        # + 2 حسابا قطاع طبي من المرحلة 6: 1120/4310
+        # + 2 حسابا العهد والاستحقاق: 1160/2120)
+        self.assertEqual(ChartOfAccount.objects.filter(company=company).count(), 36)
 
         # موديولات النواة مفعّلة
         core_codes = set(
@@ -47,6 +48,8 @@ class SetupFlowTests(TestCase):
         self.assertTrue(core_codes <= active, f"النواة غير مفعّلة بالكامل: {core_codes - active}")
         self.assertIn("permissions", active)
         self.assertIn("hr", active)  # الموارد البشرية من النواة (المرحلة 3)
+        self.assertIn("custody", active)  # العهد من النواة
+        self.assertIn("accruals", active)  # المستحق والمقدم من النواة
 
         # موديولات الأنشطة المختارة مفعّلة — بما فيها المطعم (المثال)
         self.assertIn("retail", active)

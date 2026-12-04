@@ -1,0 +1,285 @@
+"""خدمات العهد — صرف العهدة وتسويتها وعكسها، كلها بقيود مرحّلة.
+
+قاعدة التسوية (موثقة هنا لأنها حكم محاسبي، لا مجرد كود):
+- المتبقي B = مبلغ العهدة − ما غطّته التسويات المرحّلة.
+- سطور المصروفات E + المرتجع النقدي R: الجزء المغطى من المصروفات =
+  min(E, B − R)، وما زاد عنه مستحق للموظف (حساب 2200).
+- يُرفض المرتجع إن تجاوز المتبقي (R > B)، وتُرفض التسوية الفارغة
+  (E = 0 و R = 0)، وتُرفض تسوية عهدة مغلقة.
+- القيدان: قيد مصروفات (مدين المصروفات / دائن 1160 بالمغطى +
+  دائن 2200 بالمستحق للموظف) + حركة خزينة مرتجع (مدين الخزينة /
+  دائن 1160) إن وُجد مرتجع. العكس بقيد عكسي لا بحذف.
+"""
+from decimal import Decimal
+
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.utils import timezone
+
+from accounting.models import JournalEntry
+from accounting.services import (
+    get_account, get_or_create_account, post_journal, reverse_journal,
+)
+from treasury.models import TreasuryAccount, TreasuryTransaction
+from treasury.services import post_treasury_transaction
+
+from .models import Custody, CustodySettlement, CustodySettlementLine
+
+ZERO = Decimal("0")
+
+
+def _money(value) -> Decimal:
+    try:
+        return Decimal(str(value))
+    except Exception as exc:
+        raise ValidationError("المبلغ غير صحيح.") from exc
+
+
+def _validate_treasury_account(company, treasury_account):
+    if treasury_account is None:
+        raise ValidationError("حساب الخزينة مطلوب.")
+    if treasury_account.company_id != company.pk:
+        raise ValidationError("حساب الخزينة لا يتبع الشركة.")
+    if not treasury_account.is_active:
+        raise ValidationError("حساب الخزينة غير نشط.")
+
+
+def _validate_expense_account(company, account):
+    if account is None:
+        raise ValidationError("حساب المصروف مطلوب.")
+    if account.company_id != company.pk:
+        raise ValidationError("حساب المصروف لا يتبع الشركة.")
+    if account.kind != "expense":
+        raise ValidationError(
+            f"الحساب {account.code} ليس حساب مصروف — اختر حساب مصروفات (6xxx).")
+
+
+@transaction.atomic
+def issue_custody(*, company, employee, amount, purpose, treasury_account,
+                  issue_date, created_by=None) -> Custody:
+    """صرف عهدة: مدين 1160 / دائن حساب الخزينة — عبر حركة صرف خزينة.
+
+    يُرفض صرف عهدة ثانية للموظف نفسه ما دامت له عهدة مفتوحة أو مسددة جزئيًا.
+    """
+    amount = _money(amount)
+    if amount <= 0:
+        raise ValidationError("مبلغ العهدة يجب أن يكون أكبر من صفر.")
+    if not purpose or not str(purpose).strip():
+        raise ValidationError("الغرض من العهدة مطلوب.")
+    if employee is None or employee.company_id != company.pk:
+        raise ValidationError("الموظف غير موجود في هذه الشركة.")
+    _validate_treasury_account(company, treasury_account)
+    if Custody.objects.filter(
+            company=company, employee=employee,
+            status__in=[Custody.Status.OPEN,
+                        Custody.Status.PARTIALLY_SETTLED]).exists():
+        raise ValidationError(
+            f"للموظف {employee.full_name_ar} عهدة مفتوحة بالفعل — "
+            "سوِّها أو أغلقها قبل صرف عهدة جديدة.")
+
+    custody_account = get_or_create_account(company, "1160")
+    txn = post_treasury_transaction(
+        company=company,
+        treasury_account=treasury_account,
+        kind=TreasuryTransaction.Kind.PAYMENT,
+        amount=amount,
+        transaction_date=issue_date,
+        description=f"صرف عهدة — {employee.full_name_ar}: {purpose}",
+        counterpart_account=custody_account,
+        created_by=created_by,
+    )
+    custody = Custody.objects.create(
+        company=company, employee=employee, amount=amount,
+        purpose=str(purpose).strip(), issue_date=issue_date,
+        treasury_account=treasury_account,
+        issue_transaction=txn, issue_journal=txn.journal_entry,
+        created_by=created_by,
+    )
+    return custody
+
+
+@transaction.atomic
+def settle_custody(custody, *, lines, returned_amount=ZERO,
+                   treasury_account=None, settlement_date=None,
+                   created_by=None) -> CustodySettlement:
+    """تسوية عهدة بسطور مصروفات موثقة و/أو مرتجع نقدي.
+
+    lines: قائمة dicts فيها expense_account (كائن) وamount وreceipt_ref.
+    """
+    locked = Custody.objects.select_for_update().get(pk=custody.pk)
+    if locked.status == Custody.Status.CLOSED:
+        raise ValidationError("لا يمكن تسوية عهدة مغلقة.")
+    settlement_date = settlement_date or timezone.now().date()
+    returned = _money(returned_amount or ZERO)
+    if returned < 0:
+        raise ValidationError("المبلغ المرتجع لا يمكن أن يكون سالبًا.")
+    if returned > 0:
+        _validate_treasury_account(locked.company, treasury_account)
+
+    parsed_lines = []
+    total_expenses = ZERO
+    for raw in lines or []:
+        account = raw.get("expense_account")
+        _validate_expense_account(locked.company, account)
+        amount = _money(raw.get("amount"))
+        if amount <= 0:
+            raise ValidationError("مبلغ سطر المصروف يجب أن يكون أكبر من صفر.")
+        receipt_ref = (raw.get("receipt_ref") or "").strip()
+        if not receipt_ref:
+            raise ValidationError(
+                "مرجع الإيصال / البيان مطلوب لكل سطر مصروف — به يُوثَّق الصرف.")
+        parsed_lines.append((account, amount, receipt_ref))
+        total_expenses += amount
+    if total_expenses == 0 and returned == 0:
+        raise ValidationError("التسوية فارغة — أدخل سطور مصروفات أو مبلغًا مرتجعًا.")
+
+    remaining = locked.remaining_balance
+    if returned > remaining:
+        raise ValidationError(
+            f"المبلغ المرتجع ({returned}) يتجاوز المتبقي من العهدة ({remaining}).")
+    covered = min(total_expenses, remaining - returned)
+    payable = total_expenses - covered
+
+    expense_journal = None
+    if total_expenses > 0:
+        journal_lines = [
+            {"account": account, "debit": amount, "credit": ZERO,
+             "description": receipt_ref}
+            for account, amount, receipt_ref in parsed_lines
+        ]
+        if covered > 0:
+            journal_lines.append({
+                "account": get_or_create_account(locked.company, "1160"),
+                "debit": ZERO, "credit": covered,
+                "description": f"تسوية عهدة {locked.employee.full_name_ar}",
+            })
+        if payable > 0:
+            journal_lines.append({
+                "account": get_or_create_account(locked.company, "2200"),
+                "debit": ZERO, "credit": payable,
+                "description": f"مستحق للموظف {locked.employee.full_name_ar} — "
+                               "مصروفات موثقة زادت عن العهدة",
+            })
+        expense_journal = post_journal(
+            company=locked.company,
+            entry_date=settlement_date,
+            description=f"تسوية عهدة {locked.employee.full_name_ar} — {locked.purpose}",
+            lines=journal_lines,
+            source_type="custody_settlement",
+            source_id=str(locked.pk),
+            created_by=created_by,
+        )
+
+    return_txn = None
+    if returned > 0:
+        return_txn = post_treasury_transaction(
+            company=locked.company,
+            treasury_account=treasury_account,
+            kind=TreasuryTransaction.Kind.RECEIPT,
+            amount=returned,
+            transaction_date=settlement_date,
+            description=f"مرتجع نقدي من عهدة {locked.employee.full_name_ar}",
+            counterpart_account=get_or_create_account(locked.company, "1160"),
+            created_by=created_by,
+        )
+
+    settlement = CustodySettlement.objects.create(
+        custody=locked, company=locked.company,
+        settlement_date=settlement_date,
+        covered_expense=covered, payable_amount=payable,
+        returned_amount=returned,
+        treasury_account=treasury_account if returned > 0 else None,
+        expense_journal=expense_journal,
+        return_transaction=return_txn,
+        created_by=created_by,
+    )
+    CustodySettlementLine.objects.bulk_create([
+        CustodySettlementLine(
+            settlement=settlement, expense_account=account, amount=amount,
+            receipt_ref=receipt_ref)
+        for account, amount, receipt_ref in parsed_lines
+    ])
+
+    new_remaining = remaining - covered - returned
+    locked.status = (Custody.Status.CLOSED if new_remaining == 0
+                     else Custody.Status.PARTIALLY_SETTLED)
+    locked.save(update_fields=["status"])
+    return settlement
+
+
+@transaction.atomic
+def reverse_settlement(settlement_id, *, actor=None) -> CustodySettlement:
+    """عكس تسوية عهدة بقيد عكسي (لا حذف): قيد المصروفات يُعكس، والمرتجع
+    يُعكس بحركة خزينة مقابلة (صرف). تُستعاد حالة العهدة كما كانت."""
+    settlement = CustodySettlement.objects.select_for_update(
+        of=("self",)).select_related(
+        "custody", "company", "expense_journal",
+        "return_transaction", "return_transaction__journal_entry",
+    ).get(pk=settlement_id)
+    if settlement.status != CustodySettlement.Status.POSTED:
+        raise ValidationError("هذه التسوية معكوسة بالفعل.")
+    custody = Custody.objects.select_for_update().get(pk=settlement.custody_id)
+
+    if settlement.expense_journal is not None:
+        if settlement.expense_journal.status != JournalEntry.Status.POSTED:
+            raise ValidationError("قيد مصروفات التسوية ليس مرحّلًا؛ راجع المستندات.")
+        reverse_journal(settlement.expense_journal, created_by=actor)
+
+    reversal_txn = None
+    if settlement.return_transaction is not None:
+        ret = settlement.return_transaction
+        if ret.journal_entry is None or ret.journal_entry.status != JournalEntry.Status.POSTED:
+            raise ValidationError("حركة مرتجع التسوية بلا قيد مرحّل؛ راجع المستندات.")
+        reversal_txn = post_treasury_transaction(
+            company=settlement.company,
+            treasury_account=ret.treasury_account,
+            kind=TreasuryTransaction.Kind.PAYMENT,
+            amount=ret.amount,
+            transaction_date=timezone.now().date(),
+            description=f"عكس مرتجع تسوية عهدة {custody.employee.full_name_ar}",
+            counterpart_account=get_or_create_account(settlement.company, "1160"),
+            created_by=actor,
+        )
+
+    settlement.status = CustodySettlement.Status.REVERSED
+    settlement.reversal_transaction = reversal_txn
+    settlement.save(update_fields=["status", "reversal_transaction"])
+
+    # إعادة حساب حالة العهدة من التسويات المرحّلة المتبقية.
+    if custody.covered_amount >= custody.amount:
+        custody.status = Custody.Status.CLOSED
+    elif custody.settlements.filter(
+            status=CustodySettlement.Status.POSTED).exists():
+        custody.status = Custody.Status.PARTIALLY_SETTLED
+    else:
+        custody.status = Custody.Status.OPEN
+    custody.save(update_fields=["status"])
+    return settlement
+
+
+@transaction.atomic
+def reverse_issue(custody_id, *, actor=None):
+    """عكس صرف عهدة لم تُسوَّ بعد: حركة خزينة مقابلة (قبض) تعيد المبلغ
+    للخزينة، ثم يُحذف سجل العهدة نفسه (قيده معكوس لا محذوف)."""
+    custody = Custody.objects.select_for_update().get(pk=custody_id)
+    if custody.status != Custody.Status.OPEN:
+        raise ValidationError("لا يمكن عكس صرف عهدة بدأت تسويتها.")
+    if custody.settlements.exists():
+        raise ValidationError("للعهدة تسويات — اعكس التسويات أولًا.")
+    txn = custody.issue_transaction
+    if txn is None or txn.journal_entry is None:
+        raise ValidationError("العهدة بلا حركة صرف مرحّلة؛ راجع المستندات.")
+    if txn.journal_entry.status != JournalEntry.Status.POSTED:
+        raise ValidationError("قيد صرف العهدة ليس مرحّلًا؛ راجع المستندات.")
+    post_treasury_transaction(
+        company=custody.company,
+        treasury_account=txn.treasury_account,
+        kind=TreasuryTransaction.Kind.RECEIPT,
+        amount=txn.amount,
+        transaction_date=timezone.now().date(),
+        description=f"عكس صرف عهدة {custody.employee.full_name_ar}",
+        counterpart_account=get_or_create_account(custody.company, "1160"),
+        created_by=actor,
+    )
+    custody.delete()
+    return True

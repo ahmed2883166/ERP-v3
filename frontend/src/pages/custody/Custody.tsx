@@ -1,0 +1,414 @@
+import { useState, type FormEvent } from "react";
+import {
+  apiGet,
+  companyIdOf,
+  custodyApi,
+  fmtMoney,
+  hrApi,
+  type Account,
+  type Custody,
+  type Employee,
+  type TreasuryAccount,
+} from "../../api";
+import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+
+const STATUS_LABELS: Record<string, string> = {
+  OPEN: "مفتوحة",
+  PARTIALLY_SETTLED: "مُسواة جزئيًا",
+  CLOSED: "مغلقة",
+};
+
+function today(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+interface SettleLineDraft {
+  expense_account: string;
+  amount: string;
+  receipt_ref: string;
+  note: string;
+}
+
+export default function CustodyPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("custody:create");
+  const canPost = hasPerm("custody:post");
+  const canReverse = hasPerm("custody:reverse");
+  const companyId = companyIdOf(user);
+
+  const [filterStatus, setFilterStatus] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const [employee, setEmployee] = useState("");
+  const [amount, setAmount] = useState("");
+  const [purpose, setPurpose] = useState("");
+  const [treasuryAccount, setTreasuryAccount] = useState("");
+  const [issueDate, setIssueDate] = useState(today());
+
+  const [settleId, setSettleId] = useState<number | null>(null);
+  const [settleLines, setSettleLines] = useState<SettleLineDraft[]>([
+    { expense_account: "", amount: "", receipt_ref: "", note: "" },
+  ]);
+  const [returnedAmount, setReturnedAmount] = useState("0");
+  const [settlementDate, setSettlementDate] = useState(today());
+  const [settling, setSettling] = useState(false);
+
+  const employees = useLoad<Employee[]>(
+    () => hrApi.employees.list(companyId ?? 0),
+    [companyId],
+  );
+  const treasuryAccounts = useLoad<TreasuryAccount[]>(
+    () => apiGet<TreasuryAccount[]>(`/treasury/accounts/?company=${companyId}`),
+    [companyId],
+  );
+  const glAccounts = useLoad<Account[]>(
+    () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
+    [companyId],
+  );
+  const custodies = useLoad<Custody[]>(
+    () =>
+      custodyApi.custodies.list(companyId ?? 0, {
+        status: filterStatus || undefined,
+      }),
+    [companyId, filterStatus],
+  );
+
+  const expenseAccounts = (glAccounts.data ?? []).filter(
+    (a) => a.kind === "expense",
+  );
+
+  const refresh = async () => {
+    custodies.setData(
+      await custodyApi.custodies.list(companyId ?? 0, {
+        status: filterStatus || undefined,
+      }),
+    );
+  };
+
+  const submitIssue = async (e: FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    setSuccess(null);
+    setSaving(true);
+    try {
+      await custodyApi.custodies.create({
+        employee: Number(employee),
+        amount,
+        purpose,
+        treasury_account: Number(treasuryAccount),
+        issue_date: issueDate,
+      });
+      setSuccess("تم صرف العهدة (مدين 1160 / دائن الخزينة).");
+      setEmployee("");
+      setAmount("");
+      setPurpose("");
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذر صرف العهدة");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const submitSettle = async (e: FormEvent) => {
+    e.preventDefault();
+    if (settleId === null) return;
+    const target = custodies.data?.find((c) => c.id === settleId);
+    if (!target) return;
+    setFormError(null);
+    setSuccess(null);
+    setSettling(true);
+    try {
+      const data = await custodyApi.custodies.settle(settleId, {
+        lines: settleLines.map((l) => ({
+          expense_account: Number(l.expense_account),
+          amount: l.amount,
+          receipt_ref: l.receipt_ref,
+          note: l.note || undefined,
+        })),
+        returned_amount: returnedAmount,
+        // المرتجع يعود لحساب الخزينة الذي صُرفت منه العهدة أصلًا
+        // (أو الحساب المختار في نموذج الصرف إن غيّره المستخدم).
+        treasury_account: Number(treasuryAccount || target.treasury_account),
+        settlement_date: settlementDate,
+      });
+      setSuccess(
+        `تمت التسوية — المغطى ${fmtMoney(Number(data.covered_expense))}` +
+          (Number(data.payable_amount) > 0
+            ? `، والمستحق للموظف ${fmtMoney(Number(data.payable_amount))} (دائن 2200).`
+            : "."),
+      );
+      setSettleId(null);
+      setSettleLines([{ expense_account: "", amount: "", receipt_ref: "", note: "" }]);
+      setReturnedAmount("0");
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذرت التسوية");
+    } finally {
+      setSettling(false);
+    }
+  };
+
+  const reverseIssue = async (id: number) => {
+    if (!window.confirm("عكس صرف العهدة؟ سيُعاد المبلغ للخزينة بقيد عكسي.")) return;
+    setFormError(null);
+    try {
+      await custodyApi.custodies.reverseIssue(id);
+      setSuccess("تم عكس صرف العهدة.");
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذر عكس الصرف");
+    }
+  };
+
+  const reverseSettlement = async (id: number) => {
+    if (!window.confirm("عكس هذه التسوية؟ ستُعاد العهدة كما كانت.")) return;
+    setFormError(null);
+    try {
+      await custodyApi.settlements.reverse(id);
+      setSuccess("تم عكس التسوية.");
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذر عكس التسوية");
+    }
+  };
+
+  const settleTarget = custodies.data?.find((c) => c.id === settleId);
+
+  if (custodies.loading || employees.loading) return <Loading />;
+  return (
+    <div>
+      <PageHeader
+        title="العهد"
+        subtitle="صرف عهدة لموظف (1160) وتسويتها بإيصالات مصروفات — والزائد عن العهدة مستحق للموظف (2200)"
+      />
+      <ErrorBox message={formError} />
+      {success && <div className="alert-success">{success}</div>}
+
+      {canCreate && (
+        <Card title="صرف عهدة جديدة">
+          <form onSubmit={submitIssue} className="form-grid">
+            <label>
+              الموظف
+              <select value={employee} onChange={(e) => setEmployee(e.target.value)} required>
+                <option value="">اختر موظفًا…</option>
+                {(employees.data ?? []).map((emp) => (
+                  <option key={emp.id} value={emp.id}>
+                    {emp.full_name_ar} ({emp.code})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              المبلغ
+              <input type="number" min="0" step="0.01" value={amount}
+                onChange={(e) => setAmount(e.target.value)} required />
+            </label>
+            <label>
+              الغرض
+              <input type="text" value={purpose}
+                onChange={(e) => setPurpose(e.target.value)} required />
+            </label>
+            <label>
+              من حساب الخزينة
+              <select value={treasuryAccount} onChange={(e) => setTreasuryAccount(e.target.value)} required>
+                <option value="">اختر…</option>
+                {(treasuryAccounts.data ?? []).map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name} — {fmtMoney(t.current_balance)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              تاريخ الصرف
+              <input type="date" value={issueDate}
+                onChange={(e) => setIssueDate(e.target.value)} required />
+            </label>
+            <button type="submit" className="btn-primary" disabled={saving}>
+              {saving ? "جارٍ الصرف…" : "صرف العهدة"}
+            </button>
+          </form>
+        </Card>
+      )}
+
+      <Card title="العهد">
+        <div className="filters">
+          <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
+            <option value="">كل الحالات</option>
+            {Object.entries(STATUS_LABELS).map(([k, v]) => (
+              <option key={k} value={k}>{v}</option>
+            ))}
+          </select>
+        </div>
+        <table className="table">
+          <thead>
+            <tr>
+              <th>الموظف</th>
+              <th>الغرض</th>
+              <th>المبلغ</th>
+              <th>المتبقي</th>
+              <th>المستحق للموظف</th>
+              <th>الحالة</th>
+              <th>التاريخ</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {(custodies.data ?? []).map((c) => (
+              <tr key={c.id}>
+                <td>{c.employee_name}</td>
+                <td>{c.purpose}</td>
+                <td>{fmtMoney(c.amount)}</td>
+                <td>{fmtMoney(c.remaining_balance)}</td>
+                <td>{fmtMoney(c.payable_to_employee)}</td>
+                <td>{STATUS_LABELS[c.status] ?? c.status}</td>
+                <td>{c.issue_date}</td>
+                <td>
+                  {canPost && c.status !== "CLOSED" && (
+                    <button className="btn-small" onClick={() => setSettleId(c.id)}>
+                      تسوية
+                    </button>
+                  )}{" "}
+                  {canReverse && c.status === "OPEN" && c.settlements.length === 0 && (
+                    <button className="btn-small btn-danger" onClick={() => reverseIssue(c.id)}>
+                      عكس الصرف
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {(custodies.data ?? []).length === 0 && <p className="muted">لا توجد عهد بعد.</p>}
+      </Card>
+
+      {settleTarget && (
+        <Card title={`تسوية عهدة ${settleTarget.employee_name} — المتبقي ${fmtMoney(settleTarget.remaining_balance)}`}>
+          <form onSubmit={submitSettle}>
+            {settleLines.map((line, i) => (
+              <div key={i} className="form-grid">
+                <label>
+                  حساب المصروف
+                  <select
+                    value={line.expense_account}
+                    onChange={(e) => {
+                      const next = [...settleLines];
+                      next[i].expense_account = e.target.value;
+                      setSettleLines(next);
+                    }}
+                    required
+                  >
+                    <option value="">اختر…</option>
+                    {expenseAccounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.code} — {a.name_ar}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  المبلغ
+                  <input type="number" min="0" step="0.01" value={line.amount}
+                    onChange={(e) => {
+                      const next = [...settleLines];
+                      next[i].amount = e.target.value;
+                      setSettleLines(next);
+                    }}
+                    required />
+                </label>
+                <label>
+                  مرجع الإيصال
+                  <input type="text" value={line.receipt_ref}
+                    onChange={(e) => {
+                      const next = [...settleLines];
+                      next[i].receipt_ref = e.target.value;
+                      setSettleLines(next);
+                    }}
+                    required />
+                </label>
+                <label>
+                  ملاحظة
+                  <input type="text" value={line.note}
+                    onChange={(e) => {
+                      const next = [...settleLines];
+                      next[i].note = e.target.value;
+                      setSettleLines(next);
+                    }} />
+                </label>
+              </div>
+            ))}
+            <button
+              type="button"
+              className="btn-small"
+              onClick={() =>
+                setSettleLines([...settleLines, { expense_account: "", amount: "", receipt_ref: "", note: "" }])
+              }
+            >
+              + سطر مصروف
+            </button>
+            <div className="form-grid">
+              <label>
+                المرتجع نقدًا (إلى الخزينة)
+                <input type="number" min="0" step="0.01" value={returnedAmount}
+                  onChange={(e) => setReturnedAmount(e.target.value)} />
+              </label>
+              <label>
+                تاريخ التسوية
+                <input type="date" value={settlementDate}
+                  onChange={(e) => setSettlementDate(e.target.value)} required />
+              </label>
+            </div>
+            <div className="form-actions">
+              <button type="submit" className="btn-primary" disabled={settling}>
+                {settling ? "جارٍ التسوية…" : "حفظ التسوية"}
+              </button>
+              <button type="button" className="btn-ghost" onClick={() => setSettleId(null)}>
+                إلغاء
+              </button>
+            </div>
+          </form>
+          {settleTarget.settlements.length > 0 && (
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>التاريخ</th>
+                  <th>المصروف</th>
+                  <th>المغطى</th>
+                  <th>المستحق</th>
+                  <th>المرتجع</th>
+                  <th>الحالة</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {settleTarget.settlements.map((s) => (
+                  <tr key={s.id}>
+                    <td>{s.settlement_date}</td>
+                    <td>{fmtMoney(s.total_expenses)}</td>
+                    <td>{fmtMoney(s.covered_expense)}</td>
+                    <td>{fmtMoney(s.payable_amount)}</td>
+                    <td>{fmtMoney(s.returned_amount)}</td>
+                    <td>{s.status === "REVERSED" ? "معكوسة" : "مرحّلة"}</td>
+                    <td>
+                      {canReverse && s.status !== "REVERSED" && (
+                        <button className="btn-small btn-danger" onClick={() => reverseSettlement(s.id)}>
+                          عكس
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </Card>
+      )}
+    </div>
+  );
+}

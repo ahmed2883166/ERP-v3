@@ -1972,3 +1972,179 @@ export const medicalApi = {
       apiPost<InsuranceClaim>(`/medical/insurance-claims/${id}/decide/`, body),
   },
 };
+
+export interface CustodySettlementLine {
+  id: number;
+  settlement: number;
+  expense_account: number;
+  expense_account_code?: string;
+  expense_account_name?: string;
+  amount: number;
+  receipt_ref: string;
+  note?: string;
+}
+
+export interface CustodySettlement {
+  id: number;
+  custody: number;
+  employee_name?: string;
+  settlement_date: string;
+  total_expenses: number;
+  covered_expense: number;
+  payable_amount: number;
+  returned_amount: number;
+  status: string;
+  lines: CustodySettlementLine[];
+}
+
+export interface Custody {
+  id: number;
+  company?: number;
+  employee: number;
+  employee_name?: string;
+  employee_code?: string;
+  amount: number;
+  purpose: string;
+  issue_date: string;
+  treasury_account: number;
+  treasury_account_name?: string;
+  status: string;
+  expense_journal?: number | null;
+  total_expensed: number;
+  total_returned: number;
+  payable_to_employee: number;
+  remaining_balance: number;
+  settlements: CustodySettlement[];
+}
+
+export interface AccrualPayment {
+  id: number;
+  accrual: number;
+  treasury_account: number;
+  amount: number;
+  payment_date: string;
+  status: string;
+}
+
+export interface Accrual {
+  id: number;
+  company?: number;
+  description: string;
+  expense_account: number;
+  expense_account_code?: string;
+  expense_account_name?: string;
+  amount: number;
+  due_date: string;
+  record_date: string;
+  status: string;
+  paid_amount: number;
+  remaining_balance: number;
+  payments: AccrualPayment[];
+}
+
+export interface Amortization {
+  id: number;
+  prepayment: number;
+  year: number;
+  month: number;
+  amount: number;
+  period_date: string;
+  status: string;
+}
+
+export interface AmortizationScheduleRow {
+  year: number;
+  month: number;
+  period_date: string;
+  amount: string;
+  amortized: boolean;
+}
+
+export interface Prepayment {
+  id: number;
+  company?: number;
+  description: string;
+  expense_account: number;
+  expense_account_code?: string;
+  expense_account_name?: string;
+  total_amount: number;
+  months: number;
+  start_month: string;
+  record_date: string;
+  treasury_account: number;
+  status: string;
+  monthly_amount: number;
+  amortized_amount: number;
+  remaining_balance: number;
+  months_amortized: number;
+  amortizations: Amortization[];
+}
+
+export interface AmortizationRunResult {
+  year: number;
+  month: number;
+  posted: { prepayment: number; amortization: number; amount: string }[];
+  skipped: { prepayment: number; reason: string }[];
+  errors: { prepayment: number; error: string }[];
+}
+
+export const custodyApi = {
+  custodies: {
+    list: (company: number, opts?: { status?: string }) =>
+      apiGet<Custody[]>(`/custody/custodies/${qs({ company, status: opts?.status })}`),
+    get: (id: number) => apiGet<Custody>(`/custody/custodies/${id}/`),
+    create: (body: unknown) => apiPost<Custody>("/custody/custodies/", body),
+    settle: (id: number, body: unknown) =>
+      apiPost<CustodySettlement>(`/custody/custodies/${id}/settle/`, body),
+    reverseIssue: (id: number) =>
+      apiPostNoBody<Custody>(`/custody/custodies/${id}/reverse_issue/`),
+  },
+  settlements: {
+    list: (company: number) =>
+      apiGet<CustodySettlement[]>(`/custody/settlements/${qs({ company })}`),
+    reverse: (id: number) =>
+      apiPostNoBody<CustodySettlement>(`/custody/settlements/${id}/reverse/`),
+  },
+};
+
+export const accrualsApi = {
+  accruals: {
+    list: (company: number, opts?: { status?: string }) =>
+      apiGet<Accrual[]>(`/accruals/accruals/${qs({ company, status: opts?.status })}`),
+    get: (id: number) => apiGet<Accrual>(`/accruals/accruals/${id}/`),
+    create: (body: unknown) => apiPost<Accrual>("/accruals/accruals/", body),
+    pay: (id: number, body: unknown) =>
+      apiPost<AccrualPayment>(`/accruals/accruals/${id}/pay/`, body),
+    reverse: (id: number) =>
+      apiPostNoBody<Accrual>(`/accruals/accruals/${id}/reverse/`),
+  },
+  payments: {
+    reverse: (id: number) =>
+      apiPostNoBody<AccrualPayment>(`/accruals/accrual-payments/${id}/reverse/`),
+  },
+  prepayments: {
+    list: (company: number, opts?: { status?: string }) =>
+      apiGet<Prepayment[]>(`/accruals/prepayments/${qs({ company, status: opts?.status })}`),
+    get: (id: number) => apiGet<Prepayment>(`/accruals/prepayments/${id}/`),
+    create: (body: unknown) => apiPost<Prepayment>("/accruals/prepayments/", body),
+    amortize: (id: number, body: unknown) =>
+      apiPost<Amortization>(`/accruals/prepayments/${id}/amortize/`, body),
+    schedule: (id: number) =>
+      apiGet<{
+        prepayment: number;
+        total_amount: string;
+        months: number;
+        months_amortized: number;
+        remaining_balance: string;
+        schedule: AmortizationScheduleRow[];
+      }>(`/accruals/prepayments/${id}/schedule/`),
+    reverse: (id: number) =>
+      apiPostNoBody<Prepayment>(`/accruals/prepayments/${id}/reverse/`),
+  },
+  amortizations: {
+    reverse: (id: number) =>
+      apiPostNoBody<Amortization>(`/accruals/amortizations/${id}/reverse/`),
+  },
+  runAmortization: (body: unknown) =>
+    apiPost<AmortizationRunResult>("/accruals/amortization-runs/", body),
+};

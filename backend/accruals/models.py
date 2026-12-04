@@ -1,0 +1,302 @@
+"""نماذج المصروفات المستحقة والمقدمة — توقيت المصروف المحاسبي.
+
+- المستحق: مصروف استُهلك ولم يُدفع بعد (مدين المصروف / دائن 2120)،
+  ثم يُسدَّد من الخزينة (مدين 2120 / دائن الخزينة) على دفعات.
+- المقدم: مبلغ دُفع مقدمًا (مدين 1300 / دائن الخزينة)، ثم يُستهلك
+  شهريًا بالقسط الثابت (مدين المصروف / دائن 1300).
+كل الحركات قيود مرحّلة، والتصحيح بقيد عكسي لا بحذف.
+"""
+import calendar
+from decimal import Decimal, ROUND_HALF_UP
+
+from django.conf import settings
+from django.db import models
+from django.db.models import Q, Sum
+
+MONEY = {"max_digits": 15, "decimal_places": 2}
+CENT = Decimal("0.01")
+
+
+def _q(value: Decimal) -> Decimal:
+    return Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+class Accrual(models.Model):
+    """مصروف مستحق — سُجّل ولم يُسدَّد بعد (حساب 2120)."""
+
+    class Status(models.TextChoices):
+        OPEN = "OPEN", "مفتوح"
+        PARTIALLY_PAID = "PARTIALLY_PAID", "مسدد جزئيًا"
+        PAID = "PAID", "مسدد بالكامل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="accruals",
+    )
+    description = models.CharField("البيان", max_length=500)
+    expense_account = models.ForeignKey(
+        "accounting.ChartOfAccount", on_delete=models.PROTECT,
+        verbose_name="حساب المصروف", related_name="accruals",
+    )
+    amount = models.DecimalField("مبلغ الاستحقاق", **MONEY)
+    due_date = models.DateField("تاريخ الاستحقاق")
+    record_date = models.DateField("تاريخ التسجيل")
+    status = models.CharField(
+        "الحالة", max_length=16, choices=Status.choices, default=Status.OPEN)
+    record_journal = models.ForeignKey(
+        "accounting.JournalEntry", on_delete=models.PROTECT,
+        null=True, blank=True, verbose_name="قيد التسجيل",
+        related_name="accrual_records",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "مصروف مستحق"
+        verbose_name_plural = "المصروفات المستحقة"
+        ordering = ["-record_date", "-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=0), name="ck_accrual_amount_positive"),
+        ]
+
+    def __str__(self):
+        return f"مستحق {self.description} — {self.amount}"
+
+    @property
+    def paid_amount(self) -> Decimal:
+        return self.payments.filter(
+            status=AccrualPayment.Status.POSTED).aggregate(
+            total=Sum("amount"))["total"] or Decimal("0")
+
+    @property
+    def remaining_balance(self) -> Decimal:
+        return self.amount - self.paid_amount
+
+
+class AccrualPayment(models.Model):
+    """دفعة من مصروف مستحق — مدين 2120 / دائن الخزينة."""
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّلة"
+        REVERSED = "REVERSED", "معكوسة"
+
+    accrual = models.ForeignKey(
+        Accrual, on_delete=models.PROTECT, verbose_name="الاستحقاق",
+        related_name="payments",
+    )
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="accrual_payments",
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount", on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة", related_name="accrual_payments",
+    )
+    amount = models.DecimalField("المبلغ", **MONEY)
+    payment_date = models.DateField("تاريخ الدفع")
+    transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction", on_delete=models.PROTECT,
+        null=True, blank=True, verbose_name="حركة الخزينة",
+        related_name="accrual_payment",
+    )
+    reversal_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction", on_delete=models.PROTECT,
+        null=True, blank=True, verbose_name="حركة العكس",
+        related_name="accrual_payment_reversal",
+    )
+    status = models.CharField(
+        "الحالة", max_length=12, choices=Status.choices, default=Status.POSTED)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "دفعة استحقاق"
+        verbose_name_plural = "دفعات الاستحقاقات"
+        ordering = ["-payment_date", "-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=0),
+                name="ck_accrual_payment_positive"),
+        ]
+
+    def __str__(self):
+        return f"دفعة {self.amount} لاستحقاق {self.accrual_id}"
+
+
+class Prepayment(models.Model):
+    """مصروف مقدم — دُفع من الخزينة ويُستهلك شهريًا (حساب 1300)."""
+
+    class Status(models.TextChoices):
+        ACTIVE = "ACTIVE", "نشط"
+        COMPLETED = "COMPLETED", "مكتمل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="prepayments",
+    )
+    description = models.CharField("البيان", max_length=500)
+    expense_account = models.ForeignKey(
+        "accounting.ChartOfAccount", on_delete=models.PROTECT,
+        verbose_name="حساب المصروف", related_name="prepayments",
+    )
+    total_amount = models.DecimalField("إجمالي المبلغ المقدم", **MONEY)
+    months = models.PositiveIntegerField("عدد الشهور")
+    start_month = models.DateField("شهر البداية (أول يوم في الشهر)")
+    record_date = models.DateField("تاريخ الدفع")
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount", on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة", related_name="prepayments",
+    )
+    record_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction", on_delete=models.PROTECT,
+        null=True, blank=True, verbose_name="حركة الدفع",
+        related_name="prepayment_record",
+    )
+    status = models.CharField(
+        "الحالة", max_length=12, choices=Status.choices, default=Status.ACTIVE)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "مصروف مقدم"
+        verbose_name_plural = "المصروفات المقدمة"
+        ordering = ["-record_date", "-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(total_amount__gt=0),
+                name="ck_prepayment_total_positive"),
+            models.CheckConstraint(
+                condition=Q(months__gte=1),
+                name="ck_prepayment_months_positive"),
+        ]
+
+    def __str__(self):
+        return f"مقدم {self.description} — {self.total_amount} / {self.months} شهر"
+
+    @property
+    def monthly_amount(self) -> Decimal:
+        """قسط الشهر (مستوٍ) — الشهر الأخير يأخذ الباقي بالقرش."""
+        return _q(self.total_amount / Decimal(self.months))
+
+    def amount_for_index(self, index: int) -> Decimal:
+        """قسط الشهر رقم index (صفر-based) — الأخير = الباقي."""
+        if index < 0 or index >= self.months:
+            raise ValueError("رقم الشهر خارج مدة المصروف المقدم.")
+        if index == self.months - 1:
+            return self.total_amount - self.monthly_amount * (self.months - 1)
+        return self.monthly_amount
+
+    def month_at_index(self, index: int):
+        """تاريخ أول يوم في الشهر رقم index من البداية."""
+        year, month = self.start_month.year, self.start_month.month
+        month += index
+        year += (month - 1) // 12
+        month = (month - 1) % 12 + 1
+        return self.start_month.replace(year=year, month=month, day=1)
+
+    def index_for_month(self, year: int, month: int):
+        """رقم الشهر (صفر-based) لسنة/شهر معينين — None إن كان خارج المدة."""
+        start = self.start_month
+        idx = (year - start.year) * 12 + (month - start.month)
+        if idx < 0 or idx >= self.months:
+            return None
+        return idx
+
+    @property
+    def amortized_amount(self) -> Decimal:
+        return self.amortizations.filter(
+            status=Amortization.Status.POSTED).aggregate(
+            total=Sum("amount"))["total"] or Decimal("0")
+
+    @property
+    def remaining_balance(self) -> Decimal:
+        return self.total_amount - self.amortized_amount
+
+    @property
+    def months_amortized(self) -> int:
+        return self.amortizations.filter(
+            status=Amortization.Status.POSTED).count()
+
+    def schedule(self):
+        """جدول الاستهلاك شهرًا بشهر: (السنة، الشهر، المبلغ، مُستهلك؟)."""
+        posted = {
+            (a.year, a.month): a
+            for a in self.amortizations.filter(status=Amortization.Status.POSTED)
+        }
+        rows = []
+        for index in range(self.months):
+            first = self.month_at_index(index)
+            key = (first.year, first.month)
+            rows.append({
+                "year": first.year,
+                "month": first.month,
+                "amount": str(self.amount_for_index(index)),
+                "amortized": key in posted,
+                "journal": posted[key].journal_entry.number if key in posted else None,
+            })
+        return rows
+
+
+class Amortization(models.Model):
+    """قسط استهلاك شهري لمصروف مقدم — مدين المصروف / دائن 1300."""
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    prepayment = models.ForeignKey(
+        Prepayment, on_delete=models.PROTECT, verbose_name="المصروف المقدم",
+        related_name="amortizations",
+    )
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="amortizations",
+    )
+    year = models.PositiveIntegerField("السنة")
+    month = models.PositiveIntegerField("الشهر")
+    amount = models.DecimalField("مبلغ القسط", **MONEY)
+    period_date = models.DateField("تاريخ الفترة (آخر يوم في الشهر)")
+    journal_entry = models.ForeignKey(
+        "accounting.JournalEntry", on_delete=models.PROTECT,
+        verbose_name="القيد", related_name="amortizations",
+    )
+    status = models.CharField(
+        "الحالة", max_length=12, choices=Status.choices, default=Status.POSTED)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "قسط استهلاك مقدم"
+        verbose_name_plural = "أقساط استهلاك المقدم"
+        ordering = ["prepayment", "year", "month"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=0),
+                name="ck_amortization_positive"),
+            models.CheckConstraint(
+                condition=Q(month__gte=1) & Q(month__lte=12),
+                name="ck_amortization_month_range"),
+            # قسط مرحّل واحد فقط لكل شهر — المعكوس لا يمنع إعادة الاستهلاك.
+            models.UniqueConstraint(
+                fields=["prepayment", "year", "month"],
+                condition=Q(status="POSTED"),
+                name="uq_amortization_posted_month"),
+        ]
+
+    def __str__(self):
+        return f"استهلاك {self.prepayment_id} {self.year}-{self.month:02d}: {self.amount}"

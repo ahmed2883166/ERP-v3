@@ -1,0 +1,367 @@
+"""خدمات المصروفات المستحقة والمقدمة — كل حركة بقيد مرحّل.
+
+- الاستحقاق: مدين المصروف / دائن 2120. الدفع: مدين 2120 / دائن الخزينة
+  (عبر حركة خزينة)، ويرفض ما تجاوز المتبقي؛ جزئي مسموح.
+- المقدم: مدين 1300 / دائن الخزينة (عبر حركة خزينة). الاستهلاك الشهري
+  قسط ثابت: مدين المصروف / دائن 1300، والشهر الأخير يأخذ باقي القروش.
+  يُرفض استهلاك الشهر نفسه مرتين، ويُرفض أي مبلغ فوق المتبقي.
+- العكس كله بقيود عكسية: قيد الاستحقاق يُعكس بـ reverse_journal،
+  وحركات الخزينة تُعكس بحركة مقابلة (كما في تسويات التزامات المرتبات).
+"""
+import calendar
+from datetime import date
+from decimal import Decimal
+
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.utils import timezone
+
+from accounting.models import JournalEntry
+from accounting.services import (
+    get_or_create_account, post_journal, reverse_journal,
+)
+from treasury.models import TreasuryTransaction
+from treasury.services import post_treasury_transaction
+
+from .models import Accrual, AccrualPayment, Amortization, Prepayment
+
+ZERO = Decimal("0")
+
+
+def _money(value) -> Decimal:
+    try:
+        return Decimal(str(value))
+    except Exception as exc:
+        raise ValidationError("المبلغ غير صحيح.") from exc
+
+
+def _validate_treasury_account(company, treasury_account):
+    if treasury_account is None:
+        raise ValidationError("حساب الخزينة مطلوب.")
+    if treasury_account.company_id != company.pk:
+        raise ValidationError("حساب الخزينة لا يتبع الشركة.")
+    if not treasury_account.is_active:
+        raise ValidationError("حساب الخزينة غير نشط.")
+
+
+def _validate_expense_account(company, account):
+    if account is None:
+        raise ValidationError("حساب المصروف مطلوب.")
+    if account.company_id != company.pk:
+        raise ValidationError("حساب المصروف لا يتبع الشركة.")
+    if account.kind != "expense":
+        raise ValidationError(
+            f"الحساب {account.code} ليس حساب مصروف — اختر حساب مصروفات (6xxx).")
+
+
+# ------------------------------------------------------------------ مستحق
+@transaction.atomic
+def record_accrual(*, company, expense_account, amount, description,
+                   due_date, record_date, created_by=None) -> Accrual:
+    """تسجيل مصروف مستحق: مدين المصروف / دائن 2120."""
+    amount = _money(amount)
+    if amount <= 0:
+        raise ValidationError("مبلغ الاستحقاق يجب أن يكون أكبر من صفر.")
+    if not description or not str(description).strip():
+        raise ValidationError("بيان الاستحقاق مطلوب.")
+    _validate_expense_account(company, expense_account)
+    journal = post_journal(
+        company=company,
+        entry_date=record_date,
+        description=f"مصروف مستحق: {description}",
+        lines=[
+            {"account": expense_account, "debit": amount, "credit": ZERO},
+            {"account": get_or_create_account(company, "2120"),
+             "debit": ZERO, "credit": amount},
+        ],
+        source_type="accrual",
+        created_by=created_by,
+    )
+    return Accrual.objects.create(
+        company=company, description=str(description).strip(),
+        expense_account=expense_account, amount=amount,
+        due_date=due_date, record_date=record_date,
+        record_journal=journal, created_by=created_by,
+    )
+
+
+@transaction.atomic
+def pay_accrual(accrual, *, treasury_account, amount, payment_date,
+                created_by=None) -> AccrualPayment:
+    """دفع (جزئي أو كامل) من مصروف مستحق: مدين 2120 / دائن الخزينة."""
+    locked = Accrual.objects.select_for_update().get(pk=accrual.pk)
+    if locked.status in (Accrual.Status.PAID, Accrual.Status.REVERSED):
+        raise ValidationError("لا يمكن الدفع من استحقاق مسدد بالكامل أو معكوس.")
+    amount = _money(amount)
+    if amount <= 0:
+        raise ValidationError("مبلغ الدفع يجب أن يكون أكبر من صفر.")
+    _validate_treasury_account(locked.company, treasury_account)
+    remaining = locked.remaining_balance
+    if amount > remaining:
+        raise ValidationError(
+            f"مبلغ الدفع ({amount}) يتجاوز المتبقي من الاستحقاق ({remaining}).")
+    txn = post_treasury_transaction(
+        company=locked.company,
+        treasury_account=treasury_account,
+        kind=TreasuryTransaction.Kind.PAYMENT,
+        amount=amount,
+        transaction_date=payment_date,
+        description=f"دفع من مصروف مستحق: {locked.description}",
+        counterpart_account=get_or_create_account(locked.company, "2120"),
+        created_by=created_by,
+    )
+    payment = AccrualPayment.objects.create(
+        accrual=locked, company=locked.company,
+        treasury_account=treasury_account, amount=amount,
+        payment_date=payment_date, transaction=txn, created_by=created_by,
+    )
+    locked.status = (Accrual.Status.PAID if amount == remaining
+                     else Accrual.Status.PARTIALLY_PAID)
+    locked.save(update_fields=["status"])
+    return payment
+
+
+@transaction.atomic
+def reverse_accrual_payment(payment_id, *, actor=None) -> AccrualPayment:
+    """عكس دفعة استحقاق: حركة خزينة مقابلة (قبض) تعيد المبلغ للالتزام."""
+    payment = AccrualPayment.objects.select_for_update(
+        of=("self",)).select_related(
+        "accrual", "company", "transaction",
+        "transaction__journal_entry").get(pk=payment_id)
+    if payment.status != AccrualPayment.Status.POSTED:
+        raise ValidationError("هذه الدفعة معكوسة بالفعل.")
+    txn = payment.transaction
+    if txn is None or txn.journal_entry is None:
+        raise ValidationError("الدفعة بلا حركة خزينة مرحّلة؛ راجع المستندات.")
+    if txn.journal_entry.status != JournalEntry.Status.POSTED:
+        raise ValidationError("قيد الدفعة ليس مرحّلًا؛ راجع المستندات.")
+    accrual = Accrual.objects.select_for_update().get(pk=payment.accrual_id)
+    counter = post_treasury_transaction(
+        company=payment.company,
+        treasury_account=txn.treasury_account,
+        kind=TreasuryTransaction.Kind.RECEIPT,
+        amount=txn.amount,
+        transaction_date=timezone.now().date(),
+        description=f"عكس دفعة من مصروف مستحق: {accrual.description}",
+        counterpart_account=get_or_create_account(payment.company, "2120"),
+        created_by=actor,
+    )
+    payment.status = AccrualPayment.Status.REVERSED
+    payment.reversal_transaction = counter
+    payment.save(update_fields=["status", "reversal_transaction"])
+    if accrual.status != Accrual.Status.REVERSED:
+        paid = accrual.paid_amount
+        accrual.status = (Accrual.Status.PAID if paid == accrual.amount
+                          else Accrual.Status.PARTIALLY_PAID
+                          if paid > 0 else Accrual.Status.OPEN)
+        accrual.save(update_fields=["status"])
+    return payment
+
+
+@transaction.atomic
+def reverse_accrual(accrual_id, *, actor=None) -> Accrual:
+    """عكس تسجيل استحقاق بلا دفعات مرحّلة: عكس قيد التسجيل."""
+    accrual = Accrual.objects.select_for_update().get(pk=accrual_id)
+    if accrual.status == Accrual.Status.REVERSED:
+        raise ValidationError("هذا الاستحقاق معكوس بالفعل.")
+    if accrual.payments.filter(status=AccrualPayment.Status.POSTED).exists():
+        raise ValidationError(
+            "للاستحقاق دفعات مرحّلة — اعكس الدفعات أولًا قبل عكس التسجيل.")
+    if accrual.record_journal is None:
+        raise ValidationError("الاستحقاق بلا قيد تسجيل؛ راجع المستندات.")
+    if accrual.record_journal.status != JournalEntry.Status.POSTED:
+        raise ValidationError("قيد تسجيل الاستحقاق ليس مرحّلًا؛ راجع المستندات.")
+    reverse_journal(accrual.record_journal, created_by=actor)
+    accrual.status = Accrual.Status.REVERSED
+    accrual.save(update_fields=["status"])
+    return accrual
+
+
+# ------------------------------------------------------------------ مقدم
+@transaction.atomic
+def record_prepayment(*, company, expense_account, total_amount, months,
+                      start_month, description, treasury_account, record_date,
+                      created_by=None) -> Prepayment:
+    """تسجيل مصروف مقدم: مدين 1300 / دائن الخزينة (عبر حركة صرف)."""
+    total = _money(total_amount)
+    if total <= 0:
+        raise ValidationError("إجمالي المصروف المقدم يجب أن يكون أكبر من صفر.")
+    try:
+        months = int(months)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError("عدد الشهور غير صحيح.") from exc
+    if months < 1 or months > 120:
+        raise ValidationError("عدد الشهور يجب أن يكون بين 1 و 120.")
+    _validate_expense_account(company, expense_account)
+    _validate_treasury_account(company, treasury_account)
+    if not description or not str(description).strip():
+        raise ValidationError("بيان المصروف المقدم مطلوب.")
+    start = start_month.replace(day=1)
+    txn = post_treasury_transaction(
+        company=company,
+        treasury_account=treasury_account,
+        kind=TreasuryTransaction.Kind.PAYMENT,
+        amount=total,
+        transaction_date=record_date,
+        description=f"مصروف مقدم: {description} ({months} شهر)",
+        counterpart_account=get_or_create_account(company, "1300"),
+        created_by=created_by,
+    )
+    return Prepayment.objects.create(
+        company=company, description=str(description).strip(),
+        expense_account=expense_account, total_amount=total, months=months,
+        start_month=start, record_date=record_date,
+        treasury_account=treasury_account, record_transaction=txn,
+        created_by=created_by,
+    )
+
+
+def _month_end(year: int, month: int) -> date:
+    return date(year, month, calendar.monthrange(year, month)[1])
+
+
+@transaction.atomic
+def amortize_prepayment(prepayment, year, month, *, created_by=None) -> Amortization:
+    """استهلاك شهر واحد من مصروف مقدم: مدين المصروف / دائن 1300.
+
+    يُرفض استهلاك الشهر نفسه مرتين، ويُرفض الشهر خارج مدة المقدم،
+    ويُرفض أي قسط فوق المتبقي.
+    """
+    locked = Prepayment.objects.select_for_update().get(pk=prepayment.pk)
+    if locked.status == Prepayment.Status.REVERSED:
+        raise ValidationError("لا يمكن استهلاك مصروف مقدم معكوس.")
+    if locked.status == Prepayment.Status.COMPLETED:
+        raise ValidationError("المصروف المقدم مكتمل الاستهلاك بالفعل.")
+    try:
+        year, month = int(year), int(month)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError("السنة أو الشهر غير صحيح.") from exc
+    if not 1 <= month <= 12:
+        raise ValidationError("الشهر يجب أن يكون بين 1 و 12.")
+    index = locked.index_for_month(year, month)
+    if index is None:
+        raise ValidationError(
+            "هذا الشهر خارج مدة المصروف المقدم "
+            f"({locked.start_month} + {locked.months} شهر).")
+    if Amortization.objects.filter(
+            prepayment=locked, year=year, month=month,
+            status=Amortization.Status.POSTED).exists():
+        raise ValidationError(f"شهر {year}-{month:02d} مستهلك بالفعل.")
+    amount = locked.amount_for_index(index)
+    remaining = locked.remaining_balance
+    if amount > remaining:
+        raise ValidationError(
+            f"قسط الشهر ({amount}) يتجاوز المتبقي من المصروف المقدم ({remaining}).")
+    period_end = _month_end(year, month)
+    journal = post_journal(
+        company=locked.company,
+        entry_date=period_end,
+        description=f"استهلاك مصروف مقدم {year}-{month:02d}: {locked.description}",
+        lines=[
+            {"account": locked.expense_account, "debit": amount, "credit": ZERO},
+            {"account": get_or_create_account(locked.company, "1300"),
+             "debit": ZERO, "credit": amount},
+        ],
+        source_type="prepayment_amortization",
+        source_id=str(locked.pk),
+        created_by=created_by,
+    )
+    row = Amortization.objects.create(
+        prepayment=locked, company=locked.company, year=year, month=month,
+        amount=amount, period_date=period_end, journal_entry=journal,
+        created_by=created_by,
+    )
+    if locked.remaining_balance == 0:
+        locked.status = Prepayment.Status.COMPLETED
+        locked.save(update_fields=["status"])
+    return row
+
+
+def run_amortization(company, year, month, user=None):
+    """تشغيل استهلاك شهر لكل مصروفات الشركة المقدمة النشطة.
+
+    إعادة التشغيل للشهر نفسه آمنة: المُستهلك يُتخطّى، والجديد يُرحَّل فقط.
+    """
+    if not 1 <= int(month) <= 12:
+        raise ValidationError("الشهر يجب أن يكون بين 1 و 12.")
+    prepayments = Prepayment.objects.filter(
+        company=company, status=Prepayment.Status.ACTIVE).order_by("id")
+    posted, skipped, errors = [], [], []
+    total_amount = ZERO
+    for prep in prepayments:
+        try:
+            with transaction.atomic():
+                locked = Prepayment.objects.select_for_update().get(pk=prep.pk)
+                if locked.index_for_month(int(year), int(month)) is None:
+                    skipped.append({"prepayment": locked.id,
+                                    "reason": "الشهر خارج مدة المقدم"})
+                    continue
+                if Amortization.objects.filter(
+                        prepayment=locked, year=int(year), month=int(month),
+                        status=Amortization.Status.POSTED).exists():
+                    skipped.append({"prepayment": locked.id,
+                                    "reason": "مستهلك بالفعل"})
+                    continue
+                row = amortize_prepayment(locked, year, month, created_by=user)
+                posted.append({"prepayment": locked.id,
+                               "amount": str(row.amount),
+                               "journal": row.journal_entry.number})
+                total_amount += row.amount
+        except ValidationError as exc:
+            errors.append({"prepayment": prep.id, "error": str(exc)})
+    return {
+        "year": year, "month": month,
+        "prepayments_posted": len(posted),
+        "prepayments_skipped": len(skipped),
+        "total_amount": str(total_amount),
+        "posted": posted, "skipped": skipped, "errors": errors,
+    }
+
+
+@transaction.atomic
+def reverse_amortization(amortization_id, *, actor=None) -> Amortization:
+    """عكس قسط استهلاك: عكس قيد القسط، فيُعاد الشهر قابلًا للاستهلاك."""
+    row = Amortization.objects.select_for_update(
+        of=("self",)).select_related("prepayment", "journal_entry").get(
+        pk=amortization_id)
+    if row.status != Amortization.Status.POSTED:
+        raise ValidationError("هذا القسط معكوس بالفعل.")
+    if row.journal_entry.status != JournalEntry.Status.POSTED:
+        raise ValidationError("قيد القسط ليس مرحّلًا؛ راجع المستندات.")
+    reverse_journal(row.journal_entry, created_by=actor)
+    row.status = Amortization.Status.REVERSED
+    row.save(update_fields=["status"])
+    prep = Prepayment.objects.select_for_update().get(pk=row.prepayment_id)
+    if prep.status == Prepayment.Status.COMPLETED:
+        prep.status = Prepayment.Status.ACTIVE
+        prep.save(update_fields=["status"])
+    return row
+
+
+@transaction.atomic
+def reverse_prepayment(prepayment_id, *, actor=None) -> Prepayment:
+    """عكس تسجيل مصروف مقدم بلا أقساط مرحّلة: حركة خزينة مقابلة (قبض)."""
+    prep = Prepayment.objects.select_for_update().get(pk=prepayment_id)
+    if prep.status == Prepayment.Status.REVERSED:
+        raise ValidationError("هذا المصروف المقدم معكوس بالفعل.")
+    if prep.amortizations.filter(status=Amortization.Status.POSTED).exists():
+        raise ValidationError(
+            "للمصروف المقدم أقساط مرحّلة — اعكس الأقساط أولًا قبل عكس التسجيل.")
+    txn = prep.record_transaction
+    if txn is None or txn.journal_entry is None:
+        raise ValidationError("المصروف المقدم بلا حركة دفع مرحّلة؛ راجع المستندات.")
+    if txn.journal_entry.status != JournalEntry.Status.POSTED:
+        raise ValidationError("قيد دفع المصروف المقدم ليس مرحّلًا؛ راجع المستندات.")
+    post_treasury_transaction(
+        company=prep.company,
+        treasury_account=txn.treasury_account,
+        kind=TreasuryTransaction.Kind.RECEIPT,
+        amount=txn.amount,
+        transaction_date=timezone.now().date(),
+        description=f"عكس مصروف مقدم: {prep.description}",
+        counterpart_account=get_or_create_account(prep.company, "1300"),
+        created_by=actor,
+    )
+    prep.status = Prepayment.Status.REVERSED
+    prep.save(update_fields=["status"])
+    return prep

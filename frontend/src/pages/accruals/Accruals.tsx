@@ -1,0 +1,315 @@
+import { useState, type FormEvent } from "react";
+import {
+  accrualsApi,
+  apiGet,
+  companyIdOf,
+  fmtMoney,
+  type Account,
+  type Accrual,
+  type TreasuryAccount,
+} from "../../api";
+import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+
+const STATUS_LABELS: Record<string, string> = {
+  OPEN: "مفتوح",
+  PARTIALLY_PAID: "مدفوع جزئيًا",
+  PAID: "مدفوع بالكامل",
+  REVERSED: "معكوس",
+};
+
+function today(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export default function AccrualsPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("accruals:create");
+  const canPost = hasPerm("accruals:post");
+  const canReverse = hasPerm("accruals:reverse");
+  const companyId = companyIdOf(user);
+
+  const [filterStatus, setFilterStatus] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const [description, setDescription] = useState("");
+  const [expenseAccount, setExpenseAccount] = useState("");
+  const [amount, setAmount] = useState("");
+  const [dueDate, setDueDate] = useState("");
+  const [recordDate, setRecordDate] = useState(today());
+
+  const [payId, setPayId] = useState<number | null>(null);
+  const [payAmount, setPayAmount] = useState("");
+  const [payTreasury, setPayTreasury] = useState("");
+  const [payDate, setPayDate] = useState(today());
+  const [paying, setPaying] = useState(false);
+
+  const treasuryAccounts = useLoad<TreasuryAccount[]>(
+    () => apiGet<TreasuryAccount[]>(`/treasury/accounts/?company=${companyId}`),
+    [companyId],
+  );
+  const glAccounts = useLoad<Account[]>(
+    () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
+    [companyId],
+  );
+  const accruals = useLoad<Accrual[]>(
+    () =>
+      accrualsApi.accruals.list(companyId ?? 0, {
+        status: filterStatus || undefined,
+      }),
+    [companyId, filterStatus],
+  );
+
+  const expenseAccounts = (glAccounts.data ?? []).filter(
+    (a) => a.kind === "expense",
+  );
+
+  const refresh = async () => {
+    accruals.setData(
+      await accrualsApi.accruals.list(companyId ?? 0, {
+        status: filterStatus || undefined,
+      }),
+    );
+  };
+
+  const submitRecord = async (e: FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    setSuccess(null);
+    setSaving(true);
+    try {
+      await accrualsApi.accruals.create({
+        expense_account: Number(expenseAccount),
+        amount,
+        description,
+        due_date: dueDate,
+        record_date: recordDate,
+      });
+      setSuccess("تم تسجيل الاستحقاق (مدين المصروف / دائن 2120).");
+      setDescription("");
+      setAmount("");
+      setDueDate("");
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذر تسجيل الاستحقاق");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const submitPay = async (e: FormEvent) => {
+    e.preventDefault();
+    if (payId === null) return;
+    setFormError(null);
+    setSuccess(null);
+    setPaying(true);
+    try {
+      await accrualsApi.accruals.pay(payId, {
+        treasury_account: Number(payTreasury),
+        amount: payAmount,
+        payment_date: payDate,
+      });
+      setSuccess("تم الدفع (مدين 2120 / دائن الخزينة).");
+      setPayId(null);
+      setPayAmount("");
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذر الدفع");
+    } finally {
+      setPaying(false);
+    }
+  };
+
+  const reverseAccrual = async (id: number) => {
+    if (!window.confirm("عكس تسجيل هذا الاستحقاق؟")) return;
+    setFormError(null);
+    try {
+      await accrualsApi.accruals.reverse(id);
+      setSuccess("تم عكس الاستحقاق.");
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذر العكس");
+    }
+  };
+
+  const reversePayment = async (id: number) => {
+    if (!window.confirm("عكس هذه الدفعة؟ ستُعاد للخزينة.")) return;
+    setFormError(null);
+    try {
+      await accrualsApi.payments.reverse(id);
+      setSuccess("تم عكس الدفعة.");
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذر عكس الدفعة");
+    }
+  };
+
+  const payTarget = accruals.data?.find((a) => a.id === payId);
+
+  if (accruals.loading) return <Loading />;
+  return (
+    <div>
+      <PageHeader
+        title="المصروفات المستحقة"
+        subtitle="تسجيل مصروف مستحق (2120) ثم سداده من الخزينة على دفعات — والدفع فوق المتبقي مرفوض"
+      />
+      <ErrorBox message={formError} />
+      {success && <div className="alert-success">{success}</div>}
+
+      {canCreate && (
+        <Card title="تسجيل مصروف مستحق">
+          <form onSubmit={submitRecord} className="form-grid">
+            <label>
+              البيان
+              <input type="text" value={description}
+                onChange={(e) => setDescription(e.target.value)} required />
+            </label>
+            <label>
+              حساب المصروف
+              <select value={expenseAccount} onChange={(e) => setExpenseAccount(e.target.value)} required>
+                <option value="">اختر…</option>
+                {expenseAccounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.code} — {a.name_ar}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              المبلغ
+              <input type="number" min="0" step="0.01" value={amount}
+                onChange={(e) => setAmount(e.target.value)} required />
+            </label>
+            <label>
+              تاريخ الاستحقاق
+              <input type="date" value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)} required />
+            </label>
+            <label>
+              تاريخ التسجيل
+              <input type="date" value={recordDate}
+                onChange={(e) => setRecordDate(e.target.value)} required />
+            </label>
+            <button type="submit" className="btn-primary" disabled={saving}>
+              {saving ? "جارٍ التسجيل…" : "تسجيل الاستحقاق"}
+            </button>
+          </form>
+        </Card>
+      )}
+
+      <Card title="الاستحقاقات">
+        <div className="filters">
+          <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
+            <option value="">كل الحالات</option>
+            {Object.entries(STATUS_LABELS).map(([k, v]) => (
+              <option key={k} value={k}>{v}</option>
+            ))}
+          </select>
+        </div>
+        <table className="table">
+          <thead>
+            <tr>
+              <th>البيان</th>
+              <th>حساب المصروف</th>
+              <th>المبلغ</th>
+              <th>المدفوع</th>
+              <th>المتبقي</th>
+              <th>تاريخ الاستحقاق</th>
+              <th>الحالة</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {(accruals.data ?? []).map((a) => (
+              <tr key={a.id}>
+                <td>{a.description}</td>
+                <td>{a.expense_account_code} — {a.expense_account_name}</td>
+                <td>{fmtMoney(a.amount)}</td>
+                <td>{fmtMoney(a.paid_amount)}</td>
+                <td>{fmtMoney(a.remaining_balance)}</td>
+                <td>{a.due_date}</td>
+                <td>{STATUS_LABELS[a.status] ?? a.status}</td>
+                <td>
+                  {canPost && (a.status === "OPEN" || a.status === "PARTIALLY_PAID") && (
+                    <button className="btn-small" onClick={() => setPayId(a.id)}>
+                      دفع
+                    </button>
+                  )}{" "}
+                  {canReverse && a.status === "OPEN" && (
+                    <button className="btn-small btn-danger" onClick={() => reverseAccrual(a.id)}>
+                      عكس
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {(accruals.data ?? []).length === 0 && <p className="muted">لا توجد استحقاقات بعد.</p>}
+      </Card>
+
+      {payTarget && (
+        <Card title={`دفع من استحقاق «${payTarget.description}» — المتبقي ${fmtMoney(payTarget.remaining_balance)}`}>
+          <form onSubmit={submitPay} className="form-grid">
+            <label>
+              المبلغ
+              <input type="number" min="0" step="0.01" max={Number(payTarget.remaining_balance)}
+                value={payAmount} onChange={(e) => setPayAmount(e.target.value)} required />
+            </label>
+            <label>
+              من حساب الخزينة
+              <select value={payTreasury} onChange={(e) => setPayTreasury(e.target.value)} required>
+                <option value="">اختر…</option>
+                {(treasuryAccounts.data ?? []).map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name} — {fmtMoney(t.current_balance)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              تاريخ الدفع
+              <input type="date" value={payDate}
+                onChange={(e) => setPayDate(e.target.value)} required />
+            </label>
+            <button type="submit" className="btn-primary" disabled={paying}>
+              {paying ? "جارٍ الدفع…" : "دفع"}
+            </button>
+          </form>
+          {payTarget.payments.length > 0 && (
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>التاريخ</th>
+                  <th>المبلغ</th>
+                  <th>الحالة</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {payTarget.payments.map((p) => (
+                  <tr key={p.id}>
+                    <td>{p.payment_date}</td>
+                    <td>{fmtMoney(p.amount)}</td>
+                    <td>{p.status === "REVERSED" ? "معكوسة" : "مرحّلة"}</td>
+                    <td>
+                      {canReverse && p.status !== "REVERSED" && (
+                        <button className="btn-small btn-danger" onClick={() => reversePayment(p.id)}>
+                          عكس
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </Card>
+      )}
+    </div>
+  );
+}

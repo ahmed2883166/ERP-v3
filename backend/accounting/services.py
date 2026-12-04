@@ -35,9 +35,11 @@ DEFAULT_CHART = [
     ("6100", "مصروفات النقل والشحن", ChartOfAccount.Kind.EXPENSE),
     # حسابات الموارد البشرية والمرتبات (النواة).
     ("1150", "سلف الموظفين", ChartOfAccount.Kind.ASSET),
+    ("1160", "عهد الموظفين", ChartOfAccount.Kind.ASSET),
     ("2110", "ضريبة كسب العمل المستحقة", ChartOfAccount.Kind.LIABILITY),
     ("2200", "مستحقات المرتبات", ChartOfAccount.Kind.LIABILITY),
     ("2210", "اشتراكات تأمينات اجتماعية مستحقة", ChartOfAccount.Kind.LIABILITY),
+    ("2120", "مصروفات مستحقة", ChartOfAccount.Kind.LIABILITY),
     ("6200", "مصروفات المرتبات والأجور", ChartOfAccount.Kind.EXPENSE),
     ("6210", "حصة صاحب العمل في التأمينات الاجتماعية", ChartOfAccount.Kind.EXPENSE),
     # حسابات المقاولات.
@@ -84,7 +86,9 @@ _KNOWN_ACCOUNTS = {
     "5100": ("فروقات التكلفة المعيارية", ChartOfAccount.Kind.EXPENSE),
     "5200": ("فروقات جرد المخزون", ChartOfAccount.Kind.EXPENSE),
     "1150": ("سلف الموظفين", ChartOfAccount.Kind.ASSET),
+    "1160": ("عهد الموظفين", ChartOfAccount.Kind.ASSET),
     "2110": ("ضريبة كسب العمل المستحقة", ChartOfAccount.Kind.LIABILITY),
+    "2120": ("مصروفات مستحقة", ChartOfAccount.Kind.LIABILITY),
     "2200": ("مستحقات المرتبات", ChartOfAccount.Kind.LIABILITY),
     "2210": ("اشتراكات تأمينات اجتماعية مستحقة", ChartOfAccount.Kind.LIABILITY),
     "6200": ("مصروفات المرتبات والأجور", ChartOfAccount.Kind.EXPENSE),

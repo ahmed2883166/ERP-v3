@@ -1,0 +1,183 @@
+"""نماذج العهد — مبلغ يُصرف لموظف ليصرفه على مصروفات الشركة، ثم يُسوَّى
+بإيصالات موثقة، وما يتبقى نقدًا يُردّ للخزينة.
+
+الفرق عن سلفة الموظفين (1150 / HR loans): السلفة تُخصم من المرتب،
+أما العهدة فتُسوَّى بمصروفات موثقة؛ وإن زادت المصروفات الموثقة عن العهدة
+فالفرق مستحق للموظف (حساب 2200)، لا خصم من مرتبه.
+"""
+from decimal import Decimal
+
+from django.conf import settings
+from django.db import models
+from django.db.models import Q, Sum
+
+MONEY = {"max_digits": 15, "decimal_places": 2}
+
+
+class Custody(models.Model):
+    """عهدة موظف — مبلغ مصروف من الخزينة بانتظار التسوية."""
+
+    class Status(models.TextChoices):
+        OPEN = "OPEN", "مفتوحة"
+        PARTIALLY_SETTLED = "PARTIALLY_SETTLED", "مسددة جزئيًا"
+        CLOSED = "CLOSED", "مغلقة"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="custodies",
+    )
+    employee = models.ForeignKey(
+        "hr.Employee", on_delete=models.PROTECT, verbose_name="الموظف",
+        related_name="custodies",
+    )
+    amount = models.DecimalField("مبلغ العهدة", **MONEY)
+    purpose = models.CharField("الغرض", max_length=500)
+    issue_date = models.DateField("تاريخ الصرف")
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount", on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة", related_name="custodies",
+    )
+    status = models.CharField(
+        "الحالة", max_length=20, choices=Status.choices, default=Status.OPEN)
+    issue_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction", on_delete=models.PROTECT,
+        null=True, blank=True, verbose_name="حركة الصرف",
+        related_name="custody_issue",
+    )
+    issue_journal = models.ForeignKey(
+        "accounting.JournalEntry", on_delete=models.PROTECT,
+        null=True, blank=True, verbose_name="قيد الصرف",
+        related_name="custody_issues",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "عهدة"
+        verbose_name_plural = "العهد"
+        ordering = ["-issue_date", "-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=0), name="ck_custody_amount_positive"),
+        ]
+
+    def __str__(self):
+        return f"عهدة {self.employee.full_name_ar} — {self.amount} ({self.get_status_display()})"
+
+    @property
+    def covered_amount(self) -> Decimal:
+        """ما غطّته التسويات المرحّلة من العهدة (مصروفات مغطاة + مرتجع نقدي)."""
+        posted = self.settlements.filter(status=CustodySettlement.Status.POSTED)
+        covered = posted.aggregate(
+            total=Sum("covered_expense"))["total"] or Decimal("0")
+        returned = posted.aggregate(
+            total=Sum("returned_amount"))["total"] or Decimal("0")
+        return covered + returned
+
+    @property
+    def remaining_balance(self) -> Decimal:
+        """المتبقي من العهدة بلا تسوية."""
+        return self.amount - self.covered_amount
+
+    @property
+    def payable_to_employee(self) -> Decimal:
+        """ما استحق للموظف من مصروفات موثقة زادت عن العهدة (حساب 2200)."""
+        return self.settlements.filter(
+            status=CustodySettlement.Status.POSTED).aggregate(
+            total=Sum("payable_amount"))["total"] or Decimal("0")
+
+
+class CustodySettlement(models.Model):
+    """تسوية عهدة — سطور مصروفات موثقة + مرتجع نقدي (اختياري)."""
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّلة"
+        REVERSED = "REVERSED", "معكوسة"
+
+    custody = models.ForeignKey(
+        Custody, on_delete=models.PROTECT, verbose_name="العهدة",
+        related_name="settlements",
+    )
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="custody_settlements",
+    )
+    settlement_date = models.DateField("تاريخ التسوية")
+    # الجزء من المصروفات الذي غطّته العهدة (والباقي مستحق للموظف).
+    covered_expense = models.DecimalField(
+        "المصروفات المغطاة من العهدة", **MONEY, default=Decimal("0"))
+    # المستحق للموظف (مصروفات موثقة زادت عن المتبقي) — حساب 2200.
+    payable_amount = models.DecimalField(
+        "المستحق للموظف", **MONEY, default=Decimal("0"))
+    returned_amount = models.DecimalField(
+        "المرتجع النقدي", **MONEY, default=Decimal("0"))
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount", on_delete=models.PROTECT,
+        null=True, blank=True, verbose_name="حساب الخزينة (للمرتجع)",
+        related_name="custody_settlements",
+    )
+    expense_journal = models.ForeignKey(
+        "accounting.JournalEntry", on_delete=models.PROTECT,
+        null=True, blank=True, verbose_name="قيد المصروفات",
+        related_name="custody_settlement_expenses",
+    )
+    return_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction", on_delete=models.PROTECT,
+        null=True, blank=True, verbose_name="حركة المرتجع",
+        related_name="custody_settlement_return",
+    )
+    reversal_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction", on_delete=models.PROTECT,
+        null=True, blank=True, verbose_name="حركة عكس المرتجع",
+        related_name="custody_settlement_reversal",
+    )
+    status = models.CharField(
+        "الحالة", max_length=12, choices=Status.choices, default=Status.POSTED)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تسوية عهدة"
+        verbose_name_plural = "تسويات العهد"
+        ordering = ["-settlement_date", "-id"]
+
+    def __str__(self):
+        return f"تسوية عهدة {self.custody_id} — {self.settlement_date}"
+
+    @property
+    def total_expenses(self) -> Decimal:
+        return self.lines.aggregate(
+            total=Sum("amount"))["total"] or Decimal("0")
+
+
+class CustodySettlementLine(models.Model):
+    """سطر مصروف موثق في تسوية عهدة (حساب مصروف + مبلغ + مرجع الإيصال)."""
+
+    settlement = models.ForeignKey(
+        CustodySettlement, on_delete=models.CASCADE, verbose_name="التسوية",
+        related_name="lines",
+    )
+    expense_account = models.ForeignKey(
+        "accounting.ChartOfAccount", on_delete=models.PROTECT,
+        verbose_name="حساب المصروف", related_name="custody_settlement_lines",
+    )
+    amount = models.DecimalField("المبلغ", **MONEY)
+    receipt_ref = models.CharField("مرجع الإيصال / البيان", max_length=255)
+
+    class Meta:
+        verbose_name = "سطر تسوية عهدة"
+        verbose_name_plural = "سطور تسويات العهد"
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=0),
+                name="ck_custody_settlement_line_positive"),
+        ]
+
+    def __str__(self):
+        return f"{self.expense_account.code} — {self.amount} ({self.receipt_ref})"

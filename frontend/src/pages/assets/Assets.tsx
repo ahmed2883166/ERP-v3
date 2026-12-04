@@ -13,6 +13,7 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 
 function today(): string {
   return new Date().toISOString().slice(0, 10);
@@ -41,6 +42,9 @@ export default function RegisterPage() {
   const [success, setSuccess] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+  const [filterStatus, setFilterStatus] = useState("");
 
   const [name, setName] = useState("");
   const [branch, setBranch] = useState("");
@@ -87,9 +91,16 @@ export default function RegisterPage() {
   const [isWarranty, setIsWarranty] = useState(false);
   const [valuation, setValuation] = useState("");
 
+  const assetsQuery = () => {
+    const q = new URLSearchParams();
+    q.set("company", String(companyId ?? 0));
+    if (filterStatus) q.set("status", filterStatus);
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    return `/assets/assets/?${q.toString()}`;
+  };
   const assets = useLoad<Asset[]>(
-    () => assetsApi.assets.list(companyId ?? 0),
-    [companyId],
+    () => apiGet<Asset[]>(assetsQuery()),
+    [companyId, filterStatus, debouncedSearch],
   );
   const categories = useLoad<AssetCategory[]>(
     () => assetsApi.categories.list(companyId ?? 0),
@@ -116,7 +127,7 @@ export default function RegisterPage() {
   );
 
   const refresh = async () => {
-    assets.setData(await assetsApi.assets.list(companyId ?? 0));
+    assets.setData(await apiGet<Asset[]>(assetsQuery()));
   };
 
   const selected = (assets.data ?? []).find((a) => a.id === selectedId) ?? null;
@@ -271,6 +282,19 @@ export default function RegisterPage() {
       )}
 
       <Card title="الأصول">
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث بالكود أو اسم الأصل…"
+          statusOptions={Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label }))}
+          status={filterStatus}
+          onStatusChange={setFilterStatus}
+          count={(assets.data ?? []).length}
+          onClear={() => {
+            setSearch("");
+            setFilterStatus("");
+          }}
+        />
         {assets.loading ? (
           <Loading />
         ) : assets.error ? (

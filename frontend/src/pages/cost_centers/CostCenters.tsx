@@ -2,6 +2,7 @@
 // لا بذرة افتراضية: كل شركة تعرّف مراكزها بنفسها.
 import { useState, type FormEvent } from "react";
 import {
+  apiGet,
   companyIdOf,
   costCentersApi,
   type CostCenter,
@@ -9,6 +10,7 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 
 export default function CostCentersPage() {
   const { user } = useAuth();
@@ -20,18 +22,27 @@ export default function CostCentersPage() {
 
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
   const [formError, setFormError] = useState<string | null>(null);
   const [rowError, setRowError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
 
+  const centersQuery = () => {
+    const q = new URLSearchParams();
+    q.set("company", String(companyId ?? 0));
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    return `/cost_centers/cost-centers/?${q.toString()}`;
+  };
+
   const centers = useLoad<CostCenter[]>(
-    () => costCentersApi.list(companyId ?? 0),
-    [companyId],
+    () => apiGet<CostCenter[]>(centersQuery()),
+    [companyId, debouncedSearch],
   );
 
   const refresh = async () => {
-    centers.setData(await costCentersApi.list(companyId ?? 0));
+    centers.setData(await apiGet<CostCenter[]>(centersQuery()));
   };
 
   const submit = async (e: FormEvent) => {
@@ -118,6 +129,13 @@ export default function CostCentersPage() {
         </Card>
       )}
       <Card title="المراكز">
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث بالكود أو الاسم…"
+          count={(centers.data ?? []).length}
+          onClear={() => setSearch("")}
+        />
         {centers.loading ? (
           <Loading />
         ) : centers.error ? (

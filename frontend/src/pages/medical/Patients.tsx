@@ -1,11 +1,13 @@
 import { useState, type FormEvent } from "react";
 import {
+  apiGet,
   fmtMoney,
   medicalApi,
   type MedicalPatient,
 } from "../../api";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { BLOOD_TYPES, useMedicalLookups } from "./shared";
 
 interface PatientForm {
@@ -55,14 +57,23 @@ export default function PatientsPage() {
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState<MedicalPatient | null>(null);
   const [form, setForm] = useState<PatientForm>(EMPTY_FORM);
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+
+  const patientsQuery = () => {
+    const q = new URLSearchParams();
+    q.set("company", String(companyId ?? 0));
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    return `/medical/patients/?${q.toString()}`;
+  };
 
   const patients = useLoad<MedicalPatient[]>(
-    () => medicalApi.patients.list(companyId ?? 0),
-    [companyId],
+    () => apiGet<MedicalPatient[]>(patientsQuery()),
+    [companyId, debouncedSearch],
   );
 
   const refresh = async () => {
-    patients.setData(await medicalApi.patients.list(companyId ?? 0));
+    patients.setData(await apiGet<MedicalPatient[]>(patientsQuery()));
   };
 
   const setF = <K extends keyof PatientForm>(key: K, value: PatientForm[K]) =>
@@ -232,6 +243,13 @@ export default function PatientsPage() {
       )}
 
       <Card title="قائمة المرضى">
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث باسم المريض أو رقم الهاتف…"
+          count={(patients.data ?? []).length}
+          onClear={() => setSearch("")}
+        />
         {patients.loading ? (
           <Loading />
         ) : patients.error ? (

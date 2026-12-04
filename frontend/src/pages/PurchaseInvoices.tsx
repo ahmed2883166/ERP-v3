@@ -10,6 +10,7 @@ import {
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, DocumentStatusBadge, ErrorBox, Loading, PageHeader, PaymentStatusBadge, useLoad } from "../components/ui";
+import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { PrintPreview } from "../components/PrintPreview";
 import {
   emptyPricedLine,
@@ -20,6 +21,12 @@ import {
   useLookups,
   type PricedLineDraft,
 } from "./commercial";
+
+const STATUS_OPTIONS = [
+  { value: "DRAFT", label: "مسودة" },
+  { value: "POSTED", label: "مرحّلة" },
+  { value: "REVERSED", label: "معكوسة" },
+];
 
 export default function PurchaseInvoicesPage() {
   const { user } = useAuth();
@@ -38,18 +45,45 @@ export default function PurchaseInvoicesPage() {
   const [branch, setBranch] = useState("");
   const [invoiceDate, setInvoiceDate] = useState(today());
   const [purchaseOrder, setPurchaseOrder] = useState("");
+  const [currency, setCurrency] = useState("");
+  const [whtRate, setWhtRate] = useState("");
   const [lines, setLines] = useState<PricedLineDraft[]>([emptyPricedLine()]);
 
-  const invoices = useLoad<PurchaseInvoice[]>(
-    () => apiGet<PurchaseInvoice[]>(`/purchasing/invoices/?company=${companyId}`),
+  const currencies = useLoad<{
+    base_currency: { id: number; code: string; name_ar: string };
+    currencies: { id: number; code: string; name_ar: string }[];
+  }>(
+    () => apiGet<{
+      base_currency: { id: number; code: string; name_ar: string };
+      currencies: { id: number; code: string; name_ar: string }[];
+    }>(`/currency/list/?company=${companyId}`),
     [companyId],
+  );
+
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+  const [status, setStatus] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+
+  const listUrl = () => {
+    const q = new URLSearchParams({ company: String(companyId ?? "") });
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    if (status) q.set("status", status);
+    if (dateFrom) q.set("date_from", dateFrom);
+    if (dateTo) q.set("date_to", dateTo);
+    return `/purchasing/invoices/?${q.toString()}`;
+  };
+  const invoices = useLoad<PurchaseInvoice[]>(
+    () => apiGet<PurchaseInvoice[]>(listUrl()),
+    [companyId, debouncedSearch, status, dateFrom, dateTo],
   );
   const orders = useLoad<PurchaseOrder[]>(
     () => apiGet<PurchaseOrder[]>(`/purchasing/orders/?company=${companyId}`),
     [companyId],
   );
   const reload = async () => {
-    invoices.setData(await apiGet<PurchaseInvoice[]>(`/purchasing/invoices/?company=${companyId}`));
+    invoices.setData(await apiGet<PurchaseInvoice[]>(listUrl()));
   };
   const actions = useDocAction("/purchasing/invoices", reload);
 
@@ -89,6 +123,8 @@ export default function PurchaseInvoicesPage() {
         supplier: Number(supplier),
         purchase_order: purchaseOrder ? Number(purchaseOrder) : null,
         invoice_date: invoiceDate,
+        currency: currency ? Number(currency) : null,
+        wht_rate: whtRate ? Number(whtRate) : 0,
         lines: valid.map((l) => ({
           product: Number(l.product),
           purchase_order_line: l.link ?? null,
@@ -99,6 +135,8 @@ export default function PurchaseInvoicesPage() {
       });
       setLines([emptyPricedLine()]);
       setPurchaseOrder("");
+      setCurrency("");
+      setWhtRate("");
       await reload();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ فاتورة الشراء");
@@ -149,7 +187,40 @@ export default function PurchaseInvoicesPage() {
                 <span>التاريخ *</span>
                 <input type="date" value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} required />
               </label>
+              <label className="field">
+                <span>العملة</span>
+                <select value={currency} onChange={(e) => setCurrency(e.target.value)}>
+                  <option value="">
+                    — عملة الشركة ({currencies.data?.base_currency.code ?? "…"}) —
+                  </option>
+                  {(currencies.data?.currencies ?? [])
+                    .filter((c) => c.id !== currencies.data?.base_currency.id)
+                    .map((c) => (
+                      <option key={c.id} value={String(c.id)}>
+                        {c.code} — {c.name_ar}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>خصم المنبع % (من الصافي قبل الضريبة)</span>
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.01"
+                  placeholder="0"
+                  value={whtRate}
+                  onChange={(e) => setWhtRate(e.target.value)}
+                />
+              </label>
             </div>
+            {currency && (
+              <p className="muted small">
+                التكاليف تُدخل بعملة الفاتورة؛ سعر الصرف يُؤخذ تلقائيًا من أسعار
+                الصرف المسجلة في تاريخ الفاتورة — وإن لم يوجد سعر تُرفض الفاتورة.
+              </p>
+            )}
             <h3 className="sub-title">البنود</h3>
             <PricedLinesEditor
               lines={lines}
@@ -170,6 +241,26 @@ export default function PurchaseInvoicesPage() {
 
       <Card title="قائمة فواتير الشراء">
         <ErrorBox message={actions.error} />
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم الفاتورة أو اسم المورد…"
+          statusOptions={STATUS_OPTIONS}
+          status={status}
+          onStatusChange={setStatus}
+          showDates
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onDateFromChange={setDateFrom}
+          onDateToChange={setDateTo}
+          count={(invoices.data ?? []).length}
+          onClear={() => {
+            setSearch("");
+            setStatus("");
+            setDateFrom("");
+            setDateTo("");
+          }}
+        />
         {invoices.loading ? (
           <Loading />
         ) : invoices.error ? (
@@ -203,7 +294,19 @@ export default function PurchaseInvoicesPage() {
                       )}
                     </td>
                     <td>{linesSummary(inv.lines ?? [])}</td>
-                    <td>{fmtMoney(inv.total ?? 0)}</td>
+                    <td>
+                      {fmtMoney(inv.total ?? 0)}
+                      {inv.currency != null && inv.total_fc != null && (
+                        <div className="muted" style={{ fontSize: "0.8rem" }}>
+                          بعملة أجنبية: {fmtMoney(inv.total_fc)} (سعر {inv.exchange_rate})
+                        </div>
+                      )}
+                      {inv.wht_amount != null && Number(inv.wht_amount) > 0 && (
+                        <div className="muted" style={{ fontSize: "0.8rem" }}>
+                          خصم منبع ({inv.wht_rate}%): {fmtMoney(inv.wht_amount)}
+                        </div>
+                      )}
+                    </td>
                     <td>{inv.journal_number ?? "—"}</td>
                     {showActions && (
                       <td className="row-actions">

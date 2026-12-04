@@ -1,12 +1,14 @@
 from django.db.models import F
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.models import AuditLog
 from audit.serializers import AuditLogSerializer
 from audit.services import log_action
+from core.list_filters import filter_by_date_range, filter_by_status
 from core.models import Branch
 from core.permissions import CompanyScopedMixin, company_from_request
 from permissions.services import user_has_permission
@@ -48,6 +50,8 @@ class CategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Product.objects.all()
     serializer_class = ProductSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["name", "sku", "barcode"]
     permission_map = {
         "list": RETAIL_READ, "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
@@ -59,21 +63,15 @@ class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         qs = super().get_queryset()
         barcode = self.request.query_params.get("barcode")
         if barcode:
-            return qs.filter(barcode=barcode)
-        search = self.request.query_params.get("search")
-        if search:
-            from django.db.models import Q
-
-            return qs.filter(
-                Q(name__icontains=search) | Q(sku__icontains=search)
-                | Q(barcode__icontains=search)
-            )
+            qs = qs.filter(barcode=barcode)
         return qs
 
 
 class StockViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Stock.objects.select_related("product", "branch").all()
     serializer_class = StockSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["product__name", "product__sku", "product__barcode"]
     permission_map = {
         "list": RETAIL_READ, "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
@@ -202,6 +200,8 @@ class SalesInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "customer", "branch", "journal_entry"
     ).prefetch_related("lines__product", "payments").all()
     serializer_class = SalesInvoiceSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "customer__name", "notes"]
     permission_map = {
         "list": RETAIL_READ, "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
@@ -216,6 +216,12 @@ class SalesInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "history": RETAIL_READ,
         "receipt": RETAIL_READ,
     }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "invoice_date")
+        return qs
 
     def perform_create(self, serializer):
         company = self.get_company()
@@ -448,6 +454,8 @@ class SalesOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "customer", "branch", "quotation"
     ).prefetch_related("lines__product").all()
     serializer_class = SalesOrderSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "customer__name"]
     permission_map = {
         "list": RETAIL_READ, "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
@@ -457,6 +465,12 @@ class SalesOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "cancel": ("retail", "edit"),
         "convert_to_invoice": ("retail", "create"),
     }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "order_date")
+        return qs
 
     @action(detail=True, methods=["post"])
     def confirm(self, request, pk=None):
@@ -497,6 +511,8 @@ class SalesReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "customer", "branch", "journal_entry"
     ).prefetch_related("lines__product").all()
     serializer_class = SalesReturnSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "customer__name", "sales_invoice__number"]
     permission_map = {
         "list": RETAIL_READ, "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
@@ -505,6 +521,12 @@ class SalesReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "post": ("retail", "post"),
         "reverse": ("retail", "reverse"),
     }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "return_date")
+        return qs
 
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
@@ -530,11 +552,18 @@ class CustomerReceiptViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "customer", "branch", "treasury_account"
     ).all()
     serializer_class = CustomerReceiptSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "customer__name"]
     http_method_names = ["get", "post", "head", "options"]
     permission_map = {
         "list": RETAIL_READ, "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
     }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_date_range(qs, self.request, "receipt_date")
+        return qs
 
     def perform_create(self, serializer):
         company = self.get_company()

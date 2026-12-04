@@ -1,11 +1,13 @@
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import {
+  apiGet,
   medicalApi,
   type MedicalAppointment,
 } from "../../api";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import {
   APPOINTMENT_STATUS_AR,
   StatusPill,
@@ -42,14 +44,25 @@ export default function AppointmentsPage() {
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState<MedicalAppointment | null>(null);
   const [form, setForm] = useState<AppointmentForm>(EMPTY_FORM);
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+  const [filterStatus, setFilterStatus] = useState("");
+
+  const appointmentsQuery = () => {
+    const q = new URLSearchParams();
+    q.set("company", String(companyId ?? 0));
+    if (filterStatus) q.set("status", filterStatus);
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    return `/medical/appointments/?${q.toString()}`;
+  };
 
   const appointments = useLoad<MedicalAppointment[]>(
-    () => medicalApi.appointments.list(companyId ?? 0),
-    [companyId],
+    () => apiGet<MedicalAppointment[]>(appointmentsQuery()),
+    [companyId, filterStatus, debouncedSearch],
   );
 
   const refresh = async () => {
-    appointments.setData(await medicalApi.appointments.list(companyId ?? 0));
+    appointments.setData(await apiGet<MedicalAppointment[]>(appointmentsQuery()));
   };
 
   const setF = <K extends keyof AppointmentForm>(key: K, value: AppointmentForm[K]) =>
@@ -190,6 +203,19 @@ export default function AppointmentsPage() {
       )}
 
       <Card title="قائمة المواعيد">
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث باسم المريض…"
+          statusOptions={Object.entries(APPOINTMENT_STATUS_AR).map(([value, label]) => ({ value, label }))}
+          status={filterStatus}
+          onStatusChange={setFilterStatus}
+          count={(appointments.data ?? []).length}
+          onClear={() => {
+            setSearch("");
+            setFilterStatus("");
+          }}
+        />
         {appointments.loading ? (
           <Loading />
         ) : appointments.error ? (

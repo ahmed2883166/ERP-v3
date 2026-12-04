@@ -2,23 +2,29 @@ import { useState } from "react";
 import { apiGet, companyIdOf, type Branch, type Product, type StockRow } from "../api";
 import { useAuth } from "../auth";
 import { Card, ErrorBox, Loading, PageHeader, StockStatusBadge, useLoad } from "../components/ui";
+import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 
 export default function StockPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   const [branch, setBranch] = useState("");
   const [lowOnly, setLowOnly] = useState(false);
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
 
   const branches = useLoad<Branch[]>(
     () => apiGet<Branch[]>(`/core/branches/?company=${companyId}`),
     [companyId],
   );
   const stock = useLoad<StockRow[]>(
-    () =>
-      apiGet<StockRow[]>(
-        `/retail/stock/?company=${companyId}${branch ? `&branch=${branch}` : ""}${lowOnly ? "&low_stock=1" : ""}`,
-      ),
-    [companyId, branch, lowOnly],
+    () => {
+      const q = new URLSearchParams({ company: String(companyId ?? "") });
+      if (branch) q.set("branch", branch);
+      if (lowOnly) q.set("low_stock", "1");
+      if (debouncedSearch) q.set("search", debouncedSearch);
+      return apiGet<StockRow[]>(`/retail/stock/?${q.toString()}`);
+    },
+    [companyId, branch, lowOnly, debouncedSearch],
   );
   // reorder_level lives on the product, not on the stock row — join client-side.
   const products = useLoad<Product[]>(
@@ -58,6 +64,13 @@ export default function StockPage() {
         </div>
       </Card>
       <Card title="أرصدة المخزون">
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث باسم المنتج…"
+          count={(stock.data ?? []).length}
+          onClear={() => setSearch("")}
+        />
         {stock.loading ? (
           <Loading />
         ) : stock.error ? (

@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
+  apiGet,
   medicalApi,
   type LabOrder,
   type MedicalVisit,
@@ -9,6 +10,7 @@ import {
 } from "../../api";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import {
   LAB_KIND_AR,
   LAB_STATUS_AR,
@@ -64,10 +66,19 @@ export default function VisitsPage() {
   const [form, setForm] = useState<VisitForm>(EMPTY_FORM);
   const [selected, setSelected] = useState<MedicalVisit | null>(null);
   const [examFee, setExamFee] = useState("200");
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+
+  const visitsQuery = () => {
+    const q = new URLSearchParams();
+    q.set("company", String(companyId ?? 0));
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    return `/medical/visits/?${q.toString()}`;
+  };
 
   const visits = useLoad<MedicalVisit[]>(
-    () => medicalApi.visits.list(companyId ?? 0),
-    [companyId],
+    () => apiGet<MedicalVisit[]>(visitsQuery()),
+    [companyId, debouncedSearch],
   );
 
   const prescriptions = useLoad<Prescription[]>(
@@ -105,7 +116,7 @@ export default function VisitsPage() {
   }, [branches.data]);
 
   const refreshVisits = async () => {
-    visits.setData(await medicalApi.visits.list(companyId ?? 0));
+    visits.setData(await apiGet<MedicalVisit[]>(visitsQuery()));
   };
 
   const refreshDetail = async () => {
@@ -275,6 +286,13 @@ export default function VisitsPage() {
       )}
 
       <Card title="قائمة الزيارات">
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث باسم المريض…"
+          count={(visits.data ?? []).length}
+          onClear={() => setSearch("")}
+        />
         {visits.loading ? (
           <Loading />
         ) : visits.error ? (

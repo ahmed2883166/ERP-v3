@@ -64,6 +64,18 @@ class JournalEntry(models.Model):
         "self", on_delete=models.PROTECT, null=True, blank=True,
         verbose_name="عكس قيد", related_name="reversals",
     )
+    # عملة القيد: فارغة = عملة الشركة الأساسية. القيد بعملة أجنبية
+    # يحمل مبالغه الأصلية في سطوره (debit_fc/credit_fc) ويُرحَّل
+    # بالعملة الأساسية بعد التحويل بسعر الصرف الفعّال في تاريخه —
+    # فالدفاتر والتقارير كلها بالعملة الأساسية دائمًا.
+    currency = models.ForeignKey(
+        "core.Currency", on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="العملة", related_name="journal_entries",
+    )
+    exchange_rate = models.DecimalField(
+        "سعر الصرف", max_digits=14, decimal_places=6,
+        default=Decimal("1"),
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
         verbose_name="أنشأه", related_name="journal_entries",
@@ -101,6 +113,15 @@ class JournalLine(models.Model):
     )
     debit = models.DecimalField("مدين", max_digits=15, decimal_places=2, default=Decimal("0"))
     credit = models.DecimalField("دائن", max_digits=15, decimal_places=2, default=Decimal("0"))
+    # المبلغ بعملة القيد الأصلية (يساوي المدين/الدائن إن كان القيد
+    # بالعملة الأساسية). سطور القيد الداخلي (تكلفة بضاعة مثلًا) بلا
+    # مبلغ أصلي — تُشتق من الأساسي بالقسمة على السعر.
+    debit_fc = models.DecimalField(
+        "مدين (عملة أجنبية)", max_digits=15, decimal_places=2,
+        default=Decimal("0"))
+    credit_fc = models.DecimalField(
+        "دائن (عملة أجنبية)", max_digits=15, decimal_places=2,
+        default=Decimal("0"))
     description = models.CharField("البيان", max_length=500, blank=True)
     # مركز التكلفة (المصروف التحليلي) — اختياري دائمًا؛ سطور قديمة بلا
     # مركز تدخل في سلة «بدون مركز تكلفة» في التقرير التحليلي.

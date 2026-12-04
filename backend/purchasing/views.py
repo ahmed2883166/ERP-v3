@@ -1,8 +1,11 @@
 """واجهات المشتريات (REST) — كل إجراءات الترحيل محمية بالأذونات."""
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
+from audit.services import log_action
+from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import CompanyScopedMixin
 
 from .models import (
@@ -23,6 +26,8 @@ class PurchaseOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = PurchaseOrder.objects.select_related(
         "supplier", "branch").prefetch_related("lines")
     serializer_class = PurchaseOrderSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "supplier__name"]
     permission_map = {
         "list": ("purchasing", "view"), "retrieve": ("purchasing", "view"),
         "create": ("purchasing", "create"), "update": ("purchasing", "edit"),
@@ -31,6 +36,19 @@ class PurchaseOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "approve": ("purchasing", "approve"),
         "cancel": ("purchasing", "approve"),
     }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "order_date")
+        return qs
+
+    def perform_create(self, serializer):
+        company = self.get_company()
+        order = serializer.save(company=company)
+        log_action(user=self.request.user, company=company, action="create",
+                   resource_type="purchase_order", object_id=order.pk,
+                   label=order.number, details={"total": str(order.total)})
 
     def perform_destroy(self, instance):
         if instance.status != PurchaseOrder.Status.DRAFT:
@@ -60,6 +78,8 @@ class PurchaseInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = PurchaseInvoice.objects.select_related(
         "supplier", "branch", "journal_entry").prefetch_related("lines")
     serializer_class = PurchaseInvoiceSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "supplier__name"]
     permission_map = {
         "list": ("purchasing", "view"), "retrieve": ("purchasing", "view"),
         "create": ("purchasing", "create"), "update": ("purchasing", "edit"),
@@ -67,6 +87,19 @@ class PurchaseInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "destroy": ("purchasing", "delete"),
         "post": ("purchasing", "post"), "reverse": ("purchasing", "reverse"),
     }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "invoice_date")
+        return qs
+
+    def perform_create(self, serializer):
+        company = self.get_company()
+        invoice = serializer.save(company=company)
+        log_action(user=self.request.user, company=company, action="create",
+                   resource_type="purchase_invoice", object_id=invoice.pk,
+                   label=invoice.number, details={"total": str(invoice.total)})
 
     def perform_destroy(self, instance):
         if instance.status != PurchaseInvoice.Status.DRAFT:
@@ -96,6 +129,8 @@ class PurchaseReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = PurchaseReturn.objects.select_related(
         "supplier", "branch", "journal_entry").prefetch_related("lines")
     serializer_class = PurchaseReturnSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "supplier__name", "purchase_invoice__number"]
     permission_map = {
         "list": ("purchasing", "view"), "retrieve": ("purchasing", "view"),
         "create": ("purchasing", "create"), "update": ("purchasing", "edit"),
@@ -103,6 +138,12 @@ class PurchaseReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "destroy": ("purchasing", "delete"),
         "post": ("purchasing", "post"), "reverse": ("purchasing", "reverse"),
     }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "return_date")
+        return qs
 
     def perform_destroy(self, instance):
         if instance.status != PurchaseReturn.Status.DRAFT:
@@ -132,6 +173,8 @@ class SupplierPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = SupplierPayment.objects.select_related(
         "supplier", "branch", "treasury_account").all()
     serializer_class = SupplierPaymentSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "supplier__name"]
     permission_map = {
         "list": ("purchasing", "view"), "retrieve": ("purchasing", "view"),
         "create": ("purchasing", "post"), "update": ("purchasing", "edit"),
@@ -140,6 +183,11 @@ class SupplierPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "outstanding": ("purchasing", "view"),
     }
     http_method_names = ["get", "post", "delete", "head", "options"]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_date_range(qs, self.request, "payment_date")
+        return qs
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)

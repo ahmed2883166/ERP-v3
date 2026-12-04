@@ -282,6 +282,8 @@ export interface JournalLine {
   account_name?: string;
   debit: number | string;
   credit: number | string;
+  debit_fc?: number | string;
+  credit_fc?: number | string;
   cost_center?: number | null;
   cost_center_code?: string | null;
   cost_center_name?: string | null;
@@ -293,6 +295,10 @@ export interface Journal {
   entry_date: string;
   status?: string;
   description?: string;
+  /** عملة القيد (فارغة = عملة الشركة) + سعر الصرف. */
+  currency?: number | null;
+  currency_code?: string | null;
+  exchange_rate?: string | number;
   lines: JournalLine[];
 }
 
@@ -325,6 +331,8 @@ export interface TreasuryAccount {
   kind: string;
   current_balance: number;
   is_active?: boolean;
+  /** عملة الحساب (فارغة = عملة الشركة) — للعرض ولإعادة التقييم. */
+  currency?: number | null;
 }
 
 export interface ReconciliationBookItem {
@@ -601,6 +609,17 @@ export interface Invoice {
   subtotal?: number;
   discount_total?: number;
   tax_total?: number;
+  /** عملة الفاتورة (فارغة = عملة الشركة) + سعر الصرف + الإجماليات بالعملة الأصلية. */
+  currency?: number | null;
+  exchange_rate?: string | number;
+  subtotal_fc?: string | number;
+  discount_total_fc?: string | number;
+  tax_total_fc?: string | number;
+  total_fc?: string | number;
+  /** خصم المنبع الذي يخصمه العميل منا (نسبة على الصافي قبل الضريبة). */
+  wht_rate?: string | number;
+  wht_amount?: string | number;
+  wht_amount_fc?: string | number;
   customer_name?: string;
   customer?: number | null;
   lines: InvoiceLine[];
@@ -707,6 +726,17 @@ export interface SalesInvoice {
   discount_total?: number;
   tax_total?: number;
   total: number;
+  /** عملة الفاتورة (فارغة = عملة الشركة) + سعر الصرف + الإجماليات بالعملة الأصلية. */
+  currency?: number | null;
+  exchange_rate?: string | number;
+  subtotal_fc?: string | number;
+  discount_total_fc?: string | number;
+  tax_total_fc?: string | number;
+  total_fc?: string | number;
+  /** خصم المنبع الذي يخصمه العميل منا (نسبة على الصافي قبل الضريبة). */
+  wht_rate?: string | number;
+  wht_amount?: string | number;
+  wht_amount_fc?: string | number;
   customer?: number | null;
   customer_name?: string;
   branch_name?: string;
@@ -773,6 +803,16 @@ export interface PurchaseInvoice {
   subtotal?: number;
   tax_total?: number;
   total?: number;
+  /** عملة الفاتورة (فارغة = عملة الشركة) + سعر الصرف + الإجماليات بالعملة الأصلية. */
+  currency?: number | null;
+  exchange_rate?: string | number;
+  subtotal_fc?: string | number;
+  tax_total_fc?: string | number;
+  total_fc?: string | number;
+  /** خصم المنبع (نسبة على الصافي قبل الضريبة) — يخفّض المستحق للمورّد. */
+  wht_rate?: string | number;
+  wht_amount?: string | number;
+  wht_amount_fc?: string | number;
   journal_number?: string | null;
   lines: PurchaseInvoiceLine[];
   /** حالة السداد للعرض فقط (مسدد/جزئي/غير مسدد/مرتجعة/معكوسة). */
@@ -2594,13 +2634,13 @@ export interface AmortizationRunResult {
 
 export const costCentersApi = {
   list: (company: number) =>
-    apiGet<CostCenter[]>(`/api/cost_centers/cost-centers/${qs({ company })}`),
+    apiGet<CostCenter[]>(`/cost_centers/cost-centers/${qs({ company })}`),
   create: (body: unknown) =>
-    apiPost<CostCenter>("/api/cost_centers/cost-centers/", body),
+    apiPost<CostCenter>("/cost_centers/cost-centers/", body),
   update: (id: number, body: unknown) =>
-    apiPut<CostCenter>(`/api/cost_centers/cost-centers/${id}/`, body),
+    apiPut<CostCenter>(`/cost_centers/cost-centers/${id}/`, body),
   remove: (id: number) =>
-    apiDelete(`/api/cost_centers/cost-centers/${id}/`),
+    apiDelete(`/cost_centers/cost-centers/${id}/`),
 };
 
 export const custodyApi = {

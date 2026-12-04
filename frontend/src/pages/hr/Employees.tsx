@@ -599,6 +599,9 @@ export default function EmployeesPage() {
             <button className="btn btn-primary" type="submit">بحث</button>
           </div>
         </form>
+        {!employees.loading && !employees.error && (
+          <p className="muted">عدد النتائج: {(employees.data ?? []).length}</p>
+        )}
         {employees.loading ? (
           <Loading />
         ) : employees.error ? (

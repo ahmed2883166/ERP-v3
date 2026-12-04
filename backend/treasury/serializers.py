@@ -10,7 +10,7 @@ class TreasuryAccountSerializer(serializers.ModelSerializer):
         model = TreasuryAccount
         fields = [
             "id", "company", "name", "kind", "kind_display", "account",
-            "opening_balance", "current_balance", "is_active",
+            "currency", "opening_balance", "current_balance", "is_active",
         ]
         read_only_fields = ["company", "current_balance"]
 

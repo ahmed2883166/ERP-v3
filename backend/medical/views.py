@@ -8,8 +8,10 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
+from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
+from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import CompanyScopedMixin
 
 from .models import (
@@ -56,6 +58,9 @@ def _service_error(func):
 class PatientViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Patient.objects.all()
     serializer_class = PatientSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["name", "phone", "national_id", "insurance_company",
+                     "emergency_contact_phone"]
     permission_map = EDIT
 
     def perform_create(self, serializer):
@@ -72,12 +77,23 @@ class AppointmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Appointment.objects.select_related(
         "patient", "doctor", "department").all()
     serializer_class = AppointmentSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["patient__name", "patient__phone",
+                     "doctor__full_name_ar", "doctor__full_name_en"]
     permission_map = {
         **EDIT,
         "confirm": ("medical", "edit"),
         "cancel": ("medical", "edit"),
         "no_show": ("medical", "edit"),
     }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_status(qs, self.request)
+        # appointment_date حقل DateTime — الفلترة على الجزء التاريخي
+        # حتى لا يستبعد date_to مواعيد اليوم نفسه بعد منتصف الليل.
+        qs = filter_by_date_range(qs, self.request, "appointment_date__date")
+        return qs
 
     def perform_create(self, serializer):
         serializer.save(company=self.get_company(), created_by=self.request.user)
@@ -110,6 +126,10 @@ class VisitViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Visit.objects.select_related(
         "patient", "appointment", "doctor", "branch").all()
     serializer_class = VisitSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "patient__name", "patient__phone",
+                     "diagnosis", "diagnosis_code",
+                     "doctor__full_name_ar", "doctor__full_name_en"]
     permission_map = {
         "list": READ, "retrieve": READ,
         "create": ("medical", "create"),
@@ -118,6 +138,12 @@ class VisitViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "cancel": ("medical", "edit"),
         "create_invoice": ("medical", "create"),
     }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "visit_date")
+        return qs
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
@@ -184,11 +210,18 @@ class VisitViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 class PrescriptionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Prescription.objects.select_related("visit").prefetch_related("lines")
     serializer_class = PrescriptionSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["visit__patient__name", "visit__number"]
     permission_map = {
         **EDIT,
         "dispense": ("medical", "post"),
     }
     company_field = "visit__company"
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_status(qs, self.request)
+        return qs
 
     def perform_create(self, serializer):
         serializer.save(company=self.get_company(), created_by=self.request.user)
@@ -215,6 +248,8 @@ class PrescriptionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 class PrescriptionLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = PrescriptionLine.objects.select_related("prescription", "product")
     serializer_class = PrescriptionLineSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["medicine_name", "product__name"]
     permission_map = EDIT
     company_field = "prescription__visit__company"
 
@@ -238,12 +273,19 @@ class PrescriptionLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 class LabOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = LabOrder.objects.select_related("visit").all()
     serializer_class = LabOrderSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["test_name", "visit__patient__name", "visit__number"]
     permission_map = {
         **EDIT,
         "record_result": ("medical", "edit"),
         "cancel": ("medical", "edit"),
     }
     company_field = "visit__company"
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_status(qs, self.request)
+        return qs
 
     def perform_create(self, serializer):
         serializer.save(company=self.get_company(), created_by=self.request.user)

@@ -73,6 +73,33 @@ def cancel_purchase_order(order: PurchaseOrder) -> PurchaseOrder:
 
 
 # -------------------------------------------------------------- فاتورة الشراء
+def apply_invoice_currency_totals(invoice: PurchaseInvoice) -> PurchaseInvoice:
+    """حساب إجماليات فاتورة الشراء من بنودها.
+
+    البنود بعملة الفاتورة؛ الإجماليات *_fc بالعملة الأصلية،
+    والإجماليات (subtotal/tax_total/total) بالعملة الأساسية بعد
+    التحويل بسعر صرف الفاتورة — فالدفاتر والتقارير بالأساسي دائمًا.
+    وخصم المنبع نسبة على الصافي قبل الضريبة بعملة الفاتورة.
+    """
+    from currency.services import compute_wht_amounts, split_invoice_totals
+
+    totals = compute_totals(invoice.lines.all())
+    split = split_invoice_totals(
+        invoice.company, invoice.currency, invoice.exchange_rate,
+        totals["subtotal"], Decimal("0"), totals["tax_total"], totals["total"])
+    invoice.subtotal = split["subtotal"]
+    invoice.tax_total = split["tax_total"]
+    invoice.total = split["total"]
+    invoice.subtotal_fc = split["subtotal_fc"]
+    invoice.tax_total_fc = split["tax_total_fc"]
+    invoice.total_fc = split["total_fc"]
+    wht_fc, wht_base = compute_wht_amounts(
+        split["subtotal_fc"], invoice.wht_rate, invoice.exchange_rate)
+    invoice.wht_amount_fc = wht_fc
+    invoice.wht_amount = wht_base
+    return invoice
+
+
 @transaction.atomic
 def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoice:
     """ترحيل فاتورة شراء: استلام البضاعة + قيد Dr مخزون / Dr ضريبة / Cr مورّد.
@@ -84,6 +111,12 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoic
     if invoice.asset_id:
         # فاتورة اقتناء أصل: بلا بنود مخزون — القيد مدين حساب الأصل
         # (1400 أو حساب الأصل نفسه) / دائن الموردين (2000) بإجمالي الفاتورة.
+        # فواتير الأصول بعملة أجنبية غير مدعومة بعد (إجماليها يُدخل
+        # يدويًا بلا بنود تُحوَّل) — تُرفض برسالة واضحة بدل سعر خاطئ.
+        if invoice.currency is not None:
+            raise ValueError(
+                "فاتورة اقتناء الأصل بعملة أجنبية غير مدعومة بعد — "
+                "أدخلها بعملة الشركة الأساسية.")
         from assets.services import mark_asset_acquired_by_invoice
 
         if invoice.total is None or Decimal(str(invoice.total)) <= 0:
@@ -131,17 +164,21 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoic
                         f"تتجاوز المتبقي من أمر الشراء ({remaining})."
                     )
 
-    totals = compute_totals(lines)
-    invoice.subtotal = totals["subtotal"]
-    invoice.tax_total = totals["tax_total"]
-    invoice.total = totals["total"]
+    apply_invoice_currency_totals(invoice)
+    totals = {"subtotal": invoice.subtotal, "tax_total": invoice.tax_total,
+              "total": invoice.total}
 
     inventory_value = Decimal("0")
     variance_total = Decimal("0")
     for line in lines:
+        # تكلفة المخزون بالعملة الأساسية دائمًا: سعر الوحدة في البند
+        # بعملة الفاتورة، فيُحوَّل قبل الاستلام.
+        from currency.services import convert_to_base
+
+        unit_cost_base = convert_to_base(line.unit_cost, invoice.exchange_rate)
         result = receive_stock(
             company=invoice.company, branch=invoice.branch, product=line.product,
-            quantity=line.quantity, unit_cost=line.unit_cost,
+            quantity=line.quantity, unit_cost=unit_cost_base,
             source_type="purchase_invoice_line", source_id=str(line.pk),
             created_by=user,
         )
@@ -154,25 +191,40 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoic
     ]
     if totals["tax_total"] > 0:
         entry_lines.append({"account": get_account(invoice.company, "2100"),
-                            "debit": totals["tax_total"], "credit": Decimal("0")})
+                            "debit": totals["tax_total"], "credit": Decimal("0"),
+                            "debit_fc": invoice.tax_total_fc, "credit_fc": Decimal("0")})
     if variance_total > 0:
         entry_lines.append({"account": get_account(invoice.company, "5100"),
                             "debit": variance_total, "credit": Decimal("0")})
     elif variance_total < 0:
         entry_lines.append({"account": get_account(invoice.company, "5100"),
                             "debit": Decimal("0"), "credit": -variance_total})
+    # المستحق للمورّد بعد خصم المنبع؛ والمخصوم دائن على 2130.
     entry_lines.append({"account": get_account(invoice.company, "2000"),
-                        "debit": Decimal("0"), "credit": totals["total"]})
+                        "debit": Decimal("0"),
+                        "credit": totals["total"] - invoice.wht_amount,
+                        "debit_fc": Decimal("0"),
+                        "credit_fc": invoice.total_fc - invoice.wht_amount_fc})
+    if invoice.wht_amount > 0:
+        entry_lines.append({"account": get_account(invoice.company, "2130"),
+                            "debit": Decimal("0"), "credit": invoice.wht_amount,
+                            "debit_fc": Decimal("0"),
+                            "credit_fc": invoice.wht_amount_fc})
 
     entry = post_journal(
         company=invoice.company,
         entry_date=invoice.invoice_date, description=f"فاتورة شراء {invoice.number}",
         lines=entry_lines, created_by=user,
+        currency=invoice.currency, exchange_rate=invoice.exchange_rate,
+        source_type="purchase_invoice", source_id=str(invoice.pk),
     )
     invoice.journal_entry = entry
     invoice.status = PurchaseInvoice.Status.POSTED
     invoice.save(update_fields=[
-        "subtotal", "tax_total", "total", "journal_entry", "status",
+        "subtotal", "tax_total", "total",
+        "subtotal_fc", "tax_total_fc", "total_fc",
+        "wht_amount", "wht_amount_fc",
+        "journal_entry", "status",
     ])
     log_action(user=user, company=invoice.company, action="post",
                resource_type="purchase_invoice", object_id=invoice.pk,
@@ -245,6 +297,14 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     """
     if pr.status != PurchaseReturn.Status.DRAFT:
         raise ValueError("المرتجع ليس في حالة مسودة.")
+    # مرتجع فاتورة بعملة أجنبية غير مدعوم بعد: أسعار بنود المرتجع
+    # منسوخة من الفاتورة بعملتها، وترحيلها كأنها بالأساسي يرحّل
+    # مبالغ خاطئة — يُرفض برسالة واضحة بدل قيد خاطئ.
+    if (pr.purchase_invoice_id is not None
+            and pr.purchase_invoice.currency_id is not None):
+        raise ValueError(
+            "مرتجع فاتورة بعملة أجنبية غير مدعوم بعد — "
+            "سجّل المرتجع كقيد يدوي بعملة الشركة.")
     lines = list(pr.lines.select_related("product").all())
     if not lines:
         raise ValueError("المرتجع بلا بنود.")
@@ -327,10 +387,13 @@ def supplier_outstanding(company, supplier) -> Decimal:
     """
     from django.db.models import Sum
 
-    invoices = PurchaseInvoice.objects.filter(
+    agg = PurchaseInvoice.objects.filter(
         company=company, supplier=supplier,
         status=PurchaseInvoice.Status.POSTED,
-    ).aggregate(total=Sum("total"))["total"] or Decimal("0")
+    ).aggregate(total=Sum("total"), wht=Sum("wht_amount"))
+    invoices = agg["total"] or Decimal("0")
+    # خصم المنبع يخفّض المستحق للمورّد (يُسدد به لمصلحة الضرائب).
+    invoices -= agg["wht"] or Decimal("0")
     returns = PurchaseReturn.objects.filter(
         company=company, supplier=supplier,
         status=PurchaseReturn.Status.POSTED,
@@ -405,7 +468,8 @@ def purchase_invoice_payment_map(company, invoices):
             pool -= min(opening, pool)
         allocated = {}
         for inv in posted:
-            owed = (inv.total - returns.get(inv.pk, Decimal("0"))).quantize(CENT)
+            owed = (inv.total - (inv.wht_amount or Decimal("0"))
+                    - returns.get(inv.pk, Decimal("0"))).quantize(CENT)
             take = Decimal("0")
             if owed > 0 and pool > 0:
                 take = min(owed, pool)

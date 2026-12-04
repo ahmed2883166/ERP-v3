@@ -37,6 +37,9 @@ PER_MODULE_ACTIONS = {
     "reconciliation": ["view", "create", "edit", "delete", "post"],
     "cheques": ["view", "create", "edit", "delete", "post", "reverse"],
     "import_export": ["view", "create"],
+    "currency": ["view", "manage"],
+    "budgets": ["view", "manage"],
+    "tax": ["view", "manage"],
     "permissions": ["view", "create", "edit", "delete", "manage"],
 }
 DEFAULT_ACTIONS = ["view", "create", "edit", "delete"]
@@ -83,6 +86,9 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("cheques", "post"), ("cheques", "reverse"),
         ("printing", "view"), ("printing", "manage"),
         ("alerts", "view"), ("alerts", "manage"),
+        ("currency", "view"), ("currency", "manage"),
+        ("budgets", "view"), ("budgets", "manage"),
+        ("tax", "view"), ("tax", "manage"),
         ("import_export", "view"), ("import_export", "create"),
         ("medical", "view"), ("medical", "create"), ("medical", "edit"),
         ("medical", "post"), ("medical", "reverse"), ("medical", "approve"),

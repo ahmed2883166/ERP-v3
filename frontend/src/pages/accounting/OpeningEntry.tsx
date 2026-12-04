@@ -1,0 +1,272 @@
+// القيد الافتتاحي العام: أرصدة افتتاحية لكل الحسابات في قيد واحد.
+// أرصدة العملاء (1100) والمورّدين (2000) والخزينة (1000/1010) مغطاة
+// بتدفقاتها الخاصة (قيود افتتاحية عند الإنشاء / رصيد افتتاحي للحساب)
+// فتُستبعد من هذه الشاشة حتى لا تُرحَّل مرتين — وتُعرض مجاميعها للقراءة.
+// الواجهة تحسب سطر 3100 «رصيد افتتاحي» كفرق موازِن وتُرسله ضمن السطور؛
+// الخادم يرفض القيد إن لم يكن متوازنًا (مدين = دائن) أو بلا 3100.
+// قيد افتتاحي واحد لكل شركة.
+import { useMemo, useState, type FormEvent } from "react";
+import {
+  apiGet,
+  apiPost,
+  companyIdOf,
+  fmtMoney,
+  type Account,
+} from "../../api";
+import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { today } from "../commercial";
+
+interface OpeningStatus {
+  already_posted: boolean;
+  journal_number: string | null;
+  journal_id: number | null;
+  excluded_codes: string[];
+  covered: {
+    customers_opening: string;
+    suppliers_opening: string;
+    treasury_opening: string;
+    note_ar: string;
+  };
+}
+
+interface JournalCreated {
+  id: number;
+  number: string;
+  source_type: string;
+}
+
+const EXCLUDED = new Set(["1100", "2000", "1000", "1010", "3100"]);
+
+export function OpeningEntryPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canPost = hasPerm("accounting:post");
+  const companyId = companyIdOf(user);
+
+  const [entryDate, setEntryDate] = useState(today());
+  const [amounts, setAmounts] = useState<Record<string, { debit: string; credit: string }>>({});
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  const status = useLoad<OpeningStatus>(
+    async () => apiGet<OpeningStatus>(`/accounting/opening-entry/?company=${companyId}`),
+    [companyId, refreshKey],
+  );
+  const accounts = useLoad<Account[]>(
+    async () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
+    [companyId],
+  );
+
+  const rows = useMemo(
+    () => (accounts.data ?? []).filter((a) => !EXCLUDED.has(a.code)),
+    [accounts.data],
+  );
+
+  const totals = useMemo(() => {
+    let debit = 0;
+    let credit = 0;
+    for (const a of rows) {
+      const v = amounts[a.code];
+      if (!v) continue;
+      debit += Number(v.debit || 0);
+      credit += Number(v.credit || 0);
+    }
+    return { debit, credit, diff: debit - credit };
+  }, [amounts, rows]);
+
+  const setAmount = (code: string, side: "debit" | "credit", value: string) => {
+    setAmounts((a) => ({
+      ...a,
+      [code]: { debit: a[code]?.debit ?? "", credit: a[code]?.credit ?? "", [side]: value },
+    }));
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNote(null);
+    const lines: { account: string; debit: string; credit: string }[] = [];
+    for (const a of rows) {
+      const v = amounts[a.code];
+      if (!v) continue;
+      if (Number(v.debit || 0) > 0 || Number(v.credit || 0) > 0) {
+        lines.push({ account: a.code, debit: v.debit || "0", credit: v.credit || "0" });
+      }
+    }
+    if (lines.length === 0) {
+      setError("أدخل رصيدًا افتتاحيًا لحساب واحد على الأقل.");
+      return;
+    }
+    // سطر 3100 فرق الموازنة (الواجهة تحسبه؛ الخادم يتحقق من التوازن).
+    if (totals.diff > 0) {
+      lines.push({ account: "3100", debit: "0", credit: String(totals.diff) });
+    } else if (totals.diff < 0) {
+      lines.push({ account: "3100", debit: String(-totals.diff), credit: "0" });
+    } else {
+      setError("إجمالي المدين يساوي إجمالي الدائن بلا فرق — أدخل أرصدة مختلفة عن الصفر.");
+      return;
+    }
+    setSaving(true);
+    try {
+      const created = await apiPost<JournalCreated>("/accounting/opening-entry/", {
+        company: companyId,
+        entry_date: entryDate,
+        lines,
+      });
+      setNote(`تم ترحيل القيد الافتتاحي ${created.number}.`);
+      setAmounts({});
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر ترحيل القيد الافتتاحي");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const covered = status.data?.covered;
+  return (
+    <div>
+      <PageHeader
+        title="القيد الافتتاحي العام"
+        subtitle="أرصدة افتتاحية لكل الحسابات في قيد واحد متوازن مقابل 3100 — مرة واحدة لكل شركة"
+      />
+      <Card title="أرصدة مغطاة بتدفقات أخرى (لا تُدخل هنا)">
+        {status.loading ? (
+          <Loading />
+        ) : status.error ? (
+          <ErrorBox message={status.error} />
+        ) : !covered ? (
+          <p className="muted">لا توجد بيانات.</p>
+        ) : (
+          <>
+            <div className="table-wrap">
+              <table className="table">
+                <tbody>
+                  <tr>
+                    <td>أرصدة افتتاحية — عملاء (1100)</td>
+                    <td>{fmtMoney(covered.customers_opening)}</td>
+                  </tr>
+                  <tr>
+                    <td>أرصدة افتتاحية — مورّدون (2000)</td>
+                    <td>{fmtMoney(covered.suppliers_opening)}</td>
+                  </tr>
+                  <tr>
+                    <td>أرصدة افتتاحية — خزينة وبنوك (1000/1010)</td>
+                    <td>{fmtMoney(covered.treasury_opening)}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p className="muted">{covered.note_ar}</p>
+          </>
+        )}
+      </Card>
+      {status.data?.already_posted ? (
+        <Card title="القيد الافتتاحي مرحّل">
+          <div className="success-box">
+            القيد الافتتاحي العام مرحّل بالفعل — رقم القيد {status.data.journal_number}.
+            لتصحيحه اعكس القيد من صفحة القيود ثم أدخل قيدًا افتتاحيًا جديدًا.
+          </div>
+        </Card>
+      ) : (
+        <Card title="الأرصدة الافتتاحية">
+          {accounts.loading ? (
+            <Loading />
+          ) : accounts.error ? (
+            <ErrorBox message={accounts.error} />
+          ) : (
+            <form onSubmit={submit}>
+              <div className="form-grid">
+                <label className="field">
+                  <span>تاريخ القيد</span>
+                  <input
+                    type="date"
+                    value={entryDate}
+                    onChange={(e) => setEntryDate(e.target.value)}
+                    disabled={!canPost}
+                  />
+                </label>
+              </div>
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>الحساب</th>
+                      <th>مدين</th>
+                      <th>دائن</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((a) => (
+                      <tr key={a.code}>
+                        <td>
+                          {a.code} — {a.name_ar}
+                        </td>
+                        <td>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            style={{ width: "9em" }}
+                            value={amounts[a.code]?.debit ?? ""}
+                            onChange={(e) => setAmount(a.code, "debit", e.target.value)}
+                            disabled={!canPost}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            style={{ width: "9em" }}
+                            value={amounts[a.code]?.credit ?? ""}
+                            onChange={(e) => setAmount(a.code, "credit", e.target.value)}
+                            disabled={!canPost}
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                    <tr>
+                      <td>
+                        <strong>3100 — رصيد افتتاحي (فرق الموازنة، يُحسب تلقائيًا)</strong>
+                      </td>
+                      <td>{totals.diff < 0 ? fmtMoney(-totals.diff) : "—"}</td>
+                      <td>{totals.diff > 0 ? fmtMoney(totals.diff) : "—"}</td>
+                    </tr>
+                    <tr>
+                      <td>
+                        <strong>الإجمالي</strong>
+                      </td>
+                      <td>
+                        <strong>{fmtMoney(totals.debit + (totals.diff < 0 ? -totals.diff : 0))}</strong>
+                      </td>
+                      <td>
+                        <strong>{fmtMoney(totals.credit + (totals.diff > 0 ? totals.diff : 0))}</strong>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              {error && <ErrorBox message={error} />}
+              {note && <div className="success-box">{note}</div>}
+              <div className="form-actions">
+                <button className="btn btn-primary" type="submit" disabled={!canPost || saving}>
+                  {saving ? "جارٍ الترحيل…" : "ترحيل القيد الافتتاحي"}
+                </button>
+              </div>
+              <p className="muted">
+                القيد متوازن دائمًا بسطر 3100 كفرق موازِن؛ الخادم يرفض الحفظ إن
+                لم تتطابق المجاميع. الحسابات المستبعدة (1100/2000/1000/1010)
+                مغطاة بتدفقاتها الخاصة أعلاه.
+              </p>
+            </form>
+          )}
+        </Card>
+      )}
+    </div>
+  );
+}

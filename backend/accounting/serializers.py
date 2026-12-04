@@ -19,6 +19,7 @@ class JournalLineSerializer(serializers.ModelSerializer):
     class Meta:
         model = JournalLine
         fields = ["id", "account", "account_code", "account_name", "debit", "credit",
+                  "debit_fc", "credit_fc",
                   "description", "cost_center", "cost_center_code", "cost_center_name"]
 
 
@@ -26,6 +27,7 @@ class JournalEntrySerializer(serializers.ModelSerializer):
     lines = JournalLineSerializer(many=True, read_only=True)
     total_debit = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     total_credit = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    currency_code = serializers.CharField(source="currency.code", read_only=True)
 
     class Meta:
         model = JournalEntry
@@ -33,6 +35,7 @@ class JournalEntrySerializer(serializers.ModelSerializer):
             "id", "company", "number", "entry_date", "status", "description",
             "source_type", "source_id", "reversal_of", "created_by",
             "created_at", "lines", "total_debit", "total_credit",
+            "currency", "currency_code", "exchange_rate",
         ]
         read_only_fields = ["id", "company", "number", "status", "created_at"]
 

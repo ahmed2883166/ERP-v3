@@ -1,5 +1,6 @@
 """واجهات مراكز التكلفة — CRUD بسيط تحت صلاحيات الموديول."""
 from rest_framework import viewsets
+from rest_framework.filters import SearchFilter
 
 from core.permissions import CompanyScopedMixin
 
@@ -10,6 +11,8 @@ from .serializers import CostCenterSerializer
 class CostCenterViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = CostCenter.objects.select_related("company")
     serializer_class = CostCenterSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["code", "name"]
     permission_map = {
         "list": ("cost_centers", "view"),
         "retrieve": ("cost_centers", "view"),

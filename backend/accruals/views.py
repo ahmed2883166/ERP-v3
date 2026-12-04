@@ -5,10 +5,12 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
+from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounting.models import ChartOfAccount
+from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import CompanyScopedMixin
 from permissions.permissions import ModulePermission
 from treasury.models import TreasuryAccount
@@ -62,6 +64,9 @@ class AccrualViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Accrual.objects.select_related(
         "expense_account", "company").prefetch_related("payments")
     serializer_class = AccrualSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["description", "expense_account__name_ar",
+                     "expense_account__code"]
     http_method_names = ["get", "post", "head", "options"]
     permission_map = {
         "list": READ, "retrieve": READ,
@@ -72,9 +77,8 @@ class AccrualViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = super().get_queryset()
-        status_param = self.request.query_params.get("status")
-        if status_param:
-            qs = qs.filter(status=status_param)
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "record_date")
         return qs
 
     @_service_error
@@ -147,6 +151,9 @@ class PrepaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "expense_account", "treasury_account", "company").prefetch_related(
         "amortizations")
     serializer_class = PrepaymentSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["description", "expense_account__name_ar",
+                     "expense_account__code"]
     http_method_names = ["get", "post", "head", "options"]
     permission_map = {
         "list": READ, "retrieve": READ,
@@ -158,9 +165,8 @@ class PrepaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = super().get_queryset()
-        status_param = self.request.query_params.get("status")
-        if status_param:
-            qs = qs.filter(status=status_param)
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "record_date")
         return qs
 
     @_service_error

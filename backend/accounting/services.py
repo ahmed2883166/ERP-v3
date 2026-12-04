@@ -3,12 +3,12 @@
 كل مستند تجاري (فاتورة، قبض، صرف...) يرحّل قيده من هنا عبر post_journal،
 فلا يوجد أي إنشاء مباشر لقيود مرحّلة خارج هذه الخدمة.
 """
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
 from django.utils import timezone
 
-from core.models import Company, Period
+from core.models import Company, Currency, Period
 
 from audit.services import log_action
 from cost_centers.models import CostCenter
@@ -16,6 +16,13 @@ from cost_centers.models import CostCenter
 from .models import ChartOfAccount, JournalEntry, JournalLine
 
 ZERO = Decimal("0")
+CENT = Decimal("0.01")
+# أقصى فرق تقريب مسموح عند تحويل العملات الأجنبية (قرشان).
+FX_DUST = Decimal("0.05")
+
+
+def _to_cents(value: Decimal) -> Decimal:
+    return Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
 
 # الحالات الداخلة في الأرصدة: المرحّل والمعكوس معًا.
 # القيد المعكوس يبقى في التاريخ، وقيد العكس يلغيه (المحصلة صفر)؛
@@ -78,6 +85,11 @@ DEFAULT_CHART = [
     # حسابات القطاع الطبي (المرحلة 6).
     ("1120", "ذمم شركات التأمين", ChartOfAccount.Kind.ASSET),
     ("4310", "إيرادات الخدمات الطبية", ChartOfAccount.Kind.REVENUE),
+    # حسابات العملات الأجنبية وخصم المنبع (الحزمة أ — النواة المحاسبية).
+    ("1140", "ضريبة خصم منبع مدينة", ChartOfAccount.Kind.ASSET),
+    ("2130", "ضريبة خصم منبع مستحقة", ChartOfAccount.Kind.LIABILITY),
+    ("4710", "أرباح فروق عملة", ChartOfAccount.Kind.REVENUE),
+    ("5710", "خسائر فروق عملة", ChartOfAccount.Kind.EXPENSE),
 ]
 
 
@@ -128,6 +140,10 @@ _KNOWN_ACCOUNTS = {
     "4310": ("إيرادات الخدمات الطبية", ChartOfAccount.Kind.REVENUE),
     "3200": ("أرباح مرحلة", ChartOfAccount.Kind.EQUITY),
     "3210": ("احتياطي إعادة تقييم", ChartOfAccount.Kind.EQUITY),
+    "1140": ("ضريبة خصم منبع مدينة", ChartOfAccount.Kind.ASSET),
+    "2130": ("ضريبة خصم منبع مستحقة", ChartOfAccount.Kind.LIABILITY),
+    "4710": ("أرباح فروق عملة", ChartOfAccount.Kind.REVENUE),
+    "5710": ("خسائر فروق عملة", ChartOfAccount.Kind.EXPENSE),
 }
 
 
@@ -175,9 +191,19 @@ def _check_period_open(company: Company, entry_date):
 
 @transaction.atomic
 def post_journal(*, company, entry_date, description, lines, source_type="",
-                 source_id="", created_by=None) -> JournalEntry:
+                 source_id="", created_by=None, currency=None, exchange_rate=None) -> JournalEntry:
     """ترحيل قيد متوازن. lines: قائمة dicts فيها account (كائن أو كود) وdebit وcredit
     وcost_center اختياري (كائن أو معرّف أو غائب).
+
+    العملات الأجنبية: currency كائن/كود (افتراضيًا عملة الشركة) وexchange_rate
+    سعر الصرف (وحدات العملة الأساسية لكل وحدة من عملة القيد). سطور القيد
+    تحمل debit/credit بالعملة الأساسية، واختياريًا debit_fc/credit_fc
+    بالعملة الأصلية:
+    - سطر بمبالغ أجنبية فقط: يُحسب الأساسي = الأجنبي × السعر (HALF_UP).
+    - سطر بمبالغ أساسية فقط: يُشتق الأجنبي = الأساسي ÷ السعر (HALF_UP).
+    - سطر بالمبالغين معًا: تُستخدم كما هي بعد التحقق من اتساقهما (± قرشين).
+    قيد بعملة أجنبية بلا سعر صرف في تاريخه مرفوض — لا يُستخدم سعر خاطئ
+    بصمت أبدًا. فرق تقريب التحويل (حتى 5 قروش) يُمتص في أكبر سطر.
 
     يتحقق من: التوازن بالمليم (Decimal)، وأن مجموع المدين > صفر، وأن الفترة مفتوحة.
     """
@@ -185,19 +211,70 @@ def post_journal(*, company, entry_date, description, lines, source_type="",
         raise ValueError("القيد يحتاج سطرًا واحدًا على الأقل.")
     _check_period_open(company, entry_date)
 
+    # --- العملة والسعر ---
+    if currency is None:
+        currency = company.currency
+    elif isinstance(currency, str):
+        try:
+            currency = Currency.objects.get(code=currency)
+        except Currency.DoesNotExist as exc:
+            raise ValueError(f"العملة {currency} غير موجودة.") from exc
+    is_base = currency.pk == company.currency_id
+    if is_base:
+        rate = Decimal("1")
+    else:
+        if exchange_rate is not None:
+            rate = Decimal(str(exchange_rate))
+        else:
+            # استيراد كسول: currency يعتمد على accounting في إعادة التقييم.
+            from currency.services import get_rate_for_date
+
+            rate = get_rate_for_date(company, currency, entry_date)
+            if rate is None:
+                raise ValueError(
+                    f"لا يوجد سعر صرف لـ {currency.code} في {entry_date} — "
+                    "أدخل سعر الصرف أولًا، فالقيد بعملة أجنبية بلا سعر مرفوض."
+                )
+        if rate <= 0:
+            raise ValueError("سعر الصرف يجب أن يكون أكبر من صفر.")
+
     total_debit = Decimal("0")
     total_credit = Decimal("0")
+    total_debit_fc = Decimal("0")
+    total_credit_fc = Decimal("0")
     prepared = []
+    derived_base = False
     for raw in lines:
         account = raw["account"]
         if isinstance(account, str):
             account = get_account(company, account)
+        has_base = raw.get("debit") is not None or raw.get("credit") is not None
+        has_fc = raw.get("debit_fc") is not None or raw.get("credit_fc") is not None
         debit = Decimal(str(raw.get("debit") or "0"))
         credit = Decimal(str(raw.get("credit") or "0"))
-        if debit < 0 or credit < 0:
+        debit_fc = Decimal(str(raw.get("debit_fc") or "0"))
+        credit_fc = Decimal(str(raw.get("credit_fc") or "0"))
+        if debit < 0 or credit < 0 or debit_fc < 0 or credit_fc < 0:
             raise ValueError("المبالغ لا يمكن أن تكون سالبة.")
-        if debit > 0 and credit > 0:
+        if (debit > 0 and credit > 0) or (debit_fc > 0 and credit_fc > 0):
             raise ValueError("السطر الواحد لا يكون مدينًا ودائنًا معًا.")
+        if is_base:
+            debit_fc, credit_fc = debit, credit
+        elif has_fc and has_base:
+            # المبالغان معًا: تحقق من الاتساق، ولا تعيد الحساب (حتى يعكس
+            # قيد العكس القيد الأصلي بالمليم نفسه تمامًا).
+            if abs(debit - _to_cents(debit_fc * rate)) > Decimal("0.02") or \
+                    abs(credit - _to_cents(credit_fc * rate)) > Decimal("0.02"):
+                raise ValueError(
+                    "مبالغ السطر بالعملة الأساسية لا تطابق مبالغه الأجنبية "
+                    f"× سعر الصرف {rate}.")
+        elif has_fc:
+            debit = _to_cents(debit_fc * rate)
+            credit = _to_cents(credit_fc * rate)
+            derived_base = True
+        else:
+            debit_fc = _to_cents(debit / rate) if debit else Decimal("0")
+            credit_fc = _to_cents(credit / rate) if credit else Decimal("0")
         if debit == 0 and credit == 0:
             continue
         # مركز التكلفة اختياري: كائن أو معرّف أو غائب — ويجب أن ينتمي
@@ -212,11 +289,31 @@ def post_journal(*, company, entry_date, description, lines, source_type="",
             raise ValueError("مركز التكلفة لا ينتمي إلى هذه الشركة.")
         total_debit += debit
         total_credit += credit
-        prepared.append((account, debit, credit, raw.get("description") or "", cost_center))
-    if total_debit <= 0 or total_debit != total_credit:
+        total_debit_fc += debit_fc
+        total_credit_fc += credit_fc
+        prepared.append([account, debit, credit, raw.get("description") or "",
+                         cost_center, debit_fc, credit_fc])
+    if not is_base and abs(total_debit_fc - total_credit_fc) > Decimal("0.02"):
         raise ValueError(
-            f"القيد غير متوازن: مدين {total_debit} ≠ دائن {total_credit}."
-        )
+            f"القيد غير متوازن بالعملة الأجنبية: مدين {total_debit_fc} "
+            f"≠ دائن {total_credit_fc}.")
+    if total_debit <= 0 or total_debit != total_credit:
+        # فرق تقريب تحويل فقط (حين اشتُق الأساسي من الأجنبي): امتصاصه
+        # في أكبر سطر على الجانب الناقص؛ غير ذلك القيد مرفوض.
+        diff = total_debit - total_credit
+        if derived_base and diff != 0 and abs(diff) <= FX_DUST:
+            if diff > 0:
+                target = max(prepared, key=lambda p: p[2])
+                target[2] += diff
+                total_credit += diff
+            else:
+                target = max(prepared, key=lambda p: p[1])
+                target[1] += -diff
+                total_debit += -diff
+        else:
+            raise ValueError(
+                f"القيد غير متوازن: مدين {total_debit} ≠ دائن {total_credit}."
+            )
 
     locked_company = Company.objects.select_for_update().get(pk=company.pk)
     locked_company.journal_counter += 1
@@ -232,11 +329,13 @@ def post_journal(*, company, entry_date, description, lines, source_type="",
         source_type=source_type,
         source_id=str(source_id),
         created_by=created_by,
+        currency=currency,
+        exchange_rate=rate,
     )
     JournalLine.objects.bulk_create([
         JournalLine(entry=entry, account=acc, debit=d, credit=c, description=desc,
-                    cost_center=cc)
-        for acc, d, c, desc, cc in prepared
+                    cost_center=cc, debit_fc=dfc, credit_fc=cfc)
+        for acc, d, c, desc, cc, dfc, cfc in prepared
     ])
     log_action(user=created_by, company=company, action="post",
                resource_type="journal_entry", object_id=entry.pk,
@@ -268,6 +367,10 @@ def reverse_journal(entry: JournalEntry, *, created_by=None, entry_date=None) ->
             "debit": line.credit,
             "credit": line.debit,
             "description": line.description,
+            # مبالغ العملة الأجنبية تُعكس كما هي (مع الأساسي) حتى يلغي
+            # قيد العكس الأصل بالمليم نفسه تمامًا في العملتين.
+            "debit_fc": line.credit_fc,
+            "credit_fc": line.debit_fc,
             # مركز التكلفة يُنسخ مع السطر حتى يلغي قيد العكس أثره
             # تحليليًا أيضًا (المحصلة صفر في مركز التكلفة نفسه).
             "cost_center": line.cost_center,
@@ -282,6 +385,8 @@ def reverse_journal(entry: JournalEntry, *, created_by=None, entry_date=None) ->
         source_type=entry.source_type,
         source_id=entry.source_id,
         created_by=created_by,
+        currency=entry.currency,
+        exchange_rate=entry.exchange_rate,
     )
     new_entry.reversal_of = entry
     new_entry.save(update_fields=["reversal_of"])

@@ -9,6 +9,7 @@ import {
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
 
 export default function SupplierPaymentsPage() {
@@ -30,9 +31,21 @@ export default function SupplierPaymentsPage() {
   const [outstanding, setOutstanding] = useState<number | null>(null);
   const [outstandingError, setOutstandingError] = useState<string | null>(null);
 
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+
+  const listUrl = () => {
+    const q = new URLSearchParams({ company: String(companyId ?? "") });
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    if (dateFrom) q.set("date_from", dateFrom);
+    if (dateTo) q.set("date_to", dateTo);
+    return `/purchasing/payments/?${q.toString()}`;
+  };
   const payments = useLoad<SupplierPayment[]>(
-    () => apiGet<SupplierPayment[]>(`/purchasing/payments/?company=${companyId}`),
-    [companyId],
+    () => apiGet<SupplierPayment[]>(listUrl()),
+    [companyId, debouncedSearch, dateFrom, dateTo],
   );
 
   useEffect(() => {
@@ -88,7 +101,7 @@ export default function SupplierPaymentsPage() {
       setAmount("");
       setNotes("");
       setOutstanding(null);
-      payments.setData(await apiGet<SupplierPayment[]>(`/purchasing/payments/?company=${companyId}`));
+      payments.setData(await apiGet<SupplierPayment[]>(listUrl()));
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ الدفعة");
     } finally {
@@ -170,6 +183,22 @@ export default function SupplierPaymentsPage() {
       )}
 
       <Card title="قائمة المدفوعات">
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم الدفعة أو اسم المورد…"
+          showDates
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onDateFromChange={setDateFrom}
+          onDateToChange={setDateTo}
+          count={(payments.data ?? []).length}
+          onClear={() => {
+            setSearch("");
+            setDateFrom("");
+            setDateTo("");
+          }}
+        />
         {payments.loading ? (
           <Loading />
         ) : payments.error ? (

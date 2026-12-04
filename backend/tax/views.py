@@ -1,0 +1,173 @@
+"""واجهات الضرائب: نسب خصم المنبع وإقرارات القيمة المضافة وتقريرها."""
+import datetime
+
+from rest_framework import status, viewsets
+from rest_framework.decorators import action
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from core.permissions import CompanyScopedMixin, company_from_request
+from treasury.models import TreasuryAccount
+
+from .models import VatReturn, WithholdingTaxRate
+from .serializers import VatReturnSerializer, WithholdingTaxRateSerializer
+from .services import (
+    create_vat_return, refresh_vat_return, seed_wht_rates,
+    settle_vat_return, submit_vat_return, vat_preview,
+    withholding_tax_report,
+)
+
+READ = ("tax", "view")
+MANAGE = ("tax", "manage")
+
+
+class WithholdingTaxRateViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = WithholdingTaxRate.objects.all()
+    serializer_class = WithholdingTaxRateSerializer
+    permission_map = {
+        "list": READ, "retrieve": READ,
+        "create": MANAGE, "update": MANAGE, "partial_update": MANAGE,
+        "destroy": MANAGE,
+    }
+
+    def list(self, request, *args, **kwargs):
+        company = self.get_company()
+        if company is not None:
+            # بذر النسب القياسية عند أول استخدام للشركة.
+            seed_wht_rates(company)
+        return super().list(request, *args, **kwargs)
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company())
+
+
+class VatReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = VatReturn.objects.select_related(
+        "settlement_entry", "filed_record").all()
+    serializer_class = VatReturnSerializer
+    permission_map = {
+        "list": READ, "retrieve": READ,
+        "create": MANAGE, "update": MANAGE, "partial_update": MANAGE,
+        "destroy": MANAGE, "preview": READ, "refresh": MANAGE,
+        "submit": MANAGE, "settle": MANAGE,
+    }
+
+    def create(self, request, *args, **kwargs):
+        """إنشاء إقرار مسودة عن شهر: {period_start, period_end}."""
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        try:
+            period_start = datetime.date.fromisoformat(
+                request.data.get("period_start", ""))
+            period_end = datetime.date.fromisoformat(
+                request.data.get("period_end", ""))
+        except ValueError:
+            return Response({"detail": "تواريخ الفترة غير صحيحة (YYYY-MM-DD)."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        try:
+            obj = create_vat_return(company, period_start, period_end,
+                                    user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(obj).data,
+                        status=status.HTTP_201_CREATED)
+
+    def update(self, request, *args, **kwargs):
+        """تعديل المسودة فقط: التسوية وسببها (الأرقام من الفواتير)."""
+        instance = self.get_object()
+        if instance.status != VatReturn.Status.DRAFT:
+            return Response({"detail": "لا يمكن تعديل إقرار مقدَّم."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        allowed = {"adjustment", "adjustment_reason"}
+        data = {k: v for k, v in request.data.items() if k in allowed}
+        serializer = self.get_serializer(instance, data=data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        from .services import _to_cents
+
+        instance.net_payable = _to_cents(
+            instance.output_tax - instance.input_tax + instance.adjustment)
+        instance.save(update_fields=["net_payable"])
+        return Response(self.get_serializer(instance).data)
+
+    @action(detail=False, methods=["get"])
+    def preview(self, request):
+        """معاينة أرقام إقرار عن فترة بلا إنشاء: ?period_start=&period_end=."""
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        try:
+            period_start = datetime.date.fromisoformat(
+                request.query_params.get("period_start", ""))
+            period_end = datetime.date.fromisoformat(
+                request.query_params.get("period_end", ""))
+        except ValueError:
+            return Response({"detail": "تواريخ الفترة غير صحيحة (YYYY-MM-DD)."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response(vat_preview(company, period_start, period_end))
+
+    @action(detail=True, methods=["post"])
+    def refresh(self, request, pk=None):
+        """إعادة ملء مسودة من الفواتير المرحّلة (مع الاحتفاظ بالتسوية)."""
+        instance = self.get_object()
+        try:
+            refresh_vat_return(instance)
+        except ValueError as exc:
+            return Response({"detail": str(exc)},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(instance).data)
+
+    @action(detail=True, methods=["post"])
+    def submit(self, request, pk=None):
+        instance = self.get_object()
+        try:
+            submit_vat_return(instance, user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(instance).data)
+
+    @action(detail=True, methods=["post"])
+    def settle(self, request, pk=None):
+        """تسوية إقرار مقدَّم: {treasury_account} — دفع المستحق أو استرداد
+        الرصيد الدائن."""
+        instance = self.get_object()
+        account_id = request.data.get("treasury_account")
+        try:
+            account = TreasuryAccount.objects.get(
+                pk=account_id, company=instance.company)
+        except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
+            return Response({"detail": "حساب الخزينة غير موجود."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        try:
+            settle_vat_return(instance, treasury_account=account,
+                              user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(instance).data)
+
+
+class WithholdingTaxReportView(APIView):
+    """تقرير خصم المنبع — GET ?company=&date_from=&date_to=."""
+
+    required_permission = READ
+
+    def get(self, request):
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        try:
+            date_from = datetime.date.fromisoformat(
+                request.query_params.get("date_from", ""))
+            date_to = datetime.date.fromisoformat(
+                request.query_params.get("date_to", ""))
+        except ValueError:
+            return Response({"detail": "تواريخ الفترة غير صحيحة (YYYY-MM-DD)."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response(withholding_tax_report(company, date_from, date_to))

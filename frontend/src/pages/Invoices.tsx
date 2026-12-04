@@ -16,6 +16,7 @@ import {
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, PaymentStatusBadge, useLoad } from "../components/ui";
+import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { PrintPreview } from "../components/PrintPreview";
 
 interface DraftLine {
@@ -62,7 +63,11 @@ export default function InvoicesPage() {
   const [rowError, setRowError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
-  const [statusFilter, setStatusFilter] = useState("");
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+  const [status, setStatus] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
   const [pendingOnly, setPendingOnly] = useState(false);
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [historyById, setHistoryById] = useState<Record<number, AuditLogEntry[]>>({});
@@ -75,14 +80,24 @@ export default function InvoicesPage() {
   const [branch, setBranch] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("CASH");
   const [treasuryAccount, setTreasuryAccount] = useState("");
+  const [currency, setCurrency] = useState("");
+  const [whtRate, setWhtRate] = useState("");
   const [lines, setLines] = useState<DraftLine[]>([{ product: "", quantity: 1, price: 0 }]);
 
+  // رابط القائمة مع فلاتر البحث/الحالة/التاريخ — في وضع «بانتظار اعتمادي» لا يُرسَل ?status=.
+  const listUrl = () => {
+    const q = new URLSearchParams({ company: String(companyId ?? "") });
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    if (!pendingOnly && status) q.set("status", status);
+    if (dateFrom) q.set("date_from", dateFrom);
+    if (dateTo) q.set("date_to", dateTo);
+    return pendingOnly
+      ? `/retail/invoices/pending-approval/?${q.toString()}`
+      : `/retail/invoices/?${q.toString()}`;
+  };
   const invoices = useLoad<Invoice[]>(
-    () =>
-      pendingOnly
-        ? apiGet<Invoice[]>(`/retail/invoices/pending-approval/?company=${companyId}`)
-        : apiGet<Invoice[]>(`/retail/invoices/?company=${companyId}`),
-    [companyId, pendingOnly],
+    () => apiGet<Invoice[]>(listUrl()),
+    [companyId, pendingOnly, debouncedSearch, status, dateFrom, dateTo],
   );
   const customers = useLoad<Partner[]>(
     () => apiGet<Partner[]>(`/partners/customers/?company=${companyId}`),
@@ -98,6 +113,16 @@ export default function InvoicesPage() {
   );
   const treasury = useLoad<TreasuryAccount[]>(
     () => apiGet<TreasuryAccount[]>(`/treasury/accounts/?company=${companyId}`),
+    [companyId],
+  );
+  const currencies = useLoad<{
+    base_currency: { id: number; code: string; name_ar: string };
+    currencies: { id: number; code: string; name_ar: string }[];
+  }>(
+    () => apiGet<{
+      base_currency: { id: number; code: string; name_ar: string };
+      currencies: { id: number; code: string; name_ar: string }[];
+    }>(`/currency/list/?company=${companyId}`),
     [companyId],
   );
   const paymentTerms = useLoad<PaymentTerm[]>(
@@ -138,6 +163,8 @@ export default function InvoicesPage() {
         customer: customer ? Number(customer) : null,
         payment_method: paymentMethod,
         treasury_account: treasuryAccount ? Number(treasuryAccount) : null,
+        currency: currency ? Number(currency) : null,
+        wht_rate: whtRate ? Number(whtRate) : 0,
         lines: validLines.map((l) => ({
           product: Number(l.product),
           quantity: l.quantity,
@@ -145,6 +172,8 @@ export default function InvoicesPage() {
         })),
       });
       setLines([{ product: "", quantity: 1, price: 0 }]);
+      setCurrency("");
+      setWhtRate("");
       await refresh();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ الفاتورة");
@@ -154,11 +183,7 @@ export default function InvoicesPage() {
   };
 
   const refresh = async () => {
-    const fresh = await apiGet<Invoice[]>(
-      pendingOnly
-        ? `/retail/invoices/pending-approval/?company=${companyId}`
-        : `/retail/invoices/?company=${companyId}`,
-    );
+    const fresh = await apiGet<Invoice[]>(listUrl());
     invoices.setData(fresh);
   };
 
@@ -234,10 +259,6 @@ export default function InvoicesPage() {
     }
   };
 
-  const visibleInvoices = (invoices.data ?? []).filter(
-    (inv) => !statusFilter || inv.status === statusFilter,
-  );
-
   return (
     <div>
       <PageHeader title="فواتير البيع" subtitle="إنشاء فواتير البيع وترحيلها أو عكسها" />
@@ -277,6 +298,39 @@ export default function InvoicesPage() {
                 ))}
               </select>
             </label>
+            <label className="field">
+              <span>العملة</span>
+              <select value={currency} onChange={(e) => setCurrency(e.target.value)}>
+                <option value="">
+                  — عملة الشركة ({currencies.data?.base_currency.code ?? "…"}) —
+                </option>
+                {(currencies.data?.currencies ?? [])
+                  .filter((c) => c.id !== currencies.data?.base_currency.id)
+                  .map((c) => (
+                    <option key={c.id} value={String(c.id)}>
+                      {c.code} — {c.name_ar}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>خصم المنبع يخصمه العميل % (آجل فقط)</span>
+              <input
+                type="number"
+                min="0"
+                max="100"
+                step="0.01"
+                placeholder="0"
+                value={whtRate}
+                onChange={(e) => setWhtRate(e.target.value)}
+              />
+            </label>
+            {currency && (
+              <div className="muted small" style={{ gridColumn: "1 / -1" }}>
+                الأسعار تُدخل بعملة الفاتورة؛ سعر الصرف يُؤخذ تلقائيًا من أسعار
+                الصرف المسجلة في تاريخ الفاتورة — وإن لم يوجد سعر تُرفض الفاتورة.
+              </div>
+            )}
             {selectedCustomer && (
               <div className="muted small" style={{ gridColumn: "1 / -1" }}>
                 خصم العميل:{" "}
@@ -367,31 +421,32 @@ export default function InvoicesPage() {
 
       <Card title="قائمة الفواتير">
         <ErrorBox message={rowError} />
-        <div
-          style={{
-            display: "flex",
-            gap: "0.5rem",
-            flexWrap: "wrap",
-            marginBottom: "0.75rem",
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم الفاتورة أو اسم العميل…"
+          statusOptions={
+            pendingOnly
+              ? undefined
+              : Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label }))
+          }
+          status={status}
+          onStatusChange={setStatus}
+          showDates
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onDateFromChange={setDateFrom}
+          onDateToChange={setDateTo}
+          count={(invoices.data ?? []).length}
+          onClear={() => {
+            setSearch("");
+            setStatus("");
+            setDateFrom("");
+            setDateTo("");
           }}
-        >
-          {[{ value: "", label: "الكل" }].concat(
-            Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label })),
-          ).map((chip) => (
-            <button
-              key={chip.value || "all"}
-              type="button"
-              className={
-                statusFilter === chip.value
-                  ? "btn btn-sm btn-primary"
-                  : "btn btn-sm btn-outline-secondary"
-              }
-              onClick={() => setStatusFilter(chip.value)}
-            >
-              {chip.label}
-            </button>
-          ))}
-          {canApprove && (
+        />
+        {canApprove && (
+          <div style={{ marginBottom: "0.75rem" }}>
             <button
               type="button"
               className={
@@ -403,13 +458,13 @@ export default function InvoicesPage() {
             >
               بانتظار اعتمادي
             </button>
-          )}
-        </div>
+          </div>
+        )}
         {invoices.loading ? (
           <Loading />
         ) : invoices.error ? (
           <ErrorBox message={invoices.error} />
-        ) : visibleInvoices.length === 0 ? (
+        ) : (invoices.data ?? []).length === 0 ? (
           <p className="muted">لا توجد فواتير مطابقة.</p>
         ) : (
           <div className="table-wrap">
@@ -427,7 +482,7 @@ export default function InvoicesPage() {
                 </tr>
               </thead>
               <tbody>
-                {visibleInvoices.map((inv) => (
+                {(invoices.data ?? []).map((inv) => (
                   <Fragment key={inv.id}>
                     <tr>
                       <td>{inv.number ?? inv.id}</td>
@@ -529,6 +584,12 @@ export default function InvoicesPage() {
                               {inv.due_date ? ` — تاريخ الاستحقاق: ${inv.due_date}` : ""}
                               {inv.discount_total != null && Number(inv.discount_total) > 0
                                 ? ` — الخصم: ${fmtMoney(inv.discount_total)}`
+                                : ""}
+                              {inv.currency != null && inv.total_fc != null
+                                ? ` — بعملة أجنبية: ${fmtMoney(inv.total_fc)} (سعر الصرف ${inv.exchange_rate})`
+                                : ""}
+                              {inv.wht_amount != null && Number(inv.wht_amount) > 0
+                                ? ` — خصم المنبع (${inv.wht_rate}%): ${fmtMoney(inv.wht_amount)}`
                                 : ""}
                             </p>
                             {inv.status === "REJECTED" && inv.rejection_reason && (

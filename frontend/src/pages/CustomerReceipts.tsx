@@ -9,6 +9,7 @@ import {
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
 
 export default function CustomerReceiptsPage() {
@@ -27,9 +28,21 @@ export default function CustomerReceiptsPage() {
   const [amount, setAmount] = useState("");
   const [notes, setNotes] = useState("");
 
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+
+  const listUrl = () => {
+    const q = new URLSearchParams({ company: String(companyId ?? "") });
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    if (dateFrom) q.set("date_from", dateFrom);
+    if (dateTo) q.set("date_to", dateTo);
+    return `/retail/customer-receipts/?${q.toString()}`;
+  };
   const receipts = useLoad<CustomerReceipt[]>(
-    () => apiGet<CustomerReceipt[]>(`/retail/customer-receipts/?company=${companyId}`),
-    [companyId],
+    () => apiGet<CustomerReceipt[]>(listUrl()),
+    [companyId, debouncedSearch, dateFrom, dateTo],
   );
 
   const submit = async (e: FormEvent) => {
@@ -53,7 +66,7 @@ export default function CustomerReceiptsPage() {
       });
       setAmount("");
       setNotes("");
-      receipts.setData(await apiGet<CustomerReceipt[]>(`/retail/customer-receipts/?company=${companyId}`));
+      receipts.setData(await apiGet<CustomerReceipt[]>(listUrl()));
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ الإيصال");
     } finally {
@@ -122,6 +135,22 @@ export default function CustomerReceiptsPage() {
       )}
 
       <Card title="قائمة الإيصالات">
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم الإيصال أو اسم العميل…"
+          showDates
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onDateFromChange={setDateFrom}
+          onDateToChange={setDateTo}
+          count={(receipts.data ?? []).length}
+          onClear={() => {
+            setSearch("");
+            setDateFrom("");
+            setDateTo("");
+          }}
+        />
         {receipts.loading ? (
           <Loading />
         ) : receipts.error ? (

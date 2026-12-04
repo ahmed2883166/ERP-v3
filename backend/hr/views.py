@@ -116,6 +116,7 @@ class EmployeeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 Q(code__icontains=search) | Q(full_name_ar__icontains=search)
                 | Q(full_name_en__icontains=search)
                 | Q(national_id__icontains=search)
+                | Q(phone__icontains=search)
             )
         status_param = self.request.query_params.get("status")
         if status_param:

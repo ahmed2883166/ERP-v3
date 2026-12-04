@@ -1,5 +1,6 @@
 """واجهات الشركاء: العملاء والموردون (الرصيد الافتتاحي يرحّل قيدًا)."""
 from rest_framework import status, viewsets
+from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
 from core.permissions import CompanyScopedMixin
@@ -35,6 +36,8 @@ class PaymentTermViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 class CustomerViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Customer.objects.select_related("company")
     serializer_class = CustomerSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["name", "phone", "tax_number", "email"]
     http_method_names = ["get", "post", "put", "patch", "head", "options"]
     permission_map = {
         "list": ("partners", "view"), "retrieve": ("partners", "view"),
@@ -75,6 +78,8 @@ class CustomerViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 class SupplierViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Supplier.objects.select_related("company")
     serializer_class = SupplierSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["name", "phone", "tax_number", "email"]
     http_method_names = ["get", "post", "put", "patch", "head", "options"]
     permission_map = {
         "list": ("partners", "view"), "retrieve": ("partners", "view"),

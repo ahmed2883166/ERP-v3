@@ -64,14 +64,36 @@ def compute_doc_totals(lines, invoice_discount=Decimal("0")):
 
 
 def compute_invoice_totals(invoice: SalesInvoice) -> SalesInvoice:
-    """حساب إجماليات الفاتورة من بنودها (خصومات + ضريبة)."""
-    subtotal, discount_total, tax_total, total = compute_doc_totals(
-        invoice.lines.all(), invoice.discount_total
+    """حساب إجماليات الفاتورة من بنودها (خصومات + ضريبة).
+
+    بنود الفاتورة بعملتها: الخصم المدخل (discount_total_fc) والبنود
+    بعملة الفاتورة؛ الإجماليات *_fc بالعملة الأصلية، والإجماليات
+    (subtotal/discount_total/tax_total/total) بالعملة الأساسية بعد
+    التحويل بسعر صرف الفاتورة — فالدفاتر والتقارير بالأساسي دائمًا.
+    """
+    subtotal_fc, discount_fc, tax_fc, total_fc = compute_doc_totals(
+        invoice.lines.all(), invoice.discount_total_fc
     )
-    invoice.subtotal = subtotal
-    invoice.discount_total = discount_total
-    invoice.tax_total = tax_total
-    invoice.total = total
+    from currency.services import split_invoice_totals
+
+    split = split_invoice_totals(
+        invoice.company, invoice.currency, invoice.exchange_rate,
+        subtotal_fc, discount_fc, tax_fc, total_fc)
+    invoice.subtotal = split["subtotal"]
+    invoice.discount_total = split["discount_total"]
+    invoice.tax_total = split["tax_total"]
+    invoice.total = split["total"]
+    invoice.subtotal_fc = split["subtotal_fc"]
+    invoice.discount_total_fc = split["discount_total_fc"]
+    invoice.tax_total_fc = split["tax_total_fc"]
+    invoice.total_fc = split["total_fc"]
+    # خصم المنبع: نسبة على الصافي قبل الضريبة بعملة الفاتورة.
+    from currency.services import compute_wht_amounts
+
+    wht_fc, wht_base = compute_wht_amounts(
+        subtotal_fc - discount_fc, invoice.wht_rate, invoice.exchange_rate)
+    invoice.wht_amount_fc = wht_fc
+    invoice.wht_amount = wht_base
     return invoice
 
 
@@ -79,7 +101,7 @@ def customer_outstanding(company, customer) -> Decimal:
     """رصيد العميل المستحق: افتتاحي + فواتير آجلة مرحّلة − تحصيلات − مرتجعات آجلة."""
     total = customer.opening_balance or Decimal("0")
     total += sum(
-        (inv.total for inv in SalesInvoice.objects.filter(
+        (inv.total - (inv.wht_amount or Decimal("0")) for inv in SalesInvoice.objects.filter(
             company=company, customer=customer,
             payment_method=SalesInvoice.PaymentMethod.CREDIT,
             status=SalesInvoice.Status.POSTED,
@@ -185,7 +207,8 @@ def sales_invoice_payment_map(company, invoices):
         # التخصيص: الأقدم أولًا، بما لا يتجاوز المتبقي على كل فاتورة.
         allocated = {}
         for inv in posted:
-            owed = (inv.total - returns.get(inv.pk, Decimal("0"))).quantize(CENT)
+            owed = (inv.total - (inv.wht_amount or Decimal("0"))
+                    - returns.get(inv.pk, Decimal("0"))).quantize(CENT)
             paid_direct = direct.get(inv.pk, Decimal("0"))
             remaining = (owed - paid_direct).quantize(CENT)
             take = Decimal("0")
@@ -422,9 +445,20 @@ def post_sales_invoice(invoice: SalesInvoice, *, created_by=None, pos=False,
     if invoice.payment_method == SalesInvoice.PaymentMethod.CREDIT:
         if invoice.customer is None:
             raise ValueError("الفاتورة الآجلة تحتاج عميلًا.")
+        # المستحق على العميل بعد خصم المنبع الذي يخصمه العميل منا؛
+        # المخصوم يُثبت مدينة على 1140 «ضريبة خصم منبع مدينة».
         journal_lines.append(
-            {"account": get_account(company, "1100"), "debit": invoice.total, "credit": Decimal("0")}
+            {"account": get_account(company, "1100"),
+             "debit": invoice.total - invoice.wht_amount, "credit": Decimal("0"),
+             "debit_fc": invoice.total_fc - invoice.wht_amount_fc,
+             "credit_fc": Decimal("0")}
         )
+        if invoice.wht_amount > 0:
+            journal_lines.append(
+                {"account": get_account(company, "1140"),
+                 "debit": invoice.wht_amount, "credit": Decimal("0"),
+                 "debit_fc": invoice.wht_amount_fc, "credit_fc": Decimal("0")}
+            )
     else:
         for payment in invoice.payments.all():
             journal_lines.append(
@@ -432,11 +466,14 @@ def post_sales_invoice(invoice: SalesInvoice, *, created_by=None, pos=False,
             )
     journal_lines.append(
         {"account": get_account(company, "4000"), "debit": Decimal("0"),
-         "credit": invoice.subtotal - invoice.discount_total}
+         "credit": invoice.subtotal - invoice.discount_total,
+         "debit_fc": Decimal("0"),
+         "credit_fc": invoice.subtotal_fc - invoice.discount_total_fc}
     )
     if invoice.tax_total > 0:
         journal_lines.append(
-            {"account": get_account(company, "2100"), "debit": Decimal("0"), "credit": invoice.tax_total}
+            {"account": get_account(company, "2100"), "debit": Decimal("0"), "credit": invoice.tax_total,
+             "debit_fc": Decimal("0"), "credit_fc": invoice.tax_total_fc}
         )
     if cogs_total > 0:
         journal_lines.append(
@@ -454,6 +491,8 @@ def post_sales_invoice(invoice: SalesInvoice, *, created_by=None, pos=False,
         source_type="sales_invoice",
         source_id=str(invoice.pk),
         created_by=created_by,
+        currency=invoice.currency,
+        exchange_rate=invoice.exchange_rate,
     )
     # تحديث أرصدة الخزينة النقدية/البنكية — القيد وحده لا يكفي،
     # فرفض الدفع عند عدم كفاية الرصيد يعتمد على current_balance.
@@ -467,7 +506,10 @@ def post_sales_invoice(invoice: SalesInvoice, *, created_by=None, pos=False,
             locked.save(update_fields=["current_balance"])
     invoice.journal_entry = entry
     invoice.status = SalesInvoice.Status.POSTED
-    invoice.save(update_fields=["subtotal", "discount_total", "tax_total", "total", "journal_entry", "status"])
+    invoice.save(update_fields=["subtotal", "discount_total", "tax_total", "total",
+                                "subtotal_fc", "discount_total_fc", "tax_total_fc",
+                                "total_fc", "wht_amount", "wht_amount_fc",
+                                "journal_entry", "status"])
     log_action(user=created_by, company=company, action="post",
                resource_type="sales_invoice", object_id=invoice.pk,
                label=invoice.number, details={"total": str(invoice.total)})
@@ -594,6 +636,14 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None) -> SalesRet
     """ترحيل مرتجع: إعادة المخزون بتكلفة البيع الأصلية + قيد عكس البيع."""
     if sales_return.status != SalesReturn.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل مرتجع ليس مسودة.")
+    # مرتجع فاتورة بعملة أجنبية غير مدعوم بعد: أسعار بنود المرتجع
+    # منسوخة من الفاتورة بعملتها، وترحيلها كأنها بالأساسي يرحّل
+    # مبالغ خاطئة — يُرفض برسالة واضحة بدل قيد خاطئ.
+    if (sales_return.sales_invoice_id is not None
+            and sales_return.sales_invoice.currency_id is not None):
+        raise ValueError(
+            "مرتجع فاتورة بعملة أجنبية غير مدعوم بعد — "
+            "سجّل المرتجع كقيد يدوي بعملة الشركة.")
     lines = list(sales_return.lines.select_related("product").all())
     if not lines:
         raise ValueError("المرتجع بلا بنود.")

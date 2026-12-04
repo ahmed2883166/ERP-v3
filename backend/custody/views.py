@@ -5,9 +5,11 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
+from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
 from accounting.models import ChartOfAccount
+from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import CompanyScopedMixin
 from hr.models import Employee
 from treasury.models import TreasuryAccount
@@ -39,6 +41,9 @@ class CustodyViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "employee", "treasury_account", "company").prefetch_related(
         "settlements__lines", "settlements__lines__expense_account")
     serializer_class = CustodySerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["purpose", "employee__full_name_ar",
+                     "employee__full_name_en", "employee__code"]
     http_method_names = ["get", "post", "head", "options"]
     permission_map = {
         "list": READ, "retrieve": READ,
@@ -52,9 +57,8 @@ class CustodyViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         employee = self.request.query_params.get("employee")
         if employee:
             qs = qs.filter(employee_id=employee)
-        status_param = self.request.query_params.get("status")
-        if status_param:
-            qs = qs.filter(status=status_param)
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "issue_date")
         return qs
 
     @_service_error

@@ -10,6 +10,7 @@ import {
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, DocumentStatusBadge, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import {
   emptyPricedLine,
   linesSummary,
@@ -19,6 +20,12 @@ import {
   useLookups,
   type PricedLineDraft,
 } from "./commercial";
+
+const STATUS_OPTIONS = [
+  { value: "DRAFT", label: "مسودة" },
+  { value: "POSTED", label: "مرحّلة" },
+  { value: "REVERSED", label: "معكوسة" },
+];
 
 export default function SalesReturnsPage() {
   const { user } = useAuth();
@@ -39,16 +46,30 @@ export default function SalesReturnsPage() {
   const [treasuryAccount, setTreasuryAccount] = useState("");
   const [lines, setLines] = useState<PricedLineDraft[]>([emptyPricedLine()]);
 
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+  const [status, setStatus] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+
+  const listUrl = () => {
+    const q = new URLSearchParams({ company: String(companyId ?? "") });
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    if (status) q.set("status", status);
+    if (dateFrom) q.set("date_from", dateFrom);
+    if (dateTo) q.set("date_to", dateTo);
+    return `/retail/returns/?${q.toString()}`;
+  };
   const returns = useLoad<SalesReturn[]>(
-    () => apiGet<SalesReturn[]>(`/retail/returns/?company=${companyId}`),
-    [companyId],
+    () => apiGet<SalesReturn[]>(listUrl()),
+    [companyId, debouncedSearch, status, dateFrom, dateTo],
   );
   const invoices = useLoad<SalesInvoice[]>(
     () => apiGet<SalesInvoice[]>(`/retail/invoices/?company=${companyId}`),
     [companyId],
   );
   const reload = async () => {
-    returns.setData(await apiGet<SalesReturn[]>(`/retail/returns/?company=${companyId}`));
+    returns.setData(await apiGet<SalesReturn[]>(listUrl()));
   };
   const actions = useDocAction("/retail/returns", reload);
 
@@ -181,6 +202,26 @@ export default function SalesReturnsPage() {
 
       <Card title="قائمة المرتجعات">
         <ErrorBox message={actions.error} />
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم المرتجع أو اسم العميل…"
+          statusOptions={STATUS_OPTIONS}
+          status={status}
+          onStatusChange={setStatus}
+          showDates
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onDateFromChange={setDateFrom}
+          onDateToChange={setDateTo}
+          count={(returns.data ?? []).length}
+          onClear={() => {
+            setSearch("");
+            setStatus("");
+            setDateFrom("");
+            setDateTo("");
+          }}
+        />
         {returns.loading ? (
           <Loading />
         ) : returns.error ? (

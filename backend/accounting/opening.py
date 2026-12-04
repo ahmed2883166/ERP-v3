@@ -1,0 +1,131 @@
+"""القيد الافتتاحي العام: أرصدة افتتاحية لكل الحسابات في قيد واحد.
+
+التصميم (وقرار منع الازدواج):
+- أرصدة الشركاء (1100 عملاء / 2000 مورّدون) لها قيود افتتاحية
+  خاصة بها عند إنشاء العميل/المورّد (مدين 1100 / دائن 3100، ومدين
+  3100 / دائن 2000) — لذلك تُستبعد من هذه الشاشة، وتُعرض
+  مجاميعها كمعلومة للقراءة فقط.
+- أرصدة الخزينة الافتتاحية (1000 نقدية / 1010 بنك) مخزّنة في حقل
+  `opening_balance` بلا قيد (رصيد الدفاتر في المطابقة =
+  الافتتاحي + القيود) — لذلك تُستبعد هي الأخرى، وإلا تضاعف
+  الرصيد (مرة في الحقل ومرة في القيد).
+- باقي الحسابات تُدخل في هذه الشاشة سطرًا لكل حساب (مدين أو
+  دائن)، والواجهة تحسب سطر 3100 «رصيد افتتاحي» كفرق موازِن
+  وتُرسله ضمن السطور؛ الخادم يرفض القيد إن لم يكن متوازنًا
+  (مدين = دائن) أو إن لم يتضمن 3100.
+- قيد افتتاحي واحد لكل شركة: إن وُجد قيد مرحّل بمصدر
+  `opening_entry` يُرفض قيد ثانٍ (يمكن عكس الأول بالقيد العادي
+  ثم إدخال قيد جديد).
+"""
+from decimal import Decimal
+
+from django.db import models as dj_models
+from django.db import transaction
+
+from .models import ChartOfAccount, JournalEntry
+from .services import post_journal
+
+# حسابات مغطاة بتدفقات أخرى — ممنوعة في القيد الافتتاحي العام.
+EXCLUDED_OPENING_CODES = {"1100", "2000", "1000", "1010"}
+OPENING_EQUITY_CODE = "3100"
+CENT = Decimal("0.01")
+
+
+def opening_entry_status(company) -> dict:
+    """حالة القيد الافتتاحي + المجاميع المغطاة بتدفقات أخرى."""
+    from partners.models import Customer, Supplier
+    from treasury.models import TreasuryAccount
+
+    entry = JournalEntry.objects.filter(
+        company=company, source_type="opening_entry",
+        status=JournalEntry.Status.POSTED,
+    ).first()
+    customers_total = (
+        Customer.objects.filter(company=company).aggregate(
+            total=dj_models.Sum("opening_balance"))["total"] or Decimal("0"))
+    suppliers_total = (
+        Supplier.objects.filter(company=company).aggregate(
+            total=dj_models.Sum("opening_balance"))["total"] or Decimal("0"))
+    treasury_total = (
+        TreasuryAccount.objects.filter(company=company).aggregate(
+            total=dj_models.Sum("opening_balance"))["total"] or Decimal("0"))
+    return {
+        "already_posted": entry is not None,
+        "journal_number": entry.number if entry else None,
+        "journal_id": entry.pk if entry else None,
+        "excluded_codes": sorted(EXCLUDED_OPENING_CODES),
+        "covered": {
+            "customers_opening": str(customers_total),
+            "suppliers_opening": str(suppliers_total),
+            "treasury_opening": str(treasury_total),
+            "note_ar": "أرصدة العملاء والمورّدين والخزينة الافتتاحية "
+                       "مغطاة بتدفقاتها الخاصة ولا تُدخل هنا حتى لا "
+                       "تُرحَّل مرتين.",
+        },
+    }
+
+
+@transaction.atomic
+def post_opening_entry(company, lines, entry_date, user=None) -> JournalEntry:
+    """ترحيل القيد الافتتاحي العام (متوازن، يتضمن 3100، مرة واحدة).
+
+    lines: قائمة {account (كائن أو كود), debit, credit} — تُقبل
+    سطور 3100 ضمنها (فرق الموازنة الذي حسبته الواجهة).
+    """
+    if JournalEntry.objects.filter(
+        company=company, source_type="opening_entry",
+        status=JournalEntry.Status.POSTED,
+    ).exists():
+        raise ValueError(
+            "يوجد قيد افتتاحي مرحّل بالفعل — اعكس القيد القديم أولًا "
+            "إن أردت إدخال قيد افتتاحي جديد.")
+    if not lines:
+        raise ValueError("القيد الافتتاحي يحتاج سطرًا واحدًا على الأقل.")
+    total_debit = Decimal("0")
+    total_credit = Decimal("0")
+    has_equity = False
+    prepared = []
+    for raw in lines:
+        account = raw.get("account")
+        if isinstance(account, str):
+            account = ChartOfAccount.objects.filter(
+                company=company, code=account).first()
+            if account is None:
+                raise ValueError(f"الحساب {raw.get('account')} غير موجود.")
+        if account.company_id != company.pk:
+            raise ValueError("الحساب لا ينتمي إلى الشركة.")
+        if account.code in EXCLUDED_OPENING_CODES:
+            raise ValueError(
+                f"الحساب {account.code} ({account.name_ar}) مغطى بتدفق "
+                "افتتاحي آخر (عميل/مورّد/خزينة) — لا يُدخل في القيد "
+                "الافتتاحي العام حتى لا يُرحَّل مرتين.")
+        if account.code == OPENING_EQUITY_CODE:
+            has_equity = True
+        debit = Decimal(str(raw.get("debit") or "0"))
+        credit = Decimal(str(raw.get("credit") or "0"))
+        if debit < 0 or credit < 0:
+            raise ValueError("المبالغ لا يمكن أن تكون سالبة.")
+        if debit == 0 and credit == 0:
+            continue
+        total_debit += debit
+        total_credit += credit
+        prepared.append({"account": account, "debit": debit, "credit": credit})
+    if not prepared:
+        raise ValueError("القيد الافتتاحي يحتاج سطرًا واحدًا على الأقل.")
+    if total_debit <= 0 or total_debit != total_credit:
+        raise ValueError(
+            f"القيد الافتتاحي غير متوازن: مدين {total_debit} ≠ دائن "
+            f"{total_credit} — أدخل سطر 3100 بفرق الموازنة.")
+    if not has_equity:
+        raise ValueError(
+            "القيد الافتتاحي يجب أن يتضمن حساب 3100 «رصيد افتتاحي» "
+            "كفرق موازِن.")
+    return post_journal(
+        company=company,
+        entry_date=entry_date,
+        description="قيد افتتاحي عام",
+        lines=prepared,
+        source_type="opening_entry",
+        source_id="",
+        created_by=user,
+    )

@@ -5,9 +5,11 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
+from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import CompanyScopedMixin
 from permissions.permissions import ModulePermission
 
@@ -71,6 +73,9 @@ class AssetViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "category", "branch", "company").prefetch_related(
         "components", "depreciations")
     serializer_class = AssetSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["code", "name_ar", "serial_number", "custodian",
+                     "category__name_ar"]
     permission_map = {
         "list": READ, "retrieve": READ,
         "create": ("assets", "create"),
@@ -86,6 +91,12 @@ class AssetViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "revalue": ("assets", "post"),
         "schedule": READ,
     }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "acquisition_date")
+        return qs
 
     def get_serializer_context(self):
         context = super().get_serializer_context()

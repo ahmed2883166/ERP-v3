@@ -116,6 +116,10 @@ import TreasuryPage from "./pages/Treasury";
 import ReconciliationPage from "./pages/reconciliation/Reconciliation";
 import ChequesPage from "./pages/cheques/Cheques";
 import TrialBalancePage from "./pages/TrialBalance";
+import { CurrencyPage } from "./pages/currency";
+import { BudgetsPage } from "./pages/budgets";
+import { VatReturnPage, WithholdingPage } from "./pages/tax";
+import { OpeningEntryPage } from "./pages/accounting/OpeningEntry";
 import UserPanelPage from "./pages/UserPanel";
 import { Loading } from "./components/ui";
 
@@ -396,6 +400,11 @@ export default function App() {
                 <Route path="/accounting/journals" element={<JournalsPage />} />
                 <Route path="/accounting/trial-balance" element={<TrialBalancePage />} />
                 <Route path="/accounting/fiscal-years" element={<FiscalYearsPage />} />
+                <Route path="/accounting/opening-entry" element={<OpeningEntryPage />} />
+                <Route path="/currency" element={<CurrencyPage />} />
+                <Route path="/budgets" element={<BudgetsPage />} />
+                <Route path="/tax/vat-return" element={<VatReturnPage />} />
+                <Route path="/tax/withholding" element={<WithholdingPage />} />
                 <Route path="/audit-log" element={<AuditLogPage />} />
                 <Route path="/backup" element={<BackupPage />} />
                 <Route path="/reconciliation" element={<ReconciliationPage />} />

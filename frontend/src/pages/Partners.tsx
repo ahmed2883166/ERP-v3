@@ -3,6 +3,7 @@ import { apiDelete, apiGet, apiPost, apiPut, companyIdOf, fmtMoney, type Partner
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
+import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 
 const CREDIT_BADGE: Record<string, { label: string; tone: "green" | "amber" | "red" }> = {
   ok: { label: "ضمن الحد", tone: "green" },
@@ -40,9 +41,17 @@ function PartnerSection({
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+
+  const listUrl = () => {
+    const q = new URLSearchParams({ company: String(companyId) });
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    return `${endpoint}?${q.toString()}`;
+  };
   const list = useLoad<Partner[]>(
-    () => apiGet<Partner[]>(`${endpoint}?company=${companyId}`),
-    [companyId],
+    () => apiGet<Partner[]>(listUrl()),
+    [companyId, debouncedSearch],
   );
 
   const termName = (id?: number | null) =>
@@ -79,7 +88,7 @@ function PartnerSection({
     setFormError(null);
     try {
       await apiDelete(`${endpoint}${p.id}/?company=${companyId}`);
-      list.setData(await apiGet<Partner[]>(`${endpoint}?company=${companyId}`));
+      list.setData(await apiGet<Partner[]>(listUrl()));
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر الحذف");
     } finally {
@@ -111,7 +120,7 @@ function PartnerSection({
         await apiPost<Partner>(endpoint, payload);
       }
       resetForm();
-      list.setData(await apiGet<Partner[]>(`${endpoint}?company=${companyId}`));
+      list.setData(await apiGet<Partner[]>(listUrl()));
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر الحفظ");
     } finally {
@@ -179,6 +188,13 @@ function PartnerSection({
       </form>
       )}
       <ErrorBox message={formError} />
+      <ListFilters
+        search={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="ابحث بالاسم أو الهاتف أو البريد…"
+        count={(list.data ?? []).length}
+        onClear={() => setSearch("")}
+      />
       {list.loading ? (
         <Loading />
       ) : list.error ? (

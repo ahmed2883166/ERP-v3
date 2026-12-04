@@ -11,6 +11,7 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 
 const STATUS_LABELS: Record<string, string> = {
   OPEN: "مفتوح",
@@ -32,6 +33,10 @@ export default function AccrualsPage() {
   const companyId = companyIdOf(user);
 
   const [filterStatus, setFilterStatus] = useState("");
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -56,12 +61,18 @@ export default function AccrualsPage() {
     () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
     [companyId],
   );
+  const accrualsQuery = () => {
+    const q = new URLSearchParams();
+    q.set("company", String(companyId ?? 0));
+    if (filterStatus) q.set("status", filterStatus);
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    if (dateFrom) q.set("date_from", dateFrom);
+    if (dateTo) q.set("date_to", dateTo);
+    return `/accruals/accruals/?${q.toString()}`;
+  };
   const accruals = useLoad<Accrual[]>(
-    () =>
-      accrualsApi.accruals.list(companyId ?? 0, {
-        status: filterStatus || undefined,
-      }),
-    [companyId, filterStatus],
+    () => apiGet<Accrual[]>(accrualsQuery()),
+    [companyId, filterStatus, debouncedSearch, dateFrom, dateTo],
   );
 
   const expenseAccounts = (glAccounts.data ?? []).filter(
@@ -69,11 +80,7 @@ export default function AccrualsPage() {
   );
 
   const refresh = async () => {
-    accruals.setData(
-      await accrualsApi.accruals.list(companyId ?? 0, {
-        status: filterStatus || undefined,
-      }),
-    );
+    accruals.setData(await apiGet<Accrual[]>(accrualsQuery()));
   };
 
   const submitRecord = async (e: FormEvent) => {
@@ -202,14 +209,26 @@ export default function AccrualsPage() {
       )}
 
       <Card title="الاستحقاقات">
-        <div className="filters">
-          <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
-            <option value="">كل الحالات</option>
-            {Object.entries(STATUS_LABELS).map(([k, v]) => (
-              <option key={k} value={k}>{v}</option>
-            ))}
-          </select>
-        </div>
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث في البيان أو حساب المصروف…"
+          statusOptions={Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label }))}
+          status={filterStatus}
+          onStatusChange={setFilterStatus}
+          showDates
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onDateFromChange={setDateFrom}
+          onDateToChange={setDateTo}
+          count={(accruals.data ?? []).length}
+          onClear={() => {
+            setSearch("");
+            setFilterStatus("");
+            setDateFrom("");
+            setDateTo("");
+          }}
+        />
         <table className="table">
           <thead>
             <tr>

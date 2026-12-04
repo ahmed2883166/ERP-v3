@@ -19,6 +19,7 @@ import {
   PageHeader,
   useLoad,
 } from "../../components/ui";
+import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 
 /**
  * الشيكات الآجلة:
@@ -39,6 +40,10 @@ export default function ChequesPage() {
   const [kindFilter, setKindFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [dueFilter, setDueFilter] = useState("");
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
@@ -60,9 +65,12 @@ export default function ChequesPage() {
       if (kindFilter) q.set("kind", kindFilter);
       if (statusFilter) q.set("status", statusFilter);
       if (dueFilter) q.set("due", dueFilter);
+      if (debouncedSearch) q.set("search", debouncedSearch);
+      if (dateFrom) q.set("date_from", dateFrom);
+      if (dateTo) q.set("date_to", dateTo);
       return apiGet<Cheque[]>(`/cheques/cheques/?${q.toString()}`);
     },
-    [kindFilter, statusFilter, dueFilter, reloadKey],
+    [kindFilter, statusFilter, dueFilter, debouncedSearch, dateFrom, dateTo, reloadKey],
   );
   const due = useLoad<DueCheques>(
     () => apiGet<DueCheques>("/cheques/cheques/due/"),
@@ -295,6 +303,34 @@ export default function ChequesPage() {
       </Card>
 
       <Card title="سجل الشيكات">
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم الشيك أو اسم البنك أو الشريك…"
+          statusOptions={[
+            { value: "PENDING", label: "بانتظار الاستحقاق" },
+            { value: "DUE", label: "مستحق" },
+            { value: "CLEARED", label: "مصفّى" },
+            { value: "BOUNCED", label: "مرتد" },
+            { value: "CANCELLED", label: "ملغى" },
+          ]}
+          status={statusFilter}
+          onStatusChange={setStatusFilter}
+          showDates
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onDateFromChange={setDateFrom}
+          onDateToChange={setDateTo}
+          count={(cheques.data ?? []).length}
+          onClear={() => {
+            setSearch("");
+            setStatusFilter("");
+            setKindFilter("");
+            setDueFilter("");
+            setDateFrom("");
+            setDateTo("");
+          }}
+        />
         <div className="form-grid">
           <label>
             النوع
@@ -302,20 +338,6 @@ export default function ChequesPage() {
               <option value="">الكل</option>
               <option value="RECEIVED">وارد</option>
               <option value="ISSUED">صادر</option>
-            </select>
-          </label>
-          <label>
-            الحالة
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-            >
-              <option value="">الكل</option>
-              <option value="PENDING">بانتظار الاستحقاق</option>
-              <option value="DUE">مستحق</option>
-              <option value="CLEARED">مصفّى</option>
-              <option value="BOUNCED">مرتد</option>
-              <option value="CANCELLED">ملغى</option>
             </select>
           </label>
           <label>

@@ -46,6 +46,11 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/accounting/journals",
   "/accounting/trial-balance",
   "/accounting/fiscal-years",
+  "/accounting/opening-entry",
+  "/currency",
+  "/budgets",
+  "/tax/vat-return",
+  "/tax/withholding",
   "/audit-log",
   "/backup",
   "/assets/register",
@@ -96,6 +101,9 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
 export const MODULE_LABELS: Record<string, string> = {
   core: "النواة",
   accounting: "الحسابات",
+  currency: "العملات الأجنبية",
+  budgets: "موازنات الشركة",
+  tax: "الضرائب",
   audit: "سجل التدقيق",
   backup: "النسخ الاحتياطي والتصفير",
   treasury: "الخزينة والبنوك",
@@ -184,7 +192,11 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
   {
     key: "accounting",
     label: "الحسابات",
-    test: (m) => m.module === "accounting",
+    test: (m) =>
+      m.module === "accounting" ||
+      m.module === "currency" ||
+      m.module === "budgets" ||
+      m.module === "tax",
   },
   {
     key: "audit",

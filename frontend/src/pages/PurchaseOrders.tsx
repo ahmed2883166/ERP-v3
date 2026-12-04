@@ -9,6 +9,7 @@ import {
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import {
   emptyPricedLine,
   linesSummary,
@@ -19,6 +20,14 @@ import {
   useLookups,
   type PricedLineDraft,
 } from "./commercial";
+
+const STATUS_OPTIONS = [
+  { value: "DRAFT", label: "مسودة" },
+  { value: "APPROVED", label: "معتمدة" },
+  { value: "PARTIAL", label: "مستلمة جزئيًا" },
+  { value: "RECEIVED", label: "مستلمة" },
+  { value: "CANCELLED", label: "ملغاة" },
+];
 
 export default function PurchaseOrdersPage() {
   const { user } = useAuth();
@@ -35,12 +44,26 @@ export default function PurchaseOrdersPage() {
   const [orderDate, setOrderDate] = useState(today());
   const [lines, setLines] = useState<PricedLineDraft[]>([emptyPricedLine()]);
 
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+  const [status, setStatus] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+
+  const listUrl = () => {
+    const q = new URLSearchParams({ company: String(companyId ?? "") });
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    if (status) q.set("status", status);
+    if (dateFrom) q.set("date_from", dateFrom);
+    if (dateTo) q.set("date_to", dateTo);
+    return `/purchasing/orders/?${q.toString()}`;
+  };
   const orders = useLoad<PurchaseOrder[]>(
-    () => apiGet<PurchaseOrder[]>(`/purchasing/orders/?company=${companyId}`),
-    [companyId],
+    () => apiGet<PurchaseOrder[]>(listUrl()),
+    [companyId, debouncedSearch, status, dateFrom, dateTo],
   );
   const reload = async () => {
-    orders.setData(await apiGet<PurchaseOrder[]>(`/purchasing/orders/?company=${companyId}`));
+    orders.setData(await apiGet<PurchaseOrder[]>(listUrl()));
   };
   const actions = useDocAction("/purchasing/orders", reload);
 
@@ -125,6 +148,26 @@ export default function PurchaseOrdersPage() {
 
       <Card title="قائمة أوامر الشراء">
         <ErrorBox message={actions.error} />
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم الأمر أو اسم المورد…"
+          statusOptions={STATUS_OPTIONS}
+          status={status}
+          onStatusChange={setStatus}
+          showDates
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onDateFromChange={setDateFrom}
+          onDateToChange={setDateTo}
+          count={(orders.data ?? []).length}
+          onClear={() => {
+            setSearch("");
+            setStatus("");
+            setDateFrom("");
+            setDateTo("");
+          }}
+        />
         {orders.loading ? (
           <Loading />
         ) : orders.error ? (

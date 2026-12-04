@@ -1,0 +1,400 @@
+// إقرار القيمة المضافة: يُملأ تلقائيًا من الفواتير المرحّلة فقط
+// (ضريبة المخرجات من المبيعات، وضريبة المدخلات من المشتريات، والصافي
+// المستحق أو الرصيد الدائن) — بلا معدل موحد، فالنسب من بنود كل فاتورة.
+// المسودة قابلة للمراجعة والتعديل (تسوية يدوية مع سبب، تُسجَّل في
+// سجل التدقيق عند التقديم)؛ التقديم ينشئ سجل تقديم في التقويم الضريبي
+// (فيوقف تنبيه الفترة)، والتسوية قيد منفصل (دفع المستحق أو استرداد الرصيد).
+import { useState, type FormEvent } from "react";
+import {
+  apiGet,
+  apiPatch,
+  apiPost,
+  apiPostNoBody,
+  companyIdOf,
+  fmtMoney,
+} from "../../api";
+import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { monthStart, today } from "../commercial";
+
+interface VatReturn {
+  id: number;
+  period_key: string;
+  period_start: string;
+  period_end: string;
+  status: "DRAFT" | "SUBMITTED";
+  output_tax: string;
+  input_tax: string;
+  adjustment: string;
+  adjustment_reason: string;
+  net_payable: string;
+  settlement_entry: number | null;
+  settlement_number: string | null;
+  submitted_at: string | null;
+  created_at: string;
+}
+
+interface VatPreview {
+  period_start: string;
+  period_end: string;
+  period_key: string;
+  output_tax: string;
+  input_tax: string;
+  net_payable: string;
+  source: {
+    sales_invoices: number;
+    sales_returns: number;
+    purchase_invoices: number;
+    purchase_returns: number;
+  };
+}
+
+interface TreasuryAccount {
+  id: number;
+  name: string;
+  kind: string;
+  current_balance: string;
+}
+
+export function VatReturnPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canManage = hasPerm("tax:manage");
+  const companyId = companyIdOf(user);
+
+  const [from, setFrom] = useState(monthStart());
+  const [to, setTo] = useState(today());
+  const [preview, setPreview] = useState<VatPreview | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  const [selected, setSelected] = useState<VatReturn | null>(null);
+  const [adjustment, setAdjustment] = useState("");
+  const [adjustmentReason, setAdjustmentReason] = useState("");
+  const [treasuryId, setTreasuryId] = useState("");
+
+  const list = useLoad<VatReturn[]>(
+    async () =>
+      apiGet<VatReturn[]>(`/tax/vat-returns/?company=${companyId}`),
+    [companyId, refreshKey],
+  );
+  const treasury = useLoad<TreasuryAccount[]>(
+    async () =>
+      apiGet<TreasuryAccount[]>(`/treasury/accounts/?company=${companyId}`),
+    [companyId],
+  );
+
+  const loadPreview = async () => {
+    setPreviewError(null);
+    setPreview(null);
+    setBusy(true);
+    try {
+      const p = await apiGet<VatPreview>(
+        `/tax/vat-returns/preview/?company=${companyId}&period_start=${from}&period_end=${to}`,
+      );
+      setPreview(p);
+    } catch (err) {
+      setPreviewError(err instanceof Error ? err.message : "تعذّر المعاينة");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const createReturn = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      const obj = await apiPost<VatReturn>("/tax/vat-returns/", {
+        company: companyId,
+        period_start: from,
+        period_end: to,
+      });
+      setNote(`أُنشئ الإقرار ${obj.period_key} كمسودة.`);
+      setRefreshKey((k) => k + 1);
+      setSelected(obj);
+      setAdjustment(obj.adjustment);
+      setAdjustmentReason(obj.adjustment_reason);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر إنشاء الإقرار");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openReturn = (v: VatReturn) => {
+    setSelected(v);
+    setAdjustment(v.adjustment);
+    setAdjustmentReason(v.adjustment_reason);
+    setNote(null);
+    setError(null);
+  };
+
+  const saveAdjustment = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!selected) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const obj = await apiPatch<VatReturn>(`/tax/vat-returns/${selected.id}/`, {
+        adjustment: adjustment || "0",
+        adjustment_reason: adjustmentReason,
+      });
+      setSelected(obj);
+      setNote("حُفظت التسوية.");
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر حفظ التسوية");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitReturn = async () => {
+    if (!selected) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const obj = await apiPostNoBody<VatReturn>(
+        `/tax/vat-returns/${selected.id}/submit/`,
+      );
+      setSelected(obj);
+      setNote(`تم تقديم الإقرار ${obj.period_key} — أُوقف تنبيه الفترة في التقويم الضريبي.`);
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر تقديم الإقرار");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const settleReturn = async () => {
+    if (!selected || !treasuryId) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const obj = await apiPost<VatReturn>(
+        `/tax/vat-returns/${selected.id}/settle/`,
+        { treasury_account: Number(treasuryId) },
+      );
+      setSelected(obj);
+      setNote(
+        `تمت التسوية بالقيد ${obj.settlement_number ?? ""} — ` +
+          (Number(obj.net_payable) > 0
+            ? "دُفع المستحق من الخزينة."
+            : "استُرد الرصيد الدائن إلى الخزينة."),
+      );
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر تسوية الإقرار");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader
+        title="إقرار القيمة المضافة"
+        subtitle="ملء تلقائي من الفواتير المرحّلة — راجع وعدّل قبل التقديم، ثم سوِّ النتيجة بقيد"
+      />
+      <Card title="إقرار جديد — معاينة الفترة">
+        <div className="form-grid">
+          <label className="field">
+            <span>من</span>
+            <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+          </label>
+          <label className="field">
+            <span>إلى</span>
+            <input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+          </label>
+          <div className="form-actions">
+            <button className="btn" type="button" onClick={loadPreview} disabled={busy}>
+              معاينة
+            </button>
+            <button
+              className="btn btn-primary"
+              type="button"
+              onClick={createReturn}
+              disabled={!canManage || busy}
+            >
+              إنشاء إقرار مسودة
+            </button>
+          </div>
+        </div>
+        {previewError && <ErrorBox message={previewError} />}
+        {preview && (
+          <div className="table-wrap">
+            <table className="table">
+              <tbody>
+                <tr>
+                  <td>ضريبة المخرجات (مبيعات مرحّلة: {preview.source.sales_invoices} فاتورة، مرتجعات: {preview.source.sales_returns})</td>
+                  <td>{fmtMoney(preview.output_tax)}</td>
+                </tr>
+                <tr>
+                  <td>ضريبة المدخلات (مشتريات مرحّلة: {preview.source.purchase_invoices} فاتورة، مرتجعات: {preview.source.purchase_returns})</td>
+                  <td>{fmtMoney(preview.input_tax)}</td>
+                </tr>
+                <tr>
+                  <td>
+                    <strong>الصافي المستحق {Number(preview.net_payable) < 0 ? "(رصيد دائن)" : ""}</strong>
+                  </td>
+                  <td>
+                    <strong>{fmtMoney(preview.net_payable)}</strong>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        )}
+        {error && <ErrorBox message={error} />}
+        {note && <div className="success-box">{note}</div>}
+      </Card>
+      <Card title="الإقرارات">
+        {list.loading ? (
+          <Loading />
+        ) : list.error ? (
+          <ErrorBox message={list.error} />
+        ) : !list.data || list.data.length === 0 ? (
+          <p className="muted">لا توجد إقرارات بعد.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الفترة</th>
+                  <th>المخرجات</th>
+                  <th>المدخلات</th>
+                  <th>التسوية</th>
+                  <th>الصافي</th>
+                  <th>الحالة</th>
+                  <th>قيد التسوية</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {list.data.map((v) => (
+                  <tr key={v.id}>
+                    <td>{v.period_key}</td>
+                    <td>{fmtMoney(v.output_tax)}</td>
+                    <td>{fmtMoney(v.input_tax)}</td>
+                    <td>{fmtMoney(v.adjustment)}</td>
+                    <td>{fmtMoney(v.net_payable)}</td>
+                    <td>{v.status === "SUBMITTED" ? "مقدَّم" : "مسودة"}</td>
+                    <td>{v.settlement_number ?? "—"}</td>
+                    <td>
+                      <button className="btn btn-ghost" type="button" onClick={() => openReturn(v)}>
+                        فتح
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+      {selected && (
+        <Card title={`إقرار ${selected.period_key} — ${selected.status === "SUBMITTED" ? "مقدَّم" : "مسودة"}`}>
+          <div className="table-wrap">
+            <table className="table">
+              <tbody>
+                <tr>
+                  <td>ضريبة المخرجات</td>
+                  <td>{fmtMoney(selected.output_tax)}</td>
+                </tr>
+                <tr>
+                  <td>ضريبة المدخلات</td>
+                  <td>{fmtMoney(selected.input_tax)}</td>
+                </tr>
+                <tr>
+                  <td>الصافي المستحق {Number(selected.net_payable) < 0 ? "(رصيد دائن يُسترد)" : ""}</td>
+                  <td>
+                    <strong>{fmtMoney(selected.net_payable)}</strong>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          {selected.status === "DRAFT" ? (
+            <form onSubmit={saveAdjustment}>
+              <div className="form-grid">
+                <label className="field">
+                  <span>تسوية يدوية (موجبة تزيد المستحق، سالبة تخفضه)</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={adjustment}
+                    onChange={(e) => setAdjustment(e.target.value)}
+                    disabled={!canManage}
+                  />
+                </label>
+                <label className="field">
+                  <span>سبب التسوية</span>
+                  <input
+                    type="text"
+                    value={adjustmentReason}
+                    onChange={(e) => setAdjustmentReason(e.target.value)}
+                    disabled={!canManage}
+                  />
+                </label>
+                <div className="form-actions">
+                  <button className="btn" type="submit" disabled={!canManage || busy}>
+                    حفظ التسوية
+                  </button>
+                  <button
+                    className="btn btn-primary"
+                    type="button"
+                    onClick={submitReturn}
+                    disabled={!canManage || busy}
+                  >
+                    تقديم الإقرار
+                  </button>
+                </div>
+              </div>
+            </form>
+          ) : (
+            <div className="form-grid">
+              <label className="field">
+                <span>حساب الخزينة للتسوية</span>
+                <select
+                  value={treasuryId}
+                  onChange={(e) => setTreasuryId(e.target.value)}
+                  disabled={!canManage || selected.settlement_entry !== null}
+                >
+                  <option value="">اختر حساب خزينة…</option>
+                  {(treasury.data ?? []).map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} — {fmtMoney(t.current_balance)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="form-actions">
+                <button
+                  className="btn btn-primary"
+                  type="button"
+                  onClick={settleReturn}
+                  disabled={
+                    !canManage || !treasuryId || busy ||
+                    selected.settlement_entry !== null ||
+                    Number(selected.net_payable) === 0
+                  }
+                >
+                  {selected.settlement_entry !== null
+                    ? "تمت التسوية"
+                    : Number(selected.net_payable) === 0
+                      ? "الصافي صفر — لا تسوية مطلوبة"
+                      : "تسوية الإقرار"}
+                </button>
+              </div>
+            </div>
+          )}
+        </Card>
+      )}
+    </div>
+  );
+}

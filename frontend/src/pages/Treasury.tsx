@@ -3,6 +3,7 @@ import { apiGet, apiPost, companyIdOf, fmtMoney, type Account, type TreasuryAcco
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 
 function today(): string {
   return new Date().toISOString().slice(0, 10);
@@ -21,6 +22,7 @@ export default function TreasuryPage() {
 
   const [accName, setAccName] = useState("");
   const [accKind, setAccKind] = useState("CASH");
+  const [accCurrency, setAccCurrency] = useState("");
 
   const [txAccount, setTxAccount] = useState("");
   const [txKind, setTxKind] = useState("RECEIPT");
@@ -29,25 +31,60 @@ export default function TreasuryPage() {
   const [txDesc, setTxDesc] = useState("");
   const [txCounterpart, setTxCounterpart] = useState("");
 
+  // فلاتر القوائم (بحث + حالة + نطاق تاريخ) — تُرسل للسيرفر مع كل تحميل.
+  const [accSearch, setAccSearch] = useState("");
+  const debouncedAccSearch = useDebouncedValue(accSearch);
+  const [txSearch, setTxSearch] = useState("");
+  const debouncedTxSearch = useDebouncedValue(txSearch);
+  const [txStatus, setTxStatus] = useState("");
+  const [txDateFrom, setTxDateFrom] = useState("");
+  const [txDateTo, setTxDateTo] = useState("");
+
+  const accountsQuery = () => {
+    const q = new URLSearchParams();
+    q.set("company", String(companyId));
+    if (debouncedAccSearch) q.set("search", debouncedAccSearch);
+    return `/treasury/accounts/?${q.toString()}`;
+  };
+  const txQuery = () => {
+    const q = new URLSearchParams();
+    q.set("company", String(companyId));
+    if (debouncedTxSearch) q.set("search", debouncedTxSearch);
+    if (txStatus) q.set("status", txStatus);
+    if (txDateFrom) q.set("date_from", txDateFrom);
+    if (txDateTo) q.set("date_to", txDateTo);
+    return `/treasury/transactions/?${q.toString()}`;
+  };
+
   const accounts = useLoad<TreasuryAccount[]>(
-    () => apiGet<TreasuryAccount[]>(`/treasury/accounts/?company=${companyId}`),
-    [companyId],
+    () => apiGet<TreasuryAccount[]>(accountsQuery()),
+    [companyId, debouncedAccSearch],
   );
   const transactions = useLoad<TreasuryTx[]>(
-    () => apiGet<TreasuryTx[]>(`/treasury/transactions/?company=${companyId}`),
-    [companyId],
+    () => apiGet<TreasuryTx[]>(txQuery()),
+    [companyId, debouncedTxSearch, txStatus, txDateFrom, txDateTo],
   );
   const glAccounts = useLoad<Account[]>(
     () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
     [companyId],
   );
+  const currencies = useLoad<{
+    base_currency: { id: number; code: string; name_ar: string };
+    currencies: { id: number; code: string; name_ar: string }[];
+  }>(
+    () => apiGet<{
+      base_currency: { id: number; code: string; name_ar: string };
+      currencies: { id: number; code: string; name_ar: string }[];
+    }>(`/currency/list/?company=${companyId}`),
+    [companyId],
+  );
 
   const refreshAccounts = async () => {
-    const fresh = await apiGet<TreasuryAccount[]>(`/treasury/accounts/?company=${companyId}`);
+    const fresh = await apiGet<TreasuryAccount[]>(accountsQuery());
     accounts.setData(fresh);
   };
   const refreshTx = async () => {
-    const fresh = await apiGet<TreasuryTx[]>(`/treasury/transactions/?company=${companyId}`);
+    const fresh = await apiGet<TreasuryTx[]>(txQuery());
     transactions.setData(fresh);
   };
 
@@ -61,8 +98,10 @@ export default function TreasuryPage() {
         company: companyId,
         name: accName,
         kind: accKind,
+        currency: accCurrency ? Number(accCurrency) : null,
       });
       setAccName("");
+      setAccCurrency("");
       await refreshAccounts();
     } catch (err) {
       setAccError(err instanceof Error ? err.message : "تعذّر حفظ الحساب");
@@ -102,6 +141,13 @@ export default function TreasuryPage() {
     <div>
       <PageHeader title="الخزينة والبنوك" subtitle="حسابات النقدية والبنوك وحركات القبض والصرف" />
       <Card title="حسابات الخزينة والبنوك">
+        <ListFilters
+          search={accSearch}
+          onSearchChange={setAccSearch}
+          searchPlaceholder="ابحث باسم الحساب…"
+          count={(accounts.data ?? []).length}
+          onClear={() => setAccSearch("")}
+        />
         {accounts.loading ? (
           <Loading />
         ) : accounts.error ? (
@@ -116,6 +162,7 @@ export default function TreasuryPage() {
                   <th>#</th>
                   <th>الاسم</th>
                   <th>النوع</th>
+                  <th>العملة</th>
                   <th>الرصيد الحالي</th>
                 </tr>
               </thead>
@@ -125,6 +172,10 @@ export default function TreasuryPage() {
                     <td>{a.id}</td>
                     <td>{a.name}</td>
                     <td>{a.kind}</td>
+                    <td>
+                      {(currencies.data?.currencies ?? []).find((c) => c.id === a.currency)?.code
+                        ?? currencies.data?.base_currency.code ?? "—"}
+                    </td>
                     <td>{fmtMoney(a.current_balance)}</td>
                   </tr>
                 ))}
@@ -143,6 +194,21 @@ export default function TreasuryPage() {
               <select value={accKind} onChange={(e) => setAccKind(e.target.value)}>
                 <option value="CASH">نقدية (خزينة)</option>
                 <option value="BANK">بنك</option>
+              </select>
+            </label>
+            <label className="field">
+              <span>العملة</span>
+              <select value={accCurrency} onChange={(e) => setAccCurrency(e.target.value)}>
+                <option value="">
+                  — عملة الشركة ({currencies.data?.base_currency.code ?? "…"}) —
+                </option>
+                {(currencies.data?.currencies ?? [])
+                  .filter((c) => c.id !== currencies.data?.base_currency.id)
+                  .map((c) => (
+                    <option key={c.id} value={String(c.id)}>
+                      {c.code} — {c.name_ar}
+                    </option>
+                  ))}
               </select>
             </label>
             <div className="form-actions">
@@ -212,6 +278,29 @@ export default function TreasuryPage() {
       )}
 
       <Card title="سجل الحركات">
+        <ListFilters
+          search={txSearch}
+          onSearchChange={setTxSearch}
+          searchPlaceholder="ابحث في البيان…"
+          statusOptions={[
+            { value: "RECEIPT", label: "قبض" },
+            { value: "PAYMENT", label: "صرف" },
+          ]}
+          status={txStatus}
+          onStatusChange={setTxStatus}
+          showDates
+          dateFrom={txDateFrom}
+          dateTo={txDateTo}
+          onDateFromChange={setTxDateFrom}
+          onDateToChange={setTxDateTo}
+          count={(transactions.data ?? []).length}
+          onClear={() => {
+            setTxSearch("");
+            setTxStatus("");
+            setTxDateFrom("");
+            setTxDateTo("");
+          }}
+        />
         {transactions.loading ? (
           <Loading />
         ) : transactions.error ? (

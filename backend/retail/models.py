@@ -243,6 +243,26 @@ class SalesInvoice(models.Model):
     discount_total = models.DecimalField("خصم الفاتورة", **MONEY, default=Decimal("0"))
     tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
     total = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
+    # عملة الفاتورة: فارغة = عملة الشركة الأساسية. بنود الفاتورة
+    # تُدخل بعملة الفاتورة؛ الإجماليات أعلاه بالعملة الأساسية (ما تراه
+    # الدفاتر والتقارير)، وإجماليات *_fc بالعملة الأصلية للعرض.
+    currency = models.ForeignKey(
+        "core.Currency", on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="العملة", related_name="sales_invoices",
+    )
+    exchange_rate = models.DecimalField(
+        "سعر الصرف", max_digits=14, decimal_places=6, default=Decimal("1"))
+    subtotal_fc = models.DecimalField("الإجمالي قبل الضريبة (عملة أجنبية)", **MONEY, default=Decimal("0"))
+    discount_total_fc = models.DecimalField("خصم الفاتورة (عملة أجنبية)", **MONEY, default=Decimal("0"))
+    tax_total_fc = models.DecimalField("الضريبة (عملة أجنبية)", **MONEY, default=Decimal("0"))
+    total_fc = models.DecimalField("الإجمالي (عملة أجنبية)", **MONEY, default=Decimal("0"))
+    # خصم المنبع الذي يخصمه العميل منا (فاتورة آجلة فقط): نسبة على
+    # الصافي قبل الضريبة؛ يخفّض المستحق على العميل (1100) ويُثبت
+    # مدينة على 1140 «ضريبة خصم منبع مدينة».
+    wht_rate = models.DecimalField(
+        "نسبة خصم المنبع %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    wht_amount = models.DecimalField("خصم المنبع", **MONEY, default=Decimal("0"))
+    wht_amount_fc = models.DecimalField("خصم المنبع (عملة أجنبية)", **MONEY, default=Decimal("0"))
     journal_entry = models.OneToOneField(
         "accounting.JournalEntry", on_delete=models.SET_NULL, null=True, blank=True,
         verbose_name="القيد", related_name="sales_invoice",

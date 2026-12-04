@@ -181,3 +181,70 @@ class JournalTests(TestCase):
         self.assertEqual(resp.status_code, 400, resp.content)
         entry.refresh_from_db()
         self.assertEqual(entry.status, JournalEntry.Status.POSTED)
+
+
+class OpeningEntryTests(TestCase):
+    def setUp(self):
+        self.company, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.today = datetime.date.today()
+
+    def _post(self, lines):
+        return self.client.post("/api/accounting/opening-entry/", {
+            "entry_date": str(self.today), "lines": lines,
+        }, format="json")
+
+    def test_status_reports_covered_openings(self):
+        resp = self.client.get("/api/accounting/opening-entry/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertFalse(resp.data["already_posted"])
+        self.assertIn("1100", resp.data["excluded_codes"])
+        self.assertIn("1000", resp.data["excluded_codes"])
+
+    def test_balanced_opening_posts_against_3100(self):
+        resp = self._post([
+            {"account": "1200", "debit": "5000", "credit": "0"},
+            {"account": "3100", "debit": "0", "credit": "5000"},
+        ])
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data["source_type"], "opening_entry")
+        rows = {r["code"]: r for r in trial_balance(self.company)["rows"]}
+        self.assertEqual(rows["1200"]["balance"], Decimal("5000"))
+        self.assertEqual(rows["3100"]["balance"], Decimal("-5000"))
+
+    def test_unbalanced_opening_refused(self):
+        resp = self._post([
+            {"account": "1200", "debit": "5000", "credit": "0"},
+            {"account": "3100", "debit": "0", "credit": "4000"},
+        ])
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(JournalEntry.objects.filter(
+            source_type="opening_entry").count(), 0)
+
+    def test_opening_without_3100_refused(self):
+        resp = self._post([
+            {"account": "1200", "debit": "5000", "credit": "0"},
+            {"account": "4000", "debit": "0", "credit": "5000"},
+        ])
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_excluded_account_refused(self):
+        resp = self._post([
+            {"account": "1100", "debit": "5000", "credit": "0"},
+            {"account": "3100", "debit": "0", "credit": "5000"},
+        ])
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("1100", resp.data["detail"])
+
+    def test_second_opening_refused(self):
+        resp = self._post([
+            {"account": "1200", "debit": "5000", "credit": "0"},
+            {"account": "3100", "debit": "0", "credit": "5000"},
+        ])
+        self.assertEqual(resp.status_code, 201, resp.content)
+        resp = self._post([
+            {"account": "1200", "debit": "100", "credit": "0"},
+            {"account": "3100", "debit": "0", "credit": "100"},
+        ])
+        self.assertEqual(resp.status_code, 400, resp.content)

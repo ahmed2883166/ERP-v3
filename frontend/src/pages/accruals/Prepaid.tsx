@@ -12,6 +12,7 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 
 const STATUS_LABELS: Record<string, string> = {
   ACTIVE: "نشط",
@@ -36,6 +37,8 @@ export default function PrepaidPage() {
   const companyId = companyIdOf(user);
 
   const [filterStatus, setFilterStatus] = useState("");
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
   const [formError, setFormError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -63,12 +66,16 @@ export default function PrepaidPage() {
     () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
     [companyId],
   );
+  const prepaymentsQuery = () => {
+    const q = new URLSearchParams();
+    q.set("company", String(companyId ?? 0));
+    if (filterStatus) q.set("status", filterStatus);
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    return `/accruals/prepayments/?${q.toString()}`;
+  };
   const prepayments = useLoad<Prepayment[]>(
-    () =>
-      accrualsApi.prepayments.list(companyId ?? 0, {
-        status: filterStatus || undefined,
-      }),
-    [companyId, filterStatus],
+    () => apiGet<Prepayment[]>(prepaymentsQuery()),
+    [companyId, filterStatus, debouncedSearch],
   );
 
   const expenseAccounts = (glAccounts.data ?? []).filter(
@@ -76,11 +83,7 @@ export default function PrepaidPage() {
   );
 
   const refresh = async () => {
-    prepayments.setData(
-      await accrualsApi.prepayments.list(companyId ?? 0, {
-        status: filterStatus || undefined,
-      }),
-    );
+    prepayments.setData(await apiGet<Prepayment[]>(prepaymentsQuery()));
   };
 
   const submitRecord = async (e: FormEvent) => {
@@ -283,14 +286,19 @@ export default function PrepaidPage() {
       )}
 
       <Card title="المصروفات المقدمة">
-        <div className="filters">
-          <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
-            <option value="">كل الحالات</option>
-            {Object.entries(STATUS_LABELS).map(([k, v]) => (
-              <option key={k} value={k}>{v}</option>
-            ))}
-          </select>
-        </div>
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث في البيان أو حساب المصروف…"
+          statusOptions={Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label }))}
+          status={filterStatus}
+          onStatusChange={setFilterStatus}
+          count={(prepayments.data ?? []).length}
+          onClear={() => {
+            setSearch("");
+            setFilterStatus("");
+          }}
+        />
         <table className="table">
           <thead>
             <tr>

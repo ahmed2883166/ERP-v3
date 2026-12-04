@@ -3,6 +3,7 @@ import { apiGet, apiPost, apiPostNoBody, companyIdOf, costCentersApi, fmtMoney, 
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 
 interface DraftLine {
   account: string;
@@ -15,6 +16,12 @@ interface DraftLine {
 function today(): string {
   return new Date().toISOString().slice(0, 10);
 }
+
+const STATUS_OPTIONS = [
+  { value: "DRAFT", label: "مسودة" },
+  { value: "POSTED", label: "مرحّلة" },
+  { value: "REVERSED", label: "معكوسة" },
+];
 
 export default function JournalsPage() {
   const { user } = useAuth();
@@ -35,9 +42,23 @@ export default function JournalsPage() {
     { account: "", debit: 0, credit: 0 },
   ]);
 
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+  const [status, setStatus] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+
+  const listUrl = () => {
+    const q = new URLSearchParams({ company: String(companyId ?? "") });
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    if (status) q.set("status", status);
+    if (dateFrom) q.set("date_from", dateFrom);
+    if (dateTo) q.set("date_to", dateTo);
+    return `/accounting/journals/?${q.toString()}`;
+  };
   const journals = useLoad<Journal[]>(
-    () => apiGet<Journal[]>(`/accounting/journals/?company=${companyId}`),
-    [companyId],
+    () => apiGet<Journal[]>(listUrl()),
+    [companyId, debouncedSearch, status, dateFrom, dateTo],
   );
   const accounts = useLoad<Account[]>(
     () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
@@ -86,7 +107,7 @@ export default function JournalsPage() {
         { account: "", debit: 0, credit: 0 },
         { account: "", debit: 0, credit: 0 },
       ]);
-      const fresh = await apiGet<Journal[]>(`/accounting/journals/?company=${companyId}`);
+      const fresh = await apiGet<Journal[]>(listUrl());
       journals.setData(fresh);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ القيد");
@@ -100,7 +121,7 @@ export default function JournalsPage() {
     setRowError(null);
     try {
       await apiPostNoBody(`/accounting/journals/${j.id}/reverse/`);
-      const fresh = await apiGet<Journal[]>(`/accounting/journals/?company=${companyId}`);
+      const fresh = await apiGet<Journal[]>(listUrl());
       journals.setData(fresh);
     } catch (err) {
       setRowError(err instanceof Error ? err.message : "تعذّر عكس القيد");
@@ -199,6 +220,26 @@ export default function JournalsPage() {
 
       <Card title="قيود اليومية">
         <ErrorBox message={rowError} />
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم القيد أو بالبيان…"
+          statusOptions={STATUS_OPTIONS}
+          status={status}
+          onStatusChange={setStatus}
+          showDates
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onDateFromChange={setDateFrom}
+          onDateToChange={setDateTo}
+          count={(journals.data ?? []).length}
+          onClear={() => {
+            setSearch("");
+            setStatus("");
+            setDateFrom("");
+            setDateTo("");
+          }}
+        />
         {journals.loading ? (
           <Loading />
         ) : journals.error ? (
@@ -223,7 +264,14 @@ export default function JournalsPage() {
                   <tr key={j.id}>
                     <td>{j.number ?? j.id}</td>
                     <td>{j.entry_date}</td>
-                    <td>{j.description ?? "—"}</td>
+                    <td>
+                      {j.description ?? "—"}
+                      {j.currency_code && (
+                        <div className="muted small">
+                          بعملة {j.currency_code} (سعر {j.exchange_rate})
+                        </div>
+                      )}
+                    </td>
                     <td>{j.status ?? "—"}</td>
                     <td>
                       {(j.lines ?? []).map((l, i) => (
@@ -231,6 +279,12 @@ export default function JournalsPage() {
                           {l.account_name ?? l.account} — مدين {fmtMoney(l.debit)} / دائن{" "}
                           {fmtMoney(l.credit)}
                           {l.cost_center_code ? ` — مركز: ${l.cost_center_code}` : ""}
+                          {j.currency_code && Number(l.debit_fc ?? 0) > 0
+                            ? ` — مدين ${fmtMoney(l.debit_fc ?? 0)} ${j.currency_code}`
+                            : ""}
+                          {j.currency_code && Number(l.credit_fc ?? 0) > 0
+                            ? ` — دائن ${fmtMoney(l.credit_fc ?? 0)} ${j.currency_code}`
+                            : ""}
                         </div>
                       ))}
                     </td>

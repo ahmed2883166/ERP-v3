@@ -13,6 +13,7 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 
 const STATUS_LABELS: Record<string, string> = {
   OPEN: "مفتوحة",
@@ -40,6 +41,10 @@ export default function CustodyPage() {
   const companyId = companyIdOf(user);
 
   const [filterStatus, setFilterStatus] = useState("");
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -70,12 +75,18 @@ export default function CustodyPage() {
     () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
     [companyId],
   );
+  const custodiesQuery = () => {
+    const q = new URLSearchParams();
+    q.set("company", String(companyId ?? 0));
+    if (filterStatus) q.set("status", filterStatus);
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    if (dateFrom) q.set("date_from", dateFrom);
+    if (dateTo) q.set("date_to", dateTo);
+    return `/custody/custodies/?${q.toString()}`;
+  };
   const custodies = useLoad<Custody[]>(
-    () =>
-      custodyApi.custodies.list(companyId ?? 0, {
-        status: filterStatus || undefined,
-      }),
-    [companyId, filterStatus],
+    () => apiGet<Custody[]>(custodiesQuery()),
+    [companyId, filterStatus, debouncedSearch, dateFrom, dateTo],
   );
 
   const expenseAccounts = (glAccounts.data ?? []).filter(
@@ -83,11 +94,7 @@ export default function CustodyPage() {
   );
 
   const refresh = async () => {
-    custodies.setData(
-      await custodyApi.custodies.list(companyId ?? 0, {
-        status: filterStatus || undefined,
-      }),
-    );
+    custodies.setData(await apiGet<Custody[]>(custodiesQuery()));
   };
 
   const submitIssue = async (e: FormEvent) => {
@@ -238,14 +245,26 @@ export default function CustodyPage() {
       )}
 
       <Card title="العهد">
-        <div className="filters">
-          <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
-            <option value="">كل الحالات</option>
-            {Object.entries(STATUS_LABELS).map(([k, v]) => (
-              <option key={k} value={k}>{v}</option>
-            ))}
-          </select>
-        </div>
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث باسم الموظف أو الغرض…"
+          statusOptions={Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label }))}
+          status={filterStatus}
+          onStatusChange={setFilterStatus}
+          showDates
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onDateFromChange={setDateFrom}
+          onDateToChange={setDateTo}
+          count={(custodies.data ?? []).length}
+          onClear={() => {
+            setSearch("");
+            setFilterStatus("");
+            setDateFrom("");
+            setDateTo("");
+          }}
+        />
         <table className="table">
           <thead>
             <tr>

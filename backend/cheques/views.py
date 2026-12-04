@@ -6,8 +6,10 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
+from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
+from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import CompanyScopedMixin
 from partners.models import Customer, Supplier
 from treasury.models import TreasuryAccount
@@ -47,6 +49,11 @@ class ChequeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "reversal_entry", "company",
     )
     serializer_class = ChequeSerializer
+    filter_backends = [SearchFilter]
+    search_fields = [
+        "cheque_number", "bank_name", "customer__name", "supplier__name",
+        "related_invoice_number",
+    ]
     http_method_names = ["get", "post", "patch", "head", "options"]
     permission_map = {
         "list": READ, "retrieve": READ, "due": READ,
@@ -65,9 +72,8 @@ class ChequeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         kind = self.request.query_params.get("kind")
         if kind:
             qs = qs.filter(kind=kind)
-        status_param = self.request.query_params.get("status")
-        if status_param:
-            qs = qs.filter(status=status_param)
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "due_date")
         partner = self.request.query_params.get("partner")
         if partner:
             qs = qs.filter(customer__name__icontains=partner) | qs.filter(

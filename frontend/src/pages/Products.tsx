@@ -3,6 +3,7 @@ import { apiDelete, apiGet, apiPost, apiPut, companyIdOf, fmtMoney, type Categor
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 
 export default function ProductsPage() {
   const { user } = useAuth();
@@ -24,9 +25,17 @@ export default function ProductsPage() {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
 
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+
+  const listUrl = () => {
+    const q = new URLSearchParams({ company: String(companyId ?? "") });
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    return `/retail/products/?${q.toString()}`;
+  };
   const products = useLoad<Product[]>(
-    () => apiGet<Product[]>(`/retail/products/?company=${companyId}`),
-    [companyId],
+    () => apiGet<Product[]>(listUrl()),
+    [companyId, debouncedSearch],
   );
   const categories = useLoad<Category[]>(
     () => apiGet<Category[]>(`/retail/categories/?company=${companyId}`),
@@ -34,7 +43,7 @@ export default function ProductsPage() {
   );
 
   const refresh = async () => {
-    products.setData(await apiGet<Product[]>(`/retail/products/?company=${companyId}`));
+    products.setData(await apiGet<Product[]>(listUrl()));
   };
 
   const resetForm = () => {
@@ -155,6 +164,13 @@ export default function ProductsPage() {
       )}
 
       <Card title="قائمة المنتجات">
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث باسم المنتج أو الباركود…"
+          count={(products.data ?? []).length}
+          onClear={() => setSearch("")}
+        />
         {products.loading ? (
           <Loading />
         ) : products.error ? (

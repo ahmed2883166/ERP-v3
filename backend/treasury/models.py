@@ -28,6 +28,12 @@ class TreasuryAccount(models.Model):
     current_balance = models.DecimalField(
         "الرصيد الحالي", max_digits=15, decimal_places=2, default=Decimal("0")
     )
+    # عملة الحساب: فارغة = عملة الشركة الأساسية. الرصيد الحالي
+    # بالعملة الأساسية دائمًا؛ العملة للعرض ولإعادة التقييم.
+    currency = models.ForeignKey(
+        "core.Currency", on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="العملة", related_name="treasury_accounts",
+    )
     is_active = models.BooleanField("نشط", default=True)
 
     class Meta:

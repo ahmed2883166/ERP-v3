@@ -1,4 +1,6 @@
 """مسلسلات المشتريات."""
+from decimal import Decimal
+
 from rest_framework import serializers
 
 from core.services import next_number
@@ -100,11 +102,16 @@ class PurchaseInvoiceSerializer(serializers.ModelSerializer):
         fields = ["id", "company", "branch", "branch_name", "supplier",
                   "supplier_name", "purchase_order", "number",
                   "invoice_date", "due_date", "status", "subtotal", "tax_total",
-                  "total", "journal_entry", "journal_number", "asset",
+                  "total", "currency", "exchange_rate",
+                  "subtotal_fc", "tax_total_fc", "total_fc",
+                  "wht_rate", "wht_amount", "wht_amount_fc",
+                  "journal_entry", "journal_number", "asset",
                   "notes", "lines", "created_at",
                   "payment_status", "paid_amount", "remaining_amount"]
         read_only_fields = ["company", "number", "status", "subtotal", "tax_total",
-                            "total", "journal_entry", "asset", "created_at",
+                            "total", "subtotal_fc", "tax_total_fc", "total_fc",
+                            "wht_amount", "wht_amount_fc",
+                            "journal_entry", "asset", "created_at",
                             "payment_status", "paid_amount", "remaining_amount"]
 
     def _payment(self, obj):
@@ -130,17 +137,34 @@ class PurchaseInvoiceSerializer(serializers.ModelSerializer):
             validated_data["due_date"] = due_date_for(
                 validated_data.get("supplier"),
                 validated_data.get("invoice_date"))
+        # عملة أجنبية بلا سعر صريح: سعر الصرف الفعّال في تاريخ الفاتورة،
+        # وإن لم يوجد يُرفض الإنشاء (لا سعر خاطئ بصمت).
+        currency = validated_data.get("currency")
+        if currency is not None:
+            import datetime
+
+            from currency.services import resolve_rate_for_invoice
+
+            try:
+                _, rate = resolve_rate_for_invoice(
+                    validated_data["company"], currency,
+                    validated_data.get("invoice_date", datetime.date.today()),
+                    validated_data.get("exchange_rate"))
+            except ValueError as exc:
+                raise serializers.ValidationError(str(exc))
+            validated_data["exchange_rate"] = rate
+        else:
+            validated_data["exchange_rate"] = Decimal("1")
         invoice = PurchaseInvoice.objects.create(**validated_data)
         lines = [PurchaseInvoiceLine(invoice=invoice, **d) for d in lines_data]
         for line in lines:
             line.save()
-        from .services import compute_totals
+        from .services import apply_invoice_currency_totals
 
-        totals = compute_totals(lines)
-        invoice.subtotal = totals["subtotal"]
-        invoice.tax_total = totals["tax_total"]
-        invoice.total = totals["total"]
-        invoice.save(update_fields=["subtotal", "tax_total", "total"])
+        apply_invoice_currency_totals(invoice)
+        invoice.save(update_fields=["subtotal", "tax_total", "total",
+                                    "subtotal_fc", "tax_total_fc", "total_fc",
+                                    "wht_amount", "wht_amount_fc"])
         return invoice
 
     def update(self, instance, validated_data):
@@ -148,6 +172,21 @@ class PurchaseInvoiceSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 "لا يمكن تعديل فاتورة شراء بعد ترحيلها.")
         lines_data = validated_data.pop("lines", None)
+        # تغيير العملة أو التاريخ بلا سعر صريح: سعر الصرف الفعّال،
+        # وإن لم يوجد يُرفض التعديل.
+        new_currency = validated_data.get("currency", instance.currency)
+        if new_currency is not None and (
+                "currency" in validated_data or "invoice_date" in validated_data):
+            from currency.services import resolve_rate_for_invoice
+
+            try:
+                _, rate = resolve_rate_for_invoice(
+                    instance.company, new_currency,
+                    validated_data.get("invoice_date", instance.invoice_date),
+                    validated_data.get("exchange_rate"))
+            except ValueError as exc:
+                raise serializers.ValidationError(str(exc))
+            validated_data["exchange_rate"] = rate
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
         if lines_data is not None:
@@ -155,12 +194,9 @@ class PurchaseInvoiceSerializer(serializers.ModelSerializer):
             lines = [PurchaseInvoiceLine(invoice=instance, **d) for d in lines_data]
             for line in lines:
                 line.save()
-        from .services import compute_totals
+        from .services import apply_invoice_currency_totals
 
-        totals = compute_totals(instance.lines.all())
-        instance.subtotal = totals["subtotal"]
-        instance.tax_total = totals["tax_total"]
-        instance.total = totals["total"]
+        apply_invoice_currency_totals(instance)
         instance.save()
         return instance
 

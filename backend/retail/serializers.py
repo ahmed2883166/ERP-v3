@@ -133,13 +133,18 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
             "id", "company", "branch", "branch_name", "customer", "customer_name",
             "sales_order", "number", "invoice_date", "due_date", "payment_method",
             "treasury_account", "status", "subtotal", "discount_total",
-            "tax_total", "total", "journal_entry", "notes", "lines",
+            "tax_total", "total", "currency", "exchange_rate",
+            "subtotal_fc", "discount_total_fc", "tax_total_fc", "total_fc",
+            "wht_rate", "wht_amount", "wht_amount_fc",
+            "journal_entry", "notes", "lines",
             "payments", "created_at", "rejection_reason", "approved_by",
             "approved_by_name", "approved_at", "created_by", "created_by_name",
             "payment_status", "paid_amount", "remaining_amount",
         ]
         read_only_fields = [
             "company", "number", "status", "subtotal", "tax_total", "total",
+            "subtotal_fc", "tax_total_fc", "total_fc",
+            "wht_amount", "wht_amount_fc",
             "journal_entry", "created_at", "sales_order", "rejection_reason",
             "approved_by", "approved_by_name", "approved_at",
             "created_by", "created_by_name",
@@ -191,9 +196,29 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
             validated_data["due_date"] = due_date_for(
                 validated_data.get("customer"),
                 validated_data["invoice_date"])
+        # الخصم المُدخل بعملة الفاتورة: الحقل discount_total في الطلب
+        # هو خصم بعملة الفاتورة — يُحفظ في discount_total_fc، ويُحسب
+        # الأساسي (discount_total) في compute_invoice_totals.
         # خصم العميل التلقائي: يُطبَّق فقط إن لم يُرسل خصم في الطلب
         # (خصم صريح يلغي خصم العميل، ويمكن تعديله بعدها من الصفحة).
         auto_discount = "discount_total" not in validated_data
+        discount_input = validated_data.pop("discount_total", None)
+        # عملة أجنبية بلا سعر صريح: سعر الصرف الفعّال في تاريخ الفاتورة،
+        # وإن لم يوجد يُرفض الإنشاء (لا سعر خاطئ بصمت).
+        currency = validated_data.get("currency")
+        if currency is not None:
+            from currency.services import resolve_rate_for_invoice
+
+            try:
+                _, rate = resolve_rate_for_invoice(
+                    validated_data["company"], currency,
+                    validated_data.get("invoice_date", datetime.date.today()),
+                    validated_data.get("exchange_rate"))
+            except ValueError as exc:
+                raise serializers.ValidationError(str(exc))
+            validated_data["exchange_rate"] = rate
+        else:
+            validated_data["exchange_rate"] = Decimal("1")
         with transaction.atomic():
             company = validated_data["company"]
             locked = Company.objects.select_for_update().get(pk=company.pk)
@@ -201,6 +226,8 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
             number = f"INV-{locked.invoice_counter:05d}"
             locked.save(update_fields=["invoice_counter"])
             invoice = SalesInvoice.objects.create(number=number, **validated_data)
+            if discount_input is not None:
+                invoice.discount_total_fc = Decimal(str(discount_input))
             for line_data in lines_data:
                 product = line_data["product"]
                 SalesInvoiceLine.objects.create(
@@ -219,10 +246,12 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
                 subtotal = sum(
                     (line.line_total for line in invoice.lines.all()),
                     Decimal("0"))
-                invoice.discount_total = customer_discount_amount(
+                invoice.discount_total_fc = customer_discount_amount(
                     invoice.customer, subtotal)
             compute_invoice_totals(invoice)
-            invoice.save(update_fields=["subtotal", "discount_total", "tax_total", "total"])
+            invoice.save(update_fields=["subtotal", "discount_total", "tax_total", "total",
+                                        "subtotal_fc", "discount_total_fc", "tax_total_fc",
+                                        "total_fc", "wht_amount", "wht_amount_fc"])
         return invoice
 
     def update(self, instance, validated_data):
@@ -233,9 +262,28 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
                 "لا يمكن تعديل فاتورة بانتظار الاعتماد أو معتمدة أو مرحّلة أو معكوسة.")
         lines_data = validated_data.pop("lines", None)
         payments_data = validated_data.pop("payments", None)
+        # الخصم المُدخل بعملة الفاتورة — يُحفظ في discount_total_fc.
+        discount_input = validated_data.pop("discount_total", None)
+        # تغيير العملة أو التاريخ بلا سعر صريح: سعر الصرف الفعّال،
+        # وإن لم يوجد يُرفض التعديل.
+        new_currency = validated_data.get("currency", instance.currency)
+        if new_currency is not None and (
+                "currency" in validated_data or "invoice_date" in validated_data):
+            from currency.services import resolve_rate_for_invoice
+
+            try:
+                _, rate = resolve_rate_for_invoice(
+                    instance.company, new_currency,
+                    validated_data.get("invoice_date", instance.invoice_date),
+                    validated_data.get("exchange_rate"))
+            except ValueError as exc:
+                raise serializers.ValidationError(str(exc))
+            validated_data["exchange_rate"] = rate
         with transaction.atomic():
             for attr, value in validated_data.items():
                 setattr(instance, attr, value)
+            if discount_input is not None:
+                instance.discount_total_fc = Decimal(str(discount_input))
             if lines_data is not None:
                 instance.lines.all().delete()
                 for line_data in lines_data:

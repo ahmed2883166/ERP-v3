@@ -2,9 +2,12 @@
 from decimal import Decimal
 
 from rest_framework import status, viewsets
+from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
 from accounting.models import ChartOfAccount
+from audit.services import log_action
+from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import CompanyScopedMixin
 
 from .models import TreasuryAccount, TreasuryTransaction
@@ -15,6 +18,8 @@ from .services import post_treasury_transaction
 class TreasuryAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = TreasuryAccount.objects.select_related("account", "company")
     serializer_class = TreasuryAccountSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["name"]
     permission_map = {
         "list": ("treasury", "view"), "retrieve": ("treasury", "view"),
         "create": ("treasury", "create"),
@@ -37,11 +42,23 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "treasury_account", "counterpart_account", "journal_entry"
     )
     serializer_class = TreasuryTransactionSerializer
+    filter_backends = [SearchFilter]
+    search_fields = [
+        "description", "treasury_account__name",
+        "counterpart_account__name_ar",
+    ]
     http_method_names = ["get", "post", "head", "options"]
     permission_map = {
         "list": ("treasury", "view"), "retrieve": ("treasury", "view"),
         "create": ("treasury", "post"),
     }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        # المعاملات ليس لها حقل status — النوع kind (قبض/صرف) يُفلتر عبر ?status=.
+        qs = filter_by_status(qs, self.request, "kind")
+        qs = filter_by_date_range(qs, self.request, "transaction_date")
+        return qs
 
     def create(self, request, *args, **kwargs):
         company = self.get_company()
@@ -78,6 +95,10 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        log_action(user=request.user, company=company, action="post",
+                   resource_type="treasury_transaction", object_id=txn.pk,
+                   label=f"{account.name_ar} — {txn.get_kind_display()}",
+                   details={"amount": str(txn.amount)})
         return Response(
             TreasuryTransactionSerializer(txn).data, status=status.HTTP_201_CREATED
         )

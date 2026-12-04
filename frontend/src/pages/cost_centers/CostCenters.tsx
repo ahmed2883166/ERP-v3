@@ -1,0 +1,180 @@
+// مراكز التكلفة — إدارة القائمة المسطحة (كود فريد لكل شركة + اسم).
+// لا بذرة افتراضية: كل شركة تعرّف مراكزها بنفسها.
+import { useState, type FormEvent } from "react";
+import {
+  companyIdOf,
+  costCentersApi,
+  type CostCenter,
+} from "../../api";
+import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+
+export default function CostCentersPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("cost_centers:create");
+  const canEdit = hasPerm("cost_centers:edit");
+  const canDelete = hasPerm("cost_centers:delete");
+  const companyId = companyIdOf(user);
+
+  const [code, setCode] = useState("");
+  const [name, setName] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
+  const [rowError, setRowError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [busyId, setBusyId] = useState<number | null>(null);
+
+  const centers = useLoad<CostCenter[]>(
+    () => costCentersApi.list(companyId ?? 0),
+    [companyId],
+  );
+
+  const refresh = async () => {
+    centers.setData(await costCentersApi.list(companyId ?? 0));
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId || !code.trim() || !name.trim()) return;
+    setFormError(null);
+    setSaving(true);
+    try {
+      await costCentersApi.create({
+        company: companyId,
+        code: code.trim(),
+        name: name.trim(),
+      });
+      setCode("");
+      setName("");
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر حفظ مركز التكلفة");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleActive = async (c: CostCenter) => {
+    setBusyId(c.id);
+    setRowError(null);
+    try {
+      await costCentersApi.update(c.id, { is_active: !c.is_active });
+      await refresh();
+    } catch (err) {
+      setRowError(err instanceof Error ? err.message : "تعذّر تحديث مركز التكلفة");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const remove = async (c: CostCenter) => {
+    setBusyId(c.id);
+    setRowError(null);
+    try {
+      await costCentersApi.remove(c.id);
+      await refresh();
+    } catch (err) {
+      setRowError(err instanceof Error ? err.message : "تعذّر حذف مركز التكلفة");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader
+        title="مراكز التكلفة"
+        subtitle="المصروف التحليلي — إسناد مصروفات القيود إلى مراكز"
+      />
+      {canCreate && (
+        <Card title="مركز جديد">
+          <form className="form-col" onSubmit={submit}>
+            <div className="form-grid">
+              <label className="field">
+                <span>الكود *</span>
+                <input
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  placeholder="مثال: CC-ADM"
+                />
+              </label>
+              <label className="field">
+                <span>الاسم *</span>
+                <input
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="مثال: الإدارة"
+                />
+              </label>
+            </div>
+            {formError && <ErrorBox message={formError} />}
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={saving}>
+                {saving ? "جارٍ الحفظ…" : "إضافة"}
+              </button>
+            </div>
+          </form>
+        </Card>
+      )}
+      <Card title="المراكز">
+        {centers.loading ? (
+          <Loading />
+        ) : centers.error ? (
+          <ErrorBox message={centers.error} />
+        ) : (centers.data ?? []).length === 0 ? (
+          <p className="muted">
+            لا توجد مراكز تكلفة بعد — أضف مراكز شركتك من الأعلى.
+          </p>
+        ) : (
+          <>
+            {rowError && <ErrorBox message={rowError} />}
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>الكود</th>
+                    <th>الاسم</th>
+                    <th>الحالة</th>
+                    <th>إجراءات</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(centers.data ?? []).map((c) => (
+                    <tr key={c.id}>
+                      <td>{c.code}</td>
+                      <td>{c.name}</td>
+                      <td>{c.is_active ? "نشط" : "موقوف"}</td>
+                      <td>
+                        {canEdit && (
+                          <button
+                            className="btn btn-ghost"
+                            type="button"
+                            disabled={busyId === c.id}
+                            onClick={() => toggleActive(c)}
+                          >
+                            {c.is_active ? "إيقاف" : "تفعيل"}
+                          </button>
+                        )}{" "}
+                        {canDelete && (
+                          <button
+                            className="btn btn-danger"
+                            type="button"
+                            disabled={busyId === c.id}
+                            onClick={() => remove(c)}
+                          >
+                            حذف
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </Card>
+    </div>
+  );
+}

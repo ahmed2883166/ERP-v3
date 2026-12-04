@@ -10,6 +10,8 @@ from django.utils import timezone
 
 from core.models import Company, Period
 
+from cost_centers.models import CostCenter
+
 from .models import ChartOfAccount, JournalEntry, JournalLine
 
 ZERO = Decimal("0")
@@ -162,7 +164,8 @@ def _check_period_open(company: Company, entry_date):
 @transaction.atomic
 def post_journal(*, company, entry_date, description, lines, source_type="",
                  source_id="", created_by=None) -> JournalEntry:
-    """ترحيل قيد متوازن. lines: قائمة dicts فيها account (كائن أو كود) وdebit وcredit.
+    """ترحيل قيد متوازن. lines: قائمة dicts فيها account (كائن أو كود) وdebit وcredit
+    وcost_center اختياري (كائن أو معرّف أو غائب).
 
     يتحقق من: التوازن بالمليم (Decimal)، وأن مجموع المدين > صفر، وأن الفترة مفتوحة.
     """
@@ -185,9 +188,19 @@ def post_journal(*, company, entry_date, description, lines, source_type="",
             raise ValueError("السطر الواحد لا يكون مدينًا ودائنًا معًا.")
         if debit == 0 and credit == 0:
             continue
+        # مركز التكلفة اختياري: كائن أو معرّف أو غائب — ويجب أن ينتمي
+        # إلى الشركة نفسها.
+        cost_center = raw.get("cost_center")
+        if cost_center is not None and not isinstance(cost_center, CostCenter):
+            try:
+                cost_center = CostCenter.objects.get(pk=cost_center, company=company)
+            except CostCenter.DoesNotExist:
+                raise ValueError("مركز التكلفة غير موجود.") from None
+        elif isinstance(cost_center, CostCenter) and cost_center.company_id != company.pk:
+            raise ValueError("مركز التكلفة لا ينتمي إلى هذه الشركة.")
         total_debit += debit
         total_credit += credit
-        prepared.append((account, debit, credit, raw.get("description") or ""))
+        prepared.append((account, debit, credit, raw.get("description") or "", cost_center))
     if total_debit <= 0 or total_debit != total_credit:
         raise ValueError(
             f"القيد غير متوازن: مدين {total_debit} ≠ دائن {total_credit}."
@@ -209,8 +222,9 @@ def post_journal(*, company, entry_date, description, lines, source_type="",
         created_by=created_by,
     )
     JournalLine.objects.bulk_create([
-        JournalLine(entry=entry, account=acc, debit=d, credit=c, description=desc)
-        for acc, d, c, desc in prepared
+        JournalLine(entry=entry, account=acc, debit=d, credit=c, description=desc,
+                    cost_center=cc)
+        for acc, d, c, desc, cc in prepared
     ])
     return entry
 
@@ -234,6 +248,9 @@ def reverse_journal(entry: JournalEntry, *, created_by=None) -> JournalEntry:
             "debit": line.credit,
             "credit": line.debit,
             "description": line.description,
+            # مركز التكلفة يُنسخ مع السطر حتى يلغي قيد العكس أثره
+            # تحليليًا أيضًا (المحصلة صفر في مركز التكلفة نفسه).
+            "cost_center": line.cost_center,
         }
         for line in entry.lines.all()
     ]

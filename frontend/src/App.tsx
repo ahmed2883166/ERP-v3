@@ -46,9 +46,12 @@ import {
   StockReportPage,
 } from "./pages/Reports";
 import {
+  AnalyticalExpensesPage,
   BalanceSheetComparisonPage,
   CashFlowPage,
+  GeneralLedgerPage,
   IncomeStatementComparisonPage,
+  PartnerStatementPage,
   PayrollTaxPage,
   RatiosPage,
   SalesTaxPage,
@@ -102,6 +105,7 @@ import {
 } from "./pages/assets";
 import { AccrualsPage, PrepaidPage } from "./pages/accruals";
 import { CustodyPage } from "./pages/custody";
+import { CostCentersPage } from "./pages/cost_centers";
 import { ImportExportPage } from "./pages/import_export";
 import TreasuryPage from "./pages/Treasury";
 import TrialBalancePage from "./pages/TrialBalance";
@@ -363,6 +367,10 @@ export default function App() {
                 <Route path="/reports/payroll-tax" element={<PayrollTaxPage />} />
                 <Route path="/reports/social-insurance" element={<SocialInsurancePage />} />
                 <Route path="/reports/sales-tax" element={<SalesTaxPage />} />
+                <Route path="/reports/general-ledger" element={<GeneralLedgerPage />} />
+                <Route path="/reports/partner-statement" element={<PartnerStatementPage />} />
+                <Route path="/reports/analytical-expenses" element={<AnalyticalExpensesPage />} />
+                <Route path="/cost-centers" element={<CostCentersPage />} />
                 <Route path="/accounting/journals" element={<JournalsPage />} />
                 <Route path="/accounting/trial-balance" element={<TrialBalancePage />} />
                 <Route path="/assets/register" element={<AssetsRegisterPage />} />

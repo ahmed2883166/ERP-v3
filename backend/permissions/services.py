@@ -29,6 +29,7 @@ PER_MODULE_ACTIONS = {
     "assets": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "custody": ["view", "create", "edit", "delete", "post", "reverse"],
     "accruals": ["view", "create", "edit", "delete", "post", "reverse"],
+    "cost_centers": ["view", "create", "edit", "delete"],
     "import_export": ["view", "create"],
     "permissions": ["view", "create", "edit", "delete", "manage"],
 }
@@ -67,6 +68,8 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("custody", "post"), ("custody", "reverse"),
         ("accruals", "view"), ("accruals", "create"), ("accruals", "edit"),
         ("accruals", "post"), ("accruals", "reverse"),
+        ("cost_centers", "view"), ("cost_centers", "create"),
+        ("cost_centers", "edit"),
         ("import_export", "view"), ("import_export", "create"),
         ("medical", "view"), ("medical", "create"), ("medical", "edit"),
         ("medical", "post"), ("medical", "reverse"), ("medical", "approve"),

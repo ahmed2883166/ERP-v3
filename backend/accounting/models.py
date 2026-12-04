@@ -102,6 +102,12 @@ class JournalLine(models.Model):
     debit = models.DecimalField("مدين", max_digits=15, decimal_places=2, default=Decimal("0"))
     credit = models.DecimalField("دائن", max_digits=15, decimal_places=2, default=Decimal("0"))
     description = models.CharField("البيان", max_length=500, blank=True)
+    # مركز التكلفة (المصروف التحليلي) — اختياري دائمًا؛ سطور قديمة بلا
+    # مركز تدخل في سلة «بدون مركز تكلفة» في التقرير التحليلي.
+    cost_center = models.ForeignKey(
+        "cost_centers.CostCenter", on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="مركز التكلفة", related_name="journal_lines",
+    )
 
     class Meta:
         verbose_name = "سطر قيد"

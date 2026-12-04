@@ -10,11 +10,12 @@ from decimal import Decimal
 from django.core.exceptions import ValidationError
 from django.db.models import Count, Sum
 
-from accounting.models import JournalLine
-from accounting.services import EFFECTIVE_STATUSES, trial_balance
+from accounting.models import ChartOfAccount, JournalLine
+from accounting.services import EFFECTIVE_STATUSES, effective_journal_lines, trial_balance
 from hr.models import PayrollCycle, TaxTableVersion
 from hr.tax_packs import get_tax_pack, pack_insurance_config
-from purchasing.models import PurchaseInvoice, PurchaseReturn
+from partners.models import Customer, Supplier
+from purchasing.models import PurchaseInvoice, PurchaseReturn, SupplierPayment
 from retail.costing import stock_value
 from retail.models import (
     CustomerReceipt, Product, SalesInvoice, SalesInvoiceLine, SalesReturn,
@@ -1124,4 +1125,244 @@ def sales_tax(company, date_from, date_to) -> dict:
         "net_payable": _money(net),
         "net_is_credit": net < 0,
         "monthly": _sales_tax_monthly(company, date_from, date_to),
+    }
+
+
+# ---------------------------------------------------------------------------
+# دفتر الأستاذ العام + دفتر الأستاذ المساعد + المصروف التحليلي
+# ---------------------------------------------------------------------------
+
+def _signed_balance(kind, debit, credit):
+    """صافي سطر في الاتجاه الطبيعي للحساب: أصول/مصروفات = مدين − دائن،
+    والباقي (خصوم/حقوق ملكية/إيرادات) = دائن − مدين."""
+    net = Decimal(debit or "0") - Decimal(credit or "0")
+    if kind in ("liability", "equity", "revenue"):
+        net = -net
+    return net.quantize(CENT)
+
+
+def general_ledger(company, account, date_from, date_to) -> dict:
+    """دفتر الأستاذ العام لحساب واحد: رصيد افتتاحي + حركات مرتبة زمنيًا
+    مع رصيد متحرك بعد كل سطر + مجاميع + رصيد ختامي.
+
+    القاعدة: القيود الفعّالة فقط (مرحّلة + معكوسة يلغيها قيد العكس،
+    عبر effective_journal_lines)؛ المسودة مستبعدة. الرصيد في الاتجاه
+    الطبيعي للحساب، والختامي = الافتتاحي + صافي الفترة.
+    """
+    base = effective_journal_lines(company).filter(account=account)
+    opening = sum(
+        (_signed_balance(account.kind, line.debit, line.credit)
+         for line in base.filter(entry__entry_date__lt=date_from)),
+        Decimal("0"),
+    ).quantize(CENT)
+    period = base.filter(
+        entry__entry_date__gte=date_from, entry__entry_date__lte=date_to
+    ).select_related("entry").order_by("entry__entry_date", "entry__id", "id")
+    running = opening
+    total_debit = Decimal("0")
+    total_credit = Decimal("0")
+    lines = []
+    for line in period:
+        total_debit += line.debit
+        total_credit += line.credit
+        running += _signed_balance(account.kind, line.debit, line.credit)
+        lines.append({
+            "date": str(line.entry.entry_date),
+            "entry_number": line.entry.number,
+            "entry_id": line.entry.id,
+            "entry_status": line.entry.status,
+            "description": line.description or line.entry.description,
+            "debit": _money(line.debit),
+            "credit": _money(line.credit),
+            "balance": _money(running),
+        })
+    return {
+        "company": company.id,
+        "account": account.code,
+        "account_name": account.name_ar,
+        "kind": account.kind,
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "opening_balance": _money(opening),
+        "lines": lines,
+        "totals": {"debit": _money(total_debit), "credit": _money(total_credit)},
+        "closing_balance": _money(running),
+    }
+
+
+def partner_statement(company, partner_type, partner, date_from, date_to) -> dict:
+    """دفتر الأستاذ المساعد — كشف حساب عميل أو مورّد.
+
+    المصادر هي نفسها التي يبني عليها أعمار الذمم ورصيد العميل/المورّد
+    المستحق (customer_outstanding / supplier_outstanding):
+    - العميل: الرصيد الافتتاحي + فواتير آجلة مرحّلة − مرتجعات آجلة
+      (بلا خزينة) − إيصالات التحصيل. فواتير النقد/البنك لا تمسّ 1100
+      أصلًا فلا تظهر هنا.
+    - المورّد: الرصيد الافتتاحي + فواتير شراء مرحّلة − مرتجعات مرحّلة
+      − مدفوعات المورّد.
+    الرصيد: مدين موجب للعميل (مستحق عليه)، دائن موجب للمورّد (مستحق له).
+    """
+    events = []  # (date, order, type_ar, number, debit, credit, delta)
+
+    def _sum(qs, field):
+        return qs.aggregate(total=Sum(field))["total"] or Decimal("0")
+
+    if partner_type == "customer":
+        opening = Decimal(partner.opening_balance or "0")
+        opening += _sum(SalesInvoice.objects.filter(
+            company=company, customer=partner,
+            payment_method=SalesInvoice.PaymentMethod.CREDIT,
+            status=SalesInvoice.Status.POSTED,
+            invoice_date__lt=date_from,
+        ), "total")
+        opening -= _sum(SalesReturn.objects.filter(
+            company=company, customer=partner,
+            status=SalesReturn.Status.POSTED, treasury_account__isnull=True,
+            return_date__lt=date_from,
+        ), "total")
+        opening -= _sum(CustomerReceipt.objects.filter(
+            company=company, customer=partner, receipt_date__lt=date_from,
+        ), "amount")
+        for inv in SalesInvoice.objects.filter(
+            company=company, customer=partner,
+            payment_method=SalesInvoice.PaymentMethod.CREDIT,
+            status=SalesInvoice.Status.POSTED,
+            invoice_date__gte=date_from, invoice_date__lte=date_to,
+        ):
+            events.append((inv.invoice_date, 1, "فاتورة مبيعات", inv.number,
+                           inv.total, Decimal("0"), inv.total))
+        for ret in SalesReturn.objects.filter(
+            company=company, customer=partner,
+            status=SalesReturn.Status.POSTED, treasury_account__isnull=True,
+            return_date__gte=date_from, return_date__lte=date_to,
+        ):
+            events.append((ret.return_date, 2, "مرتجع مبيعات", ret.number,
+                           Decimal("0"), ret.total, -ret.total))
+        for rcpt in CustomerReceipt.objects.filter(
+            company=company, customer=partner,
+            receipt_date__gte=date_from, receipt_date__lte=date_to,
+        ):
+            events.append((rcpt.receipt_date, 3, "إيصال تحصيل", rcpt.number,
+                           Decimal("0"), rcpt.amount, -rcpt.amount))
+    else:
+        opening = Decimal(partner.opening_balance or "0")
+        opening += _sum(PurchaseInvoice.objects.filter(
+            company=company, supplier=partner,
+            status=PurchaseInvoice.Status.POSTED,
+            invoice_date__lt=date_from,
+        ), "total")
+        opening -= _sum(PurchaseReturn.objects.filter(
+            company=company, supplier=partner,
+            status=PurchaseReturn.Status.POSTED,
+            return_date__lt=date_from,
+        ), "total")
+        opening -= _sum(SupplierPayment.objects.filter(
+            company=company, supplier=partner, payment_date__lt=date_from,
+        ), "amount")
+        for inv in PurchaseInvoice.objects.filter(
+            company=company, supplier=partner,
+            status=PurchaseInvoice.Status.POSTED,
+            invoice_date__gte=date_from, invoice_date__lte=date_to,
+        ):
+            events.append((inv.invoice_date, 1, "فاتورة شراء", inv.number,
+                           Decimal("0"), inv.total, inv.total))
+        for ret in PurchaseReturn.objects.filter(
+            company=company, supplier=partner,
+            status=PurchaseReturn.Status.POSTED,
+            return_date__gte=date_from, return_date__lte=date_to,
+        ):
+            events.append((ret.return_date, 2, "مرتجع مورّد", ret.number,
+                           ret.total, Decimal("0"), -ret.total))
+        for pay in SupplierPayment.objects.filter(
+            company=company, supplier=partner,
+            payment_date__gte=date_from, payment_date__lte=date_to,
+        ):
+            events.append((pay.payment_date, 3, "دفعة لمورّد", pay.number,
+                           pay.amount, Decimal("0"), -pay.amount))
+
+    opening = opening.quantize(CENT)
+    running = opening
+    total_debit = Decimal("0")
+    total_credit = Decimal("0")
+    lines = []
+    for date, _order, doc_type, number, debit, credit, delta in sorted(
+            events, key=lambda e: (e[0], e[1], e[3])):
+        total_debit += debit
+        total_credit += credit
+        running += delta
+        lines.append({
+            "date": str(date),
+            "doc_type": doc_type,
+            "number": number,
+            "debit": _money(debit),
+            "credit": _money(credit),
+            "balance": _money(running),
+        })
+    return {
+        "company": company.id,
+        "partner_type": partner_type,
+        "partner_id": partner.id,
+        "partner_name": partner.name,
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "opening_balance": _money(opening),
+        "lines": lines,
+        "totals": {"debit": _money(total_debit), "credit": _money(total_credit)},
+        "closing_balance": _money(running),
+    }
+
+
+def analytical_expenses(company, date_from, date_to, cost_center=None) -> dict:
+    """المصروفات التحليلية: مصروفات 6xxx من القيود الفعّالة مجمّعة
+    حسب مركز التكلفة × الحساب، مع سلة «بدون مركز تكلفة» للسطور بلا مركز.
+
+    صافي السطر = مدين − دائن (فقيد العكس يلغي أثر الأصل في المركز نفسه).
+    """
+    lines = (
+        effective_journal_lines(company)
+        .filter(account__kind=ChartOfAccount.Kind.EXPENSE,
+                account__code__startswith="6",
+                entry__entry_date__gte=date_from,
+                entry__entry_date__lte=date_to)
+        .select_related("account", "cost_center")
+    )
+    if cost_center is not None:
+        lines = lines.filter(cost_center=cost_center)
+    grouped = {}
+    for line in lines:
+        bucket = grouped.setdefault(line.cost_center_id, {
+            "center": line.cost_center, "accounts": {}, "total": Decimal("0"),
+        })
+        net = (line.debit - line.credit).quantize(CENT)
+        acc = bucket["accounts"].setdefault(line.account.code, {
+            "code": line.account.code, "name": line.account.name_ar,
+            "amount": Decimal("0"),
+        })
+        acc["amount"] += net
+        bucket["total"] += net
+    centers = []
+    grand_total = Decimal("0")
+    for key, bucket in sorted(
+            grouped.items(),
+            key=lambda kv: (kv[0] is None,
+                            kv[1]["center"].code if kv[1]["center"] else "")):
+        grand_total += bucket["total"]
+        center = bucket["center"]
+        centers.append({
+            "id": center.id if center else None,
+            "code": center.code if center else None,
+            "name": center.name if center else "بدون مركز تكلفة",
+            "total": _money(bucket["total"]),
+            "accounts": [
+                {"code": a["code"], "name": a["name"], "amount": _money(a["amount"])}
+                for a in sorted(bucket["accounts"].values(), key=lambda x: x["code"])
+            ],
+        })
+    return {
+        "company": company.id,
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "cost_center": cost_center.id if cost_center else None,
+        "centers": centers,
+        "grand_total": _money(grand_total),
     }

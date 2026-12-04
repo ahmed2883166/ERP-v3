@@ -14,6 +14,7 @@ from .serializers import (
     JournalEntrySerializer,
 )
 from .services import post_journal, reverse_journal, trial_balance
+from cost_centers.models import CostCenter
 
 
 class ChartOfAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
@@ -71,6 +72,12 @@ class JournalEntryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                         "debit": line["debit"],
                         "credit": line["credit"],
                         "description": line.get("description") or "",
+                        "cost_center": (
+                            CostCenter.objects.get(
+                                pk=line["cost_center"], company=company
+                            )
+                            if line.get("cost_center") else None
+                        ),
                     }
                     for line in data["lines"]
                 ],
@@ -78,7 +85,7 @@ class JournalEntryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 source_id=data.get("source_id") or "",
                 created_by=request.user,
             )
-        except (ValueError, ChartOfAccount.DoesNotExist) as exc:
+        except (ValueError, ChartOfAccount.DoesNotExist, CostCenter.DoesNotExist) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(
             JournalEntrySerializer(entry).data, status=status.HTTP_201_CREATED

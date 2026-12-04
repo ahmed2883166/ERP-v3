@@ -11,7 +11,7 @@ MODULE_META = {
     "version": "2.0.0",
     "is_core": True,
     "dependencies": ["accounting", "partners"],
-    "description_ar": "قائمة الدخل والميزانية والتدفقات النقدية وميزان المراجعة وأعمار الذمم ومبيعات المنتجات والعملاء وتقييم المخزون — مع سنة المقارنة والنسب المالية.",
+    "description_ar": "قائمة الدخل والميزانية والتدفقات النقدية وميزان المراجعة وأعمار الذمم ومبيعات المنتجات والعملاء وتقييم المخزون — مع سنة المقارنة والنسب المالية — ودفتر الأستاذ العام والمساعد والمصروفات التحليلية حسب مراكز التكلفة.",
     "menus": [
         {"key": "income-statement", "label_ar": "قائمة الدخل", "path": "/reports/income-statement", "icon": "chart"},
         {"key": "balance-sheet", "label_ar": "الميزانية العمومية", "path": "/reports/balance-sheet", "icon": "chart"},
@@ -30,5 +30,9 @@ MODULE_META = {
         {"key": "payroll-tax", "label_ar": "ضريبة كسب العمل", "path": "/reports/payroll-tax", "icon": "receipt"},
         {"key": "social-insurance", "label_ar": "التأمينات الاجتماعية", "path": "/reports/social-insurance", "icon": "shield"},
         {"key": "sales-tax", "label_ar": "ضريبة المبيعات والمشتريات", "path": "/reports/sales-tax", "icon": "percent"},
+        # دفتر الأستاذ العام + المساعد + المصروف التحليلي.
+        {"key": "general-ledger", "label_ar": "دفتر الأستاذ العام", "path": "/reports/general-ledger", "icon": "book"},
+        {"key": "partner-statement", "label_ar": "كشف حساب عميل/مورد", "path": "/reports/partner-statement", "icon": "user"},
+        {"key": "analytical-expenses", "label_ar": "المصروفات التحليلية", "path": "/reports/analytical-expenses", "icon": "layers"},
     ],
 }

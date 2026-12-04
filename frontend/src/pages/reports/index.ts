@@ -7,3 +7,7 @@ export { CashFlowPage } from "./CashFlow";
 export { PayrollTaxPage } from "./PayrollTax";
 export { SocialInsurancePage } from "./SocialInsurance";
 export { SalesTaxPage } from "./SalesTax";
+// دفتر الأستاذ العام + المساعد + المصروف التحليلي.
+export { GeneralLedgerPage } from "./GeneralLedger";
+export { PartnerStatementPage } from "./PartnerStatement";
+export { AnalyticalExpensesPage } from "./AnalyticalExpenses";

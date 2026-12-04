@@ -1,0 +1,210 @@
+// دفتر الأستاذ المساعد — كشف حساب عميل أو مورّد: رصيد افتتاحي +
+// حركات المستندات (فواتير آجلة، مرتجعات، إيصالات/مدفوعات) برصيد متحرك.
+// فواتير النقد/البنك لا تمسّ الذمم فلا تظهر هنا.
+import { useState } from "react";
+import {
+  apiGet,
+  companyIdOf,
+  fmtMoney,
+  type Partner,
+} from "../../api";
+import { useAuth } from "../../auth";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { monthStart, today } from "../commercial";
+
+interface StatementLine {
+  date: string;
+  doc_type: string;
+  number: string;
+  debit: string;
+  credit: string;
+  balance: string;
+}
+
+interface PartnerStatementData {
+  company: number;
+  partner_type: string;
+  partner_id: number;
+  partner_name: string;
+  date_from: string;
+  date_to: string;
+  opening_balance: string;
+  lines: StatementLine[];
+  totals: { debit: string; credit: string };
+  closing_balance: string;
+}
+
+export function PartnerStatementPage() {
+  const { user } = useAuth();
+  const companyId = companyIdOf(user);
+  const [dateFrom, setDateFrom] = useState(monthStart());
+  const [dateTo, setDateTo] = useState(today());
+  const [partnerType, setPartnerType] = useState<"customer" | "supplier">(
+    "customer",
+  );
+  const [partnerId, setPartnerId] = useState("");
+  const [applied, setApplied] = useState<{
+    from: string;
+    to: string;
+    type: "customer" | "supplier";
+    partner: string;
+  }>({ from: monthStart(), to: today(), type: "customer", partner: "" });
+
+  const partners = useLoad<Partner[]>(
+    () =>
+      apiGet<Partner[]>(
+        `/partners/${partnerType === "customer" ? "customers" : "suppliers"}/?company=${companyId}`,
+      ),
+    [companyId, partnerType],
+  );
+  const rep = useLoad<PartnerStatementData | null>(
+    () =>
+      applied.partner
+        ? apiGet<PartnerStatementData>(
+            `/reports/partner-statement/?company=${companyId}&partner_type=${applied.type}&partner=${applied.partner}&date_from=${applied.from}&date_to=${applied.to}`,
+          )
+        : Promise.resolve(null),
+    [companyId, applied.from, applied.to, applied.type, applied.partner],
+  );
+  const report = rep.data;
+
+  return (
+    <div>
+      <PageHeader
+        title="كشف حساب عميل/مورد"
+        subtitle="دفتر الأستاذ المساعد — رصيد افتتاحي + حركات برصيد متحرك"
+      />
+      <Card title="الشريك والفترة">
+        <div className="form-grid">
+          <label className="field">
+            <span>النوع</span>
+            <select
+              value={partnerType}
+              onChange={(e) => {
+                const t = e.target.value as "customer" | "supplier";
+                setPartnerType(t);
+                setPartnerId("");
+              }}
+            >
+              <option value="customer">عميل</option>
+              <option value="supplier">مورّد</option>
+            </select>
+          </label>
+          <label className="field">
+            <span>{partnerType === "customer" ? "العميل *" : "المورّد *"}</span>
+            <select
+              value={partnerId}
+              onChange={(e) => setPartnerId(e.target.value)}
+            >
+              <option value="">— اختر —</option>
+              {(partners.data ?? []).map((p) => (
+                <option key={p.id} value={String(p.id)}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>من</span>
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+            />
+          </label>
+          <label className="field">
+            <span>إلى</span>
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+            />
+          </label>
+          <div className="form-actions">
+            <button
+              className="btn btn-primary"
+              type="button"
+              disabled={!partnerId}
+              onClick={() =>
+                setApplied({
+                  from: dateFrom,
+                  to: dateTo,
+                  type: partnerType,
+                  partner: partnerId,
+                })
+              }
+            >
+              عرض
+            </button>
+          </div>
+        </div>
+      </Card>
+      {!applied.partner ? (
+        <p className="muted">اختر شريكًا لعرض كشف حسابه.</p>
+      ) : (
+        <Card title="الحركات">
+          {rep.loading ? (
+            <Loading />
+          ) : rep.error ? (
+            <ErrorBox message={rep.error} />
+          ) : !report ? (
+            <p className="muted">لا توجد بيانات.</p>
+          ) : (
+            <>
+              <div className="kpi-row">
+                <div className="kpi">
+                  <span>رصيد افتتاحي</span>
+                  <strong>{fmtMoney(report.opening_balance)}</strong>
+                </div>
+                <div className="kpi">
+                  <span>إجمالي مدين</span>
+                  <strong>{fmtMoney(report.totals.debit)}</strong>
+                </div>
+                <div className="kpi">
+                  <span>إجمالي دائن</span>
+                  <strong>{fmtMoney(report.totals.credit)}</strong>
+                </div>
+                <div className="kpi">
+                  <span>رصيد ختامي</span>
+                  <strong>{fmtMoney(report.closing_balance)}</strong>
+                </div>
+              </div>
+              {report.lines.length === 0 ? (
+                <p className="muted">لا حركات في هذه الفترة.</p>
+              ) : (
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>التاريخ</th>
+                        <th>المستند</th>
+                        <th>الرقم</th>
+                        <th>مدين</th>
+                        <th>دائن</th>
+                        <th>الرصيد</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {report.lines.map((line, i) => (
+                        <tr key={`${line.date}-${line.number}-${i}`}>
+                          <td>{line.date}</td>
+                          <td>{line.doc_type}</td>
+                          <td>{line.number}</td>
+                          <td>{fmtMoney(line.debit)}</td>
+                          <td>{fmtMoney(line.credit)}</td>
+                          <td>
+                            <strong>{fmtMoney(line.balance)}</strong>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
+        </Card>
+      )}
+    </div>
+  );
+}

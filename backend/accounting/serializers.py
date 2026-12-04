@@ -13,10 +13,13 @@ class ChartOfAccountSerializer(serializers.ModelSerializer):
 class JournalLineSerializer(serializers.ModelSerializer):
     account_code = serializers.CharField(source="account.code", read_only=True)
     account_name = serializers.CharField(source="account.name_ar", read_only=True)
+    cost_center_code = serializers.CharField(source="cost_center.code", read_only=True)
+    cost_center_name = serializers.CharField(source="cost_center.name", read_only=True)
 
     class Meta:
         model = JournalLine
-        fields = ["id", "account", "account_code", "account_name", "debit", "credit", "description"]
+        fields = ["id", "account", "account_code", "account_name", "debit", "credit",
+                  "description", "cost_center", "cost_center_code", "cost_center_name"]
 
 
 class JournalEntrySerializer(serializers.ModelSerializer):
@@ -39,6 +42,8 @@ class JournalLineInputSerializer(serializers.Serializer):
     debit = serializers.DecimalField(max_digits=15, decimal_places=2, default=0)
     credit = serializers.DecimalField(max_digits=15, decimal_places=2, default=0)
     description = serializers.CharField(required=False, allow_blank=True, default="")
+    # مركز التكلفة اختياري — يُعرض في نموذج القيد اليدوي لخطوط المصروفات.
+    cost_center = serializers.IntegerField(required=False, allow_null=True, default=None)
 
 
 class JournalCreateSerializer(serializers.Serializer):

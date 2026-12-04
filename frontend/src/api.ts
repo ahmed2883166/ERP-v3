@@ -205,6 +205,9 @@ export interface JournalLine {
   account_name?: string;
   debit: number | string;
   credit: number | string;
+  cost_center?: number | null;
+  cost_center_code?: string | null;
+  cost_center_name?: string | null;
 }
 
 export interface Journal {
@@ -214,6 +217,15 @@ export interface Journal {
   status?: string;
   description?: string;
   lines: JournalLine[];
+}
+
+export interface CostCenter {
+  id: number;
+  company?: number;
+  code: string;
+  name: string;
+  is_active: boolean;
+  created_at?: string;
 }
 
 export interface TrialBalanceRow {
@@ -2127,6 +2139,17 @@ export interface AmortizationRunResult {
   skipped: { prepayment: number; reason: string }[];
   errors: { prepayment: number; error: string }[];
 }
+
+export const costCentersApi = {
+  list: (company: number) =>
+    apiGet<CostCenter[]>(`/api/cost_centers/cost-centers/${qs({ company })}`),
+  create: (body: unknown) =>
+    apiPost<CostCenter>("/api/cost_centers/cost-centers/", body),
+  update: (id: number, body: unknown) =>
+    apiPut<CostCenter>(`/api/cost_centers/cost-centers/${id}/`, body),
+  remove: (id: number) =>
+    apiDelete(`/api/cost_centers/cost-centers/${id}/`),
+};
 
 export const custodyApi = {
   custodies: {

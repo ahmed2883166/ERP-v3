@@ -272,3 +272,86 @@ class SalesTaxView(_ReportView):
         if err:
             return err
         return Response(services.sales_tax(company, date_from, date_to))
+
+
+class GeneralLedgerView(_ReportView):
+    """دفتر الأستاذ العام لحساب واحد — GET ?company=&account=<code>&date_from=&date_to="""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        code = request.query_params.get("account")
+        if not code:
+            return Response(
+                {"detail": "حدد الحساب (account) بكوده."},
+                status=status.HTTP_400_BAD_REQUEST)
+        from accounting.models import ChartOfAccount
+
+        account = ChartOfAccount.objects.filter(company=company, code=code).first()
+        if account is None:
+            return Response(
+                {"detail": "الحساب غير موجود."},
+                status=status.HTTP_404_NOT_FOUND)
+        return Response(services.general_ledger(company, account, date_from, date_to))
+
+
+class PartnerStatementView(_ReportView):
+    """دفتر الأستاذ المساعد — كشف حساب عميل/مورد.
+    GET ?company=&partner_type=customer|supplier&partner=<id>&date_from=&date_to="""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        partner_type = request.query_params.get("partner_type")
+        if partner_type not in ("customer", "supplier"):
+            return Response(
+                {"detail": "partner_type يجب أن تكون customer أو supplier."},
+                status=status.HTTP_400_BAD_REQUEST)
+        partner_id = request.query_params.get("partner")
+        if not partner_id:
+            return Response(
+                {"detail": "حدد الشريك (partner)."},
+                status=status.HTTP_400_BAD_REQUEST)
+        from partners.models import Customer, Supplier
+
+        model = Customer if partner_type == "customer" else Supplier
+        partner = model.objects.filter(company=company, pk=partner_id).first()
+        if partner is None:
+            return Response(
+                {"detail": "الشريك غير موجود."},
+                status=status.HTTP_404_NOT_FOUND)
+        return Response(services.partner_statement(
+            company, partner_type, partner, date_from, date_to))
+
+
+class AnalyticalExpensesView(_ReportView):
+    """المصروفات التحليلية حسب مركز التكلفة — GET ?company=&date_from=&date_to=&cost_center=<id>"""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        cost_center = None
+        raw = request.query_params.get("cost_center")
+        if raw:
+            from cost_centers.models import CostCenter
+
+            cost_center = CostCenter.objects.filter(
+                company=company, pk=raw).first()
+            if cost_center is None:
+                return Response(
+                    {"detail": "مركز التكلفة غير موجود."},
+                    status=status.HTTP_404_NOT_FOUND)
+        return Response(services.analytical_expenses(
+            company, date_from, date_to, cost_center=cost_center))

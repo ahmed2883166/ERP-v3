@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { apiGet, apiPost, apiPostNoBody, companyIdOf, fmtMoney, type Account, type Journal } from "../api";
+import { apiGet, apiPost, apiPostNoBody, companyIdOf, costCentersApi, fmtMoney, type Account, type CostCenter, type Journal } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
@@ -8,6 +8,8 @@ interface DraftLine {
   account: string;
   debit: number;
   credit: number;
+  // مركز التكلفة اختياري — يُعرض لسطور حسابات المصروفات فقط.
+  cost_center?: string;
 }
 
 function today(): string {
@@ -41,6 +43,10 @@ export default function JournalsPage() {
     () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
     [companyId],
   );
+  const centers = useLoad<CostCenter[]>(
+    () => costCentersApi.list(companyId ?? 0),
+    [companyId],
+  );
 
   const totalDebit = lines.reduce((s, l) => s + (Number(l.debit) || 0), 0);
   const totalCredit = lines.reduce((s, l) => s + (Number(l.credit) || 0), 0);
@@ -72,6 +78,7 @@ export default function JournalsPage() {
           account: Number(l.account),
           debit: Number(l.debit) || 0,
           credit: Number(l.credit) || 0,
+          ...(l.cost_center ? { cost_center: Number(l.cost_center) } : {}),
         })),
       });
       setDescription("");
@@ -121,7 +128,7 @@ export default function JournalsPage() {
           <h3 className="sub-title">بنود القيد</h3>
           {lines.map((l, i) => (
             <div key={i} className="line-row">
-              <select value={l.account} onChange={(e) => setLine(i, { account: e.target.value })}>
+              <select value={l.account} onChange={(e) => setLine(i, { account: e.target.value, cost_center: undefined })}>
                 <option value="">— اختر الحساب —</option>
                 {(accounts.data ?? []).map((a) => (
                   <option key={a.id} value={String(a.id)}>
@@ -129,6 +136,20 @@ export default function JournalsPage() {
                   </option>
                 ))}
               </select>
+              {(accounts.data ?? []).find((a) => String(a.id) === l.account)?.kind === "expense" && (
+                <select
+                  value={l.cost_center ?? ""}
+                  onChange={(e) => setLine(i, { cost_center: e.target.value || undefined })}
+                  title="مركز التكلفة (اختياري)"
+                >
+                  <option value="">— مركز التكلفة —</option>
+                  {(centers.data ?? []).map((c) => (
+                    <option key={c.id} value={String(c.id)}>
+                      {c.code} — {c.name}
+                    </option>
+                  ))}
+                </select>
+              )}
               <input
                 type="number"
                 min="0"
@@ -209,6 +230,7 @@ export default function JournalsPage() {
                         <div key={i} className="small">
                           {l.account_name ?? l.account} — مدين {fmtMoney(l.debit)} / دائن{" "}
                           {fmtMoney(l.credit)}
+                          {l.cost_center_code ? ` — مركز: ${l.cost_center_code}` : ""}
                         </div>
                       ))}
                     </td>

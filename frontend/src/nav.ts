@@ -38,6 +38,10 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/reports/payroll-tax",
   "/reports/social-insurance",
   "/reports/sales-tax",
+  "/reports/general-ledger",
+  "/reports/partner-statement",
+  "/reports/analytical-expenses",
+  "/cost-centers",
   "/accounting/journals",
   "/accounting/trial-balance",
   "/assets/register",
@@ -88,6 +92,7 @@ export const MODULE_LABELS: Record<string, string> = {
   treasury: "الخزينة والبنوك",
   custody: "العهد",
   accruals: "المصروفات المستحقة والمقدمة",
+  cost_centers: "مراكز التكلفة",
   import_export: "استيراد وتصدير Excel",
   assets: "الأصول الثابتة",
   partners: "الشركاء",
@@ -147,7 +152,8 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
   {
     key: "expenses",
     label: "العهد والمصروفات",
-    test: (m) => m.module === "custody" || m.module === "accruals",
+    test: (m) =>
+      m.module === "custody" || m.module === "accruals" || m.module === "cost_centers",
   },
   {
     key: "assets",

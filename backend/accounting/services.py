@@ -51,6 +51,9 @@ DEFAULT_CHART = [
     ("6400", "مصروف إهلاك الأصول الثابتة", ChartOfAccount.Kind.EXPENSE),
     ("4210", "أرباح استبعاد الأصول الثابتة", ChartOfAccount.Kind.REVENUE),
     ("6401", "خسائر استبعاد الأصول الثابتة", ChartOfAccount.Kind.EXPENSE),
+    # حسابات القطاع الطبي (المرحلة 6).
+    ("1120", "ذمم شركات التأمين", ChartOfAccount.Kind.ASSET),
+    ("4310", "إيرادات الخدمات الطبية", ChartOfAccount.Kind.REVENUE),
 ]
 
 
@@ -95,6 +98,8 @@ _KNOWN_ACCOUNTS = {
     "6400": ("مصروف إهلاك الأصول الثابتة", ChartOfAccount.Kind.EXPENSE),
     "4210": ("أرباح استبعاد الأصول الثابتة", ChartOfAccount.Kind.REVENUE),
     "6401": ("خسائر استبعاد الأصول الثابتة", ChartOfAccount.Kind.EXPENSE),
+    "1120": ("ذمم شركات التأمين", ChartOfAccount.Kind.ASSET),
+    "4310": ("إيرادات الخدمات الطبية", ChartOfAccount.Kind.REVENUE),
 }
 
 

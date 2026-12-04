@@ -140,6 +140,7 @@ export interface Branch {
   id: number;
   name: string;
   company?: number;
+  is_main?: boolean;
 }
 
 export interface Currency {
@@ -194,6 +195,7 @@ export interface TreasuryAccount {
   name: string;
   kind: string;
   current_balance: number;
+  is_active?: boolean;
 }
 
 export interface TreasuryTx {
@@ -1730,4 +1732,243 @@ export const assetsApi = {
     apiPost<DepreciationRunResult>("/assets/depreciation-runs/", body),
   registerReport: (company: number) =>
     apiGet<RegisterReport>(`/assets/reports/register/${qs({ company })}`),
+};
+
+// ---------- Medical (Phase 6) ----------
+
+export interface MedicalPatient {
+  id: number;
+  name: string;
+  phone?: string;
+  age?: number | null;
+  gender: string;
+  address?: string;
+  date_of_birth?: string | null;
+  national_id?: string;
+  blood_type?: string;
+  chronic_conditions?: string;
+  allergies?: string;
+  insurance_company?: string;
+  insurance_policy_number?: string;
+  insurance_coverage_pct?: number | string;
+  emergency_contact_name?: string;
+  emergency_contact_phone?: string;
+}
+
+export interface MedicalAppointment {
+  id: number;
+  patient: number;
+  patient_name?: string;
+  doctor: number;
+  doctor_name?: string;
+  department?: number | null;
+  appointment_date: string;
+  duration_minutes: number;
+  status: string;
+  notes?: string;
+}
+
+export interface MedicalVisit {
+  id: number;
+  branch: number;
+  number?: string;
+  patient: number;
+  patient_name?: string;
+  appointment?: number | null;
+  doctor: number;
+  doctor_name?: string;
+  visit_date: string;
+  diagnosis_code?: string;
+  diagnosis?: string;
+  temperature?: number | string | null;
+  pulse?: number | null;
+  blood_pressure?: string;
+  weight_kg?: number | string | null;
+  notes?: string;
+  status: string;
+  has_invoice?: boolean;
+}
+
+export interface PrescriptionLine {
+  id: number;
+  prescription?: number;
+  product?: number | null;
+  product_name?: string;
+  medicine_name: string;
+  dosage?: string;
+  duration?: string;
+  quantity: number | string;
+  unit_cost?: number | string;
+  total_cost?: number | string;
+  dispensed?: boolean;
+  external?: boolean;
+}
+
+export interface Prescription {
+  id: number;
+  visit: number;
+  visit_number?: string;
+  status: string;
+  notes?: string;
+  lines?: PrescriptionLine[];
+}
+
+export interface LabOrder {
+  id: number;
+  visit: number;
+  visit_number?: string;
+  kind: string;
+  test_name: string;
+  price: number | string;
+  status: string;
+  result_text?: string;
+  attachment_ref?: string;
+}
+
+export interface VisitInvoiceLine {
+  id: number;
+  kind: string;
+  description: string;
+  amount: number | string;
+  lab_order?: number | null;
+  prescription_line?: number | null;
+}
+
+export interface VisitInvoice {
+  id: number;
+  branch: number;
+  visit: number;
+  visit_number?: string;
+  patient_name?: string;
+  number?: string;
+  invoice_date: string;
+  examination_fee: number | string;
+  insurance_coverage_pct?: number | string;
+  total_amount: number | string;
+  patient_share: number | string;
+  insurance_share: number | string;
+  journal_entry?: number | null;
+  status: string;
+  notes?: string;
+  lines?: VisitInvoiceLine[];
+}
+
+export interface VisitPayment {
+  id: number;
+  branch: number;
+  invoice: number;
+  invoice_number?: string;
+  treasury_account: number;
+  kind: string;
+  payment_date: string;
+  amount: number | string;
+  status: string;
+  notes?: string;
+}
+
+export interface InsuranceClaim {
+  id: number;
+  invoice: number;
+  invoice_number?: string;
+  patient_name?: string;
+  number?: string;
+  insurance_company?: string;
+  policy_number?: string;
+  claimed_amount: number | string;
+  approved_amount?: number | string | null;
+  status: string;
+  submitted_date?: string | null;
+  decision_date?: string | null;
+  decision_notes?: string;
+}
+
+export const medicalApi = {
+  patients: {
+    list: (company: number) =>
+      apiGet<MedicalPatient[]>(`/medical/patients/${qs({ company })}`),
+    get: (id: number) => apiGet<MedicalPatient>(`/medical/patients/${id}/`),
+    create: (body: unknown) => apiPost<MedicalPatient>("/medical/patients/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<MedicalPatient>(`/medical/patients/${id}/`, body),
+    remove: (id: number) => apiDelete(`/medical/patients/${id}/`),
+  },
+  appointments: {
+    list: (company: number) =>
+      apiGet<MedicalAppointment[]>(`/medical/appointments/${qs({ company })}`),
+    get: (id: number) => apiGet<MedicalAppointment>(`/medical/appointments/${id}/`),
+    create: (body: unknown) => apiPost<MedicalAppointment>("/medical/appointments/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<MedicalAppointment>(`/medical/appointments/${id}/`, body),
+    remove: (id: number) => apiDelete(`/medical/appointments/${id}/`),
+    confirm: (id: number) =>
+      apiPostNoBody<MedicalAppointment>(`/medical/appointments/${id}/confirm/`),
+    cancel: (id: number) =>
+      apiPostNoBody<MedicalAppointment>(`/medical/appointments/${id}/cancel/`),
+    noShow: (id: number) =>
+      apiPostNoBody<MedicalAppointment>(`/medical/appointments/${id}/no_show/`),
+  },
+  visits: {
+    list: (company: number) =>
+      apiGet<MedicalVisit[]>(`/medical/visits/${qs({ company })}`),
+    get: (id: number) => apiGet<MedicalVisit>(`/medical/visits/${id}/`),
+    create: (body: unknown) => apiPost<MedicalVisit>("/medical/visits/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<MedicalVisit>(`/medical/visits/${id}/`, body),
+    remove: (id: number) => apiDelete(`/medical/visits/${id}/`),
+    cancel: (id: number) =>
+      apiPostNoBody<MedicalVisit>(`/medical/visits/${id}/cancel/`),
+    createInvoice: (id: number, body: unknown) =>
+      apiPost<VisitInvoice>(`/medical/visits/${id}/create_invoice/`, body),
+  },
+  prescriptions: {
+    list: (company: number) =>
+      apiGet<Prescription[]>(`/medical/prescriptions/${qs({ company })}`),
+    get: (id: number) => apiGet<Prescription>(`/medical/prescriptions/${id}/`),
+    create: (body: unknown) => apiPost<Prescription>("/medical/prescriptions/", body),
+    remove: (id: number) => apiDelete(`/medical/prescriptions/${id}/`),
+    dispense: (id: number) =>
+      apiPostNoBody<Prescription>(`/medical/prescriptions/${id}/dispense/`),
+  },
+  prescriptionLines: {
+    create: (body: unknown) =>
+      apiPost<PrescriptionLine>("/medical/prescription-lines/", body),
+    remove: (id: number) => apiDelete(`/medical/prescription-lines/${id}/`),
+  },
+  labOrders: {
+    list: (company: number) =>
+      apiGet<LabOrder[]>(`/medical/lab-orders/${qs({ company })}`),
+    create: (body: unknown) => apiPost<LabOrder>("/medical/lab-orders/", body),
+    remove: (id: number) => apiDelete(`/medical/lab-orders/${id}/`),
+    recordResult: (id: number, body: unknown) =>
+      apiPost<LabOrder>(`/medical/lab-orders/${id}/record_result/`, body),
+    cancel: (id: number) =>
+      apiPostNoBody<LabOrder>(`/medical/lab-orders/${id}/cancel/`),
+  },
+  invoices: {
+    list: (company: number) =>
+      apiGet<VisitInvoice[]>(`/medical/visit-invoices/${qs({ company })}`),
+    get: (id: number) => apiGet<VisitInvoice>(`/medical/visit-invoices/${id}/`),
+    remove: (id: number) => apiDelete(`/medical/visit-invoices/${id}/`),
+    post: (id: number) =>
+      apiPostNoBody<VisitInvoice>(`/medical/visit-invoices/${id}/post/`),
+    reverse: (id: number) =>
+      apiPostNoBody<VisitInvoice>(`/medical/visit-invoices/${id}/reverse/`),
+    collect: (id: number, body: unknown) =>
+      apiPost<VisitPayment>(`/medical/visit-invoices/${id}/collect/`, body),
+    submitClaim: (id: number) =>
+      apiPostNoBody<InsuranceClaim>(`/medical/visit-invoices/${id}/submit_claim/`),
+  },
+  payments: {
+    list: (company: number) =>
+      apiGet<VisitPayment[]>(`/medical/visit-payments/${qs({ company })}`),
+    reverse: (id: number) =>
+      apiPostNoBody<VisitPayment>(`/medical/visit-payments/${id}/reverse/`),
+  },
+  claims: {
+    list: (company: number) =>
+      apiGet<InsuranceClaim[]>(`/medical/insurance-claims/${qs({ company })}`),
+    get: (id: number) => apiGet<InsuranceClaim>(`/medical/insurance-claims/${id}/`),
+    decide: (id: number, body: unknown) =>
+      apiPost<InsuranceClaim>(`/medical/insurance-claims/${id}/decide/`, body),
+  },
 };

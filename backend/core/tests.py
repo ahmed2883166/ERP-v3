@@ -30,10 +30,11 @@ class SetupFlowTests(TestCase):
         fy = FiscalYear.objects.get(company=company)
         self.assertEqual(fy.periods.count(), 12)
 
-        # دليل الحسابات الافتراضي (32 حسابًا — 17 + 6 حسابات مرتبات من المرحلة 3
+        # دليل الحسابات الافتراضي (34 حسابًا — 17 + 6 حسابات مرتبات من المرحلة 3
         # + 4 حسابات مقاولات من المرحلة 4: 1310/2300/4300/6300
-        # + 5 حسابات أصول ثابتة من المرحلة 5: 1400/1410/6400/4210/6401)
-        self.assertEqual(ChartOfAccount.objects.filter(company=company).count(), 32)
+        # + 5 حسابات أصول ثابتة من المرحلة 5: 1400/1410/6400/4210/6401
+        # + 2 حسابا قطاع طبي من المرحلة 6: 1120/4310)
+        self.assertEqual(ChartOfAccount.objects.filter(company=company).count(), 34)
 
         # موديولات النواة مفعّلة
         core_codes = set(

@@ -1,0 +1,216 @@
+import { useState, type FormEvent } from "react";
+import {
+  fmtMoney,
+  medicalApi,
+  type VisitInvoice,
+} from "../../api";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import {
+  INVOICE_LINE_KIND_AR,
+  INVOICE_STATUS_AR,
+  StatusPill,
+  today,
+  useMedicalLookups,
+} from "./shared";
+
+export default function InvoicesPage() {
+  const { hasPerm } = usePermissions();
+  const canPost = hasPerm("medical:post");
+  const canReverse = hasPerm("medical:reverse");
+  const canDelete = hasPerm("medical:delete");
+  const { companyId, treasury, branches } = useMedicalLookups();
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [selected, setSelected] = useState<VisitInvoice | null>(null);
+  const [collectKind, setCollectKind] = useState("PATIENT");
+  const [collectAccount, setCollectAccount] = useState("");
+  const [collectAmount, setCollectAmount] = useState("");
+  const [collectDate, setCollectDate] = useState(today());
+  const [busy, setBusy] = useState(false);
+
+  const invoices = useLoad<VisitInvoice[]>(
+    () => medicalApi.invoices.list(companyId ?? 0),
+    [companyId],
+  );
+
+  const refresh = async () => {
+    const data = await medicalApi.invoices.list(companyId ?? 0);
+    invoices.setData(data);
+    if (selected) {
+      const fresh = data.find((i) => i.id === selected.id);
+      if (fresh) setSelected(fresh);
+    }
+  };
+
+  const wrap = async (fn: () => Promise<unknown>) => {
+    setFormError(null);
+    setBusy(true);
+    try {
+      await fn();
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر تنفيذ الإجراء");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitCollect = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!selected || !companyId) return;
+    const branchId = (branches.data ?? []).find((b) => b.is_main)?.id
+      ?? branches.data?.[0]?.id;
+    if (!branchId || !collectAccount || !collectAmount) {
+      setFormError("اختر حساب الخزينة وأدخل المبلغ.");
+      return;
+    }
+    await wrap(() =>
+      medicalApi.invoices.collect(selected.id, {
+        branch: branchId,
+        treasury_account: Number(collectAccount),
+        kind: collectKind,
+        payment_date: collectDate,
+        amount: Number(collectAmount),
+      }),
+    );
+    setCollectAmount("");
+  };
+
+  return (
+    <div>
+      <PageHeader title="فواتير الزيارات" subtitle="فاتورة واحدة لكل زيارة — الكشف + الفحوصات + الأدوية المصروفة، مع تقسيم حصة المريض والتأمين" />
+
+      {selected && (
+        <Card title={`فاتورة ${selected.number || `#${selected.id}`} — ${selected.patient_name ?? ""}`}>
+          <p className="muted">
+            الإجمالي {fmtMoney(selected.total_amount)} — حصة المريض {fmtMoney(selected.patient_share)} — حصة التأمين {fmtMoney(selected.insurance_share)}
+            {selected.insurance_coverage_pct != null && ` (تغطية ${String(selected.insurance_coverage_pct)}%)`}
+          </p>
+          {(selected.lines ?? []).length > 0 && (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr><th>النوع</th><th>البيان</th><th>المبلغ</th></tr>
+                </thead>
+                <tbody>
+                  {(selected.lines ?? []).map((l) => (
+                    <tr key={l.id}>
+                      <td>{INVOICE_LINE_KIND_AR[l.kind] ?? l.kind}</td>
+                      <td>{l.description}</td>
+                      <td>{fmtMoney(l.amount)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <div className="form-actions">
+            {canPost && selected.status === "DRAFT" && (
+              <button type="button" className="btn btn-primary" onClick={() => void wrap(() => medicalApi.invoices.post(selected.id))} disabled={busy}>
+                ترحيل الفاتورة
+              </button>
+            )}
+            {canReverse && selected.status === "POSTED" && (
+              <button type="button" className="btn btn-outline-danger" onClick={() => void wrap(() => medicalApi.invoices.reverse(selected.id))} disabled={busy}>
+                عكس الفاتورة
+              </button>
+            )}
+            {canPost && selected.status === "POSTED" && Number(selected.insurance_share) > 0 && (
+              <button type="button" className="btn btn-outline-primary" onClick={() => void wrap(() => medicalApi.invoices.submitClaim(selected.id))} disabled={busy}>
+                تقديم مطالبة تأمين
+              </button>
+            )}
+            {canDelete && selected.status === "DRAFT" && (
+              <button type="button" className="btn btn-outline-danger" onClick={() => void wrap(() => medicalApi.invoices.remove(selected.id))} disabled={busy}>
+                حذف المسودة
+              </button>
+            )}
+          </div>
+
+          {selected.status === "POSTED" && canPost && (
+            <form className="form-grid" onSubmit={submitCollect}>
+              <label className="field">
+                <span>نوع التحصيل</span>
+                <select value={collectKind} onChange={(e) => setCollectKind(e.target.value)}>
+                  <option value="PATIENT">من المريض</option>
+                  <option value="INSURANCE">من التأمين</option>
+                </select>
+              </label>
+              <label className="field">
+                <span>حساب الخزينة *</span>
+                <select value={collectAccount} onChange={(e) => setCollectAccount(e.target.value)} required>
+                  <option value="">— اختر الحساب —</option>
+                  {(treasury.data ?? []).filter((t) => t.is_active).map((t) => (
+                    <option key={t.id} value={String(t.id)}>{t.name} — {fmtMoney(t.current_balance)}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>المبلغ *</span>
+                <input type="number" step="0.01" min="0" value={collectAmount} onChange={(e) => setCollectAmount(e.target.value)} required />
+              </label>
+              <label className="field">
+                <span>تاريخ التحصيل</span>
+                <input type="date" value={collectDate} onChange={(e) => setCollectDate(e.target.value)} />
+              </label>
+              <div className="form-actions">
+                <button className="btn btn-primary" type="submit" disabled={busy}>
+                  {busy ? "جارٍ التحصيل…" : "تحصيل"}
+                </button>
+              </div>
+            </form>
+          )}
+          <ErrorBox message={formError} />
+        </Card>
+      )}
+
+      <Card title="قائمة فواتير الزيارات">
+        {invoices.loading ? (
+          <Loading />
+        ) : invoices.error ? (
+          <ErrorBox message={invoices.error} />
+        ) : (invoices.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد فواتير بعد — تُنشأ من صفحة الزيارات.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>رقم الفاتورة</th>
+                  <th>الزيارة</th>
+                  <th>المريض</th>
+                  <th>التاريخ</th>
+                  <th>الإجمالي</th>
+                  <th>حصة المريض</th>
+                  <th>حصة التأمين</th>
+                  <th>الحالة</th>
+                  <th>إجراءات</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(invoices.data ?? []).map((inv) => (
+                  <tr key={inv.id}>
+                    <td>{inv.number || `#${inv.id}`}</td>
+                    <td>{inv.visit_number || `#${inv.visit}`}</td>
+                    <td>{inv.patient_name ?? "—"}</td>
+                    <td>{inv.invoice_date}</td>
+                    <td>{fmtMoney(inv.total_amount)}</td>
+                    <td>{fmtMoney(inv.patient_share)}</td>
+                    <td>{fmtMoney(inv.insurance_share)}</td>
+                    <td><StatusPill status={inv.status} labels={INVOICE_STATUS_AR} /></td>
+                    <td>
+                      <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => setSelected(inv)}>
+                        التفاصيل
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

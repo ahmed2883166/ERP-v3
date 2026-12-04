@@ -1,15 +1,45 @@
-"""نماذج القطاع الطبي (المرحلة 1: بيانات أساسية — التدفقات الكاملة في المرحلة 2)."""
+"""نماذج القطاع الطبي — التدفقات الكاملة (المرحلة 6).
+
+التصميم المحاسبي:
+  - فاتورة الزيارة: عند الترحيل يرحّل قيدًا واحدًا — مدين: العملاء (1100)
+    بحصة المريض + ذمم شركات التأمين (1120) بحصة التأمين / دائن: إيرادات
+    الخدمات الطبية (4310) بالإجمالي. نسبة التغطية تُلتقط من ملف المريض
+    وقت الترحيل وتُحفظ على الفاتورة.
+  - صرف دواء من المخزون: عند الصرف يستهلك من المخزون بتكلفة محرك الجرد
+    المستمر — مدين: تكلفة البضاعة المباعة (5000) / دائن: المخزون (1200).
+    والفاتورة تحاسب المريض بسعر البيع لا بالتكلفة.
+  - تحصيل: حركة خزينة قبض — مقابل 1100 (من المريض) أو 1120 (من التأمين).
+  - مطالبة تأمين مرفوضة (كليًا أو جزئيًا): الجزء المرفوض يعود ذمة على
+    المريض — مدين 1100 / دائن 1120 — ولا يُشطب صامتًا أبدًا.
+  - العكس دائمًا بقيد عكسي أو بحركة خزينة عكسية — لا حذف صامت أبدًا.
+  - صرف الدواء يرفض الذرة كاملة إن نقص مخزون أي صنف — لا صرف جزئي ولا
+    صرف وهمي (قرار تصميمي موثّق: الرفض أسلم من صرف كمية غير موجودة).
+"""
 from decimal import Decimal
 
+from django.conf import settings
 from django.db import models
 
-MONEY = {"max_digits": 14, "decimal_places": 2}
+MONEY = {"max_digits": 15, "decimal_places": 2}
+QTY = {"max_digits": 12, "decimal_places": 3}
 
 
 class Patient(models.Model):
+    """ملف مريض."""
+
     class Gender(models.TextChoices):
         MALE = "MALE", "ذكر"
         FEMALE = "FEMALE", "أنثى"
+
+    class BloodType(models.TextChoices):
+        A_POS = "A+", "A+"
+        A_NEG = "A-", "A-"
+        B_POS = "B+", "B+"
+        B_NEG = "B-", "B-"
+        AB_POS = "AB+", "AB+"
+        AB_NEG = "AB-", "AB-"
+        O_POS = "O+", "O+"
+        O_NEG = "O-", "O-"
 
     company = models.ForeignKey(
         "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
@@ -24,6 +54,23 @@ class Patient(models.Model):
     address = models.CharField("العنوان", max_length=255, blank=True)
     date_of_birth = models.DateField("تاريخ الميلاد", null=True, blank=True)
     national_id = models.CharField("الرقم القومي", max_length=32, blank=True)
+    blood_type = models.CharField(
+        "فصيلة الدم", max_length=3, choices=BloodType.choices, blank=True
+    )
+    chronic_conditions = models.TextField("أمراض مزمنة", blank=True)
+    allergies = models.TextField("حساسية", blank=True)
+    insurance_company = models.CharField("شركة التأمين", max_length=128, blank=True)
+    insurance_policy_number = models.CharField("رقم وثيقة التأمين", max_length=64, blank=True)
+    insurance_coverage_pct = models.DecimalField(
+        "نسبة تغطية التأمين %", max_digits=5, decimal_places=2,
+        default=Decimal("0"),
+    )
+    emergency_contact_name = models.CharField("اسم جهة الاتصال للطوارئ", max_length=128, blank=True)
+    emergency_contact_phone = models.CharField("هاتف الطوارئ", max_length=32, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأه",
+    )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
     class Meta:
@@ -36,23 +83,42 @@ class Patient(models.Model):
 
 
 class Appointment(models.Model):
+    """موعد مع طبيب — الحجز يرفض الازدواج لنفس الطبيب في نفس الفترة."""
+
     class Status(models.TextChoices):
-        SCHEDULED = "SCHEDULED", "محجوز"
+        BOOKED = "BOOKED", "محجوز"
+        CONFIRMED = "CONFIRMED", "مؤكد"
         COMPLETED = "COMPLETED", "تم"
         CANCELLED = "CANCELLED", "ملغي"
+        NO_SHOW = "NO_SHOW", "لم يحضر"
 
     company = models.ForeignKey(
         "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
         related_name="appointments",
     )
     patient = models.ForeignKey(
-        Patient, on_delete=models.CASCADE, verbose_name="المريض",
+        Patient, on_delete=models.PROTECT, verbose_name="المريض",
         related_name="appointments",
     )
-    appointment_date = models.DateTimeField("تاريخ الموعد")
-    doctor_name = models.CharField("اسم الطبيب", max_length=128, blank=True)
-    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.SCHEDULED)
+    doctor = models.ForeignKey(
+        "hr.Employee", on_delete=models.PROTECT, verbose_name="الطبيب",
+        related_name="medical_appointments",
+    )
+    department = models.ForeignKey(
+        "hr.Department", on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="العيادة / القسم", related_name="medical_appointments",
+    )
+    appointment_date = models.DateTimeField("تاريخ ووقت الموعد")
+    duration_minutes = models.PositiveIntegerField("مدة الموعد (دقيقة)", default=30)
+    status = models.CharField(
+        "الحالة", max_length=12, choices=Status.choices, default=Status.BOOKED
+    )
     notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
     class Meta:
         verbose_name = "موعد"
@@ -64,29 +130,369 @@ class Appointment(models.Model):
 
 
 class Visit(models.Model):
+    """زيارة / كشف — زيارة واحدة لكل موعد؛ زيارة بلا موعد تعني دخول مباشر."""
+
+    class Status(models.TextChoices):
+        OPEN = "OPEN", "مفتوحة"
+        BILLED = "BILLED", "تمت فوترتها"
+        CANCELLED = "CANCELLED", "ملغاة"
+
     company = models.ForeignKey(
         "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
         related_name="visits",
     )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.PROTECT, verbose_name="الفرع",
+        related_name="medical_visits",
+    )
+    number = models.CharField("رقم الزيارة", max_length=20, blank=True)
     patient = models.ForeignKey(
-        Patient, on_delete=models.CASCADE, verbose_name="المريض",
+        Patient, on_delete=models.PROTECT, verbose_name="المريض",
         related_name="visits",
     )
-    appointment = models.ForeignKey(
+    appointment = models.OneToOneField(
         Appointment, on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="الموعد", related_name="visits",
+        verbose_name="الموعد", related_name="visit",
+    )
+    doctor = models.ForeignKey(
+        "hr.Employee", on_delete=models.PROTECT, verbose_name="الطبيب",
+        related_name="medical_visits",
     )
     visit_date = models.DateField("تاريخ الزيارة")
-    doctor_name = models.CharField("اسم الطبيب", max_length=128, blank=True)
+    diagnosis_code = models.CharField("كود التشخيص (ICD)", max_length=32, blank=True)
     diagnosis = models.TextField("التشخيص", blank=True)
-    total_amount = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
+    temperature = models.DecimalField(
+        "درجة الحرارة", max_digits=4, decimal_places=1, null=True, blank=True
+    )
+    pulse = models.PositiveIntegerField("النبض", null=True, blank=True)
+    blood_pressure = models.CharField("ضغط الدم", max_length=16, blank=True)
+    weight_kg = models.DecimalField(
+        "الوزن (كجم)", max_digits=6, decimal_places=2, null=True, blank=True
+    )
     notes = models.TextField("ملاحظات", blank=True)
+    status = models.CharField(
+        "الحالة", max_length=12, choices=Status.choices, default=Status.OPEN
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأه",
+    )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
     class Meta:
         verbose_name = "زيارة"
         verbose_name_plural = "الزيارات"
-        ordering = ["-visit_date"]
+        ordering = ["-visit_date", "-id"]
 
     def __str__(self):
-        return f"{self.patient} — {self.visit_date}"
+        return f"{self.number or self.pk} — {self.patient} — {self.visit_date}"
+
+
+class Prescription(models.Model):
+    """روشتة زيارة — روشتة واحدة لكل زيارة."""
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        DISPENSED = "DISPENSED", "تم الصرف"
+        PARTIAL = "PARTIAL", "صرف جزئي (أصناف خارجية فقط)"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="prescriptions",
+    )
+    visit = models.OneToOneField(
+        Visit, on_delete=models.CASCADE, verbose_name="الزيارة",
+        related_name="prescription",
+    )
+    status = models.CharField(
+        "الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT
+    )
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "روشتة"
+        verbose_name_plural = "الروشتات"
+        ordering = ["-id"]
+
+    def __str__(self):
+        return f"روشتة زيارة {self.visit.number}"
+
+
+class PrescriptionLine(models.Model):
+    """سطر روشتة — دواء من المخزون (منتج) أو دواء خارجي بالاسم فقط."""
+
+    prescription = models.ForeignKey(
+        Prescription, on_delete=models.CASCADE, verbose_name="الروشتة",
+        related_name="lines",
+    )
+    product = models.ForeignKey(
+        "retail.Product", on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="الدواء (من المخزون)", related_name="prescription_lines",
+    )
+    medicine_name = models.CharField("اسم الدواء", max_length=255)
+    dosage = models.CharField("الجرعة", max_length=128, blank=True)
+    duration = models.CharField("المدة", max_length=128, blank=True)
+    quantity = models.DecimalField("الكمية", **QTY, default=Decimal("1"))
+    unit_cost = models.DecimalField("تكلفة الوحدة عند الصرف", **MONEY, default=Decimal("0"))
+    total_cost = models.DecimalField("إجمالي التكلفة عند الصرف", **MONEY, default=Decimal("0"))
+    dispensed = models.BooleanField("تم الصرف من المخزون", default=False)
+    external = models.BooleanField("دواء خارجي (يشتريه المريض من الخارج)", default=False)
+
+    class Meta:
+        verbose_name = "سطر روشتة"
+        verbose_name_plural = "سطور الروشتات"
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.medicine_name} × {self.quantity}"
+
+
+class LabOrder(models.Model):
+    """طلب تحليل أو أشعة لزيارة."""
+
+    class Kind(models.TextChoices):
+        LAB = "LAB", "تحليل"
+        RADIOLOGY = "RADIOLOGY", "أشعة"
+
+    class Status(models.TextChoices):
+        ORDERED = "ORDERED", "مطلوب"
+        RESULT_READY = "RESULT_READY", "النتيجة جاهزة"
+        CANCELLED = "CANCELLED", "ملغي"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="lab_orders",
+    )
+    visit = models.ForeignKey(
+        Visit, on_delete=models.CASCADE, verbose_name="الزيارة",
+        related_name="lab_orders",
+    )
+    kind = models.CharField(
+        "النوع", max_length=12, choices=Kind.choices, default=Kind.LAB
+    )
+    test_name = models.CharField("اسم الفحص", max_length=255)
+    price = models.DecimalField("السعر", **MONEY, default=Decimal("0"))
+    status = models.CharField(
+        "الحالة", max_length=12, choices=Status.choices, default=Status.ORDERED
+    )
+    result_text = models.TextField("النتيجة", blank=True)
+    attachment_ref = models.CharField("مرجع المرفق (رابط/مسار)", max_length=255, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "طلب فحص"
+        verbose_name_plural = "طلبات الفحوصات"
+        ordering = ["-id"]
+
+    def __str__(self):
+        return f"{self.get_kind_display()} — {self.test_name}"
+
+
+class VisitInvoice(models.Model):
+    """فاتورة زيارة — فاتورة واحدة لكل زيارة."""
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        POSTED = "POSTED", "مرحّلة"
+        REVERSED = "REVERSED", "معكوسة"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="visit_invoices",
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.PROTECT, verbose_name="الفرع",
+        related_name="visit_invoices",
+    )
+    visit = models.OneToOneField(
+        Visit, on_delete=models.PROTECT, verbose_name="الزيارة",
+        related_name="invoice",
+    )
+    number = models.CharField("رقم الفاتورة", max_length=20, blank=True)
+    invoice_date = models.DateField("تاريخ الفاتورة")
+    examination_fee = models.DecimalField("رسوم الكشف", **MONEY, default=Decimal("0"))
+    insurance_coverage_pct = models.DecimalField(
+        "نسبة تغطية التأمين وقت الترحيل %", max_digits=5, decimal_places=2,
+        default=Decimal("0"),
+    )
+    total_amount = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
+    patient_share = models.DecimalField("حصة المريض", **MONEY, default=Decimal("0"))
+    insurance_share = models.DecimalField("حصة التأمين", **MONEY, default=Decimal("0"))
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry", on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="القيد", related_name="visit_invoice",
+    )
+    status = models.CharField(
+        "الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT
+    )
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "فاتورة زيارة"
+        verbose_name_plural = "فواتير الزيارات"
+        ordering = ["-id"]
+
+    def __str__(self):
+        return f"{self.number or self.pk} — {self.total_amount}"
+
+
+class VisitInvoiceLine(models.Model):
+    """سطر فاتورة زيارة."""
+
+    class Kind(models.TextChoices):
+        EXAMINATION = "EXAMINATION", "كشف"
+        LAB = "LAB", "تحليل"
+        RADIOLOGY = "RADIOLOGY", "أشعة"
+        MEDICINE = "MEDICINE", "دواء"
+
+    invoice = models.ForeignKey(
+        VisitInvoice, on_delete=models.CASCADE, verbose_name="الفاتورة",
+        related_name="lines",
+    )
+    kind = models.CharField(
+        "النوع", max_length=12, choices=Kind.choices
+    )
+    description = models.CharField("البيان", max_length=255)
+    amount = models.DecimalField("المبلغ", **MONEY, default=Decimal("0"))
+    lab_order = models.ForeignKey(
+        LabOrder, on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="طلب الفحص", related_name="invoice_lines",
+    )
+    prescription_line = models.ForeignKey(
+        PrescriptionLine, on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="سطر الروشتة", related_name="invoice_lines",
+    )
+
+    class Meta:
+        verbose_name = "سطر فاتورة زيارة"
+        verbose_name_plural = "سطور فواتير الزيارات"
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.get_kind_display()} — {self.description}: {self.amount}"
+
+
+class VisitPayment(models.Model):
+    """تحصيل من فاتورة زيارة — من المريض أو من التأمين."""
+
+    class Kind(models.TextChoices):
+        PATIENT = "PATIENT", "من المريض"
+        INSURANCE = "INSURANCE", "من التأمين"
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="visit_payments",
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.PROTECT, verbose_name="الفرع",
+        related_name="visit_payments",
+    )
+    invoice = models.ForeignKey(
+        VisitInvoice, on_delete=models.PROTECT, verbose_name="الفاتورة",
+        related_name="payments",
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount", on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة", related_name="visit_payments",
+    )
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction", on_delete=models.PROTECT,
+        null=True, blank=True, verbose_name="حركة الخزينة",
+        related_name="visit_payment",
+    )
+    reversal_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction", on_delete=models.PROTECT,
+        null=True, blank=True, verbose_name="حركة العكس",
+        related_name="visit_payment_reversal",
+    )
+    kind = models.CharField(
+        "النوع", max_length=12, choices=Kind.choices, default=Kind.PATIENT
+    )
+    payment_date = models.DateField("تاريخ التحصيل")
+    amount = models.DecimalField("المبلغ", **MONEY, default=Decimal("0"))
+    status = models.CharField(
+        "الحالة", max_length=12, choices=Status.choices, default=Status.POSTED
+    )
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تحصيل زيارة"
+        verbose_name_plural = "تحصيلات الزيارات"
+        ordering = ["-id"]
+
+    def __str__(self):
+        return f"{self.get_kind_display()} {self.amount} — فاتورة {self.invoice.number}"
+
+
+class InsuranceClaim(models.Model):
+    """مطالبة تأمين على فاتورة زيارة — مطالبة واحدة لكل فاتورة."""
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        SUBMITTED = "SUBMITTED", "مقدَّمة"
+        APPROVED = "APPROVED", "معتمَدة"
+        PARTIALLY_APPROVED = "PARTIALLY_APPROVED", "معتمَدة جزئيًا"
+        REJECTED = "REJECTED", "مرفوضة"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="insurance_claims",
+    )
+    invoice = models.OneToOneField(
+        VisitInvoice, on_delete=models.PROTECT, verbose_name="الفاتورة",
+        related_name="insurance_claim",
+    )
+    number = models.CharField("رقم المطالبة", max_length=20, blank=True)
+    insurance_company = models.CharField("شركة التأمين", max_length=128, blank=True)
+    policy_number = models.CharField("رقم الوثيقة", max_length=64, blank=True)
+    claimed_amount = models.DecimalField("المبلغ المطالَب به", **MONEY, default=Decimal("0"))
+    approved_amount = models.DecimalField(
+        "المبلغ المعتمَد", **MONEY, null=True, blank=True
+    )
+    status = models.CharField(
+        "الحالة", max_length=20, choices=Status.choices, default=Status.DRAFT
+    )
+    submitted_date = models.DateField("تاريخ التقديم", null=True, blank=True)
+    decision_date = models.DateField("تاريخ القرار", null=True, blank=True)
+    decision_notes = models.TextField("ملاحظات القرار", blank=True)
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry", on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="قيد إعادة التصنيف (المرفوض على المريض)",
+        related_name="insurance_claim",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "مطالبة تأمين"
+        verbose_name_plural = "مطالبات التأمين"
+        ordering = ["-id"]
+
+    def __str__(self):
+        return f"{self.number or self.pk} — {self.get_status_display()}"

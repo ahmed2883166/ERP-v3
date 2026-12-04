@@ -1,0 +1,261 @@
+import { useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
+import {
+  medicalApi,
+  type MedicalAppointment,
+} from "../../api";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import {
+  APPOINTMENT_STATUS_AR,
+  StatusPill,
+  todayTime,
+  useMedicalLookups,
+} from "./shared";
+
+interface AppointmentForm {
+  patient: string;
+  doctor: string;
+  department: string;
+  appointment_date: string;
+  duration_minutes: string;
+  notes: string;
+}
+
+const EMPTY_FORM: AppointmentForm = {
+  patient: "",
+  doctor: "",
+  department: "",
+  appointment_date: todayTime(),
+  duration_minutes: "30",
+  notes: "",
+};
+
+export default function AppointmentsPage() {
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("medical:create");
+  const canEdit = hasPerm("medical:edit");
+  const canDelete = hasPerm("medical:delete");
+  const { companyId, patients, doctors, departments } = useMedicalLookups();
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState<MedicalAppointment | null>(null);
+  const [form, setForm] = useState<AppointmentForm>(EMPTY_FORM);
+
+  const appointments = useLoad<MedicalAppointment[]>(
+    () => medicalApi.appointments.list(companyId ?? 0),
+    [companyId],
+  );
+
+  const refresh = async () => {
+    appointments.setData(await medicalApi.appointments.list(companyId ?? 0));
+  };
+
+  const setF = <K extends keyof AppointmentForm>(key: K, value: AppointmentForm[K]) =>
+    setForm((prev) => ({ ...prev, [key]: value }));
+
+  const startCreate = () => {
+    setEditing(null);
+    setForm({ ...EMPTY_FORM, appointment_date: todayTime() });
+    setFormError(null);
+  };
+
+  const startEdit = (a: MedicalAppointment) => {
+    setEditing(a);
+    setForm({
+      patient: String(a.patient),
+      doctor: String(a.doctor),
+      department: a.department ? String(a.department) : "",
+      appointment_date: a.appointment_date.slice(0, 16),
+      duration_minutes: String(a.duration_minutes ?? 30),
+      notes: "",
+    });
+    setFormError(null);
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId) return;
+    setFormError(null);
+    setSaving(true);
+    try {
+      const body = {
+        patient: Number(form.patient),
+        doctor: Number(form.doctor),
+        department: form.department ? Number(form.department) : null,
+        appointment_date: new Date(form.appointment_date).toISOString(),
+        duration_minutes: Number(form.duration_minutes || 30),
+        notes: form.notes || "",
+      };
+      if (editing) await medicalApi.appointments.update(editing.id, body);
+      else await medicalApi.appointments.create(body);
+      setForm({ ...EMPTY_FORM, appointment_date: todayTime() });
+      setEditing(null);
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر حفظ الموعد");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const doAction = async (
+    a: MedicalAppointment,
+    fn: (id: number) => Promise<MedicalAppointment>,
+  ) => {
+    setFormError(null);
+    try {
+      await fn(a.id);
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر تنفيذ الإجراء");
+    }
+  };
+
+  const remove = async (a: MedicalAppointment) => {
+    if (!window.confirm("حذف هذا الموعد؟")) return;
+    try {
+      await medicalApi.appointments.remove(a.id);
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر حذف الموعد");
+    }
+  };
+
+  const fmtDateTime = (iso: string) => {
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("ar-EG");
+  };
+
+  return (
+    <div>
+      <PageHeader title="المواعيد" subtitle="حجز المواعيد مع الأطباء — الازدواج لنفس الطبيب في نفس الفترة مرفوض" />
+
+      {(canCreate || canEdit) && (
+        <Card title={editing ? "تعديل الموعد" : "حجز موعد"}>
+          <form className="form-grid" onSubmit={submit}>
+            <label className="field">
+              <span>المريض *</span>
+              <select value={form.patient} onChange={(e) => setF("patient", e.target.value)} required>
+                <option value="">— اختر المريض —</option>
+                {(patients.data ?? []).map((p) => (
+                  <option key={p.id} value={String(p.id)}>{p.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>الطبيب *</span>
+              <select value={form.doctor} onChange={(e) => setF("doctor", e.target.value)} required>
+                <option value="">— اختر الطبيب —</option>
+                {(doctors.data ?? []).map((d) => (
+                  <option key={d.id} value={String(d.id)}>{d.full_name_ar}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>العيادة / القسم</span>
+              <select value={form.department} onChange={(e) => setF("department", e.target.value)}>
+                <option value="">— بدون قسم —</option>
+                {(departments.data ?? []).map((d) => (
+                  <option key={d.id} value={String(d.id)}>{d.name_ar}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>تاريخ ووقت الموعد *</span>
+              <input type="datetime-local" value={form.appointment_date} onChange={(e) => setF("appointment_date", e.target.value)} required />
+            </label>
+            <label className="field">
+              <span>المدة (دقيقة)</span>
+              <input type="number" min="5" step="5" value={form.duration_minutes} onChange={(e) => setF("duration_minutes", e.target.value)} />
+            </label>
+            <label className="field">
+              <span>ملاحظات</span>
+              <input value={form.notes} onChange={(e) => setF("notes", e.target.value)} />
+            </label>
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={saving}>
+                {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حجز الموعد"}
+              </button>
+              {editing && (
+                <button type="button" className="btn btn-outline-secondary" onClick={startCreate}>
+                  إلغاء التعديل
+                </button>
+              )}
+            </div>
+          </form>
+          <ErrorBox message={formError} />
+        </Card>
+      )}
+
+      <Card title="قائمة المواعيد">
+        {appointments.loading ? (
+          <Loading />
+        ) : appointments.error ? (
+          <ErrorBox message={appointments.error} />
+        ) : (appointments.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد مواعيد بعد.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>المريض</th>
+                  <th>الطبيب</th>
+                  <th>الموعد</th>
+                  <th>المدة</th>
+                  <th>الحالة</th>
+                  <th>إجراءات</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(appointments.data ?? []).map((a) => (
+                  <tr key={a.id}>
+                    <td>{a.patient_name ?? `#${a.patient}`}</td>
+                    <td>{a.doctor_name ?? `#${a.doctor}`}</td>
+                    <td>{fmtDateTime(a.appointment_date)}</td>
+                    <td>{a.duration_minutes} دقيقة</td>
+                    <td><StatusPill status={a.status} labels={APPOINTMENT_STATUS_AR} /></td>
+                    <td>
+                      {(a.status === "BOOKED" || a.status === "CONFIRMED") && (
+                        <Link className="btn btn-sm btn-outline-primary" to={`/medical/visits?appointment=${a.id}`}>
+                          إنشاء زيارة
+                        </Link>
+                      )}{" "}
+                      {canEdit && a.status === "BOOKED" && (
+                        <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void doAction(a, medicalApi.appointments.confirm)}>
+                          تأكيد
+                        </button>
+                      )}{" "}
+                      {canEdit && (a.status === "BOOKED" || a.status === "CONFIRMED") && (
+                        <>
+                          <button type="button" className="btn btn-sm btn-outline-warning" onClick={() => void doAction(a, medicalApi.appointments.noShow)}>
+                            لم يحضر
+                          </button>{" "}
+                          <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void doAction(a, medicalApi.appointments.cancel)}>
+                            إلغاء
+                          </button>
+                        </>
+                      )}{" "}
+                      {canEdit && a.status !== "COMPLETED" && (
+                        <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => startEdit(a)}>
+                          تعديل
+                        </button>
+                      )}{" "}
+                      {canDelete && a.status === "BOOKED" && (
+                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(a)}>
+                          حذف
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

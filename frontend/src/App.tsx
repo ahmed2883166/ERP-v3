@@ -48,17 +48,21 @@ import {
 import SetupPage from "./pages/Setup";
 import StockPage from "./pages/Stock";
 import {
-  AppointmentsPage,
   ContractsPage,
   MenuItemsPage,
-  PatientsPage,
   RestaurantOrdersPage,
   ServiceOrdersPage,
   ShipmentsPage,
   TripsPage,
   VehiclesPage,
-  VisitsPage,
 } from "./pages/Stubs";
+import {
+  AppointmentsPage,
+  ClaimsPage,
+  InvoicesPage as MedicalInvoicesPage,
+  PatientsPage,
+  VisitsPage,
+} from "./pages/medical";
 import RolesPage from "./pages/Roles";
 import {
   BillingsPage,
@@ -360,6 +364,8 @@ export default function App() {
                 <Route path="/medical/patients" element={<PatientsPage />} />
                 <Route path="/medical/appointments" element={<AppointmentsPage />} />
                 <Route path="/medical/visits" element={<VisitsPage />} />
+                <Route path="/medical/invoices" element={<MedicalInvoicesPage />} />
+                <Route path="/medical/claims" element={<ClaimsPage />} />
                 <Route path="/contracting/projects" element={<ContractingProjectsPage />} />
                 <Route path="/contracting/contracts" element={<ContractingContractsPage />} />
                 <Route path="/contracting/boq" element={<BoqPage />} />

@@ -213,10 +213,20 @@ def ar_aging(company, as_of_date) -> dict:
         entry["total"] += opening
 
     total = sum(buckets.values(), Decimal("0"))
+    # المتأخر: أرصدة فواتير تجاوزت تاريخ استحقاقها (شرط السداد) حتى التاريخ.
+    overdue_total = Decimal("0")
+    per_customer_overdue = {}
+    for inv in invoices:
+        bal = balances[inv.id]
+        if bal > 0 and inv.due_date and inv.due_date < as_of_date:
+            overdue_total += bal
+            per_customer_overdue[inv.customer_id] = (
+                per_customer_overdue.get(inv.customer_id, Decimal("0")) + bal)
     customers = [
         {**c, "current": _money(c["current"]), "31_60": _money(c["31_60"]),
          "61_90": _money(c["61_90"]), "over_90": _money(c["over_90"]),
-         "total": _money(c["total"])}
+         "total": _money(c["total"]),
+         "overdue": _money(per_customer_overdue.get(c["customer_id"], Decimal("0")))}
         for c in sorted(per_customer.values(), key=lambda x: -x["total"])
     ]
     return {
@@ -224,7 +234,136 @@ def ar_aging(company, as_of_date) -> dict:
         "as_of": str(as_of_date),
         "buckets": {k: _money(v) for k, v in buckets.items()},
         "total": _money(total),
+        "overdue": _money(overdue_total),
         "customers": customers,
+    }
+
+
+def ap_aging(company, as_of_date) -> dict:
+    """أعمار الذمم الدائنة — مرآة أعمار الذمم المدينة لجانب الموردين.
+
+    مدفوعات المورّد تُخصَّص على أقدم الفواتير أولًا (FIFO) بعد استهلاك
+    الرصيد الافتتاحي أولًا (أقدم دين)؛ والرصيد الافتتاحي المتبقي يُدرج
+    في شريحة 90+ يومًا. المتأخر = أرصدة فواتير تجاوزت تاريخ استحقاقها.
+    """
+    invoices = list(
+        PurchaseInvoice.objects.filter(
+            company=company, status=PurchaseInvoice.Status.POSTED,
+            invoice_date__lte=as_of_date,
+        ).select_related("supplier").order_by("invoice_date", "id")
+    )
+    balances = {inv.id: Decimal(inv.total) for inv in invoices}
+
+    def _allocate(supplier_id, amount, preferred_invoice_id=None):
+        remaining = Decimal(amount)
+        if preferred_invoice_id and preferred_invoice_id in balances:
+            take = min(balances[preferred_invoice_id], remaining)
+            balances[preferred_invoice_id] -= take
+            remaining -= take
+        if remaining > 0:
+            for inv in invoices:
+                if inv.supplier_id != supplier_id:
+                    continue
+                if balances[inv.id] <= 0:
+                    continue
+                take = min(balances[inv.id], remaining)
+                balances[inv.id] -= take
+                remaining -= take
+                if remaining <= 0:
+                    break
+        return remaining
+
+    returns = PurchaseReturn.objects.filter(
+        company=company, status=PurchaseReturn.Status.POSTED,
+        return_date__lte=as_of_date,
+    ).order_by("return_date", "id")
+    for ret in returns:
+        _allocate(ret.supplier_id, ret.total,
+                  preferred_invoice_id=ret.purchase_invoice_id)
+
+    # المدفوعات تستهلك الرصيد الافتتاحي أولًا، ثم الفواتير FIFO.
+    opening_remaining = {}
+    for sup in Supplier.objects.filter(
+            company=company, opening_balance__gt=0):
+        opening_remaining[sup.id] = Decimal(sup.opening_balance)
+    payments = SupplierPayment.objects.filter(
+        company=company, payment_date__lte=as_of_date,
+    ).order_by("payment_date", "id")
+    for pay in payments:
+        remaining = Decimal(pay.amount)
+        if pay.supplier_id in opening_remaining and remaining > 0:
+            take = min(opening_remaining[pay.supplier_id], remaining)
+            opening_remaining[pay.supplier_id] -= take
+            remaining -= take
+        if remaining > 0:
+            _allocate(pay.supplier_id, remaining)
+
+    buckets = {"current": Decimal("0"), "31_60": Decimal("0"),
+               "61_90": Decimal("0"), "over_90": Decimal("0")}
+    per_supplier = {}
+    for inv in invoices:
+        bal = balances[inv.id]
+        if bal <= 0:
+            continue
+        age = (as_of_date - inv.invoice_date).days
+        if age <= 30:
+            bucket = "current"
+        elif age <= 60:
+            bucket = "31_60"
+        elif age <= 90:
+            bucket = "61_90"
+        else:
+            bucket = "over_90"
+        buckets[bucket] += bal
+        entry = per_supplier.setdefault(inv.supplier_id, {
+            "supplier_id": inv.supplier_id,
+            "supplier_name": inv.supplier.name,
+            "current": Decimal("0"), "31_60": Decimal("0"),
+            "61_90": Decimal("0"), "over_90": Decimal("0"),
+            "total": Decimal("0"),
+        })
+        entry[bucket] += bal
+        entry["total"] += bal
+
+    # الرصيد الافتتاحي المتبقي للموردين — في شريحة 90+ يومًا.
+    for sup_id, opening in opening_remaining.items():
+        if opening <= 0:
+            continue
+        buckets["over_90"] += opening
+        supplier = Supplier.objects.filter(pk=sup_id).first()
+        entry = per_supplier.setdefault(sup_id, {
+            "supplier_id": sup_id,
+            "supplier_name": supplier.name if supplier else "",
+            "current": Decimal("0"), "31_60": Decimal("0"),
+            "61_90": Decimal("0"), "over_90": Decimal("0"),
+            "total": Decimal("0"),
+        })
+        entry["over_90"] += opening
+        entry["total"] += opening
+
+    total = sum(buckets.values(), Decimal("0"))
+    overdue_total = Decimal("0")
+    per_supplier_overdue = {}
+    for inv in invoices:
+        bal = balances[inv.id]
+        if bal > 0 and inv.due_date and inv.due_date < as_of_date:
+            overdue_total += bal
+            per_supplier_overdue[inv.supplier_id] = (
+                per_supplier_overdue.get(inv.supplier_id, Decimal("0")) + bal)
+    suppliers = [
+        {**s, "current": _money(s["current"]), "31_60": _money(s["31_60"]),
+         "61_90": _money(s["61_90"]), "over_90": _money(s["over_90"]),
+         "total": _money(s["total"]),
+         "overdue": _money(per_supplier_overdue.get(s["supplier_id"], Decimal("0")))}
+        for s in sorted(per_supplier.values(), key=lambda x: -x["total"])
+    ]
+    return {
+        "company": company.id,
+        "as_of": str(as_of_date),
+        "buckets": {k: _money(v) for k, v in buckets.items()},
+        "total": _money(total),
+        "overdue": _money(overdue_total),
+        "suppliers": suppliers,
     }
 
 

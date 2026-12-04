@@ -350,7 +350,38 @@ def reject_sales_invoice(invoice: SalesInvoice, *, user=None, reason="") -> Sale
 
 
 @transaction.atomic
-def post_sales_invoice(invoice: SalesInvoice, *, created_by=None, pos=False) -> SalesInvoice:
+def check_credit_limit(invoice: SalesInvoice, *, allow_over_limit=False) -> None:
+    """فحص حد الائتمان قبل ترحيل بيع آجل — يرفض بصوت عالٍ عند التجاوز.
+
+    القاعدة: حد الائتمان صفر يعني بلا حد. التجاوز مرفوض افتراضيًا؛
+    والتجاوز الصريح (allow_over_limit) مسموح فقط من المدير المعتمِد
+    (الواجهة تتحقق من صلاحية retail:approve) ويُسجَّل في التدقيق.
+    """
+    if invoice.payment_method != SalesInvoice.PaymentMethod.CREDIT:
+        return
+    customer = invoice.customer
+    if customer is None or not customer.credit_limit:
+        return
+    outstanding = customer_outstanding(invoice.company, customer)
+    new_total = outstanding + invoice.total
+    if new_total > customer.credit_limit:
+        if allow_over_limit:
+            log_action(user=None, company=invoice.company, action="approve",
+                       resource_type="sales_invoice", object_id=invoice.pk,
+                       label=invoice.number,
+                       details={"credit_limit_override": True,
+                                "outstanding_before": str(outstanding),
+                                "invoice_total": str(invoice.total),
+                                "credit_limit": str(customer.credit_limit)})
+            return
+        raise ValueError(
+            f"تجاوز حد الائتمان للعميل {customer.name}: المستحق الحالي "
+            f"{outstanding} + الفاتورة {invoice.total} = {new_total} "
+            f"يتجاوز الحد {customer.credit_limit}.")
+
+
+def post_sales_invoice(invoice: SalesInvoice, *, created_by=None, pos=False,
+                       allow_over_limit=False) -> SalesInvoice:
     """ترحيل فاتورة معتمدة: خصم المخزون بتكلفة فعلية + قيد محاسبي. ذري بالكامل.
 
     الترحيل العادي يتطلب APPROVED. نقطة البيع (pos=True) معفاة: بيع نقدي
@@ -365,6 +396,8 @@ def post_sales_invoice(invoice: SalesInvoice, *, created_by=None, pos=False) -> 
     if not lines:
         raise ValueError("الفاتورة بلا بنود.")
     compute_invoice_totals(invoice)
+    # فحص حد الائتمان قبل أي خصم مخزون أو قيد.
+    check_credit_limit(invoice, allow_over_limit=allow_over_limit)
 
     # 1) خصم المخزون بتكلفة فعلية حسب طريقة كل منتج.
     cogs_total = Decimal("0")

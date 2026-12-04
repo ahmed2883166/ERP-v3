@@ -5,6 +5,7 @@ import {
   apiGet,
   companyIdOf,
   fmtMoney,
+  type ApAging,
   type ArAging,
   type BalanceSheet,
   type IncomeStatement,
@@ -15,6 +16,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { PrintPreview } from "../components/PrintPreview";
 import { monthStart, today } from "./commercial";
 import type { ReactNode } from "react";
 
@@ -192,11 +194,14 @@ export function ArAgingPage() {
   const companyId = companyIdOf(user);
   const [asOf, setAsOf] = useState(today());
   const [applied, setApplied] = useState(today());
+  const [showPrint, setShowPrint] = useState(false);
   const rep = useReport<ArAging>(
     `/reports/ar-aging/?company=${companyId}&as_of=${applied}`,
     [companyId, applied],
   );
+  const companyName = typeof user?.company === "object" ? user.company?.name : "";
   return (
+    <>
     <ReportShell
       title="أعمار الذمم المدينة"
       subtitle="مستحقات العملاء حسب عمر الفاتورة"
@@ -209,6 +214,14 @@ export function ArAgingPage() {
           <div className="form-actions">
             <button className="btn btn-primary" type="button" onClick={() => setApplied(asOf)}>
               عرض
+            </button>
+            <button
+              className="btn btn-outline-secondary"
+              type="button"
+              disabled={!rep.data}
+              onClick={() => setShowPrint(true)}
+            >
+              طباعة / PDF
             </button>
           </div>
         </div>
@@ -246,7 +259,7 @@ export function ArAgingPage() {
               <table className="table">
                 <thead>
                   <tr>
-                    <th>العميل</th><th>جارية</th><th>31 – 60</th><th>61 – 90</th><th>+90</th><th>الإجمالي</th>
+                    <th>العميل</th><th>جارية</th><th>31 – 60</th><th>61 – 90</th><th>+90</th><th>متأخر</th><th>الإجمالي</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -257,7 +270,146 @@ export function ArAgingPage() {
                       <td>{fmtMoney(c["31_60"])}</td>
                       <td>{fmtMoney(c["61_90"])}</td>
                       <td>{fmtMoney(c.over_90)}</td>
+                      <td>{fmtMoney(c.overdue ?? 0)}</td>
                       <td><strong>{fmtMoney(c.total)}</strong></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {rep.data.overdue != null && (
+            <p className="muted">
+              المتأخر عن تاريخ الاستحقاق: <strong>{fmtMoney(rep.data.overdue)}</strong>
+            </p>
+          )}
+        </>
+      )}
+    </ReportShell>
+    {showPrint && rep.data && (
+      <PrintPreview
+        docType="ar_aging"
+        title={`أعمار الذمم المدينة — في ${applied}`}
+        companyName={companyName}
+        totals={[
+          { label: "جارية", value: fmtMoney(rep.data.buckets.current) },
+          { label: "31 – 60 يومًا", value: fmtMoney(rep.data.buckets["31_60"]) },
+          { label: "61 – 90 يومًا", value: fmtMoney(rep.data.buckets["61_90"]) },
+          { label: "أكثر من 90 يومًا", value: fmtMoney(rep.data.buckets.over_90) },
+          { label: "الإجمالي", value: fmtMoney(rep.data.total), strong: true },
+        ]}
+        onClose={() => setShowPrint(false)}
+      >
+        <table>
+          <thead>
+            <tr>
+              <th>العميل</th><th>جارية</th><th>31 – 60</th><th>61 – 90</th><th>+90</th><th>متأخر</th><th>الإجمالي</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rep.data.customers.map((c, i) => (
+              <tr key={`${c.customer_name}-${i}`}>
+                <td>{c.customer_name}</td>
+                <td>{fmtMoney(c.current)}</td>
+                <td>{fmtMoney(c["31_60"])}</td>
+                <td>{fmtMoney(c["61_90"])}</td>
+                <td>{fmtMoney(c.over_90)}</td>
+                <td>{fmtMoney(c.overdue ?? 0)}</td>
+                <td><strong>{fmtMoney(c.total)}</strong></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </PrintPreview>
+    )}
+    </>
+  );
+}
+
+export function ApAgingPage() {
+  const { user } = useAuth();
+  const companyId = companyIdOf(user);
+  const [asOf, setAsOf] = useState(today());
+  const [applied, setApplied] = useState(today());
+  const [showPrint, setShowPrint] = useState(false);
+  const rep = useReport<ApAging>(
+    `/reports/ap-aging/?company=${companyId}&as_of=${applied}`,
+    [companyId, applied],
+  );
+  const companyName = typeof user?.company === "object" ? user.company?.name : "";
+  return (
+    <>
+    <ReportShell
+      title="أعمار الذمم الدائنة"
+      subtitle="مستحقات الموردين حسب عمر الفاتورة — مرآة أعمار الذمم المدينة"
+      filters={
+        <div className="form-grid">
+          <label className="field">
+            <span>في تاريخ</span>
+            <input type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} />
+          </label>
+          <div className="form-actions">
+            <button className="btn btn-primary" type="button" onClick={() => setApplied(asOf)}>
+              عرض
+            </button>
+            <button
+              className="btn btn-outline-secondary"
+              type="button"
+              disabled={!rep.data}
+              onClick={() => setShowPrint(true)}
+            >
+              طباعة / PDF
+            </button>
+          </div>
+        </div>
+      }
+    >
+      {rep.loading ? (
+        <Loading />
+      ) : rep.error ? (
+        <ErrorBox message={rep.error} />
+      ) : !rep.data ? (
+        <p className="muted">لا توجد بيانات.</p>
+      ) : (
+        <>
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الشريحة</th><th>المبلغ</th>
+                </tr>
+              </thead>
+              <tbody>
+                <MoneyRow label="جارية" value={rep.data.buckets.current} />
+                <MoneyRow label="31 – 60 يومًا" value={rep.data.buckets["31_60"]} />
+                <MoneyRow label="61 – 90 يومًا" value={rep.data.buckets["61_90"]} />
+                <MoneyRow label="أكثر من 90 يومًا" value={rep.data.buckets.over_90} />
+                <MoneyRow label="المتأخر عن الاستحقاق" value={rep.data.overdue} />
+                <MoneyRow label="الإجمالي" value={rep.data.total} bold />
+              </tbody>
+            </table>
+          </div>
+          <h3 className="sub-title">حسب المورد</h3>
+          {(rep.data.suppliers ?? []).length === 0 ? (
+            <p className="muted">لا توجد مستحقات.</p>
+          ) : (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>المورد</th><th>جارية</th><th>31 – 60</th><th>61 – 90</th><th>+90</th><th>متأخر</th><th>الإجمالي</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rep.data.suppliers.map((s, i) => (
+                    <tr key={`${s.supplier_name}-${i}`}>
+                      <td>{s.supplier_name}</td>
+                      <td>{fmtMoney(s.current)}</td>
+                      <td>{fmtMoney(s["31_60"])}</td>
+                      <td>{fmtMoney(s["61_90"])}</td>
+                      <td>{fmtMoney(s.over_90)}</td>
+                      <td>{fmtMoney(s.overdue ?? 0)}</td>
+                      <td><strong>{fmtMoney(s.total)}</strong></td>
                     </tr>
                   ))}
                 </tbody>
@@ -267,6 +419,44 @@ export function ArAgingPage() {
         </>
       )}
     </ReportShell>
+    {showPrint && rep.data && (
+      <PrintPreview
+        docType="ap_aging"
+        title={`أعمار الذمم الدائنة — في ${applied}`}
+        companyName={companyName}
+        totals={[
+          { label: "جارية", value: fmtMoney(rep.data.buckets.current) },
+          { label: "31 – 60 يومًا", value: fmtMoney(rep.data.buckets["31_60"]) },
+          { label: "61 – 90 يومًا", value: fmtMoney(rep.data.buckets["61_90"]) },
+          { label: "أكثر من 90 يومًا", value: fmtMoney(rep.data.buckets.over_90) },
+          { label: "المتأخر عن الاستحقاق", value: fmtMoney(rep.data.overdue) },
+          { label: "الإجمالي", value: fmtMoney(rep.data.total), strong: true },
+        ]}
+        onClose={() => setShowPrint(false)}
+      >
+        <table>
+          <thead>
+            <tr>
+              <th>المورد</th><th>جارية</th><th>31 – 60</th><th>61 – 90</th><th>+90</th><th>متأخر</th><th>الإجمالي</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rep.data.suppliers.map((s, i) => (
+              <tr key={`${s.supplier_name}-${i}`}>
+                <td>{s.supplier_name}</td>
+                <td>{fmtMoney(s.current)}</td>
+                <td>{fmtMoney(s["31_60"])}</td>
+                <td>{fmtMoney(s["61_90"])}</td>
+                <td>{fmtMoney(s.over_90)}</td>
+                <td>{fmtMoney(s.overdue ?? 0)}</td>
+                <td><strong>{fmtMoney(s.total)}</strong></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </PrintPreview>
+    )}
+    </>
   );
 }
 

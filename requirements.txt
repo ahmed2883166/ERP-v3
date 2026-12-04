@@ -8,6 +8,8 @@ dj-database-url==3.1.2
 psycopg[binary]==3.3.9
 # Excel import/export
 openpyxl==3.1.5
+# Field encryption at rest (HR national ID / bank account) — Fernet.
+cryptography==51.0.1
 # Production server (cloud compose) + static files (admin) behind Caddy
 gunicorn==27.0.1
 whitenoise==6.12.0

@@ -1,0 +1,21 @@
+from rest_framework import serializers
+
+from .models import TaxFilingRecord, TaxFilingSetting
+
+
+class TaxFilingSettingSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = TaxFilingSetting
+        fields = ["id", "company", "frequency", "due_day", "enabled", "updated_at"]
+        read_only_fields = ["company", "updated_at"]
+
+
+class TaxFilingRecordSerializer(serializers.ModelSerializer):
+    filed_by_name = serializers.CharField(
+        source="filed_by.username", read_only=True, default="")
+
+    class Meta:
+        model = TaxFilingRecord
+        fields = ["id", "company", "period_key", "period_start", "period_end",
+                  "due_date", "filed_at", "filed_by", "filed_by_name", "notes"]
+        read_only_fields = ["company", "filed_at", "filed_by"]

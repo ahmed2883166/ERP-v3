@@ -219,6 +219,8 @@ class SalesInvoice(models.Model):
     )
     number = models.CharField("رقم الفاتورة", max_length=32)
     invoice_date = models.DateField("التاريخ")
+    # تاريخ الاستحقاق — من شرط سداد العميل عند الإنشاء (قابل للتجاوز).
+    due_date = models.DateField("تاريخ الاستحقاق", null=True, blank=True)
     payment_method = models.CharField(
         "طريقة الدفع", max_length=8, choices=PaymentMethod.choices,
         default=PaymentMethod.CASH,

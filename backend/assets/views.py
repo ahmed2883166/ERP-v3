@@ -12,17 +12,21 @@ from core.permissions import CompanyScopedMixin
 from permissions.permissions import ModulePermission
 
 from .models import (
-    Asset, AssetCategory, AssetComponent, AssetDepreciation, AssetDisposal,
+    Asset, AssetAdjustment, AssetCategory, AssetComponent, AssetCount,
+    AssetCountLine, AssetDepreciation, AssetDisposal, AssetProduction,
     AssetReplacement,
 )
 from .serializers import (
-    AssetCategorySerializer, AssetComponentSerializer,
+    AssetAdjustmentSerializer, AssetCategorySerializer,
+    AssetComponentSerializer, AssetCountLineSerializer, AssetCountSerializer,
     AssetDepreciationSerializer, AssetDisposalSerializer,
-    AssetReplacementSerializer, AssetSerializer,
+    AssetProductionSerializer, AssetReplacementSerializer, AssetSerializer,
 )
 from .services import (
-    acquire_asset_cash, acquire_asset_via_invoice, depreciation_schedule,
-    dispose_asset, dispose_component, register_report, replace_component,
+    acquire_asset_cash, acquire_asset_via_invoice, complete_asset_count,
+    count_summary, create_asset_count, depreciation_schedule, dispose_asset,
+    dispose_component, record_impairment, record_production,
+    record_revaluation, register_report, replace_component,
     run_monthly_depreciation, seed_asset_categories,
 )
 
@@ -77,6 +81,9 @@ class AssetViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "dispose": ("assets", "post"),
         "dispose_component": ("assets", "post"),
         "replace_component": ("assets", "post"),
+        "record_production": ("assets", "post"),
+        "impair": ("assets", "post"),
+        "revalue": ("assets", "post"),
         "schedule": READ,
     }
 
@@ -201,6 +208,57 @@ class AssetViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         asset = self.get_object()
         return Response(depreciation_schedule(asset))
 
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def record_production(self, request, pk=None):
+        """تسجيل إنتاج فعلي (أصول وحدات الإنتاج فقط)."""
+        asset = self.get_object()
+        component = None
+        component_id = request.data.get("component")
+        if component_id:
+            component = AssetComponent.objects.get(
+                pk=component_id, asset=asset)
+        production = record_production(
+            asset, units=request.data.get("units"),
+            production_date=request.data.get("production_date"),
+            user=request.user, component=component,
+            notes=request.data.get("notes") or "")
+        return Response(AssetProductionSerializer(production).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def impair(self, request, pk=None):
+        """انخفاض قيمة (اضمحلال) — قيد مدين مصروف / دائن مجمع."""
+        asset = self.get_object()
+        component = None
+        component_id = request.data.get("component")
+        if component_id:
+            component = AssetComponent.objects.get(
+                pk=component_id, asset=asset)
+        adjustment = record_impairment(
+            asset, amount=request.data.get("amount"),
+            event_date=request.data.get("event_date"),
+            user=request.user, component=component,
+            notes=request.data.get("notes") or "")
+        return Response(AssetAdjustmentSerializer(adjustment).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def revalue(self, request, pk=None):
+        """إعادة تقييم إلى قيمة دفترية جديدة."""
+        asset = self.get_object()
+        component = None
+        component_id = request.data.get("component")
+        if component_id:
+            component = AssetComponent.objects.get(
+                pk=component_id, asset=asset)
+        adjustment = record_revaluation(
+            asset, new_book_value=request.data.get("new_book_value"),
+            event_date=request.data.get("event_date"),
+            user=request.user, component=component,
+            notes=request.data.get("notes") or "")
+        return Response(AssetAdjustmentSerializer(adjustment).data)
+
 
 class AssetComponentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = AssetComponent.objects.select_related("asset", "asset__company")
@@ -262,6 +320,77 @@ class AssetReplacementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet)
     serializer_class = AssetReplacementSerializer
     permission_map = {"list": READ, "retrieve": READ}
     company_field = "asset__company"
+
+
+class AssetAdjustmentViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = AssetAdjustment.objects.select_related(
+        "asset", "component", "journal_entry")
+    serializer_class = AssetAdjustmentSerializer
+    permission_map = {"list": READ, "retrieve": READ}
+    company_field = "asset__company"
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        asset_id = self.request.query_params.get("asset")
+        if asset_id:
+            qs = qs.filter(asset_id=asset_id)
+        return qs
+
+
+class AssetProductionViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = AssetProduction.objects.select_related("asset", "component")
+    serializer_class = AssetProductionSerializer
+    permission_map = {"list": READ, "retrieve": READ}
+    company_field = "asset__company"
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        asset_id = self.request.query_params.get("asset")
+        if asset_id:
+            qs = qs.filter(asset_id=asset_id)
+        return qs
+
+
+class AssetCountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = AssetCount.objects.prefetch_related("lines__asset")
+    serializer_class = AssetCountSerializer
+    permission_map = {
+        "list": READ, "retrieve": READ,
+        "create": ("assets", "create"),
+        "update": ("assets", "edit"), "partial_update": ("assets", "edit"),
+        "complete": ("assets", "post"),
+    }
+
+    @_service_error
+    def create(self, request, *args, **kwargs):
+        count = create_asset_count(
+            self.get_company(),
+            count_date=request.data.get("count_date"),
+            user=request.user, notes=request.data.get("notes") or "")
+        return Response(AssetCountSerializer(count).data,
+                        status=status.HTTP_201_CREATED)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def complete(self, request, pk=None):
+        count = self.get_object()
+        return Response(complete_asset_count(count, user=request.user))
+
+    @action(detail=True, methods=["get"])
+    def summary(self, request, pk=None):
+        return Response(count_summary(self.get_object()))
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="lines/(?P<line_id>[^/.]+)/mark")
+    def mark_line(self, request, pk=None, line_id=None):
+        count = self.get_object()
+        line = count.lines.get(pk=line_id)
+        if count.status != AssetCount.Status.DRAFT:
+            raise DjangoValidationError("الجرد مكتمل — لا يمكن تعديل الأسطر.")
+        line.found = bool(request.data.get("found"))
+        line.notes = request.data.get("notes") or line.notes
+        line.save(update_fields=["found", "notes"])
+        return Response(AssetCountLineSerializer(line).data)
 
 
 class DepreciationRunView(APIView):

@@ -99,7 +99,7 @@ class PurchaseInvoiceSerializer(serializers.ModelSerializer):
         model = PurchaseInvoice
         fields = ["id", "company", "branch", "branch_name", "supplier",
                   "supplier_name", "purchase_order", "number",
-                  "invoice_date", "status", "subtotal", "tax_total",
+                  "invoice_date", "due_date", "status", "subtotal", "tax_total",
                   "total", "journal_entry", "journal_number", "asset",
                   "notes", "lines", "created_at",
                   "payment_status", "paid_amount", "remaining_amount"]
@@ -123,6 +123,13 @@ class PurchaseInvoiceSerializer(serializers.ModelSerializer):
         lines_data = validated_data.pop("lines")
         validated_data["number"] = next_number(
             validated_data["company"], "purchase_invoice_counter", "PI")
+        # تاريخ الاستحقاق من شرط سداد المورّد إن لم يُرسل صراحةً.
+        if "due_date" not in validated_data:
+            from partners.services import due_date_for
+
+            validated_data["due_date"] = due_date_for(
+                validated_data.get("supplier"),
+                validated_data.get("invoice_date"))
         invoice = PurchaseInvoice.objects.create(**validated_data)
         lines = [PurchaseInvoiceLine(invoice=invoice, **d) for d in lines_data]
         for line in lines:

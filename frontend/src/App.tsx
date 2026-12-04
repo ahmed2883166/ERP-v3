@@ -48,6 +48,7 @@ import {
 } from "./pages/Reports";
 import {
   AnalyticalExpensesPage,
+  ApAgingPage,
   BalanceSheetComparisonPage,
   CashFlowPage,
   GeneralLedgerPage,
@@ -105,6 +106,7 @@ import {
   ReportsPage as AssetsReportsPage,
 } from "./pages/assets";
 import { AccrualsPage, PrepaidPage } from "./pages/accruals";
+import { AlertsPage } from "./pages/alerts";
 import AuditLogPage from "./pages/audit/AuditLog";
 import BackupPage from "./pages/backup/Backup";
 import { CustodyPage } from "./pages/custody";
@@ -135,6 +137,9 @@ function Shell({ children }: { children: ReactNode }) {
   const location = useLocation();
   const companyId = companyIdOf(user);
   const [menus, setMenus] = useState<MenuItem[]>([]);
+  // القوائم تُحمَّل من الخادم — قبل وصولها تُعرض أسطر هيكلية ثابتة
+  // بدل قائمة فارغة تومض ثم تتبدل (وميض أول تحميل).
+  const [menusLoaded, setMenusLoaded] = useState(false);
   const [companyName, setCompanyName] = useState<string>("");
   const [branches, setBranches] = useState<Branch[]>([]);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -149,9 +154,11 @@ function Shell({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!companyId) return;
+    setMenusLoaded(false);
     apiGet<MenuItem[]>(`/modules/my-menus/?company=${companyId}`)
       .then(setMenus)
-      .catch(() => setMenus([]));
+      .catch(() => setMenus([]))
+      .finally(() => setMenusLoaded(true));
     apiGet<Company[]>(`/core/companies/`)
       .then((list) => {
         const hit = list.find((c) => c.id === companyId);
@@ -220,28 +227,36 @@ function Shell({ children }: { children: ReactNode }) {
           <NavLink to="/" end>
             لوحة التحكم
           </NavLink>
-          {groups.map((g) => (
-            <div key={g.key} className="nav-group">
-              <button
-                type="button"
-                className="nav-group-toggle"
-                aria-expanded={!!openGroups[g.key]}
-                onClick={() => toggleGroup(g.key)}
-              >
-                <span>{g.label}</span>
-                <span className={`caret${openGroups[g.key] ? " open" : ""}`}>▾</span>
-              </button>
-              {openGroups[g.key] && (
-                <div className="nav-group-items">
-                  {g.items.map((m) => (
-                    <NavLink key={m.key} to={m.path}>
-                      {m.label_ar}
-                    </NavLink>
-                  ))}
-                </div>
-              )}
+          {!menusLoaded ? (
+            <div className="nav-skeleton" aria-hidden="true">
+              {[0, 1, 2, 3, 4, 5].map((i) => (
+                <div key={i} className="nav-skeleton-bar" />
+              ))}
             </div>
-          ))}
+          ) : (
+            groups.map((g) => (
+              <div key={g.key} className="nav-group">
+                <button
+                  type="button"
+                  className="nav-group-toggle"
+                  aria-expanded={!!openGroups[g.key]}
+                  onClick={() => toggleGroup(g.key)}
+                >
+                  <span>{g.label}</span>
+                  <span className={`caret${openGroups[g.key] ? " open" : ""}`}>▾</span>
+                </button>
+                {openGroups[g.key] && (
+                  <div className="nav-group-items">
+                    {g.items.map((m) => (
+                      <NavLink key={m.key} to={m.path}>
+                        {m.label_ar}
+                      </NavLink>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))
+          )}
         </nav>
       </aside>
       <div className="main">
@@ -360,6 +375,8 @@ export default function App() {
                 <Route path="/reports/income-statement" element={<IncomeStatementPage />} />
                 <Route path="/reports/balance-sheet" element={<BalanceSheetPage />} />
                 <Route path="/reports/ar-aging" element={<ArAgingPage />} />
+                <Route path="/reports/ap-aging" element={<ApAgingPage />} />
+                <Route path="/alerts" element={<AlertsPage />} />
                 <Route path="/reports/sales-by-product" element={<SalesByProductPage />} />
                 <Route path="/reports/sales-by-customer" element={<SalesByCustomerPage />} />
                 <Route path="/reports/sales-by-period" element={<SalesByPeriodPage />} />

@@ -10,6 +10,7 @@ import {
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, DocumentStatusBadge, ErrorBox, Loading, PageHeader, PaymentStatusBadge, useLoad } from "../components/ui";
+import { PrintPreview } from "../components/PrintPreview";
 import {
   emptyPricedLine,
   linesSummary,
@@ -32,6 +33,7 @@ export default function PurchaseInvoicesPage() {
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [printInvoice, setPrintInvoice] = useState<PurchaseInvoice | null>(null);
   const [supplier, setSupplier] = useState("");
   const [branch, setBranch] = useState("");
   const [invoiceDate, setInvoiceDate] = useState(today());
@@ -215,6 +217,9 @@ export default function PurchaseInvoicesPage() {
                             عكس
                           </button>
                         )}
+                        <button className="btn btn-sm btn-outline-secondary" onClick={() => setPrintInvoice(inv)}>
+                          طباعة
+                        </button>
                       </td>
                     )}
                   </tr>
@@ -224,6 +229,46 @@ export default function PurchaseInvoicesPage() {
           </div>
         )}
       </Card>
+      {printInvoice && (
+        <PrintPreview
+          docType="purchase_invoice"
+          title={`فاتورة شراء رقم ${printInvoice.number ?? printInvoice.id}`}
+          companyName={typeof user?.company === "object" ? user.company?.name : ""}
+          meta={[
+            { label: "التاريخ", value: printInvoice.invoice_date },
+            { label: "المورد", value: printInvoice.supplier_name ?? "—" },
+            { label: "تاريخ الاستحقاق", value: printInvoice.due_date ?? "—" },
+            { label: "رقم القيد", value: printInvoice.journal_number ?? "—" },
+          ]}
+          totals={[
+            { label: "الإجمالي الفرعي", value: fmtMoney(printInvoice.subtotal ?? printInvoice.total ?? 0) },
+            { label: "الضريبة", value: fmtMoney(printInvoice.tax_total ?? 0) },
+            { label: "الإجمالي", value: fmtMoney(printInvoice.total ?? 0), strong: true },
+          ]}
+          onClose={() => setPrintInvoice(null)}
+        >
+          <table>
+            <thead>
+              <tr>
+                <th>المنتج</th>
+                <th>الكمية</th>
+                <th>تكلفة الوحدة</th>
+                <th>الإجمالي</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(printInvoice.lines ?? []).map((line, i) => (
+                <tr key={i}>
+                  <td>{line.product_name ?? line.product ?? "—"}</td>
+                  <td>{line.quantity}</td>
+                  <td>{fmtMoney(line.unit_cost)}</td>
+                  <td>{fmtMoney(line.line_total ?? line.quantity * line.unit_cost)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </PrintPreview>
+      )}
     </div>
   );
 }

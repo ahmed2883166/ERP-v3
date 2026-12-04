@@ -9,6 +9,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { PrintPreview } from "../../components/PrintPreview";
 import { monthStart, today } from "../commercial";
 
 interface LedgerLine {
@@ -35,12 +36,47 @@ interface GeneralLedgerData {
   closing_balance: string;
 }
 
+function LedgerTable({ lines }: { lines: LedgerLine[] }) {
+  return (
+    <table>
+      <thead>
+        <tr>
+          <th>التاريخ</th>
+          <th>القيد</th>
+          <th>البيان</th>
+          <th>مدين</th>
+          <th>دائن</th>
+          <th>الرصيد</th>
+        </tr>
+      </thead>
+      <tbody>
+        {lines.map((line) => (
+          <tr key={`${line.entry_id}-${line.date}`}>
+            <td>{line.date}</td>
+            <td>
+              {line.entry_number}
+              {line.entry_status === "REVERSED" ? " (معكوس)" : ""}
+            </td>
+            <td>{line.description || "—"}</td>
+            <td>{fmtMoney(line.debit)}</td>
+            <td>{fmtMoney(line.credit)}</td>
+            <td>
+              <strong>{fmtMoney(line.balance)}</strong>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 export function GeneralLedgerPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   const [dateFrom, setDateFrom] = useState(monthStart());
   const [dateTo, setDateTo] = useState(today());
   const [accountCode, setAccountCode] = useState("6000");
+  const [showPrint, setShowPrint] = useState(false);
   const [applied, setApplied] = useState({
     from: monthStart(),
     to: today(),
@@ -106,6 +142,14 @@ export function GeneralLedgerPage() {
               }
             >
               عرض
+            </button>
+            <button
+              className="btn btn-outline-secondary"
+              type="button"
+              disabled={!report}
+              onClick={() => setShowPrint(true)}
+            >
+              طباعة / PDF
             </button>
           </div>
         </div>
@@ -175,6 +219,26 @@ export function GeneralLedgerPage() {
           </>
         )}
       </Card>
+      {showPrint && report && (
+        <PrintPreview
+          docType="general_ledger"
+          title={`دفتر الأستاذ العام — ${report.account} ${report.account_name} (${report.date_from} ← ${report.date_to})`}
+          companyName={typeof user?.company === "object" ? user.company?.name : ""}
+          meta={[
+            { label: "الحساب", value: `${report.account} — ${report.account_name}` },
+            { label: "الفترة", value: `${report.date_from} ← ${report.date_to}` },
+          ]}
+          totals={[
+            { label: "رصيد افتتاحي", value: fmtMoney(report.opening_balance) },
+            { label: "إجمالي مدين", value: fmtMoney(report.totals.debit) },
+            { label: "إجمالي دائن", value: fmtMoney(report.totals.credit) },
+            { label: "رصيد ختامي", value: fmtMoney(report.closing_balance), strong: true },
+          ]}
+          onClose={() => setShowPrint(false)}
+        >
+          <LedgerTable lines={report.lines} />
+        </PrintPreview>
+      )}
     </div>
   );
 }

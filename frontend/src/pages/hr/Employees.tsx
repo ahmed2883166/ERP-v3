@@ -1,6 +1,8 @@
 import { useState, type FormEvent } from "react";
 import {
   apiGet,
+  apiPost,
+  apiPut,
   companyIdOf,
   fmtMoney,
   hrApi,
@@ -9,10 +11,15 @@ import {
   type Currency,
   type Department,
   type Employee,
+  type EmployeeBonus,
   type EmployeeComponent,
   type EmployeeContract,
+  type EmployeeDisciplinary,
+  type EndOfService,
   type JobGrade,
   type JobPosition,
+  type LeaveBalance,
+  type LeavePolicy,
   type PayrollComponent,
   type SalaryHistoryEntry,
 } from "../../api";
@@ -60,6 +67,7 @@ interface EmpForm {
   is_insured: boolean;
   insurance_wage: string;
   is_saudi_national: boolean;
+  is_gosi_new_law: boolean;
   status: string;
   contract_type: string;
   email: string;
@@ -79,6 +87,7 @@ const EMPTY_FORM: EmpForm = {
   is_insured: false,
   insurance_wage: "0",
   is_saudi_national: false,
+  is_gosi_new_law: false,
   status: "active",
   contract_type: "permanent",
   email: "",
@@ -235,6 +244,7 @@ export default function EmployeesPage() {
       is_insured: !!emp.is_insured,
       insurance_wage: String(emp.insurance_wage ?? 0),
       is_saudi_national: !!emp.is_saudi_national,
+      is_gosi_new_law: !!emp.is_gosi_new_law,
       status: emp.status ?? "active",
       contract_type: emp.contract_type ?? "permanent",
       email: emp.email ?? "",
@@ -263,6 +273,7 @@ export default function EmployeesPage() {
         is_insured: form.is_insured,
         insurance_wage: Number(form.insurance_wage || 0),
         is_saudi_national: form.is_saudi_national,
+        is_gosi_new_law: form.is_gosi_new_law,
         status: form.status,
         contract_type: form.contract_type,
         email: form.email || "",
@@ -537,6 +548,12 @@ export default function EmployeesPage() {
               <span>سعودي الجنسية</span>
               <input type="checkbox" checked={form.is_saudi_national} onChange={(e) => setF("is_saudi_national", e.target.checked)} />
             </label>
+            {form.is_saudi_national && (
+              <label className="field checkbox-field">
+                <span>نظام GOSI الجديد (تسجيل 3 يوليو 2024 أو بعده — شريحة معاش متصاعدة)</span>
+                <input type="checkbox" checked={form.is_gosi_new_law} onChange={(e) => setF("is_gosi_new_law", e.target.checked)} />
+              </label>
+            )}
             <div className="form-actions">
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ الموظف"}
@@ -826,6 +843,7 @@ export default function EmployeesPage() {
               </div>
             </form>
           )}
+          <EmployeeExtras employee={selected} canEdit={canEdit} />
         </Card>
       )}
 
@@ -914,6 +932,300 @@ export default function EmployeesPage() {
           </table>
         </div>
       </Card>
+
+      <LeavePolicyCard companyId={companyId ?? 0} canEdit={canEdit} />
     </div>
+  );
+}
+
+const LEAVE_KIND_LABELS: Record<string, string> = {
+  annual: "سنوية",
+  sick: "مرضية",
+  emergency: "طارئة",
+};
+
+/** رصيد الإجازات + مكافأة نهاية الخدمة + مكافآت وجزاءات الموظف المختار. */
+function EmployeeExtras({ employee, canEdit }: { employee: Employee; canEdit: boolean }) {
+  const [reloadKey, setReloadKey] = useState(0);
+  const balance = useLoad<LeaveBalance>(
+    () => apiGet<LeaveBalance>(`/hr/employees/${employee.id}/leave_balance/`),
+    [employee.id, reloadKey],
+  );
+  const eos = useLoad<EndOfService>(
+    () => apiGet<EndOfService>(`/hr/employees/${employee.id}/end_of_service/`),
+    [employee.id, reloadKey],
+  );
+  const bonuses = useLoad<EmployeeBonus[]>(
+    () => apiGet<EmployeeBonus[]>(`/hr/employee-bonuses/?employee=${employee.id}`),
+    [employee.id, reloadKey],
+  );
+  const disciplinary = useLoad<EmployeeDisciplinary[]>(
+    () => apiGet<EmployeeDisciplinary[]>(`/hr/employee-disciplinary/?employee=${employee.id}`),
+    [employee.id, reloadKey],
+  );
+  const [bonusAmount, setBonusAmount] = useState("");
+  const [bonusDate, setBonusDate] = useState(today());
+  const [bonusReason, setBonusReason] = useState("");
+  const [discDate, setDiscDate] = useState(today());
+  const [discType, setDiscType] = useState("warning");
+  const [discReason, setDiscReason] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submitBonus = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setBusy(true);
+    try {
+      await apiPost<EmployeeBonus>("/hr/employee-bonuses/", {
+        employee: employee.id,
+        bonus_date: bonusDate,
+        amount: Number(bonusAmount),
+        reason: bonusReason,
+      });
+      setBonusAmount("");
+      setBonusReason("");
+      setReloadKey((k) => k + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر حفظ المكافأة");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitDisciplinary = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setBusy(true);
+    try {
+      await apiPost<EmployeeDisciplinary>("/hr/employee-disciplinary/", {
+        employee: employee.id,
+        action_date: discDate,
+        action: discType,
+        description: discReason,
+      });
+      setDiscReason("");
+      setReloadKey((k) => k + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر حفظ الجزاء");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <h3 className="card-subtitle">رصيد الإجازات — {new Date().getFullYear()}</h3>
+      {balance.loading ? (
+        <Loading />
+      ) : balance.error ? (
+        <ErrorBox message={balance.error} />
+      ) : balance.data ? (
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>النوع</th>
+                <th>الاستحقاق</th>
+                <th>المستخدم</th>
+                <th>المتبقي</th>
+              </tr>
+            </thead>
+            <tbody>
+              {Object.entries(balance.data.balances).map(([kind, b]) => (
+                <tr key={kind}>
+                  <td>{LEAVE_KIND_LABELS[kind] ?? kind}</td>
+                  <td>{b.entitlement} يوم</td>
+                  <td>{b.used} يوم</td>
+                  <td>
+                    <strong>{b.remaining} يوم</strong>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+
+      <h3 className="card-subtitle">مكافأة نهاية الخدمة (تقديرية حتى اليوم)</h3>
+      {eos.loading ? (
+        <Loading />
+      ) : eos.error ? (
+        <ErrorBox message={eos.error} />
+      ) : eos.data ? (
+        <p className="muted">
+          سنوات الخدمة: {eos.data.years_of_service} — الأشهر المستحقة:{" "}
+          {eos.data.months_due} — على آخر راتب أساسي{" "}
+          {fmtMoney(eos.data.basic_salary)} — المكافأة:{" "}
+          <strong>{fmtMoney(eos.data.amount)}</strong>
+          <br />
+          <span className="small">
+            القاعدة: نصف شهر عن كل سنة من أول 5 سنوات، ثم شهر كامل عن كل سنة
+            بعدها. سجل تقديري فقط — لا يرحّل قيدًا ولا يصرف تلقائيًا.
+          </span>
+        </p>
+      ) : null}
+
+      <h3 className="card-subtitle">المكافآت والجزاءات (سجلات فقط)</h3>
+      <ErrorBox message={error} />
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>النوع</th>
+              <th>التاريخ</th>
+              <th>المبلغ/الإجراء</th>
+              <th>السبب</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(bonuses.data ?? []).map((b) => (
+              <tr key={`b-${b.id}`}>
+                <td>مكافأة</td>
+                <td>{b.bonus_date}</td>
+                <td>{fmtMoney(b.amount)}</td>
+                <td>{b.reason ?? "—"}</td>
+              </tr>
+            ))}
+            {(disciplinary.data ?? []).map((d) => (
+              <tr key={`d-${d.id}`}>
+                <td>جزاء</td>
+                <td>{d.action_date}</td>
+                <td>{d.action}</td>
+                <td>{d.description ?? "—"}</td>
+              </tr>
+            ))}
+            {(bonuses.data ?? []).length === 0 && (disciplinary.data ?? []).length === 0 && (
+              <tr>
+                <td colSpan={4} className="muted">
+                  لا مكافآت ولا جزاءات مسجلة.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      {canEdit && (
+        <>
+          <form className="form-grid" onSubmit={submitBonus}>
+            <h3 className="card-subtitle">تسجيل مكافأة</h3>
+            <label className="field">
+              <span>المبلغ *</span>
+              <input type="number" step="0.01" min="0" value={bonusAmount} onChange={(e) => setBonusAmount(e.target.value)} required />
+            </label>
+            <label className="field">
+              <span>التاريخ *</span>
+              <input type="date" value={bonusDate} onChange={(e) => setBonusDate(e.target.value)} required />
+            </label>
+            <label className="field">
+              <span>السبب</span>
+              <input value={bonusReason} onChange={(e) => setBonusReason(e.target.value)} />
+            </label>
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={busy}>
+                تسجيل المكافأة
+              </button>
+            </div>
+          </form>
+          <form className="form-grid" onSubmit={submitDisciplinary}>
+            <h3 className="card-subtitle">تسجيل جزاء</h3>
+            <label className="field">
+              <span>التاريخ *</span>
+              <input type="date" value={discDate} onChange={(e) => setDiscDate(e.target.value)} required />
+            </label>
+            <label className="field">
+              <span>الإجراء *</span>
+              <select value={discType} onChange={(e) => setDiscType(e.target.value)}>
+                <option value="warning">إنذار</option>
+                <option value="deduction">خصم</option>
+                <option value="suspension">إيقاف</option>
+                <option value="termination">فصل</option>
+              </select>
+            </label>
+            <label className="field">
+              <span>السبب *</span>
+              <input value={discReason} onChange={(e) => setDiscReason(e.target.value)} required />
+            </label>
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={busy}>
+                تسجيل الجزاء
+              </button>
+            </div>
+          </form>
+        </>
+      )}
+    </>
+  );
+}
+
+/** سياسة الإجازات للشركة — الاستحقاق السنوي لكل نوع. */
+function LeavePolicyCard({ companyId, canEdit }: { companyId: number; canEdit: boolean }) {
+  const policy = useLoad<LeavePolicy>(
+    () => apiGet<LeavePolicy>(`/hr/leave-policy/?company=${companyId}`),
+    [companyId],
+  );
+  const [annual, setAnnual] = useState("");
+  const [sick, setSick] = useState("");
+  const [emergency, setEmergency] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setMsg(null);
+    setSaving(true);
+    try {
+      const data = await apiPut<LeavePolicy>(`/hr/leave-policy/?company=${companyId}`, {
+        annual_days: Number(annual || policy.data?.annual_days || 21),
+        sick_days: Number(sick || policy.data?.sick_days || 7),
+        emergency_days: Number(emergency || policy.data?.emergency_days || 6),
+      });
+      policy.setData(data);
+      setMsg("تم حفظ سياسة الإجازات.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر الحفظ");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Card title="سياسة الإجازات — الاستحقاق السنوي">
+      <p className="muted">
+        الافتراضي: 21 يومًا سنوية، 7 مرضية، 6 طارئة. رصيد كل موظف = الاستحقاق
+        − الإجازات المعتمدة في السنة.
+      </p>
+      {policy.loading ? (
+        <Loading />
+      ) : policy.error ? (
+        <ErrorBox message={policy.error} />
+      ) : policy.data ? (
+        <form className="form-grid" onSubmit={save}>
+          <label className="field">
+            <span>إجازة سنوية (يوم)</span>
+            <input type="number" min="0" value={annual || String(policy.data.annual_days)} onChange={(e) => setAnnual(e.target.value)} disabled={!canEdit} />
+          </label>
+          <label className="field">
+            <span>إجازة مرضية (يوم)</span>
+            <input type="number" min="0" value={sick || String(policy.data.sick_days)} onChange={(e) => setSick(e.target.value)} disabled={!canEdit} />
+          </label>
+          <label className="field">
+            <span>إجازة طارئة (يوم)</span>
+            <input type="number" min="0" value={emergency || String(policy.data.emergency_days)} onChange={(e) => setEmergency(e.target.value)} disabled={!canEdit} />
+          </label>
+          {canEdit && (
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={saving}>
+                {saving ? "جارٍ الحفظ…" : "حفظ السياسة"}
+              </button>
+            </div>
+          )}
+        </form>
+      ) : null}
+      <ErrorBox message={error} />
+      {msg && <p style={{ color: "var(--success)" }}>{msg}</p>}
+    </Card>
   );
 }

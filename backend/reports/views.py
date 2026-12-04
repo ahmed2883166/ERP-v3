@@ -187,6 +187,22 @@ class ArAgingView(_ReportView):
         return Response(services.ar_aging(company, as_of))
 
 
+class ApAgingView(_ReportView):
+    """أعمار الذمم الدائنة — مرآة أعمار الذمم المدينة لجانب الموردين."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        as_of = _parse_date(request.query_params.get("as_of"),
+                            datetime.date.today())
+        if as_of is None:
+            return Response(
+                {"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."},
+                status=status.HTTP_400_BAD_REQUEST)
+        return Response(services.ap_aging(company, as_of))
+
+
 class SalesByProductView(_ReportView):
     def get(self, request):
         company, err = _get_company(request)

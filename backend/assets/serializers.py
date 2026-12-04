@@ -4,7 +4,8 @@ from decimal import Decimal
 from rest_framework import serializers
 
 from .models import (
-    Asset, AssetCategory, AssetComponent, AssetDepreciation, AssetDisposal,
+    Asset, AssetAdjustment, AssetCategory, AssetComponent, AssetCount,
+    AssetCountLine, AssetDepreciation, AssetDisposal, AssetProduction,
     AssetReplacement,
 )
 from .services import monthly_amount, resolve_asset_accounts, seed_asset_categories
@@ -41,7 +42,7 @@ class AssetComponentSerializer(serializers.ModelSerializer):
     class Meta:
         model = AssetComponent
         fields = ["id", "asset", "code", "name_ar", "original_cost",
-                  "salvage_value", "useful_life_months",
+                  "salvage_value", "useful_life_months", "total_units",
                   "depreciation_start_date", "status", "disposed_at",
                   "accumulated_depreciation", "net_book_value", "created_at"]
         read_only_fields = ["status", "disposed_at", "created_at"]
@@ -99,6 +100,9 @@ class AssetSerializer(serializers.ModelSerializer):
                   "custodian", "serial_number", "acquisition_date",
                   "depreciation_start_date", "base_cost", "original_cost",
                   "salvage_value", "useful_life_months", "depreciation_method",
+                  "declining_rate", "total_units",
+                  "insurance_company", "insurance_policy_no",
+                  "insurance_expiry",
                   "asset_account", "accumulated_depreciation_account",
                   "depreciation_expense_account", "disposal_gain_account",
                   "disposal_loss_account", "acquisition_source",
@@ -277,3 +281,49 @@ class AssetReplacementSerializer(serializers.ModelSerializer):
                   "purchase_journal_number", "retirement_journal",
                   "retirement_journal_number", "created_at"]
         read_only_fields = fields
+
+
+class AssetProductionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AssetProduction
+        fields = ["id", "asset", "component", "production_date", "units",
+                  "notes", "created_at"]
+        read_only_fields = ["created_at"]
+
+
+class AssetAdjustmentSerializer(serializers.ModelSerializer):
+    kind_label = serializers.CharField(source="get_kind_display", read_only=True)
+    journal_number = serializers.CharField(
+        source="journal_entry.number", read_only=True)
+
+    class Meta:
+        model = AssetAdjustment
+        fields = ["id", "asset", "component", "kind", "kind_label",
+                  "event_date", "amount", "new_book_value", "notes",
+                  "journal_entry", "journal_number", "created_at"]
+        read_only_fields = ["journal_entry", "journal_number", "created_at"]
+
+
+class AssetCountLineSerializer(serializers.ModelSerializer):
+    asset_code = serializers.CharField(source="asset.code", read_only=True)
+    asset_name = serializers.CharField(source="asset.name_ar", read_only=True)
+
+    class Meta:
+        model = AssetCountLine
+        fields = ["id", "count", "asset", "asset_code", "asset_name",
+                  "found", "notes"]
+        read_only_fields = ["count", "asset", "asset_code", "asset_name"]
+
+
+class AssetCountSerializer(serializers.ModelSerializer):
+    lines = AssetCountLineSerializer(many=True, read_only=True)
+    missing_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = AssetCount
+        fields = ["id", "company", "count_date", "status", "notes",
+                  "lines", "missing_count", "created_at"]
+        read_only_fields = ["company", "created_at"]
+
+    def get_missing_count(self, obj):
+        return obj.lines.filter(found=False).count()

@@ -4,9 +4,32 @@ from rest_framework.response import Response
 
 from core.permissions import CompanyScopedMixin
 
-from .models import Customer, Supplier
-from .serializers import CustomerSerializer, SupplierSerializer
-from .services import create_customer_with_opening, create_supplier_with_opening
+from .models import Customer, PaymentTerm, Supplier
+from .serializers import (
+    CustomerSerializer, PaymentTermSerializer, SupplierSerializer,
+)
+from .services import (
+    create_customer_with_opening, create_supplier_with_opening,
+    ensure_default_payment_terms,
+)
+
+
+class PaymentTermViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = PaymentTerm.objects.all()
+    serializer_class = PaymentTermSerializer
+    permission_map = {
+        "list": ("partners", "view"), "retrieve": ("partners", "view"),
+        "create": ("partners", "create"),
+        "update": ("partners", "edit"), "partial_update": ("partners", "edit"),
+        "destroy": ("partners", "edit"),
+    }
+
+    def get_queryset(self):
+        # الشروط الافتراضية تُنشأ عند أول قراءة إن لم توجد.
+        company = self.get_company()
+        if company is not None:
+            ensure_default_payment_terms(company)
+        return super().get_queryset()
 
 
 class CustomerViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
@@ -38,6 +61,9 @@ class CustomerViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 address=data.get("address") or "",
                 tax_number=data.get("tax_number") or "",
                 credit_limit=data.get("credit_limit") or 0,
+                discount_percent=data.get("discount_percent") or 0,
+                discount_fixed=data.get("discount_fixed") or 0,
+                payment_term=data.get("payment_term"),
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -74,6 +100,7 @@ class SupplierViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 email=data.get("email") or "",
                 address=data.get("address") or "",
                 tax_number=data.get("tax_number") or "",
+                payment_term=data.get("payment_term"),
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

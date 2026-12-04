@@ -2,8 +2,9 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from .views import (
-    AssetCategoryViewSet, AssetComponentViewSet, AssetDepreciationViewSet,
-    AssetDisposalViewSet, AssetReplacementViewSet, AssetViewSet,
+    AssetAdjustmentViewSet, AssetCategoryViewSet, AssetComponentViewSet,
+    AssetCountViewSet, AssetDepreciationViewSet, AssetDisposalViewSet,
+    AssetProductionViewSet, AssetReplacementViewSet, AssetViewSet,
     DepreciationRunView, RegisterReportView,
 )
 
@@ -16,6 +17,11 @@ router.register("depreciations", AssetDepreciationViewSet,
 router.register("disposals", AssetDisposalViewSet, basename="asset-disposal")
 router.register("replacements", AssetReplacementViewSet,
                 basename="asset-replacement")
+router.register("adjustments", AssetAdjustmentViewSet,
+                basename="asset-adjustment")
+router.register("productions", AssetProductionViewSet,
+                basename="asset-production")
+router.register("counts", AssetCountViewSet, basename="asset-count")
 
 urlpatterns = [
     path("", include(router.urls)),

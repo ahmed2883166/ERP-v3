@@ -1,0 +1,15 @@
+from django.urls import include, path
+from rest_framework.routers import DefaultRouter
+
+from .views import AlertsView, TaxFilingRecordViewSet, TaxFilingSettingViewSet
+
+router = DefaultRouter()
+router.register(
+    "tax-settings", TaxFilingSettingViewSet, basename="tax-filing-setting")
+router.register(
+    "tax-filings", TaxFilingRecordViewSet, basename="tax-filing-record")
+
+urlpatterns = [
+    path("", include(router.urls)),
+    path("list/", AlertsView.as_view(), name="alerts-list"),
+]

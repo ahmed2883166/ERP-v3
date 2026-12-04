@@ -115,6 +115,12 @@ export default function FiscalYearsPage() {
         title="السنوات المالية"
         subtitle="إدارة السنوات المالية وإقفال السنة — مع فحص ما قبل الإقفال"
       />
+      <div className="error-box" style={{ marginBottom: "1rem", borderInlineStart: "4px solid var(--warning)" }}>
+        <strong>تنبيه الفترات المقفلة:</strong> السنة أو الفترة المقفلة لا تقبل
+        أي ترحيل بتاريخ داخلها — النظام يرفض القيد برسالة تسمّي السنة/الفترة
+        المقفلة. لإعادة الفتح استخدم زر «إعادة فتح» (صلاحية الإدارة) بعد
+        التأكد أن إعادة الفتح مقصودة.
+      </div>
       <ErrorBox message={actionError} />
       {actionMsg && <p style={{ color: "var(--success)" }}>{actionMsg}</p>}
       <Card title="السنوات المالية">

@@ -81,8 +81,9 @@ class Asset(models.Model):
         DISPOSED = "DISPOSED", "مستبعد"
 
     class Method(models.TextChoices):
-        # القسط الثابت فقط في المرحلة 5؛ المتناقص ووحدات الإنتاج في الخارطة.
         STRAIGHT_LINE = "STRAIGHT_LINE", "القسط الثابت"
+        DECLINING_BALANCE = "DECLINING_BALANCE", "القسط المتناقص"
+        UNITS_OF_PRODUCTION = "UNITS_OF_PRODUCTION", "وحدات الإنتاج"
 
     class AcquisitionSource(models.TextChoices):
         NONE = "NONE", "لم يُقتنَ بعد"
@@ -120,6 +121,23 @@ class Asset(models.Model):
     depreciation_method = models.CharField(
         "طريقة الإهلاك", max_length=24, choices=Method.choices,
         default=Method.STRAIGHT_LINE)
+    # القسط المتناقص: معدل الإهلاك % من القيمة الدفترية سنويًا كنسبة من
+    # معدل القسط الثابت (200 = ضعف القسط الثابت، أي المتناقص المضاعف).
+    declining_rate = models.DecimalField(
+        "معدل الإهلاك المتناقص %", max_digits=5, decimal_places=2,
+        default=Decimal("200"))
+    # وحدات الإنتاج: إجمالي الوحدات المتوقعة طوال عمر الأصل (للإهلاك
+    # حسب الإنتاج الفعلي المسجَّل في AssetProduction).
+    total_units = models.DecimalField(
+        "إجمالي الوحدات المتوقعة", max_digits=14, decimal_places=3,
+        default=Decimal("0"))
+    # التأمين على الأصل — حقلا التاريخ يُستخدمان في تنبيهات قرب الانتهاء.
+    insurance_company = models.CharField(
+        "شركة التأمين", max_length=255, blank=True)
+    insurance_policy_no = models.CharField(
+        "رقم بوليصة التأمين", max_length=128, blank=True)
+    insurance_expiry = models.DateField(
+        "انتهاء التأمين", null=True, blank=True)
     asset_account = models.ForeignKey(
         "accounting.ChartOfAccount", on_delete=models.PROTECT,
         verbose_name="حساب الأصل", related_name="assets_cost",
@@ -224,9 +242,16 @@ class Asset(models.Model):
         return result
 
     def accumulated_for_unit(self, component):
-        """مجمع إهلاك وحدة (مكوّن أو الجزء الأساسي) من سطور الإهلاك المرحّلة."""
+        """مجمع إهلاك وحدة (مكوّن أو الجزء الأساسي) من سطور الإهلاك المرحّلة
+        + انخفاضات القيمة المرحّلة (الاضمحلال يخفض القيمة الدفترية عبر
+        المجمع، مثل الإهلاك)."""
         rows = self.depreciations.filter(component=component)
-        return rows.aggregate(total=Sum("amount"))["total"] or Decimal("0")
+        total = rows.aggregate(total=Sum("amount"))["total"] or Decimal("0")
+        impair = self.adjustments.filter(
+            component=component,
+            kind=AssetAdjustment.Kind.IMPAIRMENT,
+        ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+        return total + impair
 
     @property
     def accumulated_depreciation(self):
@@ -292,6 +317,11 @@ class AssetComponent(models.Model):
     useful_life_months = models.PositiveIntegerField("العمر الإنتاجي (شهر)")
     depreciation_start_date = models.DateField(
         "بداية الإهلاك", null=True, blank=True)
+    # وحدات الإنتاج: إجمالي الوحدات المتوقعة لهذا المكوّن (لطريقة وحدات
+    # الإنتاج) — صفر يعني استخدام إجمالي وحدات الأصل الأم.
+    total_units = models.DecimalField(
+        "إجمالي الوحدات المتوقعة", max_digits=14, decimal_places=3,
+        default=Decimal("0"))
     status = models.CharField(
         "الحالة", max_length=12, choices=Status.choices, default=Status.ACTIVE)
     disposed_at = models.DateField("تاريخ الاستبعاد", null=True, blank=True)
@@ -482,3 +512,145 @@ class AssetReplacement(models.Model):
     def __str__(self):
         return (f"استبدال {self.asset.code}: {self.old_component.code} ← "
                 f"{self.new_component.code} ({self.replacement_date})")
+
+
+class AssetProduction(models.Model):
+    """إنتاج فعلي مسجَّل لأصل بطريقة وحدات الإنتاج — أساس قسط الإهلاك.
+
+    القسط عن فترة = (التكلفة − التخريدية) / إجمالي الوحدات المتوقعة
+    × الوحدات المنتَجة في الفترة. لا قيد يُرحَّل هنا؛ الإهلاك الشهري
+    يجمع إنتاج الشهر ويرحّل قسطه.
+    """
+
+    asset = models.ForeignKey(
+        Asset, on_delete=models.PROTECT, verbose_name="الأصل",
+        related_name="productions",
+    )
+    component = models.ForeignKey(
+        AssetComponent, on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="المكوّن (فارغ = الجزء الأساسي)",
+        related_name="productions",
+    )
+    production_date = models.DateField("تاريخ الإنتاج")
+    units = models.DecimalField("الوحدات المنتَجة", max_digits=14, decimal_places=3)
+    notes = models.CharField("ملاحظات", max_length=300, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="سجّلها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "إنتاج أصل"
+        verbose_name_plural = "إنتاج الأصول"
+        ordering = ["-production_date", "-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(units__gt=0), name="ck_asset_production_units_positive"),
+        ]
+
+    def __str__(self):
+        return f"{self.asset.code} +{self.units} ({self.production_date})"
+
+
+class AssetAdjustment(models.Model):
+    """تعديل على قيمة الأصل: انخفاض قيمة (اضمحلال) أو إعادة تقييم.
+
+    - الانخفاض: مدين مصروف الإهلاك / دائن مجمع الإهلاك — يخفض القيمة
+      الدفترية عبر المجمع، ولا يغيّر التكلفة الأصلية.
+    - إعادة التقييم (زيادة): مدين حساب الأصل / دائن احتياطي إعادة
+      التقييم (3210). (نقص): مدين الاحتياطي ثم المصروف / دائن الأصل.
+    القيد يُرحَّل دائمًا من الخدمة؛ هذا السجل هو الأثر التاريخي.
+    """
+
+    class Kind(models.TextChoices):
+        IMPAIRMENT = "IMPAIRMENT", "انخفاض قيمة (اضمحلال)"
+        REVALUATION = "REVALUATION", "إعادة تقييم"
+
+    asset = models.ForeignKey(
+        Asset, on_delete=models.PROTECT, verbose_name="الأصل",
+        related_name="adjustments",
+    )
+    component = models.ForeignKey(
+        AssetComponent, on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="المكوّن (فارغ = الأصل كله)",
+        related_name="adjustments",
+    )
+    kind = models.CharField("النوع", max_length=16, choices=Kind.choices)
+    event_date = models.DateField("التاريخ")
+    amount = models.DecimalField("المبلغ", **MONEY)
+    # لإعادة التقييم: القيمة الدفترية الجديدة بعد التعديل.
+    new_book_value = models.DecimalField(
+        "القيمة الدفترية الجديدة", **MONEY, null=True, blank=True)
+    notes = models.TextField("ملاحظات", blank=True)
+    journal_entry = models.ForeignKey(
+        "accounting.JournalEntry", on_delete=models.PROTECT,
+        verbose_name="القيد", related_name="asset_adjustments",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="سجّلها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تعديل قيمة أصل"
+        verbose_name_plural = "تعديلات قيم الأصول"
+        ordering = ["-event_date", "-id"]
+
+    def __str__(self):
+        return f"{self.asset.code} — {self.get_kind_display()} {self.amount}"
+
+
+class AssetCount(models.Model):
+    """جرد فعلي للأصول — مقارنة السجل بالموجود فعليًا في تاريخ ما."""
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        COMPLETED = "COMPLETED", "مكتمل"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="asset_counts",
+    )
+    count_date = models.DateField("تاريخ الجرد")
+    status = models.CharField(
+        "الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "جرد أصول"
+        verbose_name_plural = "جرد الأصول"
+        ordering = ["-count_date", "-id"]
+
+    def __str__(self):
+        return f"جرد {self.count_date} ({self.get_status_display()})"
+
+
+class AssetCountLine(models.Model):
+    """سطر جرد: أصل + هل وُجد فعليًا؟ الجرد تقرير فقط — لا يغيّر السجل
+    ولا يرحّل قيودًا؛ الأصل المفقود يُبلَّغ عنه ليقرر المحاسب استبعاده."""
+
+    count = models.ForeignKey(
+        AssetCount, on_delete=models.CASCADE, verbose_name="الجرد",
+        related_name="lines",
+    )
+    asset = models.ForeignKey(
+        Asset, on_delete=models.PROTECT, verbose_name="الأصل",
+        related_name="count_lines",
+    )
+    found = models.BooleanField("موجود فعليًا", default=True)
+    notes = models.CharField("ملاحظات", max_length=300, blank=True)
+
+    class Meta:
+        verbose_name = "سطر جرد أصول"
+        verbose_name_plural = "سطور جرد الأصول"
+        unique_together = [("count", "asset")]
+
+    def __str__(self):
+        return f"{self.asset.code} — {'موجود' if self.found else 'مفقود'}"

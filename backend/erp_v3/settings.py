@@ -29,6 +29,11 @@ from modules.registry import MODULE_APPS  # noqa: E402
 SECRET_KEY = os.environ.get("SECRET_KEY", "dev-only-insecure-key-change-me")
 DEBUG = os.environ.get("DEBUG", "true").lower() in ("1", "true", "yes")
 
+# مفتاح تشفير الحقول الحساسة عند التخزين (الرقم القومي / الحساب البنكي
+# للموظفين — Fernet). يُضبط من البيئة في الإنتاج؛ وإن لم يُضبط يُشتق
+# من SECRET_KEY كبديل للتطوير فقط (انظر core/fields.py).
+FIELD_ENCRYPTION_KEY = os.environ.get("FIELD_ENCRYPTION_KEY", "")
+
 # في الإنتاج (DEBUG=false) لا يُقبل المفتاح الافتراضي أبدًا.
 if not DEBUG and SECRET_KEY == "dev-only-insecure-key-change-me":
     raise ImproperlyConfigured(

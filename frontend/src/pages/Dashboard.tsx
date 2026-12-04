@@ -3,6 +3,7 @@ import {
   apiGet,
   companyIdOf,
   fmtMoney,
+  type AlertsResponse,
   type ArAging,
   type Invoice,
   type MedicalAppointment,
@@ -18,7 +19,8 @@ import {
   type VisitInvoice,
 } from "../api";
 import { useAuth } from "../auth";
-import { Card, ErrorBox, Loading, PageHeader } from "../components/ui";
+import { Link } from "react-router-dom";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 
 /** قائمة الدخل كما ترجعها الـ API فعلًا (الأرقام نصوص). */
 interface IncomeStmt {
@@ -143,6 +145,43 @@ async function safe<T>(p: Promise<T>): Promise<T | null> {
   } catch {
     return null;
   }
+}
+
+/** بطاقة التنبيهات — جرس الالتزامات: أهم 3 تنبيهات + رابط للمركز. */
+function AlertsCard({ companyId }: { companyId: number }) {
+  const alerts = useLoad<AlertsResponse>(
+    () => apiGet<AlertsResponse>(`/alerts/list/?company=${companyId}`),
+    [companyId],
+  );
+  if (alerts.loading) return null;
+  if (alerts.error || !alerts.data) return null;
+  const top = alerts.data.alerts.slice(0, 3);
+  return (
+    <Card title={`التنبيهات (${alerts.data.total})`}>
+      {alerts.data.total === 0 ? (
+        <p className="muted">لا تنبيهات مفتوحة — كل الالتزامات مسددة أو غير مستحقة بعد.</p>
+      ) : (
+        <>
+          <p className="muted">
+            عاجل: {alerts.data.counts.danger} — تحذير:{" "}
+            {alerts.data.counts.warning} — معلومة:{" "}
+            {alerts.data.counts.info}
+          </p>
+          <ul style={{ margin: "0 0 0.75rem", paddingInlineStart: "1.2rem" }}>
+            {top.map((item, i) => (
+              <li key={i}>
+                <Link to={item.link}>{item.title}</Link>
+                <span className="muted"> — {item.detail}</span>
+              </li>
+            ))}
+          </ul>
+          <Link className="btn btn-sm btn-outline-secondary" to="/alerts">
+            فتح مركز التنبيهات
+          </Link>
+        </>
+      )}
+    </Card>
+  );
 }
 
 const GRID2: CSSProperties = {
@@ -673,6 +712,7 @@ export default function DashboardPage() {
           </div>
 
           {/* الإيراد مقابل المصروفات — آخر 6 أشهر */}
+          <AlertsCard companyId={companyId ?? 0} />
           <Card title="الإيراد مقابل المصروفات — آخر 6 أشهر">
             <p className="dash-card-sub">مقارنة شهرية بين الإيراد والمصروفات</p>
             <MonthlyChart months={data.chart} />

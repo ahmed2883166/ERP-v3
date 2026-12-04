@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { apiGet, apiPost, companyIdOf, fmtMoney, type Category, type Product } from "../api";
+import { apiDelete, apiGet, apiPost, apiPut, companyIdOf, fmtMoney, type Category, type Product } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
@@ -8,6 +8,8 @@ export default function ProductsPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("retail:create");
+  const canEdit = hasPerm("retail:edit");
+  const canDelete = hasPerm("retail:delete");
   const companyId = companyIdOf(user);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -18,6 +20,9 @@ export default function ProductsPage() {
   const [salePrice, setSalePrice] = useState("");
   const [costPrice, setCostPrice] = useState("");
   const [taxRate, setTaxRate] = useState("0");
+  // المنتج الجاري تعديله (null = إضافة جديدة).
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
 
   const products = useLoad<Product[]>(
     () => apiGet<Product[]>(`/retail/products/?company=${companyId}`),
@@ -28,13 +33,53 @@ export default function ProductsPage() {
     [companyId],
   );
 
+  const refresh = async () => {
+    products.setData(await apiGet<Product[]>(`/retail/products/?company=${companyId}`));
+  };
+
+  const resetForm = () => {
+    setName("");
+    setBarcode("");
+    setCategory("");
+    setSalePrice("");
+    setCostPrice("");
+    setTaxRate("0");
+    setEditingId(null);
+  };
+
+  const startEdit = (p: Product) => {
+    setEditingId(p.id);
+    setName(p.name);
+    setBarcode(p.barcode ?? "");
+    setCategory(p.category ? String(p.category) : "");
+    setSalePrice(String(p.sale_price));
+    setCostPrice(p.cost_price != null ? String(p.cost_price) : "");
+    setTaxRate(p.tax_rate != null ? String(p.tax_rate) : "0");
+    setFormError(null);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const removeProduct = async (p: Product) => {
+    if (!window.confirm(`حذف المنتج «${p.name}» نهائيًا؟ لا يمكن حذف منتج له حركات مخزون أو فواتير.`)) return;
+    setDeletingId(p.id);
+    setFormError(null);
+    try {
+      await apiDelete(`/retail/products/${p.id}/?company=${companyId}`);
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر حذف المنتج");
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
     setFormError(null);
     setSaving(true);
     try {
-      await apiPost<Product>("/retail/products/", {
+      const payload = {
         company: companyId,
         name,
         barcode: barcode || null,
@@ -42,15 +87,14 @@ export default function ProductsPage() {
         sale_price: Number(salePrice),
         cost_price: costPrice ? Number(costPrice) : 0,
         tax_rate: taxRate ? Number(taxRate) : 0,
-      });
-      setName("");
-      setBarcode("");
-      setCategory("");
-      setSalePrice("");
-      setCostPrice("");
-      setTaxRate("0");
-      const fresh = await apiGet<Product[]>(`/retail/products/?company=${companyId}`);
-      products.setData(fresh);
+      };
+      if (editingId) {
+        await apiPut<Product>(`/retail/products/${editingId}/?company=${companyId}`, payload);
+      } else {
+        await apiPost<Product>("/retail/products/", payload);
+      }
+      resetForm();
+      await refresh();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ المنتج");
     } finally {
@@ -62,7 +106,7 @@ export default function ProductsPage() {
     <div>
       <PageHeader title="المنتجات" subtitle="إدارة منتجات البيع بالتجزئة" />
       {canCreate && (
-        <Card title="إضافة منتج">
+        <Card title={editingId ? `تعديل المنتج #${editingId}` : "إضافة منتج"}>
         <form className="form-grid" onSubmit={submit}>
           <label className="field">
             <span>اسم المنتج *</span>
@@ -97,8 +141,13 @@ export default function ProductsPage() {
           </label>
           <div className="form-actions">
             <button className="btn btn-primary" type="submit" disabled={saving}>
-              {saving ? "جارٍ الحفظ…" : "حفظ المنتج"}
+              {saving ? "جارٍ الحفظ…" : editingId ? "حفظ التعديل" : "حفظ المنتج"}
             </button>
+            {editingId && (
+              <button className="btn btn-outline-secondary" type="button" onClick={resetForm}>
+                إلغاء التعديل
+              </button>
+            )}
           </div>
         </form>
         <ErrorBox message={formError} />
@@ -123,6 +172,7 @@ export default function ProductsPage() {
                   <th>سعر البيع</th>
                   <th>سعر التكلفة</th>
                   <th>الضريبة %</th>
+                  {(canEdit || canDelete) && <th>إجراءات</th>}
                 </tr>
               </thead>
               <tbody>
@@ -134,6 +184,27 @@ export default function ProductsPage() {
                     <td>{fmtMoney(p.sale_price)}</td>
                     <td>{fmtMoney(p.cost_price ?? 0)}</td>
                     <td>{p.tax_rate ?? 0}</td>
+                    {(canEdit || canDelete) && (
+                      <td className="row-actions">
+                        {canEdit && (
+                          <button
+                            className="btn btn-sm btn-outline-secondary"
+                            onClick={() => startEdit(p)}
+                          >
+                            تعديل
+                          </button>
+                        )}
+                        {canDelete && (
+                          <button
+                            className="btn btn-sm btn-outline-danger"
+                            disabled={deletingId === p.id}
+                            onClick={() => void removeProduct(p)}
+                          >
+                            {deletingId === p.id ? "جارٍ…" : "حذف"}
+                          </button>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

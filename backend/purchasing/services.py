@@ -6,6 +6,7 @@ from django.db import transaction
 from accounting.services import get_account, post_journal, reverse_journal
 from audit.services import log_action
 from core.services import next_number
+from partners.models import Supplier
 from retail.costing import consume_stock, receive_stock, remove_receipt_layers
 from treasury.services import post_treasury_transaction
 
@@ -319,7 +320,11 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
 
 # ------------------------------------------------------------ مدفوعات الموردين
 def supplier_outstanding(company, supplier) -> Decimal:
-    """الرصيد المستحق لمورّد: فواتير مرحّلة − مرتجعات مرحّلة − مدفوعات."""
+    """الرصيد المستحق لمورّد: افتتاحي + فواتير مرحّلة − مرتجعات مرحّلة − مدفوعات.
+
+    يضم الرصيد الافتتاحي مثل جانب العملاء تمامًا (كان مستثنًى خطأً،
+    فكان حارس الدفع يرفض سدادًا مشروعًا مقابل الرصيد الافتتاحي).
+    """
     from django.db.models import Sum
 
     invoices = PurchaseInvoice.objects.filter(
@@ -333,7 +338,7 @@ def supplier_outstanding(company, supplier) -> Decimal:
     paid = SupplierPayment.objects.filter(
         company=company, supplier=supplier,
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
-    return (invoices - returns - paid).quantize(CENT)
+    return (supplier.opening_balance + invoices - returns - paid).quantize(CENT)
 
 
 # ---------------------------------------------------------------------------
@@ -343,10 +348,9 @@ def supplier_outstanding(company, supplier) -> Decimal:
 # ربط بفاتورة؛ والمرتجعات مربوطة بالفاتورة (PurchaseReturn.purchase_invoice).
 # لذلك تُخصَّص مدفوعات المورّد بتسلسل الأقدم أولًا (FIFO) على فواتيره
 # المرحّلة المفتوحة — للعرض فقط، ولا يغيّر التخصيص أي ترحيل.
-# ملحوظة: عكس جانب العملاء، الرصيد الافتتاحي للمورّد لا يُستهلك أولًا
-# هنا — لأن حارس مدفوعات المورّد (supplier_outstanding) لا يحسبه
-# أصلًا (تناقض معروف موثَّق في README)، فالمدفوعات عمليًا أموال
-# فواتير فقط. فاتورة معكوسة حالتها معكوسة ومغلقة، لا "غير مسددة".
+# والمدفوعات تستهلك أولًا الرصيد الافتتاحي (أقدم دين)، مثل جانب العملاء
+# تمامًا — بعد إصلاح supplier_outstanding ليشمل الافتتاحي.
+# فاتورة معكوسة حالتها معكوسة ومغلقة، لا "غير مسددة".
 # ---------------------------------------------------------------------------
 
 PAYMENT_STATUS_PAID = "paid"
@@ -386,11 +390,19 @@ def purchase_invoice_payment_map(company, invoices):
             ).values("purchase_invoice_id").annotate(total=Sum("total"))
         }
         # مجمع مدفوعات المورّد (بلا ربط بفاتورة) — يُخصَّص FIFO.
+        # المدفوعات تستهلك أولًا الرصيد الافتتاحي (أقدم دين)، مثل جانب
+        # العملاء تمامًا — بعد إصلاح supplier_outstanding ليشمله.
         pool = sum(
             (p.amount for p in SupplierPayment.objects.filter(
                 company=company, supplier_id=supplier_id)),
             Decimal("0"),
         )
+        opening = Decimal("0")
+        supplier = Supplier.objects.filter(pk=supplier_id).first()
+        if supplier is not None:
+            opening = supplier.opening_balance or Decimal("0")
+        if opening > 0 and pool > 0:
+            pool -= min(opening, pool)
         allocated = {}
         for inv in posted:
             owed = (inv.total - returns.get(inv.pk, Decimal("0"))).quantize(CENT)

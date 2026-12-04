@@ -4,6 +4,7 @@ import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { PrintPreview } from "../../components/PrintPreview";
 import { monthStart, today } from "../commercial";
 
 interface TrialBalanceRow {
@@ -41,6 +42,7 @@ export function TrialBalanceComparisonPage() {
   const [dateFrom, setDateFrom] = useState(monthStart());
   const [dateTo, setDateTo] = useState(today());
   const [compareYear, setCompareYear] = useState(thisYear - 1);
+  const [showPrint, setShowPrint] = useState(false);
   const [applied, setApplied] = useState({
     from: monthStart(),
     to: today(),
@@ -86,6 +88,14 @@ export function TrialBalanceComparisonPage() {
               onClick={() => setApplied({ from: dateFrom, to: dateTo, year: compareYear })}
             >
               عرض
+            </button>
+            <button
+              className="btn btn-outline-secondary"
+              type="button"
+              disabled={!rep.data}
+              onClick={() => setShowPrint(true)}
+            >
+              طباعة / PDF
             </button>
           </div>
         </div>
@@ -159,6 +169,51 @@ export function TrialBalanceComparisonPage() {
           </>
         )}
       </Card>
+      {showPrint && rep.data && (
+        <PrintPreview
+          docType="trial_balance"
+          title={`ميزان المراجعة — ${rep.data.date_from} ← ${rep.data.date_to} (مقارنة ${rep.data.compare_year})`}
+          companyName={typeof user?.company === "object" ? user.company?.name : ""}
+          totals={[
+            { label: "إجمالي مدين", value: fmtMoney(rep.data.totals.debit) },
+            { label: "إجمالي دائن", value: fmtMoney(rep.data.totals.credit) },
+            { label: "مدين سابق", value: fmtMoney(rep.data.totals.prior_debit) },
+            { label: "دائن سابق", value: fmtMoney(rep.data.totals.prior_credit) },
+          ]}
+          onClose={() => setShowPrint(false)}
+        >
+          <table>
+            <thead>
+              <tr>
+                <th>الحساب</th>
+                <th>الكود</th>
+                <th>مدين</th>
+                <th>دائن</th>
+                <th>الرصيد</th>
+                <th>مدين سابق</th>
+                <th>دائن سابق</th>
+                <th>رصيد سابق</th>
+                <th>الفرق</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rep.data.rows.map((r) => (
+                <tr key={r.code}>
+                  <td>{r.account}</td>
+                  <td>{r.code}</td>
+                  <td>{fmtMoney(r.debit)}</td>
+                  <td>{fmtMoney(r.credit)}</td>
+                  <td>{fmtMoney(r.balance)}</td>
+                  <td>{fmtMoney(r.prior_debit)}</td>
+                  <td>{fmtMoney(r.prior_credit)}</td>
+                  <td>{fmtMoney(r.prior_balance)}</td>
+                  <td>{fmtMoney(r.variance)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </PrintPreview>
+      )}
     </div>
   );
 }

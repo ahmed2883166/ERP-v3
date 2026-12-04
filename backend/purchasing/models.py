@@ -104,6 +104,8 @@ class PurchaseInvoice(models.Model):
     )
     number = models.CharField("رقم الفاتورة", max_length=32)
     invoice_date = models.DateField("التاريخ")
+    # تاريخ الاستحقاق — من شرط سداد المورّد عند الإنشاء (قابل للتجاوز).
+    due_date = models.DateField("تاريخ الاستحقاق", null=True, blank=True)
     status = models.CharField(
         "الحالة", max_length=10, choices=Status.choices, default=Status.DRAFT,
     )

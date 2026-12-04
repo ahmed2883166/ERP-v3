@@ -5,11 +5,12 @@ from decimal import Decimal, InvalidOperation
 from rest_framework import serializers
 
 from .models import (
-    AttendanceRecord, Department, Employee, EmployeeComponent,
-    EmployeeContract, EmployeeLoan, EmployeeSalaryHistory, JobGrade,
-    JobPosition, LeaveRequest, LoanInstallment, PayrollComponent,
-    PayrollCycle, PayrollLiabilitySettlement, PayrollPosting, PayrollResult,
-    PayrollResultLine, PayrollRuleSet, TaxTable, TaxTableVersion,
+    AttendanceRecord, Department, Employee, EmployeeBonus,
+    EmployeeComponent, EmployeeContract, EmployeeDisciplinary, EmployeeLoan,
+    EmployeeSalaryHistory, JobGrade, JobPosition, LeavePolicy, LeaveRequest,
+    LoanInstallment, PayrollComponent, PayrollCycle, PayrollLiabilitySettlement,
+    PayrollPosting, PayrollResult, PayrollResultLine, PayrollRuleSet, TaxTable,
+    TaxTableVersion,
 )
 
 
@@ -70,7 +71,8 @@ class EmployeeSerializer(ValidatedModelSerializer):
         fields = [
             "id", "company", "user", "code", "full_name_ar", "full_name_en",
             "birth_date", "national_id", "is_insured", "insurance_wage",
-            "is_saudi_national", "employment_status", "pension_date",
+            "is_saudi_national", "is_gosi_new_law", "employment_status",
+            "pension_date",
             "email", "phone", "address", "branch", "branch_name",
             "department", "department_name", "position", "position_name",
             "manager", "contract_type", "hire_date", "contract_end_date",
@@ -426,3 +428,46 @@ class PayrollLiabilitySettlementSerializer(ValidatedModelSerializer):
             "company", "status", "treasury_transaction",
             "reversal_transaction", "created_by", "created_at",
         ]
+
+
+class LeavePolicySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = LeavePolicy
+        fields = ["id", "company", "annual_days", "sick_days",
+                  "emergency_days"]
+        read_only_fields = ["company"]
+
+
+class EmployeeBonusSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = EmployeeBonus
+        # الشركة عبر الموظف — لا حقل company في النموذج.
+        fields = ["id", "employee", "bonus_date", "amount",
+                  "reason", "created_by", "created_at"]
+        read_only_fields = ["created_by", "created_at"]
+
+    def validate(self, attrs):
+        company = self.context.get("company")
+        employee = attrs.get("employee", getattr(self.instance, "employee", None))
+        if company and employee and employee.company_id != company.id:
+            raise serializers.ValidationError(
+                "الموظف يجب أن يتبع نفس الشركة.")
+        return attrs
+
+
+class EmployeeDisciplinarySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = EmployeeDisciplinary
+        # الشركة عبر الموظف — لا حقل company في النموذج.
+        fields = ["id", "employee", "action_date", "action",
+                  "description", "deduction_amount", "created_by",
+                  "created_at"]
+        read_only_fields = ["created_by", "created_at"]
+
+    def validate(self, attrs):
+        company = self.context.get("company")
+        employee = attrs.get("employee", getattr(self.instance, "employee", None))
+        if company and employee and employee.company_id != company.id:
+            raise serializers.ValidationError(
+                "الموظف يجب أن يتبع نفس الشركة.")
+        return attrs

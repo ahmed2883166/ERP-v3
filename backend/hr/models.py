@@ -12,6 +12,8 @@ from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
 
+from core.fields import EncryptedCharField
+
 
 class CompanyScopedModel(models.Model):
     """أساس مشترك للنماذج المرتبطة بالشركة."""
@@ -176,8 +178,17 @@ class Employee(CompanyScopedModel):
     full_name_ar = models.CharField("الاسم بالعربية", max_length=180)
     full_name_en = models.CharField("الاسم بالإنجليزية", max_length=180, blank=True)
     birth_date = models.DateField("تاريخ الميلاد", null=True, blank=True)
-    national_id = models.CharField("الرقم القومي / الهوية", max_length=40, blank=True)
+    # مشفَّر عند التخزين (Fernet — انظر core/fields.py): القيمة في قاعدة
+    # البيانات نص مشفر ببادئة "enc:v1:"، وتُفك عند القراءة تلقائيًا.
+    national_id = EncryptedCharField(
+        "الرقم القومي / الهوية", max_length=40, blank=True)
     is_insured = models.BooleanField("خاضع للتأمينات", default=False)
+    is_gosi_new_law = models.BooleanField(
+        "مشمول بالنظام الجديد لـ GOSI (أول تسجيل في 3 يوليو 2024 أو بعده)",
+        default=False,
+        help_text="يحدد شريحة المعاش المتصاعدة (9.5% ← 11%) بدل الثابتة 9% "
+        "للشركات السعودية.",
+    )
     insurance_wage = models.DecimalField(
         "الأجر التأميني", max_digits=18, decimal_places=4, default=0
     )
@@ -226,7 +237,9 @@ class Employee(CompanyScopedModel):
         choices=(("bank", "تحويل بنكي"), ("cash", "نقدي")), default="bank",
     )
     bank_name = models.CharField("البنك", max_length=120, blank=True)
-    bank_account = models.CharField("رقم الحساب البنكي", max_length=40, blank=True)
+    # مشفَّر عند التخزين مثل الرقم القومي (انظر core/fields.py).
+    bank_account = EncryptedCharField(
+        "رقم الحساب البنكي", max_length=40, blank=True)
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True,
@@ -1139,3 +1152,98 @@ class PayrollLiabilitySettlement(CompanyScopedModel):
             )
         if self.cycle_id and self.cycle.company_id != self.company_id:
             raise ValidationError({"cycle": "الدورة يجب أن تتبع نفس الشركة."})
+
+
+class LeavePolicy(models.Model):
+    """سياسة الإجازات السنوية للشركة — أساس رصيد الإجازات.
+
+    الرصيد السنوي للموظف = الاستحقاق السنوي حسب النوع − المعتمد من
+    طلبات الإجازة في السنة. الأرقام الافتراضية (21/7/6) قابلة للتعديل.
+    """
+
+    company = models.OneToOneField(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="leave_policy",
+    )
+    annual_days = models.DecimalField(
+        "الاستحقاق السنوي (سنوية)", max_digits=8, decimal_places=2,
+        default=21)
+    sick_days = models.DecimalField(
+        "الاستحقاق السنوي (مرضية)", max_digits=8, decimal_places=2,
+        default=7)
+    emergency_days = models.DecimalField(
+        "الاستحقاق السنوي (عارضة)", max_digits=8, decimal_places=2,
+        default=6)
+
+    class Meta:
+        verbose_name = "سياسة إجازات"
+        verbose_name_plural = "سياسات الإجازات"
+
+    def __str__(self):
+        return f"سياسة إجازات {self.company.name}"
+
+
+class EmployeeBonus(models.Model):
+    """مكافأة موظف — سجل فقط (لا ترحّل قيدًا ولا تدخل المرتب تلقائيًا)؛
+    الصرف يتم من المرتبات أو الخزينة بقرار منفصل."""
+
+    employee = models.ForeignKey(
+        Employee, on_delete=models.PROTECT, verbose_name="الموظف",
+        related_name="bonuses",
+    )
+    amount = models.DecimalField("المبلغ", max_digits=18, decimal_places=2)
+    bonus_date = models.DateField("التاريخ")
+    reason = models.CharField("السبب", max_length=300)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="سجّلها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "مكافأة موظف"
+        verbose_name_plural = "مكافآت الموظفين"
+        ordering = ["-bonus_date", "-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=0), name="ck_hr_bonus_amount_positive"),
+        ]
+
+    def __str__(self):
+        return f"مكافأة {self.employee.full_name_ar} — {self.amount}"
+
+
+class EmployeeDisciplinary(models.Model):
+    """جزاء / إجراء تأديبي على موظف — سجل فقط (لا خصم تلقائي من المرتب؛
+    الخصم المالي يُسجَّل كمكوّن خصم في المرتبات عند الحاجة)."""
+
+    class Action(models.TextChoices):
+        WARNING = "warning", "إنذار"
+        DEDUCTION = "deduction", "خصم من الراتب"
+        SUSPENSION = "suspension", "إيقاف عن العمل"
+        TERMINATION = "termination", "فصل"
+
+    employee = models.ForeignKey(
+        Employee, on_delete=models.PROTECT, verbose_name="الموظف",
+        related_name="disciplinary_actions",
+    )
+    action = models.CharField(
+        "الإجراء", max_length=16, choices=Action.choices)
+    action_date = models.DateField("التاريخ")
+    description = models.TextField("الوصف")
+    deduction_amount = models.DecimalField(
+        "مبلغ الخصم (إن وُجد)", max_digits=18, decimal_places=2,
+        null=True, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="سجّلها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "إجراء تأديبي"
+        verbose_name_plural = "الإجراءات التأديبية"
+        ordering = ["-action_date", "-id"]
+
+    def __str__(self):
+        return f"{self.get_action_display()} — {self.employee.full_name_ar}"

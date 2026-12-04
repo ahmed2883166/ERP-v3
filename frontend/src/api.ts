@@ -452,12 +452,84 @@ export interface TreasuryTx {
   counterpart_account?: number | null;
 }
 
+export interface PaymentTerm {
+  id: number;
+  company?: number;
+  name: string;
+  days: number;
+  is_default: boolean;
+}
+
 export interface Partner {
   id: number;
   name: string;
   phone?: string;
   email?: string;
   opening_balance?: number;
+  credit_limit?: number;
+  discount_percent?: number | string;
+  discount_fixed?: number | string;
+  payment_term?: number | null;
+  outstanding?: number | string;
+  credit_status?: "ok" | "near" | "over";
+}
+
+export interface PrintTemplate {
+  key: string;
+  name_ar: string;
+  description_ar: string;
+}
+
+export interface PrintTemplateSetting {
+  id: number;
+  company?: number;
+  doc_type: string;
+  template: string;
+}
+
+export interface AlertItem {
+  kind: string;
+  severity: "danger" | "warning" | "info";
+  title: string;
+  detail: string;
+  amount?: number | string | null;
+  link: string;
+}
+
+export interface AlertsResponse {
+  as_of: string;
+  total: number;
+  counts: { danger: number; warning: number; info: number };
+  alerts: AlertItem[];
+}
+
+export interface TaxFilingSetting {
+  id: number;
+  company?: number;
+  frequency: "monthly" | "quarterly" | "annual";
+  due_day: number;
+  enabled: boolean;
+}
+
+export interface TaxDuePeriod {
+  period_key: string;
+  label_ar: string;
+  due_date: string;
+  filed: boolean;
+  status: "due_soon" | "overdue" | "ok";
+}
+
+export interface ApAgingSupplierRow extends ArAgingBuckets {
+  supplier_name: string;
+  total: number;
+  overdue?: number;
+}
+
+export interface ApAging {
+  buckets: ArAgingBuckets;
+  total: number;
+  overdue: number;
+  suppliers: ApAgingSupplierRow[];
 }
 
 export interface Role {
@@ -522,9 +594,13 @@ export interface Invoice {
   id: number;
   number?: string;
   invoice_date: string;
+  due_date?: string | null;
   status?: string;
   payment_method?: string;
   total: number;
+  subtotal?: number;
+  discount_total?: number;
+  tax_total?: number;
   customer_name?: string;
   customer?: number | null;
   lines: InvoiceLine[];
@@ -688,6 +764,7 @@ export interface PurchaseInvoice {
   id: number;
   number?: string;
   invoice_date: string;
+  due_date?: string | null;
   status?: string;
   supplier?: number | null;
   supplier_name?: string;
@@ -937,11 +1014,13 @@ export interface ArAgingBuckets {
 export interface ArAgingCustomerRow extends ArAgingBuckets {
   customer_name: string;
   total: number;
+  overdue?: number;
 }
 
 export interface ArAging {
   buckets: ArAgingBuckets;
   total: number;
+  overdue?: number;
   customers: ArAgingCustomerRow[];
 }
 
@@ -1027,6 +1106,8 @@ export interface Employee {
   is_insured?: boolean;
   insurance_wage?: number;
   is_saudi_national?: boolean;
+  /** نظام GOSI الجديد (تسجيل 3 يوليو 2024 أو بعده) — شريحة معاش متصاعدة. */
+  is_gosi_new_law?: boolean;
   employment_status?: string;
   pension_date?: string | null;
   email?: string;
@@ -1052,6 +1133,49 @@ export interface Employee {
   notes?: string;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface LeaveBalance {
+  employee: number;
+  year: number;
+  balances: Record<string, { entitlement: string; used: string; remaining: string }>;
+}
+
+export interface EndOfService {
+  employee: number;
+  hire_date: string;
+  end_date: string;
+  years_of_service: string;
+  months_due: string;
+  basic_salary: string;
+  amount: string;
+}
+
+export interface EmployeeBonus {
+  id: number;
+  company?: number;
+  employee: number;
+  bonus_date: string;
+  amount: number | string;
+  reason?: string;
+}
+
+export interface EmployeeDisciplinary {
+  id: number;
+  company?: number;
+  employee: number;
+  action_date: string;
+  action: string;
+  description?: string;
+  deduction_amount?: number | string | null;
+}
+
+export interface LeavePolicy {
+  id: number;
+  company?: number;
+  annual_days: number | string;
+  sick_days: number | string;
+  emergency_days: number | string;
 }
 
 export interface EmployeeContract {
@@ -1861,6 +1985,11 @@ export interface Asset {
   salvage_value: number;
   useful_life_months: number;
   depreciation_method: string;
+  declining_rate?: number | string;
+  total_units?: number | string | null;
+  insurance_company?: string;
+  insurance_policy_no?: string;
+  insurance_expiry?: string | null;
   acquisition_source: string;
   acquisition_journal?: number | null;
   status: string;
@@ -1871,6 +2000,38 @@ export interface Asset {
   net_book_value: number;
   monthly_amount: number;
   components?: AssetComponent[];
+}
+
+export interface AssetAdjustment {
+  id: number;
+  asset: number;
+  component?: number | null;
+  kind: string;
+  kind_label?: string;
+  event_date: string;
+  amount: number | string;
+  new_book_value?: number | string | null;
+  journal_number?: string | null;
+}
+
+export interface AssetCountLine {
+  id: number;
+  count: number;
+  asset: number;
+  asset_code?: string;
+  asset_name?: string;
+  found: boolean;
+  notes?: string;
+}
+
+export interface AssetCount {
+  id: number;
+  company?: number;
+  count_date: string;
+  status: string;
+  notes?: string;
+  lines: AssetCountLine[];
+  missing_count?: number;
 }
 
 export interface AssetDepreciation {
@@ -2027,6 +2188,30 @@ export const assetsApi = {
       ),
     schedule: (id: number) =>
       apiGet<AssetSchedule>(`/assets/assets/${id}/schedule/`),
+    recordProduction: (id: number, body: unknown) =>
+      apiPost(`/assets/assets/${id}/record_production/`, body),
+    impair: (id: number, body: unknown) =>
+      apiPost<AssetAdjustment>(`/assets/assets/${id}/impair/`, body),
+    revalue: (id: number, body: unknown) =>
+      apiPost<AssetAdjustment>(`/assets/assets/${id}/revalue/`, body),
+  },
+  adjustments: {
+    list: (company: number, opts?: { asset?: number }) =>
+      apiGet<AssetAdjustment[]>(
+        `/assets/adjustments/${qs({ company, asset: opts?.asset })}`,
+      ),
+  },
+  counts: {
+    list: (company: number) =>
+      apiGet<AssetCount[]>(`/assets/counts/${qs({ company })}`),
+    create: (body: unknown) => apiPost<AssetCount>("/assets/counts/", body),
+    complete: (id: number) =>
+      apiPost(`/assets/counts/${id}/complete/`, {}),
+    markLine: (countId: number, lineId: number, body: unknown) =>
+      apiPost<AssetCountLine>(
+        `/assets/counts/${countId}/lines/${lineId}/mark/`,
+        body,
+      ),
   },
   components: {
     list: (asset: number) =>

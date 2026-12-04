@@ -9,6 +9,7 @@ from audit.serializers import AuditLogSerializer
 from audit.services import log_action
 from core.models import Branch
 from core.permissions import CompanyScopedMixin, company_from_request
+from permissions.services import user_has_permission
 
 from .models import (
     Category, CustomerReceipt, PosSession, Product, SalesInvoice, SalesOrder,
@@ -286,8 +287,17 @@ class SalesInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
         invoice = self.get_object()
+        # التجاوز الصريح لحد الائتمان: يحتاج إذن اعتماد المبيعات
+        # (retail:approve) + إقرار واضح من المستخدم.
+        allow_over_limit = bool(request.data.get("allow_over_limit"))
+        if allow_over_limit and not user_has_permission(
+                request.user, invoice.company, "retail", "approve"):
+            return Response(
+                {"detail": "تجاوز حد الائتمان يحتاج صلاحية اعتماد المبيعات."},
+                status=status.HTTP_403_FORBIDDEN)
         try:
-            post_sales_invoice(invoice, created_by=request.user)
+            post_sales_invoice(invoice, created_by=request.user,
+                               allow_over_limit=allow_over_limit)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(invoice).data)

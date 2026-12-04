@@ -9,12 +9,14 @@ import {
   type Branch,
   type Invoice,
   type Partner,
+  type PaymentTerm,
   type Product,
   type TreasuryAccount,
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, PaymentStatusBadge, useLoad } from "../components/ui";
+import { PrintPreview } from "../components/PrintPreview";
 
 interface DraftLine {
   product: string;
@@ -65,6 +67,9 @@ export default function InvoicesPage() {
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [historyById, setHistoryById] = useState<Record<number, AuditLogEntry[]>>({});
   const [rejectReason, setRejectReason] = useState("");
+  const [printInvoice, setPrintInvoice] = useState<Invoice | null>(null);
+  // فاتورة رفض ترحيلها لتجاوز حد الائتمان — يظهر زر التجاوز الصريح.
+  const [overLimitId, setOverLimitId] = useState<number | null>(null);
 
   const [customer, setCustomer] = useState("");
   const [branch, setBranch] = useState("");
@@ -94,6 +99,16 @@ export default function InvoicesPage() {
   const treasury = useLoad<TreasuryAccount[]>(
     () => apiGet<TreasuryAccount[]>(`/treasury/accounts/?company=${companyId}`),
     [companyId],
+  );
+  const paymentTerms = useLoad<PaymentTerm[]>(
+    () => apiGet<PaymentTerm[]>(`/partners/payment-terms/?company=${companyId}`),
+    [companyId],
+  );
+  const selectedCustomer = (customers.data ?? []).find(
+    (c) => String(c.id) === customer,
+  );
+  const selectedTerm = (paymentTerms.data ?? []).find(
+    (t) => t.id === selectedCustomer?.payment_term,
   );
 
   const total = lines.reduce((s, l) => s + l.quantity * l.price, 0);
@@ -150,8 +165,28 @@ export default function InvoicesPage() {
   const act = async (inv: Invoice, action: "post" | "reverse" | "submit" | "approve") => {
     setBusyId(inv.id);
     setRowError(null);
+    setOverLimitId(null);
     try {
       await apiPostNoBody(`/retail/invoices/${inv.id}/${action}/`);
+      await refresh();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "تعذّر تنفيذ الإجراء";
+      setRowError(msg);
+      // الرفض بسبب حد الائتمان: أظهر زر التجاوز الصريح (للمعتمِد فقط).
+      if (action === "post" && msg.includes("حد الائتمان")) {
+        setOverLimitId(inv.id);
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const actOverrideLimit = async (inv: Invoice) => {
+    setBusyId(inv.id);
+    setRowError(null);
+    try {
+      await apiPost(`/retail/invoices/${inv.id}/post/`, { allow_over_limit: true });
+      setOverLimitId(null);
       await refresh();
     } catch (err) {
       setRowError(err instanceof Error ? err.message : "تعذّر تنفيذ الإجراء");
@@ -242,6 +277,23 @@ export default function InvoicesPage() {
                 ))}
               </select>
             </label>
+            {selectedCustomer && (
+              <div className="muted small" style={{ gridColumn: "1 / -1" }}>
+                خصم العميل:{" "}
+                {Number(selectedCustomer.discount_percent ?? 0) > 0
+                  ? `${selectedCustomer.discount_percent}% يُطبَّق تلقائيًا على الفاتورة`
+                  : Number(selectedCustomer.discount_fixed ?? 0) > 0
+                    ? `${fmtMoney(selectedCustomer.discount_fixed ?? 0)} يُطبَّق تلقائيًا على الفاتورة`
+                    : "لا يوجد"}
+                {" — "}شرط السداد: {selectedTerm ? `${selectedTerm.name} (${selectedTerm.days} يوم)` : "نقدي"}
+                {selectedCustomer.credit_limit != null && Number(selectedCustomer.credit_limit) > 0 && (
+                  <>
+                    {" — "}حد الائتمان: {fmtMoney(selectedCustomer.credit_limit)}
+                    {" — "}المستحق الحالي: {fmtMoney(selectedCustomer.outstanding ?? 0)}
+                  </>
+                )}
+              </div>
+            )}
             <label className="field">
               <span>حساب الخزينة / البنك</span>
               <select value={treasuryAccount} onChange={(e) => setTreasuryAccount(e.target.value)}>
@@ -444,6 +496,22 @@ export default function InvoicesPage() {
                           >
                             {expandedId === inv.id ? "إخفاء التفاصيل" : "التفاصيل"}
                           </button>
+                          <button
+                            className="btn btn-sm btn-outline-secondary"
+                            onClick={() => setPrintInvoice(inv)}
+                          >
+                            طباعة
+                          </button>
+                          {overLimitId === inv.id && canApprove && (
+                            <button
+                              className="btn btn-sm btn-outline-danger"
+                              disabled={busyId === inv.id}
+                              onClick={() => void actOverrideLimit(inv)}
+                              title="تجاوز حد الائتمان صراحةً — يُسجَّل في سجل التدقيق"
+                            >
+                              تجاوز الحد والترحيل
+                            </button>
+                          )}
                         </td>
                       )}
                     </tr>
@@ -457,6 +525,10 @@ export default function InvoicesPage() {
                                 ? ` — اعتمدها: ${inv.approved_by_name}${
                                     inv.approved_at ? ` (${inv.approved_at})` : ""
                                   }`
+                                : ""}
+                              {inv.due_date ? ` — تاريخ الاستحقاق: ${inv.due_date}` : ""}
+                              {inv.discount_total != null && Number(inv.discount_total) > 0
+                                ? ` — الخصم: ${fmtMoney(inv.discount_total)}`
                                 : ""}
                             </p>
                             {inv.status === "REJECTED" && inv.rejection_reason && (
@@ -544,6 +616,48 @@ export default function InvoicesPage() {
           </div>
         )}
       </Card>
+      {printInvoice && (
+        <PrintPreview
+          docType="sales_invoice"
+          title={`فاتورة بيع رقم ${printInvoice.number ?? printInvoice.id}`}
+          companyName={typeof user?.company === "object" ? user.company?.name : ""}
+          meta={[
+            { label: "التاريخ", value: printInvoice.invoice_date },
+            { label: "العميل", value: printInvoice.customer_name ?? "—" },
+            { label: "طريقة الدفع", value: printInvoice.payment_method ?? "—" },
+            { label: "تاريخ الاستحقاق", value: printInvoice.due_date ?? "—" },
+            { label: "الحالة", value: STATUS_LABELS[printInvoice.status ?? ""] ?? printInvoice.status ?? "—" },
+          ]}
+          totals={[
+            { label: "الإجمالي الفرعي", value: fmtMoney(printInvoice.subtotal ?? printInvoice.total) },
+            { label: "الخصم", value: fmtMoney(printInvoice.discount_total ?? 0) },
+            { label: "الضريبة", value: fmtMoney(printInvoice.tax_total ?? 0) },
+            { label: "الإجمالي", value: fmtMoney(printInvoice.total), strong: true },
+          ]}
+          onClose={() => setPrintInvoice(null)}
+        >
+          <table>
+            <thead>
+              <tr>
+                <th>المنتج</th>
+                <th>الكمية</th>
+                <th>السعر</th>
+                <th>الإجمالي</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(printInvoice.lines ?? []).map((line, i) => (
+                <tr key={i}>
+                  <td>{line.product_name ?? line.product ?? "—"}</td>
+                  <td>{line.quantity}</td>
+                  <td>{fmtMoney(line.price)}</td>
+                  <td>{fmtMoney(line.quantity * line.price)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </PrintPreview>
+      )}
     </div>
   );
 }

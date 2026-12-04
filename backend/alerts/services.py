@@ -1,0 +1,270 @@
+"""مركز التنبيهات — يُحسب عند القراءة من البيانات الموجودة فقط.
+
+لا مهام خلفية ولا بريد: كل تنبيه يُشتق من حالة مستند موجود (مستحق
+متأخر، عهدة مفتوحة، شيك مستحق، التزام مرتبات، إقرار ضريبي، تأمين
+منتهٍ، عميل تجاوز حد الائتمان). كل تنبيه يحمل رابط صفحة المصدر.
+"""
+import calendar
+import datetime
+from decimal import Decimal
+
+from django.utils import timezone
+
+DUE_SOON_DAYS = 7
+INSURANCE_SOON_DAYS = 30
+CREDIT_NEAR_RATIO = Decimal("0.90")
+
+
+def _alert(kind, severity, title, detail, link, amount=None):
+    return {
+        "kind": kind,
+        "severity": severity,  # danger / warning / info
+        "title": title,
+        "detail": detail,
+        "link": link,
+        "amount": str(amount) if amount is not None else None,
+    }
+
+
+# ---------------------------------------------------------------- التقويم الضريبي
+def _periods_for_setting(setting, today):
+    """فترات التقويم الضريبي المنتهية (غير الحالية) في آخر 6 أشهر.
+
+    يعيد قائمة {period_key, period_start, period_end, due_date}.
+    """
+    periods = []
+    due_day = min(max(setting.due_day, 1), 28)
+    if setting.frequency == "monthly":
+        # آخر 6 أشهر مكتملة (الشهر الحالي لم ينتهِ بعد).
+        year, month = today.year, today.month
+        for _ in range(6):
+            month -= 1
+            if month == 0:
+                month, year = 12, year - 1
+            start = datetime.date(year, month, 1)
+            end = datetime.date(year, month, calendar.monthrange(year, month)[1])
+            due_year, due_month = (year + 1, 1) if month == 12 else (year, month + 1)
+            due = datetime.date(due_year, due_month, due_day)
+            periods.append({
+                "period_key": f"{year}-{month:02d}",
+                "period_start": start, "period_end": end, "due_date": due,
+            })
+    elif setting.frequency == "quarterly":
+        # آخر ربعين مكتملين.
+        quarter = (today.month - 1) // 3  # الربع الحالي (0..3)
+        year = today.year
+        for _ in range(2):
+            quarter -= 1
+            if quarter < 0:
+                quarter, year = 3, year - 1
+            start_month = quarter * 3 + 1
+            start = datetime.date(year, start_month, 1)
+            end_month = start_month + 2
+            end = datetime.date(year, end_month,
+                                calendar.monthrange(year, end_month)[1])
+            due_year, due_month = (year + 1, 1) if end_month == 12 else (year, end_month + 1)
+            due = datetime.date(due_year, due_month, due_day)
+            periods.append({
+                "period_key": f"{year}-Q{quarter + 1}",
+                "period_start": start, "period_end": end, "due_date": due,
+            })
+    else:  # annual — السنة السابقة، مستحق في يناير من السنة الحالية.
+        year = today.year - 1
+        periods.append({
+            "period_key": f"{year}",
+            "period_start": datetime.date(year, 1, 1),
+            "period_end": datetime.date(year, 12, 31),
+            "due_date": datetime.date(today.year, 1, due_day),
+        })
+    return periods
+
+
+def tax_due_periods(company, today=None):
+    """فترات الإقرار غير المقدَّمة مع حالة كل منها (overdue/due_soon/ok)."""
+    from .models import TaxFilingRecord, TaxFilingSetting
+
+    today = today or timezone.now().date()
+    setting, _ = TaxFilingSetting.objects.get_or_create(company=company)
+    if not setting.enabled:
+        return {"setting": setting, "periods": []}
+    filed_keys = set(
+        TaxFilingRecord.objects.filter(company=company)
+        .values_list("period_key", flat=True))
+    out = []
+    # لا تنبيه عن فترات سابقة لإنشاء الشركة (لا إقرارات مستحقة قبلها).
+    created_month_start = None
+    if company.created_at is not None:
+        created = company.created_at
+        if hasattr(created, "date"):
+            created = created.date()
+        created_month_start = created.replace(day=1)
+    for p in _periods_for_setting(setting, today):
+        if (created_month_start is not None
+                and p["period_start"] < created_month_start):
+            continue
+        if p["period_key"] in filed_keys:
+            continue
+        due = p["due_date"]
+        if due < today:
+            status = "overdue"
+        elif due <= today + datetime.timedelta(days=DUE_SOON_DAYS):
+            status = "due_soon"
+        else:
+            status = "ok"
+        out.append({**p, "status": status,
+                    "label_ar": _period_label(p["period_key"], setting),
+                    "filed": False,
+                    "period_start": str(p["period_start"]),
+                    "period_end": str(p["period_end"]),
+                    "due_date": str(due)})
+    return {"setting": setting, "periods": out}
+
+
+def _period_label(period_key: str, setting) -> str:
+    """اسم عربي للفترة: «نوفمبر 2026» / «الربع 4 من 2026» / «2026»."""
+    months = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
+              "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"]
+    if setting.frequency == "quarterly" and "-Q" in period_key:
+        year, quarter = period_key.split("-Q")
+        return f"الربع {quarter} من {year}"
+    if setting.frequency == "annual" or "-" not in period_key:
+        return period_key
+    year, month = period_key.split("-")
+    return f"{months[int(month) - 1]} {year}"
+
+
+# ---------------------------------------------------------------- تجميع التنبيهات
+def collect_alerts(company, today=None):
+    """كل التنبيهات المفتوحة للشركة، مرتبة: خطر ثم تحذير ثم معلومة."""
+    from accruals.models import Accrual
+    from assets.models import Asset
+    from cheques.models import Cheque
+    from custody.models import Custody
+    from hr.services import available_liability_balance
+    from partners.models import Customer
+    from retail.services import customer_outstanding
+
+    today = today or timezone.now().date()
+    soon = today + datetime.timedelta(days=DUE_SOON_DAYS)
+    alerts = []
+
+    # 1) مصروفات مستحقة متأخرة أو قريبة الاستحقاق.
+    overdue_accruals = Accrual.objects.filter(
+        company=company, status__in=(Accrual.Status.OPEN,
+                                     Accrual.Status.PARTIALLY_PAID),
+        due_date__lt=today)
+    for acc in overdue_accruals:
+        alerts.append(_alert(
+            "accrual_overdue", "danger",
+            f"مصروف مستحق متأخر: {acc.description}",
+            f"مستحق منذ {acc.due_date} — المتبقي {acc.remaining_balance}",
+            "/accruals", acc.remaining_balance))
+    due_accruals = Accrual.objects.filter(
+        company=company, status__in=(Accrual.Status.OPEN,
+                                     Accrual.Status.PARTIALLY_PAID),
+        due_date__gte=today, due_date__lte=soon)
+    for acc in due_accruals:
+        alerts.append(_alert(
+            "accrual_due_soon", "warning",
+            f"مصروف مستحق قريب: {acc.description}",
+            f"يستحق في {acc.due_date} — المتبقي {acc.remaining_balance}",
+            "/accruals", acc.remaining_balance))
+
+    # 2) عهد مفتوحة (تحذير إن تجاوزت 30 يومًا).
+    for cust in Custody.objects.filter(
+            company=company, status__in=(Custody.Status.OPEN,
+                                         Custody.Status.PARTIALLY_SETTLED)):
+        remaining = cust.remaining_balance
+        if remaining <= 0:
+            continue
+        age = (today - cust.issue_date).days
+        alerts.append(_alert(
+            "custody_open", "warning" if age > 30 else "info",
+            f"عهدة مفتوحة: {cust.employee.full_name_ar}",
+            f"المتبقي {remaining} — منذ {cust.issue_date} ({age} يومًا)",
+            "/custody", remaining))
+
+    # 3) شيكات مستحقة خلال 7 أيام أو متأخرة.
+    for ch in Cheque.objects.filter(
+            company=company,
+            status__in=(Cheque.Status.PENDING, Cheque.Status.DUE)):
+        if ch.due_date < today:
+            alerts.append(_alert(
+                "cheque_overdue", "danger",
+                f"شيك متأخر: {ch.cheque_number}",
+                f"مستحق منذ {ch.due_date} — {ch.amount}",
+                "/cheques", ch.amount))
+        elif ch.due_date <= soon:
+            alerts.append(_alert(
+                "cheque_due_soon", "warning",
+                f"شيك يستحق قريبًا: {ch.cheque_number}",
+                f"يستحق في {ch.due_date} — {ch.amount}",
+                "/cheques", ch.amount))
+
+    # 4) التزام مرتبات غير مسدد.
+    liability = available_liability_balance(company)
+    if liability > 0:
+        alerts.append(_alert(
+            "payroll_liability", "warning",
+            "التزام مرتبات غير مسدد",
+            f"رصيد مستحقات المرتبات (2200): {liability}",
+            "/hr/settlements", liability))
+
+    # 5) إقرارات ضريبية متأخرة أو قريبة.
+    tax = tax_due_periods(company, today)
+    for p in tax["periods"]:
+        if p["status"] == "overdue":
+            alerts.append(_alert(
+                "tax_filing_overdue", "danger",
+                f"إقرار ضريبي متأخر: {p['period_key']}",
+                f"كان مستحقًا في {p['due_date']} — قدّمه من صفحة التنبيهات",
+                "/alerts"))
+        elif p["status"] == "due_soon":
+            alerts.append(_alert(
+                "tax_filing_due_soon", "warning",
+                f"إقرار ضريبي قريب: {p['period_key']}",
+                f"يستحق في {p['due_date']}",
+                "/alerts"))
+
+    # 6) تأمين أصول ينتهي خلال 30 يومًا أو منتهٍ.
+    insurance_soon = today + datetime.timedelta(days=INSURANCE_SOON_DAYS)
+    for asset in Asset.objects.filter(
+            company=company, status=Asset.Status.ACTIVE,
+            insurance_expiry__isnull=False,
+            insurance_expiry__lte=insurance_soon):
+        expired = asset.insurance_expiry < today
+        alerts.append(_alert(
+            "insurance_expiry", "danger" if expired else "warning",
+            f"تأمين أصل {'منتهٍ' if expired else 'ينتهي قريبًا'}: {asset.name_ar}",
+            f"بوليصة {asset.insurance_policy_no or '—'} — تنتهي {asset.insurance_expiry}",
+            "/assets/register"))
+
+    # 7) عملاء تجاوزوا حد الائتمان أو اقتربوا منه.
+    for customer in Customer.objects.filter(
+            company=company, is_active=True, credit_limit__gt=0):
+        outstanding = customer_outstanding(company, customer)
+        if outstanding >= customer.credit_limit:
+            alerts.append(_alert(
+                "credit_limit_over", "danger",
+                f"عميل تجاوز حد الائتمان: {customer.name}",
+                f"المستحق {outstanding} — الحد {customer.credit_limit}",
+                "/partners", outstanding))
+        elif outstanding >= customer.credit_limit * CREDIT_NEAR_RATIO:
+            alerts.append(_alert(
+                "credit_limit_near", "warning",
+                f"عميل اقترب من حد الائتمان: {customer.name}",
+                f"المستحق {outstanding} — الحد {customer.credit_limit}",
+                "/partners", outstanding))
+
+    order = {"danger": 0, "warning": 1, "info": 2}
+    alerts.sort(key=lambda a: order[a["severity"]])
+    return {
+        "as_of": str(today),
+        "total": len(alerts),
+        "counts": {
+            "danger": sum(1 for a in alerts if a["severity"] == "danger"),
+            "warning": sum(1 for a in alerts if a["severity"] == "warning"),
+            "info": sum(1 for a in alerts if a["severity"] == "info"),
+        },
+        "alerts": alerts,
+    }

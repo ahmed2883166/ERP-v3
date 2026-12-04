@@ -49,6 +49,12 @@ export default function RegisterPage() {
   const [cost, setCost] = useState("");
   const [salvage, setSalvage] = useState("0");
   const [life, setLife] = useState("60");
+  const [method, setMethod] = useState("STRAIGHT_LINE");
+  const [decliningRate, setDecliningRate] = useState("200");
+  const [totalUnits, setTotalUnits] = useState("");
+  const [insuranceCompany, setInsuranceCompany] = useState("");
+  const [insurancePolicy, setInsurancePolicy] = useState("");
+  const [insuranceExpiry, setInsuranceExpiry] = useState("");
   const [location, setLocation] = useState("");
   const [custodian, setCustodian] = useState("");
 
@@ -57,6 +63,14 @@ export default function RegisterPage() {
   const [acqSupplier, setAcqSupplier] = useState("");
   const [acqAmount, setAcqAmount] = useState("");
   const [acqInvoiceDate, setAcqInvoiceDate] = useState(today());
+
+  // انخفاض قيمة / إعادة تقييم / إنتاج
+  const [impairAmount, setImpairAmount] = useState("");
+  const [impairDate, setImpairDate] = useState(today());
+  const [revalueAmount, setRevalueAmount] = useState("");
+  const [revalueDate, setRevalueDate] = useState(today());
+  const [prodUnits, setProdUnits] = useState("");
+  const [prodDate, setProdDate] = useState(today());
 
   // استبعاد / استبدال
   const [disposalDate, setDisposalDate] = useState(today());
@@ -122,6 +136,12 @@ export default function RegisterPage() {
         original_cost: Number(cost),
         salvage_value: Number(salvage || "0"),
         useful_life_months: Number(life),
+        depreciation_method: method,
+        declining_rate: method === "DECLINING_BALANCE" ? Number(decliningRate || "200") : undefined,
+        total_units: method === "UNITS_OF_PRODUCTION" && totalUnits ? Number(totalUnits) : null,
+        insurance_company: insuranceCompany || "",
+        insurance_policy_no: insurancePolicy || "",
+        insurance_expiry: insuranceExpiry || null,
         location,
         custodian,
       });
@@ -202,6 +222,38 @@ export default function RegisterPage() {
             <label>
               العمر الإنتاجي (شهر)
               <input type="number" min="1" value={life} onChange={(e) => setLife(e.target.value)} required />
+            </label>
+            <label>
+              طريقة الإهلاك
+              <select value={method} onChange={(e) => setMethod(e.target.value)}>
+                <option value="STRAIGHT_LINE">قسط ثابت</option>
+                <option value="DECLINING_BALANCE">متناقص</option>
+                <option value="UNITS_OF_PRODUCTION">وحدات الإنتاج</option>
+              </select>
+            </label>
+            {method === "DECLINING_BALANCE" && (
+              <label>
+                نسبة المتناقص % (200 = ضعف القسط الثابت)
+                <input type="number" min="1" max="1000" value={decliningRate} onChange={(e) => setDecliningRate(e.target.value)} />
+              </label>
+            )}
+            {method === "UNITS_OF_PRODUCTION" && (
+              <label>
+                إجمالي الوحدات المتوقعة
+                <input type="number" min="1" step="0.01" value={totalUnits} onChange={(e) => setTotalUnits(e.target.value)} placeholder="مثال: 100000 كم" />
+              </label>
+            )}
+            <label>
+              شركة التأمين
+              <input value={insuranceCompany} onChange={(e) => setInsuranceCompany(e.target.value)} />
+            </label>
+            <label>
+              رقم وثيقة التأمين
+              <input value={insurancePolicy} onChange={(e) => setInsurancePolicy(e.target.value)} />
+            </label>
+            <label>
+              انتهاء التأمين
+              <input type="date" value={insuranceExpiry} onChange={(e) => setInsuranceExpiry(e.target.value)} />
             </label>
             <label>
               الموقع
@@ -519,6 +571,15 @@ export default function RegisterPage() {
           ) : schedule.data ? (
             <div>
               <h3>جدول الإهلاك</h3>
+              <p className="muted">
+                الطريقة:{" "}
+                {selected.depreciation_method === "DECLINING_BALANCE"
+                  ? `متناقص (${selected.declining_rate ?? 200}%)`
+                  : selected.depreciation_method === "UNITS_OF_PRODUCTION"
+                    ? `وحدات الإنتاج (قسط الوحدة = القسط الشهري المعروض)`
+                    : "قسط ثابت"}
+                {selected.insurance_expiry ? ` — انتهاء التأمين: ${selected.insurance_expiry}` : ""}
+              </p>
               <div className="table-wrap">
                 <table className="table">
                   <thead>
@@ -545,8 +606,264 @@ export default function RegisterPage() {
               </div>
             </div>
           ) : null}
+
+          {canPost && selected.is_acquired && selected.status === "ACTIVE" && (
+            <div className="form-grid">
+              <h3>انخفاض قيمة (اضمحلال)</h3>
+              <p className="muted">
+                قيد: مدين مصروف الإهلاك / دائن مجمع الإهلاك — يخفض القيمة
+                الدفترية دون تغيير التكلفة.
+              </p>
+              <label>
+                مبلغ الانخفاض
+                <input type="number" min="0" step="0.01" value={impairAmount} onChange={(e) => setImpairAmount(e.target.value)} />
+              </label>
+              <label>
+                التاريخ
+                <input type="date" value={impairDate} onChange={(e) => setImpairDate(e.target.value)} />
+              </label>
+              <button
+                className="btn btn-outline-danger"
+                disabled={!impairAmount}
+                onClick={() =>
+                  runAction(
+                    () =>
+                      assetsApi.assets.impair(selected.id, {
+                        amount: Number(impairAmount),
+                        event_date: impairDate,
+                      }),
+                    "تم تسجيل انخفاض القيمة وترحيل قيده.",
+                  )
+                }
+              >
+                تسجيل الانخفاض
+              </button>
+
+              <h3>إعادة تقييم</h3>
+              <p className="muted">
+                الزيادة: مدين الأصل / دائن احتياطي إعادة التقييم (3210).
+                النقص: من الاحتياطي أولًا ثم مصروف الإهلاك.
+              </p>
+              <label>
+                القيمة الدفترية الجديدة
+                <input type="number" min="0" step="0.01" value={revalueAmount} onChange={(e) => setRevalueAmount(e.target.value)} />
+              </label>
+              <label>
+                التاريخ
+                <input type="date" value={revalueDate} onChange={(e) => setRevalueDate(e.target.value)} />
+              </label>
+              <button
+                className="btn btn-primary"
+                disabled={!revalueAmount}
+                onClick={() =>
+                  runAction(
+                    () =>
+                      assetsApi.assets.revalue(selected.id, {
+                        new_book_value: Number(revalueAmount),
+                        event_date: revalueDate,
+                      }),
+                    "تمت إعادة التقييم وترحيل قيدها.",
+                  )
+                }
+              >
+                إعادة التقييم
+              </button>
+
+              {selected.depreciation_method === "UNITS_OF_PRODUCTION" && (
+                <>
+                  <h3>تسجيل إنتاج</h3>
+                  <p className="muted">
+                    الإنتاج الفعلي يجمعه الإهلاك الشهري ويحسب قسطه من قسط
+                    الوحدة الواحدة.
+                  </p>
+                  <label>
+                    الوحدات المنتَجة
+                    <input type="number" min="0" step="0.01" value={prodUnits} onChange={(e) => setProdUnits(e.target.value)} />
+                  </label>
+                  <label>
+                    التاريخ
+                    <input type="date" value={prodDate} onChange={(e) => setProdDate(e.target.value)} />
+                  </label>
+                  <button
+                    className="btn btn-primary"
+                    disabled={!prodUnits}
+                    onClick={() =>
+                      runAction(
+                        () =>
+                          assetsApi.assets.recordProduction(selected.id, {
+                            units: Number(prodUnits),
+                            production_date: prodDate,
+                          }),
+                        "تم تسجيل الإنتاج.",
+                      )
+                    }
+                  >
+                    تسجيل الإنتاج
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </Card>
       )}
+
+      <AssetCountCard companyId={companyId ?? 0} canPost={canPost} />
     </div>
+  );
+}
+
+function AssetCountCard({ companyId, canPost }: { companyId: number; canPost: boolean }) {
+  const [reloadKey, setReloadKey] = useState(0);
+  const counts = useLoad(
+    () => assetsApi.counts.list(companyId),
+    [companyId, reloadKey],
+  );
+  const [countDate, setCountDate] = useState(today());
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [openId, setOpenId] = useState<number | null>(null);
+
+  const createCount = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      const c = await assetsApi.counts.create({ count_date: countDate });
+      setOpenId(c.id);
+      setReloadKey((k) => k + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر إنشاء الجرد");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const mark = async (countId: number, lineId: number, found: boolean) => {
+    setError(null);
+    try {
+      await assetsApi.counts.markLine(countId, lineId, { found });
+      setReloadKey((k) => k + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر التحديث");
+    }
+  };
+
+  const complete = async (countId: number) => {
+    setError(null);
+    setBusy(true);
+    try {
+      await assetsApi.counts.complete(countId);
+      setReloadKey((k) => k + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر إتمام الجرد");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const open = (counts.data ?? []).find((c) => c.id === openId) ?? null;
+
+  return (
+    <Card title="الجرد الفعلي للأصول">
+      <p className="muted">
+        الجرد تقرير فقط: يُقارن السجل بالموجود الفعلي ويُظهر المفقود — لا
+        يغيّر السجل ولا يرحّل قيودًا. الأصل المفقود يُستبعد يدويًا من بطاقته.
+      </p>
+      <ErrorBox message={error} />
+      {canPost && (
+        <div className="form-grid">
+          <label>
+            تاريخ الجرد
+            <input type="date" value={countDate} onChange={(e) => setCountDate(e.target.value)} />
+          </label>
+          <div className="form-actions">
+            <button className="btn btn-primary" type="button" disabled={busy} onClick={() => void createCount()}>
+              إنشاء جرد جديد
+            </button>
+          </div>
+        </div>
+      )}
+      {counts.loading ? (
+        <Loading />
+      ) : counts.error ? (
+        <ErrorBox message={counts.error} />
+      ) : (counts.data ?? []).length === 0 ? (
+        <p className="muted">لا توجد جردات بعد.</p>
+      ) : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>التاريخ</th>
+                <th>الحالة</th>
+                <th>الإجمالي</th>
+                <th>المفقود</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {(counts.data ?? []).map((c) => (
+                <tr key={c.id}>
+                  <td>{c.count_date}</td>
+                  <td>{c.status === "COMPLETED" ? "مكتمل" : "مسودة"}</td>
+                  <td>{c.lines.length}</td>
+                  <td>{c.missing_count ?? c.lines.filter((l) => !l.found).length}</td>
+                  <td>
+                    <button
+                      className="btn btn-sm btn-outline-secondary"
+                      onClick={() => setOpenId(openId === c.id ? null : c.id)}
+                    >
+                      {openId === c.id ? "إخفاء الأسطر" : "الأسطر"}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {open && (
+        <div style={{ marginTop: "1rem" }}>
+          <h3 className="card-subtitle">أسطر الجرد — {open.count_date}</h3>
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الكود</th>
+                  <th>الأصل</th>
+                  <th>موجود؟</th>
+                  {open.status === "DRAFT" && <th></th>}
+                </tr>
+              </thead>
+              <tbody>
+                {open.lines.map((line) => (
+                  <tr key={line.id}>
+                    <td>{line.asset_code}</td>
+                    <td>{line.asset_name}</td>
+                    <td>{line.found ? "نعم" : "مفقود"}</td>
+                    {open.status === "DRAFT" && (
+                      <td>
+                        <button
+                          className="btn btn-sm btn-outline-secondary"
+                          onClick={() => void mark(open.id, line.id, !line.found)}
+                        >
+                          {line.found ? "تعليم كمفقود" : "تعليم كموجود"}
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {open.status === "DRAFT" && canPost && (
+            <div className="form-actions">
+              <button className="btn btn-primary" type="button" disabled={busy} onClick={() => void complete(open.id)}>
+                إتمام الجرد
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </Card>
   );
 }

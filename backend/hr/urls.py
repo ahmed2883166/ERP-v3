@@ -2,12 +2,14 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from .views import (
-    AttendanceViewSet, DepartmentViewSet, EmployeeComponentViewSet,
-    EmployeeContractViewSet, EmployeeLoanViewSet,
+    AttendanceViewSet, DepartmentViewSet, EmployeeBonusViewSet,
+    EmployeeComponentViewSet, EmployeeContractViewSet,
+    EmployeeDisciplinaryViewSet, EmployeeLoanViewSet,
     EmployeeSalaryHistoryViewSet, EmployeeViewSet, JobGradeViewSet,
-    JobPositionViewSet, LeaveRequestViewSet, PayrollComponentViewSet,
-    PayrollCycleViewSet, PayrollLiabilitySettlementViewSet,
-    PayrollRuleSetViewSet, TaxTableVersionViewSet, TaxTableViewSet,
+    JobPositionViewSet, LeavePolicyView, LeaveRequestViewSet,
+    PayrollComponentViewSet, PayrollCycleViewSet,
+    PayrollLiabilitySettlementViewSet, PayrollRuleSetViewSet,
+    TaxTableVersionViewSet, TaxTableViewSet,
 )
 
 router = DefaultRouter()
@@ -22,6 +24,8 @@ router.register("employee-components", EmployeeComponentViewSet)
 router.register("attendance", AttendanceViewSet)
 router.register("leave-requests", LeaveRequestViewSet)
 router.register("employee-loans", EmployeeLoanViewSet)
+router.register("employee-bonuses", EmployeeBonusViewSet)
+router.register("employee-disciplinary", EmployeeDisciplinaryViewSet)
 router.register("tax-tables", TaxTableViewSet)
 router.register("tax-table-versions", TaxTableVersionViewSet)
 router.register("payroll-rule-sets", PayrollRuleSetViewSet)
@@ -30,4 +34,5 @@ router.register("payroll-liability-settlements", PayrollLiabilitySettlementViewS
 
 urlpatterns = [
     path("", include(router.urls)),
+    path("leave-policy/", LeavePolicyView.as_view(), name="hr-leave-policy"),
 ]

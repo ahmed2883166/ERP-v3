@@ -24,6 +24,7 @@ from accounting.models import JournalEntry
 from accounting.services import (
     EFFECTIVE_STATUSES, get_or_create_account, post_journal, reverse_journal,
 )
+from audit.services import log_action
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
@@ -201,9 +202,12 @@ def _rule_configuration_for(cycle, employee):
         if isinstance(rule_set.configuration, dict) else {}
     )
     if cycle.company.country == "SA":
-        # GOSI: سعودي وغير سعودي بنسب مختلفة حسب جنسية الموظف.
+        # GOSI: سعودي وغير سعودي بنسب مختلفة حسب جنسية الموظف، والشريحة
+        # المتصاعدة للنظام الجديد حسب تاريخ نهاية الدورة.
         configuration["insurance"] = pack_insurance_config(
-            "SA", is_saudi_national=employee.is_saudi_national
+            "SA", is_saudi_national=employee.is_saudi_national,
+            on_date=cycle.period_end,
+            is_new_law=getattr(employee, "is_gosi_new_law", False),
         )
         configuration["tax"] = None
     else:
@@ -643,6 +647,9 @@ def send_cycle_to_review(cycle_id, actor=None):
     cycle.reviewed_by = actor
     cycle.reviewed_at = timezone.now()
     cycle.save(update_fields=("status", "reviewed_by", "reviewed_at", "updated_at"))
+    log_action(user=actor, company=cycle.company, action="submit",
+               resource_type="payroll_cycle", object_id=cycle.pk,
+               label=f"دورة {cycle.pk}", details={"status": "REVIEW"})
     return cycle
 
 
@@ -660,6 +667,9 @@ def approve_cycle(cycle_id, actor=None):
     cycle.approved_by = actor
     cycle.approved_at = timezone.now()
     cycle.save(update_fields=("status", "approved_by", "approved_at", "updated_at"))
+    log_action(user=actor, company=cycle.company, action="approve",
+               resource_type="payroll_cycle", object_id=cycle.pk,
+               label=f"دورة {cycle.pk}")
     return cycle
 
 
@@ -833,6 +843,9 @@ def post_payroll_cycle(cycle_id, actor=None):
     cycle.posted_by = actor
     cycle.posted_at = timezone.now()
     cycle.save(update_fields=("journal_entry", "status", "posted_by", "posted_at", "updated_at"))
+    log_action(user=actor, company=cycle.company, action="post",
+               resource_type="payroll_cycle", object_id=cycle.pk,
+               label=f"دورة {cycle.pk}")
     return {"cycle_id": cycle.pk, "status": cycle.status, "postings": posted}
 
 
@@ -936,6 +949,10 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None):
     cycle.paid_by = actor
     cycle.paid_at = timezone.now()
     cycle.save(update_fields=("status", "paid_by", "paid_at", "updated_at"))
+    log_action(user=actor, company=cycle.company, action="post",
+               resource_type="payroll_cycle", object_id=cycle.pk,
+               label=f"دورة {cycle.pk} — صرف",
+               details={"payments": len(paid)})
     return {"cycle_id": cycle.pk, "status": cycle.status, "payments": paid}
 
 
@@ -1015,6 +1032,9 @@ def reverse_payroll_payment(cycle_id, actor=None):
         })
     cycle.status = PayrollCycle.Status.POSTED
     cycle.save(update_fields=("status", "updated_at"))
+    log_action(user=actor, company=cycle.company, action="reverse",
+               resource_type="payroll_cycle", object_id=cycle.pk,
+               label=f"دورة {cycle.pk} — عكس الصرف")
     return {
         "cycle_id": cycle.pk, "status": cycle.status,
         "reversals": reversed_items,
@@ -1051,6 +1071,9 @@ def reverse_payroll_posting(cycle_id, actor=None):
     cycle.save(update_fields=(
         "journal_entry", "status", "posted_by", "posted_at", "updated_at"
     ))
+    log_action(user=actor, company=cycle.company, action="reverse",
+               resource_type="payroll_cycle", object_id=cycle.pk,
+               label=f"دورة {cycle.pk} — عكس الترحيل")
     return {
         "cycle_id": cycle.pk, "status": cycle.status,
         "reversals": reversed_items,
@@ -1114,6 +1137,10 @@ def settle_payroll_liability(*, company, treasury_account, amount,
         description=description or "تسوية التزام مرتبات",
         treasury_transaction=txn,
     )
+    log_action(user=created_by, company=company, action="post",
+               resource_type="payroll_settlement", object_id=settlement.pk,
+               label=f"تسوية {settlement.pk}",
+               details={"amount": str(amount)})
     return settlement
 
 
@@ -1144,6 +1171,9 @@ def reverse_liability_settlement(settlement_id, actor=None):
     settlement.reversal_transaction = counter
     settlement.status = PayrollLiabilitySettlement.Status.REVERSED
     settlement.save(update_fields=("reversal_transaction", "status"))
+    log_action(user=actor, company=settlement.company, action="reverse",
+               resource_type="payroll_settlement", object_id=settlement.pk,
+               label=f"تسوية {settlement.pk}")
     return settlement
 
 
@@ -1336,3 +1366,90 @@ def disburse_loan(loan, treasury_account, actor=None):
         else:
             due = due.replace(month=due.month + 1)
     return txn, created
+
+
+# ------------------------------------------------------- رصيد الإجازات ونهاية الخدمة
+def leave_policy_for(company):
+    """سياسة الإجازات للشركة (تُنشأ بالافتراضيات عند الحاجة)."""
+    from .models import LeavePolicy
+
+    policy, _ = LeavePolicy.objects.get_or_create(company=company)
+    return policy
+
+
+def leave_balance(employee, year=None):
+    """رصيد إجازات الموظف في سنة: الاستحقاق − المعتمد، لكل نوع.
+
+    المعتمد = مجموع أيام طلبات الإجازة المعتمدة في السنة (حسب النوع).
+    الطلبات قيد المراجعة والمرفوضة لا تُخصم.
+    """
+    from .models import LeavePolicy, LeaveRequest
+
+    year = year or date.today().year
+    policy = leave_policy_for(employee.company)
+    used = {
+        row["kind"]: row["total"] or Decimal("0")
+        for row in LeaveRequest.objects.filter(
+            employee=employee, status=LeaveRequest.Status.APPROVED,
+            start_date__year=year,
+        ).values("kind").annotate(total=Sum("days"))
+    }
+    result = {}
+    for kind, entitlement in (
+        ("annual", policy.annual_days),
+        ("sick", policy.sick_days),
+        ("emergency", policy.emergency_days),
+    ):
+        used_days = used.get(kind, Decimal("0"))
+        # تطبيع لرقمين عشريين دائمًا: قيمة الاستحقاق تأتي int (21) عند
+        # إنشاء السياسة في الذاكرة أول مرة، وDecimal (21.00) بعد قراءتها
+        # من قاعدة البيانات — والواجهة يجب أن تعيد الشكل نفسه دائمًا.
+        entitlement = Decimal(str(entitlement)).quantize(Decimal("0.01"))
+        used_days = Decimal(str(used_days)).quantize(Decimal("0.01"))
+        result[kind] = {
+            "entitlement": str(entitlement),
+            "used": str(used_days),
+            "remaining": str(max(Decimal("0"), entitlement - used_days)),
+        }
+    return {"employee": employee.pk, "year": year, "balances": result}
+
+
+def end_of_service_amount(employee, end_date=None) -> dict:
+    """مكافأة نهاية الخدمة — نصف شهر عن كل سنة من أول 5 سنوات، ثم شهر
+    كامل عن كل سنة بعدها، على آخر راتب أساسي.
+
+    القاعدة واحدة في مصر والسعودية (قانون العمل في البلدين). الخدمة
+    أقل من سنة: لا مكافأة. الأجزاء الكسرية من السنة تُحسب تناسبيًا.
+    سجل فقط — لا ترحّل قيدًا ولا تصرف تلقائيًا.
+    """
+    end_date = end_date or date.today()
+    hire = employee.hire_date
+    if end_date < hire:
+        raise ValueError("تاريخ نهاية الخدمة يسبق تاريخ التعيين.")
+    # سنوات كاملة بالتقويم أولًا (حتى يكون التعيين قبل 5 سنوات تمامًا
+    # = 5.0 سنوات لا 4.999)، ثم الكسر المتبقي تناسبيًا على 365.25 يوم.
+    full_years = end_date.year - hire.year - (
+        (end_date.month, end_date.day) < (hire.month, hire.day))
+    try:
+        anniversary = hire.replace(year=hire.year + full_years)
+    except ValueError:  # 29 فبراير في سنة غير كبيسة
+        anniversary = hire.replace(year=hire.year + full_years, day=28)
+    remaining_days = (end_date - anniversary).days
+    years = Decimal(full_years) + Decimal(remaining_days) / Decimal("365.25")
+    if years < 1:
+        months = Decimal("0")
+    else:
+        first_five = min(years, Decimal("5"))
+        beyond = max(years - Decimal("5"), Decimal("0"))
+        months = first_five * Decimal("0.5") + beyond * Decimal("1")
+    salary = Decimal(str(employee.basic_salary or "0"))
+    amount = (salary * months).quantize(Decimal("0.01"))
+    return {
+        "employee": employee.pk,
+        "hire_date": str(hire),
+        "end_date": str(end_date),
+        "years_of_service": str(years.quantize(Decimal("0.01"))),
+        "months_due": str(months.quantize(Decimal("0.01"))),
+        "basic_salary": str(salary),
+        "amount": str(amount),
+    }

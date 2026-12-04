@@ -131,7 +131,7 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
         model = SalesInvoice
         fields = [
             "id", "company", "branch", "branch_name", "customer", "customer_name",
-            "sales_order", "number", "invoice_date", "payment_method",
+            "sales_order", "number", "invoice_date", "due_date", "payment_method",
             "treasury_account", "status", "subtotal", "discount_total",
             "tax_total", "total", "journal_entry", "notes", "lines",
             "payments", "created_at", "rejection_reason", "approved_by",
@@ -184,6 +184,16 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
         if not lines_data:
             raise serializers.ValidationError("الفاتورة تحتاج بندًا واحدًا على الأقل.")
         validated_data.setdefault("invoice_date", datetime.date.today())
+        # تاريخ الاستحقاق من شرط سداد العميل إن لم يُرسل صراحةً.
+        if "due_date" not in validated_data:
+            from partners.services import due_date_for
+
+            validated_data["due_date"] = due_date_for(
+                validated_data.get("customer"),
+                validated_data["invoice_date"])
+        # خصم العميل التلقائي: يُطبَّق فقط إن لم يُرسل خصم في الطلب
+        # (خصم صريح يلغي خصم العميل، ويمكن تعديله بعدها من الصفحة).
+        auto_discount = "discount_total" not in validated_data
         with transaction.atomic():
             company = validated_data["company"]
             locked = Company.objects.select_for_update().get(pk=company.pk)
@@ -203,6 +213,14 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
                 )
             for pay_data in payments_data:
                 SalesPayment.objects.create(invoice=invoice, **pay_data)
+            if auto_discount:
+                from partners.services import customer_discount_amount
+
+                subtotal = sum(
+                    (line.line_total for line in invoice.lines.all()),
+                    Decimal("0"))
+                invoice.discount_total = customer_discount_amount(
+                    invoice.customer, subtotal)
             compute_invoice_totals(invoice)
             invoice.save(update_fields=["subtotal", "discount_total", "tax_total", "total"])
         return invoice

@@ -46,6 +46,7 @@ DEFAULT_CHART = [
     ("3000", "رأس المال", ChartOfAccount.Kind.EQUITY),
     ("3100", "رصيد افتتاحي", ChartOfAccount.Kind.EQUITY),
     ("3200", "أرباح مرحلة", ChartOfAccount.Kind.EQUITY),
+    ("3210", "احتياطي إعادة تقييم", ChartOfAccount.Kind.EQUITY),
     ("4000", "إيرادات المبيعات", ChartOfAccount.Kind.REVENUE),
     ("4100", "إيرادات الخدمات", ChartOfAccount.Kind.REVENUE),
     ("4200", "إيرادات أخرى", ChartOfAccount.Kind.REVENUE),
@@ -126,6 +127,7 @@ _KNOWN_ACCOUNTS = {
     "1120": ("ذمم شركات التأمين", ChartOfAccount.Kind.ASSET),
     "4310": ("إيرادات الخدمات الطبية", ChartOfAccount.Kind.REVENUE),
     "3200": ("أرباح مرحلة", ChartOfAccount.Kind.EQUITY),
+    "3210": ("احتياطي إعادة تقييم", ChartOfAccount.Kind.EQUITY),
 }
 
 
@@ -161,7 +163,14 @@ def _check_period_open(company: Company, entry_date):
         return
     period = periods.first()
     if period.is_closed or period.fiscal_year.is_closed:
-        raise ValueError("الفترة المحاسبية أو السنة المالية مقفلة لهذا التاريخ.")
+        closed_what = (
+            f"السنة المالية «{period.fiscal_year.name}» مقفلة"
+            if period.fiscal_year.is_closed
+            else f"الفترة «{period.name}» مقفلة")
+        raise ValueError(
+            f"{closed_what} — لا يمكن الترحيل بتاريخ {entry_date}. "
+            "أعد فتح الفترة من صفحة السنوات المالية (صلاحية الإدارة) "
+            "إن كان الإقفال غير مقصود.")
 
 
 @transaction.atomic

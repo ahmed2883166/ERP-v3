@@ -656,6 +656,20 @@ textarea:focus {
   color: var(--muted);
 }
 
+.audit-changes {
+  margin: 0;
+  padding-inline-start: 1.1rem;
+  font-size: 0.85rem;
+}
+
+.audit-changes del {
+  color: var(--danger);
+}
+
+.audit-changes strong {
+  color: var(--success);
+}
+
 .line-row {
   display: grid;
   grid-template-columns: 2fr 1fr 1fr auto auto;
@@ -929,4 +943,283 @@ textarea:focus {
 }
 .dash-chart-scroll svg {
   min-width: 560px;
+}
+
+/* ---- نافذة منبثقة (معاينة الطباعة وغيرها) ---- */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.55);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 2rem 1rem;
+  overflow-y: auto;
+  z-index: 100;
+}
+.modal {
+  background: var(--surface);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-lg);
+  width: min(880px, 100%);
+  padding: 1.25rem 1.5rem;
+}
+.modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+.modal-head h2 {
+  margin: 0 0 0.25rem;
+  font-size: 1.15rem;
+}
+.modal-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+  flex-wrap: wrap;
+}
+
+/* ---- اختيار قالب الورقة (معاينات مصغرة) ---- */
+.template-picks {
+  display: flex;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+.template-pick {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.75rem 1rem;
+  border: 2px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  cursor: pointer;
+  min-width: 140px;
+}
+.template-pick.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.template-pick-name {
+  font-weight: 700;
+}
+.template-mini {
+  display: block;
+  width: 72px;
+  height: 96px;
+  border: 1px solid var(--border-strong);
+  background: #fff;
+  padding: 6px;
+}
+.template-mini i {
+  display: block;
+  height: 5px;
+  background: var(--border-strong);
+  margin-bottom: 4px;
+  border-radius: 2px;
+}
+.template-mini-classic i:first-child {
+  height: 12px;
+  background: var(--accent);
+}
+.template-mini-classic i:last-child {
+  margin-top: 52px;
+  height: 8px;
+  background: var(--accent-soft);
+}
+.template-mini-modern i:first-child {
+  height: 2px;
+  background: var(--text);
+  margin-bottom: 8px;
+}
+.template-mini-compact i {
+  height: 3px;
+  margin-bottom: 2px;
+}
+
+/* ---- هيكل المستند المطبوع (داخل المعاينة) ---- */
+.print-area {
+  background: #fff;
+  color: #111;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 1.5rem 1.75rem;
+  margin-top: 1rem;
+  font-size: 0.95rem;
+}
+.print-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 2px solid #111;
+  margin-bottom: 1rem;
+}
+.print-company {
+  font-weight: 800;
+  font-size: 1.25rem;
+}
+.print-title {
+  font-weight: 700;
+  font-size: 1.05rem;
+}
+.print-date {
+  color: #555;
+  font-size: 0.85rem;
+}
+.print-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 2rem;
+  margin-bottom: 1rem;
+  font-size: 0.9rem;
+}
+.print-meta-row {
+  display: flex;
+  gap: 0.35rem;
+}
+.print-meta-label {
+  color: #555;
+}
+.print-area table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+}
+.print-area th,
+.print-area td {
+  border: 1px solid #ccc;
+  padding: 0.4rem 0.6rem;
+  text-align: start;
+}
+.print-area th {
+  background: #f2f2f2;
+}
+.print-totals {
+  margin-top: 1rem;
+  margin-inline-start: auto;
+  width: 280px;
+}
+.print-total-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 0.3rem 0;
+  border-bottom: 1px solid #ddd;
+}
+.print-foot {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 2.5rem;
+  font-size: 0.9rem;
+}
+.print-page-foot {
+  margin-top: 1.5rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid #ddd;
+  text-align: center;
+  font-size: 0.8rem;
+  color: #777;
+}
+/* القالب العصري: بلا حدود ثقيلة، عنوان كبير، تذييل مختصر. */
+.print-modern .print-head {
+  border-bottom: 1px solid #ddd;
+}
+.print-modern .print-company {
+  font-size: 1.5rem;
+  font-weight: 300;
+}
+.print-modern .print-area th,
+.print-modern th,
+.print-modern td {
+  border: none;
+  border-bottom: 1px solid #e5e5e5;
+}
+.print-modern .print-area th {
+  background: none;
+  color: #555;
+  font-weight: 600;
+}
+.print-modern .print-foot {
+  display: none;
+}
+/* القالب المدمج: خط أصغر وحشو أقل وتذييل بلا توقيعات. */
+.print-compact {
+  font-size: 0.8rem;
+  padding: 0.75rem 1rem;
+}
+.print-compact .print-head {
+  border-bottom: 1px solid #999;
+  padding-bottom: 0.35rem;
+  margin-bottom: 0.5rem;
+}
+.print-compact .print-company {
+  font-size: 1rem;
+}
+.print-compact .print-title {
+  font-size: 0.9rem;
+}
+.print-compact .print-area th,
+.print-compact th,
+.print-compact td {
+  padding: 0.2rem 0.4rem;
+}
+.print-compact .print-foot,
+.print-compact .print-page-foot {
+  display: none;
+}
+
+/* ---- هيكل القائمة الجانبية أثناء التحميل (منع الوميض) ---- */
+.nav-skeleton {
+  padding: 0.25rem 0.75rem;
+}
+.nav-skeleton-bar {
+  height: 34px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  margin-bottom: 0.5rem;
+  animation: nav-skeleton-pulse 1.2s ease-in-out infinite;
+}
+@keyframes nav-skeleton-pulse {
+  0%, 100% { opacity: 0.5; }
+  50% { opacity: 1; }
+}
+
+/* ---- الطباعة: يُطبع المستند فقط، بلا واجهة التطبيق ---- */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .print-area,
+  .print-area * {
+    visibility: visible;
+  }
+  .print-area {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    border: none;
+    border-radius: 0;
+    margin: 0;
+    padding: 0;
+  }
+  .modal-backdrop {
+    position: static;
+    background: none;
+    padding: 0;
+    overflow: visible;
+  }
+  .modal {
+    box-shadow: none;
+    width: 100%;
+    padding: 0;
+  }
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
 }

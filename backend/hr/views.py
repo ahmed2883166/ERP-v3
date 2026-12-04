@@ -1,5 +1,6 @@
 """واجهات الموارد البشرية — كل ViewSet مقيد بشركة المستخدم وصلاحيات HR."""
 import functools
+from datetime import date
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -8,20 +9,24 @@ from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
-from core.permissions import CompanyScopedMixin
+from core.permissions import CompanyScopedMixin, company_from_request
+from permissions.permissions import ModulePermission
 
 from .models import (
-    AttendanceRecord, Department, Employee, EmployeeComponent,
-    EmployeeContract, EmployeeLoan, EmployeeSalaryHistory, JobGrade,
-    JobPosition, LeaveRequest, PayrollComponent, PayrollCycle,
-    PayrollLiabilitySettlement, PayrollRuleSet, TaxTable, TaxTableVersion,
+    AttendanceRecord, Department, Employee, EmployeeBonus, EmployeeComponent,
+    EmployeeContract, EmployeeDisciplinary, EmployeeLoan,
+    EmployeeSalaryHistory, JobGrade, JobPosition, LeavePolicy, LeaveRequest,
+    PayrollComponent, PayrollCycle, PayrollLiabilitySettlement, PayrollRuleSet,
+    TaxTable, TaxTableVersion,
 )
 from .serializers import (
-    AttendanceSerializer, DepartmentSerializer, EmployeeComponentSerializer,
-    EmployeeContractSerializer, EmployeeLoanSerializer,
+    AttendanceSerializer, DepartmentSerializer, EmployeeBonusSerializer,
+    EmployeeComponentSerializer, EmployeeContractSerializer,
+    EmployeeDisciplinarySerializer, EmployeeLoanSerializer,
     EmployeeSalaryHistorySerializer, EmployeeSerializer, JobGradeSerializer,
-    JobPositionSerializer, LeaveRequestSerializer,
+    JobPositionSerializer, LeavePolicySerializer, LeaveRequestSerializer,
     PayrollComponentSerializer, PayrollCycleSerializer,
     PayrollLiabilitySettlementSerializer, PayrollRuleSetSerializer,
     TaxTableSerializer, TaxTableVersionSerializer,
@@ -29,6 +34,7 @@ from .serializers import (
 from .services import (
     approve_cycle, assign_default_components, available_liability_balance,
     calculate_payroll_cycle, change_employee_salary, disburse_loan,
+    end_of_service_amount, leave_balance, leave_policy_for,
     pay_payroll_cycle, post_payroll_cycle, reverse_liability_settlement,
     reverse_payroll_payment, reverse_payroll_posting, send_cycle_to_review,
     settle_payroll_liability,
@@ -96,6 +102,8 @@ class EmployeeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "update": ("hr", "edit"), "partial_update": ("hr", "edit"),
         "destroy": ("hr", "delete"),
         "change_salary": ("hr", "edit"),
+        "leave_balance": HR_READ,
+        "end_of_service": HR_READ,
     }
 
     def get_queryset(self):
@@ -152,6 +160,29 @@ class EmployeeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             EmployeeSalaryHistorySerializer(history).data,
             status=status.HTTP_201_CREATED,
         )
+
+    @action(detail=True, methods=["get"])
+    def leave_balance(self, request, pk=None):
+        """رصيد إجازات الموظف في سنة (استحقاق − معتمد) لكل نوع."""
+        employee = self.get_object()
+        year = request.query_params.get("year")
+        return Response(leave_balance(
+            employee, year=int(year) if year else None))
+
+    @_service_error
+    @action(detail=True, methods=["get"])
+    def end_of_service(self, request, pk=None):
+        """مكافأة نهاية الخدمة التقديرية حتى تاريخ معيّن (?end_date=)."""
+        employee = self.get_object()
+        end_date = request.query_params.get("end_date")
+        if end_date:
+            try:
+                end_date = date.fromisoformat(end_date)
+            except ValueError:
+                return Response(
+                    {"detail": "صيغة تاريخ نهاية الخدمة غير صحيحة (YYYY-MM-DD)."},
+                    status=status.HTTP_400_BAD_REQUEST)
+        return Response(end_of_service_amount(employee, end_date=end_date))
 
 
 class EmployeeContractViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
@@ -549,3 +580,86 @@ class PayrollLiabilitySettlementViewSet(CompanyScopedMixin, viewsets.ModelViewSe
             self.get_object().pk, actor=request.user
         )
         return Response(self.get_serializer(settlement).data)
+
+
+class LeavePolicyView(APIView):
+    """سياسة الإجازات للشركة — قراءة/تعديل (مفردة لكل شركة)."""
+    permission_classes = [ModulePermission]
+    permission_map = {
+        "view": ("hr", "view"), "edit": ("hr", "edit"),
+    }
+
+    def get(self, request):
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "الشركة مطلوبة."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response(LeavePolicySerializer(leave_policy_for(company)).data)
+
+    def put(self, request):
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "الشركة مطلوبة."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        policy = leave_policy_for(company)
+        serializer = LeavePolicySerializer(
+            policy, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
+
+
+class EmployeeBonusViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """مكافآت الموظفين — سجلات فقط، لا ترحّل قيودًا ولا تصرف تلقائيًا."""
+    queryset = EmployeeBonus.objects.select_related("employee").all()
+    serializer_class = EmployeeBonusSerializer
+    permission_map = {
+        "list": HR_READ, "retrieve": HR_READ,
+        "create": ("hr", "create"),
+        "update": ("hr", "edit"), "partial_update": ("hr", "edit"),
+        "destroy": ("hr", "delete"),
+    }
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context["company"] = self.get_company()
+        return context
+
+    def perform_create(self, serializer):
+        # الشركة عبر الموظف — لا حقل company في النموذج.
+        serializer.save(created_by=self.request.user)
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        employee = self.request.query_params.get("employee")
+        if employee:
+            qs = qs.filter(employee_id=employee)
+        return qs
+
+
+class EmployeeDisciplinaryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """سجل الجزاءات والمخالفات — سجلات فقط، لا خصم تلقائي من المرتب."""
+    queryset = EmployeeDisciplinary.objects.select_related("employee").all()
+    serializer_class = EmployeeDisciplinarySerializer
+    permission_map = {
+        "list": HR_READ, "retrieve": HR_READ,
+        "create": ("hr", "create"),
+        "update": ("hr", "edit"), "partial_update": ("hr", "edit"),
+        "destroy": ("hr", "delete"),
+    }
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context["company"] = self.get_company()
+        return context
+
+    def perform_create(self, serializer):
+        # الشركة عبر الموظف — لا حقل company في النموذج.
+        serializer.save(created_by=self.request.user)
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        employee = self.request.query_params.get("employee")
+        if employee:
+            qs = qs.filter(employee_id=employee)
+        return qs

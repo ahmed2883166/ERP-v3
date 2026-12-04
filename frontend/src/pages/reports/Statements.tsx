@@ -6,6 +6,7 @@ import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { PrintPreview } from "../../components/PrintPreview";
 import { monthStart, today } from "../commercial";
 
 interface ComparisonLine {
@@ -126,6 +127,7 @@ export function IncomeStatementComparisonPage() {
   const [dateFrom, setDateFrom] = useState(monthStart());
   const [dateTo, setDateTo] = useState(today());
   const [compareYear, setCompareYear] = useState(thisYear - 1);
+  const [showPrint, setShowPrint] = useState(false);
   const [applied, setApplied] = useState({
     from: monthStart(),
     to: today(),
@@ -175,6 +177,14 @@ export function IncomeStatementComparisonPage() {
             >
               عرض
             </button>
+            <button
+              className="btn btn-outline-secondary"
+              type="button"
+              disabled={!rep.data}
+              onClick={() => setShowPrint(true)}
+            >
+              طباعة / PDF
+            </button>
           </div>
         </div>
       </Card>
@@ -195,6 +205,16 @@ export function IncomeStatementComparisonPage() {
           </>
         )}
       </Card>
+      {showPrint && rep.data && (
+        <PrintPreview
+          docType="income_statement"
+          title={`قائمة الدخل — ${rep.data.date_from} ← ${rep.data.date_to} (مقارنة ${rep.data.compare_year})`}
+          companyName={typeof user?.company === "object" ? user.company?.name : ""}
+          onClose={() => setShowPrint(false)}
+        >
+          <ComparisonTable rows={rows} />
+        </PrintPreview>
+      )}
     </div>
   );
 }
@@ -205,6 +225,7 @@ export function BalanceSheetComparisonPage() {
   const thisYear = new Date().getFullYear();
   const [asOf, setAsOf] = useState(today());
   const [compareYear, setCompareYear] = useState(thisYear - 1);
+  const [showPrint, setShowPrint] = useState(false);
   const [applied, setApplied] = useState({ asOf: today(), year: thisYear - 1 });
   const rep = useLoad<BalanceSheetComparison>(
     () =>
@@ -244,6 +265,14 @@ export function BalanceSheetComparisonPage() {
             >
               عرض
             </button>
+            <button
+              className="btn btn-outline-secondary"
+              type="button"
+              disabled={!rep.data}
+              onClick={() => setShowPrint(true)}
+            >
+              طباعة / PDF
+            </button>
           </div>
         </div>
       </Card>
@@ -272,6 +301,16 @@ export function BalanceSheetComparisonPage() {
           </>
         )}
       </Card>
+      {showPrint && rep.data && (
+        <PrintPreview
+          docType="balance_sheet"
+          title={`الميزانية العمومية — في ${rep.data.as_of} (مقارنة ${rep.data.compare_year})`}
+          companyName={typeof user?.company === "object" ? user.company?.name : ""}
+          onClose={() => setShowPrint(false)}
+        >
+          <ComparisonTable rows={rows} />
+        </PrintPreview>
+      )}
     </div>
   );
 }

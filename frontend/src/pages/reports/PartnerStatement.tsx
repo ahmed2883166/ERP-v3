@@ -10,7 +10,39 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { PrintPreview } from "../../components/PrintPreview";
 import { monthStart, today } from "../commercial";
+
+function StatementTable({ lines }: { lines: StatementLine[] }) {
+  return (
+    <table>
+      <thead>
+        <tr>
+          <th>التاريخ</th>
+          <th>المستند</th>
+          <th>الرقم</th>
+          <th>مدين</th>
+          <th>دائن</th>
+          <th>الرصيد</th>
+        </tr>
+      </thead>
+      <tbody>
+        {lines.map((line, i) => (
+          <tr key={`${line.date}-${line.number}-${i}`}>
+            <td>{line.date}</td>
+            <td>{line.doc_type}</td>
+            <td>{line.number}</td>
+            <td>{fmtMoney(line.debit)}</td>
+            <td>{fmtMoney(line.credit)}</td>
+            <td>
+              <strong>{fmtMoney(line.balance)}</strong>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
 
 interface StatementLine {
   date: string;
@@ -39,6 +71,7 @@ export function PartnerStatementPage() {
   const companyId = companyIdOf(user);
   const [dateFrom, setDateFrom] = useState(monthStart());
   const [dateTo, setDateTo] = useState(today());
+  const [showPrint, setShowPrint] = useState(false);
   const [partnerType, setPartnerType] = useState<"customer" | "supplier">(
     "customer",
   );
@@ -136,6 +169,14 @@ export function PartnerStatementPage() {
             >
               عرض
             </button>
+            <button
+              className="btn btn-outline-secondary"
+              type="button"
+              disabled={!report}
+              onClick={() => setShowPrint(true)}
+            >
+              طباعة / PDF
+            </button>
           </div>
         </div>
       </Card>
@@ -204,6 +245,26 @@ export function PartnerStatementPage() {
             </>
           )}
         </Card>
+      )}
+      {showPrint && report && (
+        <PrintPreview
+          docType="partner_statement"
+          title={`كشف حساب ${report.partner_name} (${report.date_from} ← ${report.date_to})`}
+          companyName={typeof user?.company === "object" ? user.company?.name : ""}
+          meta={[
+            { label: "الشريك", value: report.partner_name },
+            { label: "الفترة", value: `${report.date_from} ← ${report.date_to}` },
+          ]}
+          totals={[
+            { label: "رصيد افتتاحي", value: fmtMoney(report.opening_balance) },
+            { label: "إجمالي مدين", value: fmtMoney(report.totals.debit) },
+            { label: "إجمالي دائن", value: fmtMoney(report.totals.credit) },
+            { label: "رصيد ختامي", value: fmtMoney(report.closing_balance), strong: true },
+          ]}
+          onClose={() => setShowPrint(false)}
+        >
+          <StatementTable lines={report.lines} />
+        </PrintPreview>
       )}
     </div>
   );

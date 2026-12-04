@@ -26,5 +26,9 @@ MODULE_META = {
         {"key": "trial-balance-comparison", "label_ar": "ميزان المراجعة — مقارنة", "path": "/reports/trial-balance-comparison", "icon": "scale"},
         {"key": "cash-flow", "label_ar": "التدفقات النقدية", "path": "/reports/cash-flow", "icon": "cash"},
         {"key": "ratios", "label_ar": "النسب المالية", "path": "/reports/ratios", "icon": "gauge"},
+        # التقارير الضريبية حسب البلد.
+        {"key": "payroll-tax", "label_ar": "ضريبة كسب العمل", "path": "/reports/payroll-tax", "icon": "receipt"},
+        {"key": "social-insurance", "label_ar": "التأمينات الاجتماعية", "path": "/reports/social-insurance", "icon": "shield"},
+        {"key": "sales-tax", "label_ar": "ضريبة المبيعات والمشتريات", "path": "/reports/sales-tax", "icon": "percent"},
     ],
 }

@@ -3,3 +3,7 @@ export { BalanceSheetComparisonPage, IncomeStatementComparisonPage } from "./Sta
 export { default as RatiosPage } from "./Ratios";
 export { TrialBalanceComparisonPage } from "./TrialBalanceComparison";
 export { CashFlowPage } from "./CashFlow";
+// صفحات التقارير الضريبية حسب البلد.
+export { PayrollTaxPage } from "./PayrollTax";
+export { SocialInsurancePage } from "./SocialInsurance";
+export { SalesTaxPage } from "./SalesTax";

@@ -49,7 +49,10 @@ import {
   BalanceSheetComparisonPage,
   CashFlowPage,
   IncomeStatementComparisonPage,
+  PayrollTaxPage,
   RatiosPage,
+  SalesTaxPage,
+  SocialInsurancePage,
   TrialBalanceComparisonPage,
 } from "./pages/reports";
 import SetupPage from "./pages/Setup";
@@ -354,6 +357,9 @@ export default function App() {
                 <Route path="/reports/trial-balance-comparison" element={<TrialBalanceComparisonPage />} />
                 <Route path="/reports/cash-flow" element={<CashFlowPage />} />
                 <Route path="/reports/ratios" element={<RatiosPage />} />
+                <Route path="/reports/payroll-tax" element={<PayrollTaxPage />} />
+                <Route path="/reports/social-insurance" element={<SocialInsurancePage />} />
+                <Route path="/reports/sales-tax" element={<SalesTaxPage />} />
                 <Route path="/accounting/journals" element={<JournalsPage />} />
                 <Route path="/accounting/trial-balance" element={<TrialBalancePage />} />
                 <Route path="/assets/register" element={<AssetsRegisterPage />} />

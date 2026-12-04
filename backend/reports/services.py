@@ -7,10 +7,14 @@ import datetime
 from collections import defaultdict
 from decimal import Decimal
 
+from django.core.exceptions import ValidationError
 from django.db.models import Count, Sum
 
 from accounting.models import JournalEntry, JournalLine
 from accounting.services import trial_balance
+from hr.models import PayrollCycle, TaxTableVersion
+from hr.tax_packs import get_tax_pack, pack_insurance_config
+from purchasing.models import PurchaseInvoice, PurchaseReturn
 from retail.costing import stock_value
 from retail.models import (
     CustomerReceipt, Product, SalesInvoice, SalesInvoiceLine, SalesReturn,
@@ -771,4 +775,353 @@ def financial_ratios(company, date_from, date_to, compare_year):
         "components": money,
         "prior_components": prior_money,
         "ratios": ratios,
+    }
+
+
+# ---------------------------------------------------------------------------
+# التقارير الضريبية حسب البلد — تقرأ النتائج المخزنة فقط، ولا تعيد الاحتساب.
+# ---------------------------------------------------------------------------
+
+# دورات المرتبات المعتمدة نهائيًا: نتائجها مجمدة (إعادة الاحتساب مرفوضة
+# بعد الاعتماد) فتصلح مصدرًا للتقرير. المسودة/المحسوبة/تحت المراجعة
+# تُستبعد لأن أرقامها قد تتغير بإعادة الاحتساب.
+TAX_FINAL_CYCLE_STATUSES = (
+    PayrollCycle.Status.APPROVED,
+    PayrollCycle.Status.POSTED,
+    PayrollCycle.Status.PAID,
+)
+
+
+def _tax_cycles(company, date_from, date_to):
+    """دورات المرتبات المعتمدة المتداخلة مع الفترة — مرتبة زمنيًا."""
+    return PayrollCycle.objects.filter(
+        company=company,
+        status__in=TAX_FINAL_CYCLE_STATUSES,
+        period_start__lte=date_to,
+        period_end__gte=date_from,
+    ).order_by("period_start", "id").select_related("rule_set")
+
+
+def _statutory_lines(result):
+    """سطور الضريبة/التأمينات المخزنة لنتيجة موظف — تُصنَّف بطريقة الاحتساب
+    المخزنة في لقطة السطر.
+
+    ملاحظة: سطر تأمينات صاحب العمل مخزّن display_only=True (مبلغه
+    محسوب ضمن employer_share_total ويُعرض بسطري عرض مقترنين بلا
+    طريقة احتساب) — لذا لا يُستبعد سطر العرض هنا؛ السطران المقترنان
+    بلا method فلا يدخلان التصنيف أصلًا.
+    """
+    out = {"tax": [], "employee_insurance": [], "employer_insurance": []}
+    for line in result.lines.all():
+        method = (line.calculation_snapshot or {}).get("method")
+        if method == "progressive_tax":
+            out["tax"].append(line)
+        elif method == "employee_insurance":
+            out["employee_insurance"].append(line)
+        elif method == "employer_insurance":
+            out["employer_insurance"].append(line)
+    return out
+
+
+def _insurance_config(cycle, employee):
+    """إعدادات التأمينات المطبقة على موظف في دورة — من مجموعة قواعد الدورة
+    نفسها (المخزنة)، مع رجوع لحزمة البلد الافتراضية إن غابت."""
+    config = {}
+    if cycle.rule_set_id and isinstance(cycle.rule_set.configuration, dict):
+        config = cycle.rule_set.configuration
+    if cycle.company.country == "SA":
+        key = "insurance" if employee.is_saudi_national else "insurance_expat"
+        section = config.get(key) or {}
+    else:
+        section = config.get("insurance") or {}
+    if not section:
+        section = pack_insurance_config(
+            cycle.company.country,
+            is_saudi_national=employee.is_saudi_national,
+        )
+    return {
+        "min_base": Decimal(str(section["min_base"])),
+        "max_base": Decimal(str(section["max_base"])),
+        "employee_rate": Decimal(str(section["employee_rate"])),
+        "employer_rate": Decimal(str(section["employer_rate"])),
+    }
+
+
+def _capped_insurance_base(raw_base, cfg):
+    """الأجر الخاضع للتأمينات: الأجر التأميني مقيدًا بالحدين الأدنى والأقصى."""
+    return min(max(raw_base, cfg["min_base"]), cfg["max_base"]).quantize(CENT)
+
+
+def _tax_version_label(country, on_date):
+    """وصف إصدار جدول ضريبة الدخل الساري في تاريخ — أو None إن لم يوجد."""
+    if not get_tax_pack(country)["has_income_tax"]:
+        return None
+    try:
+        version = TaxTableVersion.effective_for(country, on_date)
+    except ValidationError:
+        return None
+    return {
+        "code": version.tax_table.code,
+        "name_ar": version.tax_table.name_ar,
+        "law_reference": version.tax_table.law_reference,
+        "valid_from": str(version.valid_from),
+        "valid_to": str(version.valid_to) if version.valid_to else None,
+        "annual_personal_exemption": _money(version.annual_personal_exemption),
+    }
+
+
+def payroll_tax(company, date_from, date_to) -> dict:
+    """تقرير ضريبة كسب العمل — من سطور الضريبة المخزنة في دورات معتمدة.
+
+    مصر: صف لكل موظف في كل دورة (الإجمالي، الوعاء الشهري بعد خصم
+    تأمينات الموظف، الضريبة الشهرية من شرائح قانون 7/2024 السارية
+    على نهاية الدورة، الصافي).
+    السعودية: لا ضريبة دخل على الرواتب إطلاقًا — النتيجة صريحة بلا
+    جدول صفري، مع إحالة لتقرير التأمينات (GOSI).
+    """
+    pack = get_tax_pack(company.country)
+    cycles = list(_tax_cycles(company, date_from, date_to))
+    rows = []
+    totals = {
+        "gross": Decimal("0"), "taxable_base": Decimal("0"),
+        "tax": Decimal("0"), "net_pay": Decimal("0"),
+    }
+    employees_seen = set()
+    if pack["has_income_tax"]:
+        for cycle in cycles:
+            version = _tax_version_label(company.country, cycle.period_end)
+            for result in cycle.results.select_related("employee").prefetch_related("lines"):
+                lines = _statutory_lines(result)
+                tax_amount = sum((l.amount for l in lines["tax"]), Decimal("0"))
+                taxable = None
+                if lines["tax"]:
+                    raw = lines["tax"][0].calculation_snapshot.get("taxable_base")
+                    taxable = Decimal(str(raw)) if raw is not None else None
+                employees_seen.add(result.employee_id)
+                totals["gross"] += result.earnings_total
+                totals["tax"] += tax_amount
+                totals["net_pay"] += result.net_pay
+                if taxable is not None:
+                    totals["taxable_base"] += taxable
+                rows.append({
+                    "employee_code": result.employee.code,
+                    "employee_name": result.employee.full_name_ar,
+                    "cycle_id": cycle.id,
+                    "period_start": str(cycle.period_start),
+                    "period_end": str(cycle.period_end),
+                    "tax_version": version,
+                    "gross": _money(result.earnings_total),
+                    "taxable_base": _money(taxable) if taxable is not None else None,
+                    "tax": _money(tax_amount),
+                    "net_pay": _money(result.net_pay),
+                })
+    return {
+        "company": company.id,
+        "country": company.country,
+        "country_name_ar": pack["name_ar"],
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "has_income_tax": pack["has_income_tax"],
+        "tax_law_reference": pack["tax_law_reference"],
+        "tax_table": _tax_version_label(company.country, date_to),
+        "note_ar": (
+            "الضريبة من سطور دورات المرتبات المعتمدة فقط؛ الدورات المسودة "
+            "أو المحسوبة أو تحت المراجعة تُستبعد لأن أرقامها قد تتغير."
+            if pack["has_income_tax"]
+            else "لا تُطبق ضريبة دخل على رواتب الموظفين في السعودية؛ "
+                 "انظر تقرير التأمينات الاجتماعية (GOSI)."
+        ),
+        "rows": rows,
+        "totals": {
+            "gross": _money(totals["gross"]),
+            "taxable_base": _money(totals["taxable_base"]),
+            "tax": _money(totals["tax"]),
+            "net_pay": _money(totals["net_pay"]),
+            "employee_count": len(employees_seen),
+            "cycle_count": len(cycles),
+        },
+    }
+
+
+def social_insurance(company, date_from, date_to) -> dict:
+    """تقرير التأمينات الاجتماعية — من سطور التأمينات المخزنة في دورات معتمدة.
+
+    مصر: تأمينات اجتماعية (موظف 11% / صاحب عمل 18.75% — من إعدادات
+    مجموعة قواعد الدورة). السعودية: GOSI — سعودي (9.75% / 11.75%)
+    وغير سعودي (موظف 0% / صاحب عمل 2% أخطار مهنية)، حسب جنسية الموظف
+    المخزنة. الأجر الخاضع = الأجر التأميني مقيدًا بالحدين الأدنى والأقصى.
+    """
+    pack = get_tax_pack(company.country)
+    cycles = list(_tax_cycles(company, date_from, date_to))
+    rows = []
+    totals = {"employee_share": Decimal("0"), "employer_share": Decimal("0")}
+    employees_seen = set()
+    for cycle in cycles:
+        for result in cycle.results.select_related("employee").prefetch_related("lines"):
+            lines = _statutory_lines(result)
+            if not lines["employee_insurance"] and not lines["employer_insurance"]:
+                continue
+            employee = result.employee
+            cfg = _insurance_config(cycle, employee)
+            raw_base = None
+            for line in lines["employee_insurance"] + lines["employer_insurance"]:
+                raw = (line.calculation_snapshot or {}).get("insurance_base")
+                if raw is not None:
+                    raw_base = Decimal(str(raw))
+                    break
+            capped = (
+                _capped_insurance_base(raw_base, cfg)
+                if raw_base is not None else None
+            )
+            employee_share = sum(
+                (l.amount for l in lines["employee_insurance"]), Decimal("0")
+            )
+            employer_share = sum(
+                (l.amount for l in lines["employer_insurance"]), Decimal("0")
+            )
+            employees_seen.add(result.employee_id)
+            totals["employee_share"] += employee_share
+            totals["employer_share"] += employer_share
+            rows.append({
+                "employee_code": employee.code,
+                "employee_name": employee.full_name_ar,
+                "is_saudi_national": employee.is_saudi_national,
+                "cycle_id": cycle.id,
+                "period_start": str(cycle.period_start),
+                "period_end": str(cycle.period_end),
+                "insurance_base": _money(capped) if capped is not None else None,
+                "insurance_wage": _money(raw_base) if raw_base is not None else None,
+                "min_base": _money(cfg["min_base"]),
+                "max_base": _money(cfg["max_base"]),
+                "employee_rate": str(cfg["employee_rate"]),
+                "employer_rate": str(cfg["employer_rate"]),
+                "employee_share": _money(employee_share),
+                "employer_share": _money(employer_share),
+            })
+    system = (
+        "التأمينات الاجتماعية"
+        if company.country == "EG" else "التأمينات الاجتماعية GOSI"
+    )
+    return {
+        "company": company.id,
+        "country": company.country,
+        "country_name_ar": pack["name_ar"],
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "system_name_ar": system,
+        "note_ar": "من سطور التأمينات المخزنة في دورات معتمدة فقط؛ "
+                   "الأجر الخاضع مقيد بالحدين الأدنى والأقصى من مجموعة قواعد الدورة.",
+        "rows": rows,
+        "totals": {
+            "employee_share": _money(totals["employee_share"]),
+            "employer_share": _money(totals["employer_share"]),
+            "total": _money(
+                totals["employee_share"] + totals["employer_share"]
+            ),
+            "employee_count": len(employees_seen),
+            "cycle_count": len(cycles),
+        },
+    }
+
+
+def _posted_tax_totals(model, company, date_from, date_to, date_field):
+    """مجموع الضريبة وقبلها لمستندات مرحّلة في فترة (حسب تاريخ المستند)."""
+    agg = model.objects.filter(
+        company=company, status="POSTED",
+        **{f"{date_field}__gte": date_from, f"{date_field}__lte": date_to},
+    ).aggregate(
+        count=Count("id"),
+        subtotal=Sum("subtotal"),
+        tax=Sum("tax_total"),
+        total=Sum("total"),
+    )
+    return {
+        "count": agg["count"] or 0,
+        "subtotal": agg["subtotal"] or Decimal("0"),
+        "tax": agg["tax"] or Decimal("0"),
+        "total": agg["total"] or Decimal("0"),
+    }
+
+
+def _sales_tax_monthly(company, date_from, date_to):
+    """ضريبة المخرجات/المدخلات شهريًا — المرتجع يُحسب في شهر تاريخه."""
+    months = {}
+
+    def add(model, date_field, sign, key):
+        for row in model.objects.filter(
+            company=company, status="POSTED",
+            **{f"{date_field}__gte": date_from, f"{date_field}__lte": date_to},
+        ).values(date_field).annotate(tax=Sum("tax_total")).order_by(date_field):
+            month = row[date_field].strftime("%Y-%m")
+            bucket = months.setdefault(month, {
+                "output_tax": Decimal("0"), "input_tax": Decimal("0"),
+            })
+            bucket[key] += sign * (row["tax"] or Decimal("0"))
+
+    add(SalesInvoice, "invoice_date", 1, "output_tax")
+    add(SalesReturn, "return_date", -1, "output_tax")
+    add(PurchaseInvoice, "invoice_date", 1, "input_tax")
+    add(PurchaseReturn, "return_date", -1, "input_tax")
+    return [
+        {
+            "month": month,
+            "output_tax": _money(v["output_tax"]),
+            "input_tax": _money(v["input_tax"]),
+            "net": _money(v["output_tax"] - v["input_tax"]),
+        }
+        for month, v in sorted(months.items())
+    ]
+
+
+def sales_tax(company, date_from, date_to) -> dict:
+    """ملخص ضريبة المبيعات والمشتريات — من الضريبة المخزنة على الفواتير
+    المرحّلة فقط (مسودة/معكوسة تُستبعد؛ المعكوسة أُلغي أثرها بقيد عكسي).
+
+    ضريبة المخرجات = ضريبة فواتير المبيعات − ضريبة مرتجعات المبيعات.
+    ضريبة المدخلات = ضريبة فواتير الشراء − ضريبة مرتجعات الموردين.
+    الصافي المستحق = المخرجات − المدخلات (سالب = رصيد دائن مرحّل).
+    النسب من بنود الفواتير نفسها — لا يوجد معدل ضريبة موحد في النظام.
+    """
+    sales = _posted_tax_totals(
+        SalesInvoice, company, date_from, date_to, "invoice_date"
+    )
+    sales_ret = _posted_tax_totals(
+        SalesReturn, company, date_from, date_to, "return_date"
+    )
+    purch = _posted_tax_totals(
+        PurchaseInvoice, company, date_from, date_to, "invoice_date"
+    )
+    purch_ret = _posted_tax_totals(
+        PurchaseReturn, company, date_from, date_to, "return_date"
+    )
+    output_tax = sales["tax"] - sales_ret["tax"]
+    input_tax = purch["tax"] - purch_ret["tax"]
+    net = output_tax - input_tax
+    return {
+        "company": company.id,
+        "country": company.country,
+        "country_name_ar": get_tax_pack(company.country)["name_ar"],
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "note_ar": "الضريبة من واقع الفواتير المرحّلة فقط؛ نسبتها من بنود "
+                   "كل فاتورة (لا يوجد معدل ضريبة موحد في النظام).",
+        "output": {
+            "sales_invoices": sales["count"],
+            "sales_subtotal": _money(sales["subtotal"]),
+            "sales_tax": _money(sales["tax"]),
+            "sales_returns": sales_ret["count"],
+            "sales_returns_tax": _money(sales_ret["tax"]),
+            "net_output_tax": _money(output_tax),
+        },
+        "input": {
+            "purchase_invoices": purch["count"],
+            "purchase_subtotal": _money(purch["subtotal"]),
+            "purchase_tax": _money(purch["tax"]),
+            "purchase_returns": purch_ret["count"],
+            "purchase_returns_tax": _money(purch_ret["tax"]),
+            "net_input_tax": _money(input_tax),
+        },
+        "net_payable": _money(net),
+        "net_is_credit": net < 0,
+        "monthly": _sales_tax_monthly(company, date_from, date_to),
     }

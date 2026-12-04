@@ -2,8 +2,9 @@ from django.urls import path
 
 from .views import (
     ArAgingView, BalanceSheetView, CashFlowView, IncomeStatementView,
-    RatiosView, SalesByCustomerView, SalesByPeriodView, SalesByProductView,
-    StockReportView, TrialBalanceComparisonView,
+    PayrollTaxView, RatiosView, SalesByCustomerView, SalesByPeriodView,
+    SalesByProductView, SalesTaxView, SocialInsuranceView, StockReportView,
+    TrialBalanceComparisonView,
 )
 
 urlpatterns = [
@@ -19,4 +20,9 @@ urlpatterns = [
          name="trial-balance-comparison"),
     path("cash-flow/", CashFlowView.as_view(), name="cash-flow"),
     path("ratios/", RatiosView.as_view(), name="financial-ratios"),
+    # التقارير الضريبية حسب البلد — من النواة (تقرأ النتائج المخزنة فقط).
+    path("payroll-tax/", PayrollTaxView.as_view(), name="payroll-tax"),
+    path("social-insurance/", SocialInsuranceView.as_view(),
+         name="social-insurance"),
+    path("sales-tax/", SalesTaxView.as_view(), name="sales-tax"),
 ]

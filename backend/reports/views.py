@@ -233,3 +233,42 @@ class StockReportView(_ReportView):
             return err
         branch_id = request.query_params.get("branch") or None
         return Response(services.stock_report(company, branch_id=branch_id))
+
+
+class PayrollTaxView(_ReportView):
+    """تقرير ضريبة كسب العمل حسب البلد — من دورات معتمدة فقط."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        return Response(services.payroll_tax(company, date_from, date_to))
+
+
+class SocialInsuranceView(_ReportView):
+    """تقرير التأمينات الاجتماعية / GOSI حسب البلد — من دورات معتمدة فقط."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        return Response(services.social_insurance(company, date_from, date_to))
+
+
+class SalesTaxView(_ReportView):
+    """ملخص ضريبة المبيعات والمشتريات — من الفواتير المرحّلة فقط."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        return Response(services.sales_tax(company, date_from, date_to))

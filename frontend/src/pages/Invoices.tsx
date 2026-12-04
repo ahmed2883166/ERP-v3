@@ -14,7 +14,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, PaymentStatusBadge, useLoad } from "../components/ui";
 
 interface DraftLine {
   product: string;
@@ -369,6 +369,7 @@ export default function InvoicesPage() {
                   <th>العميل</th>
                   <th>طريقة الدفع</th>
                   <th>الحالة</th>
+                  <th>حالة السداد</th>
                   <th>الإجمالي</th>
                   {showActions && <th>إجراءات</th>}
                 </tr>
@@ -388,6 +389,14 @@ export default function InvoicesPage() {
                         >
                           {STATUS_LABELS[inv.status ?? ""] ?? inv.status ?? "—"}
                         </span>
+                      </td>
+                      <td>
+                        <PaymentStatusBadge status={inv.payment_status} />
+                        {inv.payment_status === "partial" && inv.remaining_amount != null && (
+                          <div className="muted" style={{ fontSize: "0.8rem" }}>
+                            المتبقي: {fmtMoney(inv.remaining_amount)}
+                          </div>
+                        )}
                       </td>
                       <td>{fmtMoney(inv.total)}</td>
                       {showActions && (

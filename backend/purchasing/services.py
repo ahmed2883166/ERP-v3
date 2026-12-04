@@ -4,6 +4,7 @@ from decimal import Decimal
 from django.db import transaction
 
 from accounting.services import get_account, post_journal, reverse_journal
+from audit.services import log_action
 from core.services import next_number
 from retail.costing import consume_stock, receive_stock, remove_receipt_layers
 from treasury.services import post_treasury_transaction
@@ -55,6 +56,9 @@ def approve_purchase_order(order: PurchaseOrder, user=None) -> PurchaseOrder:
         raise ValueError("أمر الشراء بلا بنود.")
     order.status = PurchaseOrder.Status.APPROVED
     order.save(update_fields=["status"])
+    log_action(user=user, company=order.company, action="approve",
+               resource_type="purchase_order", object_id=order.pk,
+               label=order.number, details={"total": str(order.total)})
     return order
 
 
@@ -169,6 +173,9 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoic
     invoice.save(update_fields=[
         "subtotal", "tax_total", "total", "journal_entry", "status",
     ])
+    log_action(user=user, company=invoice.company, action="post",
+               resource_type="purchase_invoice", object_id=invoice.pk,
+               label=invoice.number, details={"total": str(invoice.total)})
 
     if invoice.purchase_order_id:
         for line in lines:
@@ -208,6 +215,9 @@ def reverse_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInv
     reverse_journal(invoice.journal_entry, created_by=user)
     invoice.status = PurchaseInvoice.Status.REVERSED
     invoice.save(update_fields=["status"])
+    log_action(user=user, company=invoice.company, action="reverse",
+               resource_type="purchase_invoice", object_id=invoice.pk,
+               label=invoice.number, details={"total": str(invoice.total)})
     if invoice.purchase_order_id:
         for line in lines:
             if line.purchase_order_line_id:
@@ -326,6 +336,115 @@ def supplier_outstanding(company, supplier) -> Decimal:
     return (invoices - returns - paid).quantize(CENT)
 
 
+# ---------------------------------------------------------------------------
+# حالة سداد فواتير الشراء — للعرض فقط (لا تغيّر أي ترحيل).
+#
+# حقيقة الربط: مدفوعات المورّد (SupplierPayment) على مستوى المورّد بلا
+# ربط بفاتورة؛ والمرتجعات مربوطة بالفاتورة (PurchaseReturn.purchase_invoice).
+# لذلك تُخصَّص مدفوعات المورّد بتسلسل الأقدم أولًا (FIFO) على فواتيره
+# المرحّلة المفتوحة — للعرض فقط، ولا يغيّر التخصيص أي ترحيل.
+# ملحوظة: عكس جانب العملاء، الرصيد الافتتاحي للمورّد لا يُستهلك أولًا
+# هنا — لأن حارس مدفوعات المورّد (supplier_outstanding) لا يحسبه
+# أصلًا (تناقض معروف موثَّق في README)، فالمدفوعات عمليًا أموال
+# فواتير فقط. فاتورة معكوسة حالتها معكوسة ومغلقة، لا "غير مسددة".
+# ---------------------------------------------------------------------------
+
+PAYMENT_STATUS_PAID = "paid"
+PAYMENT_STATUS_PARTIAL = "partial"
+PAYMENT_STATUS_UNPAID = "unpaid"
+PAYMENT_STATUS_REVERSED = "reversed"
+PAYMENT_STATUS_RETURNED = "returned"
+
+
+def purchase_invoice_payment_map(company, invoices):
+    """خريطة {معرّف الفاتورة: {payment_status, paid_amount, remaining_amount}}.
+
+    تُحسب لكل مورّد مرة واحدة: كل فواتيره المرحّلة (لاكتمال التخصيص
+    عبر الصفحات)، ومدفوعاته، ومرتجعاته — فلا استعلامات N+1.
+    """
+    from django.db.models import Sum
+
+    invoices = list(invoices)
+    result = {}
+    if not invoices:
+        return result
+    by_supplier = {}
+    for inv in invoices:
+        by_supplier.setdefault(inv.supplier_id, []).append(inv)
+    for supplier_id, requested in by_supplier.items():
+        posted = list(PurchaseInvoice.objects.filter(
+            company=company, supplier_id=supplier_id,
+            status=PurchaseInvoice.Status.POSTED,
+        ).order_by("invoice_date", "id"))
+        # مرتجعات مرحّلة مربوطة بفاتورة تخفّض المستحق عليها.
+        returns = {
+            row["purchase_invoice_id"]: row["total"] or Decimal("0")
+            for row in PurchaseReturn.objects.filter(
+                company=company, supplier_id=supplier_id,
+                status=PurchaseReturn.Status.POSTED,
+                purchase_invoice__isnull=False,
+            ).values("purchase_invoice_id").annotate(total=Sum("total"))
+        }
+        # مجمع مدفوعات المورّد (بلا ربط بفاتورة) — يُخصَّص FIFO.
+        pool = sum(
+            (p.amount for p in SupplierPayment.objects.filter(
+                company=company, supplier_id=supplier_id)),
+            Decimal("0"),
+        )
+        allocated = {}
+        for inv in posted:
+            owed = (inv.total - returns.get(inv.pk, Decimal("0"))).quantize(CENT)
+            take = Decimal("0")
+            if owed > 0 and pool > 0:
+                take = min(owed, pool)
+                pool -= take
+            allocated[inv.pk] = (owed, take)
+        for inv in requested:
+            if inv.status == PurchaseInvoice.Status.REVERSED:
+                result[inv.pk] = {
+                    "payment_status": PAYMENT_STATUS_REVERSED,
+                    "paid_amount": Decimal("0"),
+                    "remaining_amount": Decimal("0"),
+                }
+            elif inv.status != PurchaseInvoice.Status.POSTED:
+                result[inv.pk] = {
+                    "payment_status": None,
+                    "paid_amount": Decimal("0"),
+                    "remaining_amount": Decimal("0"),
+                }
+            else:
+                owed, paid = allocated.get(inv.pk, (inv.total, Decimal("0")))
+                remaining = (owed - paid).quantize(CENT)
+                if owed <= 0:
+                    status = PAYMENT_STATUS_RETURNED
+                elif paid <= 0:
+                    status = PAYMENT_STATUS_UNPAID
+                elif paid >= owed:
+                    status = PAYMENT_STATUS_PAID
+                else:
+                    status = PAYMENT_STATUS_PARTIAL
+                result[inv.pk] = {
+                    "payment_status": status,
+                    "paid_amount": paid.quantize(CENT),
+                    "remaining_amount": max(remaining, Decimal("0")).quantize(CENT),
+                }
+    return result
+
+
+def purchase_invoice_payment_for(context, invoice):
+    """حالة سداد فاتورة شراء واحدة مع تخزين مؤقت لكل مورّد في سياق الطلب."""
+    cache = context.setdefault("_purchase_payment_map", {})
+    key = invoice.supplier_id
+    if key not in cache:
+        cache[key] = purchase_invoice_payment_map(
+            invoice.company, [invoice])
+    return cache[key].get(invoice.pk, {
+        "payment_status": None,
+        "paid_amount": Decimal("0"),
+        "remaining_amount": Decimal("0"),
+    })
+
+
 @transaction.atomic
 def create_supplier_payment(*, company, branch, supplier, treasury_account,
                             payment_date, amount, notes="", user=None) -> SupplierPayment:
@@ -352,4 +471,8 @@ def create_supplier_payment(*, company, branch, supplier, treasury_account,
         payment_date=payment_date, amount=amount, notes=notes,
         created_by=user,
     )
+    log_action(user=user, company=company, action="create",
+               resource_type="supplier_payment", object_id=payment.pk,
+               label=payment.number,
+               details={"amount": str(amount), "supplier": supplier.name})
     return payment

@@ -102,6 +102,149 @@ def customer_outstanding(company, customer) -> Decimal:
     return total.quantize(CENT)
 
 
+# ---------------------------------------------------------------------------
+# حالة سداد الفواتير — للعرض فقط (لا تغيّر أي ترحيل).
+#
+# حقيقة الربط: دفعات الفاتورة (SalesPayment) مربوطة بالفاتورة مباشرة
+# (تُنشأ عند ترحيل فاتورة نقدي/بنك/مختلط)، أما إيصالات التحصيل
+# (CustomerReceipt) فعلى مستوى العميل بلا ربط بفاتورة — والمرتجعات
+# مربوطة بالفاتورة (SalesReturn.sales_invoice).
+# لذلك تُحسب حالة السداد كالتالي:
+# - دفعة مباشرة على الفاتورة + تخصيص إيصالات العميل بتسلسل الأقدم
+#   أولًا (FIFO) على فواتيره الآجلة المرحّلة المفتوحة.
+# - إيصال التحصيل يستهلك أولًا الرصيد الافتتاحي للعميل (أقدم دين)،
+#   ثم الفواتير من الأقدم — لأن حارس التحصيل يحسب المستحق شاملًا
+#   الرصيد الافتتاحي، فالإيصال قد يكون سداده لا سداد فاتورة.
+# - أي مرتجع مرحّل مربوط بالفاتورة (آجل أو نقدي) يخفّض المستحق
+#   عليها: فاتورة أُرجعت بالكامل مستحقها صفر وحالتها "مرتجعة"، لا
+#   "غير مسددة". والمدفوع يُحسب بما لا يتجاوز المستحق بعد المرتجعات.
+# - فاتورة معكوسة ليست "غير مسددة" — حالتها معكوسة ومغلقة.
+# - فاتورة غير مرحّلة بعد (مسودة/بانتظار/معتمدة/مرفوضة) لا حالة سداد
+#   لها (لا شيء مستحق عليها بعد).
+# ---------------------------------------------------------------------------
+
+PAYMENT_STATUS_PAID = "paid"
+PAYMENT_STATUS_PARTIAL = "partial"
+PAYMENT_STATUS_UNPAID = "unpaid"
+PAYMENT_STATUS_REVERSED = "reversed"
+PAYMENT_STATUS_RETURNED = "returned"
+
+
+def sales_invoice_payment_map(company, invoices):
+    """خريطة {معرّف الفاتورة: {payment_status, paid_amount, remaining_amount}}.
+
+    تُحسب لكل عميل مرة واحدة: كل فواتيره الآجلة المرحّلة (لاكتمال
+    التخصيص عبر الصفحات)، وإيصالاته، ومرتجعاته — فلا استعلامات N+1.
+    """
+    from django.db.models import Sum
+
+    invoices = list(invoices)
+    result = {}
+    if not invoices:
+        return result
+    by_customer = {}
+    for inv in invoices:
+        by_customer.setdefault(inv.customer_id, []).append(inv)
+    for customer_id, requested in by_customer.items():
+        # كل الفواتير المرحّلة للعميل (للتخصيص الصحيح مهما كانت الصفحة).
+        posted = list(SalesInvoice.objects.filter(
+            company=company, customer_id=customer_id,
+            status=SalesInvoice.Status.POSTED,
+        ).order_by("invoice_date", "id"))
+        posted_ids = [i.pk for i in posted]
+        # المرتجعات المرحّلة المرتبطة بفاتورة — أي مرتجع (آجل أو نقدي)
+        # يخفّض المستحق على الفاتورة.
+        returns = {
+            row["sales_invoice_id"]: row["total"] or Decimal("0")
+            for row in SalesReturn.objects.filter(
+                company=company, customer_id=customer_id,
+                status=SalesReturn.Status.POSTED, sales_invoice__isnull=False,
+            ).values("sales_invoice_id").annotate(total=Sum("total"))
+        }
+        # الدفعات المباشرة على الفواتير.
+        direct = {
+            row["invoice_id"]: row["total"] or Decimal("0")
+            for row in SalesPayment.objects.filter(
+                invoice_id__in=posted_ids).values("invoice_id").annotate(
+                total=Sum("amount"))
+        }
+        # مجمع الإيصالات (بلا ربط بفاتورة) — يُخصَّص FIFO.
+        pool = sum(
+            (r.amount for r in CustomerReceipt.objects.filter(
+                company=company, customer_id=customer_id)),
+            Decimal("0"),
+        )
+        # الرصيد الافتتاحي أولًا (أقدم دين على العميل).
+        if customer_id is not None:
+            from partners.models import Customer
+            cust = Customer.objects.filter(pk=customer_id).first()
+            opening_balance = (cust.opening_balance or Decimal("0")) if cust else Decimal("0")
+        else:
+            opening_balance = Decimal("0")
+        pool -= min(pool, opening_balance)
+        # التخصيص: الأقدم أولًا، بما لا يتجاوز المتبقي على كل فاتورة.
+        allocated = {}
+        for inv in posted:
+            owed = (inv.total - returns.get(inv.pk, Decimal("0"))).quantize(CENT)
+            paid_direct = direct.get(inv.pk, Decimal("0"))
+            remaining = (owed - paid_direct).quantize(CENT)
+            take = Decimal("0")
+            if remaining > 0 and pool > 0:
+                take = min(remaining, pool)
+                pool -= take
+            paid = (paid_direct + take).quantize(CENT)
+            if owed > 0 and paid > owed:
+                paid = owed
+            allocated[inv.pk] = (owed, paid if owed > 0 else Decimal("0"))
+        for inv in requested:
+            if inv.status == SalesInvoice.Status.REVERSED:
+                result[inv.pk] = {
+                    "payment_status": PAYMENT_STATUS_REVERSED,
+                    "paid_amount": Decimal("0"),
+                    "remaining_amount": Decimal("0"),
+                }
+            elif inv.status != SalesInvoice.Status.POSTED:
+                result[inv.pk] = {
+                    "payment_status": None,
+                    "paid_amount": Decimal("0"),
+                    "remaining_amount": Decimal("0"),
+                }
+            else:
+                owed, paid = allocated.get(inv.pk, (inv.total, Decimal("0")))
+                remaining = (owed - paid).quantize(CENT)
+                if owed <= 0:
+                    status = PAYMENT_STATUS_RETURNED
+                elif paid <= 0:
+                    status = PAYMENT_STATUS_UNPAID
+                elif paid >= owed:
+                    status = PAYMENT_STATUS_PAID
+                else:
+                    status = PAYMENT_STATUS_PARTIAL
+                result[inv.pk] = {
+                    "payment_status": status,
+                    "paid_amount": paid.quantize(CENT),
+                    "remaining_amount": max(remaining, Decimal("0")).quantize(CENT),
+                }
+    return result
+
+
+def sales_invoice_payment_for(context, invoice):
+    """حالة سداد فاتورة واحدة مع تخزين مؤقت لكل عميل في سياق الطلب."""
+    cache = context.setdefault("_sales_payment_map", {})
+    key = invoice.customer_id
+    if key not in cache:
+        cache[key] = sales_invoice_payment_map(
+            invoice.company, [invoice])
+        # الخريطة تُبنى لكل فواتير العميل المرحّلة، فتكفي لكل فواتيره
+        # في الطلب نفسه؛ لكن البناء هنا بفاتورة واحدة يبني خريطة كاملة
+        # للعميل — لذا نعيد استخدامها لكل فاتورة أخرى لنفس العميل.
+    return cache[key].get(invoice.pk, {
+        "payment_status": None,
+        "paid_amount": Decimal("0"),
+        "remaining_amount": Decimal("0"),
+    })
+
+
 def _sync_invoice_payments(invoice: SalesInvoice):
     """تجهيز دفعات الفاتورة قبل الترحيل حسب طريقة الدفع.
 

@@ -9,12 +9,11 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, DocumentStatusBadge, ErrorBox, Loading, PageHeader, PaymentStatusBadge, useLoad } from "../components/ui";
 import {
   emptyPricedLine,
   linesSummary,
   PricedLinesEditor,
-  statusAr,
   today,
   useDocAction,
   useLookups,
@@ -181,6 +180,7 @@ export default function PurchaseInvoicesPage() {
               <thead>
                 <tr>
                   <th>الرقم</th><th>التاريخ</th><th>المورد</th><th>الحالة</th>
+                  <th>حالة السداد</th>
                   <th>البنود</th><th>الإجمالي</th><th>رقم القيد</th>
                   {showActions && <th>إجراءات</th>}
                 </tr>
@@ -191,7 +191,15 @@ export default function PurchaseInvoicesPage() {
                     <td>{inv.number ?? inv.id}</td>
                     <td>{inv.invoice_date}</td>
                     <td>{inv.supplier_name ?? "—"}</td>
-                    <td>{statusAr(inv.status)}</td>
+                    <td><DocumentStatusBadge status={inv.status} /></td>
+                    <td>
+                      <PaymentStatusBadge status={inv.payment_status} />
+                      {inv.payment_status === "partial" && inv.remaining_amount != null && (
+                        <div className="muted" style={{ fontSize: "0.8rem" }}>
+                          المتبقي: {fmtMoney(inv.remaining_amount)}
+                        </div>
+                      )}
+                    </td>
                     <td>{linesSummary(inv.lines ?? [])}</td>
                     <td>{fmtMoney(inv.total ?? 0)}</td>
                     <td>{inv.journal_number ?? "—"}</td>

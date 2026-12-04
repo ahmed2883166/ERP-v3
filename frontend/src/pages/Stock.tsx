@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { apiGet, companyIdOf, type Branch, type Product, type StockRow } from "../api";
 import { useAuth } from "../auth";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, StockStatusBadge, useLoad } from "../components/ui";
 
 export default function StockPage() {
   const { user } = useAuth();
@@ -29,10 +29,6 @@ export default function StockPage() {
     if (productId == null) return null;
     const p = (products.data ?? []).find((x) => x.id === productId);
     return p?.reorder_level != null ? Number(p.reorder_level) : null;
-  };
-  const isLow = (r: StockRow): boolean => {
-    const rl = reorderOf(r.product);
-    return rl != null && rl > 0 && Number(r.quantity) <= rl;
   };
 
   return (
@@ -83,7 +79,6 @@ export default function StockPage() {
               <tbody>
                 {(stock.data ?? []).map((r, i) => {
                   const rl = reorderOf(r.product);
-                  const low = isLow(r);
                   return (
                     <tr key={`${r.product ?? r.product_name}-${i}`}>
                       <td>{r.product_name}</td>
@@ -91,11 +86,7 @@ export default function StockPage() {
                       <td>{r.quantity}</td>
                       <td>{rl != null ? rl : "—"}</td>
                       <td>
-                        {low ? (
-                          <span className="badge badge-off">منخفض</span>
-                        ) : (
-                          "—"
-                        )}
+                        <StockStatusBadge quantity={Number(r.quantity)} reorderLevel={rl} />
                       </td>
                     </tr>
                   );

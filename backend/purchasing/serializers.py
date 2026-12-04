@@ -7,6 +7,7 @@ from .models import (
     PurchaseInvoice, PurchaseInvoiceLine, PurchaseOrder, PurchaseOrderLine,
     PurchaseReturn, PurchaseReturnLine, SupplierPayment,
 )
+from .services import purchase_invoice_payment_for
 
 
 class PurchaseOrderLineSerializer(serializers.ModelSerializer):
@@ -88,6 +89,11 @@ class PurchaseInvoiceSerializer(serializers.ModelSerializer):
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     journal_number = serializers.CharField(
         source="journal_entry.number", read_only=True)
+    # حالة السداد — محسوبة للعرض فقط (تخصيص مدفوعات المورّد FIFO)؛
+    # انظر purchasing/services.py::purchase_invoice_payment_map.
+    payment_status = serializers.SerializerMethodField()
+    paid_amount = serializers.SerializerMethodField()
+    remaining_amount = serializers.SerializerMethodField()
 
     class Meta:
         model = PurchaseInvoice
@@ -95,9 +101,23 @@ class PurchaseInvoiceSerializer(serializers.ModelSerializer):
                   "supplier_name", "purchase_order", "number",
                   "invoice_date", "status", "subtotal", "tax_total",
                   "total", "journal_entry", "journal_number", "asset",
-                  "notes", "lines", "created_at"]
+                  "notes", "lines", "created_at",
+                  "payment_status", "paid_amount", "remaining_amount"]
         read_only_fields = ["company", "number", "status", "subtotal", "tax_total",
-                            "total", "journal_entry", "asset", "created_at"]
+                            "total", "journal_entry", "asset", "created_at",
+                            "payment_status", "paid_amount", "remaining_amount"]
+
+    def _payment(self, obj):
+        return purchase_invoice_payment_for(self.context, obj)
+
+    def get_payment_status(self, obj):
+        return self._payment(obj)["payment_status"]
+
+    def get_paid_amount(self, obj):
+        return str(self._payment(obj)["paid_amount"])
+
+    def get_remaining_amount(self, obj):
+        return str(self._payment(obj)["remaining_amount"])
 
     def create(self, validated_data):
         lines_data = validated_data.pop("lines")

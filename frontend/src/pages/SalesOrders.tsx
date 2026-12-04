@@ -9,12 +9,11 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, DocumentStatusBadge, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import {
   emptyPricedLine,
   linesSummary,
   PricedLinesEditor,
-  statusAr,
   today,
   useDocAction,
   useLookups,
@@ -158,7 +157,7 @@ export default function SalesOrdersPage() {
                     <td>{o.number ?? o.id}</td>
                     <td>{o.order_date}</td>
                     <td>{o.customer_name ?? "—"}</td>
-                    <td>{statusAr(o.status)}</td>
+                    <td><DocumentStatusBadge status={o.status} /></td>
                     <td>{linesSummary(o.lines ?? [])}</td>
                     <td>{fmtMoney(o.total ?? 0)}</td>
                     {showActions && (

@@ -164,6 +164,11 @@ class FiscalYear(models.Model):
     start_date = models.DateField("تاريخ البداية")
     end_date = models.DateField("تاريخ النهاية")
     is_closed = models.BooleanField("مقفلة", default=False)
+    # قيد الإقفال السنوي (يُرحَّل عند الإقفال؛ بلا قيد إن أُغلقت بلا نشاط).
+    closing_entry = models.OneToOneField(
+        "accounting.JournalEntry", on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="قيد الإقفال", related_name="closes_fiscal_year",
+    )
 
     class Meta:
         verbose_name = "سنة مالية"

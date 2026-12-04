@@ -29,6 +29,84 @@ export function Loading({ label = "جارٍ التحميل…" }: { label?: stri
   return <div className="loading">{label}</div>;
 }
 
+/* ------------------------------------------------------------------ */
+/* شارات الحالة الملوّنة — مكون مشترك لكل قوائم المستندات والمخزون.  */
+/* الألوان هي نفسها المستخدمة في صفحة فواتير المبيعات (Invoices.tsx): */
+/* رمادي للمسودة/المعكوسة، كهرماني للانتظار/الجزئي/المنخفض، أخضر      */
+/* للمعتمد/المرحّل/المسدد/المتوفر، أحمر للمرفوض/غير المسدد/النافد،   */
+/* وأزرق (indigo) للمرحّل.                                            */
+/* ------------------------------------------------------------------ */
+export type BadgeTone = "grey" | "blue" | "green" | "amber" | "red";
+
+const BADGE_TONE_STYLE: Record<BadgeTone, { background: string; color: string }> = {
+  grey: { background: "var(--surface-muted)", color: "var(--muted)" },
+  blue: { background: "var(--accent-soft)", color: "var(--accent-strong)" },
+  green: { background: "var(--success-soft)", color: "var(--success)" },
+  amber: { background: "var(--warning-soft)", color: "var(--warning)" },
+  red: { background: "var(--danger-soft)", color: "var(--danger)" },
+};
+
+export function StatusBadge({ tone, children }: { tone: BadgeTone; children: ReactNode }) {
+  return (
+    <span className="badge" style={BADGE_TONE_STYLE[tone]}>
+      {children}
+    </span>
+  );
+}
+
+export const DOCUMENT_STATUS_BADGE: Record<string, { label: string; tone: BadgeTone }> = {
+  DRAFT: { label: "مسودة", tone: "grey" },
+  PENDING_APPROVAL: { label: "بانتظار الاعتماد", tone: "amber" },
+  APPROVED: { label: "معتمدة", tone: "green" },
+  REJECTED: { label: "مرفوضة", tone: "red" },
+  POSTED: { label: "مرحّلة", tone: "blue" },
+  REVERSED: { label: "معكوسة", tone: "grey" },
+  CANCELLED: { label: "ملغاة", tone: "red" },
+  OPEN: { label: "مفتوحة", tone: "blue" },
+  CLOSED: { label: "مغلقة", tone: "grey" },
+  CONFIRMED: { label: "مؤكدة", tone: "green" },
+  INVOICED: { label: "مفوترة", tone: "blue" },
+  EXPIRED: { label: "منتهية", tone: "grey" },
+  CONVERTED: { label: "محوّلة", tone: "blue" },
+  PARTIAL: { label: "جزئي", tone: "amber" },
+};
+
+export function DocumentStatusBadge({ status }: { status?: string | null }) {
+  if (!status) return <>—</>;
+  const m = DOCUMENT_STATUS_BADGE[status];
+  if (!m) return <>{status}</>;
+  return <StatusBadge tone={m.tone}>{m.label}</StatusBadge>;
+}
+
+export const PAYMENT_STATUS_BADGE: Record<string, { label: string; tone: BadgeTone }> = {
+  paid: { label: "مسدد", tone: "green" },
+  partial: { label: "مسدد جزئيًا", tone: "amber" },
+  unpaid: { label: "غير مسدد", tone: "red" },
+  returned: { label: "مرتجعة", tone: "grey" },
+  reversed: { label: "معكوسة", tone: "grey" },
+};
+
+export function PaymentStatusBadge({ status }: { status?: string | null }) {
+  if (!status) return <>—</>;
+  const m = PAYMENT_STATUS_BADGE[status];
+  if (!m) return <>{status}</>;
+  return <StatusBadge tone={m.tone}>{m.label}</StatusBadge>;
+}
+
+/** شارة حالة المخزون: نفد (0) أحمر، منخفض (≤ حد إعادة الطلب و> 0) كهرماني، متوفر أخضر. */
+export function StockStatusBadge({
+  quantity,
+  reorderLevel,
+}: {
+  quantity: number;
+  reorderLevel?: number | null;
+}) {
+  if (quantity <= 0) return <StatusBadge tone="red">نفد</StatusBadge>;
+  if (reorderLevel != null && reorderLevel > 0 && quantity <= reorderLevel)
+    return <StatusBadge tone="amber">منخفض</StatusBadge>;
+  return <StatusBadge tone="green">متوفر</StatusBadge>;
+}
+
 export function useLoad<T>(loader: () => Promise<T>, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
   const [loading, setLoading] = useState(true);

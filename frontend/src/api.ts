@@ -183,6 +183,49 @@ export interface Branch {
   is_main?: boolean;
 }
 
+export interface FiscalYear {
+  id: number;
+  name: string;
+  start_date: string;
+  end_date: string;
+  is_closed: boolean;
+  closing_entry?: number | null;
+  closing_entry_number?: string | null;
+}
+
+export interface ClosingBlockerItem {
+  label: string;
+  date: string;
+  detail: string;
+}
+
+export interface ClosingBlocker {
+  kind: string;
+  title: string;
+  count: number;
+  items: ClosingBlockerItem[];
+}
+
+export interface ClosingRow {
+  code: string;
+  name: string;
+  kind: string;
+  balance: string;
+}
+
+export interface ClosingPreview {
+  fiscal_year: number;
+  fiscal_year_name?: string;
+  can_close: boolean;
+  blockers: ClosingBlocker[];
+  rows: ClosingRow[];
+  net_profit: string;
+  total_debit?: string;
+  total_credit?: string;
+  has_activity?: boolean;
+  closing_entry: number | null;
+}
+
 export interface Currency {
   id: number;
   code: string;
@@ -343,6 +386,10 @@ export interface Invoice {
   approved_at?: string | null;
   created_by?: number | null;
   created_by_name?: string | null;
+  /** حالة السداد للعرض فقط (مسدد/جزئي/غير مسدد/مرتجعة/معكوسة). */
+  payment_status?: string | null;
+  paid_amount?: string | number;
+  remaining_amount?: string | number;
 }
 
 export interface AuditLogChange {
@@ -409,6 +456,10 @@ export interface SalesInvoice {
   company_tax_number?: string;
   company_phone?: string;
   company_address?: string;
+  /** حالة السداد للعرض فقط (مسدد/جزئي/غير مسدد/مرتجعة/معكوسة). */
+  payment_status?: string | null;
+  paid_amount?: string | number;
+  remaining_amount?: string | number;
 }
 
 export interface PurchaseOrderLine {
@@ -461,6 +512,10 @@ export interface PurchaseInvoice {
   total?: number;
   journal_number?: string | null;
   lines: PurchaseInvoiceLine[];
+  /** حالة السداد للعرض فقط (مسدد/جزئي/غير مسدد/مرتجعة/معكوسة). */
+  payment_status?: string | null;
+  paid_amount?: string | number;
+  remaining_amount?: string | number;
 }
 
 export interface PurchaseReturnLine {

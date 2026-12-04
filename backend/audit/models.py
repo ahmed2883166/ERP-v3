@@ -32,6 +32,8 @@ class AuditLog(models.Model):
         APPROVE = "approve", "اعتماد"
         REJECT = "reject", "رفض"
         SUBMIT = "submit", "إرسال للاعتماد"
+        CLOSE = "close", "إقفال سنة مالية"
+        REOPEN = "reopen", "إعادة فتح سنة مالية"
 
     company = models.ForeignKey(
         "core.Company", on_delete=models.PROTECT, verbose_name="الشركة",

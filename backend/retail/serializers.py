@@ -13,7 +13,7 @@ from .models import (
     StockAdjustmentLine, StockCostLayer, StockMovement, StockTransfer,
     StockTransferLine,
 )
-from .services import compute_invoice_totals
+from .services import compute_invoice_totals, sales_invoice_payment_for
 
 
 class CategorySerializer(serializers.ModelSerializer):
@@ -121,6 +121,11 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     approved_by_name = serializers.SerializerMethodField()
     created_by_name = serializers.SerializerMethodField()
+    # حالة السداد — محسوبة للعرض فقط (دفعات مباشرة + تخصيص إيصالات
+    # العميل FIFO)؛ انظر retail/services.py::sales_invoice_payment_map.
+    payment_status = serializers.SerializerMethodField()
+    paid_amount = serializers.SerializerMethodField()
+    remaining_amount = serializers.SerializerMethodField()
 
     class Meta:
         model = SalesInvoice
@@ -131,13 +136,27 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
             "tax_total", "total", "journal_entry", "notes", "lines",
             "payments", "created_at", "rejection_reason", "approved_by",
             "approved_by_name", "approved_at", "created_by", "created_by_name",
+            "payment_status", "paid_amount", "remaining_amount",
         ]
         read_only_fields = [
             "company", "number", "status", "subtotal", "tax_total", "total",
             "journal_entry", "created_at", "sales_order", "rejection_reason",
             "approved_by", "approved_by_name", "approved_at",
             "created_by", "created_by_name",
+            "payment_status", "paid_amount", "remaining_amount",
         ]
+
+    def _payment(self, obj):
+        return sales_invoice_payment_for(self.context, obj)
+
+    def get_payment_status(self, obj):
+        return self._payment(obj)["payment_status"]
+
+    def get_paid_amount(self, obj):
+        return str(self._payment(obj)["paid_amount"])
+
+    def get_remaining_amount(self, obj):
+        return str(self._payment(obj)["remaining_amount"])
 
     def get_approved_by_name(self, obj):
         if obj.approved_by_id is None:

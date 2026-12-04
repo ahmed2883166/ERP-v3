@@ -2,7 +2,7 @@
 from django.db import transaction
 from rest_framework import status, viewsets
 from rest_framework.authtoken.models import Token
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -179,14 +179,67 @@ class CurrencyViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = FiscalYear.objects.select_related("company")
+    queryset = FiscalYear.objects.select_related("company", "closing_entry")
     serializer_class = FiscalYearSerializer
     permission_map = {
         "list": ("accounting", "view"), "retrieve": ("accounting", "view"),
         "create": ("accounting", "create"),
         "update": ("accounting", "edit"), "partial_update": ("accounting", "edit"),
         "destroy": ("accounting", "delete"),
+        # الإقفال وإعادة الفتح من صلاحية الإدارة (ترحيل محاسبي) — ليس
+        # المدير المالي وحده، وليس المحاسب العادي بلا صلاحية ترحيل.
+        "preview_close": ("accounting", "view"),
+        "close": ("accounting", "post"),
+        "reopen": ("accounting", "post"),
     }
+
+    @action(detail=True, methods=["get"])
+    def preview_close(self, request, pk=None):
+        """معاينة قيد الإقفال قبل تنفيذه (بلا ترحيل)."""
+        from accounting.closing import preview_close
+
+        fy = self.get_object()
+        try:
+            data = preview_close(self.get_company(), fy)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(data)
+
+    @action(detail=True, methods=["post"])
+    def close(self, request, pk=None):
+        """إقفال السنة المالية: قيد إقفال + غلق السنة وفتراتها.
+
+        يُعاد فحص الموانع هنا أيضًا (وليس في المعاينة فقط) — فإن وُجد
+        مانع يُرفض الإقفال وتُعاد قائمة الموانع كاملة مع الرد.
+        """
+        from accounting.closing import close_fiscal_year, pre_close_check
+
+        fy = self.get_object()
+        try:
+            fy, entry = close_fiscal_year(
+                self.get_company(), fy, user=request.user)
+        except ValueError as exc:
+            return Response(
+                {"detail": str(exc),
+                 "blockers": pre_close_check(self.get_company(), fy)},
+                status=status.HTTP_400_BAD_REQUEST)
+        return Response({
+            **FiscalYearSerializer(fy).data,
+            "closing_entry_number": entry.number if entry else None,
+        })
+
+    @action(detail=True, methods=["post"])
+    def reopen(self, request, pk=None):
+        """إعادة فتح سنة مقفلة: عكس قيد الإقفال + فتح السنة وفتراتها."""
+        from accounting.closing import reopen_fiscal_year
+
+        fy = self.get_object()
+        try:
+            fy = reopen_fiscal_year(
+                self.get_company(), fy, user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(FiscalYearSerializer(fy).data)
 
 
 class PeriodViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):

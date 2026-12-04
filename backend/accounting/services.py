@@ -10,6 +10,7 @@ from django.utils import timezone
 
 from core.models import Company, Period
 
+from audit.services import log_action
 from cost_centers.models import CostCenter
 
 from .models import ChartOfAccount, JournalEntry, JournalLine
@@ -44,6 +45,7 @@ DEFAULT_CHART = [
     ("2100", "ضريبة مستحقة", ChartOfAccount.Kind.LIABILITY),
     ("3000", "رأس المال", ChartOfAccount.Kind.EQUITY),
     ("3100", "رصيد افتتاحي", ChartOfAccount.Kind.EQUITY),
+    ("3200", "أرباح مرحلة", ChartOfAccount.Kind.EQUITY),
     ("4000", "إيرادات المبيعات", ChartOfAccount.Kind.REVENUE),
     ("4100", "إيرادات الخدمات", ChartOfAccount.Kind.REVENUE),
     ("4200", "إيرادات أخرى", ChartOfAccount.Kind.REVENUE),
@@ -123,6 +125,7 @@ _KNOWN_ACCOUNTS = {
     "6401": ("خسائر استبعاد الأصول الثابتة", ChartOfAccount.Kind.EXPENSE),
     "1120": ("ذمم شركات التأمين", ChartOfAccount.Kind.ASSET),
     "4310": ("إيرادات الخدمات الطبية", ChartOfAccount.Kind.REVENUE),
+    "3200": ("أرباح مرحلة", ChartOfAccount.Kind.EQUITY),
 }
 
 
@@ -226,18 +229,26 @@ def post_journal(*, company, entry_date, description, lines, source_type="",
                     cost_center=cc)
         for acc, d, c, desc, cc in prepared
     ])
+    log_action(user=created_by, company=company, action="post",
+               resource_type="journal_entry", object_id=entry.pk,
+               label=entry.number, details={"description": description})
     return entry
 
 
 @transaction.atomic
-def reverse_journal(entry: JournalEntry, *, created_by=None) -> JournalEntry:
+def reverse_journal(entry: JournalEntry, *, created_by=None, entry_date=None) -> JournalEntry:
     """عكس قيد مرحّل: قيد جديد معكوس + القيد الأصلي يصبح REVERSED.
 
     اتفاق الأرصدة (انظر EFFECTIVE_STATUSES): القيد الأصلي يبقى داخلًا
     في الأرصدة وقيد العكس يلغيه (المحصلة صفر)؛ فالعكس لا يحذف الأثر
     من التاريخ ولا يقلبه سالبًا مضاعفًا. سجل التدقيق محفوظ: القيدان
     ظاهران ومربوطان عبر reversal_of، والعكس الثاني مرفوض لأن الحالة
-    لم تعد POSTED."""
+    لم تعد POSTED.
+
+    entry_date: تاريخ قيد العكس (اليوم افتراضيًا). إعادة فتح سنة مالية
+    تمرّر تاريخ نهاية السنة حتى يلغي قيد العكس قيد الإقفال داخل السنة
+    نفسها فتعود أرصدة الإيرادات والمصروفات ظاهرة فيها.
+    """
     if entry.status != JournalEntry.Status.POSTED:
         raise ValueError("لا يمكن عكس قيد غير مرحّل.")
     _check_period_open(entry.company, timezone.now().date())
@@ -256,7 +267,7 @@ def reverse_journal(entry: JournalEntry, *, created_by=None) -> JournalEntry:
     ]
     new_entry = post_journal(
         company=entry.company,
-        entry_date=timezone.now().date(),
+        entry_date=entry_date or timezone.now().date(),
         description=f"عكس قيد {entry.number}: {entry.description}",
         lines=reversed_lines,
         source_type=entry.source_type,
@@ -267,6 +278,10 @@ def reverse_journal(entry: JournalEntry, *, created_by=None) -> JournalEntry:
     new_entry.save(update_fields=["reversal_of"])
     entry.status = JournalEntry.Status.REVERSED
     entry.save(update_fields=["status"])
+    log_action(user=created_by, company=entry.company, action="reverse",
+               resource_type="journal_entry", object_id=entry.pk,
+               label=entry.number,
+               details={"reversed_by": new_entry.number})
     return new_entry
 
 

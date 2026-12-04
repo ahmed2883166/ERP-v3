@@ -60,10 +60,14 @@ class UserCreateSerializer(serializers.ModelSerializer):
 
 
 class FiscalYearSerializer(serializers.ModelSerializer):
+    closing_entry_number = serializers.CharField(
+        source="closing_entry.number", read_only=True)
+
     class Meta:
         model = FiscalYear
-        fields = ["id", "company", "name", "start_date", "end_date", "is_closed"]
-        read_only_fields = ["company"]
+        fields = ["id", "company", "name", "start_date", "end_date", "is_closed",
+                  "closing_entry", "closing_entry_number"]
+        read_only_fields = ["company", "closing_entry", "closing_entry_number"]
 
 
 class PeriodSerializer(serializers.ModelSerializer):

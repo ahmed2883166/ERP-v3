@@ -35,6 +35,7 @@ import SalesReturnsPage from "./pages/SalesReturns";
 import CustomerReceiptsPage from "./pages/CustomerReceipts";
 import SupplierPaymentsPage from "./pages/SupplierPayments";
 import TransfersPage from "./pages/Transfers";
+import FiscalYearsPage from "./pages/FiscalYears";
 import AdjustmentsPage from "./pages/Adjustments";
 import {
   ArAgingPage,
@@ -374,6 +375,7 @@ export default function App() {
                 <Route path="/cost-centers" element={<CostCentersPage />} />
                 <Route path="/accounting/journals" element={<JournalsPage />} />
                 <Route path="/accounting/trial-balance" element={<TrialBalancePage />} />
+                <Route path="/accounting/fiscal-years" element={<FiscalYearsPage />} />
                 <Route path="/audit-log" element={<AuditLogPage />} />
                 <Route path="/assets/register" element={<AssetsRegisterPage />} />
                 <Route path="/assets/depreciation" element={<AssetsDepreciationPage />} />

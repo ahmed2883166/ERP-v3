@@ -1,0 +1,213 @@
+"""اختبارات اعتماد فواتير المبيعات: آلة الحالات والرفض كلها،
+إعفاء نقطة البيع، قائمة انتظار المدير، وخط زمني السجل."""
+import datetime
+from decimal import Decimal
+
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from accounting.services import get_account
+from core.models import User
+from partners.services import create_customer_with_opening
+from permissions.services import assign_role, seed_default_roles
+from retail.models import Product, SalesInvoice, Stock
+from retail.tests import (
+    make_approver, make_company, submit_and_approve_invoice,
+)
+from treasury.models import TreasuryAccount
+
+
+class InvoiceApprovalTests(TestCase):
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.approver = make_approver(self.company, self.branch)
+        # موظف مبيعات بلا صلاحية اعتماد.
+        roles = seed_default_roles(self.company)
+        self.sales_user = User.objects.create_user(
+            username="sales1", password="<redacted>",
+            role=User.Role.SALES, company=self.company, branch=self.branch,
+        )
+        assign_role(self.sales_user, roles["sales"], self.company,
+                    self.branch)
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.customer = create_customer_with_opening(
+            company=self.company, name="عميل اختبار", opening_balance=0)
+        self.cash = TreasuryAccount.objects.create(
+            company=self.company, name="الصندوق",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.company, "1000"),
+            current_balance=Decimal("10000"),
+        )
+        self.product = Product.objects.create(
+            company=self.company, name="صنف أ", sku="A1",
+            purchase_price=Decimal("50"), sale_price=Decimal("100"),
+            tax_rate=Decimal("0"),
+        )
+        Stock.objects.create(
+            company=self.company, branch=self.branch,
+            product=self.product, quantity=Decimal("10"))
+        self.today = str(datetime.date.today())
+
+    def _create_invoice(self, user=None):
+        if user is not None:
+            self.client.force_authenticate(user=user)
+        body = {
+            "branch": self.branch.pk, "customer": self.customer.pk,
+            "payment_method": "CREDIT", "invoice_date": self.today,
+            "lines": [{"product": self.product.pk, "quantity": "2",
+                       "price": "100"}],
+        }
+        resp = self.client.post("/api/retail/invoices/", body, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.client.force_authenticate(user=self.user)
+        return resp.data["id"]
+
+    def _post(self, invoice_id):
+        return self.client.post(
+            f"/api/retail/invoices/{invoice_id}/post/", {}, format="json")
+
+    def test_post_draft_refused(self):
+        inv_id = self._create_invoice()
+        resp = self._post(inv_id)
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(
+            SalesInvoice.objects.get(pk=inv_id).status,
+            SalesInvoice.Status.DRAFT)
+
+    def test_post_pending_refused(self):
+        inv_id = self._create_invoice()
+        resp = self.client.post(
+            f"/api/retail/invoices/{inv_id}/submit/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        resp = self._post(inv_id)
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_self_approval_refused(self):
+        inv_id = self._create_invoice()
+        self.client.post(
+            f"/api/retail/invoices/{inv_id}/submit/", {}, format="json")
+        resp = self.client.post(
+            f"/api/retail/invoices/{inv_id}/approve/", {}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(
+            SalesInvoice.objects.get(pk=inv_id).status,
+            SalesInvoice.Status.PENDING_APPROVAL)
+
+    def test_approve_by_non_manager_refused(self):
+        inv_id = self._create_invoice()
+        self.client.post(
+            f"/api/retail/invoices/{inv_id}/submit/", {}, format="json")
+        self.client.force_authenticate(user=self.sales_user)
+        resp = self.client.post(
+            f"/api/retail/invoices/{inv_id}/approve/", {}, format="json")
+        self.assertEqual(resp.status_code, 403, resp.content)
+
+    def test_reject_without_reason_refused(self):
+        inv_id = self._create_invoice()
+        self.client.post(
+            f"/api/retail/invoices/{inv_id}/submit/", {}, format="json")
+        self.client.force_authenticate(user=self.approver)
+        resp = self.client.post(
+            f"/api/retail/invoices/{inv_id}/reject/", {}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        resp = self.client.post(
+            f"/api/retail/invoices/{inv_id}/reject/",
+            {"reason": "السعر غير معتمد"}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        invoice = SalesInvoice.objects.get(pk=inv_id)
+        self.assertEqual(invoice.status, SalesInvoice.Status.REJECTED)
+        self.assertEqual(invoice.rejection_reason, "السعر غير معتمد")
+
+    def test_rejected_invoice_editable_and_resubmittable(self):
+        inv_id = self._create_invoice()
+        self.client.post(
+            f"/api/retail/invoices/{inv_id}/submit/", {}, format="json")
+        self.client.force_authenticate(user=self.approver)
+        self.client.post(
+            f"/api/retail/invoices/{inv_id}/reject/",
+            {"reason": "عدّل السعر"}, format="json")
+        self.client.force_authenticate(user=self.user)
+        resp = self.client.patch(
+            f"/api/retail/invoices/{inv_id}/",
+            {"lines": [{"product": self.product.pk, "quantity": "2",
+                        "price": "90"}]},
+            format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        resp = self.client.post(
+            f"/api/retail/invoices/{inv_id}/submit/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.client.force_authenticate(user=self.approver)
+        resp = self.client.post(
+            f"/api/retail/invoices/{inv_id}/approve/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.client.force_authenticate(user=self.user)
+        resp = self._post(inv_id)
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["status"], "POSTED")
+
+    def test_pending_invoice_locked_for_edit(self):
+        inv_id = self._create_invoice()
+        self.client.post(
+            f"/api/retail/invoices/{inv_id}/submit/", {}, format="json")
+        resp = self.client.patch(
+            f"/api/retail/invoices/{inv_id}/",
+            {"lines": [{"product": self.product.pk, "quantity": "2",
+                        "price": "90"}]},
+            format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_pos_sale_exempt_from_approval(self):
+        resp = self.client.post("/api/retail/pos-sale/", {
+            "branch": self.branch.pk,
+            "payment_method": "CASH",
+            "treasury_account": self.cash.pk,
+            "items": [{"product": self.product.pk, "quantity": 3}],
+        }, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data["status"], "POSTED")
+
+    def test_manager_pending_queue(self):
+        inv1 = self._create_invoice()
+        inv2 = self._create_invoice()
+        self.client.post(
+            f"/api/retail/invoices/{inv1}/submit/", {}, format="json")
+        # المدير يرى المعلّقة فقط.
+        self.client.force_authenticate(user=self.approver)
+        resp = self.client.get("/api/retail/invoices/pending-approval/",
+                               format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual([row["id"] for row in resp.data], [inv1])
+        # موظف المبيعات بلا صلاحية اعتماد لا يرى القائمة.
+        self.client.force_authenticate(user=self.sales_user)
+        resp = self.client.get("/api/retail/invoices/pending-approval/",
+                               format="json")
+        self.assertEqual(resp.status_code, 403, resp.content)
+
+    def test_history_timeline_with_old_new(self):
+        inv_id = self._create_invoice()
+        self.client.patch(
+            f"/api/retail/invoices/{inv_id}/",
+            {"lines": [{"product": self.product.pk, "quantity": "2",
+                        "price": "120"}]},
+            format="json")
+        submit_and_approve_invoice(self.client, inv_id, self.approver)
+        self.client.force_authenticate(user=self.user)
+        self._post(inv_id)
+        self.client.post(
+            f"/api/retail/invoices/{inv_id}/reverse/", {}, format="json")
+        resp = self.client.get(
+            f"/api/retail/invoices/{inv_id}/history/", format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        actions = [row["action"] for row in resp.data]
+        self.assertEqual(
+            actions, ["create", "update", "submit", "approve", "post",
+                      "reverse"])
+        update_row = [r for r in resp.data if r["action"] == "update"][0]
+        changes = update_row["details"]["changes"]
+        price_change = [c for c in changes
+                        if c.get("field") == "بند «صنف أ» — السعر"]
+        self.assertEqual(len(price_change), 1)
+        self.assertEqual(price_change[0]["old"], "100.00")
+        self.assertEqual(price_change[0]["new"], "120.00")
+        self.assertEqual(update_row["user_name"], "admin")

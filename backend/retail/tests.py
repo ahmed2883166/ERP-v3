@@ -31,9 +31,33 @@ def make_company():
     return company, branch, user
 
 
+def make_approver(company, branch):
+    """مستخدم ثانٍ بدور محاسب يملك retail:approve لاعتماد الفواتير."""
+    roles = seed_default_roles(company)
+    approver = User.objects.create_user(
+        username="approver", password="<redacted>",
+        role=User.Role.ACCOUNTANT, company=company, branch=branch,
+    )
+    assign_role(approver, roles["accountant"], company, branch)
+    return approver
+
+
+def submit_and_approve_invoice(client, invoice_id, approver):
+    """إرسال فاتورة للاعتماد ثم اعتمادها بمستخدم ثانٍ (اعتماد الذات مرفوض)."""
+    resp = client.post(f"/api/retail/invoices/{invoice_id}/submit/",
+                       {}, format="json")
+    assert resp.status_code == 200, resp.content
+    client.force_authenticate(user=approver)
+    resp = client.post(f"/api/retail/invoices/{invoice_id}/approve/",
+                       {}, format="json")
+    assert resp.status_code == 200, resp.content
+    return resp
+
+
 class RetailInvoiceTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
+        self.approver = make_approver(self.company, self.branch)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.customer = create_customer_with_opening(
@@ -70,6 +94,13 @@ class RetailInvoiceTests(TestCase):
     def _stock(self):
         return Stock.objects.get(branch=self.branch, product=self.product).quantity
 
+    def _post_approved(self, invoice_id):
+        """اعتماد الفاتورة بمستخدم ثانٍ ثم ترحيلها بمنشئها."""
+        submit_and_approve_invoice(self.client, invoice_id, self.approver)
+        self.client.force_authenticate(user=self.user)
+        return self.client.post(
+            f"/api/retail/invoices/{invoice_id}/post/", {}, format="json")
+
     def test_create_draft_invoice(self):
         resp = self._create_invoice()
         self.assertEqual(resp.status_code, 201, resp.content)
@@ -80,7 +111,7 @@ class RetailInvoiceTests(TestCase):
     def test_post_invoice_decrements_stock_and_journal(self):
         resp = self._create_invoice()
         invoice_id = resp.data["id"]
-        resp = self.client.post(f"/api/retail/invoices/{invoice_id}/post/", {}, format="json")
+        resp = self._post_approved(invoice_id)
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "POSTED")
         self.assertEqual(self._stock(), Decimal("8"))
@@ -99,7 +130,7 @@ class RetailInvoiceTests(TestCase):
     def test_cash_invoice_debits_treasury(self):
         resp = self._create_invoice(payment_method="CASH")
         invoice_id = resp.data["id"]
-        self.client.post(f"/api/retail/invoices/{invoice_id}/post/", {}, format="json")
+        self._post_approved(invoice_id)
         invoice = SalesInvoice.objects.get(pk=invoice_id)
         codes = {l.account.code: l.debit for l in invoice.journal_entry.lines.all()}
         self.assertEqual(codes["1000"], Decimal("200"))
@@ -107,17 +138,17 @@ class RetailInvoiceTests(TestCase):
     def test_insufficient_stock_rejected(self):
         resp = self._create_invoice(quantity="99")
         invoice_id = resp.data["id"]
-        resp = self.client.post(f"/api/retail/invoices/{invoice_id}/post/", {}, format="json")
+        resp = self._post_approved(invoice_id)
         self.assertEqual(resp.status_code, 400)
         self.assertEqual(self._stock(), Decimal("10"))
         invoice = SalesInvoice.objects.get(pk=invoice_id)
-        self.assertEqual(invoice.status, SalesInvoice.Status.DRAFT)
+        self.assertEqual(invoice.status, SalesInvoice.Status.APPROVED)
         self.assertIsNone(invoice.journal_entry)
 
     def test_reverse_restores_stock(self):
         resp = self._create_invoice()
         invoice_id = resp.data["id"]
-        self.client.post(f"/api/retail/invoices/{invoice_id}/post/", {}, format="json")
+        self._post_approved(invoice_id)
         self.assertEqual(self._stock(), Decimal("8"))
         resp = self.client.post(f"/api/retail/invoices/{invoice_id}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)

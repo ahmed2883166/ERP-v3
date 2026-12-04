@@ -337,6 +337,32 @@ export interface Invoice {
   customer_name?: string;
   customer?: number | null;
   lines: InvoiceLine[];
+  rejection_reason?: string | null;
+  approved_by?: number | null;
+  approved_by_name?: string | null;
+  approved_at?: string | null;
+  created_by?: number | null;
+  created_by_name?: string | null;
+}
+
+export interface AuditLogChange {
+  field: string;
+  old: string;
+  new: string;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  user?: number | null;
+  user_name?: string;
+  action: string;
+  action_label?: string;
+  resource_type: string;
+  resource_label?: string;
+  object_id?: number | null;
+  label?: string;
+  details?: { changes?: AuditLogChange[]; [key: string]: unknown };
+  created_at: string;
 }
 
 // ---------- Commercial (Phase 2) ----------

@@ -1,10 +1,11 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, Fragment } from "react";
 import {
   apiGet,
   apiPost,
   apiPostNoBody,
   companyIdOf,
   fmtMoney,
+  type AuditLogEntry,
   type Branch,
   type Invoice,
   type Partner,
@@ -27,18 +28,43 @@ const PAYMENT_METHODS = [
   { value: "CREDIT", label: "آجل" },
 ];
 
+const STATUS_LABELS: Record<string, string> = {
+  DRAFT: "مسودة",
+  PENDING_APPROVAL: "بانتظار الاعتماد",
+  APPROVED: "معتمدة",
+  REJECTED: "مرفوضة",
+  POSTED: "مرحّلة",
+  REVERSED: "معكوسة",
+};
+
+const STATUS_BADGE: Record<string, { background: string; color: string }> = {
+  DRAFT: { background: "var(--surface-muted)", color: "var(--muted)" },
+  PENDING_APPROVAL: { background: "var(--warning-soft)", color: "var(--warning)" },
+  APPROVED: { background: "var(--success-soft)", color: "var(--success)" },
+  REJECTED: { background: "var(--danger-soft)", color: "var(--danger)" },
+  POSTED: { background: "var(--accent-soft)", color: "var(--accent-strong)" },
+  REVERSED: { background: "var(--surface-muted)", color: "var(--muted)" },
+};
+
 export default function InvoicesPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("retail:create");
+  const canEdit = hasPerm("retail:edit");
+  const canApprove = hasPerm("retail:approve");
   const canPost = hasPerm("retail:post");
   const canReverse = hasPerm("retail:reverse");
-  const showActions = canPost || canReverse;
+  const showActions = canPost || canReverse || canEdit || canApprove;
   const companyId = companyIdOf(user);
   const [formError, setFormError] = useState<string | null>(null);
   const [rowError, setRowError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [statusFilter, setStatusFilter] = useState("");
+  const [pendingOnly, setPendingOnly] = useState(false);
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [historyById, setHistoryById] = useState<Record<number, AuditLogEntry[]>>({});
+  const [rejectReason, setRejectReason] = useState("");
 
   const [customer, setCustomer] = useState("");
   const [branch, setBranch] = useState("");
@@ -47,8 +73,11 @@ export default function InvoicesPage() {
   const [lines, setLines] = useState<DraftLine[]>([{ product: "", quantity: 1, price: 0 }]);
 
   const invoices = useLoad<Invoice[]>(
-    () => apiGet<Invoice[]>(`/retail/invoices/?company=${companyId}`),
-    [companyId],
+    () =>
+      pendingOnly
+        ? apiGet<Invoice[]>(`/retail/invoices/pending-approval/?company=${companyId}`)
+        : apiGet<Invoice[]>(`/retail/invoices/?company=${companyId}`),
+    [companyId, pendingOnly],
   );
   const customers = useLoad<Partner[]>(
     () => apiGet<Partner[]>(`/partners/customers/?company=${companyId}`),
@@ -101,8 +130,7 @@ export default function InvoicesPage() {
         })),
       });
       setLines([{ product: "", quantity: 1, price: 0 }]);
-      const fresh = await apiGet<Invoice[]>(`/retail/invoices/?company=${companyId}`);
-      invoices.setData(fresh);
+      await refresh();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ الفاتورة");
     } finally {
@@ -110,19 +138,70 @@ export default function InvoicesPage() {
     }
   };
 
-  const act = async (inv: Invoice, action: "post" | "reverse") => {
+  const refresh = async () => {
+    const fresh = await apiGet<Invoice[]>(
+      pendingOnly
+        ? `/retail/invoices/pending-approval/?company=${companyId}`
+        : `/retail/invoices/?company=${companyId}`,
+    );
+    invoices.setData(fresh);
+  };
+
+  const act = async (inv: Invoice, action: "post" | "reverse" | "submit" | "approve") => {
     setBusyId(inv.id);
     setRowError(null);
     try {
       await apiPostNoBody(`/retail/invoices/${inv.id}/${action}/`);
-      const fresh = await apiGet<Invoice[]>(`/retail/invoices/?company=${companyId}`);
-      invoices.setData(fresh);
+      await refresh();
     } catch (err) {
       setRowError(err instanceof Error ? err.message : "تعذّر تنفيذ الإجراء");
     } finally {
       setBusyId(null);
     }
   };
+
+  const rejectInvoice = async (inv: Invoice) => {
+    if (!rejectReason.trim()) {
+      setRowError("اكتب سبب الرفض أولًا.");
+      return;
+    }
+    setBusyId(inv.id);
+    setRowError(null);
+    try {
+      await apiPost(`/retail/invoices/${inv.id}/reject/`, {
+        reason: rejectReason.trim(),
+      });
+      setRejectReason("");
+      await refresh();
+    } catch (err) {
+      setRowError(err instanceof Error ? err.message : "تعذّر تنفيذ الإجراء");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const toggleExpand = async (inv: Invoice) => {
+    if (expandedId === inv.id) {
+      setExpandedId(null);
+      return;
+    }
+    setExpandedId(inv.id);
+    setRejectReason("");
+    if (!historyById[inv.id]) {
+      try {
+        const rows = await apiGet<AuditLogEntry[]>(
+          `/retail/invoices/${inv.id}/history/`,
+        );
+        setHistoryById((prev) => ({ ...prev, [inv.id]: rows }));
+      } catch {
+        // السجل اختياري — يبقى التفاصيل بدون خط زمني عند فشل التحميل.
+      }
+    }
+  };
+
+  const visibleInvoices = (invoices.data ?? []).filter(
+    (inv) => !statusFilter || inv.status === statusFilter,
+  );
 
   return (
     <div>
@@ -236,12 +315,50 @@ export default function InvoicesPage() {
 
       <Card title="قائمة الفواتير">
         <ErrorBox message={rowError} />
+        <div
+          style={{
+            display: "flex",
+            gap: "0.5rem",
+            flexWrap: "wrap",
+            marginBottom: "0.75rem",
+          }}
+        >
+          {[{ value: "", label: "الكل" }].concat(
+            Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label })),
+          ).map((chip) => (
+            <button
+              key={chip.value || "all"}
+              type="button"
+              className={
+                statusFilter === chip.value
+                  ? "btn btn-sm btn-primary"
+                  : "btn btn-sm btn-outline-secondary"
+              }
+              onClick={() => setStatusFilter(chip.value)}
+            >
+              {chip.label}
+            </button>
+          ))}
+          {canApprove && (
+            <button
+              type="button"
+              className={
+                pendingOnly
+                  ? "btn btn-sm btn-primary"
+                  : "btn btn-sm btn-outline-secondary"
+              }
+              onClick={() => setPendingOnly((v) => !v)}
+            >
+              بانتظار اعتمادي
+            </button>
+          )}
+        </div>
         {invoices.loading ? (
           <Loading />
         ) : invoices.error ? (
           <ErrorBox message={invoices.error} />
-        ) : (invoices.data ?? []).length === 0 ? (
-          <p className="muted">لا توجد فواتير بعد.</p>
+        ) : visibleInvoices.length === 0 ? (
+          <p className="muted">لا توجد فواتير مطابقة.</p>
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -257,37 +374,161 @@ export default function InvoicesPage() {
                 </tr>
               </thead>
               <tbody>
-                {(invoices.data ?? []).map((inv) => (
-                  <tr key={inv.id}>
-                    <td>{inv.number ?? inv.id}</td>
-                    <td>{inv.invoice_date}</td>
-                    <td>{inv.customer_name ?? "—"}</td>
-                    <td>{inv.payment_method ?? "—"}</td>
-                    <td>{inv.status ?? "—"}</td>
-                    <td>{fmtMoney(inv.total)}</td>
-                    {showActions && (
-                      <td className="row-actions">
-                        {canPost && (
+                {visibleInvoices.map((inv) => (
+                  <Fragment key={inv.id}>
+                    <tr>
+                      <td>{inv.number ?? inv.id}</td>
+                      <td>{inv.invoice_date}</td>
+                      <td>{inv.customer_name ?? "—"}</td>
+                      <td>{inv.payment_method ?? "—"}</td>
+                      <td>
+                        <span
+                          className="badge"
+                          style={STATUS_BADGE[inv.status ?? ""] ?? undefined}
+                        >
+                          {STATUS_LABELS[inv.status ?? ""] ?? inv.status ?? "—"}
+                        </span>
+                      </td>
+                      <td>{fmtMoney(inv.total)}</td>
+                      {showActions && (
+                        <td className="row-actions">
+                          {(inv.status === "DRAFT" || inv.status === "REJECTED") &&
+                            canEdit && (
+                              <button
+                                className="btn btn-sm btn-outline-secondary"
+                                disabled={busyId === inv.id}
+                                onClick={() => void act(inv, "submit")}
+                              >
+                                إرسال للاعتماد
+                              </button>
+                            )}
+                          {inv.status === "PENDING_APPROVAL" && canApprove && (
+                            <button
+                              className="btn btn-sm btn-outline-secondary"
+                              disabled={busyId === inv.id}
+                              onClick={() => void act(inv, "approve")}
+                            >
+                              اعتماد
+                            </button>
+                          )}
+                          {inv.status === "APPROVED" && canPost && (
+                            <button
+                              className="btn btn-sm btn-outline-secondary"
+                              disabled={busyId === inv.id}
+                              onClick={() => void act(inv, "post")}
+                            >
+                              ترحيل
+                            </button>
+                          )}
+                          {inv.status === "POSTED" && canReverse && (
+                            <button
+                              className="btn btn-sm btn-outline-danger"
+                              disabled={busyId === inv.id}
+                              onClick={() => void act(inv, "reverse")}
+                            >
+                              عكس
+                            </button>
+                          )}
                           <button
                             className="btn btn-sm btn-outline-secondary"
-                            disabled={busyId === inv.id}
-                            onClick={() => void act(inv, "post")}
+                            onClick={() => void toggleExpand(inv)}
                           >
-                            ترحيل
+                            {expandedId === inv.id ? "إخفاء التفاصيل" : "التفاصيل"}
                           </button>
-                        )}
-                        {canReverse && (
-                          <button
-                            className="btn btn-sm btn-outline-danger"
-                            disabled={busyId === inv.id}
-                            onClick={() => void act(inv, "reverse")}
-                          >
-                            عكس
-                          </button>
-                        )}
-                      </td>
+                        </td>
+                      )}
+                    </tr>
+                    {expandedId === inv.id && (
+                      <tr>
+                        <td colSpan={7}>
+                          <div className="invoice-detail">
+                            <p className="muted">
+                              أنشأها: {inv.created_by_name ?? "—"}
+                              {inv.approved_by_name
+                                ? ` — اعتمدها: ${inv.approved_by_name}${
+                                    inv.approved_at ? ` (${inv.approved_at})` : ""
+                                  }`
+                                : ""}
+                            </p>
+                            {inv.status === "REJECTED" && inv.rejection_reason && (
+                              <p className="text-danger">
+                                سبب الرفض: {inv.rejection_reason}
+                              </p>
+                            )}
+                            <table className="table">
+                              <thead>
+                                <tr>
+                                  <th>المنتج</th>
+                                  <th>الكمية</th>
+                                  <th>السعر</th>
+                                  <th>الإجمالي</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {(inv.lines ?? []).map((line, i) => (
+                                  <tr key={i}>
+                                    <td>{line.product_name ?? line.product ?? "—"}</td>
+                                    <td>{line.quantity}</td>
+                                    <td>{fmtMoney(line.price)}</td>
+                                    <td>{fmtMoney(line.quantity * line.price)}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                            {inv.status === "PENDING_APPROVAL" && canApprove && (
+                              <div
+                                style={{
+                                  display: "flex",
+                                  gap: "0.5rem",
+                                  marginTop: "0.5rem",
+                                }}
+                              >
+                                <input
+                                  type="text"
+                                  placeholder="سبب الرفض (إلزامي)"
+                                  value={rejectReason}
+                                  onChange={(e) => setRejectReason(e.target.value)}
+                                  style={{ flex: 1 }}
+                                />
+                                <button
+                                  className="btn btn-sm btn-outline-danger"
+                                  disabled={busyId === inv.id}
+                                  onClick={() => void rejectInvoice(inv)}
+                                >
+                                  رفض
+                                </button>
+                              </div>
+                            )}
+                            <h4 className="sub-title">سجل الفاتورة</h4>
+                            {(historyById[inv.id] ?? []).length === 0 ? (
+                              <p className="muted">لا توجد أحداث مسجلة بعد.</p>
+                            ) : (
+                              <ul className="audit-changes">
+                                {(historyById[inv.id] ?? []).map((entry) => (
+                                  <li key={entry.id}>
+                                    {entry.action_label ?? entry.action} —{" "}
+                                    {entry.user_name ?? "—"} —{" "}
+                                    {new Date(entry.created_at).toLocaleString("ar-EG")}
+                                    {Array.isArray(entry.details?.changes) &&
+                                      entry.details.changes.length > 0 && (
+                                        <ul className="audit-changes">
+                                          {entry.details.changes.map((c, i) => (
+                                            <li key={i}>
+                                              {c.field}: <del>{c.old || "—"}</del> ←{" "}
+                                              <strong>{c.new || "—"}</strong>
+                                            </li>
+                                          ))}
+                                        </ul>
+                                      )}
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
                     )}
-                  </tr>
+                  </Fragment>
                 ))}
               </tbody>
             </table>

@@ -119,6 +119,8 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
     payments = SalesPaymentSerializer(many=True, required=False)
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
+    approved_by_name = serializers.SerializerMethodField()
+    created_by_name = serializers.SerializerMethodField()
 
     class Meta:
         model = SalesInvoice
@@ -127,12 +129,27 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
             "sales_order", "number", "invoice_date", "payment_method",
             "treasury_account", "status", "subtotal", "discount_total",
             "tax_total", "total", "journal_entry", "notes", "lines",
-            "payments", "created_at",
+            "payments", "created_at", "rejection_reason", "approved_by",
+            "approved_by_name", "approved_at", "created_by", "created_by_name",
         ]
         read_only_fields = [
             "company", "number", "status", "subtotal", "tax_total", "total",
-            "journal_entry", "created_at", "sales_order",
+            "journal_entry", "created_at", "sales_order", "rejection_reason",
+            "approved_by", "approved_by_name", "approved_at",
+            "created_by", "created_by_name",
         ]
+
+    def get_approved_by_name(self, obj):
+        if obj.approved_by_id is None:
+            return None
+        name = (obj.approved_by.get_full_name() or "").strip()
+        return name or obj.approved_by.username
+
+    def get_created_by_name(self, obj):
+        if obj.created_by_id is None:
+            return None
+        name = (obj.created_by.get_full_name() or "").strip()
+        return name or obj.created_by.username
 
     def validate(self, attrs):
         company = attrs.get("company") or self.context["request"].user.company
@@ -172,8 +189,11 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
         return invoice
 
     def update(self, instance, validated_data):
-        if instance.status != SalesInvoice.Status.DRAFT:
-            raise serializers.ValidationError("لا يمكن تعديل فاتورة مرحّلة أو معكوسة.")
+        # التعديل مسموح في المسودة والمرفوضة فقط: الفاتورة بانتظار الاعتماد
+        # مقفلة حتى يقرر المدير، والمعتمدة/المرحّلة/المعكوسة لا تُعدَّل.
+        if instance.status not in (SalesInvoice.Status.DRAFT, SalesInvoice.Status.REJECTED):
+            raise serializers.ValidationError(
+                "لا يمكن تعديل فاتورة بانتظار الاعتماد أو معتمدة أو مرحّلة أو معكوسة.")
         lines_data = validated_data.pop("lines", None)
         payments_data = validated_data.pop("payments", None)
         with transaction.atomic():

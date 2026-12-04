@@ -4,6 +4,9 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from audit.models import AuditLog
+from audit.serializers import AuditLogSerializer
+from audit.services import log_action
 from core.models import Branch
 from core.permissions import CompanyScopedMixin, company_from_request
 
@@ -20,10 +23,11 @@ from .serializers import (
     StockTransferSerializer,
 )
 from .services import (
-    accept_quotation, close_pos_session, convert_order_to_invoice,
-    convert_quotation_to_order, post_sales_invoice, post_sales_return,
-    post_stock_adjustment, post_stock_transfer, pos_sale,
-    reverse_sales_invoice, reverse_sales_return, z_report,
+    accept_quotation, approve_sales_invoice, close_pos_session,
+    convert_order_to_invoice, convert_quotation_to_order, post_sales_invoice,
+    post_sales_return, post_stock_adjustment, post_stock_transfer, pos_sale,
+    reject_sales_invoice, reverse_sales_invoice, reverse_sales_return,
+    submit_sales_invoice, z_report,
 )
 
 RETAIL_READ = ("retail", "view")
@@ -119,6 +123,79 @@ class StockMovementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         return qs
 
 
+def _invoice_snapshot(invoice):
+    """لقطة فاتورة قبل التعديل — لمقارنة قديم ← جديد في سجل التدقيق."""
+    return {
+        "customer": invoice.customer_id,
+        "payment_method": invoice.payment_method,
+        "treasury_account": invoice.treasury_account_id,
+        "invoice_date": str(invoice.invoice_date),
+        "notes": invoice.notes or "",
+        "discount_total": str(invoice.discount_total),
+        "lines": [
+            {
+                "product": line.product_id,
+                "product_name": line.product.name if line.product_id else "",
+                "quantity": str(line.quantity),
+                "unit_price": str(line.unit_price),
+                "tax_rate": str(line.tax_rate),
+                "discount_amount": str(line.discount_amount),
+            }
+            for line in invoice.lines.all()
+        ],
+    }
+
+
+_HEADER_LABELS = {
+    "customer": "العميل",
+    "payment_method": "طريقة الدفع",
+    "treasury_account": "حساب الخزينة",
+    "invoice_date": "التاريخ",
+    "notes": "الملاحظات",
+    "discount_total": "خصم الفاتورة",
+}
+
+
+def _invoice_diff(old, new):
+    """قائمة تغييرات قديم ← جديد بين لقطتين (رأس + بنود)."""
+    changes = []
+    for field, label in _HEADER_LABELS.items():
+        if str(old.get(field)) != str(new.get(field)):
+            changes.append({
+                "field": label,
+                "old": "" if old.get(field) is None else str(old.get(field)),
+                "new": "" if new.get(field) is None else str(new.get(field)),
+            })
+    old_lines = {line["product"]: line for line in old["lines"]}
+    new_lines = {line["product"]: line for line in new["lines"]}
+    for product_id in sorted(set(old_lines) | set(new_lines)):
+        before = old_lines.get(product_id)
+        after = new_lines.get(product_id)
+        name = (after or before or {}).get("product_name", "")
+        if before is None:
+            changes.append({
+                "field": f"بند «{name}»",
+                "old": "",
+                "new": f"كمية {after['quantity']} × سعر {after['unit_price']}",
+            })
+        elif after is None:
+            changes.append({
+                "field": f"بند «{name}»",
+                "old": f"كمية {before['quantity']} × سعر {before['unit_price']}",
+                "new": "",
+            })
+        else:
+            for attr, label in (("quantity", "الكمية"), ("unit_price", "السعر"),
+                                ("tax_rate", "الضريبة %"), ("discount_amount", "الخصم")):
+                if before[attr] != after[attr]:
+                    changes.append({
+                        "field": f"بند «{name}» — {label}",
+                        "old": before[attr],
+                        "new": after[attr],
+                    })
+    return changes
+
+
 class SalesInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = SalesInvoice.objects.select_related(
         "customer", "branch", "journal_entry"
@@ -131,8 +208,80 @@ class SalesInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "destroy": ("retail", "delete"),
         "post": ("retail", "post"),
         "reverse": ("retail", "reverse"),
+        "submit": ("retail", "edit"),
+        "approve": ("retail", "approve"),
+        "reject": ("retail", "approve"),
+        "pending_approval": ("retail", "approve"),
+        "history": RETAIL_READ,
         "receipt": RETAIL_READ,
     }
+
+    def perform_create(self, serializer):
+        company = self.get_company()
+        invoice = serializer.save(company=company, created_by=self.request.user)
+        log_action(user=self.request.user, company=company, action="create",
+                   resource_type="sales_invoice", object_id=invoice.pk,
+                   label=invoice.number, details={"total": str(invoice.total)})
+
+    def perform_update(self, serializer):
+        old = _invoice_snapshot(self.get_object())
+        invoice = serializer.save()
+        fresh = SalesInvoice.objects.prefetch_related(
+            "lines__product").get(pk=invoice.pk)
+        changes = _invoice_diff(old, _invoice_snapshot(fresh))
+        if changes:
+            log_action(user=self.request.user, company=invoice.company,
+                       action="update", resource_type="sales_invoice",
+                       object_id=invoice.pk, label=invoice.number,
+                       details={"changes": changes})
+
+    @action(detail=True, methods=["post"])
+    def submit(self, request, pk=None):
+        invoice = self.get_object()
+        try:
+            submit_sales_invoice(invoice, user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(invoice).data)
+
+    @action(detail=True, methods=["post"])
+    def approve(self, request, pk=None):
+        invoice = self.get_object()
+        try:
+            approve_sales_invoice(invoice, user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(invoice).data)
+
+    @action(detail=True, methods=["post"])
+    def reject(self, request, pk=None):
+        invoice = self.get_object()
+        try:
+            reject_sales_invoice(
+                invoice, user=request.user,
+                reason=request.data.get("reason", ""),
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(invoice).data)
+
+    @action(detail=False, methods=["get"], url_path="pending-approval")
+    def pending_approval(self, request):
+        """قائمة انتظار الاعتماد: فواتير بانتظار مدير يعتمدها."""
+        invoices = self.get_queryset().filter(
+            status=SalesInvoice.Status.PENDING_APPROVAL,
+        ).order_by("invoice_date", "pk")
+        return Response(self.get_serializer(invoices, many=True).data)
+
+    @action(detail=True, methods=["get"])
+    def history(self, request, pk=None):
+        """سجل حياة الفاتورة: أحداث التدقيق الخاصة بها بالترتيب الزمني."""
+        invoice = self.get_object()
+        entries = AuditLog.objects.filter(
+            company=invoice.company, resource_type="sales_invoice",
+            object_id=invoice.pk,
+        ).select_related("user").order_by("created_at", "pk")
+        return Response(AuditLogSerializer(entries, many=True).data)
 
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
@@ -376,6 +525,15 @@ class CustomerReceiptViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "list": RETAIL_READ, "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
     }
+
+    def perform_create(self, serializer):
+        company = self.get_company()
+        receipt = serializer.save(company=company)
+        log_action(user=self.request.user, company=company,
+                   action="create", resource_type="customer_receipt",
+                   object_id=receipt.pk, label=receipt.number,
+                   details={"amount": str(receipt.amount),
+                            "customer": receipt.customer.name if receipt.customer_id else ""})
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)

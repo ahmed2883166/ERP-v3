@@ -10,6 +10,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from accounting.services import get_account, get_or_create_account, post_journal, reverse_journal
+from audit.services import log_action
 from core.models import Company
 
 from .costing import (
@@ -131,11 +132,92 @@ def _sync_invoice_payments(invoice: SalesInvoice):
     )
 
 
+# ---------------------------------------------------------------------------
+# اعتماد فواتير المبيعات — الآلية مأخوذة من البرنامج القديم (erpsystem،
+# nexus_next/backend/approvals): الموظف يرسل للاعتماد، والمدير/المحاسب
+# يقرر، ولا يجوز لمنشئ الفاتورة أن يعتمدها، والرفض بسبب مكتوب.
+# الفرق هنا: الاعتماد حالة على الفاتورة نفسها (لا طلب اعتماد منفصل)،
+# والفاتورة مقفلة على التعديل وهي بانتظار الاعتماد — فلا حاجة لمقارنة
+# لقطة وقت الطلب كما في البرنامج القديم.
+# ---------------------------------------------------------------------------
+
+
+def _require_approver(user, company):
+    """التحقق أن المستخدم مدير/محاسب يملك retail:approve."""
+    if user is None or not getattr(user, "pk", None):
+        raise ValueError("الاعتماد يحتاج مستخدمًا مسجلًا.")
+    from permissions.services import user_has_permission
+
+    if not user_has_permission(user, company, "retail", "approve"):
+        raise ValueError("اعتماد فواتير المبيعات متاح للمدير والمحاسب فقط.")
+
+
 @transaction.atomic
-def post_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInvoice:
-    """ترحيل فاتورة مسودة: خصم المخزون بتكلفة فعلية + قيد محاسبي. ذري بالكامل."""
-    if invoice.status != SalesInvoice.Status.DRAFT:
-        raise ValueError("لا يمكن ترحيل فاتورة ليست مسودة.")
+def submit_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
+    """إرسال فاتورة مسودة (أو مرفوضة بعد تعديلها) للاعتماد."""
+    if invoice.status not in (SalesInvoice.Status.DRAFT, SalesInvoice.Status.REJECTED):
+        raise ValueError("لا يمكن إرسال فاتورة ليست مسودة أو مرفوضة للاعتماد.")
+    if not invoice.lines.exists():
+        raise ValueError("الفاتورة بلا بنود.")
+    invoice.status = SalesInvoice.Status.PENDING_APPROVAL
+    invoice.rejection_reason = ""
+    invoice.save(update_fields=["status", "rejection_reason"])
+    log_action(user=user, company=invoice.company, action="submit",
+               resource_type="sales_invoice", object_id=invoice.pk,
+               label=invoice.number, details={"total": str(invoice.total)})
+    return invoice
+
+
+@transaction.atomic
+def approve_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
+    """اعتماد فاتورة بانتظار الاعتماد — المدير/المحاسب فقط، وليس منشئها."""
+    if invoice.status != SalesInvoice.Status.PENDING_APPROVAL:
+        raise ValueError("لا يمكن اعتماد فاتورة ليست بانتظار الاعتماد.")
+    _require_approver(user, invoice.company)
+    if invoice.created_by_id is not None and invoice.created_by_id == user.pk:
+        raise ValueError("لا يجوز أن يعتمد منشئ الفاتورة فاتورته.")
+    invoice.status = SalesInvoice.Status.APPROVED
+    invoice.approved_by = user
+    invoice.approved_at = timezone.now()
+    invoice.save(update_fields=["status", "approved_by", "approved_at"])
+    log_action(user=user, company=invoice.company, action="approve",
+               resource_type="sales_invoice", object_id=invoice.pk,
+               label=invoice.number, details={"total": str(invoice.total)})
+    return invoice
+
+
+@transaction.atomic
+def reject_sales_invoice(invoice: SalesInvoice, *, user=None, reason="") -> SalesInvoice:
+    """رفض فاتورة بانتظار الاعتماد — سبب الرفض إلزامي ويظهر للموظف."""
+    if invoice.status != SalesInvoice.Status.PENDING_APPROVAL:
+        raise ValueError("لا يمكن رفض فاتورة ليست بانتظار الاعتماد.")
+    _require_approver(user, invoice.company)
+    if invoice.created_by_id is not None and invoice.created_by_id == user.pk:
+        raise ValueError("لا يجوز أن يرفض منشئ الفاتورة فاتورته.")
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("سبب الرفض مطلوب.")
+    invoice.status = SalesInvoice.Status.REJECTED
+    invoice.rejection_reason = reason[:500]
+    invoice.save(update_fields=["status", "rejection_reason"])
+    log_action(user=user, company=invoice.company, action="reject",
+               resource_type="sales_invoice", object_id=invoice.pk,
+               label=invoice.number, details={"reason": invoice.rejection_reason})
+    return invoice
+
+
+@transaction.atomic
+def post_sales_invoice(invoice: SalesInvoice, *, created_by=None, pos=False) -> SalesInvoice:
+    """ترحيل فاتورة معتمدة: خصم المخزون بتكلفة فعلية + قيد محاسبي. ذري بالكامل.
+
+    الترحيل العادي يتطلب APPROVED. نقطة البيع (pos=True) معفاة: بيع نقدي
+    فوري عند الكاشير يُرحَّل من المسودة مباشرة.
+    """
+    if pos:
+        if invoice.status != SalesInvoice.Status.DRAFT:
+            raise ValueError("لا يمكن ترحيل فاتورة ليست مسودة.")
+    elif invoice.status != SalesInvoice.Status.APPROVED:
+        raise ValueError("الفاتورة تحتاج اعتماد المدير قبل الترحيل.")
     lines = list(invoice.lines.select_related("product").all())
     if not lines:
         raise ValueError("الفاتورة بلا بنود.")
@@ -210,6 +292,9 @@ def post_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInvoic
     invoice.journal_entry = entry
     invoice.status = SalesInvoice.Status.POSTED
     invoice.save(update_fields=["subtotal", "discount_total", "tax_total", "total", "journal_entry", "status"])
+    log_action(user=created_by, company=company, action="post",
+               resource_type="sales_invoice", object_id=invoice.pk,
+               label=invoice.number, details={"total": str(invoice.total)})
     if invoice.sales_order_id:
         _refresh_order_status(invoice.sales_order)
     return invoice
@@ -253,6 +338,9 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInv
             locked.save(update_fields=["current_balance"])
     invoice.status = SalesInvoice.Status.REVERSED
     invoice.save(update_fields=["status"])
+    log_action(user=created_by, company=invoice.company, action="reverse",
+               resource_type="sales_invoice", object_id=invoice.pk,
+               label=invoice.number, details={"total": str(invoice.total)})
     return invoice
 
 
@@ -302,7 +390,11 @@ def pos_sale(*, company, branch, payment_method, treasury_account=None,
             )
     compute_invoice_totals(invoice)
     invoice.save(update_fields=["subtotal", "discount_total", "tax_total", "total"])
-    return post_sales_invoice(invoice, created_by=created_by)
+    log_action(user=created_by, company=company, action="create",
+               resource_type="sales_invoice", object_id=invoice.pk,
+               label=invoice.number,
+               details={"total": str(invoice.total), "source": "pos"})
+    return post_sales_invoice(invoice, created_by=created_by, pos=True)
 
 
 # ---------------------------------------------------------------------------
@@ -423,6 +515,9 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None) -> SalesRet
     sales_return.save(update_fields=[
         "subtotal", "discount_total", "tax_total", "total", "journal_entry", "status",
     ])
+    log_action(user=created_by, company=sales_return.company, action="post",
+               resource_type="sales_return", object_id=sales_return.pk,
+               label=sales_return.number, details={"total": str(sales_return.total)})
     return sales_return
 
 
@@ -452,6 +547,9 @@ def reverse_sales_return(sales_return: SalesReturn, *, created_by=None) -> Sales
     reverse_journal(sales_return.journal_entry, created_by=created_by)
     sales_return.status = SalesReturn.Status.REVERSED
     sales_return.save(update_fields=["status"])
+    log_action(user=created_by, company=sales_return.company, action="reverse",
+               resource_type="sales_return", object_id=sales_return.pk,
+               label=sales_return.number, details={"total": str(sales_return.total)})
     return sales_return
 
 
@@ -559,6 +657,11 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None) -> SalesInvo
         line.save(update_fields=["invoiced_quantity"])
     compute_invoice_totals(invoice)
     invoice.save(update_fields=["subtotal", "discount_total", "tax_total", "total"])
+    log_action(user=created_by, company=order.company, action="create",
+               resource_type="sales_invoice", object_id=invoice.pk,
+               label=invoice.number,
+               details={"total": str(invoice.total), "source": "sales_order",
+                        "order": order.number})
     _refresh_order_status(order)
     return invoice
 

@@ -1,0 +1,81 @@
+"""نماذج سجل التدقيق غير القابل للتعديل — توثيق من فعل ماذا ومتى.
+
+الآلية مأخوذة من البرنامج القديم (erpsystem، nexus_next/backend/audit):
+حدث تدقيق واحد لكل إجراء (إنشاء/تعديل/حذف/ترحيل/عكس/اعتماد/رفض/إرسال
+للاعتماد)، مع الفاعل والشركة والمستند والتفاصيل (قديم ← جديد)،
+والثبات مضمون على مستوى الموديل نفسه (لا حفظ ثانٍ ولا حذف ولا تحديث
+جماعي)، حتى لا يستطيع أحد مسح أثره بعد وقوعه.
+"""
+from django.conf import settings
+from django.db import models
+
+
+class ImmutableAuditQuerySet(models.QuerySet):
+    """مجموعة استعلامات تمنع تعديل أو حذف أحداث التدقيق."""
+
+    def update(self, **kwargs):
+        raise TypeError("Audit log entries are immutable.")
+
+    def delete(self):
+        raise TypeError("Audit log entries are immutable.")
+
+
+class AuditLog(models.Model):
+    """سجل تدقيق واحد: فعل + فاعل + مستند + وقت + تفاصيل."""
+
+    class Action(models.TextChoices):
+        CREATE = "create", "إنشاء"
+        UPDATE = "update", "تعديل"
+        DELETE = "delete", "حذف"
+        POST = "post", "ترحيل"
+        REVERSE = "reverse", "عكس"
+        APPROVE = "approve", "اعتماد"
+        REJECT = "reject", "رفض"
+        SUBMIT = "submit", "إرسال للاعتماد"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.PROTECT, verbose_name="الشركة",
+        related_name="audit_logs",
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="المستخدم", related_name="audit_logs",
+    )
+    action = models.CharField(
+        "الإجراء", max_length=8, choices=Action.choices, db_index=True,
+    )
+    # نوع المستند: sales_invoice, purchase_order, journal_entry, ...
+    resource_type = models.CharField("نوع المستند", max_length=40, db_index=True)
+    object_id = models.PositiveIntegerField(
+        "معرّف المستند", null=True, blank=True, db_index=True,
+    )
+    # وسم بشري للمستند (رقم الفاتورة، رقم القيد، ...).
+    label = models.CharField("بيان المستند", max_length=120, blank=True)
+    # تفاصيل: قيم قديمة ← جديدة للتعديلات، أو سبب الرفض، أو المبلغ، ...
+    details = models.JSONField("التفاصيل", default=dict, blank=True)
+    created_at = models.DateTimeField(
+        "وقت الحدث", auto_now_add=True, db_index=True,
+    )
+
+    objects = ImmutableAuditQuerySet.as_manager()
+
+    class Meta:
+        verbose_name = "سجل تدقيق"
+        verbose_name_plural = "سجل التدقيق"
+        ordering = ("-created_at", "-pk")
+        indexes = [
+            models.Index(fields=("company", "created_at"), name="audit_company_created_idx"),
+            models.Index(fields=("user", "created_at"), name="audit_user_created_idx"),
+            models.Index(fields=("resource_type", "created_at"), name="audit_resource_created_idx"),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise TypeError("Audit log entries are immutable.")
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise TypeError("Audit log entries are immutable.")
+
+    def __str__(self):
+        return f"{self.created_at:%Y-%m-%d %H:%M} — {self.get_action_display()} {self.label}"

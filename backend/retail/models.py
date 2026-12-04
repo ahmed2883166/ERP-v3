@@ -195,6 +195,9 @@ class SalesInvoice(models.Model):
 
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "مسودة"
+        PENDING_APPROVAL = "PENDING_APPROVAL", "بانتظار الاعتماد"
+        APPROVED = "APPROVED", "معتمدة"
+        REJECTED = "REJECTED", "مرفوضة"
         POSTED = "POSTED", "مرحّلة"
         REVERSED = "REVERSED", "معكوسة"
 
@@ -225,8 +228,15 @@ class SalesInvoice(models.Model):
         verbose_name="حساب الخزينة/البنك", related_name="sales_invoices",
     )
     status = models.CharField(
-        "الحالة", max_length=10, choices=Status.choices, default=Status.DRAFT,
+        "الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT,
     )
+    # اعتماد المدير: سبب الرفض يظهر للموظف، والمعتمِد ووقته للسجل.
+    rejection_reason = models.TextField("سبب الرفض", blank=True)
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="اعتمدها", related_name="approved_sales_invoices",
+    )
+    approved_at = models.DateTimeField("وقت الاعتماد", null=True, blank=True)
     subtotal = models.DecimalField("الإجمالي قبل الضريبة", **MONEY, default=Decimal("0"))
     discount_total = models.DecimalField("خصم الفاتورة", **MONEY, default=Decimal("0"))
     tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))

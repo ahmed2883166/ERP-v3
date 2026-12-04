@@ -1,0 +1,215 @@
+import { useState } from "react";
+import {
+  apiGet,
+  companyIdOf,
+  type AuditLogEntry,
+  type User,
+} from "../../api";
+import { useAuth } from "../../auth";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+
+const ACTIONS = [
+  { value: "create", label: "إنشاء" },
+  { value: "update", label: "تعديل" },
+  { value: "delete", label: "حذف" },
+  { value: "post", label: "ترحيل" },
+  { value: "reverse", label: "عكس" },
+  { value: "approve", label: "اعتماد" },
+  { value: "reject", label: "رفض" },
+  { value: "submit", label: "إرسال للاعتماد" },
+];
+
+const RESOURCE_TYPES = [
+  { value: "sales_invoice", label: "فاتورة مبيعات" },
+  { value: "sales_return", label: "مرتجع مبيعات" },
+  { value: "purchase_invoice", label: "فاتورة مشتريات" },
+  { value: "purchase_order", label: "أمر شراء" },
+  { value: "purchase_return", label: "مرتجع مشتريات" },
+  { value: "supplier_payment", label: "دفعة مورّد" },
+  { value: "customer_receipt", label: "إيصال عميل" },
+  { value: "journal_entry", label: "قيد محاسبي" },
+  { value: "payroll_cycle", label: "دورة مرتبات" },
+  { value: "payroll_settlement", label: "تسوية مرتبات" },
+  { value: "custody", label: "عهدة" },
+  { value: "custody_settlement", label: "تسوية عهدة" },
+  { value: "accrual", label: "مصروف مستحق" },
+  { value: "accrual_payment", label: "دفعة استحقاق" },
+  { value: "prepayment", label: "مصروف مقدم" },
+  { value: "amortization", label: "استهلاك مقدم" },
+  { value: "asset", label: "أصل ثابت" },
+  { value: "treasury_transaction", label: "حركة خزينة" },
+  { value: "employee", label: "موظف" },
+  { value: "loan", label: "سلفة" },
+];
+
+function fmtDateTime(value: string): string {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return value;
+  return d.toLocaleString("ar-EG", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function renderDetails(entry: AuditLogEntry) {
+  const details = entry.details ?? {};
+  const changes = details.changes;
+  if (Array.isArray(changes) && changes.length > 0) {
+    return (
+      <ul className="audit-changes">
+        {changes.map((c, i) => (
+          <li key={i}>
+            {c.field}: <del>{c.old || "—"}</del> ← <strong>{c.new || "—"}</strong>
+          </li>
+        ))}
+      </ul>
+    );
+  }
+  const rest = Object.entries(details).filter(([k]) => k !== "changes");
+  if (rest.length === 0) return "—";
+  return rest.map(([k, v]) => `${k}: ${String(v)}`).join("، ");
+}
+
+export default function AuditLogPage() {
+  const { user } = useAuth();
+  const companyId = companyIdOf(user);
+  const [userId, setUserId] = useState("");
+  const [action, setAction] = useState("");
+  const [resourceType, setResourceType] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [query, setQuery] = useState("");
+
+  const users = useLoad<User[]>(
+    () => apiGet<User[]>(`/core/users/?company=${companyId}`),
+    [companyId],
+  );
+  const logs = useLoad<AuditLogEntry[]>(
+    () => apiGet<AuditLogEntry[]>(`/audit/logs/?company=${companyId}${query}`),
+    [companyId, query],
+  );
+
+  const search = () => {
+    const parts: string[] = [];
+    if (userId) parts.push(`user=${userId}`);
+    if (action) parts.push(`action=${action}`);
+    if (resourceType) parts.push(`resource_type=${resourceType}`);
+    if (dateFrom) parts.push(`date_from=${dateFrom}`);
+    if (dateTo) parts.push(`date_to=${dateTo}`);
+    setQuery(parts.length > 0 ? `&${parts.join("&")}` : "");
+  };
+
+  const clear = () => {
+    setUserId("");
+    setAction("");
+    setResourceType("");
+    setDateFrom("");
+    setDateTo("");
+    setQuery("");
+  };
+
+  return (
+    <div>
+      <PageHeader
+        title="سجل التدقيق"
+        subtitle="من فعل ماذا ومتى على كل مستند — سجل قراءة فقط لا يُعدَّل ولا يُحذف"
+      />
+      <Card title="تصفية">
+        <div className="form-grid">
+          <label className="field">
+            <span>المستخدم</span>
+            <select value={userId} onChange={(e) => setUserId(e.target.value)}>
+              <option value="">— الكل —</option>
+              {(users.data ?? []).map((u) => (
+                <option key={u.id} value={String(u.id)}>
+                  {u.username}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>الإجراء</span>
+            <select value={action} onChange={(e) => setAction(e.target.value)}>
+              <option value="">— الكل —</option>
+              {ACTIONS.map((a) => (
+                <option key={a.value} value={a.value}>
+                  {a.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>نوع المستند</span>
+            <select value={resourceType} onChange={(e) => setResourceType(e.target.value)}>
+              <option value="">— الكل —</option>
+              {RESOURCE_TYPES.map((r) => (
+                <option key={r.value} value={r.value}>
+                  {r.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>من تاريخ</span>
+            <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
+          </label>
+          <label className="field">
+            <span>إلى تاريخ</span>
+            <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
+          </label>
+        </div>
+        <div className="form-actions">
+          <button className="btn btn-primary" type="button" onClick={search}>
+            بحث
+          </button>
+          <button className="btn btn-outline-secondary" type="button" onClick={clear}>
+            مسح التصفية
+          </button>
+        </div>
+      </Card>
+
+      <Card title="الأحداث">
+        {logs.loading ? (
+          <Loading />
+        ) : logs.error ? (
+          <ErrorBox message={logs.error} />
+        ) : (logs.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد أحداث مطابقة.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الوقت</th>
+                  <th>المستخدم</th>
+                  <th>الإجراء</th>
+                  <th>المستند</th>
+                  <th>البيان</th>
+                  <th>التفاصيل</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(logs.data ?? []).map((entry) => (
+                  <tr key={entry.id}>
+                    <td>{fmtDateTime(entry.created_at)}</td>
+                    <td>{entry.user_name ?? "—"}</td>
+                    <td>{entry.action_label ?? entry.action}</td>
+                    <td>
+                      {entry.resource_label ?? entry.resource_type}
+                      {entry.object_id ? ` #${entry.object_id}` : ""}
+                    </td>
+                    <td>{entry.label || "—"}</td>
+                    <td>{renderDetails(entry)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

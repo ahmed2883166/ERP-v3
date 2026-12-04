@@ -1,7 +1,7 @@
-"""التقارير التجارية — تُبنى كلها من القيود المرحّلة والمستندات المرحّلة.
+"""التقارير التجارية — تُبنى كلها من القيود الفعّالة والمستندات المرحّلة.
 
-قاعدة: كل رقم مصدره قيد مرحّل (trial_balance) أو مستند POSTED،
-فلا يمكن لتقرير أن يختلف عن الدفاتر.
+قاعدة: كل رقم مصدره قيد فعّال (مرحّل أو معكوس يلغيه قيد العكس،
+عبر trial_balance) أو مستند POSTED، فلا يمكن لتقرير أن يختلف عن الدفاتر.
 """
 import datetime
 from collections import defaultdict
@@ -10,8 +10,8 @@ from decimal import Decimal
 from django.core.exceptions import ValidationError
 from django.db.models import Count, Sum
 
-from accounting.models import JournalEntry, JournalLine
-from accounting.services import trial_balance
+from accounting.models import JournalLine
+from accounting.services import EFFECTIVE_STATUSES, trial_balance
 from hr.models import PayrollCycle, TaxTableVersion
 from hr.tax_packs import get_tax_pack, pack_insurance_config
 from purchasing.models import PurchaseInvoice, PurchaseReturn
@@ -557,7 +557,7 @@ def _cash_balance(company, as_of_date):
 
 
 def cash_flow(company, date_from, date_to):
-    """قائمة التدفقات النقدية — الطريقة المباشرة من القيود المرحّلة:
+    """قائمة التدفقات النقدية — الطريقة المباشرة من القيود الفعّالة:
     كل سطر على حساب نقدي (1000/1010) يُصنَّف حسب الحساب المقابل في القيد نفسه:
     - مقابل أصول ثابتة (1400/1410) → استثمارية.
     - مقابل رأس مال/رصيد افتتاحي (3000/3100) → تمويلية.
@@ -566,7 +566,7 @@ def cash_flow(company, date_from, date_to):
     التحقق: رصيد أول الفترة + صافي التدفق = رصيد آخر الفترة دائمًا."""
     cash_lines = JournalLine.objects.filter(
         entry__company=company,
-        entry__status=JournalEntry.Status.POSTED,
+        entry__status__in=EFFECTIVE_STATUSES,
         entry__entry_date__gte=date_from,
         entry__entry_date__lte=date_to,
         account__code__in=CASH_CODES,

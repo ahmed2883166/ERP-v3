@@ -14,6 +14,23 @@ from .models import ChartOfAccount, JournalEntry, JournalLine
 
 ZERO = Decimal("0")
 
+# الحالات الداخلة في الأرصدة: المرحّل والمعكوس معًا.
+# القيد المعكوس يبقى في التاريخ، وقيد العكس يلغيه (المحصلة صفر)؛
+# المسودة وحدها تُستبعد. هذا هو الاتفاق الوحيد لحساب كل الأرصدة
+# (ميزان المراجعة، القوائم المالية، التدفقات النقدية، أرصدة الالتزامات):
+# الحالة REVERSED علامة حالة وعرض فقط، وليست استبعادًا من المجاميع —
+# استبعاد الأصل مع احتساب قيد العكس كان يقلب أثره سالبًا مضاعفًا (−2×).
+EFFECTIVE_STATUSES = (JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED)
+
+
+def effective_journal_lines(company=None):
+    """سطور القيود الداخلة في الأرصدة (مرحّلة + معكوسة)."""
+    qs = JournalLine.objects.filter(entry__status__in=EFFECTIVE_STATUSES)
+    if company is not None:
+        qs = qs.filter(entry__company=company)
+    return qs
+
+
 # دليل الحسابات الافتراضي لكل شركة جديدة: (الكود، الاسم، النوع)
 DEFAULT_CHART = [
     ("1000", "النقدية بالصندوق", ChartOfAccount.Kind.ASSET),
@@ -200,7 +217,13 @@ def post_journal(*, company, entry_date, description, lines, source_type="",
 
 @transaction.atomic
 def reverse_journal(entry: JournalEntry, *, created_by=None) -> JournalEntry:
-    """عكس قيد مرحّل: قيد جديد معكوس + القيد الأصلي يصبح REVERSED."""
+    """عكس قيد مرحّل: قيد جديد معكوس + القيد الأصلي يصبح REVERSED.
+
+    اتفاق الأرصدة (انظر EFFECTIVE_STATUSES): القيد الأصلي يبقى داخلًا
+    في الأرصدة وقيد العكس يلغيه (المحصلة صفر)؛ فالعكس لا يحذف الأثر
+    من التاريخ ولا يقلبه سالبًا مضاعفًا. سجل التدقيق محفوظ: القيدان
+    ظاهران ومربوطان عبر reversal_of، والعكس الثاني مرفوض لأن الحالة
+    لم تعد POSTED."""
     if entry.status != JournalEntry.Status.POSTED:
         raise ValueError("لا يمكن عكس قيد غير مرحّل.")
     _check_period_open(entry.company, timezone.now().date())
@@ -231,12 +254,11 @@ def reverse_journal(entry: JournalEntry, *, created_by=None) -> JournalEntry:
 
 
 def trial_balance(company: Company, date_from=None, date_to=None):
-    """ميزان المراجعة: مجاميع المدين/الدائن لكل حساب من القيود المرحّلة."""
+    """ميزان المراجعة: مجاميع المدين/الدائن لكل حساب من القيود الفعّالة
+    (مرحّلة + معكوسة يلغيها قيد العكس؛ المسودة مستبعدة)."""
     from django.db.models import Sum
 
-    lines = JournalLine.objects.filter(
-        entry__company=company, entry__status=JournalEntry.Status.POSTED
-    )
+    lines = effective_journal_lines(company)
     if date_from:
         lines = lines.filter(entry__entry_date__gte=date_from)
     if date_to:

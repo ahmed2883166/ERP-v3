@@ -10,8 +10,9 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from accounting.models import JournalEntry, JournalLine
-from accounting.services import get_account, seed_default_chart
+from accounting.services import (
+    effective_journal_lines, get_account, seed_default_chart,
+)
 from core.models import User
 from core.services import create_company_with_setup, create_fiscal_year
 from modules.services import activate_core_modules
@@ -50,10 +51,8 @@ def make_user(company, branch, username, role_name, roles):
 
 
 def gl_balance(company, code):
-    """رصيد حساب (مدين − دائن) من القيود المرحّلة."""
-    lines = JournalLine.objects.filter(
-        entry__company=company, entry__status=JournalEntry.Status.POSTED,
-        account__code=code)
+    """رصيد حساب (مدين − دائن) من القيود الفعّالة (مرحّلة + معكوسة)."""
+    lines = effective_journal_lines(company).filter(account__code=code)
     debit = sum((l.debit for l in lines), Decimal("0"))
     credit = sum((l.credit for l in lines), Decimal("0"))
     return debit - credit
@@ -277,9 +276,11 @@ class AcquisitionTests(AssetsTestBase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "REVERSED")
         self.assertFalse(self._asset(data["id"]).is_acquired)
-        # ملاحظة: القيد الأصلي يصبح REVERSED فيُستبعد من أرصدة القيود
-        # المرحّلة (اتفاق المشروع القائم)؛ الثابت هنا أن العكس تم
-        # والأصل عاد غير مُقتنى.
+        # اتفاق الأرصدة بعد إصلاح العكس: قيد الفاتورة الأصلي يبقى داخلًا
+        # في الأرصدة وقيد العكس يلغيه — الأصول الثابتة 0 والموردون 0
+        # (قبل الإصلاح كان 1400 يظهر −120000).
+        self.assertEqual(gl_balance(self.company, "1400"), Decimal("0"))
+        self.assertEqual(gl_balance(self.company, "2000"), Decimal("0"))
         original = PurchaseInvoice.objects.get(pk=invoice_id).journal_entry
         self.assertEqual(original.status, "REVERSED")
 

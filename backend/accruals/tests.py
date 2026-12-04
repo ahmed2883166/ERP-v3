@@ -8,8 +8,10 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from accounting.models import JournalEntry, JournalLine
-from accounting.services import get_account, get_or_create_account, seed_default_chart
+from accounting.services import (
+    effective_journal_lines, get_account, get_or_create_account,
+    seed_default_chart,
+)
 from core.models import User
 from core.services import create_company_with_setup, create_fiscal_year
 from modules.services import activate_core_modules
@@ -19,9 +21,7 @@ from treasury.services import post_treasury_transaction
 
 
 def gl_balance(company, code):
-    lines = JournalLine.objects.filter(
-        entry__company=company, entry__status=JournalEntry.Status.POSTED,
-        account__code=code)
+    lines = effective_journal_lines(company).filter(account__code=code)
     debit = sum((l.debit for l in lines), Decimal("0"))
     credit = sum((l.credit for l in lines), Decimal("0"))
     return debit - credit
@@ -143,10 +143,10 @@ class AccrualTests(AccrualsTestBase):
             f"/api/accruals/accruals/{data['id']}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "REVERSED")
-        # اتفاق المشروع القائم: الأصل REVERSED مستبعد، وقيد العكس
-        # المرحّل يقلب أثره (المصروف −12000، والالتزام +12000).
-        self.assertEqual(gl_balance(self.company, "6000"), Decimal("-12000"))
-        self.assertEqual(gl_balance(self.company, "2120"), Decimal("12000"))
+        # اتفاق الأرصدة بعد إصلاح العكس: قيد التسجيل الأصلي يبقى داخلًا
+        # في الأرصدة وقيد العكس يلغيه — المصروف 0 والالتزام 0.
+        self.assertEqual(gl_balance(self.company, "6000"), Decimal("0"))
+        self.assertEqual(gl_balance(self.company, "2120"), Decimal("0"))
 
     def test_reverse_accrual_with_payments_refused(self):
         data = self._record_accrual()
@@ -245,14 +245,15 @@ class PrepaymentTests(AccrualsTestBase):
             format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "REVERSED")
-        # باتفاق المشروع القائم: 1300 = 12000 (المقدم) + 1000 (قيد العكس
-        # المرحّل) لأن قيد القسط الأصلي أصبح REVERSED مستبعدًا.
-        self.assertEqual(gl_balance(self.company, "1300"), Decimal("13000"))
-        resp = self._amortize(data["id"], 2027, 1)
-        self.assertEqual(resp.status_code, 201, resp.content)
-        # بعد إعادة الاستهلاك تعود الأرصدة إلى الحقيقة الاقتصادية.
+        # اتفاق الأرصدة بعد إصلاح العكس: قيد القسط الأصلي يبقى داخلًا
+        # في الأرصدة وقيد العكس يلغيه — المقدم يعود 12000 والمصروف 0.
         self.assertEqual(gl_balance(self.company, "1300"), Decimal("12000"))
         self.assertEqual(gl_balance(self.company, "6000"), Decimal("0"))
+        resp = self._amortize(data["id"], 2027, 1)
+        self.assertEqual(resp.status_code, 201, resp.content)
+        # بعد إعادة الاستهلاك: المقدم 11000 والمصروف 1000.
+        self.assertEqual(gl_balance(self.company, "1300"), Decimal("11000"))
+        self.assertEqual(gl_balance(self.company, "6000"), Decimal("1000"))
 
     def test_reverse_prepayment_with_amortization_refused(self):
         data = self._record_prepayment()

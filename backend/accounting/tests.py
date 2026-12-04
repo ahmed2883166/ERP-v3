@@ -6,9 +6,12 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.models import JournalEntry
-from accounting.services import get_account, post_journal, seed_default_chart
+from accounting.services import (
+    get_account, post_journal, reverse_journal, seed_default_chart,
+    trial_balance,
+)
 from core.models import Period, User
-from core.services import create_company_with_setup
+from core.services import create_company_with_setup, create_fiscal_year
 from modules.services import activate_core_modules
 from permissions.services import assign_role, seed_default_roles
 
@@ -109,3 +112,72 @@ class JournalTests(TestCase):
         self.assertEqual(Decimal(rows["4000"]["credit"]), Decimal("1000"))
         self.assertEqual(Decimal(resp.data["totals"]["debit"]), Decimal("1000"))
         self.assertEqual(Decimal(resp.data["totals"]["credit"]), Decimal("1000"))
+
+    def test_reversed_journal_nets_to_zero_in_trial_balance(self):
+        # مصروف 2000 ثم عكسه: المحصلة صفر لا −2000.
+        expense = get_account(self.company, "6000")
+        entry = post_journal(
+            company=self.company, entry_date=self.today, description="مصروف",
+            lines=[
+                {"account": expense, "debit": Decimal("2000"), "credit": Decimal("0")},
+                {"account": self.cash, "debit": Decimal("0"), "credit": Decimal("2000")},
+            ],
+        )
+        rows = {r["code"]: r for r in trial_balance(self.company)["rows"]}
+        self.assertEqual(rows["6000"]["balance"], Decimal("2000"))
+        resp = self.client.post(
+            f"/api/accounting/journals/{entry.pk}/reverse/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        result = trial_balance(self.company)
+        rows = {r["code"]: r for r in result["rows"]}
+        self.assertEqual(rows["6000"]["balance"], Decimal("0"))
+        self.assertEqual(rows["1000"]["balance"], Decimal("0"))
+        self.assertEqual(result["totals"]["debit"], result["totals"]["credit"])
+        # سجل التدقيق محفوظ: القيدان موجودان ومربوطان.
+        entry.refresh_from_db()
+        self.assertEqual(entry.status, JournalEntry.Status.REVERSED)
+        reversal = JournalEntry.objects.get(reversal_of=entry)
+        self.assertEqual(reversal.status, JournalEntry.Status.POSTED)
+        self.assertEqual(
+            JournalEntry.objects.filter(company=self.company).count(), 2)
+
+    def test_reversal_of_reversal_restores(self):
+        entry = post_journal(
+            company=self.company, entry_date=self.today, description="إيراد",
+            lines=[
+                {"account": self.cash, "debit": Decimal("500"), "credit": Decimal("0")},
+                {"account": self.revenue, "debit": Decimal("0"), "credit": Decimal("500")},
+            ],
+        )
+        self.client.post(
+            f"/api/accounting/journals/{entry.pk}/reverse/", {}, format="json")
+        rows = {r["code"]: r for r in trial_balance(self.company)["rows"]}
+        self.assertEqual(rows["4000"]["balance"], Decimal("0"))
+        # عكس قيد العكس نفسه يعيد الأثر الأصلي.
+        reversal = JournalEntry.objects.get(reversal_of=entry)
+        resp = self.client.post(
+            f"/api/accounting/journals/{reversal.pk}/reverse/", {},
+            format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        rows = {r["code"]: r for r in trial_balance(self.company)["rows"]}
+        self.assertEqual(rows["1000"]["balance"], Decimal("500"))
+        self.assertEqual(rows["4000"]["balance"], Decimal("-500"))
+
+    def test_reversal_in_closed_period_refused(self):
+        entry = post_journal(
+            company=self.company, entry_date=self.today, description="قيد",
+            lines=[
+                {"account": self.cash, "debit": Decimal("100"), "credit": Decimal("0")},
+                {"account": self.revenue, "debit": Decimal("0"), "credit": Decimal("100")},
+            ],
+        )
+        create_fiscal_year(self.company, self.today.year)
+        Period.objects.filter(
+            fiscal_year__company=self.company,
+            start_date__lte=self.today, end_date__gte=self.today,
+        ).update(is_closed=True)
+        resp = self.client.post(
+            f"/api/accounting/journals/{entry.pk}/reverse/", {}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        entry.refresh_from_db()
+        self.assertEqual(entry.status, JournalEntry.Status.POSTED)

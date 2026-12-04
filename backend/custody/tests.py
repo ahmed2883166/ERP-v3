@@ -9,8 +9,10 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from accounting.models import JournalEntry, JournalLine
-from accounting.services import get_account, get_or_create_account, seed_default_chart
+from accounting.services import (
+    effective_journal_lines, get_account, get_or_create_account,
+    seed_default_chart,
+)
 from core.models import User
 from core.services import create_company_with_setup, create_fiscal_year
 from hr.models import Employee
@@ -47,10 +49,8 @@ def make_user(company, branch, username, role_name, roles):
 
 
 def gl_balance(company, code):
-    """رصيد حساب (مدين − دائن) من القيود المرحّلة."""
-    lines = JournalLine.objects.filter(
-        entry__company=company, entry__status=JournalEntry.Status.POSTED,
-        account__code=code)
+    """رصيد حساب (مدين − دائن) من القيود الفعّالة (مرحّلة + معكوسة)."""
+    lines = effective_journal_lines(company).filter(account__code=code)
     debit = sum((l.debit for l in lines), Decimal("0"))
     credit = sum((l.credit for l in lines), Decimal("0"))
     return debit - credit
@@ -261,12 +261,12 @@ class CustodySettleTests(CustodyTestBase):
             format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "REVERSED")
-        # اتفاق المشروع القائم (انظر assets/tests.py): القيد الأصلي يصبح
-        # REVERSED فيُستبعد من أرصدة القيود المرحّلة، وقيد العكس المرحّل
-        # يقلب أثره — فيظهر المصروف −2000 والعهدة 7000 لا 0 و5000؛
-        # الخزينة تعود 95000 والعودة إلى OPEN صحيحة على مستوى النموذج.
-        self.assertEqual(gl_balance(self.company, "6000"), Decimal("-2000"))
-        self.assertEqual(gl_balance(self.company, "1160"), Decimal("7000"))
+        # اتفاق الأرصدة بعد إصلاح العكس: قيد المصروف الأصلي يبقى داخلًا
+        # في الأرصدة وقيد العكس يلغيه — المصروف 0، والعهدة تعود إلى
+        # رصيد ما قبل التسوية 5000؛ الخزينة تعود 95000 والعودة إلى
+        # OPEN صحيحة على مستوى النموذج.
+        self.assertEqual(gl_balance(self.company, "6000"), Decimal("0"))
+        self.assertEqual(gl_balance(self.company, "1160"), Decimal("5000"))
         self.assertEqual(gl_balance(self.company, "1000"), Decimal("95000"))
         custody = Custody.objects.get(pk=data["id"])
         self.assertEqual(custody.status, Custody.Status.OPEN)

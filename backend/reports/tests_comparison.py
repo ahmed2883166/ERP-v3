@@ -10,13 +10,13 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.models import JournalEntry, JournalLine
-from accounting.services import get_account, post_journal
+from accounting.services import get_account, post_journal, reverse_journal
 from core.services import create_fiscal_year
 from purchasing.tests import make_company
 from reports.services import (
-    balance_sheet_comparison, cash_flow, cash_flow_comparison,
-    financial_ratios, income_statement, income_statement_comparison,
-    trial_balance_comparison,
+    balance_sheet, balance_sheet_comparison, cash_flow,
+    cash_flow_comparison, financial_ratios, income_statement,
+    income_statement_comparison, trial_balance_comparison,
 )
 
 
@@ -209,6 +209,36 @@ class ComparisonTests(TestCase):
                                   self.prior_year)
         self.assertEqual(
             Decimal(ratios["components"]["receivables"]), Decimal("1000.00"))
+
+    def test_reversal_nets_to_zero_in_statements(self):
+        # بيع آجل في يناير + تكلفة + تحصيل نقدي، ثم عكس الثلاثة:
+        # قائمة الدخل عن السنة كلها صفر والميزانية متوازنة والتدفقات
+        # صفرية مع تحقق ذاتي سليم؛ لكن قائمة يناير وحدها ما زالت
+        # تُظهر البيع (العكس يقع في فترته لا في فترة البيع).
+        e1 = self._post(datetime.date(self.year, 1, 10),
+                        [("1100", "1000", 0), ("4000", 0, "1000")])
+        e2 = self._post(datetime.date(self.year, 1, 10),
+                        [("5000", "400", 0), ("1200", 0, "400")])
+        e3 = self._post(datetime.date(self.year, 1, 12),
+                        [("1000", "700", 0), ("1100", 0, "700")])
+        reverse_journal(e1, created_by=self.user)
+        reverse_journal(e2, created_by=self.user)
+        reverse_journal(e3, created_by=self.user)
+        jan_only = income_statement(self.company, self.jan_from, self.jan_to)
+        self.assertEqual(jan_only["revenue"], "1000.00")
+        self.assertEqual(jan_only["net_income"], "600.00")
+        today = datetime.date.today()
+        full = income_statement(self.company, self.jan_from, today)
+        self.assertEqual(full["revenue"], "0.00")
+        self.assertEqual(full["cogs"], "0.00")
+        self.assertEqual(full["net_income"], "0.00")
+        sheet = balance_sheet(self.company, today)
+        self.assertTrue(sheet["balanced"])
+        self.assertEqual(sheet["assets"], "0.00")
+        self.assertEqual(sheet["difference"], "0.00")
+        flow = cash_flow(self.company, self.jan_from, today)
+        self.assertEqual(flow["net_cash_flow"], "0.00")
+        self.assertEqual(flow["check_difference"], "0.00")
 
     def test_comparison_endpoints(self):
         self._sale(self.year, "1000", "400")

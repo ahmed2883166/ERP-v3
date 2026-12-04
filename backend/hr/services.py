@@ -21,7 +21,9 @@ from django.db.models import Q, Sum
 from django.utils import timezone
 
 from accounting.models import JournalEntry
-from accounting.services import get_or_create_account, post_journal, reverse_journal
+from accounting.services import (
+    EFFECTIVE_STATUSES, get_or_create_account, post_journal, reverse_journal,
+)
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
@@ -1056,13 +1058,14 @@ def reverse_payroll_posting(cycle_id, actor=None):
 
 
 def available_liability_balance(company):
-    """الرصيد المستحق من التزامات المرتبات (حساب 2200) — من القيود المرحّلة فقط."""
+    """الرصيد المستحق من التزامات المرتبات (حساب 2200) — من القيود
+    الفعّالة فقط (مرحّلة + معكوسة يلغيها قيد العكس)."""
     account = get_or_create_account(company, "2200")
     from accounting.models import JournalLine
 
     totals = JournalLine.objects.filter(
         entry__company=company,
-        entry__status=JournalEntry.Status.POSTED,
+        entry__status__in=EFFECTIVE_STATUSES,
         account=account,
     ).aggregate(
         credit=Sum("credit"), debit=Sum("debit")

@@ -826,3 +826,107 @@ textarea:focus {
   border: 1px solid var(--border);
   white-space: nowrap;
 }
+
+/* ---------- لوحة التحكم ---------- */
+/* شبكة بطاقات المؤشرات — فجوة الشبكة تكفي، بلا هامش سفلي من .card. */
+.dash-kpis > .card {
+  margin-bottom: 0;
+}
+/* بطاقة مؤشر — شريط علوي رفيع بلون النبرة + أيقونة ملوّنة + قيمة كبيرة. */
+.dash-kpi {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.dash-kpi::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  inset-inline: 0;
+  height: 3px;
+  background: var(--accent);
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+.dash-kpi-danger::before {
+  background: var(--danger);
+}
+.dash-kpi-success::before {
+  background: var(--success);
+}
+.dash-kpi:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-lg);
+}
+.dash-kpi-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  margin-bottom: 0.6rem;
+}
+.dash-kpi-danger .dash-kpi-icon {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.dash-kpi-success .dash-kpi-icon {
+  background: var(--success-soft);
+  color: var(--success);
+}
+.dash-kpi-label {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.dash-kpi-value {
+  font-size: 1.7rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+}
+.dash-kpi-value-pos {
+  color: var(--success);
+}
+.dash-kpi-value-neg {
+  color: var(--danger);
+}
+.dash-kpi-sub {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+/* عنوان فرعي صغير تحت عنوان البطاقة. */
+.dash-card-sub {
+  margin: -0.55rem 0 1.1rem;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+/* أرقام جداول اللوحة — محاذاة لليمين وأرقام متساوية العرض. */
+.dash-num {
+  font-variant-numeric: tabular-nums;
+  text-align: end !important;
+  white-space: nowrap;
+}
+/* شريط أعمار الذمم. */
+.dash-bar {
+  height: 10px;
+  background: var(--surface-muted);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.dash-bar > div {
+  height: 100%;
+  border-radius: 999px;
+}
+/* التفاف الرسم البياني — تمرير أفقي على الشاشات الضيقة بدل تصغير التسميات. */
+.dash-chart-scroll {
+  overflow-x: auto;
+}
+.dash-chart-scroll svg {
+  min-width: 560px;
+}

@@ -1,0 +1,605 @@
+"""خدمات النسخ الاحتياطي والاستعادة والتصفير.
+
+النسخة الاحتياطية:
+  pg_dump بالصيغة المخصصة (-Fc) — ملف واحد مضغوط، تُسترجع بـ pg_restore.
+  إعدادات الاتصال تُؤخذ من DATABASE_URL كما يراها التطبيق نفسه (لا يوجد
+  localhost مكتوبًا في الكود)، فتعمل في Docker (المضيف `db`) كما تعمل
+  في التشغيل المباشر على جهاز المستخدم.
+
+الاستعادة — آلية آمنة (لا مسح بلا رجعة):
+  1. التحقق من الملف (بصمة PGDMP + قراءة فهرس pg_restore -l + بصمة
+     جداول ERP-v3) — ملف ليس نسخة من هذا البرنامج يُرفض قبل أي مسح.
+  2. الاستعادة في قاعدة بيانات مؤقتة جديدة، والتحقق منها (جداول
+     البرنامج موجودة + جدول django_migrations فيه صفوف).
+  3. التبديل فقط بعد نجاح التحقق: إنهاء الاتصالات بالقاعدة الحالية،
+     إعادة تسمية الحالية إلى `<db>_prev_<وقت>` (نسخة أمان محفوظة لا
+     تُحذف)، ثم إعادة تسمية المؤقتة إلى اسم القاعدة. إن فشلت إعادة
+     التسمية الثانية، تُعاد الأولى فورًا فتبقى البيانات القديمة.
+  4. تُغلق اتصالات Django بالقاعدة قبل التبديل وبعده، حتى لا يكتب
+     السجل (أو أي استعلام) في القاعدة القديمة بعد إعادة تسميتها.
+
+التصفير:
+  - لا يمسح شيئًا قبل نسخة احتياطية تلقائية جديدة تُؤخذ لحظة الطلب
+    (فشل pg_dump يمنع الطلب أصلًا)، وتُعرض للمستخدم (اسم الملف/التاريخ/
+    الحجم + رابط تنزيل) قبل أن يؤكد.
+  - تأكيد من خطوتين: رمز لمرة واحدة (10 دقائق) + كلمة سر مدير الشركة
+    (تُتحقق من كلمة سره الفعلية عبر check_password) + كتابة اسم الشركة
+    حرفيًا. نقرة واحدة لا تمسح شيئًا أبدًا.
+  - المسح داخل معاملة واحدة: حذف كل الشركات عبر جامع الحذف في Django
+    (Collector) فيحلّ كل التبعيات بالترتيب الصحيح، مع حذف سجل التدقيق
+    أولًا بـ _raw_delete لأنه غير قابل للحذف عبر مديره. يُحتفظ فقط
+    بما يلزم للدخول والبدء من جديد: حسابات المستخدمين (وشركتهم تُصفَّر)،
+    العملات، تعريفات الصلاحيات والموديولات، رموز الدخول، الجلسات،
+    وسجلات طلبات التصفير نفسها. بعد التصفير يعود المستخدم المسؤول إلى
+    معالج الإعداد لإنشاء شركة جديدة بحسابه الحالي.
+  - الجلسات النشطة لمستخدمين آخرين في الشركة لا تمنع التصفير (قرار
+    موثّق)، لكن عددها يُعرض في الطلب قبل التأكيد.
+
+حارس قاعدة الاختبار: الاستعادة والتصفير يرفضان تمامًا عندما تكون قاعدة
+البيانات الحالية قاعدة اختبار (اسمها يبدأ بـ test_) — الحارس في طبقة
+العرض، والدوال هنا قابلة للاختبار مباشرة.
+"""
+import hashlib
+import logging
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+from datetime import timedelta
+from pathlib import Path
+
+import psycopg
+from django.apps import apps
+from django.conf import settings
+from django.db import connection, transaction
+from django.utils import timezone
+
+from audit.services import log_action
+
+logger = logging.getLogger(__name__)
+
+BACKUP_MAGIC = b"PGDMP"
+# بصمة مخطط ERP-v3 داخل النسخة — جداول لا توجد إلا في هذا البرنامج.
+REQUIRED_TOC_TABLES = ("core_company", "audit_auditlog", "modules_module")
+RESET_TOKEN_TTL_MINUTES = 10
+AUTO_BACKUP_KEEP = 5
+AUTO_BACKUP_PREFIX = "erp-v3-auto-backup-"
+MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 غيغابايت كحد أقصى لملف الاستعادة
+
+
+class BackupError(ValueError):
+    """خطأ تشغيلي في النسخ/الاستعادة/التصفير — يُعرض للمستخدم كما هو."""
+
+
+# ---------------------------------------------------------------------------
+# إعدادات الاتصال وأدوات PostgreSQL
+# ---------------------------------------------------------------------------
+
+def db_settings():
+    """إعدادات اتصال قاعدة البيانات الحالية (من DATABASE_URL)."""
+    cfg = settings.DATABASES["default"]
+    return {
+        "NAME": cfg.get("NAME") or "",
+        "USER": cfg.get("USER") or "",
+        "PASSWORD": cfg.get("PASSWORD") or "",
+        "HOST": cfg.get("HOST") or "localhost",
+        "PORT": str(cfg.get("PORT") or 5432),
+    }
+
+
+def is_test_database():
+    """True عندما تكون القاعدة الحالية قاعدة اختبار Django."""
+    return db_settings()["NAME"].startswith("test_") or "test" in sys.argv
+
+
+def _pg_env():
+    env = dict(os.environ)
+    env["PGPASSWORD"] = db_settings()["PASSWORD"]
+    return env
+
+
+def _pg_tool(name):
+    path = shutil.which(name)
+    if not path:
+        raise BackupError(
+            f"أداة {name} غير متوفرة في هذه البيئة — ثبّت حزمة "
+            "postgresql-client-19 (انظر Dockerfile)."
+        )
+    return path
+
+
+def pg_tools_available():
+    return {
+        "pg_dump": shutil.which("pg_dump") is not None,
+        "pg_restore": shutil.which("pg_restore") is not None,
+    }
+
+
+def database_size_bytes():
+    """حجم قاعدة البيانات الحالية بالبايت (أو None عند التعذر)."""
+    try:
+        with connection.cursor() as cur:
+            cur.execute("SELECT pg_database_size(current_database())")
+            return cur.fetchone()[0]
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# النسخ الاحتياطي (pg_dump)
+# ---------------------------------------------------------------------------
+
+def backup_dir():
+    """مجلد النسخ التلقائية — من BACKUP_DIR أو backend/backups/."""
+    configured = getattr(settings, "BACKUP_DIR", "") or ""
+    base = Path(configured) if configured else (settings.BASE_DIR / "backups")
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def run_pg_dump(output_path):
+    """تنفيذ pg_dump -Fc في output_path. يرفع BackupError عند الفشل."""
+    s = db_settings()
+    cmd = [
+        _pg_tool("pg_dump"), "-Fc", "--no-owner", "--no-privileges",
+        "-h", s["HOST"], "-p", s["PORT"], "-U", s["USER"],
+        "-d", s["NAME"], "-f", str(output_path),
+    ]
+    try:
+        result = subprocess.run(
+            cmd, env=_pg_env(), capture_output=True, text=True, timeout=3600,
+        )
+    except subprocess.TimeoutExpired:
+        raise BackupError("انتهت مهلة إنشاء النسخة الاحتياطية.")
+    if result.returncode != 0:
+        detail = (result.stderr or "").strip().splitlines()
+        raise BackupError(
+            "فشل إنشاء النسخة الاحتياطية: "
+            + (detail[-1] if detail else "خطأ غير معروف من pg_dump.")
+        )
+    return Path(output_path)
+
+
+def backup_filename_now(prefix="erp-v3-backup-"):
+    ts = timezone.now().strftime("%Y%m%d_%H%M%S")
+    return f"{prefix}{ts}.dump"
+
+
+def create_auto_backup():
+    """نسخة احتياطية تلقائية محفوظة على القرص (لطلبات التصفير).
+
+    تعيد بياناتها (اسم الملف/الحجم/التاريخ/رابط التنزيل). النسخ القديمة
+    تُحذف تلقائيًا ويُحتفظ بآخر AUTO_BACKUP_KEEP نسخ فقط.
+    """
+    filename = backup_filename_now(prefix=AUTO_BACKUP_PREFIX)
+    path = backup_dir() / filename
+    run_pg_dump(path)
+    size = path.stat().st_size
+    prune_auto_backups()
+    return {
+        "filename": filename,
+        "size": size,
+        "created_at": timezone.now().isoformat(),
+        "download_url": f"/api/backup/auto/{filename}/",
+    }
+
+
+def prune_auto_backups(keep=AUTO_BACKUP_KEEP):
+    files = sorted(
+        backup_dir().glob(f"{AUTO_BACKUP_PREFIX}*.dump"),
+        key=lambda p: p.stat().st_mtime, reverse=True,
+    )
+    for old in files[keep:]:
+        try:
+            old.unlink()
+        except OSError:
+            logger.warning("تعذّر حذف نسخة قديمة: %s", old)
+
+
+def list_auto_backups():
+    """قائمة النسخ التلقائية المحفوظة (الأحدث أولًا)."""
+    import datetime
+
+    out = []
+    for path in sorted(
+        backup_dir().glob(f"{AUTO_BACKUP_PREFIX}*.dump"),
+        key=lambda p: p.stat().st_mtime, reverse=True,
+    ):
+        out.append({
+            "filename": path.name,
+            "size": path.stat().st_size,
+            "created_at": datetime.datetime.fromtimestamp(
+                path.stat().st_mtime, tz=datetime.timezone.utc,
+            ).isoformat(),
+            "download_url": f"/api/backup/auto/{path.name}/",
+        })
+    return out
+
+
+# ---------------------------------------------------------------------------
+# التحقق من ملف نسخة
+# ---------------------------------------------------------------------------
+
+def validate_backup(path):
+    """التحقق أن الملف نسخة pg_dump مخصصة من قاعدة هذا البرنامج.
+
+    تعيد (True, "") أو (False, سبب الرفض بالعربية).
+    """
+    p = Path(path)
+    if not p.exists():
+        return False, "ملف النسخة غير موجود."
+    if p.stat().st_size == 0:
+        return False, "ملف النسخة فارغ."
+    try:
+        with open(p, "rb") as f:
+            if f.read(len(BACKUP_MAGIC)) != BACKUP_MAGIC:
+                return False, (
+                    "الملف ليس نسخة احتياطية بصيغة pg_dump المخصصة — "
+                    "تأكد أن الملف منزَّل من «النسخ الاحتياطي» في هذا البرنامج."
+                )
+    except OSError:
+        return False, "تعذّرت قراءة ملف النسخة."
+    try:
+        result = subprocess.run(
+            [_pg_tool("pg_restore"), "-l", str(p)],
+            capture_output=True, text=True, timeout=300,
+        )
+    except BackupError as exc:
+        return False, str(exc)
+    if result.returncode != 0:
+        return False, "تعذّرت قراءة محتويات النسخة — الملف تالف أو غير مكتمل."
+    toc = result.stdout or ""
+    missing = [
+        table for table in REQUIRED_TOC_TABLES
+        if f"TABLE DATA public {table} " not in toc
+    ]
+    if missing:
+        return False, (
+            "الملف نسخة pg_dump صحيحة لكنها ليست من قاعدة بيانات هذا البرنامج "
+            f"(جداول مفقودة: {', '.join(missing)})."
+        )
+    return True, ""
+
+
+# ---------------------------------------------------------------------------
+# الاستعادة — قاعدة مؤقتة + تحقق + تبديل
+# ---------------------------------------------------------------------------
+
+def _maintenance_conn(dbname="postgres"):
+    """اتصال psycopg بقاعدة صيانة (ليس قاعدة البرنامج)."""
+    s = db_settings()
+    return psycopg.connect(
+        dbname=dbname, user=s["USER"], password=s["PASSWORD"],
+        host=s["HOST"], port=int(s["PORT"]), autocommit=True,
+    )
+
+
+def _terminate_backends(conn, dbname):
+    conn.execute(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+        "WHERE datname = %s AND pid <> pg_backend_pid()",
+        (dbname,),
+    )
+
+
+def _drop_database_quiet(name):
+    try:
+        with _maintenance_conn() as conn:
+            _terminate_backends(conn, name)
+            conn.execute('DROP DATABASE IF EXISTS "%s"' % name.replace('"', '""'))
+    except Exception:
+        logger.warning("تعذّر حذف قاعدة مؤقتة: %s", name, exc_info=True)
+
+
+def _create_database(name):
+    with _maintenance_conn() as conn:
+        conn.execute('CREATE DATABASE "%s"' % name.replace('"', '""'))
+
+
+def verify_database(dbname):
+    """التحقق أن قاعدة تحتوي مخطط ERP-v3 وبيانات ترحيلات."""
+    s = db_settings()
+    with psycopg.connect(
+        dbname=dbname, user=s["USER"], password=s["PASSWORD"],
+        host=s["HOST"], port=int(s["PORT"]), autocommit=True,
+    ) as conn:
+        found = conn.execute(
+            "SELECT count(*) FROM information_schema.tables "
+            "WHERE table_schema = 'public' AND table_name IN "
+            "('core_company', 'audit_auditlog', 'modules_module')"
+        ).fetchone()[0]
+        if found != len(REQUIRED_TOC_TABLES):
+            raise BackupError("قاعدة الاستعادة المؤقتة لا تحتوي جداول البرنامج.")
+        applied = conn.execute("SELECT count(*) FROM django_migrations").fetchone()[0]
+        if applied == 0:
+            raise BackupError("قاعدة الاستعادة المؤقتة بلا ترحيلات مطبَّقة.")
+
+
+def restore_to_database(path, target_db):
+    """استعادة ملف نسخة (بعد التحقق منه) في قاعدة جديدة فارغة.
+
+    تُستخدم للتبديل وللاختبارات. عند أي فشل تُحذف القاعدة المؤقتة.
+    """
+    ok, reason = validate_backup(path)
+    if not ok:
+        raise BackupError(reason)
+    _drop_database_quiet(target_db)
+    _create_database(target_db)
+    try:
+        s = db_settings()
+        result = subprocess.run(
+            [
+                _pg_tool("pg_restore"), "--no-owner", "--no-privileges",
+                "--exit-on-error", "--single-transaction",
+                "-h", s["HOST"], "-p", s["PORT"], "-U", s["USER"],
+                "-d", target_db, str(path),
+            ],
+            env=_pg_env(), capture_output=True, text=True, timeout=3600,
+        )
+        if result.returncode != 0:
+            detail = (result.stderr or "").strip().splitlines()
+            raise BackupError(
+                "فشلت الاستعادة في القاعدة المؤقتة: "
+                + (detail[-1] if detail else "خطأ غير معروف من pg_restore.")
+            )
+        verify_database(target_db)
+    except Exception:
+        _drop_database_quiet(target_db)
+        raise
+
+
+def perform_restore(path):
+    """استعادة كاملة: تحقق → قاعدة مؤقتة → تحقق → تبديل مع نسخة أمان.
+
+    تعيد {"database", "previous_database", "restored_from"}. القاعدة
+    القديمة تبقى باسم *_prev_* ولا تُحذف تلقائيًا — يحذفها المدير يدويًا
+    بعد التأكد من سلامة الاستعادة.
+    """
+    ok, reason = validate_backup(path)
+    if not ok:
+        raise BackupError(reason)
+    target = db_settings()["NAME"]
+    stamp = timezone.now().strftime("%Y%m%d_%H%M%S")
+    tmp_db = f"{target}_restore_{stamp}"
+    prev_db = f"{target}_prev_{stamp}"
+    # تحرير اتصال Django بالقاعدة الحالية قبل أي عملية تبديل.
+    connection.close()
+    swapped = False
+    try:
+        restore_to_database(path, tmp_db)
+        with _maintenance_conn() as conn:
+            _terminate_backends(conn, target)
+            _terminate_backends(conn, tmp_db)
+            conn.execute(
+                'ALTER DATABASE "%s" RENAME TO "%s"'
+                % (target.replace('"', '""'), prev_db.replace('"', '""'))
+            )
+            try:
+                conn.execute(
+                    'ALTER DATABASE "%s" RENAME TO "%s"'
+                    % (tmp_db.replace('"', '""'), target.replace('"', '""'))
+                )
+                swapped = True
+            except Exception:
+                # إعادة القديمة فورًا — لا يبقى البرنامج بلا قاعدة.
+                conn.execute(
+                    'ALTER DATABASE "%s" RENAME TO "%s"'
+                    % (prev_db.replace('"', '""'), target.replace('"', '""'))
+                )
+                raise BackupError("فشل تبديل قاعدة البيانات — بقيت البيانات القديمة.")
+        connection.close()
+        return {
+            "database": target,
+            "previous_database": prev_db,
+            "restored_from": Path(path).name,
+        }
+    finally:
+        if not swapped:
+            _drop_database_quiet(tmp_db)
+        connection.close()
+
+
+# ---------------------------------------------------------------------------
+# التصفير
+# ---------------------------------------------------------------------------
+
+# جداول تُحتفظ بها عند التصفير (نظام لا بيانات عمل).
+WIPE_EXCLUDE_TABLES = {
+    "core_user",            # حسابات المستخدمين — ومنها المدير.
+    "core_currency",        # العملات — يلزمها إنشاء شركة جديدة.
+    "permissions_permission",  # تعريفات الصلاحيات (بلا شركة).
+    "modules_module",       # سجل الموديولات.
+    "modules_activitytype",  # أنواع الأنشطة.
+    "django_migrations",    # سجل الترحيلات.
+    "django_contenttype",   # أنواع المحتوى.
+    "django_session",       # الجلسات — ليبقى المدير مسجلًا دخوله.
+    "authtoken_token",      # رموز الدخول — ليبقى المدير مسجلًا دخوله.
+    "backup_resetrequest",  # سجلات طلبات التصفير نفسها.
+}
+
+
+def _hash_token(token):
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def deletion_summary():
+    """عدد الصفوف التي سيمسحها التصفير، حسب النموذج (للعرض قبل التأكيد)."""
+    summary = {}
+    total = 0
+    for model in apps.get_models():
+        if model._meta.db_table in WIPE_EXCLUDE_TABLES:
+            continue
+        count = model.objects.count()
+        if count:
+            summary[model._meta.label] = count
+            total += count
+    return {"by_model": summary, "total_rows": total}
+
+
+def active_sessions_count(company):
+    """عدد رموز الدخول النشطة لمستخدمي الشركة غير الطالب نفسه (معلومة)."""
+    from rest_framework.authtoken.models import Token
+
+    from core.models import User
+
+    user_ids = User.objects.filter(company=company).values_list("pk", flat=True)
+    return Token.objects.filter(user_id__in=list(user_ids)).count()
+
+
+def request_reset(user):
+    """الخطوة 1 من التصفير: نسخة احتياطية تلقائية أولًا، ثم رمز تأكيد.
+
+    فشل النسخة يمنع الطلب أصلًا — التصفير لا يمسح شيئًا بلا نسخة جديدة.
+    """
+    from .models import ResetRequest
+
+    company = user.company
+    if company is None:
+        raise BackupError("لا توجد شركة نشطة لهذا المستخدم.")
+    # النسخة التلقائية قبل أي شيء — هي ضمان عدم فقدان البيانات.
+    backup = create_auto_backup()
+    summary = deletion_summary()
+    sessions = active_sessions_count(company)
+    token = secrets.token_urlsafe(32)
+    expires_at = timezone.now() + timedelta(minutes=RESET_TOKEN_TTL_MINUTES)
+    ResetRequest.objects.create(
+        user=user,
+        token_hash=_hash_token(token),
+        company_name=company.name,
+        company_id=company.pk,
+        backup_filename=backup["filename"],
+        backup_size=backup["size"],
+        backup_created_at=timezone.now(),
+        expires_at=expires_at,
+    )
+    return {
+        "token": token,
+        "company_name": company.name,
+        "company_id": company.pk,
+        "backup": backup,
+        "counts": summary,
+        "active_sessions": sessions,
+        "expires_at": expires_at.isoformat(),
+        "expires_in_minutes": RESET_TOKEN_TTL_MINUTES,
+    }
+
+
+def _wipe_order(models):
+    """ترتيب نماذج المسح: الأبناء (التي تشير لغيرها) قبل الآباء.
+
+    جامع الحذف في Django يرفض PROTECT إن جُمع الأب قبل الابن (مثال:
+    TaxTable قبل TaxTableVersion)، لذلك نرتّب طوبولوجيًا حسب المفاتيح
+    الخارجية داخل مجموعة المسح نفسها.
+    """
+    models = list(models)
+    model_set = set(models)
+    parents = {}
+    for model in models:
+        refs = set()
+        for field in model._meta.get_fields():
+            if field.is_relation and field.many_to_one:
+                related = field.related_model
+                if related in model_set and related is not model:
+                    refs.add(related)
+        parents[model] = refs
+    ordered, seen, visiting = [], set(), set()
+
+    def visit(model):
+        if model in seen or model in visiting:
+            return
+        visiting.add(model)
+        for other in models:
+            if model in parents[other]:
+                visit(other)
+        visiting.discard(model)
+        seen.add(model)
+        ordered.append(model)
+
+    for model in models:
+        visit(model)
+    return ordered
+
+
+def perform_wipe():
+    """مسح كل بيانات العمل في معاملة واحدة، مع الإبقاء على ما في
+    WIPE_EXCLUDE_TABLES. يعيد ملخص ما حُذف وما بقي من المستخدمين."""
+    from audit.models import AuditLog
+    from core.models import User
+
+    counts = {}
+    wipe_models = []
+    for model in apps.get_models():
+        if model._meta.db_table in WIPE_EXCLUDE_TABLES:
+            continue
+        wipe_models.append(model)
+        counts[model._meta.label] = model.objects.count()
+    with transaction.atomic():
+        # سجل التدقيق غير قابل للحذف عبر مديره — حذف خام أولًا داخل
+        # المعاملة نفسها (وإلا منع PROTECT على الشركة حذفها).
+        AuditLog.objects.all()._raw_delete(using="default")
+        # حذف كل نموذج على حدة بالترتيب الطوبولوجي (الأبناء قبل الآباء):
+        # جامع واحد لكل النماذج يفشل على PROTECT (مثل TaxTableVersion →
+        # TaxTable) لأن الصفوف المحذوفة بسرعة لا تدخل مجموعة الجامع،
+        # بينما الحذف المنفصل يجد قاعدة لم يعد فيها أي صف يشير للهدف.
+        for model in _wipe_order(wipe_models):
+            if model is AuditLog:
+                continue
+            model.objects.all().delete()
+    remaining = {
+        model._meta.label: model.objects.count()
+        for model in wipe_models
+        if model.objects.count()
+    }
+    return {
+        "deleted": counts,
+        "total_deleted": sum(counts.values()),
+        "remaining": remaining,
+        "users_kept": User.objects.count(),
+    }
+
+
+def confirm_reset(user, token, password, confirmation):
+    """الخطوة 2 من التصفير: رمز + كلمة سر المدير + كتابة اسم الشركة.
+
+    الترتيب: الرمز، ثم كلمة السر، ثم الاسم، ثم المسح. أي خطأ يرفض
+    التصفير دون مسح أي صف.
+    """
+    from .models import ResetRequest
+
+    req = ResetRequest.objects.filter(
+        token_hash=_hash_token(token or ""), user=user,
+    ).first()
+    if req is None:
+        raise BackupError("رمز التصفير غير صحيح.")
+    if req.used_at is not None:
+        raise BackupError("رمز التصفير مستخدم من قبل — اطلب رمزًا جديدًا.")
+    if timezone.now() > req.expires_at:
+        raise BackupError("انتهت صلاحية رمز التصفير (10 دقائق) — اطلب رمزًا جديدًا.")
+    if not user.check_password(password or ""):
+        raise BackupError("كلمة سر مدير الشركة غير صحيحة.")
+    if (confirmation or "").strip() != req.company_name:
+        raise BackupError("اسم الشركة المكتوب غير مطابق لاسم الشركة.")
+    company = user.company
+    with transaction.atomic():
+        # تسجيل الحدث قبل المسح — الصف نفسه يُمسح مع الباقي (موثّق)،
+        # ويبقى تأكيد التصفير في رد العملية وسجل طلبات التصفير.
+        log_action(
+            user=user, company=company, action="reset", resource_type="reset",
+            label=f"تصفير البرنامج — {req.company_name}",
+            details={
+                "backup_filename": req.backup_filename,
+                "backup_size": req.backup_size,
+                "company_id": req.company_id,
+            },
+        )
+        summary = perform_wipe()
+        req.used_at = timezone.now()
+        req.save(update_fields=["used_at"])
+    summary["backup"] = {
+        "filename": req.backup_filename,
+        "size": req.backup_size,
+        "download_url": f"/api/backup/auto/{req.backup_filename}/",
+    }
+    summary["company_name"] = req.company_name
+    return summary

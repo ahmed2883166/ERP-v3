@@ -34,6 +34,9 @@ class AuditLog(models.Model):
         SUBMIT = "submit", "إرسال للاعتماد"
         CLOSE = "close", "إقفال سنة مالية"
         REOPEN = "reopen", "إعادة فتح سنة مالية"
+        BACKUP = "backup", "نسخة احتياطية"
+        RESTORE = "restore", "استعادة نسخة"
+        RESET = "reset", "تصفير البرنامج"
 
     company = models.ForeignKey(
         "core.Company", on_delete=models.PROTECT, verbose_name="الشركة",

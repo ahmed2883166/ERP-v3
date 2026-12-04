@@ -141,6 +141,11 @@ USE_TZ = True
 
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
+
+# مجلد النسخ الاحتياطية التلقائية (قبل التصفير) — يُضبط من BACKUP_DIR،
+# والافتراضي backend/backups/. في Docker يُفضَّل ربطه بمجلد دائم
+# (انظر docker-compose.yml: مجلد backups).
+BACKUP_DIR = os.environ.get("BACKUP_DIR", "") or (BASE_DIR / "backups")
 STORAGES = {
     "staticfiles": {
         "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",

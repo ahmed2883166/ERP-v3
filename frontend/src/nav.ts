@@ -46,6 +46,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/accounting/trial-balance",
   "/accounting/fiscal-years",
   "/audit-log",
+  "/backup",
   "/assets/register",
   "/assets/depreciation",
   "/assets/reports",
@@ -92,6 +93,7 @@ export const MODULE_LABELS: Record<string, string> = {
   core: "النواة",
   accounting: "الحسابات",
   audit: "سجل التدقيق",
+  backup: "النسخ الاحتياطي والتصفير",
   treasury: "الخزينة والبنوك",
   custody: "العهد",
   accruals: "المصروفات المستحقة والمقدمة",
@@ -172,6 +174,11 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
     key: "audit",
     label: "الرقابة",
     test: (m) => m.module === "audit",
+  },
+  {
+    key: "backup",
+    label: "النسخ الاحتياطي",
+    test: (m) => m.module === "backup",
   },
   {
     key: "hr",

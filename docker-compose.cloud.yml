@@ -29,6 +29,9 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-erp}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-erp_v3}
       ALLOWED_HOSTS: ${DOMAIN:?DOMAIN مطلوب في .env}
       TRUST_PROXY: "true"
+    volumes:
+      # النسخ الاحتياطية التلقائية (قبل التصفير) تبقى بعد إعادة إنشاء الحاوية.
+      - backups:/app/backups
     depends_on:
       db:
         condition: service_healthy
@@ -52,5 +55,6 @@ services:
 
 volumes:
   pgdata:
+  backups:
   caddy_data:
   caddy_config:

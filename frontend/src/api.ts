@@ -132,6 +132,40 @@ export async function apiDownload(path: string, filename: string): Promise<void>
   URL.revokeObjectURL(url);
 }
 
+/** تنزيل ملف باسم يحدده الخادم (من ترويسة X-Backup-Filename) —
+ *  يُستخدم للنسخة الاحتياطية التي يُنشئ الخادم اسمها. */
+export async function apiDownloadServerNamed(
+  path: string,
+): Promise<{ filename: string; size: number }> {
+  const h: Record<string, string> = {};
+  const t = getToken();
+  if (t) h["Authorization"] = `Token ${t}`;
+  const res = await fetch(`${base()}${path}`, { headers: h });
+  if (!res.ok) {
+    let msg = `خطأ ${res.status}`;
+    try {
+      const d = (await res.json()) as { detail?: string };
+      if (d && typeof d.detail === "string") msg = d.detail;
+    } catch {
+      /* تجاهل — الرسالة الافتراضية كافية */
+    }
+    throw new Error(msg);
+  }
+  const filename =
+    res.headers.get("X-Backup-Filename") ?? "erp-v3-backup.dump";
+  const size = Number(res.headers.get("X-Backup-Size") ?? "0") || 0;
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  return { filename, size };
+}
+
 // ---------- Types ----------
 export interface User {
   id: number;
@@ -410,6 +444,44 @@ export interface AuditLogEntry {
   label?: string;
   details?: { changes?: AuditLogChange[]; [key: string]: unknown };
   created_at: string;
+}
+
+// ---------- Backup & Reset ----------
+
+export interface AutoBackupInfo {
+  filename: string;
+  size: number;
+  created_at: string;
+  download_url: string;
+}
+
+export interface BackupStatus {
+  database: string;
+  host: string;
+  size_bytes: number | null;
+  pg_tools: { pg_dump: boolean; pg_restore: boolean };
+  auto_backups: AutoBackupInfo[];
+}
+
+export interface ResetRequestData {
+  token: string;
+  company_name: string;
+  company_id: number;
+  backup: AutoBackupInfo;
+  counts: { by_model: Record<string, number>; total_rows: number };
+  active_sessions: number;
+  expires_at: string;
+  expires_in_minutes: number;
+}
+
+export interface ResetSummary {
+  detail: string;
+  deleted: Record<string, number>;
+  total_deleted: number;
+  remaining: Record<string, number>;
+  users_kept: number;
+  backup: AutoBackupInfo;
+  company_name: string;
 }
 
 // ---------- Commercial (Phase 2) ----------

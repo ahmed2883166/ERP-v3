@@ -41,6 +41,22 @@ def sync_registry(**kwargs):
             },
         )
 
+    # موديولات النواة مفعّلة دائمًا لكل شركة — فعّل أي موديول نواة جديد
+    # (مثل backup) للشركات القائمة التي أُنشئت قبله؛ الشركات الجديدة
+    # تُفعَّل عند إنشائها عبر activate_core_modules. بلا هذا كانت قائمة
+    # موديول نواة جديد لا تظهر إلا للشركات المنشأة بعده.
+    from django.apps import apps as django_apps
+
+    Company = django_apps.get_model("core", "Company")
+    CompanyModule = django_apps.get_model("modules", "CompanyModule")
+    core_modules = Module.objects.filter(is_core=True, is_available=True)
+    for company in Company.objects.all():
+        for module in core_modules:
+            CompanyModule.objects.update_or_create(
+                company=company, module=module,
+                defaults={"is_active": True},
+            )
+
 
 def _activate_with_deps(company, module, _seen=None):
     """تفعيل موديول مع كل اعتماداته (تكرار آمن)."""

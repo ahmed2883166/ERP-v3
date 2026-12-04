@@ -1,0 +1,201 @@
+"""واجهات النسخ الاحتياطي والاستعادة والتصفير — إدارة فقط.
+
+كل الإجراءات هنا تتطلب صلاحية backup:manage (دور المدير)، عدا العرض
+الذي يتطلب backup:view. الاستعادة والتصفير عمليتان على مستوى قاعدة
+البيانات كلها (لا تخص شركة واحدة)، لذلك لا تستخدمان CompanyScopedMixin.
+"""
+import os
+import re
+import tempfile
+from pathlib import Path
+
+from django.conf import settings
+from django.http import FileResponse
+from rest_framework import status
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from audit.services import log_action
+from permissions.permissions import ModulePermission
+
+from . import services
+from .services import BackupError, backup_dir, is_test_database
+
+SAFE_FILENAME = re.compile(r"^erp-v3-(auto-)?backup-\d{8}_\d{6}\.dump$")
+
+
+def _admin_company(request):
+    """شركة المدير — لسجل التدقيق فقط (قد تكون None بعد التصفير)."""
+    return getattr(request.user, "company", None)
+
+
+class _BackupBase(APIView):
+    permission_classes = [IsAuthenticated, ModulePermission]
+    required_permission = ("backup", "manage")
+
+
+class BackupStatusView(_BackupBase):
+    """معلومات النسخ: قاعدة البيانات وحجمها وتوافر أدوات pg_dump."""
+
+    required_permission = ("backup", "view")
+
+    def get(self, request):
+        s = services.db_settings()
+        # قائمة النسخ التلقائية (وملفاتها الكاملة) للمدير فقط — المشاهد
+        # يرى معلومات القاعدة دون روابط تنزيل.
+        from permissions.services import user_has_permission
+
+        can_manage = user_has_permission(
+            request.user, _admin_company(request), "backup", "manage",
+        )
+        return Response({
+            "database": s["NAME"],
+            "host": s["HOST"],
+            "size_bytes": services.database_size_bytes(),
+            "pg_tools": services.pg_tools_available(),
+            "auto_backups": (
+                services.list_auto_backups() if can_manage else []
+            ),
+        })
+
+
+class BackupDownloadView(_BackupBase):
+    """تحميل نسخة احتياطية جديدة (pg_dump -Fc) كملف."""
+
+    def get(self, request):
+        # تحميل النسخة قراءة فقط — مسموح حتى في الاختبارات (لا يغيّر شيئًا).
+        try:
+            filename = services.backup_filename_now()
+            tmp = Path(tempfile.gettempdir()) / filename
+            services.run_pg_dump(tmp)
+            size = tmp.stat().st_size
+            log_action(
+                user=request.user, company=_admin_company(request),
+                action="backup", resource_type="backup", label=filename,
+                details={"size": size},
+            )
+            response = FileResponse(
+                open(tmp, "rb"), as_attachment=True, filename=filename,
+                content_type="application/octet-stream",
+            )
+            response["X-Backup-Filename"] = filename
+            response["X-Backup-Size"] = str(size)
+            response["Content-Length"] = str(size)
+            return response
+        except BackupError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+class AutoBackupDownloadView(_BackupBase):
+    """تحميل نسخة تلقائية محفوظة (من طلبات التصفير) — إدارة فقط، لأن
+    الملف نسخة كاملة من قاعدة البيانات."""
+
+    def get(self, request, filename):
+        if not SAFE_FILENAME.match(filename or ""):
+            return Response({"detail": "اسم الملف غير صالح."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        path = backup_dir() / filename
+        if not path.exists():
+            return Response({"detail": "ملف النسخة غير موجود."},
+                            status=status.HTTP_404_NOT_FOUND)
+        return FileResponse(
+            open(path, "rb"), as_attachment=True, filename=filename,
+            content_type="application/octet-stream",
+        )
+
+
+class BackupRestoreView(_BackupBase):
+    """استعادة قاعدة البيانات من ملف نسخة مرفوع.
+
+    يرفض في بيئة الاختبار، ويرفض أي ملف ليس نسخة صحيحة من هذا البرنامج
+    قبل أي مسح. الاستعادة نفسها تتم في قاعدة مؤقتة ثم تبديل آمن.
+    """
+
+    def post(self, request):
+        if is_test_database():
+            return Response(
+                {"detail": "الاستعادة ممنوعة أثناء تشغيل الاختبارات."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        upload = request.FILES.get("file")
+        if upload is None:
+            return Response({"detail": "أرفق ملف النسخة أولًا."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if upload.size > services.MAX_UPLOAD_BYTES:
+            return Response({"detail": "ملف النسخة كبير جدًا (الحد 2 غيغابايت)."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        tmp_path = Path(tempfile.gettempdir()) / (
+            f"erp-v3-restore-{request.user.pk}-"
+            f"{services.backup_filename_now(prefix='')}"
+        )
+        try:
+            with open(tmp_path, "wb") as dest:
+                for chunk in upload.chunks():
+                    dest.write(chunk)
+            result = services.perform_restore(tmp_path)
+            log_action(
+                user=request.user, company=_admin_company(request),
+                action="restore", resource_type="restore",
+                label=result["restored_from"],
+                details={
+                    "previous_database": result["previous_database"],
+                    "database": result["database"],
+                },
+            )
+            return Response({
+                "detail": "تمت الاستعادة بنجاح.",
+                "database": result["database"],
+                "previous_database": result["previous_database"],
+                "restored_from": result["restored_from"],
+            })
+        except BackupError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+class ResetRequestView(_BackupBase):
+    """الخطوة 1 من التصفير: نسخة احتياطية تلقائية + رمز تأكيد."""
+
+    def post(self, request):
+        if is_test_database():
+            return Response(
+                {"detail": "التصفير ممنوع أثناء تشغيل الاختبارات."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            data = services.request_reset(request.user)
+        except BackupError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({
+            "detail": "تم إنشاء نسخة احتياطية تلقائية. راجعها قبل تأكيد التصفير.",
+            **data,
+        })
+
+
+class ResetConfirmView(_BackupBase):
+    """الخطوة 2 من التصفير: رمز + كلمة سر المدير + كتابة اسم الشركة."""
+
+    def post(self, request):
+        if is_test_database():
+            return Response(
+                {"detail": "التصفير ممنوع أثناء تشغيل الاختبارات."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            summary = services.confirm_reset(
+                request.user,
+                token=request.data.get("token") or "",
+                password=request.data.get("password") or "",
+                confirmation=request.data.get("confirmation") or "",
+            )
+        except BackupError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({
+            "detail": "تم تصفير البرنامج بنجاح — عاد إلى حالة جديدة.",
+            **summary,
+        })

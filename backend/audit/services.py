@@ -32,6 +32,9 @@ RESOURCE_LABELS = {
     "treasury_transaction": "حركة خزينة",
     "employee": "موظف",
     "loan": "سلفة",
+    "backup": "نسخة احتياطية",
+    "restore": "استعادة نسخة",
+    "reset": "تصفير البرنامج",
 }
 
 

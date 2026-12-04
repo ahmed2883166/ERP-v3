@@ -31,6 +31,7 @@ PER_MODULE_ACTIONS = {
     "accruals": ["view", "create", "edit", "delete", "post", "reverse"],
     "cost_centers": ["view", "create", "edit", "delete"],
     "audit": ["view"],
+    "backup": ["view", "manage"],
     "import_export": ["view", "create"],
     "permissions": ["view", "create", "edit", "delete", "manage"],
 }

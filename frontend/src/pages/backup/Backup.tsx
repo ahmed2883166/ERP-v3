@@ -1,0 +1,400 @@
+import { useState, type FormEvent } from "react";
+import { useNavigate } from "react-router-dom";
+import {
+  apiDownload,
+  apiDownloadServerNamed,
+  apiGet,
+  apiPost,
+  apiUploadForm,
+  type AutoBackupInfo,
+  type BackupStatus,
+  type ResetRequestData,
+  type ResetSummary,
+} from "../../api";
+import { usePermissions } from "../../permissions";
+import {
+  Card,
+  ErrorBox,
+  Loading,
+  PageHeader,
+  StatusBadge,
+  useLoad,
+} from "../../components/ui";
+
+function fmtSize(bytes: number | null | undefined): string {
+  if (bytes == null) return "—";
+  if (bytes < 1024) return `${bytes} بايت`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} ك.ب`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} م.ب`;
+}
+
+function fmtDate(iso: string): string {
+  return iso.replace("T", " ").slice(0, 19);
+}
+
+/**
+ * النسخ الاحتياطي والتصفير (إدارة فقط):
+ * - تحميل نسخة احتياطية كاملة (pg_dump) + قائمة النسخ التلقائية.
+ * - استعادة نسخة من ملف (بتأكيد مكتوب) — ترفض أي ملف ليس نسخة من البرنامج.
+ * - تصفير البرنامج: يطلب نسخة تلقائية أولًا، ثم كلمة سر المدير + كتابة
+ *   اسم الشركة — ولا يمسح شيئًا قبل اكتمال التأكيدين.
+ */
+export default function BackupPage() {
+  const { hasPerm } = usePermissions();
+  const canManage = hasPerm("backup:manage");
+  const navigate = useNavigate();
+  const [reloadKey, setReloadKey] = useState(0);
+
+  const status = useLoad<BackupStatus>(
+    () => apiGet<BackupStatus>("/backup/status/"),
+    [reloadKey],
+  );
+
+  // -- النسخة اليدوية --
+  const [dlBusy, setDlBusy] = useState(false);
+  const [dlInfo, setDlInfo] = useState<AutoBackupInfo | null>(null);
+  const [dlError, setDlError] = useState<string | null>(null);
+
+  const downloadBackup = async () => {
+    setDlBusy(true);
+    setDlError(null);
+    try {
+      const info = await apiDownloadServerNamed("/backup/download/");
+      setDlInfo({
+        filename: info.filename,
+        size: info.size,
+        created_at: new Date().toISOString(),
+        download_url: "",
+      });
+    } catch (e) {
+      setDlError(e instanceof Error ? e.message : "تعذّر تحميل النسخة.");
+    } finally {
+      setDlBusy(false);
+    }
+  };
+
+  // -- الاستعادة --
+  const [restoreFile, setRestoreFile] = useState<File | null>(null);
+  const [restoreConfirm, setRestoreConfirm] = useState("");
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [restoreResult, setRestoreResult] = useState<{
+    previous_database: string;
+    restored_from: string;
+  } | null>(null);
+
+  const doRestore = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!restoreFile || restoreConfirm.trim() !== "استعادة") return;
+    setRestoreBusy(true);
+    setRestoreError(null);
+    setRestoreResult(null);
+    try {
+      const form = new FormData();
+      form.append("file", restoreFile);
+      const data = await apiUploadForm<{
+        previous_database: string;
+        restored_from: string;
+      }>("/backup/restore/", form);
+      setRestoreResult(data);
+      setRestoreFile(null);
+      setRestoreConfirm("");
+      setReloadKey((k) => k + 1);
+    } catch (err) {
+      setRestoreError(err instanceof Error ? err.message : "تعذّرت الاستعادة.");
+    } finally {
+      setRestoreBusy(false);
+    }
+  };
+
+  // -- التصفير --
+  const [resetReq, setResetReq] = useState<ResetRequestData | null>(null);
+  const [reqBusy, setReqBusy] = useState(false);
+  const [reqError, setReqError] = useState<string | null>(null);
+  const [managerPassword, setManagerPassword] = useState("");
+  const [typedName, setTypedName] = useState("");
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [resetDone, setResetDone] = useState<ResetSummary | null>(null);
+
+  const requestReset = async () => {
+    setReqBusy(true);
+    setReqError(null);
+    try {
+      const data = await apiPost<ResetRequestData>("/backup/reset/request/", {});
+      setResetReq(data);
+      setManagerPassword("");
+      setTypedName("");
+      setReloadKey((k) => k + 1);
+    } catch (e) {
+      setReqError(e instanceof Error ? e.message : "تعذّر طلب التصفير.");
+    } finally {
+      setReqBusy(false);
+    }
+  };
+
+  const confirmReset = async () => {
+    if (!resetReq) return;
+    setConfirmBusy(true);
+    setConfirmError(null);
+    try {
+      const data = await apiPost<ResetSummary>("/backup/reset/confirm/", {
+        token: resetReq.token,
+        password: managerPassword,
+        confirmation: typedName,
+      });
+      setResetDone(data);
+      setResetReq(null);
+    } catch (e) {
+      setConfirmError(e instanceof Error ? e.message : "تعذّر التصفير.");
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
+  if (!canManage) {
+    return (
+      <div>
+        <PageHeader
+          title="النسخ الاحتياطي والتصفير"
+          subtitle="نسخة كاملة من قاعدة البيانات، واستعادتها، وتصفير البرنامج"
+        />
+        <Card>
+          <p>هذه الصفحة لمدير النظام فقط — ليس لديك صلاحية النسخ الاحتياطي.</p>
+        </Card>
+      </div>
+    );
+  }
+
+  if (status.loading) return <Loading label="جارٍ تحميل حالة النسخ…" />;
+  if (status.error) return <ErrorBox message={status.error} />;
+  const st = status.data;
+
+  return (
+    <div>
+      <PageHeader
+        title="النسخ الاحتياطي والتصفير"
+        subtitle="نسخة كاملة من قاعدة البيانات (pg_dump)، واستعادتها، وتصفير البرنامج"
+      />
+
+      {resetDone ? (
+        <Card title="تم التصفير بنجاح">
+          <p>
+            تم مسح كل بيانات العمل ({resetDone.total_deleted} صفًا) من الشركة
+            «{resetDone.company_name}»، وبقي {resetDone.users_kept} مستخدمًا
+            (منهم حسابك) — يمكنك الآن إنشاء شركة جديدة.
+          </p>
+          <p className="muted">
+            النسخة الاحتياطية التلقائية محفوظة: {resetDone.backup.filename} (
+            {fmtSize(resetDone.backup.size)}) — حمّلها من الأسفل إن احتجتها.
+          </p>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => navigate("/setup", { replace: true })}
+          >
+            إنشاء شركة جديدة
+          </button>
+        </Card>
+      ) : (
+        <>
+          <Card title="النسخة الاحتياطية">
+            <p className="muted">
+              قاعدة البيانات: <strong>{st?.database}</strong>
+              {st?.host ? ` (${st.host})` : ""} — الحجم الحالي:{" "}
+              <strong>{fmtSize(st?.size_bytes)}</strong>
+            </p>
+            {!st?.pg_tools.pg_dump || !st?.pg_tools.pg_restore ? (
+              <ErrorBox message="أدوات PostgreSQL (pg_dump/pg_restore) غير متوفرة في بيئة التشغيل — راجع Dockerfile." />
+            ) : null}
+            <div className="row-between">
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={dlBusy || !st?.pg_tools.pg_dump}
+                onClick={downloadBackup}
+              >
+                {dlBusy ? "جارٍ إنشاء النسخة…" : "تحميل نسخة احتياطية"}
+              </button>
+              {dlInfo ? (
+                <span className="muted small">
+                  آخر نسخة: {dlInfo.filename} ({fmtSize(dlInfo.size)})
+                </span>
+              ) : null}
+            </div>
+            <ErrorBox message={dlError} />
+            {st && st.auto_backups.length > 0 ? (
+              <>
+                <h4>النسخ التلقائية المحفوظة</h4>
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>الملف</th>
+                      <th>الحجم</th>
+                      <th>التاريخ</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {st.auto_backups.map((b) => (
+                      <tr key={b.filename}>
+                        <td>{b.filename}</td>
+                        <td>{fmtSize(b.size)}</td>
+                        <td>{fmtDate(b.created_at)}</td>
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-secondary"
+                            onClick={() =>
+                              apiDownload(b.download_url, b.filename)
+                            }
+                          >
+                            تحميل
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </>
+            ) : null}
+          </Card>
+
+          <Card title="استعادة نسخة احتياطية">
+            <p className="muted">
+              الاستعادة تستبدل قاعدة البيانات كلها بالنسخة المرفوعة — تُرفض أي
+              نسخة ليست من هذا البرنامج، وتُحفظ القاعدة الحالية باسم احتياطي
+              قبل التبديل. سيُقطع اتصال المستخدمين الآخرين أثناء الاستعادة.
+            </p>
+            <form className="form-col" onSubmit={doRestore}>
+              <label className="field">
+                <span>ملف النسخة (.dump)</span>
+                <input
+                  type="file"
+                  accept=".dump"
+                  onChange={(e) => setRestoreFile(e.target.files?.[0] ?? null)}
+                />
+              </label>
+              <label className="field">
+                <span>اكتب «استعادة» للتأكيد</span>
+                <input
+                  value={restoreConfirm}
+                  onChange={(e) => setRestoreConfirm(e.target.value)}
+                  placeholder="استعادة"
+                />
+              </label>
+              <button
+                type="submit"
+                className="btn btn-warning"
+                disabled={
+                  restoreBusy || !restoreFile || restoreConfirm.trim() !== "استعادة"
+                }
+              >
+                {restoreBusy ? "جارٍ الاستعادة…" : "استعادة النسخة"}
+              </button>
+            </form>
+            <ErrorBox message={restoreError} />
+            {restoreResult ? (
+              <p>
+                <StatusBadge tone="green">تمت الاستعادة</StatusBadge> من{" "}
+                {restoreResult.restored_from} — القاعدة القديمة محفوظة باسم{" "}
+                <code>{restoreResult.previous_database}</code> (احذفها يدويًا
+                بعد التأكد من سلامة البيانات).
+              </p>
+            ) : null}
+          </Card>
+
+          <Card title="تصفير البرنامج — منطقة خطر">
+            <p className="muted">
+              يمسح <strong>كل</strong> بيانات العمل: كل الشركات ومعاملاتها
+              وملفاتها ومستنداتها. يُحتفظ فقط بحسابات المستخدمين (ومنها حسابك)
+              وإعدادات النظام اللازمة للدخول والبدء من جديد. قبل أي مسح،
+              يأخذ البرنامج <strong>نسخة احتياطية تلقائية</strong> ويعرضها لك
+              — والتصفير لا يتم إلا بكلمة سر مدير الشركة + كتابة اسم الشركة.
+            </p>
+            {!resetReq ? (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  disabled={reqBusy}
+                  onClick={requestReset}
+                >
+                  {reqBusy ? "جارٍ إنشاء النسخة الاحتياطية…" : "طلب التصفير"}
+                </button>
+                <ErrorBox message={reqError} />
+              </>
+            ) : (
+              <>
+                <p>
+                  <StatusBadge tone="green">تم إنشاء النسخة الاحتياطية</StatusBadge>{" "}
+                  {resetReq.backup.filename} ({fmtSize(resetReq.backup.size)}،{" "}
+                  {fmtDate(resetReq.backup.created_at)})
+                </p>
+                <button
+                  type="button"
+                  className="btn btn-outline-secondary"
+                  onClick={() =>
+                    apiDownload(
+                      resetReq.backup.download_url,
+                      resetReq.backup.filename,
+                    )
+                  }
+                >
+                  حمّل النسخة الاحتياطية قبل التصفير
+                </button>
+                <p className="muted">
+                  سيُمسح {resetReq.counts.total_rows} صفًا من الشركة «
+                  {resetReq.company_name}»
+                  {resetReq.active_sessions > 0
+                    ? ` — تنبيه: يوجد ${resetReq.active_sessions} جلسة دخول نشطة لمستخدمي الشركة.`
+                    : " — لا توجد جلسات نشطة لمستخدمين آخرين."}{" "}
+                  الرمز صالح {resetReq.expires_in_minutes} دقائق فقط.
+                </p>
+                <label className="field">
+                  <span>كلمة سر مدير الشركة *</span>
+                  <input
+                    type="password"
+                    value={managerPassword}
+                    onChange={(e) => setManagerPassword(e.target.value)}
+                    autoComplete="current-password"
+                  />
+                </label>
+                <label className="field">
+                  <span>اكتب اسم الشركة حرفيًا للتأكيد *</span>
+                  <input
+                    value={typedName}
+                    onChange={(e) => setTypedName(e.target.value)}
+                    placeholder={resetReq.company_name}
+                  />
+                </label>
+                <div className="row-between">
+                  <button
+                    type="button"
+                    className="btn btn-outline-secondary"
+                    onClick={() => setResetReq(null)}
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={
+                      confirmBusy ||
+                      !managerPassword ||
+                      typedName.trim() !== resetReq.company_name
+                    }
+                    onClick={confirmReset}
+                  >
+                    {confirmBusy ? "جارٍ التصفير…" : "تأكيد التصفير نهائيًا"}
+                  </button>
+                </div>
+                <ErrorBox message={confirmError} />
+              </>
+            )}
+          </Card>
+        </>
+      )}
+    </div>
+  );
+}

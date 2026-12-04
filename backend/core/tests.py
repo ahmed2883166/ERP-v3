@@ -73,3 +73,57 @@ class SetupFlowTests(TestCase):
             "activities": [],
         }, format="json")
         self.assertEqual(resp.status_code, 400)
+
+    def test_setup_with_existing_admin_after_reset(self):
+        """مدير بلا شركة (بعد التصفير) ينشئ شركة جديدة بحسابه الحالي."""
+        from core.models import User
+
+        admin = User.objects.create_user(
+            username="admin", password="pass1234", role=User.Role.ADMIN,
+        )
+        client = APIClient()
+        client.force_authenticate(user=admin)
+        resp = client.post("/api/setup/", {
+            "company": {"name": "شركة جديدة", "currency_code": "EGP"},
+            "admin": {},
+            "activities": ["retail"],
+        }, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data["user"]["username"], "admin")
+        self.assertIn("token", resp.data)
+        admin.refresh_from_db()
+        self.assertEqual(admin.company.name, "شركة جديدة")
+        self.assertEqual(User.objects.count(), 1)  # بلا مستخدم جديد
+        self.assertTrue(
+            UserRole.objects.filter(
+                company=admin.company, user=admin, role__code="admin"
+            ).exists()
+        )
+
+    def test_setup_with_existing_admin_refuses_when_has_company(self):
+        from retail.tests import make_company
+
+        _, _, admin = make_company()
+        client = APIClient()
+        client.force_authenticate(user=admin)
+        resp = client.post("/api/setup/", {
+            "company": {"name": "شركة ثانية", "currency_code": "EGP"},
+            "admin": {},
+            "activities": [],
+        }, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_setup_with_existing_admin_refuses_non_admin(self):
+        from core.models import User
+
+        viewer = User.objects.create_user(
+            username="viewer", password="pass1234", role=User.Role.VIEWER,
+        )
+        client = APIClient()
+        client.force_authenticate(user=viewer)
+        resp = client.post("/api/setup/", {
+            "company": {"name": "شركة جديدة", "currency_code": "EGP"},
+            "admin": {},
+            "activities": [],
+        }, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)

@@ -11,7 +11,7 @@ interface SetupResponse {
 }
 
 export default function SetupPage() {
-  const { loginWithToken } = useAuth();
+  const { loginWithToken, user: currentUser } = useAuth();
   const navigate = useNavigate();
   const [step, setStep] = useState(1);
   const [error, setError] = useState<string | null>(null);
@@ -54,11 +54,15 @@ export default function SetupPage() {
           currency_code: currencyCode,
           country,
         },
-        admin: {
-          username: adminUsername,
-          password: adminPassword,
-          first_name: adminFirstName,
-        },
+        // بعد التصفير يبقى حساب المدير مسجلًا دخوله بلا شركة — يُرسل
+        // admin فارغًا فينشئ الشركة بحسابه الحالي.
+        admin: currentUser
+          ? {}
+          : {
+              username: adminUsername,
+              password: adminPassword,
+              first_name: adminFirstName,
+            },
         activities: selected,
       });
       loginWithToken(res.token, res.user);
@@ -136,24 +140,34 @@ export default function SetupPage() {
           )}
           {step === 2 && (
             <>
-              <label className="field">
-                <span>اسم المستخدم *</span>
-                <input value={adminUsername} onChange={(e) => setAdminUsername(e.target.value)} required />
-              </label>
-              <label className="field">
-                <span>كلمة المرور *</span>
-                <input
-                  type="password"
-                  value={adminPassword}
-                  onChange={(e) => setAdminPassword(e.target.value)}
-                  required
-                  autoComplete="new-password"
-                />
-              </label>
-              <label className="field">
-                <span>الاسم الأول</span>
-                <input value={adminFirstName} onChange={(e) => setAdminFirstName(e.target.value)} />
-              </label>
+              {currentUser ? (
+                <p className="muted">
+                  سيتم استخدام حسابك الحالي (
+                  <strong>{currentUser.username}</strong>) كمدير للشركة الجديدة
+                  — لا حاجة لإنشاء مستخدم جديد.
+                </p>
+              ) : (
+                <>
+                  <label className="field">
+                    <span>اسم المستخدم *</span>
+                    <input value={adminUsername} onChange={(e) => setAdminUsername(e.target.value)} required />
+                  </label>
+                  <label className="field">
+                    <span>كلمة المرور *</span>
+                    <input
+                      type="password"
+                      value={adminPassword}
+                      onChange={(e) => setAdminPassword(e.target.value)}
+                      required
+                      autoComplete="new-password"
+                    />
+                  </label>
+                  <label className="field">
+                    <span>الاسم الأول</span>
+                    <input value={adminFirstName} onChange={(e) => setAdminFirstName(e.target.value)} />
+                  </label>
+                </>
+              )}
               <div className="row-between">
                 <button type="button" className="btn btn-outline-secondary" onClick={() => setStep(1)}>
                   رجوع
@@ -161,7 +175,7 @@ export default function SetupPage() {
                 <button
                   type="button"
                   className="btn btn-primary"
-                  disabled={!adminUsername.trim() || !adminPassword}
+                  disabled={!currentUser && (!adminUsername.trim() || !adminPassword)}
                   onClick={() => setStep(3)}
                 >
                   التالي

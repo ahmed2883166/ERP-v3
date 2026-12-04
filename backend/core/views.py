@@ -54,16 +54,41 @@ class SetupView(APIView):
         password = admin_data.get("password") or ""
         if not name:
             return Response({"detail": "اسم الشركة مطلوب."}, status=status.HTTP_400_BAD_REQUEST)
-        if not username or len(password) < 6:
-            return Response(
-                {"detail": "اسم المستخدم وكلمة مرور (6 أحرف فأكثر) مطلوبان."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        if User.objects.filter(username=username).exists():
-            return Response(
-                {"detail": "اسم المستخدم موجود بالفعل."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        # مسار المدير الحالي: بعد التصفير يبقى حساب المدير بلا شركة،
+        # فينشئ شركته الجديدة بحسابه نفسه (بلا مستخدم جديد) — يُرسل
+        # admin فارغًا مع تسجيل دخول. أي حالة أخرى تتطلب بيانات مدير جديد.
+        existing_admin = None
+        if not username and not password:
+            if not request.user.is_authenticated:
+                return Response(
+                    {"detail": "اسم المستخدم وكلمة مرور (6 أحرف فأكثر) مطلوبان."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            existing_admin = request.user
+            if existing_admin.company_id is not None:
+                return Response(
+                    {"detail": "لديك شركة بالفعل — لا يمكن إنشاء شركة ثانية من هنا."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if not (
+                existing_admin.is_superuser
+                or existing_admin.role == User.Role.ADMIN
+            ):
+                return Response(
+                    {"detail": "حسابك الحالي ليس مدير شركة."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        else:
+            if not username or len(password) < 6:
+                return Response(
+                    {"detail": "اسم المستخدم وكلمة مرور (6 أحرف فأكثر) مطلوبان."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if User.objects.filter(username=username).exists():
+                return Response(
+                    {"detail": "اسم المستخدم موجود بالفعل."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
         # الأنشطة المسموحة فقط
         from modules.services import VALID_ACTIVITIES
@@ -94,18 +119,25 @@ class SetupView(APIView):
             activate_activity(company, activity)
 
         branch = company.branches.filter(is_main=True).first()
-        user = User.objects.create_user(
-            username=username,
-            password=password,
-            first_name=admin_data.get("first_name") or "",
-            last_name=admin_data.get("last_name") or "",
-            email=admin_data.get("email") or "",
-            role=User.Role.ADMIN,
-            company=company,
-            branch=branch,
-            is_staff=True,
-            is_superuser=False,
-        )
+        if existing_admin is not None:
+            # المدير الحالي (بعد التصفير): ربط حسابه بالشركة الجديدة.
+            user = existing_admin
+            user.company = company
+            user.branch = branch
+            user.save(update_fields=["company", "branch"])
+        else:
+            user = User.objects.create_user(
+                username=username,
+                password=password,
+                first_name=admin_data.get("first_name") or "",
+                last_name=admin_data.get("last_name") or "",
+                email=admin_data.get("email") or "",
+                role=User.Role.ADMIN,
+                company=company,
+                branch=branch,
+                is_staff=True,
+                is_superuser=False,
+            )
         # بذرة الأدوار الافتراضية + إسناد دور المدير للمستخدم المنشئ
         from permissions.services import assign_role, seed_default_roles
 

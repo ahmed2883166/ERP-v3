@@ -106,6 +106,7 @@ import {
 } from "./pages/assets";
 import { AccrualsPage, PrepaidPage } from "./pages/accruals";
 import AuditLogPage from "./pages/audit/AuditLog";
+import BackupPage from "./pages/backup/Backup";
 import { CustodyPage } from "./pages/custody";
 import { CostCentersPage } from "./pages/cost_centers";
 import { ImportExportPage } from "./pages/import_export";
@@ -377,6 +378,7 @@ export default function App() {
                 <Route path="/accounting/trial-balance" element={<TrialBalancePage />} />
                 <Route path="/accounting/fiscal-years" element={<FiscalYearsPage />} />
                 <Route path="/audit-log" element={<AuditLogPage />} />
+                <Route path="/backup" element={<BackupPage />} />
                 <Route path="/assets/register" element={<AssetsRegisterPage />} />
                 <Route path="/assets/depreciation" element={<AssetsDepreciationPage />} />
                 <Route path="/assets/reports" element={<AssetsReportsPage />} />

@@ -88,6 +88,20 @@ class ActivationTests(TestCase):
         with self.assertRaises(ValueError):
             deactivate_module(self.company, "accounting")
 
+    def test_sync_registry_activates_new_core_module_for_old_company(self):
+        # شركة أُنشئت قبل موديول نواة جديد (محاكاة: حذف تفعيل backup)
+        # — مزامنة السجل تفعّله لها، فتظهر قائمته.
+        from modules.services import sync_registry
+
+        CompanyModule.objects.filter(
+            company=self.company, module__code="backup",
+        ).delete()
+        paths = {m["path"] for m in get_company_menus(self.company)}
+        self.assertNotIn("/backup", paths)
+        sync_registry()
+        paths = {m["path"] for m in get_company_menus(self.company)}
+        self.assertIn("/backup", paths)
+
     def test_deactivate_activity_module(self):
         activate_module(self.company, "retail")
         deactivate_module(self.company, "retail")

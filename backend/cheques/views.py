@@ -187,6 +187,7 @@ class ChequeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         cheque = clear_cheque(
             cheque, user=request.user, treasury_account=account,
             clear_date=request.data.get("clear_date") or None,
+            allocations=request.data.get("allocations"),
         )
         return Response(ChequeSerializer(cheque).data)
 

@@ -14,22 +14,27 @@ from core.permissions import CompanyScopedMixin, company_from_request
 from permissions.services import user_has_permission
 
 from .models import (
-    Category, CustomerReceipt, PosSession, Product, SalesInvoice, SalesOrder,
-    SalesQuotation, SalesReturn, Stock, StockAdjustment, StockCostLayer,
+    Category, CustomerReceipt, DeliveryNote, PosSession, Product,
+    ProductBatch, ProductSerial, SalesInvoice, SalesOrder, SalesQuotation,
+    SalesReturn, Stock, StockAdjustment, StockCountSession, StockCostLayer,
     StockMovement, StockTransfer,
 )
 from .serializers import (
-    CategorySerializer, CustomerReceiptSerializer, PosSessionSerializer,
-    ProductSerializer, SalesInvoiceSerializer, SalesOrderSerializer,
+    CategorySerializer, CustomerReceiptSerializer, DeliveryNoteSerializer,
+    PosSessionSerializer, ProductBatchSerializer, ProductSerializer,
+    ProductSerialSerializer, SalesInvoiceSerializer, SalesOrderSerializer,
     SalesQuotationSerializer, SalesReturnSerializer, StockAdjustmentSerializer,
-    StockCostLayerSerializer, StockMovementSerializer, StockSerializer,
-    StockTransferSerializer,
+    StockCountSessionSerializer, StockCostLayerSerializer,
+    StockMovementSerializer, StockSerializer, StockTransferSerializer,
 )
 from .services import (
-    accept_quotation, approve_sales_invoice, close_pos_session,
-    convert_order_to_invoice, convert_quotation_to_order, post_sales_invoice,
-    post_sales_return, post_stock_adjustment, post_stock_transfer, pos_sale,
-    reject_sales_invoice, reverse_sales_invoice, reverse_sales_return,
+    accept_quotation, approve_count_session, approve_sales_invoice,
+    cancel_count_session, cancel_delivery_note, close_pos_session,
+    convert_order_to_invoice, convert_quotation_to_order, count_session_variances,
+    post_delivery_note, post_sales_invoice, post_sales_return,
+    post_stock_adjustment, post_stock_transfer, pos_sale, reject_sales_invoice,
+    reverse_sales_invoice, reverse_sales_return, save_counted_quantities,
+    start_count_session, stock_movement_ledger, submit_count_session,
     submit_sales_invoice, z_report,
 )
 
@@ -109,7 +114,8 @@ class StockCostLayerViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
 class StockMovementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     queryset = StockMovement.objects.select_related("product", "branch").all()
     serializer_class = StockMovementSerializer
-    permission_map = {"list": RETAIL_READ, "retrieve": RETAIL_READ}
+    permission_map = {"list": RETAIL_READ, "retrieve": RETAIL_READ,
+                      "ledger": RETAIL_READ}
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -119,7 +125,41 @@ class StockMovementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         branch = self.request.query_params.get("branch")
         if branch:
             qs = qs.filter(branch_id=branch)
-        return qs
+        kind = self.request.query_params.get("kind")
+        if kind:
+            qs = qs.filter(kind=kind)
+        # تاريخ الحركة كتاريخ (لا وقت) حتى يشمل يوم النهاية كاملًا.
+        qs = filter_by_date_range(qs, self.request, "created_at__date")
+        return qs.order_by("created_at", "id")
+
+    @action(detail=False, methods=["get"], url_path="ledger")
+    def ledger(self, request):
+        """سجل حركة مخزون لمنتج (مثل أودو): رصيد افتتاحي + كل حركة
+        (داخل/خارج) + رصيد جارٍ. ?product=<id>&date_from=&date_to=
+        &branch=&kind= — المنتج إلزامي."""
+        from .services import stock_movement_ledger
+
+        product_id = request.query_params.get("product")
+        if not product_id:
+            return Response({"detail": "حدّد المنتج."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        try:
+            product = Product.objects.get(pk=product_id, company=self.get_company())
+        except Product.DoesNotExist:
+            return Response({"detail": "المنتج غير موجود."},
+                            status=status.HTTP_404_NOT_FOUND)
+        params = request.query_params
+        branch_id = params.get("branch")
+        branch = None
+        if branch_id:
+            from core.models import Branch
+
+            branch = Branch.objects.filter(
+                pk=branch_id, company=self.get_company()).first()
+        return Response(stock_movement_ledger(
+            self.get_company(), product,
+            date_from=params.get("date_from"), date_to=params.get("date_to"),
+            branch=branch, kind=params.get("kind")))
 
 
 def _invoice_snapshot(invoice):
@@ -221,6 +261,9 @@ class SalesInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         qs = super().get_queryset()
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "invoice_date")
+        customer = self.request.query_params.get("customer")
+        if customer:
+            qs = qs.filter(customer_id=customer)
         return qs
 
     def perform_create(self, serializer):
@@ -697,3 +740,182 @@ class ZReportView(APIView):
         except ValueError:
             return Response({"detail": "التاريخ غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
         return Response(z_report(company=company, branch=branch, report_date=report_date))
+
+
+# ---------------------------------------------------------------------------
+# الحزمة (ب): تشغيلات/سيريالات، أذونات تسليم، جرد فعلي
+# ---------------------------------------------------------------------------
+
+class ProductBatchViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = ProductBatch.objects.select_related("product", "branch").all()
+    serializer_class = ProductBatchSerializer
+    permission_map = {"list": RETAIL_READ, "retrieve": RETAIL_READ}
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        product = self.request.query_params.get("product")
+        if product:
+            qs = qs.filter(product_id=product)
+        branch = self.request.query_params.get("branch")
+        if branch:
+            qs = qs.filter(branch_id=branch)
+        expiring = self.request.query_params.get("expiring")
+        if expiring == "1":
+            import datetime
+
+            qs = qs.filter(
+                quantity__gt=0, expiry_date__isnull=False,
+                expiry_date__lte=datetime.date.today()
+                + datetime.timedelta(days=30))
+        return qs.order_by("expiry_date", "id")
+
+
+class ProductSerialViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = ProductSerial.objects.select_related("product", "branch").all()
+    serializer_class = ProductSerialSerializer
+    permission_map = {"list": RETAIL_READ, "retrieve": RETAIL_READ}
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        product = self.request.query_params.get("product")
+        if product:
+            qs = qs.filter(product_id=product)
+        branch = self.request.query_params.get("branch")
+        if branch:
+            qs = qs.filter(branch_id=branch)
+        stat = self.request.query_params.get("status")
+        if stat:
+            qs = qs.filter(status=stat)
+        search = self.request.query_params.get("search")
+        if search:
+            qs = qs.filter(serial_number__icontains=search)
+        return qs.order_by("serial_number")
+
+
+class DeliveryNoteViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = DeliveryNote.objects.select_related(
+        "sales_order", "branch").prefetch_related("lines__product").all()
+    serializer_class = DeliveryNoteSerializer
+    permission_map = {
+        "list": RETAIL_READ, "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"), "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+        "post": ("retail", "post"),
+        "cancel": ("retail", "edit"),
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "delivery_date")
+        order = self.request.query_params.get("sales_order")
+        if order:
+            qs = qs.filter(sales_order_id=order)
+        return qs.order_by("-delivery_date", "-id")
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company())
+
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        note = self.get_object()
+        try:
+            post_delivery_note(note, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(note).data)
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        note = self.get_object()
+        try:
+            cancel_delivery_note(note, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(note).data)
+
+
+class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = StockCountSession.objects.select_related(
+        "branch").prefetch_related("lines__product", "lines__batch").all()
+    serializer_class = StockCountSessionSerializer
+    permission_map = {
+        "list": RETAIL_READ, "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"), "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+        "start": ("retail", "post"),
+        "submit_count": ("retail", "edit"),
+        "approve": ("retail", "approve"),
+        "cancel": ("retail", "edit"),
+        "variances": RETAIL_READ,
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "count_date")
+        branch = self.request.query_params.get("branch")
+        if branch:
+            qs = qs.filter(branch_id=branch)
+        return qs.order_by("-count_date", "-id")
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company())
+
+    @action(detail=True, methods=["post"])
+    def start(self, request, pk=None):
+        session = self.get_object()
+        try:
+            start_count_session(session)
+        except ValueError as exc:
+            return Response({"detail": str(exc)},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(session).data)
+
+    @action(detail=True, methods=["post"], url_path="submit-count")
+    def submit_count(self, request, pk=None):
+        """إدخال الكميات المعدودة (أعمى): [{line_id, counted_quantity}] —
+        يحفظ العدّ ثم ينقل الجلسة للمراجعة."""
+        session = self.get_object()
+        counts = request.data.get("counts") or []
+        try:
+            save_counted_quantities(session, counts=counts)
+            submit_count_session(session)
+        except ValueError as exc:
+            return Response({"detail": str(exc)},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(session).data)
+
+    @action(detail=True, methods=["get"])
+    def variances(self, request, pk=None):
+        session = self.get_object()
+        return Response(count_session_variances(session))
+
+    @action(detail=True, methods=["post"])
+    def approve(self, request, pk=None):
+        session = self.get_object()
+        try:
+            approve_count_session(session, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)},
+                            status=status.HTTP_400_BAD_REQUEST)
+        session.refresh_from_db()
+        return Response({
+            "session": self.get_serializer(session).data,
+            "adjustment_id": session.adjustment_id,
+            "adjustment_number": session.adjustment.number if session.adjustment_id else None,
+        })
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        session = self.get_object()
+        try:
+            cancel_count_session(session)
+        except ValueError as exc:
+            return Response({"detail": str(exc)},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(session).data)

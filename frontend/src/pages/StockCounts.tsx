@@ -1,0 +1,364 @@
+// الجرد الفعلي (الحزمة ب): إنشاء جلسة ← بدء (لقطة الكميات الدفترية،
+// العدّ أعمى: العادّ لا يرى الكمية الدفترية) ← إدخال المعدود ←
+// مراجعة الفروق ← اعتماد يرحّل تسوية مخزون عبر المسار القائم.
+import { useState, type FormEvent } from "react";
+import {
+  apiGet,
+  apiPost,
+  companyIdOf,
+  type ProductBatch,
+  type StockCountSession,
+} from "../api";
+import { useAuth } from "../auth";
+import { usePermissions } from "../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { ListFilters, useDebouncedValue } from "../components/ListFilters";
+import { statusAr, today, useDocAction, useLookups } from "./commercial";
+
+interface CountDraft {
+  product: string;
+  batch: string;
+}
+
+export default function StockCountsPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("retail:create");
+  const canPost = hasPerm("retail:post");
+  const canApprove = hasPerm("retail:approve");
+  const companyId = companyIdOf(user);
+  const lookups = useLookups(companyId);
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [branch, setBranch] = useState("");
+  const [countDate, setCountDate] = useState(today());
+  const [notes, setNotes] = useState("");
+  const [items, setItems] = useState<CountDraft[]>([{ product: "", batch: "" }]);
+
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+  const [status, setStatus] = useState("");
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [countInputs, setCountInputs] = useState<Record<number, string>>({});
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const listUrl = () => {
+    const q = new URLSearchParams({ company: String(companyId ?? "") });
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    if (status) q.set("status", status);
+    return `/retail/stock-counts/?${q.toString()}`;
+  };
+  const list = useLoad<StockCountSession[]>(() => apiGet<StockCountSession[]>(listUrl()), [
+    companyId,
+    debouncedSearch,
+    status,
+  ]);
+  const reload = async () => {
+    list.setData(await apiGet<StockCountSession[]>(listUrl()));
+  };
+  const actions = useDocAction("/retail/stock-counts", reload);
+  const batches = useLoad<ProductBatch[]>(
+    () => apiGet<ProductBatch[]>(`/retail/batches/?company=${companyId}`),
+    [companyId],
+  );
+
+  const setItem = (i: number, patch: Partial<CountDraft>) =>
+    setItems((prev) => prev.map((it, idx) => (idx === i ? { ...it, ...patch } : it)));
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId) return;
+    if (!branch) return setFormError("اختر الفرع.");
+    const valid = items.filter((it) => it.product);
+    if (valid.length === 0) return setFormError("أضف منتجًا واحدًا على الأقل.");
+    setFormError(null);
+    setSaving(true);
+    try {
+      await apiPost<StockCountSession>("/retail/stock-counts/", {
+        company: companyId,
+        branch: Number(branch),
+        count_date: countDate,
+        notes: notes || undefined,
+        products: valid.map((it) => ({
+          product: Number(it.product),
+          batch: it.batch ? Number(it.batch) : null,
+        })),
+      });
+      setItems([{ product: "", batch: "" }]);
+      setNotes("");
+      await reload();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر إنشاء الجلسة");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const submitCounts = async (session: StockCountSession) => {
+    const counts = (session.lines ?? [])
+      .map((l) => ({
+        line_id: l.id,
+        counted_quantity: Number(countInputs[l.id] ?? ""),
+      }))
+      .filter((c) => !Number.isNaN(c.counted_quantity) && c.counted_quantity >= 0);
+    if (counts.length === 0) {
+      setActionError("أدخل كمية معدودة واحدة على الأقل.");
+      return;
+    }
+    setActionError(null);
+    try {
+      await apiPost(`/retail/stock-counts/${session.id}/submit-count/`, { counts });
+      await reload();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "تعذّر حفظ العدّ");
+    }
+  };
+
+  const approve = async (session: StockCountSession) => {
+    if (!window.confirm("اعتماد الجرد؟ سيُرحَّل فرق الجرد كتسوية مخزون.")) return;
+    try {
+      await apiPost(`/retail/stock-counts/${session.id}/approve/`, {});
+      await reload();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "تعذّر الاعتماد");
+    }
+  };
+
+  const productName = (id: number) =>
+    (lookups.products.data ?? []).find((p) => p.id === id)?.name ?? String(id);
+
+  return (
+    <div>
+      <PageHeader
+        title="الجرد الفعلي"
+        subtitle="جلسة جرد أعمى: العادّ لا يرى الكمية الدفترية أثناء العدّ، ثم مراجعة الفروق واعتمادها كتسوية مخزون"
+      />
+      {canCreate && (
+        <Card title="جلسة جرد جديدة">
+          <form className="form-col" onSubmit={submit}>
+            <div className="form-grid">
+              <label className="field">
+                <span>الفرع *</span>
+                <select value={branch} onChange={(e) => setBranch(e.target.value)} required>
+                  <option value="">— اختر الفرع —</option>
+                  {(lookups.branches.data ?? []).map((b) => (
+                    <option key={b.id} value={String(b.id)}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>التاريخ *</span>
+                <input type="date" value={countDate} onChange={(e) => setCountDate(e.target.value)} required />
+              </label>
+              <label className="field">
+                <span>ملاحظات</span>
+                <input value={notes} onChange={(e) => setNotes(e.target.value)} />
+              </label>
+            </div>
+            <h3 className="sub-title">المنتجات المراد جردها</h3>
+            {items.map((it, i) => (
+              <div key={i} className="line-row">
+                <select value={it.product} onChange={(e) => setItem(i, { product: e.target.value, batch: "" })}>
+                  <option value="">— اختر المنتج —</option>
+                  {(lookups.products.data ?? []).map((p) => (
+                    <option key={p.id} value={String(p.id)}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                {(() => {
+                  const product = (lookups.products.data ?? []).find(
+                    (p) => String(p.id) === it.product,
+                  );
+                  return product?.tracking_mode === "BATCH" ? (
+                    <select value={it.batch} onChange={(e) => setItem(i, { batch: e.target.value })}>
+                      <option value="">— كل التشغيلات —</option>
+                      {(batches.data ?? [])
+                        .filter((b) => String(b.product) === it.product)
+                        .map((b) => (
+                          <option key={b.id} value={String(b.id)}>
+                            {b.batch_number} (تنتهي {b.expiry_date ?? "—"})
+                          </option>
+                        ))}
+                    </select>
+                  ) : null;
+                })()}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setItems((p) => [...p, { product: "", batch: "" }])}
+                >
+                  +
+                </button>
+              </div>
+            ))}
+            <ErrorBox message={formError} />
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={saving}>
+                {saving ? "جارٍ الحفظ…" : "إنشاء الجلسة (مسودة)"}
+              </button>
+            </div>
+          </form>
+        </Card>
+      )}
+
+      <Card title="جلسات الجرد">
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم الجلسة…"
+          statusOptions={[
+            { value: "DRAFT", label: "مسودة" },
+            { value: "COUNTING", label: "جارٍ العدّ" },
+            { value: "REVIEW", label: "بانتظار المراجعة" },
+            { value: "APPROVED", label: "معتمدة" },
+            { value: "CANCELLED", label: "ملغاة" },
+          ]}
+          status={status}
+          onStatusChange={setStatus}
+          count={(list.data ?? []).length}
+          onClear={() => {
+            setSearch("");
+            setStatus("");
+          }}
+        />
+        <ErrorBox message={actions.error} />
+        <ErrorBox message={actionError} />
+        {list.loading ? (
+          <Loading />
+        ) : list.error ? (
+          <ErrorBox message={list.error} />
+        ) : (list.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد جلسات جرد بعد.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الرقم</th>
+                  <th>التاريخ</th>
+                  <th>الفرع</th>
+                  <th>الحالة</th>
+                  <th>البنود</th>
+                  <th>إجراءات</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(list.data ?? []).map((s) => (
+                  <>
+                    <tr key={s.id}>
+                      <td>{s.number ?? s.id}</td>
+                      <td>{s.count_date}</td>
+                      <td>{s.branch_name ?? "—"}</td>
+                      <td>{statusAr(s.status)}</td>
+                      <td>{(s.lines ?? []).length}</td>
+                      <td>
+                        <button
+                          className="btn btn-sm"
+                          onClick={() => setExpandedId(expandedId === s.id ? null : s.id)}
+                        >
+                          {expandedId === s.id ? "إخفاء" : "التفاصيل"}
+                        </button>{" "}
+                        {s.status === "DRAFT" && canPost && (
+                          <button
+                            className="btn btn-sm btn-primary"
+                            disabled={actions.busy(s.id, "start")}
+                            onClick={() => actions.act(s.id, "start")}
+                          >
+                            بدء العدّ
+                          </button>
+                        )}{" "}
+                        {s.status === "REVIEW" && canApprove && (
+                          <button className="btn btn-sm btn-primary" onClick={() => approve(s)}>
+                            اعتماد وترحيل الفروق
+                          </button>
+                        )}{" "}
+                        {(s.status === "DRAFT" || s.status === "COUNTING" || s.status === "REVIEW") && (
+                          <button
+                            className="btn btn-sm"
+                            disabled={actions.busy(s.id, "cancel")}
+                            onClick={() => actions.act(s.id, "cancel")}
+                          >
+                            إلغاء
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                    {expandedId === s.id && (
+                      <tr key={`${s.id}-lines`}>
+                        <td colSpan={6}>
+                          <table className="table">
+                            <thead>
+                              <tr>
+                                <th>المنتج</th>
+                                <th>التشغيلة</th>
+                                <th>الكمية الدفترية</th>
+                                <th>الكمية المعدودة</th>
+                                <th>الفرق</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {(s.lines ?? []).map((l) => (
+                                <tr key={l.id}>
+                                  <td>{l.product_name ?? productName(l.product)}</td>
+                                  <td>{l.batch_number ?? "—"}</td>
+                                  <td>
+                                    {s.status === "COUNTING"
+                                      ? "— (عدّ أعمى)"
+                                      : (l.system_quantity ?? "—")}
+                                  </td>
+                                  <td>
+                                    {s.status === "COUNTING" ? (
+                                      <input
+                                        type="number"
+                                        step="0.001"
+                                        min="0"
+                                        value={countInputs[l.id] ?? ""}
+                                        onChange={(e) =>
+                                          setCountInputs((prev) => ({ ...prev, [l.id]: e.target.value }))
+                                        }
+                                      />
+                                    ) : (
+                                      (l.counted_quantity ?? "—")
+                                    )}
+                                  </td>
+                                  <td>
+                                    {s.status === "COUNTING"
+                                      ? "—"
+                                      : (l.difference ?? "—")}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                          {s.status === "COUNTING" && (
+                            <div className="form-actions">
+                              <button className="btn btn-primary" onClick={() => submitCounts(s)}>
+                                حفظ العدّ ونقل للمراجعة
+                              </button>
+                            </div>
+                          )}
+                          {s.status === "APPROVED" && s.adjustment && (
+                            <p className="muted small">
+                              رُحّلت الفروق في تسوية مخزون رقم {s.adjustment}.
+                            </p>
+                          )}
+                        </td>
+                      </tr>
+                    )}
+                  </>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+      <p className="muted small">
+        أثناء العدّ تُقفل منتجات الجلسة في الفرع عن التسويات اليدوية الأخرى حتى الاعتماد أو الإلغاء.
+      </p>
+    </div>
+  );
+}

@@ -21,6 +21,8 @@ export default function ProductsPage() {
   const [salePrice, setSalePrice] = useState("");
   const [costPrice, setCostPrice] = useState("");
   const [taxRate, setTaxRate] = useState("0");
+  // تتبع المخزون (الحزمة ب): بدون تتبع / تشغيلة / سيريال.
+  const [trackingMode, setTrackingMode] = useState("NONE");
   // المنتج الجاري تعديله (null = إضافة جديدة).
   const [editingId, setEditingId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
@@ -53,6 +55,7 @@ export default function ProductsPage() {
     setSalePrice("");
     setCostPrice("");
     setTaxRate("0");
+    setTrackingMode("NONE");
     setEditingId(null);
   };
 
@@ -64,6 +67,7 @@ export default function ProductsPage() {
     setSalePrice(String(p.sale_price));
     setCostPrice(p.cost_price != null ? String(p.cost_price) : "");
     setTaxRate(p.tax_rate != null ? String(p.tax_rate) : "0");
+    setTrackingMode(p.tracking_mode ?? "NONE");
     setFormError(null);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -96,6 +100,7 @@ export default function ProductsPage() {
         sale_price: Number(salePrice),
         cost_price: costPrice ? Number(costPrice) : 0,
         tax_rate: taxRate ? Number(taxRate) : 0,
+        tracking_mode: trackingMode,
       };
       if (editingId) {
         await apiPut<Product>(`/retail/products/${editingId}/?company=${companyId}`, payload);
@@ -148,6 +153,14 @@ export default function ProductsPage() {
             <span>نسبة الضريبة %</span>
             <input type="number" step="0.01" min="0" value={taxRate} onChange={(e) => setTaxRate(e.target.value)} />
           </label>
+          <label className="field">
+            <span>تتبع المخزون</span>
+            <select value={trackingMode} onChange={(e) => setTrackingMode(e.target.value)}>
+              <option value="NONE">بدون تتبع</option>
+              <option value="BATCH">تشغيلة (رقم + صلاحية)</option>
+              <option value="SERIAL">سيريال (وحدة بوحدة)</option>
+            </select>
+          </label>
           <div className="form-actions">
             <button className="btn btn-primary" type="submit" disabled={saving}>
               {saving ? "جارٍ الحفظ…" : editingId ? "حفظ التعديل" : "حفظ المنتج"}
@@ -188,6 +201,7 @@ export default function ProductsPage() {
                   <th>سعر البيع</th>
                   <th>سعر التكلفة</th>
                   <th>الضريبة %</th>
+                  <th>التتبع</th>
                   {(canEdit || canDelete) && <th>إجراءات</th>}
                 </tr>
               </thead>
@@ -200,6 +214,13 @@ export default function ProductsPage() {
                     <td>{fmtMoney(p.sale_price)}</td>
                     <td>{fmtMoney(p.cost_price ?? 0)}</td>
                     <td>{p.tax_rate ?? 0}</td>
+                    <td>
+                      {p.tracking_mode === "BATCH"
+                        ? "تشغيلة"
+                        : p.tracking_mode === "SERIAL"
+                          ? "سيريال"
+                          : "—"}
+                    </td>
                     {(canEdit || canDelete) && (
                       <td className="row-actions">
                         {canEdit && (

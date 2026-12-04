@@ -16,6 +16,7 @@ MODULE_META = {
         {"key": "income-statement", "label_ar": "قائمة الدخل", "path": "/reports/income-statement", "icon": "chart"},
         {"key": "balance-sheet", "label_ar": "الميزانية العمومية", "path": "/reports/balance-sheet", "icon": "chart"},
         {"key": "ar-aging", "label_ar": "أعمار الذمم المدينة", "path": "/reports/ar-aging", "icon": "clock"},
+        {"key": "ap-aging", "label_ar": "أعمار الذمم الدائنة", "path": "/reports/ap-aging", "icon": "clock"},
         {"key": "sales-by-product", "label_ar": "المبيعات حسب المنتج", "path": "/reports/sales-by-product", "icon": "box"},
         {"key": "sales-by-customer", "label_ar": "المبيعات حسب العميل", "path": "/reports/sales-by-customer", "icon": "user"},
         {"key": "sales-by-period", "label_ar": "المبيعات حسب الفترة", "path": "/reports/sales-by-period", "icon": "calendar"},
@@ -34,5 +35,7 @@ MODULE_META = {
         {"key": "general-ledger", "label_ar": "دفتر الأستاذ العام", "path": "/reports/general-ledger", "icon": "book"},
         {"key": "partner-statement", "label_ar": "كشف حساب عميل/مورد", "path": "/reports/partner-statement", "icon": "user"},
         {"key": "analytical-expenses", "label_ar": "المصروفات التحليلية", "path": "/reports/analytical-expenses", "icon": "layers"},
+        # الحزمة (ب): تحليلات المشتريات.
+        {"key": "purchase-analytics", "label_ar": "تحليلات المشتريات", "path": "/reports/purchase-analytics", "icon": "chart"},
     ],
 }

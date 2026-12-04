@@ -84,6 +84,12 @@ class Company(models.Model):
         "عدّاد فواتير الزيارات الطبية", default=0)
     insurance_claim_counter = models.PositiveIntegerField(
         "عدّاد مطالبات التأمين", default=0)
+    delivery_counter = models.PositiveIntegerField(
+        "عدّاد أذونات التسليم", default=0)
+    count_counter = models.PositiveIntegerField(
+        "عدّاد جلسات الجرد", default=0)
+    rfq_counter = models.PositiveIntegerField(
+        "عدّاد طلبات عروض الأسعار", default=0)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
     class Meta:

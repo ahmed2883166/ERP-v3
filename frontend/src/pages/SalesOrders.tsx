@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import {
   apiGet,
   apiPost,
@@ -14,6 +15,7 @@ import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import {
   emptyPricedLine,
   linesSummary,
+  PriceListSelect,
   PricedLinesEditor,
   today,
   useDocAction,
@@ -43,6 +45,7 @@ export default function SalesOrdersPage() {
   const [customer, setCustomer] = useState("");
   const [branch, setBranch] = useState("");
   const [orderDate, setOrderDate] = useState(today());
+  const [priceList, setPriceList] = useState("");
   const [lines, setLines] = useState<PricedLineDraft[]>([emptyPricedLine()]);
 
   const [search, setSearch] = useState("");
@@ -88,6 +91,7 @@ export default function SalesOrdersPage() {
         branch: Number(branch),
         customer: Number(customer),
         order_date: orderDate,
+        price_list: priceList ? Number(priceList) : null,
         lines: valid.map((l) => ({
           product: Number(l.product),
           quantity: l.quantity,
@@ -97,6 +101,7 @@ export default function SalesOrdersPage() {
         })),
       });
       setLines([emptyPricedLine()]);
+      setPriceList("");
       await reload();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ أمر البيع");
@@ -133,6 +138,10 @@ export default function SalesOrdersPage() {
               <label className="field">
                 <span>التاريخ *</span>
                 <input type="date" value={orderDate} onChange={(e) => setOrderDate(e.target.value)} required />
+              </label>
+              <label className="field">
+                <span>قائمة الأسعار (اختياري)</span>
+                <PriceListSelect companyId={companyId} kind="SALE" value={priceList} onChange={setPriceList} />
               </label>
             </div>
             <h3 className="sub-title">البنود</h3>
@@ -213,6 +222,11 @@ export default function SalesOrdersPage() {
                           <button className="btn btn-sm btn-outline-secondary" disabled={actions.busy(o.id)} onClick={() => void convert(o)}>
                             تحويل لفاتورة
                           </button>
+                        )}
+                        {canCreate && o.status === "CONFIRMED" && (
+                          <Link className="btn btn-sm btn-outline-secondary" to="/retail/delivery-notes">
+                            تسليم
+                          </Link>
                         )}
                         {canEdit && (o.status === "DRAFT" || o.status === "CONFIRMED") && (
                           <button className="btn btn-sm btn-outline-danger" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "cancel")}>

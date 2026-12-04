@@ -7,6 +7,7 @@ import {
   fmtMoney,
   type Branch,
   type Partner,
+  type PriceList,
   type Product,
   type TreasuryAccount,
 } from "../api";
@@ -65,6 +66,10 @@ export interface PricedLineDraft {
   /** Linked source line id (purchase_order_line / invoice_line). */
   link?: number | null;
   linkLabel?: string;
+  /** تتبع الاستلام (الحزمة ب): رقم التشغيلة + صلاحيتها، أو أرقام السيريال. */
+  batch_number?: string;
+  expiry_date?: string;
+  serial_numbers?: string;
 }
 
 export function emptyPricedLine(): PricedLineDraft {
@@ -87,6 +92,7 @@ export function PricedLinesEditor({
   priceLabel,
   saleMode,
   showDiscount,
+  tracking,
 }: {
   lines: PricedLineDraft[];
   onChange: (lines: PricedLineDraft[]) => void;
@@ -95,6 +101,8 @@ export function PricedLinesEditor({
   /** Sale mode defaults the price to sale_price; otherwise purchase_price. */
   saleMode: boolean;
   showDiscount?: boolean;
+  /** إظهار حقول التتبع عند الاستلام (تشغيلة/سيريال) — لفواتير الشراء فقط. */
+  tracking?: boolean;
 }) {
   const setLine = (i: number, patch: Partial<PricedLineDraft>) =>
     onChange(lines.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
@@ -156,6 +164,36 @@ export function PricedLinesEditor({
               onChange={(e) => setLine(i, { discount_amount: Number(e.target.value) })}
             />
           )}
+          {tracking && (() => {
+            const product = products.find((p) => String(p.id) === l.product);
+            if (product?.tracking_mode === "BATCH") {
+              return (
+                <>
+                  <input
+                    placeholder="رقم التشغيلة *"
+                    value={l.batch_number ?? ""}
+                    onChange={(e) => setLine(i, { batch_number: e.target.value })}
+                  />
+                  <input
+                    type="date"
+                    title="تاريخ الصلاحية"
+                    value={l.expiry_date ?? ""}
+                    onChange={(e) => setLine(i, { expiry_date: e.target.value })}
+                  />
+                </>
+              );
+            }
+            if (product?.tracking_mode === "SERIAL") {
+              return (
+                <input
+                  placeholder="أرقام السيريال مفصولة بفاصلة *"
+                  value={l.serial_numbers ?? ""}
+                  onChange={(e) => setLine(i, { serial_numbers: e.target.value })}
+                />
+              );
+            }
+            return null;
+          })()}
           <span className="line-total">{fmtMoney(pricedLineTotal(l))}</span>
           <button
             type="button"
@@ -298,4 +336,37 @@ export const STATUS_AR: Record<string, string> = {
 export function statusAr(s?: string | null): string {
   if (!s) return "—";
   return STATUS_AR[s] ?? s;
+}
+
+/** قائمة منسدلة لقوائم الأسعار (بيع/شراء) — تُستخدم في نماذج الفواتير والأوامر. */
+export function PriceListSelect({
+  companyId,
+  kind,
+  value,
+  onChange,
+}: {
+  companyId: number | null;
+  kind: "SALE" | "PURCHASE";
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const lists = useLoad<PriceList[]>(
+    () =>
+      apiGet<PriceList[]>(
+        `/price_lists/price-lists/?company=${companyId}&kind=${kind}`,
+      ),
+    [companyId, kind],
+  );
+  return (
+    <select value={value} onChange={(e) => onChange(e.target.value)}>
+      <option value="">— سعر المنتج الافتراضي —</option>
+      {(lists.data ?? []).map((pl) => (
+        <option key={pl.id} value={String(pl.id)}>
+          {pl.name}
+          {pl.is_default ? " (افتراضية)" : ""}
+          {pl.target_display ? ` — ${pl.target_display}` : ""}
+        </option>
+      ))}
+    </select>
+  );
 }

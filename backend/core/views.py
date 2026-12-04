@@ -90,6 +90,16 @@ class SetupView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
+        # إغلاق ثغرة الإعداد: لا يجوز إنشاء شركة جديدة بمدير جديد متى
+        # وُجدت أي شركة — وإلا استطاع أي شخص إنشاء شركة ومدير على
+        # السيرفر. الاستثناء الوحيد هو مسار ما بعد التصفير (مدير مسجّل
+        # دخوله بلا شركة — existing_admin)، وهو مفحوص أعلاه.
+        if existing_admin is None and Company.objects.exists():
+            return Response(
+                {"detail": "النظام تم إعداده بالفعل — لا يمكن إنشاء شركة جديدة من هنا."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         # الأنشطة المسموحة فقط
         from modules.services import VALID_ACTIVITIES
 

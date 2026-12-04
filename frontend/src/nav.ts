@@ -19,7 +19,14 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/retail/receipts",
   "/retail/transfers",
   "/retail/adjustments",
+  "/retail/delivery-notes",
+  "/retail/stock-counts",
+  "/retail/stock-movements",
+  "/retail/batches",
+  "/price-lists",
   "/purchasing/orders",
+  "/purchasing/rfqs",
+  "/reports/purchase-analytics",
   "/purchasing/invoices",
   "/purchasing/returns",
   "/purchasing/payments",
@@ -119,6 +126,8 @@ export const MODULE_LABELS: Record<string, string> = {
   partners: "الشركاء",
   retail: "المبيعات والمخزون",
   purchasing: "المشتريات",
+  price_lists: "قوائم الأسعار",
+  attachments: "المرفقات",
   reports: "التقارير",
   permissions: "الأدوار والصلاحيات",
   modules: "إدارة الموديولات",
@@ -143,22 +152,31 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
     key: "sales",
     label: "المبيعات",
     test: (m) =>
-      m.module === "retail" &&
-      [
-        "/retail/products",
-        "/retail/invoices",
-        "/retail/quotations",
-        "/retail/orders",
-        "/retail/returns",
-        "/retail/receipts",
-        "/retail/pos",
-      ].includes(m.path),
+      (m.module === "retail" &&
+        [
+          "/retail/products",
+          "/retail/invoices",
+          "/retail/quotations",
+          "/retail/orders",
+          "/retail/returns",
+          "/retail/receipts",
+          "/retail/pos",
+        ].includes(m.path)) ||
+      m.module === "price_lists",
   },
   {
     key: "inventory",
     label: "المخزون",
     test: (m) =>
-      ["/retail/stock", "/retail/transfers", "/retail/adjustments"].includes(m.path),
+      [
+        "/retail/stock",
+        "/retail/transfers",
+        "/retail/adjustments",
+        "/retail/delivery-notes",
+        "/retail/stock-counts",
+        "/retail/stock-movements",
+        "/retail/batches",
+      ].includes(m.path),
   },
   {
     key: "purchasing",

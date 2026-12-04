@@ -1,0 +1,67 @@
+"""حلّ السعر من قوائم الأسعار.
+
+ترتيب الحلّ: قائمة صريحة على المستند → قائمة الشريك → القائمة
+الافتراضية للنوع. داخل القائمة: بنود المنتج الصالحة في التاريخ،
+والتي حدّها الأدنى للكمية ≤ الكمية — وأعلاها حدًا أدنى أولًا
+(سعر الكمية الأكبر يغلب). لا سعر = None (فيستخدم سعر المنتج).
+"""
+import datetime
+from decimal import Decimal
+
+from django.db.models import Q
+
+from .models import PriceList, PriceListLine
+
+
+def _valid_on(qs, on_date):
+    if on_date is None:
+        on_date = datetime.date.today()
+    return qs.filter(
+        Q(valid_from__isnull=True) | Q(valid_from__lte=on_date),
+        Q(valid_to__isnull=True) | Q(valid_to__gte=on_date),
+    )
+
+
+def price_from_list(price_list, product, on_date=None, quantity=Decimal("1")):
+    """سعر منتج من قائمة واحدة — None إن لم يوجد بند صالح."""
+    if price_list is None or product is None:
+        return None
+    quantity = Decimal(str(quantity or "1"))
+    line = (
+        _valid_on(PriceListLine.objects.filter(
+            price_list=price_list, product=product,
+            min_quantity__lte=quantity), on_date)
+        .order_by("-min_quantity", "id")
+        .first()
+    )
+    return line.price if line is not None else None
+
+
+def default_price_list(company, kind):
+    """القائمة الافتراضية للشركة والنوع (بيع/شراء) — أو None."""
+    return PriceList.objects.filter(
+        company=company, kind=kind, is_default=True,
+    ).first()
+
+
+def resolve_price(*, company, kind, product, price_list=None, partner=None,
+                  on_date=None, quantity=Decimal("1")):
+    """سعر الوحدة من قوائم الأسعار حسب ترتيب الحلّ — أو None.
+
+    kind: "SALE" أو "PURCHASE". partner: عميل أو مورّد له price_list.
+    """
+    candidates = []
+    if price_list is not None:
+        candidates.append(price_list)
+    if partner is not None and getattr(partner, "price_list_id", None):
+        candidates.append(partner.price_list)
+    candidates.append(default_price_list(company, kind))
+    for plist in candidates:
+        if plist is None or plist.company_id != company.pk:
+            continue
+        if plist.kind != kind:
+            continue
+        price = price_from_list(plist, product, on_date=on_date, quantity=quantity)
+        if price is not None:
+            return price
+    return None

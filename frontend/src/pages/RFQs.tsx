@@ -1,0 +1,491 @@
+// طلبات عروض أسعار الموردين (الحزمة ب): طلب RFQ لعدة موردين، عروض
+// كل مورد، مقارنة مرتبة (السعر ثم مدة التوريد)، وترسية تنشئ أمر شراء.
+import { useState, type FormEvent } from "react";
+import {
+  apiGet,
+  apiPost,
+  companyIdOf,
+  fmtMoney,
+  type RfqComparison,
+  type SupplierQuote,
+  type SupplierRFQ,
+} from "../api";
+import { useAuth } from "../auth";
+import { usePermissions } from "../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { ListFilters, useDebouncedValue } from "../components/ListFilters";
+import { linesSummary, statusAr, today, useDocAction, useLookups } from "./commercial";
+
+interface RfqLineDraft {
+  product: string;
+  quantity: number;
+}
+
+interface QuoteLineDraft {
+  rfq_line: string;
+  unit_price: number;
+}
+
+export default function RFQsPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("purchasing:create");
+  const canApprove = hasPerm("purchasing:approve");
+  const companyId = companyIdOf(user);
+  const lookups = useLookups(companyId);
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [branch, setBranch] = useState("");
+  const [rfqDate, setRfqDate] = useState(today());
+  const [notes, setNotes] = useState("");
+  const [lines, setLines] = useState<RfqLineDraft[]>([{ product: "", quantity: 1 }]);
+
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+  const [status, setStatus] = useState("");
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [comparison, setComparison] = useState<RfqComparison | null>(null);
+  const [comparisonLoading, setComparisonLoading] = useState(false);
+  const [quoteSupplier, setQuoteSupplier] = useState("");
+  const [quoteDeliveryDays, setQuoteDeliveryDays] = useState("7");
+  const [quoteValidUntil, setQuoteValidUntil] = useState("");
+  const [quoteLines, setQuoteLines] = useState<QuoteLineDraft[]>([]);
+  const [quoteError, setQuoteError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const listUrl = () => {
+    const q = new URLSearchParams({ company: String(companyId ?? "") });
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    if (status) q.set("status", status);
+    return `/purchasing/rfqs/?${q.toString()}`;
+  };
+  const list = useLoad<SupplierRFQ[]>(() => apiGet<SupplierRFQ[]>(listUrl()), [
+    companyId,
+    debouncedSearch,
+    status,
+  ]);
+  const reload = async () => {
+    list.setData(await apiGet<SupplierRFQ[]>(listUrl()));
+  };
+  const actions = useDocAction("/purchasing/rfqs", reload);
+
+  const quotesUrl = (rfqId: number) =>
+    `/purchasing/quotes/?company=${companyId}&rfq=${rfqId}`;
+  const [quotesByRfq, setQuotesByRfq] = useState<Record<number, SupplierQuote[]>>({});
+
+  const loadQuotes = async (rfqId: number) => {
+    const rows = await apiGet<SupplierQuote[]>(quotesUrl(rfqId));
+    setQuotesByRfq((prev) => ({ ...prev, [rfqId]: rows }));
+    return rows;
+  };
+
+  const loadComparison = async (rfqId: number) => {
+    setComparisonLoading(true);
+    try {
+      const data = await apiGet<RfqComparison>(
+        `/purchasing/rfqs/${rfqId}/comparison/?company=${companyId}`,
+      );
+      setComparison(data);
+    } catch (err) {
+      setQuoteError(err instanceof Error ? err.message : "تعذّر تحميل المقارنة");
+    } finally {
+      setComparisonLoading(false);
+    }
+  };
+
+  const openRfq = async (rfq: SupplierRFQ) => {
+    setExpandedId(expandedId === rfq.id ? null : rfq.id);
+    setComparison(null);
+    if (expandedId !== rfq.id) {
+      await loadQuotes(rfq.id);
+      setQuoteLines(
+        (rfq.lines ?? []).map((l) => ({ rfq_line: String(l.id), unit_price: 0 })),
+      );
+    }
+  };
+
+  const setLine = (i: number, patch: Partial<RfqLineDraft>) =>
+    setLines((prev) => prev.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId) return;
+    if (!branch) return setFormError("اختر الفرع.");
+    const valid = lines.filter((l) => l.product && l.quantity > 0);
+    if (valid.length === 0) return setFormError("أضف بندًا واحدًا على الأقل.");
+    setFormError(null);
+    setSaving(true);
+    try {
+      await apiPost<SupplierRFQ>("/purchasing/rfqs/", {
+        company: companyId,
+        branch: Number(branch),
+        rfq_date: rfqDate,
+        notes: notes || undefined,
+        lines: valid.map((l) => ({ product: Number(l.product), quantity: l.quantity })),
+      });
+      setLines([{ product: "", quantity: 1 }]);
+      setNotes("");
+      await reload();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر إنشاء الطلب");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const submitQuote = async (rfq: SupplierRFQ) => {
+    if (!quoteSupplier) return setQuoteError("اختر المورّد.");
+    const valid = quoteLines.filter((l) => l.rfq_line && l.unit_price > 0);
+    if (valid.length === 0) return setQuoteError("أدخل سعرًا واحدًا على الأقل.");
+    setQuoteError(null);
+    try {
+      await apiPost<SupplierQuote>("/purchasing/quotes/", {
+        company: companyId,
+        rfq: rfq.id,
+        supplier: Number(quoteSupplier),
+        status: "SENT",
+        delivery_days: Number(quoteDeliveryDays) || 0,
+        valid_until: quoteValidUntil || null,
+        lines: valid.map((l) => ({
+          rfq_line: Number(l.rfq_line),
+          unit_price: l.unit_price,
+        })),
+      });
+      setQuoteSupplier("");
+      setQuoteLines((rfq.lines ?? []).map((l) => ({ rfq_line: String(l.id), unit_price: 0 })));
+      await loadQuotes(rfq.id);
+    } catch (err) {
+      setQuoteError(err instanceof Error ? err.message : "تعذّر حفظ العرض");
+    }
+  };
+
+  const award = async (rfq: SupplierRFQ, quoteId: number) => {
+    if (!window.confirm("ترسية الطلب على هذا العرض وإنشاء أمر شراء؟")) return;
+    try {
+      const order = await apiPost<{ number?: string }>(
+        `/purchasing/rfqs/${rfq.id}/award/`,
+        { quote: quoteId },
+      );
+      setQuoteError(null);
+      setNotice(`تم إنشاء أمر الشراء ${order.number ?? ""} من العرض الفائز.`);
+      await reload();
+    } catch (err) {
+      setQuoteError(err instanceof Error ? err.message : "تعذّرت الترسية");
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader
+        title="طلبات عروض أسعار الموردين"
+        subtitle="اطلب عروضًا من عدة موردين، قارنها (السعر أولًا ثم مدة التوريد)، ورسِّ على الأفضل بأمر شراء"
+      />
+      {notice && <div className="success-box">{notice}</div>}
+      {canCreate && (
+        <Card title="طلب عروض جديد">
+          <form className="form-col" onSubmit={submit}>
+            <div className="form-grid">
+              <label className="field">
+                <span>الفرع *</span>
+                <select value={branch} onChange={(e) => setBranch(e.target.value)} required>
+                  <option value="">— اختر الفرع —</option>
+                  {(lookups.branches.data ?? []).map((b) => (
+                    <option key={b.id} value={String(b.id)}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>التاريخ *</span>
+                <input type="date" value={rfqDate} onChange={(e) => setRfqDate(e.target.value)} required />
+              </label>
+              <label className="field">
+                <span>ملاحظات</span>
+                <input value={notes} onChange={(e) => setNotes(e.target.value)} />
+              </label>
+            </div>
+            <h3 className="sub-title">البنود المطلوبة</h3>
+            {lines.map((l, i) => (
+              <div key={i} className="line-row">
+                <select value={l.product} onChange={(e) => setLine(i, { product: e.target.value })}>
+                  <option value="">— اختر المنتج —</option>
+                  {(lookups.products.data ?? []).map((p) => (
+                    <option key={p.id} value={String(p.id)}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  step="0.001"
+                  min="0"
+                  placeholder="الكمية"
+                  value={l.quantity || ""}
+                  onChange={(e) => setLine(i, { quantity: Number(e.target.value) })}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setLines((p) => [...p, { product: "", quantity: 1 }])}
+                >
+                  +
+                </button>
+              </div>
+            ))}
+            <ErrorBox message={formError} />
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={saving}>
+                {saving ? "جارٍ الحفظ…" : "إنشاء الطلب (مسودة)"}
+              </button>
+            </div>
+          </form>
+        </Card>
+      )}
+
+      <Card title="طلبات عروض الأسعار">
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم الطلب…"
+          statusOptions={[
+            { value: "DRAFT", label: "مسودة" },
+            { value: "SENT", label: "مرسل" },
+            { value: "QUOTED", label: "وصلت عروض" },
+            { value: "AWARDED", label: "مُرسّى" },
+            { value: "CANCELLED", label: "ملغي" },
+          ]}
+          status={status}
+          onStatusChange={setStatus}
+          count={(list.data ?? []).length}
+          onClear={() => {
+            setSearch("");
+            setStatus("");
+          }}
+        />
+        <ErrorBox message={actions.error} />
+        <ErrorBox message={quoteError} />
+        {list.loading ? (
+          <Loading />
+        ) : list.error ? (
+          <ErrorBox message={list.error} />
+        ) : (list.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد طلبات عروض بعد.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الرقم</th>
+                  <th>التاريخ</th>
+                  <th>الفرع</th>
+                  <th>البنود</th>
+                  <th>العروض</th>
+                  <th>الحالة</th>
+                  <th>إجراءات</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(list.data ?? []).map((r) => (
+                  <>
+                    <tr key={r.id}>
+                      <td>{r.number ?? r.id}</td>
+                      <td>{r.rfq_date}</td>
+                      <td>{r.branch_name ?? "—"}</td>
+                      <td>{linesSummary((r.lines ?? []).map((l) => ({ product_name: l.product_name, quantity: l.quantity })))}</td>
+                      <td>{r.quotes_count ?? (quotesByRfq[r.id] ?? []).length}</td>
+                      <td>{statusAr(r.status)}</td>
+                      <td>
+                        <button className="btn btn-sm" onClick={() => openRfq(r)}>
+                          {expandedId === r.id ? "إخفاء" : "العروض والمقارنة"}
+                        </button>{" "}
+                        {r.status === "DRAFT" && (
+                          <button
+                            className="btn btn-sm btn-primary"
+                            disabled={actions.busy(r.id, "send")}
+                            onClick={() => actions.act(r.id, "send")}
+                          >
+                            إرسال للموردين
+                          </button>
+                        )}{" "}
+                        {(r.status === "DRAFT" || r.status === "SENT" || r.status === "QUOTED") && (
+                          <button
+                            className="btn btn-sm"
+                            disabled={actions.busy(r.id, "cancel")}
+                            onClick={() => actions.act(r.id, "cancel")}
+                          >
+                            إلغاء
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                    {expandedId === r.id && (
+                      <tr key={`${r.id}-detail`}>
+                        <td colSpan={7}>
+                          <h4>العروض الواردة</h4>
+                          {(quotesByRfq[r.id] ?? []).length === 0 ? (
+                            <p className="muted">لا توجد عروض بعد — سجّل عرض كل مورد أدناه.</p>
+                          ) : (
+                            <table className="table">
+                              <thead>
+                                <tr>
+                                  <th>المورّد</th>
+                                  <th>الحالة</th>
+                                  <th>مدة التوريد (يوم)</th>
+                                  <th>صالح حتى</th>
+                                  <th>الإجمالي</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {(quotesByRfq[r.id] ?? []).map((q) => (
+                                  <tr key={q.id}>
+                                    <td>{q.supplier_name ?? q.supplier}</td>
+                                    <td>{statusAr(q.status)}</td>
+                                    <td>{q.delivery_days ?? "—"}</td>
+                                    <td>{q.valid_until ?? "—"}</td>
+                                    <td>{q.total ? fmtMoney(Number(q.total)) : "—"}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          )}
+                          {r.status !== "AWARDED" && r.status !== "CANCELLED" && canCreate && (
+                            <div style={{ marginTop: "0.5rem" }}>
+                              <h4>تسجيل عرض مورّد</h4>
+                              <div className="form-grid">
+                                <label className="field">
+                                  <span>المورّد</span>
+                                  <select value={quoteSupplier} onChange={(e) => setQuoteSupplier(e.target.value)}>
+                                    <option value="">— اختر المورّد —</option>
+                                    {(lookups.suppliers.data ?? []).map((s) => (
+                                      <option key={s.id} value={String(s.id)}>
+                                        {s.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                                <label className="field">
+                                  <span>مدة التوريد (يوم)</span>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    value={quoteDeliveryDays}
+                                    onChange={(e) => setQuoteDeliveryDays(e.target.value)}
+                                  />
+                                </label>
+                                <label className="field">
+                                  <span>صالح حتى</span>
+                                  <input
+                                    type="date"
+                                    value={quoteValidUntil}
+                                    onChange={(e) => setQuoteValidUntil(e.target.value)}
+                                  />
+                                </label>
+                              </div>
+                              {(r.lines ?? []).map((l, i) => (
+                                <div key={l.id} className="line-row">
+                                  <span>{l.product_name ?? l.product} × {l.quantity}</span>
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    placeholder="سعر الوحدة"
+                                    value={quoteLines[i]?.unit_price || ""}
+                                    onChange={(e) =>
+                                      setQuoteLines((prev) =>
+                                        prev.map((x, idx) =>
+                                          idx === i ? { ...x, unit_price: Number(e.target.value) } : x,
+                                        ),
+                                      )
+                                    }
+                                  />
+                                </div>
+                              ))}
+                              <div className="form-actions">
+                                <button className="btn btn-primary" onClick={() => submitQuote(r)}>
+                                  حفظ العرض
+                                </button>{" "}
+                                <button
+                                  className="btn"
+                                  onClick={() => loadComparison(r.id)}
+                                  disabled={comparisonLoading}
+                                >
+                                  {comparisonLoading ? "…" : "عرض المقارنة"}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                          {comparison && comparison.rfq_id === r.id && (
+                            <div style={{ marginTop: "0.75rem" }}>
+                              <h4>المقارنة — الأفضل أولًا (السعر ثم مدة التوريد)</h4>
+                              {comparison.best_overall && (
+                                <p>
+                                  الأفضل إجمالًا: <strong>{comparison.best_overall.supplier_name}</strong> —{" "}
+                                  {fmtMoney(Number(comparison.best_overall.total))} —{" "}
+                                  {comparison.best_overall.delivery_days} يوم
+                                  {canApprove && r.status !== "AWARDED" && (
+                                    <>
+                                      {" "}
+                                      <button
+                                        className="btn btn-sm btn-primary"
+                                        onClick={() => award(r, comparison.best_overall!.quote_id)}
+                                      >
+                                        ترسية وإنشاء أمر شراء
+                                      </button>
+                                    </>
+                                  )}
+                                </p>
+                              )}
+                              <table className="table">
+                                <thead>
+                                  <tr>
+                                    <th>المورّد</th>
+                                    <th>الإجمالي</th>
+                                    <th>مدة التوريد</th>
+                                    <th></th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {comparison.totals.map((t) => (
+                                    <tr key={t.quote_id}>
+                                      <td>{t.supplier_name}</td>
+                                      <td>{fmtMoney(Number(t.total))}</td>
+                                      <td>{t.delivery_days} يوم</td>
+                                      <td>
+                                        {canApprove && r.status !== "AWARDED" && (
+                                          <button
+                                            className="btn btn-sm"
+                                            onClick={() => award(r, t.quote_id)}
+                                          >
+                                            ترسية على هذا العرض
+                                          </button>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                              {(comparison.lines ?? []).map((cl) => (
+                                <p key={cl.rfq_line_id} className="muted small">
+                                  {cl.product_name} × {cl.quantity} — الأفضل:{" "}
+                                  {cl.best
+                                    ? `${cl.best.supplier_name} بسعر ${fmtMoney(Number(cl.best.unit_price))}`
+                                    : "لا عروض"}
+                                </p>
+                              ))}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    )}
+                  </>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

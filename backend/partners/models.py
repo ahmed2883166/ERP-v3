@@ -71,6 +71,10 @@ class Customer(models.Model):
         PaymentTerm, on_delete=models.SET_NULL, null=True, blank=True,
         verbose_name="شرط السداد", related_name="customers",
     )
+    price_list = models.ForeignKey(
+        "price_lists.PriceList", on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="قائمة أسعار البيع", related_name="customers",
+    )
     is_active = models.BooleanField("نشط", default=True)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
@@ -112,6 +116,10 @@ class Supplier(models.Model):
     payment_term = models.ForeignKey(
         PaymentTerm, on_delete=models.SET_NULL, null=True, blank=True,
         verbose_name="شرط السداد", related_name="suppliers",
+    )
+    price_list = models.ForeignKey(
+        "price_lists.PriceList", on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="قائمة أسعار الشراء", related_name="suppliers",
     )
     is_active = models.BooleanField("نشط", default=True)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)

@@ -147,11 +147,19 @@ USE_TZ = True
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
+# ملفات المرفقات (الحزمة ب): تُرفع عبر API فقط وتُنزَّل بقيد نطاق
+# الشركة — لا روابط مباشرة تحت /media/ للوثائق.
+MEDIA_URL = "media/"
+MEDIA_ROOT = BASE_DIR / "media"
+
 # مجلد النسخ الاحتياطية التلقائية (قبل التصفير) — يُضبط من BACKUP_DIR،
 # والافتراضي backend/backups/. في Docker يُفضَّل ربطه بمجلد دائم
 # (انظر docker-compose.yml: مجلد backups).
 BACKUP_DIR = os.environ.get("BACKUP_DIR", "") or (BASE_DIR / "backups")
 STORAGES = {
+    "default": {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+    },
     "staticfiles": {
         "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
     },

@@ -1,0 +1,170 @@
+// سجل حركة المخزون (الحزمة ب): دفتر دخول/خروج لكل منتج مع رصيد جارٍ —
+// مصدره سجلات StockMovement نفسها التي تكتبها مسارات المخزون القائمة.
+import { useState } from "react";
+import {
+  apiGet,
+  companyIdOf,
+  fmtMoney,
+  type StockLedger,
+} from "../api";
+import { useAuth } from "../auth";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { monthStart, today, useLookups } from "./commercial";
+
+const KIND_AR: Record<string, string> = {
+  PURCHASE_RECEIPT: "استلام شراء",
+  SALE: "بيع",
+  SALES_RETURN: "مرتجع مبيعات",
+  PURCHASE_RETURN: "مرتجع شراء",
+  TRANSFER_OUT: "تحويل صادر",
+  TRANSFER_IN: "تحويل وارد",
+  ADJUSTMENT: "تسوية",
+  COUNT: "جرد",
+  DELIVERY: "تسليم",
+  POS_SALE: "بيع نقطة بيع",
+  MANUFACTURING: "تصنيع",
+};
+
+export default function StockMovementsPage() {
+  const { user } = useAuth();
+  const companyId = companyIdOf(user);
+  const lookups = useLookups(companyId);
+
+  const [product, setProduct] = useState("");
+  const [branch, setBranch] = useState("");
+  const [kind, setKind] = useState("");
+  const [dateFrom, setDateFrom] = useState(monthStart());
+  const [dateTo, setDateTo] = useState(today());
+
+  const ledgerUrl = () => {
+    const q = new URLSearchParams({ company: String(companyId ?? "") });
+    if (!product) return "";
+    q.set("product", product);
+    if (branch) q.set("branch", branch);
+    if (kind) q.set("kind", kind);
+    if (dateFrom) q.set("date_from", dateFrom);
+    if (dateTo) q.set("date_to", dateTo);
+    return `/retail/stock-movements/ledger/?${q.toString()}`;
+  };
+  const ledger = useLoad<StockLedger>(
+    () =>
+      ledgerUrl()
+        ? apiGet<StockLedger>(ledgerUrl())
+        : Promise.resolve({ opening_balance: "0", rows: [], closing_balance: "0" }),
+    [companyId, product, branch, kind, dateFrom, dateTo],
+  );
+
+  const productName =
+    (lookups.products.data ?? []).find((p) => String(p.id) === product)?.name ?? "";
+
+  return (
+    <div>
+      <PageHeader
+        title="سجل حركة المخزون"
+        subtitle="دفتر دخول وخروج لكل منتج مع رصيد افتتاحي وجارٍ — مثل أودو"
+      />
+      <Card title="اختر المنتج والفترة">
+        <div className="form-grid">
+          <label className="field">
+            <span>المنتج *</span>
+            <select value={product} onChange={(e) => setProduct(e.target.value)}>
+              <option value="">— اختر المنتج —</option>
+              {(lookups.products.data ?? []).map((p) => (
+                <option key={p.id} value={String(p.id)}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>الفرع</span>
+            <select value={branch} onChange={(e) => setBranch(e.target.value)}>
+              <option value="">— كل الفروع —</option>
+              {(lookups.branches.data ?? []).map((b) => (
+                <option key={b.id} value={String(b.id)}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>نوع الحركة</span>
+            <select value={kind} onChange={(e) => setKind(e.target.value)}>
+              <option value="">— الكل —</option>
+              {Object.entries(KIND_AR).map(([v, l]) => (
+                <option key={v} value={v}>
+                  {l}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>من</span>
+            <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
+          </label>
+          <label className="field">
+            <span>إلى</span>
+            <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
+          </label>
+        </div>
+      </Card>
+
+      {!product ? (
+        <p className="muted">اختر منتجًا لعرض سجل حركته.</p>
+      ) : ledger.loading ? (
+        <Loading />
+      ) : ledger.error ? (
+        <ErrorBox message={ledger.error} />
+      ) : (
+        <Card title={`سجل حركة: ${productName}`}>
+          <p>
+            الرصيد الافتتاحي: <strong>{ledger.data?.opening_balance ?? "0"}</strong>
+            {" — "}
+            الرصيد الختامي: <strong>{ledger.data?.closing_balance ?? "0"}</strong>
+            {" — "}
+            عدد الحركات: <strong>{ledger.data?.count ?? (ledger.data?.rows ?? []).length}</strong>
+          </p>
+          {(ledger.data?.rows ?? []).length === 0 ? (
+            <p className="muted">لا توجد حركات في هذه الفترة.</p>
+          ) : (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>التاريخ</th>
+                    <th>النوع</th>
+                    <th>المستند</th>
+                    <th>داخل</th>
+                    <th>خارج</th>
+                    <th>تكلفة الوحدة</th>
+                    <th>التكلفة</th>
+                    <th>الرصيد الجاري</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(ledger.data?.rows ?? []).map((r) => (
+                    <tr key={r.id}>
+                      <td>{r.date}</td>
+                      <td>{r.kind_display ?? KIND_AR[r.kind] ?? r.kind}</td>
+                      <td>
+                        {r.source_type ?? "—"}
+                        {r.source_id ? ` #${r.source_id}` : ""}
+                      </td>
+                      <td>{Number(r.quantity_in) || "—"}</td>
+                      <td>{Number(r.quantity_out) || "—"}</td>
+                      <td>{r.unit_cost != null ? fmtMoney(Number(r.unit_cost)) : "—"}</td>
+                      <td>{r.total_cost != null ? fmtMoney(Number(r.total_cost)) : "—"}</td>
+                      <td>
+                        <strong>{r.balance}</strong>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      )}
+    </div>
+  );
+}

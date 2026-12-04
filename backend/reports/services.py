@@ -1505,3 +1505,193 @@ def analytical_expenses(company, date_from, date_to, cost_center=None) -> dict:
         "centers": centers,
         "grand_total": _money(grand_total),
     }
+
+
+# ---------------------------------------------------------------------------
+# الحزمة (ب): تحليلات المشتريات — من الفواتير والأوامر المرحّلة فقط.
+# ---------------------------------------------------------------------------
+
+def purchase_by_supplier(company, date_from, date_to) -> dict:
+    """المشتريات حسب المورّد (فواتير مرحّلة مطروحًا منها المرتجعات)."""
+    rows = {}
+    invoices = PurchaseInvoice.objects.filter(
+        company=company, status=PurchaseInvoice.Status.POSTED,
+        invoice_date__gte=date_from, invoice_date__lte=date_to,
+    ).select_related("supplier")
+    for inv in invoices:
+        row = rows.setdefault(inv.supplier_id, {
+            "supplier_id": inv.supplier_id,
+            "supplier_name": inv.supplier.name,
+            "invoice_count": 0, "total": Decimal("0"),
+        })
+        row["invoice_count"] += 1
+        row["total"] += inv.total
+    returns = PurchaseReturn.objects.filter(
+        company=company, status=PurchaseReturn.Status.POSTED,
+        return_date__gte=date_from, return_date__lte=date_to,
+    ).select_related("supplier")
+    for ret in returns:
+        row = rows.setdefault(ret.supplier_id, {
+            "supplier_id": ret.supplier_id,
+            "supplier_name": ret.supplier.name,
+            "invoice_count": 0, "total": Decimal("0"),
+        })
+        row["total"] -= ret.total
+    out = [{
+        "supplier_id": r["supplier_id"],
+        "supplier_name": r["supplier_name"],
+        "invoice_count": r["invoice_count"],
+        "total": _money(r["total"]),
+    } for r in sorted(rows.values(), key=lambda r: -r["total"])]
+    return {
+        "company": company.id,
+        "date_from": str(date_from), "date_to": str(date_to),
+        "rows": out,
+        "grand_total": _money(sum((r["total"] for r in rows.values()), Decimal("0"))),
+    }
+
+
+def purchase_by_product(company, date_from, date_to) -> dict:
+    """المشتريات حسب المنتج/التصنيف (بنود فواتير مرحّلة)."""
+    from purchasing.models import PurchaseInvoiceLine, PurchaseReturnLine
+
+    lines = (
+        PurchaseInvoiceLine.objects.filter(
+            invoice__company=company,
+            invoice__status=PurchaseInvoice.Status.POSTED,
+            invoice__invoice_date__gte=date_from,
+            invoice__invoice_date__lte=date_to,
+        ).values("product__id", "product__name", "product__sku",
+                 "product__category__name")
+        .annotate(quantity=Sum("quantity"), total=Sum("line_total"))
+        .order_by("-total")
+    )
+    ret_lines = (
+        PurchaseReturnLine.objects.filter(
+            purchase_return__company=company,
+            purchase_return__status=PurchaseReturn.Status.POSTED,
+            purchase_return__return_date__gte=date_from,
+            purchase_return__return_date__lte=date_to,
+        ).values("product__id")
+        .annotate(quantity=Sum("quantity"), total=Sum("line_total"))
+    )
+    ret_by_product = {r["product__id"]: r for r in ret_lines}
+    rows = []
+    for row in lines:
+        ret = ret_by_product.get(row["product__id"])
+        qty = Decimal(row["quantity"] or "0")
+        total = Decimal(row["total"] or "0")
+        if ret:
+            qty -= Decimal(ret["quantity"] or "0")
+            total -= Decimal(ret["total"] or "0")
+        rows.append({
+            "product_id": row["product__id"],
+            "product_name": row["product__name"],
+            "sku": row["product__sku"],
+            "category": row["product__category__name"],
+            "quantity": str(qty),
+            "total": _money(total),
+        })
+    return {
+        "company": company.id,
+        "date_from": str(date_from), "date_to": str(date_to),
+        "rows": rows,
+        "grand_total": _money(sum((Decimal(r["total"]) for r in rows), Decimal("0"))),
+    }
+
+
+def purchase_price_variance(company, date_from, date_to) -> dict:
+    """تباين الأسعار: سعر كل بند في أمر شراء مقابل آخر سعر شراء سابق
+    لنفس المنتج (من فاتورة مرحّلة) — الفرق % لكل بند ومتوسط لكل منتج."""
+    from purchasing.models import PurchaseInvoiceLine, PurchaseOrderLine
+
+    # آخر سعر شراء لكل منتج قبل الفترة (مرجع)، وآخر سعر داخل الفترة.
+    rows = []
+    po_lines = PurchaseOrderLine.objects.filter(
+        order__company=company,
+        order__order_date__gte=date_from,
+        order__order_date__lte=date_to,
+    ).select_related("order", "product").order_by("order__order_date", "id")
+    for line in po_lines:
+        prior = (
+            PurchaseInvoiceLine.objects.filter(
+                invoice__company=company, product=line.product,
+                invoice__status=PurchaseInvoice.Status.POSTED,
+                invoice__invoice_date__lt=line.order.order_date,
+            ).order_by("-invoice__invoice_date", "-id").first()
+        )
+        if prior is None:
+            continue
+        old = prior.unit_cost
+        new = line.unit_cost
+        variance = ((new - old) / old * Decimal("100")).quantize(Decimal("0.01")) \
+            if old > 0 else Decimal("0")
+        rows.append({
+            "order_number": line.order.number,
+            "order_date": str(line.order.order_date),
+            "supplier_name": line.order.supplier.name,
+            "product_id": line.product_id,
+            "product_name": line.product.name,
+            "old_price": _money(old),
+            "new_price": _money(new),
+            "variance_percent": str(variance),
+        })
+    return {
+        "company": company.id,
+        "date_from": str(date_from), "date_to": str(date_to),
+        "rows": rows,
+        "count": len(rows),
+    }
+
+
+def purchase_on_time_delivery(company, date_from, date_to) -> dict:
+    """التزام التوريد: مدة الاستلام لكل أمر شراء (تاريخ أول فاتورة
+    مرتبطة به − تاريخ الأمر) — متوسط المدة + عدد الأوامر المستلمة
+    خلال 7 أيام مقابل ما بعدها. لا تاريخ تسليم متوقع مسجَّل على
+    الأمر، فالتعريف: الاستلام خلال 7 أيام = في الموعد.
+    """
+    from purchasing.models import PurchaseOrder
+
+    orders = PurchaseOrder.objects.filter(
+        company=company,
+        order_date__gte=date_from, order_date__lte=date_to,
+        status__in=(PurchaseOrder.Status.PARTIAL, PurchaseOrder.Status.RECEIVED),
+    ).select_related("supplier").prefetch_related("invoices")
+    rows = []
+    for order in orders:
+        posted_invoices = [inv for inv in order.invoices.all()
+                           if inv.status == PurchaseInvoice.Status.POSTED]
+        if not posted_invoices:
+            continue
+        first_receipt = min(inv.invoice_date for inv in posted_invoices)
+        days = (first_receipt - order.order_date).days
+        rows.append({
+            "order_number": order.number,
+            "order_date": str(order.order_date),
+            "supplier_name": order.supplier.name,
+            "first_receipt_date": str(first_receipt),
+            "days_to_receive": days,
+            "on_time": days <= 7,
+        })
+    on_time = sum(1 for r in rows if r["on_time"])
+    avg_days = (sum(r["days_to_receive"] for r in rows) / len(rows)) if rows else None
+    return {
+        "company": company.id,
+        "date_from": str(date_from), "date_to": str(date_to),
+        "rows": rows,
+        "order_count": len(rows),
+        "on_time_count": on_time,
+        "late_count": len(rows) - on_time,
+        "avg_days_to_receive": str(round(avg_days, 1)) if avg_days is not None else None,
+    }
+
+
+def top_suppliers(company, date_from, date_to, limit=10) -> dict:
+    """أكبر الموردين إنفاقًا في الفترة (من purchase_by_supplier)."""
+    data = purchase_by_supplier(company, date_from, date_to)
+    return {
+        "company": company.id,
+        "date_from": str(date_from), "date_to": str(date_to),
+        "rows": data["rows"][:limit],
+        "grand_total": data["grand_total"],
+    }

@@ -146,12 +146,15 @@ def refresh_due_cheques(company):
 
 @transaction.atomic
 def clear_cheque(cheque, *, user=None, treasury_account=None,
-                 clear_date=None):
+                 clear_date=None, allocations=None):
     """تحصيل شيك وارد / صرف شيك صادر — الإجراء الوحيد الذي يرحّل قيدًا.
 
     وارد: إيصال تحصيل (مدين البنك / دائن 1100).
     صادر: دفعة مورّد (مدين 2000 / دائن البنك).
     لا تحصيل تلقائي: يُستدعى صراحةً من المستخدم فقط.
+    allocations اختياري: [{invoice, amount}] — تخصيص مخزَّن على
+    فواتير محددة من الشيك (يُمرَّر للإيصال/الدفعة)؛ ويُضبط
+    related_invoice_id على أول فاتورة للعرض.
     """
     if cheque.status not in (Cheque.Status.PENDING, Cheque.Status.DUE):
         raise ValueError(
@@ -176,6 +179,7 @@ def clear_cheque(cheque, *, user=None, treasury_account=None,
             treasury_account=account, amount=cheque.amount,
             receipt_date=clear_date,
             notes=f"تحصيل شيك رقم {cheque.cheque_number} — {cheque.bank_name}",
+            allocations=allocations,
             created_by=user,
         )
         cheque.clearance_receipt_id = receipt.pk
@@ -188,10 +192,24 @@ def clear_cheque(cheque, *, user=None, treasury_account=None,
             treasury_account=account, payment_date=clear_date,
             amount=cheque.amount,
             notes=f"صرف شيك رقم {cheque.cheque_number} — {cheque.bank_name}",
-            user=user,
+            user=user, allocations=allocations,
         )
         cheque.clearance_payment_id = payment.pk
         cheque.journal_entry = payment.treasury_transaction.journal_entry
+    if allocations:
+        first = allocations[0]
+        first_id = first.get("invoice") or first.get("invoice_id")
+        cheque.related_invoice_id = first_id
+        if cheque.kind == Cheque.Kind.RECEIVED:
+            from retail.models import SalesInvoice
+
+            inv = SalesInvoice.objects.filter(pk=first_id).first()
+        else:
+            from purchasing.models import PurchaseInvoice
+
+            inv = PurchaseInvoice.objects.filter(pk=first_id).first()
+        if inv is not None:
+            cheque.related_invoice_number = inv.number
     cheque.treasury_account = account
     cheque.status = Cheque.Status.CLEARED
     cheque.cleared_at = timezone.now()

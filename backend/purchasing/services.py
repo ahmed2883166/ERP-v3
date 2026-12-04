@@ -11,7 +11,8 @@ from retail.costing import consume_stock, receive_stock, remove_receipt_layers
 from treasury.services import post_treasury_transaction
 
 from .models import (
-    PurchaseInvoice, PurchaseOrder, PurchaseReturn, SupplierPayment,
+    PaymentAllocation, PurchaseInvoice, PurchaseOrder, PurchaseReturn,
+    SupplierPayment, SupplierQuote, SupplierRFQ,
 )
 
 CENT = Decimal("0.01")
@@ -184,6 +185,28 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoic
         )
         inventory_value += result["inventory_value"]
         variance_total += result["variance"]
+        # تتبع التشغيلة/السيريال عند الاستلام (في نفس المعاملة).
+        from retail.tracking import create_serials, receive_batch
+
+        tracking = line.product.tracking_mode
+        if tracking == "BATCH":
+            if not (line.batch_number or "").strip():
+                raise ValueError(
+                    f"المنتج {line.product.name} متتبع بالتشغيلة — "
+                    "أدخل رقم التشغيلة في بند الفاتورة.")
+            receive_batch(
+                company=invoice.company, branch=invoice.branch,
+                product=line.product, batch_number=line.batch_number.strip(),
+                expiry_date=line.expiry_date, quantity=line.quantity)
+        elif tracking == "SERIAL":
+            serials = list(line.serial_numbers or [])
+            if len(serials) != int(line.quantity):
+                raise ValueError(
+                    f"عدد السيريالات للمنتج {line.product.name} "
+                    f"({len(serials)}) لا يساوي الكمية المستلمة ({line.quantity}).")
+            create_serials(
+                company=invoice.company, branch=invoice.branch,
+                product=line.product, serial_numbers=serials)
 
     entry_lines = [
         {"account": get_account(invoice.company, "1200"),
@@ -265,6 +288,36 @@ def reverse_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInv
             source_type="purchase_invoice_line", source_id=str(line.pk),
             created_by=user,
         )
+        # عكس التتبع: خصم الكمية من التشغيلة المستلمة (يُرفض إن
+        # صُرف جزء منها بالفعل)، وحذف السيريالات المنشأة عند الاستلام
+        # (يُرفض إن بِيع أحدها).
+        from retail.models import ProductBatch, ProductSerial
+
+        tracking = line.product.tracking_mode
+        if tracking == "BATCH" and (line.batch_number or "").strip():
+            batch = ProductBatch.objects.filter(
+                company=invoice.company, branch=invoice.branch,
+                product=line.product,
+                batch_number=line.batch_number.strip()).first()
+            if batch is not None:
+                if batch.quantity < line.quantity:
+                    raise ValueError(
+                        f"تم صرف جزء من تشغيلة {batch.batch_number} — "
+                        "لا يمكن عكس فاتورة الشراء.")
+                batch.quantity -= line.quantity
+                batch.save(update_fields=["quantity"])
+        elif tracking == "SERIAL":
+            serials = list(line.serial_numbers or [])
+            if serials:
+                rows = list(ProductSerial.objects.filter(
+                    company=invoice.company, serial_number__in=serials))
+                sold = [r.serial_number for r in rows
+                        if r.status != ProductSerial.Status.AVAILABLE]
+                if sold:
+                    raise ValueError(
+                        f"السيريال {sold[0]} مباع — لا يمكن عكس فاتورة الشراء.")
+                ProductSerial.objects.filter(
+                    company=invoice.company, serial_number__in=serials).delete()
     reverse_journal(invoice.journal_entry, created_by=user)
     invoice.status = PurchaseInvoice.Status.REVERSED
     invoice.save(update_fields=["status"])
@@ -323,6 +376,29 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         line.removed_cost = removed
         line.save(update_fields=["removed_cost"])
         removed_total += removed
+        # تتبع التشغيلة/السيريال عند الارتجاع — التشغيلة إلزامية
+        # لمنتج متتبع بها (حتى يُعاد إليها عند عكس المرتجع)،
+        # والسيريالات إلزامية لمنتج متتبع بها.
+        from retail.tracking import (
+            consume_batch, return_serials_to_supplier,
+        )
+
+        tracking = line.product.tracking_mode
+        if tracking == "BATCH":
+            if line.batch_id is None:
+                raise ValueError(
+                    f"المنتج {line.product.name} متتبع بالتشغيلة — "
+                    "حدّد التشغيلة المرتجعة في بند المرتجع.")
+            consume_batch(line.batch, line.quantity)
+        elif tracking == "SERIAL":
+            serials = list(line.serial_numbers or [])
+            if len(serials) != int(line.quantity):
+                raise ValueError(
+                    f"عدد السيريالات للمنتج {line.product.name} "
+                    f"({len(serials)}) لا يساوي الكمية المرتجعة ({line.quantity}).")
+            return_serials_to_supplier(
+                company=pr.company, branch=pr.branch,
+                product=line.product, serial_numbers=serials)
 
     entry_lines = [
         {"account": get_account(pr.company, "2000"),
@@ -372,6 +448,21 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             source_type="purchase_return_reversal", source_id=str(line.pk),
             created_by=user,
         )
+        # إعادة التتبع: التشغيلة إلى رصيدها، والسيريالات إلى متاحة.
+        from retail.models import ProductBatch, ProductSerial
+
+        tracking = line.product.tracking_mode
+        if tracking == "BATCH" and line.batch_id:
+            batch = ProductBatch.objects.select_for_update().get(pk=line.batch_id)
+            batch.quantity += line.quantity
+            batch.save(update_fields=["quantity"])
+        elif tracking == "SERIAL":
+            serials = list(line.serial_numbers or [])
+            if serials:
+                ProductSerial.objects.filter(
+                    company=pr.company, serial_number__in=serials,
+                    status=ProductSerial.Status.RETURNED,
+                ).update(status=ProductSerial.Status.AVAILABLE)
     reverse_journal(pr.journal_entry, created_by=user)
     pr.status = PurchaseReturn.Status.REVERSED
     pr.save(update_fields=["status"])
@@ -455,11 +546,26 @@ def purchase_invoice_payment_map(company, invoices):
         # مجمع مدفوعات المورّد (بلا ربط بفاتورة) — يُخصَّص FIFO.
         # المدفوعات تستهلك أولًا الرصيد الافتتاحي (أقدم دين)، مثل جانب
         # العملاء تمامًا — بعد إصلاح supplier_outstanding ليشمله.
+        # الدفعات ذات التخصيصات المخزَّنة مستثناة من التجمع (مجموع
+        # تخصيصاتها يساوي مبلغها تمامًا)، فلا تُحسب مرتين.
+        allocated_payment_ids = set(
+            PaymentAllocation.objects.filter(
+                payment__company=company, payment__supplier_id=supplier_id,
+            ).values_list("payment_id", flat=True))
         pool = sum(
             (p.amount for p in SupplierPayment.objects.filter(
-                company=company, supplier_id=supplier_id)),
+                company=company, supplier_id=supplier_id,
+            ).exclude(pk__in=allocated_payment_ids)),
             Decimal("0"),
         )
+        # التخصيصات المخزَّنة على فواتير محددة.
+        stored = {
+            row["invoice_id"]: row["total"] or Decimal("0")
+            for row in PaymentAllocation.objects.filter(
+                invoice__supplier_id=supplier_id,
+                invoice__company=company,
+            ).values("invoice_id").annotate(total=Sum("amount"))
+        }
         opening = Decimal("0")
         supplier = Supplier.objects.filter(pk=supplier_id).first()
         if supplier is not None:
@@ -470,11 +576,12 @@ def purchase_invoice_payment_map(company, invoices):
         for inv in posted:
             owed = (inv.total - (inv.wht_amount or Decimal("0"))
                     - returns.get(inv.pk, Decimal("0"))).quantize(CENT)
+            paid_stored = stored.get(inv.pk, Decimal("0"))
             take = Decimal("0")
-            if owed > 0 and pool > 0:
-                take = min(owed, pool)
+            if owed > paid_stored and pool > 0:
+                take = min(owed - paid_stored, pool)
                 pool -= take
-            allocated[inv.pk] = (owed, take)
+            allocated[inv.pk] = (owed, paid_stored + take)
         for inv in requested:
             if inv.status == PurchaseInvoice.Status.REVERSED:
                 result[inv.pk] = {
@@ -521,10 +628,68 @@ def purchase_invoice_payment_for(context, invoice):
     })
 
 
+def purchase_invoice_remaining_for_allocation(company, invoice) -> Decimal:
+    """المتبقي على فاتورة شراء مرحّلة قبل تخصيص دفعة جديدة عليها."""
+    from django.db.models import Sum
+
+    if invoice.status != PurchaseInvoice.Status.POSTED:
+        raise ValueError(f"الفاتورة {invoice.number} ليست مرحّلة — لا تُسدَّد.")
+    owed = (invoice.total - (invoice.wht_amount or Decimal("0"))).quantize(CENT)
+    returns = PurchaseReturn.objects.filter(
+        company=company, supplier=invoice.supplier,
+        status=PurchaseReturn.Status.POSTED, purchase_invoice=invoice,
+    ).aggregate(total=Sum("total"))["total"] or Decimal("0")
+    stored = PaymentAllocation.objects.filter(invoice=invoice).aggregate(
+        total=Sum("amount"))["total"] or Decimal("0")
+    return (owed - returns - stored).quantize(CENT)
+
+
+def _validate_payment_allocations(company, supplier, allocations, amount):
+    """تحقق من تخصيصات دفعة مورّد — مجموعها يساوي مبلغ الدفعة تمامًا."""
+    allocations = list(allocations or [])
+    if not allocations:
+        return []
+    total = Decimal("0")
+    seen = set()
+    checked = []
+    for item in allocations:
+        invoice_id = item.get("invoice") or item.get("invoice_id")
+        alloc_amount = Decimal(str(item.get("amount") or "0"))
+        if invoice_id in seen:
+            raise ValueError("فاتورة مكررة في التخصيصات.")
+        seen.add(invoice_id)
+        if alloc_amount <= 0:
+            raise ValueError("مبلغ التخصيص يجب أن يكون أكبر من صفر.")
+        try:
+            invoice = PurchaseInvoice.objects.get(pk=invoice_id, company=company)
+        except PurchaseInvoice.DoesNotExist:
+            raise ValueError("فاتورة غير موجودة في التخصيصات.")
+        if invoice.supplier_id != supplier.pk:
+            raise ValueError(
+                f"الفاتورة {invoice.number} لا تخص المورّد {supplier.name}.")
+        remaining = purchase_invoice_remaining_for_allocation(company, invoice)
+        if alloc_amount > remaining:
+            raise ValueError(
+                f"تخصيص {alloc_amount} على الفاتورة {invoice.number} "
+                f"يتجاوز متبقيها ({remaining}).")
+        total += alloc_amount
+        checked.append((invoice, alloc_amount))
+    if total != Decimal(str(amount)):
+        raise ValueError(
+            f"مجموع التخصيصات ({total}) يجب أن يساوي مبلغ الدفعة ({amount}).")
+    return checked
+
+
 @transaction.atomic
 def create_supplier_payment(*, company, branch, supplier, treasury_account,
-                            payment_date, amount, notes="", user=None) -> SupplierPayment:
-    """دفعة لمورّد عبر الخزينة — مرفوضة عند عدم كفاية الرصيد أو تجاوز المستحق."""
+                            payment_date, amount, notes="", user=None,
+                            allocations=None) -> SupplierPayment:
+    """دفعة لمورّد عبر الخزينة — مرفوضة عند عدم كفاية الرصيد أو تجاوز المستحق.
+
+    allocations اختياري: [{invoice, amount}] — تخصيص مخزَّن على فواتير
+    محددة (مجموعه يساوي مبلغ الدفعة)؛ بدونه تبقى الدفعة على مستوى
+    المورّد وتُوزَّع FIFO للعرض فقط كما كانت.
+    """
     amount = Decimal(str(amount))
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
@@ -533,6 +698,8 @@ def create_supplier_payment(*, company, branch, supplier, treasury_account,
         raise ValueError(
             f"المبلغ ({amount}) يتجاوز المستحق للمورّد ({outstanding})."
         )
+    checked_allocations = _validate_payment_allocations(
+        company, supplier, allocations, amount)
     txn = post_treasury_transaction(
         company=company, treasury_account=treasury_account,
         kind="PAYMENT", amount=amount, transaction_date=payment_date,
@@ -547,8 +714,135 @@ def create_supplier_payment(*, company, branch, supplier, treasury_account,
         payment_date=payment_date, amount=amount, notes=notes,
         created_by=user,
     )
+    for invoice, alloc_amount in checked_allocations:
+        PaymentAllocation.objects.create(
+            payment=payment, invoice=invoice, amount=alloc_amount)
     log_action(user=user, company=company, action="create",
                resource_type="supplier_payment", object_id=payment.pk,
                label=payment.number,
                details={"amount": str(amount), "supplier": supplier.name})
     return payment
+
+
+# ---------------------------------------------------------------------------
+# الحزمة (ب): طلبات عروض أسعار الموردين (RFQ)
+# ---------------------------------------------------------------------------
+
+def rfq_comparison(rfq: SupplierRFQ) -> dict:
+    """مقارنة عروض الموردين على طلب RFQ — مرتبة بالسعر ثم مدة التوريد.
+
+    لكل بند: أفضل عرض (أرخص سعر، ثم أقصر مدة). والفائز الإجمالي:
+    أقل إجمالي لعرض يغطي كل بنود الطلب (ثم أقصر مدة توريد).
+    العروض المرفوضة/المسودة لا تدخل المقارنة.
+    """
+    from django.db.models import Sum
+
+    lines = list(rfq.lines.select_related("product").all())
+    quotes = list(rfq.quotes.filter(
+        status__in=(SupplierQuote.Status.SENT, SupplierQuote.Status.AWARDED),
+    ).select_related("supplier").prefetch_related("lines__rfq_line"))
+    per_line = []
+    for line in lines:
+        offers = []
+        for quote in quotes:
+            qline = next(
+                (l for l in quote.lines.all() if l.rfq_line_id == line.pk), None)
+            if qline is None:
+                continue
+            offers.append({
+                "quote_id": quote.pk,
+                "supplier_id": quote.supplier_id,
+                "supplier_name": quote.supplier.name,
+                "unit_price": str(qline.unit_price),
+                "line_total": str((qline.unit_price * line.quantity).quantize(CENT)),
+                "delivery_days": quote.delivery_days,
+                "valid_until": str(quote.valid_until) if quote.valid_until else None,
+            })
+        offers.sort(key=lambda o: (Decimal(o["unit_price"]), o["delivery_days"]))
+        per_line.append({
+            "rfq_line_id": line.pk,
+            "product_id": line.product_id,
+            "product_name": line.product.name,
+            "quantity": str(line.quantity),
+            "best": offers[0] if offers else None,
+            "offers": offers,
+        })
+    # الفائز الإجمالي: عرض يغطي كل البنود بأقل إجمالي.
+    totals = []
+    for quote in quotes:
+        if len(quote.lines.all()) != len(lines):
+            continue
+        total = sum(
+            (l.unit_price * l.rfq_line.quantity for l in quote.lines.all()),
+            Decimal("0")).quantize(CENT)
+        totals.append({
+            "quote_id": quote.pk,
+            "supplier_id": quote.supplier_id,
+            "supplier_name": quote.supplier.name,
+            "total": str(total),
+            "delivery_days": quote.delivery_days,
+        })
+    totals.sort(key=lambda t: (Decimal(t["total"]), t["delivery_days"]))
+    return {
+        "rfq_id": rfq.pk,
+        "rfq_number": rfq.number,
+        "status": rfq.status,
+        "lines": per_line,
+        "best_overall": totals[0] if totals else None,
+        "totals": totals,
+    }
+
+
+@transaction.atomic
+def award_rfq(rfq: SupplierRFQ, *, quote_id, user=None) -> PurchaseOrder:
+    """ترسية طلب RFQ على عرض فائز — ينشئ أمر شراء مسودة ببنود العرض.
+
+    يُرفض إن لم يغطِّ العرض كل بنود الطلب، أو كان الطلب غير قابل
+    للترسية (مُلغى/مرسّى بالفعل).
+    """
+    if rfq.status not in (SupplierRFQ.Status.SENT, SupplierRFQ.Status.QUOTED):
+        raise ValueError("لا يمكن الترسية على طلب بهذه الحالة.")
+    try:
+        quote = SupplierQuote.objects.select_related("supplier").get(
+            pk=quote_id, rfq=rfq)
+    except SupplierQuote.DoesNotExist:
+        raise ValueError("العرض غير موجود في هذا الطلب.")
+    if quote.status == SupplierQuote.Status.DECLINED:
+        raise ValueError("لا يمكن الترسية على عرض مرفوض.")
+    rfq_lines = list(rfq.lines.all())
+    quote_lines = {l.rfq_line_id: l for l in quote.lines.all()}
+    if len(quote_lines) != len(rfq_lines):
+        raise ValueError("العرض لا يغطي كل بنود الطلب — أكمل أسعاره أولًا.")
+    order = PurchaseOrder.objects.create(
+        company=rfq.company, branch=rfq.branch, supplier=quote.supplier,
+        rfq=rfq, number=next_number(rfq.company, "purchase_order_counter", "PO"),
+        order_date=rfq.rfq_date, status=PurchaseOrder.Status.DRAFT,
+        notes=f"ترسية طلب عروض الأسعار {rfq.number} — {quote.supplier.name}",
+        created_by=user,
+    )
+    from .models import PurchaseOrderLine
+
+    for rfq_line in rfq_lines:
+        qline = quote_lines[rfq_line.pk]
+        PurchaseOrderLine.objects.create(
+            order=order, product=rfq_line.product,
+            quantity=rfq_line.quantity, unit_cost=qline.unit_price,
+            tax_rate=rfq_line.product.tax_rate,
+        )
+    totals = compute_totals(order.lines.all())
+    order.subtotal = totals["subtotal"]
+    order.tax_total = totals["tax_total"]
+    order.total = totals["total"]
+    order.save(update_fields=["subtotal", "tax_total", "total"])
+    quote.status = SupplierQuote.Status.AWARDED
+    quote.save(update_fields=["status"])
+    rfq.quotes.exclude(pk=quote.pk).filter(
+        status=SupplierQuote.Status.SENT).update(status=SupplierQuote.Status.DECLINED)
+    rfq.status = SupplierRFQ.Status.AWARDED
+    rfq.save(update_fields=["status"])
+    log_action(user=user, company=rfq.company, action="approve",
+               resource_type="supplier_rfq", object_id=rfq.pk,
+               label=rfq.number,
+               details={"quote": quote.pk, "supplier": quote.supplier.name,
+                        "order": order.number, "total": str(order.total)})
+    return order

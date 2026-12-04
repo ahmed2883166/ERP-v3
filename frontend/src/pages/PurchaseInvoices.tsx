@@ -11,9 +11,11 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, DocumentStatusBadge, ErrorBox, Loading, PageHeader, PaymentStatusBadge, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
+import { AttachmentsCard } from "../components/Attachments";
 import { PrintPreview } from "../components/PrintPreview";
 import {
   emptyPricedLine,
+  PriceListSelect,
   linesSummary,
   PricedLinesEditor,
   today,
@@ -41,12 +43,15 @@ export default function PurchaseInvoicesPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [printInvoice, setPrintInvoice] = useState<PurchaseInvoice | null>(null);
+  const [attachInvoice, setAttachInvoice] = useState<PurchaseInvoice | null>(null);
   const [supplier, setSupplier] = useState("");
   const [branch, setBranch] = useState("");
   const [invoiceDate, setInvoiceDate] = useState(today());
   const [purchaseOrder, setPurchaseOrder] = useState("");
   const [currency, setCurrency] = useState("");
   const [whtRate, setWhtRate] = useState("");
+  // قائمة أسعار شراء (الحزمة ب).
+  const [priceList, setPriceList] = useState("");
   const [lines, setLines] = useState<PricedLineDraft[]>([emptyPricedLine()]);
 
   const currencies = useLoad<{
@@ -125,18 +130,26 @@ export default function PurchaseInvoicesPage() {
         invoice_date: invoiceDate,
         currency: currency ? Number(currency) : null,
         wht_rate: whtRate ? Number(whtRate) : 0,
+        price_list: priceList ? Number(priceList) : null,
         lines: valid.map((l) => ({
           product: Number(l.product),
           purchase_order_line: l.link ?? null,
           quantity: l.quantity,
           unit_cost: l.unit_price,
           tax_rate: l.tax_rate,
+          batch_number: l.batch_number || undefined,
+          expiry_date: l.expiry_date || undefined,
+          serial_numbers: (l.serial_numbers ?? "")
+            .split(/[\s,]+/)
+            .map((s) => s.trim())
+            .filter(Boolean),
         })),
       });
       setLines([emptyPricedLine()]);
       setPurchaseOrder("");
       setCurrency("");
       setWhtRate("");
+      setPriceList("");
       await reload();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ فاتورة الشراء");
@@ -214,6 +227,15 @@ export default function PurchaseInvoicesPage() {
                   onChange={(e) => setWhtRate(e.target.value)}
                 />
               </label>
+              <label className="field">
+                <span>قائمة أسعار الشراء (اختياري)</span>
+                <PriceListSelect
+                  companyId={companyId}
+                  kind="PURCHASE"
+                  value={priceList}
+                  onChange={setPriceList}
+                />
+              </label>
             </div>
             {currency && (
               <p className="muted small">
@@ -228,6 +250,7 @@ export default function PurchaseInvoicesPage() {
               products={lookups.products.data ?? []}
               priceLabel="تكلفة الوحدة"
               saleMode={false}
+              tracking
             />
             <ErrorBox message={formError} />
             <div className="form-actions">
@@ -323,6 +346,9 @@ export default function PurchaseInvoicesPage() {
                         <button className="btn btn-sm btn-outline-secondary" onClick={() => setPrintInvoice(inv)}>
                           طباعة
                         </button>
+                        <button className="btn btn-sm btn-outline-secondary" onClick={() => setAttachInvoice(attachInvoice?.id === inv.id ? null : inv)}>
+                          مرفقات
+                        </button>
                       </td>
                     )}
                   </tr>
@@ -332,6 +358,14 @@ export default function PurchaseInvoicesPage() {
           </div>
         )}
       </Card>
+      {attachInvoice && (
+        <Card title={`مرفقات فاتورة الشراء ${attachInvoice.number ?? attachInvoice.id}`}>
+          <AttachmentsCard model="purchasing.purchaseinvoice" objectId={attachInvoice.id} />
+          <div className="form-actions">
+            <button className="btn btn-outline-secondary" onClick={() => setAttachInvoice(null)}>إغلاق</button>
+          </div>
+        </Card>
+      )}
       {printInvoice && (
         <PrintPreview
           docType="purchase_invoice"

@@ -90,6 +90,8 @@ DEFAULT_CHART = [
     ("2130", "ضريبة خصم منبع مستحقة", ChartOfAccount.Kind.LIABILITY),
     ("4710", "أرباح فروق عملة", ChartOfAccount.Kind.REVENUE),
     ("5710", "خسائر فروق عملة", ChartOfAccount.Kind.EXPENSE),
+    # بضاعة مسلّمة لم تُفوتر بعد (الحزمة ب — أذونات التسليم).
+    ("1210", "بضاعة مسلّمة لم تُفوتر", ChartOfAccount.Kind.ASSET),
 ]
 
 
@@ -144,6 +146,7 @@ _KNOWN_ACCOUNTS = {
     "2130": ("ضريبة خصم منبع مستحقة", ChartOfAccount.Kind.LIABILITY),
     "4710": ("أرباح فروق عملة", ChartOfAccount.Kind.REVENUE),
     "5710": ("خسائر فروق عملة", ChartOfAccount.Kind.EXPENSE),
+    "1210": ("بضاعة مسلّمة لم تُفوتر", ChartOfAccount.Kind.ASSET),
 }
 
 

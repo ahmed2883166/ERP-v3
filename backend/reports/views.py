@@ -371,3 +371,71 @@ class AnalyticalExpensesView(_ReportView):
                     status=status.HTTP_404_NOT_FOUND)
         return Response(services.analytical_expenses(
             company, date_from, date_to, cost_center=cost_center))
+
+
+# ---------------------------------------------------------------------------
+# الحزمة (ب): تحليلات المشتريات
+# ---------------------------------------------------------------------------
+
+class PurchaseBySupplierView(_ReportView):
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        return Response(services.purchase_by_supplier(
+            company, date_from, date_to))
+
+
+class PurchaseByProductView(_ReportView):
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        return Response(services.purchase_by_product(
+            company, date_from, date_to))
+
+
+class PurchasePriceVarianceView(_ReportView):
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        return Response(services.purchase_price_variance(
+            company, date_from, date_to))
+
+
+class PurchaseOnTimeDeliveryView(_ReportView):
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        return Response(services.purchase_on_time_delivery(
+            company, date_from, date_to))
+
+
+class TopSuppliersView(_ReportView):
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        try:
+            limit = int(request.query_params.get("limit") or 10)
+        except ValueError:
+            limit = 10
+        return Response(services.top_suppliers(
+            company, date_from, date_to, limit=max(1, min(limit, 50))))

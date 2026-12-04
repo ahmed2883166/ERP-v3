@@ -13,6 +13,7 @@ import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import {
   emptyPricedLine,
   linesSummary,
+  PriceListSelect,
   PricedLinesEditor,
   statusAr,
   today,
@@ -42,6 +43,7 @@ export default function PurchaseOrdersPage() {
   const [supplier, setSupplier] = useState("");
   const [branch, setBranch] = useState("");
   const [orderDate, setOrderDate] = useState(today());
+  const [priceList, setPriceList] = useState("");
   const [lines, setLines] = useState<PricedLineDraft[]>([emptyPricedLine()]);
 
   const [search, setSearch] = useState("");
@@ -82,6 +84,7 @@ export default function PurchaseOrdersPage() {
         branch: Number(branch),
         supplier: Number(supplier),
         order_date: orderDate,
+        price_list: priceList ? Number(priceList) : null,
         lines: valid.map((l) => ({
           product: Number(l.product),
           quantity: l.quantity,
@@ -90,6 +93,7 @@ export default function PurchaseOrdersPage() {
         })),
       });
       setLines([emptyPricedLine()]);
+      setPriceList("");
       await reload();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ أمر الشراء");
@@ -126,6 +130,10 @@ export default function PurchaseOrdersPage() {
               <label className="field">
                 <span>التاريخ *</span>
                 <input type="date" value={orderDate} onChange={(e) => setOrderDate(e.target.value)} required />
+              </label>
+              <label className="field">
+                <span>قائمة أسعار الشراء (اختياري)</span>
+                <PriceListSelect companyId={companyId} kind="PURCHASE" value={priceList} onChange={setPriceList} />
               </label>
             </div>
             <h3 className="sub-title">البنود</h3>

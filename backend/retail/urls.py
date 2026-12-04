@@ -4,14 +4,18 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     CategoryViewSet,
     CustomerReceiptViewSet,
+    DeliveryNoteViewSet,
     PosSaleView,
     PosSessionViewSet,
+    ProductBatchViewSet,
+    ProductSerialViewSet,
     ProductViewSet,
     SalesInvoiceViewSet,
     SalesOrderViewSet,
     SalesQuotationViewSet,
     SalesReturnViewSet,
     StockAdjustmentViewSet,
+    StockCountSessionViewSet,
     StockCostLayerViewSet,
     StockMovementViewSet,
     StockTransferViewSet,
@@ -33,6 +37,10 @@ router.register("customer-receipts", CustomerReceiptViewSet)
 router.register("transfers", StockTransferViewSet)
 router.register("adjustments", StockAdjustmentViewSet)
 router.register("pos-sessions", PosSessionViewSet)
+router.register("batches", ProductBatchViewSet)
+router.register("serials", ProductSerialViewSet)
+router.register("delivery-notes", DeliveryNoteViewSet)
+router.register("stock-counts", StockCountSessionViewSet)
 
 urlpatterns = [
     path("", include(router.urls)),

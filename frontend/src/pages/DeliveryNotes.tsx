@@ -1,0 +1,323 @@
+// أذونات التسليم (الحزمة ب): تسليم جزئي أو كامل من أمر بيع — الترحيل
+// يخصم المخزون عبر محرك التكلفة ويقيّد مدين 1210 / دائن 1200.
+import { useState, type FormEvent } from "react";
+import {
+  apiGet,
+  apiPost,
+  companyIdOf,
+  fmtMoney,
+  type DeliveryNote,
+  type ProductBatch,
+  type SalesOrder,
+} from "../api";
+import { useAuth } from "../auth";
+import { usePermissions } from "../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { ListFilters, useDebouncedValue } from "../components/ListFilters";
+import { linesSummary, statusAr, today, useDocAction, useLookups } from "./commercial";
+
+interface NoteLineDraft {
+  order_line: string;
+  product: string;
+  quantity: number;
+  batch: string;
+  serial_numbers: string;
+}
+
+export default function DeliveryNotesPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("retail:create");
+  const canPost = hasPerm("retail:post");
+  const companyId = companyIdOf(user);
+  const lookups = useLookups(companyId);
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [orderId, setOrderId] = useState("");
+  const [branch, setBranch] = useState("");
+  const [deliveryDate, setDeliveryDate] = useState(today());
+  const [notes, setNotes] = useState("");
+  const [lines, setLines] = useState<NoteLineDraft[]>([
+    { order_line: "", product: "", quantity: 0, batch: "", serial_numbers: "" },
+  ]);
+
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+  const [status, setStatus] = useState("");
+
+  const listUrl = () => {
+    const q = new URLSearchParams({ company: String(companyId ?? "") });
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    if (status) q.set("status", status);
+    return `/retail/delivery-notes/?${q.toString()}`;
+  };
+  const list = useLoad<DeliveryNote[]>(() => apiGet<DeliveryNote[]>(listUrl()), [
+    companyId,
+    debouncedSearch,
+    status,
+  ]);
+  const reload = async () => {
+    list.setData(await apiGet<DeliveryNote[]>(listUrl()));
+  };
+  const actions = useDocAction("/retail/delivery-notes", reload);
+
+  const orders = useLoad<SalesOrder[]>(
+    () => apiGet<SalesOrder[]>(`/retail/orders/?company=${companyId}`),
+    [companyId],
+  );
+  const order = (orders.data ?? []).find((o) => String(o.id) === orderId);
+  const batches = useLoad<ProductBatch[]>(
+    () => apiGet<ProductBatch[]>(`/retail/batches/?company=${companyId}`),
+    [companyId],
+  );
+
+  const setLine = (i: number, patch: Partial<NoteLineDraft>) =>
+    setLines((prev) => prev.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
+
+  const pickOrderLine = (i: number, orderLineId: string) => {
+    const ol = order?.lines?.find((x) => String(x.id) === orderLineId);
+    setLine(i, {
+      order_line: orderLineId,
+      product: ol ? String(ol.product) : "",
+    });
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId) return;
+    if (!orderId) return setFormError("اختر أمر البيع.");
+    if (!branch) return setFormError("اختر الفرع.");
+    const valid = lines.filter((l) => l.order_line && l.quantity > 0);
+    if (valid.length === 0) return setFormError("أضف بندًا واحدًا على الأقل بكمية.");
+    setFormError(null);
+    setSaving(true);
+    try {
+      await apiPost<DeliveryNote>("/retail/delivery-notes/", {
+        company: companyId,
+        branch: Number(branch),
+        sales_order: Number(orderId),
+        delivery_date: deliveryDate,
+        notes: notes || undefined,
+        lines: valid.map((l) => ({
+          order_line: Number(l.order_line),
+          product: Number(l.product),
+          quantity: l.quantity,
+          batch: l.batch ? Number(l.batch) : null,
+          serial_numbers: l.serial_numbers
+            .split(/[\s,]+/)
+            .map((s) => s.trim())
+            .filter(Boolean),
+        })),
+      });
+      setLines([{ order_line: "", product: "", quantity: 0, batch: "", serial_numbers: "" }]);
+      setNotes("");
+      await reload();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر حفظ إذن التسليم");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader
+        title="أذونات التسليم"
+        subtitle="تسليم بضاعة من أمر بيع — الترحيل يخصم المخزون ويقيّد 1210 «بضاعة مسلّمة لم تُفوتر» / 1200"
+      />
+      {canCreate && (
+        <Card title="إذن تسليم جديد">
+          <form className="form-col" onSubmit={submit}>
+            <div className="form-grid">
+              <label className="field">
+                <span>أمر البيع *</span>
+                <select
+                  value={orderId}
+                  onChange={(e) => {
+                    setOrderId(e.target.value);
+                    const o = (orders.data ?? []).find((x) => String(x.id) === e.target.value);
+                    if (o) setBranch(String((o as unknown as { branch?: number }).branch ?? ""));
+                    setLines([{ order_line: "", product: "", quantity: 0, batch: "", serial_numbers: "" }]);
+                  }}
+                  required
+                >
+                  <option value="">— اختر الأمر —</option>
+                  {(orders.data ?? []).map((o) => (
+                    <option key={o.id} value={String(o.id)}>
+                      {o.number} — {o.customer_name ?? ""} ({statusAr(o.status)})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>الفرع *</span>
+                <select value={branch} onChange={(e) => setBranch(e.target.value)} required>
+                  <option value="">— اختر الفرع —</option>
+                  {(lookups.branches.data ?? []).map((b) => (
+                    <option key={b.id} value={String(b.id)}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>التاريخ *</span>
+                <input type="date" value={deliveryDate} onChange={(e) => setDeliveryDate(e.target.value)} required />
+              </label>
+              <label className="field">
+                <span>ملاحظات</span>
+                <input value={notes} onChange={(e) => setNotes(e.target.value)} />
+              </label>
+            </div>
+            {order && (
+              <>
+                <h3 className="sub-title">البنود (المتبقي من الأمر)</h3>
+                {lines.map((l, i) => {
+                  const ol = order.lines?.find((x) => String(x.id) === l.order_line);
+                  const remaining = ol
+                    ? Number(ol.quantity) - Number(ol.delivered_quantity ?? 0)
+                    : 0;
+                  const product = (lookups.products.data ?? []).find(
+                    (p) => String(p.id) === l.product,
+                  );
+                  return (
+                    <div key={i} className="line-row">
+                      <select value={l.order_line} onChange={(e) => pickOrderLine(i, e.target.value)}>
+                        <option value="">— بند الأمر —</option>
+                        {(order.lines ?? []).map((x) => (
+                          <option key={x.id} value={String(x.id)}>
+                            {x.product_name ?? x.product} — مطلوب {x.quantity}، سُلّم{" "}
+                            {x.delivered_quantity ?? 0}، متبقٍ{" "}
+                            {Number(x.quantity) - Number(x.delivered_quantity ?? 0)}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="number"
+                        step="0.001"
+                        min="0"
+                        max={remaining || undefined}
+                        placeholder={`الكمية (متبقٍ ${remaining})`}
+                        value={l.quantity || ""}
+                        onChange={(e) => setLine(i, { quantity: Number(e.target.value) })}
+                      />
+                      {product?.tracking_mode === "BATCH" && (
+                        <select value={l.batch} onChange={(e) => setLine(i, { batch: e.target.value })}>
+                          <option value="">— التشغيلة —</option>
+                          {(batches.data ?? [])
+                            .filter((b) => String(b.product) === l.product && Number(b.quantity) > 0)
+                            .map((b) => (
+                              <option key={b.id} value={String(b.id)}>
+                                {b.batch_number} — {b.quantity} (تنتهي {b.expiry_date ?? "—"})
+                              </option>
+                            ))}
+                        </select>
+                      )}
+                      {product?.tracking_mode === "SERIAL" && (
+                        <input
+                          placeholder="أرقام السيريال مفصولة بفاصلة"
+                          value={l.serial_numbers}
+                          onChange={(e) => setLine(i, { serial_numbers: e.target.value })}
+                        />
+                      )}
+                      <button type="button" className="btn btn-sm" onClick={() => setLines((p) => [...p, { order_line: "", product: "", quantity: 0, batch: "", serial_numbers: "" }])}>
+                        +
+                      </button>
+                    </div>
+                  );
+                })}
+              </>
+            )}
+            <ErrorBox message={formError} />
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={saving}>
+                {saving ? "جارٍ الحفظ…" : "حفظ الإذن (مسودة)"}
+              </button>
+            </div>
+          </form>
+        </Card>
+      )}
+
+      <Card title="أذونات التسليم">
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم الإذن أو الأمر…"
+          statusOptions={[
+            { value: "DRAFT", label: "مسودة" },
+            { value: "POSTED", label: "مرحّلة" },
+            { value: "CANCELLED", label: "ملغاة" },
+          ]}
+          status={status}
+          onStatusChange={setStatus}
+          count={(list.data ?? []).length}
+          onClear={() => {
+            setSearch("");
+            setStatus("");
+          }}
+        />
+        <ErrorBox message={actions.error} />
+        {list.loading ? (
+          <Loading />
+        ) : list.error ? (
+          <ErrorBox message={list.error} />
+        ) : (list.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد أذونات تسليم بعد.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الرقم</th>
+                  <th>التاريخ</th>
+                  <th>أمر البيع</th>
+                  <th>البنود</th>
+                  <th>الحالة</th>
+                  <th>إجراءات</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(list.data ?? []).map((n) => (
+                  <tr key={n.id}>
+                    <td>{n.number ?? n.id}</td>
+                    <td>{n.delivery_date}</td>
+                    <td>{n.sales_order_number ?? n.sales_order}</td>
+                    <td>{linesSummary((n.lines ?? []).map((l) => ({ product_name: l.product_name, quantity: l.quantity })))}</td>
+                    <td>{statusAr(n.status)}</td>
+                    <td>
+                      {n.status === "DRAFT" && canPost && (
+                        <button
+                          className="btn btn-sm btn-primary"
+                          disabled={actions.busy(n.id, "post")}
+                          onClick={() => actions.act(n.id, "post")}
+                        >
+                          {actions.busy(n.id, "post") ? "…" : "ترحيل"}
+                        </button>
+                      )}{" "}
+                      {n.status === "DRAFT" && (
+                        <button
+                          className="btn btn-sm"
+                          disabled={actions.busy(n.id, "cancel")}
+                          onClick={() => actions.act(n.id, "cancel")}
+                        >
+                          إلغاء
+                        </button>
+                      )}
+                      {n.status === "POSTED" && (
+                        <span className="muted small">قيمة مسلَّمة: {fmtMoney((n.lines ?? []).reduce((s, l) => s + Number(l.unit_cost ?? 0) * Number(l.quantity), 0))}</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+      <p className="muted small">
+        ملاحظة: استلام البضاعة على جانب الشراء يتم بفاتورة الشراء نفسها (هي سند الاستلام) — لا سند استلام منفصل.
+      </p>
+    </div>
+  );
+}

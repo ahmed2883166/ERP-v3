@@ -3,8 +3,10 @@ from django.urls import path
 from .views import (
     AnalyticalExpensesView, ApAgingView, ArAgingView, BalanceSheetView, CashFlowView,
     GeneralLedgerView, IncomeStatementView, PartnerStatementView,
-    PayrollTaxView, RatiosView, SalesByCustomerView, SalesByPeriodView,
-    SalesByProductView, SalesTaxView, SocialInsuranceView, StockReportView,
+    PayrollTaxView, PurchaseByProductView, PurchaseBySupplierView,
+    PurchaseOnTimeDeliveryView, PurchasePriceVarianceView, RatiosView,
+    SalesByCustomerView, SalesByPeriodView, SalesByProductView, SalesTaxView,
+    SocialInsuranceView, StockReportView, TopSuppliersView,
     TrialBalanceComparisonView,
 )
 
@@ -33,4 +35,14 @@ urlpatterns = [
          name="partner-statement"),
     path("analytical-expenses/", AnalyticalExpensesView.as_view(),
          name="analytical-expenses"),
+    # تحليلات المشتريات (الحزمة ب).
+    path("purchase-by-supplier/", PurchaseBySupplierView.as_view(),
+         name="purchase-by-supplier"),
+    path("purchase-by-product/", PurchaseByProductView.as_view(),
+         name="purchase-by-product"),
+    path("purchase-price-variance/", PurchasePriceVarianceView.as_view(),
+         name="purchase-price-variance"),
+    path("purchase-on-time-delivery/", PurchaseOnTimeDeliveryView.as_view(),
+         name="purchase-on-time-delivery"),
+    path("top-suppliers/", TopSuppliersView.as_view(), name="top-suppliers"),
 ]

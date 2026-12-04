@@ -10,15 +10,18 @@ from core.permissions import CompanyScopedMixin
 
 from .models import (
     PurchaseInvoice, PurchaseOrder, PurchaseReturn, SupplierPayment,
+    SupplierQuote, SupplierRFQ,
 )
 from .serializers import (
     PurchaseInvoiceSerializer, PurchaseOrderSerializer,
     PurchaseReturnSerializer, SupplierPaymentSerializer,
+    SupplierQuoteSerializer, SupplierRFQSerializer,
 )
 from .services import (
-    approve_purchase_order, cancel_purchase_order, create_supplier_payment,
-    post_purchase_invoice, post_purchase_return, reverse_purchase_invoice,
-    reverse_purchase_return, supplier_outstanding,
+    approve_purchase_order, award_rfq, cancel_purchase_order,
+    create_supplier_payment, post_purchase_invoice, post_purchase_return,
+    reverse_purchase_invoice, reverse_purchase_return, rfq_comparison,
+    supplier_outstanding,
 )
 
 
@@ -92,6 +95,9 @@ class PurchaseInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         qs = super().get_queryset()
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "invoice_date")
+        supplier = self.request.query_params.get("supplier")
+        if supplier:
+            qs = qs.filter(supplier_id=supplier)
         return qs
 
     def perform_create(self, serializer):
@@ -211,6 +217,7 @@ class SupplierPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             amount=serializer.validated_data["amount"],
             notes=serializer.validated_data.get("notes", ""),
             user=self.request.user,
+            allocations=serializer.validated_data.get("allocations_input"),
         )
         serializer.instance = payment
 
@@ -238,3 +245,141 @@ class SupplierPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             "supplier": supplier.id,
             "outstanding": str(supplier_outstanding(company, supplier)),
         })
+
+
+# ---------------------------------------------------------------------------
+# الحزمة (ب): طلبات عروض أسعار الموردين (RFQ)
+# ---------------------------------------------------------------------------
+
+class SupplierRFQViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = SupplierRFQ.objects.select_related(
+        "branch").prefetch_related("lines__product", "quotes__lines").all()
+    serializer_class = SupplierRFQSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "notes"]
+    permission_map = {
+        "list": ("purchasing", "view"), "retrieve": ("purchasing", "view"),
+        "create": ("purchasing", "create"), "update": ("purchasing", "edit"),
+        "partial_update": ("purchasing", "edit"),
+        "destroy": ("purchasing", "delete"),
+        "send": ("purchasing", "edit"),
+        "comparison": ("purchasing", "view"),
+        "award": ("purchasing", "approve"),
+        "cancel": ("purchasing", "approve"),
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "rfq_date")
+        return qs
+
+    def perform_create(self, serializer):
+        rfq = serializer.save(company=self.get_company())
+        log_action(user=self.request.user, company=self.get_company(),
+                   action="create", resource_type="supplier_rfq",
+                   object_id=rfq.pk, label=rfq.number, details={})
+
+    def perform_destroy(self, instance):
+        if instance.status != SupplierRFQ.Status.DRAFT:
+            raise ValueError("لا يمكن حذف طلب عروض بعد إرساله.")
+        return super().perform_destroy(instance)
+
+    @action(detail=True, methods=["post"])
+    def send(self, request, pk=None):
+        rfq = self.get_object()
+        if rfq.status != SupplierRFQ.Status.DRAFT:
+            return Response({"detail": "الطلب أُرسل بالفعل."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if not rfq.lines.exists():
+            return Response({"detail": "الطلب بلا بنود."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        rfq.status = SupplierRFQ.Status.SENT
+        rfq.save(update_fields=["status"])
+        return Response(self.get_serializer(rfq).data)
+
+    @action(detail=True, methods=["get"])
+    def comparison(self, request, pk=None):
+        return Response(rfq_comparison(self.get_object()))
+
+    @action(detail=True, methods=["post"])
+    def award(self, request, pk=None):
+        rfq = self.get_object()
+        quote_id = request.data.get("quote")
+        if not quote_id:
+            return Response({"detail": "حدّد العرض الفائز."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        try:
+            order = award_rfq(rfq, quote_id=quote_id, user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)},
+                            status=status.HTTP_400_BAD_REQUEST)
+        from .serializers import PurchaseOrderSerializer
+
+        return Response(PurchaseOrderSerializer(order).data,
+                        status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        rfq = self.get_object()
+        if rfq.status in (SupplierRFQ.Status.AWARDED,
+                          SupplierRFQ.Status.CANCELLED):
+            return Response({"detail": "لا يمكن إلغاء طلب بهذه الحالة."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        rfq.status = SupplierRFQ.Status.CANCELLED
+        rfq.save(update_fields=["status"])
+        return Response(self.get_serializer(rfq).data)
+
+
+class SupplierQuoteViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = SupplierQuote.objects.select_related(
+        "rfq", "supplier").prefetch_related("lines__rfq_line__product").all()
+    serializer_class = SupplierQuoteSerializer
+    permission_map = {
+        "list": ("purchasing", "view"), "retrieve": ("purchasing", "view"),
+        "create": ("purchasing", "create"), "update": ("purchasing", "edit"),
+        "partial_update": ("purchasing", "edit"),
+        "destroy": ("purchasing", "delete"),
+        "send": ("purchasing", "edit"),
+        "decline": ("purchasing", "edit"),
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_status(qs, self.request)
+        rfq = self.request.query_params.get("rfq")
+        if rfq:
+            qs = qs.filter(rfq_id=rfq)
+        supplier = self.request.query_params.get("supplier")
+        if supplier:
+            qs = qs.filter(supplier_id=supplier)
+        return qs
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company())
+
+    def perform_destroy(self, instance):
+        if instance.status not in (SupplierQuote.Status.DRAFT,
+                                   SupplierQuote.Status.SENT):
+            raise ValueError("لا يمكن حذف عرض بهذه الحالة.")
+        return super().perform_destroy(instance)
+
+    @action(detail=True, methods=["post"])
+    def send(self, request, pk=None):
+        quote = self.get_object()
+        if quote.status != SupplierQuote.Status.DRAFT:
+            return Response({"detail": "العرض أُرسل بالفعل."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        quote.status = SupplierQuote.Status.SENT
+        quote.save(update_fields=["status"])
+        return Response(self.get_serializer(quote).data)
+
+    @action(detail=True, methods=["post"])
+    def decline(self, request, pk=None):
+        quote = self.get_object()
+        if quote.status == SupplierQuote.Status.AWARDED:
+            return Response({"detail": "لا يمكن رفض عرض فائز."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        quote.status = SupplierQuote.Status.DECLINED
+        quote.save(update_fields=["status"])
+        return Response(self.get_serializer(quote).data)

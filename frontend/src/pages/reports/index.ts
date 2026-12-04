@@ -12,4 +12,4 @@ export { GeneralLedgerPage } from "./GeneralLedger";
 export { PartnerStatementPage } from "./PartnerStatement";
 export { AnalyticalExpensesPage } from "./AnalyticalExpenses";
 // أعمار الذمم الدائنة — مرآة أعمار الذمم المدينة (في Reports.tsx).
-export { ApAgingPage } from "../Reports";
+export { ApAgingPage } from "../Reports";export { default as PurchaseAnalyticsPage } from "./PurchaseAnalytics";

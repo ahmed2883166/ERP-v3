@@ -7,6 +7,8 @@ import {
   type Cheque,
   type DueCheques,
   type Partner,
+  type PurchaseInvoice,
+  type SalesInvoice,
   type TreasuryAccount,
 } from "../../api";
 import { useAuth } from "../../auth";
@@ -58,6 +60,67 @@ export default function ChequesPage() {
   const [accountId, setAccountId] = useState<number | "">("");
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [notes, setNotes] = useState("");
+  // تحصيل/صرف مع تخصيص على فواتير (الحزمة ب): الشيك قيد التحصيل + مبالغ التخصيص.
+  const [clearing, setClearing] = useState<Cheque | null>(null);
+  const [clearAllocs, setClearAllocs] = useState<Record<number, number>>({});
+
+  // فواتير مفتوحة (مرحّلة غير مسددة) لشريك الشيك قيد التحصيل.
+  const clearInvoices = useLoad<(SalesInvoice | PurchaseInvoice)[]>(
+    async () => {
+      if (!clearing) return [];
+      if (clearing.kind === "RECEIVED" && clearing.customer) {
+        const list = await apiGet<SalesInvoice[]>(
+          `/retail/invoices/?company=${companyId}&customer=${clearing.customer}&status=POSTED`,
+        );
+        return list.filter((i) => Number(i.remaining_amount ?? 0) > 0);
+      }
+      if (clearing.kind === "ISSUED" && clearing.supplier) {
+        const list = await apiGet<PurchaseInvoice[]>(
+          `/purchasing/invoices/?company=${companyId}&supplier=${clearing.supplier}&status=POSTED`,
+        );
+        return list.filter((i) => Number(i.remaining_amount ?? 0) > 0);
+      }
+      return [];
+    },
+    [clearing, companyId],
+  );
+
+  const openClear = (cheque: Cheque) => {
+    setClearing(cheque);
+    setClearAllocs({});
+    setError(null);
+    setMsg(null);
+  };
+
+  const confirmClear = async () => {
+    if (!clearing) return;
+    const allocations = Object.entries(clearAllocs)
+      .filter(([, amt]) => Number(amt) > 0)
+      .map(([invoice, amount]) => ({ invoice: Number(invoice), amount: Number(amount) }));
+    const allocatedTotal = allocations.reduce((s, a) => s + a.amount, 0);
+    const chequeAmount = Number(clearing.amount);
+    if (allocations.length > 0 && Math.abs(allocatedTotal - chequeAmount) > 0.009) {
+      setError(
+        `مجموع التخصيصات (${fmtMoney(allocatedTotal)}) يجب أن يساوي مبلغ الشيك (${fmtMoney(chequeAmount)}) — أو اترك كل الفواتير بلا تخصيص.`,
+      );
+      return;
+    }
+    if (!window.confirm(`تحصيل/صرف الشيك ${clearing.cheque_number} بمبلغ ${fmtMoney(chequeAmount)}؟ سيُرحَّل القيد فورًا.`)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await apiPost<Cheque>(`/cheques/cheques/${clearing.id}/clear/`, {
+        allocations,
+      });
+      setMsg(`تم تحصيل/صرف الشيك ${clearing.cheque_number} (قيد ${updated.journal_entry_number ?? ""}).`);
+      setClearing(null);
+      reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "تعذّر تنفيذ الإجراء.");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const cheques = useLoad<Cheque[]>(
     () => {
@@ -302,6 +365,86 @@ export default function ChequesPage() {
         </div>
       </Card>
 
+      {clearing && (
+        <Card title={`تحصيل/صرف الشيك ${clearing.cheque_number} — ${fmtMoney(clearing.amount)}`}>
+          <p className="muted">
+            {clearing.kind === "RECEIVED" ? "الشريك: " : "المورّد: "}
+            {clearing.partner_name ?? "—"} — خصّص المبلغ على فواتير مفتوحة، أو اتركها
+            كلها بلا تخصيص ليُسجَّل المبلغ دفعة شريك عامة.
+          </p>
+          {clearInvoices.loading ? (
+            <Loading />
+          ) : (clearInvoices.data ?? []).length === 0 ? (
+            <p className="muted">لا توجد فواتير مفتوحة لهذا الشريك — سيُسجَّل التحصيل بلا تخصيص.</p>
+          ) : (
+            <table className="table">
+              <thead>
+                <tr>
+                  <th></th>
+                  <th>الفاتورة</th>
+                  <th>المتبقي</th>
+                  <th>المبلغ المخصَّص</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(clearInvoices.data ?? []).map((inv) => {
+                  const remaining = Number(inv.remaining_amount ?? 0);
+                  const alloc = clearAllocs[inv.id] ?? 0;
+                  return (
+                    <tr key={inv.id}>
+                      <td>
+                        <input
+                          type="checkbox"
+                          checked={alloc > 0}
+                          onChange={(e) =>
+                            setClearAllocs((prev) => ({
+                              ...prev,
+                              [inv.id]: e.target.checked ? remaining : 0,
+                            }))
+                          }
+                        />
+                      </td>
+                      <td>{inv.number ?? inv.id}</td>
+                      <td>{fmtMoney(remaining)}</td>
+                      <td>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          max={remaining}
+                          value={alloc || ""}
+                          onChange={(e) =>
+                            setClearAllocs((prev) => ({
+                              ...prev,
+                              [inv.id]: Number(e.target.value),
+                            }))
+                          }
+                        />
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+          <p>
+            مجموع التخصيصات:{" "}
+            <strong>
+              {fmtMoney(Object.values(clearAllocs).reduce((s, v) => s + Number(v || 0), 0))}
+            </strong>{" "}
+            من {fmtMoney(clearing.amount)}
+          </p>
+          <div className="form-actions">
+            <button className="btn btn-primary" disabled={busy} onClick={() => void confirmClear()}>
+              {busy ? "جارٍ التحصيل…" : "تأكيد التحصيل/الصرف"}
+            </button>
+            <button className="btn btn-outline-secondary" onClick={() => setClearing(null)}>
+              إلغاء
+            </button>
+          </div>
+        </Card>
+      )}
+
       <Card title="سجل الشيكات">
         <ListFilters
           search={search}
@@ -391,13 +534,7 @@ export default function ChequesPage() {
                           <button
                             className="btn btn-sm btn-outline-secondary"
                             disabled={busy || !canClear}
-                            onClick={() =>
-                              runAction(
-                                c,
-                                "clear",
-                                `تحصيل/صرف الشيك ${c.cheque_number} بمبلغ ${fmtMoney(c.amount)}؟ سيُرحَّل القيد فورًا.`,
-                              )
-                            }
+                            onClick={() => openClear(c)}
                           >
                             تحصيل/صرف
                           </button>

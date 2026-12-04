@@ -59,9 +59,16 @@ import {
   SalesTaxPage,
   SocialInsurancePage,
   TrialBalanceComparisonPage,
+  PurchaseAnalyticsPage,
 } from "./pages/reports";
 import SetupPage from "./pages/Setup";
 import StockPage from "./pages/Stock";
+import PriceListsPage from "./pages/PriceLists";
+import DeliveryNotesPage from "./pages/DeliveryNotes";
+import StockCountsPage from "./pages/StockCounts";
+import StockMovementsPage from "./pages/StockMovements";
+import BatchesPage from "./pages/Batches";
+import RFQsPage from "./pages/RFQs";
 import {
   ContractsPage,
   MenuItemsPage,
@@ -372,10 +379,17 @@ export default function App() {
                 <Route path="/retail/receipts" element={<CustomerReceiptsPage />} />
                 <Route path="/retail/transfers" element={<TransfersPage />} />
                 <Route path="/retail/adjustments" element={<AdjustmentsPage />} />
+                <Route path="/retail/delivery-notes" element={<DeliveryNotesPage />} />
+                <Route path="/retail/stock-counts" element={<StockCountsPage />} />
+                <Route path="/retail/stock-movements" element={<StockMovementsPage />} />
+                <Route path="/retail/batches" element={<BatchesPage />} />
+                <Route path="/price-lists" element={<PriceListsPage />} />
                 <Route path="/purchasing/orders" element={<PurchaseOrdersPage />} />
                 <Route path="/purchasing/invoices" element={<PurchaseInvoicesPage />} />
                 <Route path="/purchasing/returns" element={<PurchaseReturnsPage />} />
                 <Route path="/purchasing/payments" element={<SupplierPaymentsPage />} />
+                <Route path="/purchasing/rfqs" element={<RFQsPage />} />
+                <Route path="/reports/purchase-analytics" element={<PurchaseAnalyticsPage />} />
                 <Route path="/reports/income-statement" element={<IncomeStatementPage />} />
                 <Route path="/reports/balance-sheet" element={<BalanceSheetPage />} />
                 <Route path="/reports/ar-aging" element={<ArAgingPage />} />

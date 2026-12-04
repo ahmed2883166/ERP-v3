@@ -30,15 +30,16 @@ class SetupFlowTests(TestCase):
         fy = FiscalYear.objects.get(company=company)
         self.assertEqual(fy.periods.count(), 12)
 
-        # دليل الحسابات الافتراضي (42 حسابًا — 17 + 6 حسابات مرتبات من المرحلة 3
+        # دليل الحسابات الافتراضي (43 حسابًا — 17 + 6 حسابات مرتبات من المرحلة 3
         # + 4 حسابات مقاولات من المرحلة 4: 1310/2300/4300/6300
         # + 5 حسابات أصول ثابتة من المرحلة 5: 1400/1410/6400/4210/6401
         # + 2 حسابا قطاع طبي من المرحلة 6: 1120/4310
         # + 2 حسابا العهد والاستحقاق: 1160/2120
         # + 1 حساب الأرباح المرحلة من قيود الإقفال: 3200
         # + 1 حساب احتياطي إعادة التقييم من مرحلة الطباعة/العناصر الصغيرة: 3210
-        # + 4 حسابات الحزمة أ (المحاسبة): 1140/2130 خصم منبع، 4710/5710 فروق عملة)
-        self.assertEqual(ChartOfAccount.objects.filter(company=company).count(), 42)
+        # + 4 حسابات الحزمة أ (المحاسبة): 1140/2130 خصم منبع، 4710/5710 فروق عملة
+        # + 1 حساب الحزمة ب (التجارة والمخزون): 1210 بضاعة مسلّمة لم تُفوتر)
+        self.assertEqual(ChartOfAccount.objects.filter(company=company).count(), 43)
 
         # موديولات النواة مفعّلة
         core_codes = set(
@@ -129,3 +130,17 @@ class SetupFlowTests(TestCase):
             "activities": [],
         }, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_setup_refuses_second_company_with_new_admin(self):
+        """إغلاق ثغرة الإعداد: لا شركة ثانية بمدير جديد متى وُجدت شركة."""
+        from retail.tests import make_company
+
+        make_company()
+        client = APIClient()
+        resp = client.post("/api/setup/", {
+            "company": {"name": "شركة ثانية", "currency_code": "EGP"},
+            "admin": {"username": "admin2", "password": "pass1234"},
+            "activities": [],
+        }, format="json")
+        self.assertEqual(resp.status_code, 403, resp.content)
+        self.assertEqual(Company.objects.count(), 1)

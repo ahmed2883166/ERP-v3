@@ -13,6 +13,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import {
   emptyPricedLine,
   linesSummary,
+  PriceListSelect,
   PricedLinesEditor,
   statusAr,
   today,
@@ -38,6 +39,7 @@ export default function QuotationsPage() {
   const [branch, setBranch] = useState("");
   const [quotationDate, setQuotationDate] = useState(today());
   const [validUntil, setValidUntil] = useState("");
+  const [priceList, setPriceList] = useState("");
   const [lines, setLines] = useState<PricedLineDraft[]>([emptyPricedLine()]);
 
   const quotations = useLoad<Quotation[]>(
@@ -70,6 +72,7 @@ export default function QuotationsPage() {
         customer: Number(customer),
         quotation_date: quotationDate,
         valid_until: validUntil || null,
+        price_list: priceList ? Number(priceList) : null,
         lines: valid.map((l) => ({
           product: Number(l.product),
           quantity: l.quantity,
@@ -120,6 +123,10 @@ export default function QuotationsPage() {
               <label className="field">
                 <span>صالح حتى</span>
                 <input type="date" value={validUntil} onChange={(e) => setValidUntil(e.target.value)} />
+              </label>
+              <label className="field">
+                <span>قائمة الأسعار (اختياري)</span>
+                <PriceListSelect companyId={companyId} kind="SALE" value={priceList} onChange={setPriceList} />
               </label>
             </div>
             <h3 className="sub-title">البنود</h3>

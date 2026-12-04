@@ -4,6 +4,7 @@ import {
   apiPost,
   companyIdOf,
   fmtMoney,
+  type PurchaseInvoice,
   type SupplierPayment,
 } from "../api";
 import { useAuth } from "../auth";
@@ -30,6 +31,35 @@ export default function SupplierPaymentsPage() {
   const [notes, setNotes] = useState("");
   const [outstanding, setOutstanding] = useState<number | null>(null);
   const [outstandingError, setOutstandingError] = useState<string | null>(null);
+  // سداد مجموعة فواتير (الحزمة ب): تخصيص مخزَّن على فواتير محددة.
+  const [allocations, setAllocations] = useState<Record<number, number>>({});
+
+  const openInvoices = useLoad<PurchaseInvoice[]>(
+    () =>
+      supplier
+        ? apiGet<PurchaseInvoice[]>(
+            `/purchasing/invoices/?company=${companyId}&supplier=${supplier}&status=POSTED`,
+          )
+        : Promise.resolve([] as PurchaseInvoice[]),
+    [companyId, supplier],
+  );
+  const openList = (openInvoices.data ?? []).filter(
+    (inv) => Number(inv.remaining_amount ?? 0) > 0,
+  );
+  const allocatedTotal = Object.values(allocations).reduce((s, v) => s + (v || 0), 0);
+  const hasAllocations = Object.keys(allocations).length > 0;
+
+  const toggleInvoice = (inv: PurchaseInvoice, checked: boolean) => {
+    setAllocations((prev) => {
+      const next = { ...prev };
+      if (checked) {
+        next[inv.id] = Number(inv.remaining_amount ?? 0);
+      } else {
+        delete next[inv.id];
+      }
+      return next;
+    });
+  };
 
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
@@ -86,6 +116,11 @@ export default function SupplierPaymentsPage() {
     if (!treasuryAccount) return setFormError("اختر حساب الخزينة / البنك.");
     if (!(amountNum > 0)) return setFormError("أدخل مبلغًا صحيحًا أكبر من صفر.");
     if (exceeds) return setFormError(`المبلغ أكبر من المستحق على المورد (${fmtMoney(outstanding ?? 0)}).`);
+    if (hasAllocations && amountNum !== allocatedTotal) {
+      return setFormError(
+        `مبلغ الدفعة (${amountNum}) يجب أن يساوي مجموع التخصيصات (${allocatedTotal}).`,
+      );
+    }
     setFormError(null);
     setSaving(true);
     try {
@@ -97,9 +132,16 @@ export default function SupplierPaymentsPage() {
         payment_date: paymentDate,
         amount: amountNum,
         notes: notes || undefined,
+        allocations_input: hasAllocations
+          ? Object.entries(allocations).map(([invoice, amt]) => ({
+              invoice: Number(invoice),
+              amount: amt,
+            }))
+          : undefined,
       });
       setAmount("");
       setNotes("");
+      setAllocations({});
       setOutstanding(null);
       payments.setData(await apiGet<SupplierPayment[]>(listUrl()));
     } catch (err) {
@@ -172,6 +214,80 @@ export default function SupplierPaymentsPage() {
                 )}
               </div>
             )}
+            {supplier && (
+              <>
+                <h3 className="sub-title">سداد فواتير محددة (اختياري — تخصيص مخزَّن)</h3>
+                {openInvoices.loading ? (
+                  <Loading />
+                ) : openList.length === 0 ? (
+                  <p className="muted">لا توجد فواتير شراء مرحّلة مفتوحة لهذا المورّد.</p>
+                ) : (
+                  <div className="table-wrap">
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th></th>
+                          <th>الفاتورة</th>
+                          <th>التاريخ</th>
+                          <th>الإجمالي</th>
+                          <th>المتبقي</th>
+                          <th>المبلغ المخصص</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {openList.map((inv) => {
+                          const checked = inv.id in allocations;
+                          return (
+                            <tr key={inv.id}>
+                              <td>
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => toggleInvoice(inv, e.target.checked)}
+                                />
+                              </td>
+                              <td>{inv.number ?? inv.id}</td>
+                              <td>{inv.invoice_date}</td>
+                              <td>{fmtMoney(inv.total)}</td>
+                              <td>{fmtMoney(Number(inv.remaining_amount ?? 0))}</td>
+                              <td>
+                                {checked && (
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    max={Number(inv.remaining_amount ?? 0)}
+                                    value={allocations[inv.id] ?? ""}
+                                    onChange={(e) =>
+                                      setAllocations((prev) => ({
+                                        ...prev,
+                                        [inv.id]: Number(e.target.value),
+                                      }))
+                                    }
+                                  />
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                {hasAllocations && (
+                  <p>
+                    مجموع التخصيصات: <strong>{fmtMoney(allocatedTotal)}</strong>{" "}
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setAmount(String(allocatedTotal))}
+                    >
+                      تعبئة المبلغ من التخصيصات
+                    </button>
+                  </p>
+                )}
+              </>
+            )}
             <ErrorBox message={formError} />
             <div className="form-actions">
               <button className="btn btn-primary" type="submit" disabled={saving || exceeds}>
@@ -210,7 +326,7 @@ export default function SupplierPaymentsPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>المورد</th><th>حساب الخزينة</th><th>المبلغ</th><th>ملاحظات</th>
+                  <th>الرقم</th><th>التاريخ</th><th>المورد</th><th>حساب الخزينة</th><th>المبلغ</th><th>الفواتير المسددة</th><th>ملاحظات</th>
                 </tr>
               </thead>
               <tbody>
@@ -221,6 +337,13 @@ export default function SupplierPaymentsPage() {
                     <td>{p.supplier_name ?? "—"}</td>
                     <td>{p.treasury_name ?? "—"}</td>
                     <td>{fmtMoney(p.amount)}</td>
+                    <td>
+                      {(p.allocations ?? []).length > 0
+                        ? (p.allocations ?? [])
+                            .map((a) => `${a.invoice_number ?? a.invoice}: ${fmtMoney(a.amount)}`)
+                            .join("، ")
+                        : "—"}
+                    </td>
                     <td>{p.notes ?? "—"}</td>
                   </tr>
                 ))}

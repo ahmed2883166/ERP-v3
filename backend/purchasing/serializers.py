@@ -6,10 +6,22 @@ from rest_framework import serializers
 from core.services import next_number
 
 from .models import (
-    PurchaseInvoice, PurchaseInvoiceLine, PurchaseOrder, PurchaseOrderLine,
-    PurchaseReturn, PurchaseReturnLine, SupplierPayment,
+    PaymentAllocation, PurchaseInvoice, PurchaseInvoiceLine, PurchaseOrder,
+    PurchaseOrderLine, PurchaseReturn, PurchaseReturnLine, SupplierPayment,
+    SupplierQuote, SupplierQuoteLine, SupplierRFQ, SupplierRFQLine,
 )
 from .services import purchase_invoice_payment_for
+
+
+def _purchase_price_from_list(company, supplier, price_list, product, on_date):
+    """سعر بند أمر شراء من قائمة أسعار الشراء (صريحة → قائمة
+    المورّد → الافتراضية)، وإلا سعر شراء المنتج."""
+    from price_lists.services import resolve_price
+
+    price = resolve_price(
+        company=company, kind="PURCHASE", product=product,
+        price_list=price_list, partner=supplier, on_date=on_date)
+    return price if price is not None else product.purchase_price
 
 
 class PurchaseOrderLineSerializer(serializers.ModelSerializer):
@@ -20,6 +32,8 @@ class PurchaseOrderLineSerializer(serializers.ModelSerializer):
         fields = ["id", "product", "product_name", "quantity",
                   "received_quantity", "unit_cost", "tax_rate", "line_total"]
         read_only_fields = ["received_quantity", "line_total"]
+        # التكلفة اختيارية: تُحلّ من قائمة أسعار الشراء عند الإنشاء.
+        extra_kwargs = {"unit_cost": {"required": False}}
 
 
 class PurchaseOrderSerializer(serializers.ModelSerializer):
@@ -32,9 +46,9 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
         fields = ["id", "company", "branch", "branch_name", "supplier",
                   "supplier_name", "number", "order_date", "status",
                   "subtotal", "tax_total", "total", "notes", "lines",
-                  "created_at"]
+                  "created_at", "price_list", "rfq"]
         read_only_fields = ["company", "number", "status", "subtotal", "tax_total",
-                            "total", "created_at"]
+                            "total", "created_at", "rfq"]
 
     def create(self, validated_data):
         from .services import compute_totals
@@ -43,9 +57,16 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
         validated_data["number"] = next_number(
             validated_data["company"], "purchase_order_counter", "PO")
         order = PurchaseOrder.objects.create(**validated_data)
-        lines = [PurchaseOrderLine(order=order, **d) for d in lines_data]
-        for line in lines:
+        lines = []
+        for d in lines_data:
+            product = d["product"]
+            if d.get("unit_cost") is None:
+                d["unit_cost"] = _purchase_price_from_list(
+                    order.company, order.supplier, order.price_list,
+                    product, order.order_date)
+            line = PurchaseOrderLine(order=order, **d)
             line.save()
+            lines.append(line)
         totals = compute_totals(lines)
         order.subtotal = totals["subtotal"]
         order.tax_total = totals["tax_total"]
@@ -62,9 +83,16 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
             setattr(instance, attr, value)
         if lines_data is not None:
             instance.lines.all().delete()
-            lines = [PurchaseOrderLine(order=instance, **d) for d in lines_data]
-            for line in lines:
+            lines = []
+            for d in lines_data:
+                product = d["product"]
+                if d.get("unit_cost") is None:
+                    d["unit_cost"] = _purchase_price_from_list(
+                        instance.company, instance.supplier,
+                        instance.price_list, product, instance.order_date)
+                line = PurchaseOrderLine(order=instance, **d)
                 line.save()
+                lines.append(line)
         from .services import compute_totals
 
         totals = compute_totals(instance.lines.all())
@@ -81,7 +109,8 @@ class PurchaseInvoiceLineSerializer(serializers.ModelSerializer):
     class Meta:
         model = PurchaseInvoiceLine
         fields = ["id", "product", "product_name", "purchase_order_line",
-                  "quantity", "unit_cost", "tax_rate", "line_total"]
+                  "quantity", "unit_cost", "tax_rate", "line_total",
+                  "batch_number", "expiry_date", "serial_numbers"]
         read_only_fields = ["line_total"]
 
 
@@ -106,7 +135,7 @@ class PurchaseInvoiceSerializer(serializers.ModelSerializer):
                   "subtotal_fc", "tax_total_fc", "total_fc",
                   "wht_rate", "wht_amount", "wht_amount_fc",
                   "journal_entry", "journal_number", "asset",
-                  "notes", "lines", "created_at",
+                  "notes", "lines", "created_at", "price_list",
                   "payment_status", "paid_amount", "remaining_amount"]
         read_only_fields = ["company", "number", "status", "subtotal", "tax_total",
                             "total", "subtotal_fc", "tax_total_fc", "total_fc",
@@ -208,7 +237,7 @@ class PurchaseReturnLineSerializer(serializers.ModelSerializer):
         model = PurchaseReturnLine
         fields = ["id", "product", "product_name", "invoice_line",
                   "quantity", "unit_cost", "tax_rate", "line_total",
-                  "removed_cost"]
+                  "removed_cost", "batch", "serial_numbers"]
         read_only_fields = ["line_total", "removed_cost"]
 
 
@@ -269,16 +298,144 @@ class PurchaseReturnSerializer(serializers.ModelSerializer):
         return instance
 
 
+class PaymentAllocationSerializer(serializers.ModelSerializer):
+    invoice_number = serializers.CharField(
+        source="invoice.number", read_only=True)
+
+    class Meta:
+        model = PaymentAllocation
+        fields = ["id", "payment", "invoice", "invoice_number", "amount"]
+        read_only_fields = ["payment"]
+
+
 class SupplierPaymentSerializer(serializers.ModelSerializer):
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     treasury_name = serializers.CharField(
         source="treasury_account.name", read_only=True)
+    # التخصيصات المخزَّنة على فواتير محددة (الحزمة ب) — تُقرأ هنا،
+    # وتُكتب كقائمة [{invoice, amount}] عند الإنشاء.
+    allocations = PaymentAllocationSerializer(many=True, read_only=True)
+    allocations_input = serializers.ListField(
+        child=serializers.DictField(), write_only=True, required=False,
+    )
 
     class Meta:
         model = SupplierPayment
         fields = ["id", "company", "branch", "branch_name", "supplier",
                   "supplier_name", "treasury_account", "treasury_name",
                   "treasury_transaction", "number", "payment_date",
-                  "amount", "notes", "created_at"]
+                  "amount", "notes", "created_at",
+                  "allocations", "allocations_input"]
         read_only_fields = ["company", "number", "treasury_transaction", "created_at"]
+
+
+# ---------------------------------------------------------------------------
+# الحزمة (ب): طلبات عروض أسعار الموردين (RFQ)
+# ---------------------------------------------------------------------------
+
+class SupplierRFQLineSerializer(serializers.ModelSerializer):
+    product_name = serializers.CharField(source="product.name", read_only=True)
+
+    class Meta:
+        model = SupplierRFQLine
+        fields = ["id", "rfq", "product", "product_name", "quantity", "notes"]
+        read_only_fields = ["rfq"]
+
+
+class SupplierRFQSerializer(serializers.ModelSerializer):
+    lines = SupplierRFQLineSerializer(many=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    quotes_count = serializers.IntegerField(
+        source="quotes.count", read_only=True)
+
+    class Meta:
+        model = SupplierRFQ
+        fields = ["id", "company", "branch", "branch_name", "number",
+                  "rfq_date", "status", "notes", "lines", "quotes_count",
+                  "created_at"]
+        read_only_fields = ["company", "number", "status", "created_at"]
+
+    def create(self, validated_data):
+        lines_data = validated_data.pop("lines", [])
+        if not lines_data:
+            raise serializers.ValidationError("الطلب يحتاج بندًا واحدًا على الأقل.")
+        validated_data["number"] = next_number(
+            validated_data["company"], "rfq_counter", "RFQ")
+        rfq = SupplierRFQ.objects.create(**validated_data)
+        for d in lines_data:
+            SupplierRFQLine.objects.create(rfq=rfq, **d)
+        return rfq
+
+    def update(self, instance, validated_data):
+        if instance.status != SupplierRFQ.Status.DRAFT:
+            raise serializers.ValidationError(
+                "لا يمكن تعديل طلب عروض بعد إرساله.")
+        lines_data = validated_data.pop("lines", None)
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+        if lines_data is not None:
+            instance.lines.all().delete()
+            for d in lines_data:
+                SupplierRFQLine.objects.create(rfq=instance, **d)
+        instance.save()
+        return instance
+
+
+class SupplierQuoteLineSerializer(serializers.ModelSerializer):
+    rfq_line_product = serializers.CharField(
+        source="rfq_line.product.name", read_only=True)
+    line_total = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SupplierQuoteLine
+        fields = ["id", "quote", "rfq_line", "rfq_line_product",
+                  "unit_price", "line_total"]
+        read_only_fields = ["quote"]
+
+    def get_line_total(self, obj):
+        return str((obj.unit_price * obj.rfq_line.quantity).quantize(Decimal("0.01")))
+
+
+class SupplierQuoteSerializer(serializers.ModelSerializer):
+    lines = SupplierQuoteLineSerializer(many=True)
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+    rfq_number = serializers.CharField(source="rfq.number", read_only=True)
+    total = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SupplierQuote
+        fields = ["id", "company", "rfq", "rfq_number", "supplier",
+                  "supplier_name", "status", "delivery_days", "valid_until",
+                  "notes", "lines", "total", "created_at"]
+        read_only_fields = ["company", "created_at"]
+
+    def get_total(self, obj):
+        total = sum(
+            (l.unit_price * l.rfq_line.quantity for l in obj.lines.all()),
+            Decimal("0"))
+        return str(total.quantize(Decimal("0.01")))
+
+    def create(self, validated_data):
+        lines_data = validated_data.pop("lines", [])
+        if not lines_data:
+            raise serializers.ValidationError("العرض يحتاج بندًا واحدًا على الأقل.")
+        quote = SupplierQuote.objects.create(**validated_data)
+        for d in lines_data:
+            SupplierQuoteLine.objects.create(quote=quote, **d)
+        return quote
+
+    def update(self, instance, validated_data):
+        if instance.status not in (SupplierQuote.Status.DRAFT,
+                                   SupplierQuote.Status.SENT):
+            raise serializers.ValidationError(
+                "لا يمكن تعديل عرض بهذه الحالة.")
+        lines_data = validated_data.pop("lines", None)
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+        if lines_data is not None:
+            instance.lines.all().delete()
+            for d in lines_data:
+                SupplierQuoteLine.objects.create(quote=instance, **d)
+        instance.save()
+        return instance

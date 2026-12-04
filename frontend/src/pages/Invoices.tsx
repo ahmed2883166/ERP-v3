@@ -10,11 +10,14 @@ import {
   type Invoice,
   type Partner,
   type PaymentTerm,
+  type PriceList,
   type Product,
+  type ProductBatch,
   type TreasuryAccount,
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
+import { AttachmentsCard } from "../components/Attachments";
 import { Card, ErrorBox, Loading, PageHeader, PaymentStatusBadge, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { PrintPreview } from "../components/PrintPreview";
@@ -23,6 +26,8 @@ interface DraftLine {
   product: string;
   quantity: number;
   price: number;
+  batch: string;
+  serial_numbers: string;
 }
 
 const PAYMENT_METHODS = [
@@ -82,7 +87,11 @@ export default function InvoicesPage() {
   const [treasuryAccount, setTreasuryAccount] = useState("");
   const [currency, setCurrency] = useState("");
   const [whtRate, setWhtRate] = useState("");
-  const [lines, setLines] = useState<DraftLine[]>([{ product: "", quantity: 1, price: 0 }]);
+  // قائمة أسعار (الحزمة ب): السعر يُحلّ منها عند اختيار المنتج.
+  const [priceList, setPriceList] = useState("");
+  const [lines, setLines] = useState<DraftLine[]>([
+    { product: "", quantity: 1, price: 0, batch: "", serial_numbers: "" },
+  ]);
 
   // رابط القائمة مع فلاتر البحث/الحالة/التاريخ — في وضع «بانتظار اعتمادي» لا يُرسَل ?status=.
   const listUrl = () => {
@@ -129,6 +138,14 @@ export default function InvoicesPage() {
     () => apiGet<PaymentTerm[]>(`/partners/payment-terms/?company=${companyId}`),
     [companyId],
   );
+  const priceLists = useLoad<PriceList[]>(
+    () => apiGet<PriceList[]>(`/price_lists/price-lists/?company=${companyId}&kind=SALE`),
+    [companyId],
+  );
+  const batches = useLoad<ProductBatch[]>(
+    () => apiGet<ProductBatch[]>(`/retail/batches/?company=${companyId}`),
+    [companyId],
+  );
   const selectedCustomer = (customers.data ?? []).find(
     (c) => String(c.id) === customer,
   );
@@ -141,9 +158,22 @@ export default function InvoicesPage() {
   const setLine = (i: number, patch: Partial<DraftLine>) =>
     setLines((prev) => prev.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
 
-  const pickProduct = (i: number, productId: string) => {
+  const pickProduct = async (i: number, productId: string) => {
     const p = (products.data ?? []).find((x) => String(x.id) === productId);
-    setLine(i, { product: productId, price: p ? Number(p.sale_price) : 0 });
+    let price = p ? Number(p.sale_price) : 0;
+    if (productId && priceList) {
+      try {
+        const resolved = await apiGet<{ price?: string }>(
+          `/price_lists/price-lists/resolve/?kind=SALE&product=${productId}` +
+            `&price_list=${priceList}` +
+            (customer ? `&partner=${customer}&partner_kind=customer` : ""),
+        );
+        if (resolved.price != null) price = Number(resolved.price);
+      } catch {
+        // يبقى سعر المنتج الافتراضي عند فشل الحلّ.
+      }
+    }
+    setLine(i, { product: productId, price, batch: "", serial_numbers: "" });
   };
 
   const submit = async (e: FormEvent) => {
@@ -165,13 +195,19 @@ export default function InvoicesPage() {
         treasury_account: treasuryAccount ? Number(treasuryAccount) : null,
         currency: currency ? Number(currency) : null,
         wht_rate: whtRate ? Number(whtRate) : 0,
+        price_list: priceList ? Number(priceList) : null,
         lines: validLines.map((l) => ({
           product: Number(l.product),
           quantity: l.quantity,
           price: l.price,
+          batch: l.batch ? Number(l.batch) : null,
+          serial_numbers: l.serial_numbers
+            .split(/[\s,]+/)
+            .map((s) => s.trim())
+            .filter(Boolean),
         })),
       });
-      setLines([{ product: "", quantity: 1, price: 0 }]);
+      setLines([{ product: "", quantity: 1, price: 0, batch: "", serial_numbers: "" }]);
       setCurrency("");
       setWhtRate("");
       await refresh();
@@ -349,6 +385,19 @@ export default function InvoicesPage() {
               </div>
             )}
             <label className="field">
+              <span>قائمة الأسعار (اختياري)</span>
+              <select value={priceList} onChange={(e) => setPriceList(e.target.value)}>
+                <option value="">— سعر المنتج الافتراضي —</option>
+                {(priceLists.data ?? []).map((pl) => (
+                  <option key={pl.id} value={String(pl.id)}>
+                    {pl.name}
+                    {pl.is_default ? " (افتراضية)" : ""}
+                    {pl.target_display ? ` — ${pl.target_display}` : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
               <span>حساب الخزينة / البنك</span>
               <select value={treasuryAccount} onChange={(e) => setTreasuryAccount(e.target.value)}>
                 <option value="">— اختر الحساب —</option>
@@ -362,7 +411,9 @@ export default function InvoicesPage() {
           </div>
 
           <h3 className="sub-title">البنود</h3>
-          {lines.map((l, i) => (
+          {lines.map((l, i) => {
+            const product = (products.data ?? []).find((p) => String(p.id) === l.product);
+            return (
             <div key={i} className="line-row">
               <select value={l.product} onChange={(e) => pickProduct(i, e.target.value)}>
                 <option value="">— اختر المنتج —</option>
@@ -388,6 +439,25 @@ export default function InvoicesPage() {
                 value={l.price}
                 onChange={(e) => setLine(i, { price: Number(e.target.value) })}
               />
+              {product?.tracking_mode === "BATCH" && (
+                <select value={l.batch} onChange={(e) => setLine(i, { batch: e.target.value })}>
+                  <option value="">— التشغيلة —</option>
+                  {(batches.data ?? [])
+                    .filter((b) => String(b.product) === l.product && Number(b.quantity) > 0 && !b.is_expired)
+                    .map((b) => (
+                      <option key={b.id} value={String(b.id)}>
+                        {b.batch_number} — {b.quantity} (تنتهي {b.expiry_date ?? "—"})
+                      </option>
+                    ))}
+                </select>
+              )}
+              {product?.tracking_mode === "SERIAL" && (
+                <input
+                  placeholder="أرقام السيريال مفصولة بفاصلة"
+                  value={l.serial_numbers}
+                  onChange={(e) => setLine(i, { serial_numbers: e.target.value })}
+                />
+              )}
               <span className="line-total">{fmtMoney(l.quantity * l.price)}</span>
               <button
                 type="button"
@@ -398,11 +468,12 @@ export default function InvoicesPage() {
                 حذف
               </button>
             </div>
-          ))}
+            );
+          })}
           <button
             type="button"
             className="btn btn-outline-secondary"
-            onClick={() => setLines((prev) => [...prev, { product: "", quantity: 1, price: 0 }])}
+            onClick={() => setLines((prev) => [...prev, { product: "", quantity: 1, price: 0, batch: "", serial_numbers: "" }])}
           >
             + إضافة سطر
           </button>
@@ -666,6 +737,7 @@ export default function InvoicesPage() {
                                 ))}
                               </ul>
                             )}
+                            <AttachmentsCard model="retail.salesinvoice" objectId={inv.id} />
                           </div>
                         </td>
                       </tr>

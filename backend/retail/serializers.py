@@ -7,13 +7,26 @@ from rest_framework import serializers
 from core.models import Company
 
 from .models import (
-    Category, CustomerReceipt, PosSession, Product, SalesInvoice,
-    SalesInvoiceLine, SalesOrder, SalesOrderLine, SalesPayment, SalesQuotation,
-    SalesQuotationLine, SalesReturn, SalesReturnLine, Stock, StockAdjustment,
-    StockAdjustmentLine, StockCostLayer, StockMovement, StockTransfer,
-    StockTransferLine,
+    Category, CustomerReceipt, DeliveryNote, DeliveryNoteLine,
+    InvoiceLineSerial, PosSession, Product, ProductBatch, ProductSerial,
+    ReceiptAllocation, SalesInvoice, SalesInvoiceLine, SalesOrder,
+    SalesOrderLine, SalesPayment, SalesQuotation, SalesQuotationLine,
+    SalesReturn, SalesReturnLine, Stock, StockAdjustment, StockAdjustmentLine,
+    StockCostLayer, StockCountLine, StockCountSession, StockMovement,
+    StockTransfer, StockTransferLine,
 )
 from .services import compute_invoice_totals, sales_invoice_payment_for
+
+
+def _price_from_list(company, customer, price_list, product, on_date):
+    """سعر بند من قائمة الأسعار (صريحة → قائمة العميل → الافتراضية)،
+    وإلا سعر بيع المنتج — السعر الصريح في البند يلغيها دائمًا."""
+    from price_lists.services import resolve_price
+
+    price = resolve_price(
+        company=company, kind="SALE", product=product,
+        price_list=price_list, partner=customer, on_date=on_date)
+    return price if price is not None else product.sale_price
 
 
 class CategorySerializer(serializers.ModelSerializer):
@@ -32,6 +45,7 @@ class ProductSerializer(serializers.ModelSerializer):
             "id", "company", "category", "category_name", "name", "sku", "barcode",
             "unit", "purchase_price", "sale_price", "tax_rate",
             "cost_method", "standard_cost", "reorder_level", "is_active",
+            "tracking_mode",
         ]
         read_only_fields = ["company"]
 
@@ -82,15 +96,23 @@ class SalesInvoiceLineSerializer(serializers.ModelSerializer):
     price = serializers.DecimalField(
         max_digits=14, decimal_places=2, write_only=True, required=False
     )
+    # أرقام السيريال المباعة في البند (لمنتج متتبع بالسيريال) — تُقرأ
+    # من سطور InvoiceLineSerial، وتُكتب عند إنشاء الفاتورة.
+    serial_numbers = serializers.ListField(
+        child=serializers.CharField(max_length=128),
+        required=False, allow_empty=True,
+    )
 
     class Meta:
         model = SalesInvoiceLine
         fields = [
             "id", "product", "product_name", "quantity",
             "unit_price", "price", "tax_rate", "discount_amount", "line_total",
-            "unit_cost", "cogs_amount",
+            "unit_cost", "cogs_amount", "delivered_quantity", "delivered_cogs",
+            "batch", "serial_numbers",
         ]
-        read_only_fields = ["line_total", "unit_cost", "cogs_amount"]
+        read_only_fields = ["line_total", "unit_cost", "cogs_amount",
+                            "delivered_quantity", "delivered_cogs"]
         extra_kwargs = {"unit_price": {"required": False}}
 
     def to_internal_value(self, data):
@@ -98,6 +120,14 @@ class SalesInvoiceLineSerializer(serializers.ModelSerializer):
         if "price" in data and "unit_price" not in data:
             data["unit_price"] = data.pop("price")
         return super().to_internal_value(data)
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data["serial_numbers"] = [
+            row.serial.serial_number
+            for row in instance.serials.select_related("serial").all()
+        ]
+        return data
 
 
 class SalesPaymentSerializer(serializers.ModelSerializer):
@@ -140,6 +170,7 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
             "payments", "created_at", "rejection_reason", "approved_by",
             "approved_by_name", "approved_at", "created_by", "created_by_name",
             "payment_status", "paid_amount", "remaining_amount",
+            "price_list",
         ]
         read_only_fields = [
             "company", "number", "status", "subtotal", "tax_total", "total",
@@ -230,14 +261,27 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
                 invoice.discount_total_fc = Decimal(str(discount_input))
             for line_data in lines_data:
                 product = line_data["product"]
-                SalesInvoiceLine.objects.create(
+                serial_numbers = line_data.pop("serial_numbers", None)
+                line = SalesInvoiceLine.objects.create(
                     invoice=invoice,
                     product=product,
                     quantity=line_data["quantity"],
-                    unit_price=line_data.get("unit_price") or product.sale_price,
+                    unit_price=line_data.get("unit_price") or _price_from_list(
+                        company, invoice.customer, invoice.price_list,
+                        product, invoice.invoice_date),
                     tax_rate=line_data.get("tax_rate", product.tax_rate),
                     discount_amount=line_data.get("discount_amount") or Decimal("0"),
+                    batch=line_data.get("batch"),
                 )
+                if serial_numbers:
+                    from .tracking import validate_serials_for_sale
+
+                    rows = validate_serials_for_sale(
+                        company=company, branch=invoice.branch,
+                        product=product, serial_numbers=serial_numbers)
+                    for row in rows:
+                        InvoiceLineSerial.objects.create(
+                            invoice_line=line, serial=row)
             for pay_data in payments_data:
                 SalesPayment.objects.create(invoice=invoice, **pay_data)
             if auto_discount:
@@ -288,14 +332,27 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
                 instance.lines.all().delete()
                 for line_data in lines_data:
                     product = line_data["product"]
-                    SalesInvoiceLine.objects.create(
+                    serial_numbers = line_data.pop("serial_numbers", None)
+                    line = SalesInvoiceLine.objects.create(
                         invoice=instance,
                         product=product,
                         quantity=line_data["quantity"],
-                        unit_price=line_data.get("unit_price") or product.sale_price,
+                        unit_price=line_data.get("unit_price") or _price_from_list(
+                            instance.company, instance.customer,
+                            instance.price_list, product, instance.invoice_date),
                         tax_rate=line_data.get("tax_rate", product.tax_rate),
                         discount_amount=line_data.get("discount_amount") or Decimal("0"),
+                        batch=line_data.get("batch"),
                     )
+                    if serial_numbers:
+                        from .tracking import validate_serials_for_sale
+
+                        rows = validate_serials_for_sale(
+                            company=instance.company, branch=instance.branch,
+                            product=product, serial_numbers=serial_numbers)
+                        for row in rows:
+                            InvoiceLineSerial.objects.create(
+                                invoice_line=line, serial=row)
             if payments_data is not None:
                 instance.payments.all().delete()
                 for pay_data in payments_data:
@@ -332,7 +389,7 @@ class SalesQuotationSerializer(serializers.ModelSerializer):
             "id", "company", "branch", "branch_name", "customer", "customer_name",
             "number", "quotation_date", "valid_until", "status",
             "subtotal", "discount_total", "tax_total", "total", "notes",
-            "lines", "created_at",
+            "lines", "created_at", "price_list",
         ]
         read_only_fields = [
             "company", "number", "status", "subtotal", "tax_total", "total", "created_at",
@@ -354,7 +411,9 @@ class SalesQuotationSerializer(serializers.ModelSerializer):
                 SalesQuotationLine.objects.create(
                     quotation=quotation, product=product,
                     quantity=line_data["quantity"],
-                    unit_price=line_data.get("unit_price") or product.sale_price,
+                    unit_price=line_data.get("unit_price") or _price_from_list(
+                        company, quotation.customer, quotation.price_list,
+                        product, quotation.quotation_date),
                     tax_rate=line_data.get("tax_rate", product.tax_rate),
                     discount_amount=line_data.get("discount_amount") or Decimal("0"),
                 )
@@ -380,7 +439,9 @@ class SalesQuotationSerializer(serializers.ModelSerializer):
                     SalesQuotationLine.objects.create(
                         quotation=instance, product=product,
                         quantity=line_data["quantity"],
-                        unit_price=line_data.get("unit_price") or product.sale_price,
+                        unit_price=line_data.get("unit_price") or _price_from_list(
+                            instance.company, instance.customer,
+                            instance.price_list, product, instance.quotation_date),
                         tax_rate=line_data.get("tax_rate", product.tax_rate),
                         discount_amount=line_data.get("discount_amount") or Decimal("0"),
                     )
@@ -396,9 +457,13 @@ class SalesOrderLineSerializer(serializers.ModelSerializer):
         model = SalesOrderLine
         fields = [
             "id", "product", "product_name", "quantity", "invoiced_quantity",
+            "delivered_quantity", "delivered_cost",
+            "delivered_invoiced_quantity",
             "unit_price", "tax_rate", "discount_amount", "line_total",
         ]
-        read_only_fields = ["line_total", "invoiced_quantity"]
+        read_only_fields = ["line_total", "invoiced_quantity",
+                            "delivered_quantity", "delivered_cost",
+                            "delivered_invoiced_quantity"]
 
 
 class SalesOrderSerializer(serializers.ModelSerializer):
@@ -412,7 +477,7 @@ class SalesOrderSerializer(serializers.ModelSerializer):
             "id", "company", "branch", "branch_name", "customer", "customer_name",
             "quotation", "number", "order_date", "status",
             "subtotal", "discount_total", "tax_total", "total", "notes",
-            "lines", "created_at",
+            "lines", "created_at", "price_list",
         ]
         read_only_fields = [
             "company", "number", "status", "subtotal", "tax_total", "total", "created_at",
@@ -434,7 +499,9 @@ class SalesOrderSerializer(serializers.ModelSerializer):
                 SalesOrderLine.objects.create(
                     order=order, product=product,
                     quantity=line_data["quantity"],
-                    unit_price=line_data.get("unit_price") or product.sale_price,
+                    unit_price=line_data.get("unit_price") or _price_from_list(
+                        company, order.customer, order.price_list,
+                        product, order.order_date),
                     tax_rate=line_data.get("tax_rate", product.tax_rate),
                     discount_amount=line_data.get("discount_amount") or Decimal("0"),
                 )
@@ -449,6 +516,10 @@ class SalesOrderSerializer(serializers.ModelSerializer):
             SalesOrder.Status.DRAFT, SalesOrder.Status.CONFIRMED,
         ):
             raise serializers.ValidationError("لا يمكن تعديل أمر بهذه الحالة.")
+        # أمر سُلّم منه جزء لا تُعدَّل كميات بنوده بعدها (الحزمة ب).
+        if instance.lines.filter(delivered_quantity__gt=0).exists():
+            raise serializers.ValidationError(
+                "الأمر سُلّم منه جزء — لا يمكن تعديل بنوده بعد التسليم.")
         lines_data = validated_data.pop("lines", None)
         with transaction.atomic():
             for attr, value in validated_data.items():
@@ -460,7 +531,9 @@ class SalesOrderSerializer(serializers.ModelSerializer):
                     SalesOrderLine.objects.create(
                         order=instance, product=product,
                         quantity=line_data["quantity"],
-                        unit_price=line_data.get("unit_price") or product.sale_price,
+                        unit_price=line_data.get("unit_price") or _price_from_list(
+                            instance.company, instance.customer,
+                            instance.price_list, product, instance.order_date),
                         tax_rate=line_data.get("tax_rate", product.tax_rate),
                         discount_amount=line_data.get("discount_amount") or Decimal("0"),
                     )
@@ -481,7 +554,7 @@ class SalesReturnLineSerializer(serializers.ModelSerializer):
         fields = [
             "id", "product", "product_name", "invoice_line", "quantity",
             "unit_price", "tax_rate", "discount_amount", "line_total",
-            "unit_cost", "cogs_amount",
+            "unit_cost", "cogs_amount", "batch", "serial_numbers",
         ]
         read_only_fields = ["line_total", "unit_cost", "cogs_amount"]
 
@@ -530,6 +603,8 @@ class SalesReturnSerializer(serializers.ModelSerializer):
                     ),
                     discount_amount=line_data.get("discount_amount") or Decimal("0"),
                     unit_cost=invoice_line.unit_cost if invoice_line else Decimal("0"),
+                    batch=line_data.get("batch"),
+                    serial_numbers=line_data.get("serial_numbers") or [],
                 )
             compute_return_totals(sales_return)
             sales_return.save(update_fields=["subtotal", "discount_total", "tax_total", "total"])
@@ -540,11 +615,27 @@ class SalesReturnSerializer(serializers.ModelSerializer):
 # إيصالات العملاء
 # ---------------------------------------------------------------------------
 
+class ReceiptAllocationSerializer(serializers.ModelSerializer):
+    invoice_number = serializers.CharField(
+        source="invoice.number", read_only=True)
+
+    class Meta:
+        model = ReceiptAllocation
+        fields = ["id", "receipt", "invoice", "invoice_number", "amount"]
+        read_only_fields = ["receipt"]
+
+
 class CustomerReceiptSerializer(serializers.ModelSerializer):
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     treasury_account_name = serializers.CharField(
         source="treasury_account.name", read_only=True
+    )
+    # التخصيصات المخزَّنة على فواتير محددة (الحزمة ب) — تُقرأ هنا،
+    # وتُكتب كقائمة [{invoice, amount}] عند الإنشاء.
+    allocations = ReceiptAllocationSerializer(many=True, read_only=True)
+    allocations_input = serializers.ListField(
+        child=serializers.DictField(), write_only=True, required=False,
     )
 
     class Meta:
@@ -553,6 +644,7 @@ class CustomerReceiptSerializer(serializers.ModelSerializer):
             "id", "company", "branch", "branch_name", "customer", "customer_name",
             "treasury_account", "treasury_account_name", "treasury_transaction",
             "number", "receipt_date", "amount", "notes", "created_at",
+            "allocations", "allocations_input",
         ]
         read_only_fields = ["company", "number", "treasury_transaction", "created_at"]
 
@@ -561,6 +653,7 @@ class CustomerReceiptSerializer(serializers.ModelSerializer):
 
         company = validated_data.pop("company", None) or self.context["request"].user.company
         validated_data.setdefault("receipt_date", datetime.date.today())
+        allocations = validated_data.pop("allocations_input", None)
         return create_customer_receipt(
             company=company,
             branch=validated_data["branch"],
@@ -569,6 +662,7 @@ class CustomerReceiptSerializer(serializers.ModelSerializer):
             amount=validated_data["amount"],
             receipt_date=validated_data.get("receipt_date"),
             notes=validated_data.get("notes", ""),
+            allocations=allocations,
             created_by=self.context["request"].user,
         )
 
@@ -582,7 +676,8 @@ class StockTransferLineSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = StockTransferLine
-        fields = ["id", "product", "product_name", "quantity", "unit_cost"]
+        fields = ["id", "product", "product_name", "quantity", "unit_cost",
+                  "batch", "serial_numbers"]
         read_only_fields = ["unit_cost"]
 
 
@@ -629,6 +724,7 @@ class StockAdjustmentLineSerializer(serializers.ModelSerializer):
         fields = [
             "id", "product", "product_name", "system_quantity",
             "counted_quantity", "unit_cost", "difference", "difference_value",
+            "batch",
         ]
         read_only_fields = ["system_quantity", "unit_cost", "difference", "difference_value"]
 
@@ -666,6 +762,7 @@ class StockAdjustmentSerializer(serializers.ModelSerializer):
                     adjustment=adjustment, product=product,
                     system_quantity=stock.quantity if stock else Decimal("0"),
                     counted_quantity=line_data["counted_quantity"],
+                    batch=line_data.get("batch"),
                 )
         return adjustment
 
@@ -692,3 +789,154 @@ class PosSessionSerializer(serializers.ModelSerializer):
             "company", "status", "opened_at", "closed_at",
             "counted_cash", "expected_cash", "cash_difference",
         ]
+
+
+# ---------------------------------------------------------------------------
+# الحزمة (ب): تشغيلات/سيريالات، أذونات تسليم، جرد فعلي
+# ---------------------------------------------------------------------------
+
+class ProductBatchSerializer(serializers.ModelSerializer):
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    is_expired = serializers.BooleanField(read_only=True)
+
+    class Meta:
+        model = ProductBatch
+        fields = [
+            "id", "company", "branch", "branch_name", "product", "product_name",
+            "batch_number", "expiry_date", "quantity", "is_expired",
+            "created_at",
+        ]
+        read_only_fields = ["company", "quantity", "created_at"]
+
+
+class ProductSerialSerializer(serializers.ModelSerializer):
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+
+    class Meta:
+        model = ProductSerial
+        fields = [
+            "id", "company", "branch", "branch_name", "product", "product_name",
+            "batch", "serial_number", "status", "created_at",
+        ]
+        read_only_fields = ["company", "status", "created_at"]
+
+
+class DeliveryNoteLineSerializer(serializers.ModelSerializer):
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    order_line_product = serializers.CharField(
+        source="order_line.product.name", read_only=True)
+
+    class Meta:
+        model = DeliveryNoteLine
+        fields = [
+            "id", "delivery_note", "order_line", "order_line_product",
+            "product", "product_name", "quantity", "batch", "serial_numbers",
+            "unit_cost",
+        ]
+        read_only_fields = ["delivery_note", "unit_cost"]
+
+
+class DeliveryNoteSerializer(serializers.ModelSerializer):
+    lines = DeliveryNoteLineSerializer(many=True)
+    sales_order_number = serializers.CharField(
+        source="sales_order.number", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+
+    class Meta:
+        model = DeliveryNote
+        fields = [
+            "id", "company", "branch", "branch_name", "sales_order",
+            "sales_order_number", "number", "delivery_date", "status",
+            "journal_entry", "notes", "lines", "created_at",
+        ]
+        read_only_fields = ["company", "number", "status", "journal_entry",
+                            "created_at"]
+
+    def create(self, validated_data):
+        from .services import _next_number
+
+        lines_data = validated_data.pop("lines", [])
+        if not lines_data:
+            raise serializers.ValidationError("إذن التسليم يحتاج بندًا واحدًا على الأقل.")
+        validated_data.setdefault("delivery_date", datetime.date.today())
+        with transaction.atomic():
+            company = validated_data["company"]
+            number = _next_number(company, "delivery_counter", "DN")
+            note = DeliveryNote.objects.create(number=number, **validated_data)
+            for line_data in lines_data:
+                order_line = line_data["order_line"]
+                DeliveryNoteLine.objects.create(
+                    delivery_note=note, order_line=order_line,
+                    product=line_data.get("product") or order_line.product,
+                    quantity=line_data["quantity"],
+                    batch=line_data.get("batch"),
+                    serial_numbers=line_data.get("serial_numbers") or [],
+                )
+        return note
+
+
+class StockCountLineSerializer(serializers.ModelSerializer):
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    batch_number = serializers.CharField(
+        source="batch.batch_number", read_only=True)
+    difference = serializers.DecimalField(
+        max_digits=14, decimal_places=3, read_only=True)
+
+    class Meta:
+        model = StockCountLine
+        fields = [
+            "id", "session", "product", "product_name", "batch", "batch_number",
+            "system_quantity", "counted_quantity", "difference",
+        ]
+        read_only_fields = ["session", "system_quantity", "difference"]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        # العدّ أعمى: أثناء COUNTING لا تظهر الكمية الدفترية ولا الفرق
+        # لأي أحد؛ تظهر في المراجعة فقط (REVIEW فما بعد).
+        if instance.session.status == StockCountSession.Status.COUNTING:
+            data["system_quantity"] = None
+            data["difference"] = None
+        return data
+
+
+class StockCountSessionSerializer(serializers.ModelSerializer):
+    lines = StockCountLineSerializer(many=True, read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    # عند الإنشاء: قائمة منتجات (أو تشغيلات) للجرد؛ العدّ أعمى —
+    # الكمية الدفترية لا تُرسل للعميل عند العدّ (تُحجب في العرض
+    # أثناء COUNTING، انظر العرض في views).
+    products = serializers.ListField(
+        child=serializers.DictField(), write_only=True, required=False,
+    )
+
+    class Meta:
+        model = StockCountSession
+        fields = [
+            "id", "company", "branch", "branch_name", "number", "count_date",
+            "status", "adjustment", "notes", "lines", "products", "created_at",
+        ]
+        read_only_fields = ["company", "number", "status", "adjustment",
+                            "created_at"]
+
+    def create(self, validated_data):
+        from .services import _next_number
+
+        products_data = validated_data.pop("products", [])
+        validated_data.setdefault("count_date", datetime.date.today())
+        with transaction.atomic():
+            company = validated_data["company"]
+            number = _next_number(company, "count_counter", "CNT")
+            session = StockCountSession.objects.create(number=number, **validated_data)
+            for item in products_data:
+                product = Product.objects.get(
+                    pk=item["product"], company=company)
+                batch = None
+                if item.get("batch"):
+                    batch = ProductBatch.objects.get(
+                        pk=item["batch"], company=company)
+                StockCountLine.objects.create(
+                    session=session, product=product, batch=batch)
+        return session

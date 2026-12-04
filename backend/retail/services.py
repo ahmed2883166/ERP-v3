@@ -18,9 +18,11 @@ from .costing import (
     standard_unit_cost, transfer_stock,
 )
 from .models import (
-    CustomerReceipt, PosSession, Product, SalesInvoice, SalesInvoiceLine, SalesOrder,
-    SalesOrderLine, SalesPayment, SalesQuotation, SalesReturn, Stock,
-    StockAdjustment, StockMovement, StockTransfer,
+    CustomerReceipt, DeliveryNote, InvoiceLineSerial, PosSession, Product,
+    ProductBatch, ReceiptAllocation, SalesInvoice, SalesInvoiceLine,
+    SalesOrder, SalesOrderLine, SalesPayment, SalesQuotation, SalesReturn,
+    Stock, StockAdjustment, StockCountLine, StockCountSession, StockMovement,
+    StockTransfer,
 )
 
 CENT = Decimal("0.01")
@@ -190,10 +192,25 @@ def sales_invoice_payment_map(company, invoices):
                 invoice_id__in=posted_ids).values("invoice_id").annotate(
                 total=Sum("amount"))
         }
+        # التخصيصات المخزَّنة (سداد فواتير محددة) — تُحسب كما هي،
+        # ولا تدخل في تجمع FIFO.
+        stored = {
+            row["invoice_id"]: row["total"] or Decimal("0")
+            for row in ReceiptAllocation.objects.filter(
+                invoice_id__in=posted_ids).values("invoice_id").annotate(
+                total=Sum("amount"))
+        }
         # مجمع الإيصالات (بلا ربط بفاتورة) — يُخصَّص FIFO.
+        # الإيصالات ذات التخصيصات المخزَّنة مستثناة من التجمع (مجموع
+        # تخصيصاتها يساوي مبلغها تمامًا)، فلا تُحسب مرتين.
+        allocated_receipt_ids = set(
+            ReceiptAllocation.objects.filter(
+                receipt__company=company, receipt__customer_id=customer_id,
+            ).values_list("receipt_id", flat=True))
         pool = sum(
             (r.amount for r in CustomerReceipt.objects.filter(
-                company=company, customer_id=customer_id)),
+                company=company, customer_id=customer_id,
+            ).exclude(pk__in=allocated_receipt_ids)),
             Decimal("0"),
         )
         # الرصيد الافتتاحي أولًا (أقدم دين على العميل).
@@ -210,12 +227,13 @@ def sales_invoice_payment_map(company, invoices):
             owed = (inv.total - (inv.wht_amount or Decimal("0"))
                     - returns.get(inv.pk, Decimal("0"))).quantize(CENT)
             paid_direct = direct.get(inv.pk, Decimal("0"))
-            remaining = (owed - paid_direct).quantize(CENT)
+            paid_stored = stored.get(inv.pk, Decimal("0"))
+            remaining = (owed - paid_direct - paid_stored).quantize(CENT)
             take = Decimal("0")
             if remaining > 0 and pool > 0:
                 take = min(remaining, pool)
                 pool -= take
-            paid = (paid_direct + take).quantize(CENT)
+            paid = (paid_direct + paid_stored + take).quantize(CENT)
             if owed > 0 and paid > owed:
                 paid = owed
             allocated[inv.pk] = (owed, paid if owed > 0 else Decimal("0"))
@@ -423,18 +441,83 @@ def post_sales_invoice(invoice: SalesInvoice, *, created_by=None, pos=False,
     check_credit_limit(invoice, allow_over_limit=allow_over_limit)
 
     # 1) خصم المخزون بتكلفة فعلية حسب طريقة كل منتج.
+    # الجزء المسلَّم مسبقًا بإذن تسليم لا يُخصم مجددًا — تكلفته
+    # أُخذت من 1210 «بضاعة مسلّمة لم تُفوتر» عند التسليم، فتُرحَّل
+    # هنا تكلفة البضاعة من 1210 بدل 1200. والجزء غير المسلَّم يُخصم
+    # من المخزون كالمعتاد (تكلفته من 1200).
+    from .tracking import (
+        consume_batch, sell_serials, validate_batch_for_sale,
+        validate_serials_for_sale,
+    )
+
     cogs_total = Decimal("0")
+    consumed_cogs_total = Decimal("0")  # من المخزون (1200)
+    delivered_cogs_total = Decimal("0")  # من بضاعة مسلَّمة (1210)
+    order_lines_by_product = {}
+    if invoice.sales_order_id:
+        for ol in invoice.sales_order.lines.select_related("product").all():
+            order_lines_by_product.setdefault(ol.product_id, []).append(ol)
     for line in lines:
-        cogs = consume_stock(
-            company=invoice.company, branch=invoice.branch, product=line.product,
-            quantity=line.quantity, kind=StockMovement.Kind.SALE,
-            source_type="sales_invoice", source_id=invoice.number,
-            created_by=created_by,
-        )
-        line.unit_cost = (cogs / line.quantity).quantize(Decimal("0.0001")) if line.quantity else Decimal("0")
-        line.cogs_amount = cogs
-        line.save(update_fields=["unit_cost", "cogs_amount"])
-        cogs_total += cogs
+        qty_to_consume = line.quantity
+        line_delivered_cogs = Decimal("0")
+        line_delivered_qty = Decimal("0")
+        if invoice.sales_order_id:
+            for ol in order_lines_by_product.get(line.product_id, []):
+                if qty_to_consume <= 0:
+                    break
+                remaining_delivered = (
+                    ol.delivered_quantity - ol.delivered_invoiced_quantity)
+                if remaining_delivered <= 0:
+                    continue
+                take = min(qty_to_consume, remaining_delivered)
+                avg = (ol.delivered_cost / ol.delivered_quantity).quantize(
+                    Decimal("0.0001")) if ol.delivered_quantity > 0 else Decimal("0")
+                line_delivered_cogs += (take * avg).quantize(CENT)
+                line_delivered_qty += take
+                ol.delivered_invoiced_quantity += take
+                ol.save(update_fields=["delivered_invoiced_quantity"])
+                qty_to_consume -= take
+        # تتبع التشغيلة/السيريال — على الجزء غير المسلَّم فقط
+        # (المسلَّم استُهلك تتبعه عند إذن التسليم).
+        line_consumed_cogs = Decimal("0")
+        serial_rows = []
+        if qty_to_consume > 0:
+            tracking = line.product.tracking_mode
+            if tracking == Product.TrackingMode.BATCH:
+                validate_batch_for_sale(
+                    line.batch, product=line.product,
+                    branch=invoice.branch, quantity=qty_to_consume)
+            elif tracking == Product.TrackingMode.SERIAL:
+                numbers = [row.serial.serial_number
+                           for row in line.serials.select_related("serial").all()]
+                serial_rows = validate_serials_for_sale(
+                    company=invoice.company, branch=invoice.branch,
+                    product=line.product, serial_numbers=numbers)
+                if len(serial_rows) != int(qty_to_consume):
+                    raise ValueError(
+                        f"عدد السيريالات للمنتج {line.product.name} "
+                        f"({len(serial_rows)}) لا يساوي الكمية ({qty_to_consume}).")
+            cogs = consume_stock(
+                company=invoice.company, branch=invoice.branch, product=line.product,
+                quantity=qty_to_consume, kind=StockMovement.Kind.SALE,
+                source_type="sales_invoice", source_id=invoice.number,
+                created_by=created_by,
+            )
+            line_consumed_cogs = cogs
+            if tracking == Product.TrackingMode.BATCH:
+                consume_batch(line.batch, qty_to_consume)
+            elif tracking == Product.TrackingMode.SERIAL:
+                sell_serials(serial_rows)
+        line_cogs = (line_delivered_cogs + line_consumed_cogs).quantize(CENT)
+        line.unit_cost = (line_cogs / line.quantity).quantize(Decimal("0.0001")) if line.quantity else Decimal("0")
+        line.cogs_amount = line_cogs
+        line.delivered_quantity = line_delivered_qty
+        line.delivered_cogs = line_delivered_cogs
+        line.save(update_fields=["unit_cost", "cogs_amount",
+                                 "delivered_quantity", "delivered_cogs"])
+        cogs_total += line_cogs
+        consumed_cogs_total += line_consumed_cogs
+        delivered_cogs_total += line_delivered_cogs
 
     # 2) الدفعات.
     _sync_invoice_payments(invoice)
@@ -479,9 +562,14 @@ def post_sales_invoice(invoice: SalesInvoice, *, created_by=None, pos=False,
         journal_lines.append(
             {"account": get_account(company, "5000"), "debit": cogs_total, "credit": Decimal("0")}
         )
-        journal_lines.append(
-            {"account": get_account(company, "1200"), "debit": Decimal("0"), "credit": cogs_total}
-        )
+        if consumed_cogs_total > 0:
+            journal_lines.append(
+                {"account": get_account(company, "1200"), "debit": Decimal("0"), "credit": consumed_cogs_total}
+            )
+        if delivered_cogs_total > 0:
+            journal_lines.append(
+                {"account": get_account(company, "1210"), "debit": Decimal("0"), "credit": delivered_cogs_total}
+            )
 
     entry = post_journal(
         company=company,
@@ -530,20 +618,60 @@ def _refresh_order_status(order: SalesOrder):
 
 @transaction.atomic
 def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInvoice:
-    """عكس فاتورة مرحّلة: إعادة المخزون بتكلفته الأصلية + عكس القيد."""
+    """عكس فاتورة مرحّلة: إعادة المخزون بتكلفته الأصلية + عكس القيد.
+
+    الجزء المسلَّم مسبقًا بإذن تسليم لا يُعاد للمخزون (البضاعة عند
+    العميل) — فقط يُنقَّص من «المسلَّم المُفوتر» في الأمر، فيعود
+    رصيده في 1210 بعكس القيد. والجزء غير المسلَّم يُعاد للمخزون
+    (وتُعاد تشغيلته/سيريالاته) كالمعتاد.
+    """
     if invoice.status != SalesInvoice.Status.POSTED:
         raise ValueError("لا يمكن عكس فاتورة غير مرحّلة.")
     if invoice.journal_entry is None:
         raise ValueError("الفاتورة بلا قيد لعكسه.")
+    from .tracking import return_serials
+
     for line in invoice.lines.select_related("product").all():
+        delivered_qty = line.delivered_quantity or Decimal("0")
+        restore_qty = line.quantity - delivered_qty
+        if delivered_qty > 0 and invoice.sales_order_id:
+            for ol in invoice.sales_order.lines.filter(
+                    product=line.product).all():
+                if delivered_qty <= 0:
+                    break
+                take = min(delivered_qty, ol.delivered_invoiced_quantity)
+                if take > 0:
+                    ol.delivered_invoiced_quantity -= take
+                    ol.save(update_fields=["delivered_invoiced_quantity"])
+                    delivered_qty -= take
+        if restore_qty <= 0:
+            continue
+        consumed_cogs = line.cogs_amount - (line.delivered_cogs or Decimal("0"))
+        unit_cost = (consumed_cogs / restore_qty).quantize(Decimal("0.0001")) \
+            if restore_qty else Decimal("0")
+        if not unit_cost:
+            unit_cost = line.unit_cost or current_unit_cost(
+                invoice.company, invoice.branch, line.product)
         restore_stock(
             company=invoice.company, branch=invoice.branch, product=line.product,
-            quantity=line.quantity,
-            unit_cost=line.unit_cost or current_unit_cost(invoice.company, invoice.branch, line.product),
+            quantity=restore_qty,
+            unit_cost=unit_cost,
             kind=StockMovement.Kind.SALES_RETURN,
             source_type="sales_invoice_reverse", source_id=invoice.number,
             created_by=created_by,
         )
+        tracking = line.product.tracking_mode
+        if tracking == Product.TrackingMode.BATCH and line.batch_id:
+            batch = ProductBatch.objects.select_for_update().get(pk=line.batch_id)
+            batch.quantity += restore_qty
+            batch.save(update_fields=["quantity"])
+        elif tracking == Product.TrackingMode.SERIAL:
+            numbers = [row.serial.serial_number
+                       for row in line.serials.select_related("serial").all()]
+            if numbers:
+                return_serials(
+                    company=invoice.company, branch=invoice.branch,
+                    product=line.product, serial_numbers=numbers)
     reverse_journal(invoice.journal_entry, created_by=created_by)
     # إعادة أرصدة الخزينة كما كانت قبل الترحيل.
     if invoice.payment_method != SalesInvoice.PaymentMethod.CREDIT:
@@ -682,6 +810,28 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None) -> SalesRet
             source_type="sales_return", source_id=sales_return.number,
             created_by=created_by,
         )
+        # إعادة التشغيلة/السيريال — التشغيلة الافتراضية من بند الفاتورة
+        # الأصلي، والسيريال إلزامي لمنتج متتبع بالسيريال.
+        from .tracking import return_serials
+
+        tracking = line.product.tracking_mode
+        if tracking == Product.TrackingMode.BATCH:
+            batch = line.batch
+            if batch is None and line.invoice_line_id:
+                batch = line.invoice_line.batch
+            if batch is not None:
+                locked = ProductBatch.objects.select_for_update().get(pk=batch.pk)
+                locked.quantity += line.quantity
+                locked.save(update_fields=["quantity"])
+        elif tracking == Product.TrackingMode.SERIAL:
+            numbers = list(line.serial_numbers or [])
+            if not numbers and line.invoice_line_id:
+                numbers = [row.serial.serial_number for row in
+                           line.invoice_line.serials.select_related("serial").all()
+                           [:int(line.quantity)]]
+            return_serials(
+                company=sales_return.company, branch=sales_return.branch,
+                product=line.product, serial_numbers=numbers)
         line.cogs_amount = (line.quantity * line.unit_cost).quantize(CENT)
         line.save(update_fields=["unit_cost", "cogs_amount"])
         cogs_total += line.cogs_amount
@@ -762,6 +912,26 @@ def reverse_sales_return(sales_return: SalesReturn, *, created_by=None) -> Sales
             source_type="sales_return_reverse", source_id=sales_return.number,
             created_by=created_by,
         )
+        # عكس التتبع: خصم التشغيلة مجددًا، والسيريالات إلى مباعة.
+        from .tracking import consume_batch, sell_serials, validate_serials_for_sale
+
+        tracking = line.product.tracking_mode
+        if tracking == Product.TrackingMode.BATCH:
+            batch = line.batch
+            if batch is None and line.invoice_line_id:
+                batch = line.invoice_line.batch
+            if batch is not None:
+                consume_batch(batch, line.quantity)
+        elif tracking == Product.TrackingMode.SERIAL:
+            numbers = list(line.serial_numbers or [])
+            if not numbers and line.invoice_line_id:
+                numbers = [row.serial.serial_number for row in
+                           line.invoice_line.serials.select_related("serial").all()
+                           [:int(line.quantity)]]
+            rows = validate_serials_for_sale(
+                company=sales_return.company, branch=sales_return.branch,
+                product=line.product, serial_numbers=numbers)
+            sell_serials(rows)
     if sales_return.treasury_account is not None:
         from treasury.models import TreasuryAccount
 
@@ -896,13 +1066,80 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None) -> SalesInvo
 # إيصالات العملاء
 # ---------------------------------------------------------------------------
 
+def invoice_remaining_for_allocation(company, invoice) -> Decimal:
+    """المتبقي على فاتورة مبيعات مرحّلة قبل تخصيص إيصال جديد عليها.
+
+    = الإجمالي − خصم المنبع − المرتجعات المرحّلة − الدفعات المباشرة
+    − التخصيصات المخزَّنة السابقة. (تجمع FIFO للإيصالات بلا تخصيص
+    لا يُخصم هنا — الخريطة تقطع المدفوع عند المستحق.)
+    """
+    from django.db.models import Sum
+
+    if invoice.status != SalesInvoice.Status.POSTED:
+        raise ValueError(f"الفاتورة {invoice.number} ليست مرحّلة — لا تُسدَّد.")
+    owed = (invoice.total - (invoice.wht_amount or Decimal("0"))).quantize(CENT)
+    returns = SalesReturn.objects.filter(
+        company=company, customer=invoice.customer,
+        status=SalesReturn.Status.POSTED, sales_invoice=invoice,
+    ).aggregate(total=Sum("total"))["total"] or Decimal("0")
+    direct = SalesPayment.objects.filter(invoice=invoice).aggregate(
+        total=Sum("amount"))["total"] or Decimal("0")
+    stored = ReceiptAllocation.objects.filter(invoice=invoice).aggregate(
+        total=Sum("amount"))["total"] or Decimal("0")
+    return (owed - returns - direct - stored).quantize(CENT)
+
+
+def _validate_allocations(company, customer, allocations, amount):
+    """تحقق من قائمة تخصيصات إيصال: [(invoice_id, amount)].
+
+    - كل فاتورة مرحّلة ولنفس العميل، والمبلغ > 0 ولا يتجاوز متبقيها.
+    - مجموع التخصيصات يساوي مبلغ الإيصال تمامًا (بلا جزء بلا تخصيص).
+    يعيد [(invoice, amount)] بعد التحقق.
+    """
+    allocations = list(allocations or [])
+    if not allocations:
+        return []
+    total = Decimal("0")
+    seen = set()
+    checked = []
+    for item in allocations:
+        invoice_id = item.get("invoice") or item.get("invoice_id")
+        alloc_amount = Decimal(str(item.get("amount") or "0"))
+        if invoice_id in seen:
+            raise ValueError("فاتورة مكررة في التخصيصات.")
+        seen.add(invoice_id)
+        if alloc_amount <= 0:
+            raise ValueError("مبلغ التخصيص يجب أن يكون أكبر من صفر.")
+        try:
+            invoice = SalesInvoice.objects.get(pk=invoice_id, company=company)
+        except SalesInvoice.DoesNotExist:
+            raise ValueError("فاتورة غير موجودة في التخصيصات.")
+        if invoice.customer_id != customer.pk:
+            raise ValueError(
+                f"الفاتورة {invoice.number} لا تخص العميل {customer.name}.")
+        remaining = invoice_remaining_for_allocation(company, invoice)
+        if alloc_amount > remaining:
+            raise ValueError(
+                f"تخصيص {alloc_amount} على الفاتورة {invoice.number} "
+                f"يتجاوز متبقيها ({remaining}).")
+        total += alloc_amount
+        checked.append((invoice, alloc_amount))
+    if total != Decimal(str(amount)):
+        raise ValueError(
+            f"مجموع التخصيصات ({total}) يجب أن يساوي مبلغ الإيصال ({amount}).")
+    return checked
+
+
 @transaction.atomic
 def create_customer_receipt(*, company, branch, customer, treasury_account,
                              amount, receipt_date=None, notes="",
-                             created_by=None) -> CustomerReceipt:
+                             allocations=None, created_by=None) -> CustomerReceipt:
     """إيصال تحصيل: قبض خزينة مقابل ذمم العميل (حساب 1100).
 
-    يُرفض التحصيل الزائد عن المستحق.
+    يُرفض التحصيل الزائد عن المستحق. allocations اختياري:
+    [{invoice, amount}] — تخصيص مخزَّن على فواتير محددة (مجموعه
+    يساوي مبلغ الإيصال)؛ بدونه يبقى الإيصال على مستوى العميل
+    ويُوزَّع FIFO للعرض فقط كما كان.
     """
     from treasury.services import post_treasury_transaction
 
@@ -914,6 +1151,8 @@ def create_customer_receipt(*, company, branch, customer, treasury_account,
         raise ValueError(
             f"المبلغ ({amount}) أكبر من المستحق على العميل ({outstanding})."
         )
+    checked_allocations = _validate_allocations(
+        company, customer, allocations, amount)
     number = _next_number(company, "receipt_counter", "RCPT")
     txn = post_treasury_transaction(
         company=company, treasury_account=treasury_account,
@@ -929,6 +1168,9 @@ def create_customer_receipt(*, company, branch, customer, treasury_account,
         number=number, receipt_date=receipt_date or datetime.date.today(),
         amount=amount, notes=notes, created_by=created_by,
     )
+    for invoice, alloc_amount in checked_allocations:
+        ReceiptAllocation.objects.create(
+            receipt=receipt, invoice=invoice, amount=alloc_amount)
     return receipt
 
 
@@ -954,6 +1196,40 @@ def post_stock_transfer(transfer: StockTransfer, *, created_by=None) -> StockTra
             source_type="stock_transfer", source_id=transfer.number,
             created_by=created_by,
         )
+        # نقل التشغيلة/السيريال مع الكمية — التشغيلة المحددة أو
+        # بأقدم صلاحية أولًا؛ والسيريال إلزامي لمنتج متتبع به.
+        from .tracking import consume_batch_fifo, move_serials
+
+        tracking = line.product.tracking_mode
+        if tracking == Product.TrackingMode.BATCH:
+            if line.batch_id:
+                from .tracking import consume_batch, get_or_create_batch
+
+                consume_batch(line.batch, line.quantity)
+                dest = get_or_create_batch(
+                    company=transfer.company, branch=transfer.to_branch,
+                    product=line.product, batch_number=line.batch.batch_number,
+                    expiry_date=line.batch.expiry_date)
+                dest.quantity += line.quantity
+                dest.save(update_fields=["quantity"])
+            else:
+                consumed = consume_batch_fifo(
+                    company=transfer.company, branch=transfer.from_branch,
+                    product=line.product, quantity=line.quantity)
+                for batch, qty in consumed:
+                    from .tracking import get_or_create_batch
+
+                    dest = get_or_create_batch(
+                        company=transfer.company, branch=transfer.to_branch,
+                        product=line.product, batch_number=batch.batch_number,
+                        expiry_date=batch.expiry_date)
+                    dest.quantity += qty
+                    dest.save(update_fields=["quantity"])
+        elif tracking == Product.TrackingMode.SERIAL:
+            move_serials(
+                to_branch=transfer.to_branch,
+                serial_numbers=list(line.serial_numbers or []),
+                company=transfer.company, product=line.product)
         line.unit_cost = (total / line.quantity).quantize(Decimal("0.0001")) if line.quantity else Decimal("0")
         line.save(update_fields=["unit_cost"])
     transfer.status = StockTransfer.Status.POSTED
@@ -962,18 +1238,44 @@ def post_stock_transfer(transfer: StockTransfer, *, created_by=None) -> StockTra
 
 
 @transaction.atomic
-def post_stock_adjustment(adjustment: StockAdjustment, *, created_by=None) -> StockAdjustment:
+def post_stock_adjustment(adjustment: StockAdjustment, *, created_by=None,
+                           count_session=None) -> StockAdjustment:
     """ترحيل تسوية/جرد: تطبيق الفروقات على المخزون + قيد للفرق.
 
     الزيادة: مدين مخزون 1200 / دائن إيرادات أخرى 4200.
     العجز: مدين فروقات جرد 5200 / دائن مخزون 1200.
     يُرفض الترحيل إن تغيّر الرصيد الدفتري منذ الجرد (أعد الجرد).
+    جلسة جرد مفتوحة (عدّ/مراجعة) تقفل منتجاتها في الفرع عن أي تسوية
+    أخرى — إلا التسوية الناتجة عن الجلسة نفسها (count_session).
+    بند بتشغيلة محددة يضبط رصيد تلك التشغيلة بالفرق نفسه.
+    منتج متتبع بالسيريال لا تُقبل تسويته كميًا (السيريال يُدار
+    بالبيع/المرتجع/التحويل فقط).
     """
     if adjustment.status != StockAdjustment.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل تسوية ليست مسودة.")
     lines = list(adjustment.lines.select_related("product").all())
     if not lines:
         raise ValueError("التسوية بلا بنود.")
+    # قفل جلسات الجرد المفتوحة.
+    open_sessions = StockCountSession.objects.filter(
+        company=adjustment.company, branch=adjustment.branch,
+        status__in=(StockCountSession.Status.COUNTING,
+                    StockCountSession.Status.REVIEW),
+    )
+    if count_session is not None:
+        open_sessions = open_sessions.exclude(pk=count_session.pk)
+    locked_products = set(
+        StockCountLine.objects.filter(
+            session__in=open_sessions).values_list("product_id", flat=True))
+    for line in lines:
+        if line.product_id in locked_products:
+            raise ValueError(
+                f"المنتج {line.product.name} في جلسة جرد مفتوحة — "
+                "لا يمكن تسويته قبل اعتماد الجلسة أو إلغائها.")
+        if line.product.tracking_mode == Product.TrackingMode.SERIAL:
+            raise ValueError(
+                f"المنتج {line.product.name} متتبع بالسيريال — التسوية "
+                "الكمية غير مدعومة له؛ أدر سيريالاته بالبيع/المرتجع/التحويل.")
     gain_value = Decimal("0")
     loss_value = Decimal("0")
     journal_lines = []
@@ -1016,6 +1318,17 @@ def post_stock_adjustment(adjustment: StockAdjustment, *, created_by=None) -> St
             line.unit_cost = (cogs / (-diff)).quantize(Decimal("0.0001"))
             line.save(update_fields=["unit_cost"])
             loss_value += cogs
+        # ضبط رصيد التشغيلة بالفرق نفسه (إن حُددت تشغيلة للبند).
+        if line.batch_id:
+            locked_batch = ProductBatch.objects.select_for_update().get(
+                pk=line.batch_id)
+            new_qty = locked_batch.quantity + diff
+            if new_qty < 0:
+                raise ValueError(
+                    f"رصيد التشغيلة {locked_batch.batch_number} لا يكفي "
+                    f"للعجز ({-diff}) — المتاح {locked_batch.quantity}.")
+            locked_batch.quantity = new_qty
+            locked_batch.save(update_fields=["quantity"])
     if gain_value > 0:
         journal_lines.append(
             {"account": get_account(adjustment.company, "1200"), "debit": gain_value, "credit": Decimal("0")}
@@ -1134,3 +1447,385 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None) -> P
         "status", "closed_at", "closed_by",
     ])
     return session
+
+
+# ---------------------------------------------------------------------------
+# الحزمة (ب): أذونات التسليم
+# ---------------------------------------------------------------------------
+
+@transaction.atomic
+def post_delivery_note(note: DeliveryNote, *, created_by=None) -> DeliveryNote:
+    """ترحيل إذن تسليم: خصم المخزون عبر محرك التكلفة + قيد
+    مدين 1210 «بضاعة مسلّمة لم تُفوتر» / دائن 1200 «المخزون».
+
+    جزئي مسموح: كل بند يُسلَّم بما لا يتجاوز المتبقي من بند الأمر.
+    أمر مُسلَّم لا تُعدَّل كميات بنوده بعدها (يُرفض في تعديل الأمر).
+    """
+    if note.status != DeliveryNote.Status.DRAFT:
+        raise ValueError("لا يمكن ترحيل إذن تسليم ليس مسودة.")
+    lines = list(note.lines.select_related("product", "order_line").all())
+    if not lines:
+        raise ValueError("إذن التسليم بلا بنود.")
+    from .tracking import (
+        consume_batch, sell_serials, validate_batch_for_sale,
+        validate_serials_for_sale,
+    )
+
+    delivered_value = Decimal("0")
+    for line in lines:
+        order_line = line.order_line
+        if order_line.order_id != note.sales_order_id:
+            raise ValueError("بند إذن التسليم لا ينتمي لأمر البيع.")
+        remaining = order_line.quantity - order_line.delivered_quantity
+        if line.quantity <= 0:
+            raise ValueError("كمية التسليم يجب أن تكون أكبر من صفر.")
+        if line.quantity > remaining:
+            raise ValueError(
+                f"كمية التسليم من {line.product.name} ({line.quantity}) "
+                f"تتجاوز المتبقي من الأمر ({remaining}).")
+        tracking = line.product.tracking_mode
+        serial_rows = []
+        if tracking == Product.TrackingMode.BATCH:
+            validate_batch_for_sale(
+                line.batch, product=line.product, branch=note.branch,
+                quantity=line.quantity)
+        elif tracking == Product.TrackingMode.SERIAL:
+            serial_rows = validate_serials_for_sale(
+                company=note.company, branch=note.branch,
+                product=line.product, serial_numbers=list(line.serial_numbers or []))
+            if len(serial_rows) != int(line.quantity):
+                raise ValueError(
+                    f"عدد السيريالات للمنتج {line.product.name} "
+                    f"({len(serial_rows)}) لا يساوي الكمية ({line.quantity}).")
+        cogs = consume_stock(
+            company=note.company, branch=note.branch, product=line.product,
+            quantity=line.quantity, kind=StockMovement.Kind.DELIVERY,
+            source_type="delivery_note", source_id=note.number,
+            created_by=created_by,
+        )
+        line.unit_cost = (cogs / line.quantity).quantize(Decimal("0.0001")) if line.quantity else Decimal("0")
+        line.save(update_fields=["unit_cost"])
+        if tracking == Product.TrackingMode.BATCH:
+            consume_batch(line.batch, line.quantity)
+        elif tracking == Product.TrackingMode.SERIAL:
+            sell_serials(serial_rows)
+        delivered_value += cogs
+        order_line.delivered_quantity += line.quantity
+        order_line.delivered_cost += cogs
+        order_line.save(update_fields=["delivered_quantity", "delivered_cost"])
+    entry = post_journal(
+        company=note.company,
+        entry_date=note.delivery_date,
+        description=f"إذن تسليم {note.number} — أمر {note.sales_order.number}",
+        lines=[
+            {"account": get_account(note.company, "1210"),
+             "debit": delivered_value, "credit": Decimal("0")},
+            {"account": get_account(note.company, "1200"),
+             "debit": Decimal("0"), "credit": delivered_value},
+        ],
+        source_type="delivery_note",
+        source_id=str(note.pk),
+        created_by=created_by,
+    )
+    note.journal_entry = entry
+    note.status = DeliveryNote.Status.POSTED
+    note.save(update_fields=["journal_entry", "status"])
+    log_action(user=created_by, company=note.company, action="post",
+               resource_type="delivery_note", object_id=note.pk,
+               label=note.number, details={"total": str(delivered_value)})
+    return note
+
+
+@transaction.atomic
+def cancel_delivery_note(note: DeliveryNote, *, created_by=None) -> DeliveryNote:
+    """إلغاء إذن تسليم.
+
+    - المسودة: تُلغى بلا أي أثر.
+    - المرحّل: يُعكَس — إعادة الكمية للمخزون بتكلفتها الأصلية
+      (وتُعاد تشغيلتها/سيريالاتها) + عكس قيد 1210/1200 + تصفير
+      المسلَّم من بنود الأمر.
+    - يُرفض إن فُوتر جزء من الكمية المسلَّمة: الفوترة تعني أن
+      البضاعة عند العميل بقيد فاتورة، فإلغاء التسليم بعدها يخرب
+      1210 — اعكس الفاتورة أولًا ثم ألغِ التسليم.
+    """
+    if note.status == DeliveryNote.Status.CANCELLED:
+        raise ValueError("إذن التسليم ملغي بالفعل.")
+    if note.status == DeliveryNote.Status.DRAFT:
+        note.status = DeliveryNote.Status.CANCELLED
+        note.save(update_fields=["status"])
+        return note
+    from .tracking import return_serials
+
+    lines = list(note.lines.select_related("product", "order_line").all())
+    for line in lines:
+        if (line.order_line.delivered_invoiced_quantity or Decimal("0")) > 0:
+            raise ValueError(
+                f"فُوتر جزء من {line.product.name} من هذا الأمر — "
+                "اعكس الفاتورة أولًا قبل إلغاء التسليم.")
+    for line in lines:
+        restore_stock(
+            company=note.company, branch=note.branch, product=line.product,
+            quantity=line.quantity, unit_cost=line.unit_cost,
+            kind=StockMovement.Kind.DELIVERY,
+            source_type="delivery_note_cancel", source_id=note.number,
+            created_by=created_by,
+        )
+        tracking = line.product.tracking_mode
+        if tracking == Product.TrackingMode.BATCH and line.batch_id:
+            batch = ProductBatch.objects.select_for_update().get(pk=line.batch_id)
+            batch.quantity += line.quantity
+            batch.save(update_fields=["quantity"])
+        elif tracking == Product.TrackingMode.SERIAL and line.serial_numbers:
+            return_serials(
+                company=note.company, branch=note.branch,
+                product=line.product, serial_numbers=list(line.serial_numbers))
+        order_line = line.order_line
+        order_line.delivered_quantity -= line.quantity
+        order_line.delivered_cost -= line.quantity * line.unit_cost
+        order_line.save(update_fields=["delivered_quantity", "delivered_cost"])
+    if note.journal_entry_id:
+        reverse_journal(note.journal_entry, created_by=created_by)
+    note.status = DeliveryNote.Status.CANCELLED
+    note.save(update_fields=["status"])
+    log_action(user=created_by, company=note.company, action="cancel",
+               resource_type="delivery_note", object_id=note.pk,
+               label=note.number, details={})
+    return note
+    return note
+
+
+# ---------------------------------------------------------------------------
+# الحزمة (ب): الجرد الفعلي (جلسات عدّ أعمى)
+# ---------------------------------------------------------------------------
+
+def _open_count_session_for_branch(company, branch, exclude_pk=None):
+    qs = StockCountSession.objects.filter(
+        company=company, branch=branch,
+        status__in=(StockCountSession.Status.DRAFT,
+                    StockCountSession.Status.COUNTING,
+                    StockCountSession.Status.REVIEW),
+    )
+    if exclude_pk is not None:
+        qs = qs.exclude(pk=exclude_pk)
+    return qs.first()
+
+
+@transaction.atomic
+def start_count_session(session: StockCountSession, *, created_by=None) -> StockCountSession:
+    """بدء العدّ: لقطة الكميات الدفترية لبنود الجلسة (لا تُعرض على العادّ).
+
+    يُرفض إن كانت هناك جلسة مفتوحة أخرى لنفس الفرع.
+    """
+    if session.status != StockCountSession.Status.DRAFT:
+        raise ValueError("لا يمكن بدء جلسة ليست مسودة.")
+    if _open_count_session_for_branch(
+            session.company, session.branch, exclude_pk=session.pk) is not None:
+        raise ValueError("توجد جلسة جرد مفتوحة أخرى لهذا الفرع.")
+    if not session.lines.exists():
+        raise ValueError("جلسة الجرد بلا بنود.")
+    for line in session.lines.select_related("product", "batch").all():
+        if line.product.tracking_mode == Product.TrackingMode.SERIAL:
+            raise ValueError(
+                f"المنتج {line.product.name} متتبع بالسيريال — الجرد الكمي "
+                "غير مدعوم له؛ أدر سيريالاته بالبيع/المرتجع/التحويل.")
+        if line.batch_id:
+            line.system_quantity = line.batch.quantity
+        else:
+            stock = Stock.objects.filter(
+                company=session.company, branch=session.branch,
+                product=line.product).first()
+            line.system_quantity = stock.quantity if stock else Decimal("0")
+        line.save(update_fields=["system_quantity"])
+    session.status = StockCountSession.Status.COUNTING
+    session.save(update_fields=["status"])
+    return session
+
+
+@transaction.atomic
+def save_counted_quantities(session: StockCountSession, *,
+                            counts) -> StockCountSession:
+    """حفظ الكميات المعدودة (العدّ الأعمى) — أثناء COUNTING فقط.
+
+    counts: [{line_id, counted_quantity}]. الكمية الدفترية لا تُعاد
+    ولا تُعرض هنا؛ البند بلا كمية يبقى بلا عدّ حتى يُكمل.
+    """
+    if session.status != StockCountSession.Status.COUNTING:
+        raise ValueError("لا يمكن إدخال عدّ لجلسة ليست في حالة العدّ.")
+    counts = list(counts or [])
+    if not counts:
+        raise ValueError("أدخل كمية معدودة واحدة على الأقل.")
+    lines = {line.pk: line for line in session.lines.all()}
+    for item in counts:
+        line = lines.get(item.get("line_id"))
+        if line is None:
+            raise ValueError("بند جرد غير موجود في هذه الجلسة.")
+        try:
+            qty = Decimal(str(item.get("counted_quantity")))
+        except Exception:
+            raise ValueError("كمية معدودة غير صحيحة.")
+        if qty < 0:
+            raise ValueError("الكمية المعدودة لا تكون سالبة.")
+        line.counted_quantity = qty
+        line.save(update_fields=["counted_quantity"])
+    return session
+
+
+def submit_count_session(session: StockCountSession, *, created_by=None) -> StockCountSession:
+    """إرسال العدّ للمراجعة: كل البنود يجب أن تحمل كمية معدودة."""
+    if session.status != StockCountSession.Status.COUNTING:
+        raise ValueError("لا يمكن إرسال جلسة ليست في حالة العدّ للمراجعة.")
+    if session.lines.filter(counted_quantity__isnull=True).exists():
+        raise ValueError("توجد بنود بلا كمية معدودة — أكمل العدّ أولًا.")
+    session.status = StockCountSession.Status.REVIEW
+    session.save(update_fields=["status"])
+    return session
+
+
+def count_session_variances(session: StockCountSession) -> list:
+    """فروقات الجلسة للمراجعة: بند + دفتري + معدود + فرق + قيمة الفرق."""
+    rows = []
+    for line in session.lines.select_related("product", "batch").all():
+        if line.counted_quantity is None:
+            continue
+        diff = line.counted_quantity - line.system_quantity
+        unit_cost = current_unit_cost(
+            session.company, session.branch, line.product)
+        rows.append({
+            "line_id": line.pk,
+            "product_id": line.product_id,
+            "product_name": line.product.name,
+            "batch_number": line.batch.batch_number if line.batch_id else None,
+            "system_quantity": str(line.system_quantity),
+            "counted_quantity": str(line.counted_quantity),
+            "difference": str(diff),
+            "unit_cost": str(unit_cost),
+            "difference_value": str((diff * unit_cost).quantize(CENT)),
+        })
+    return rows
+
+
+@transaction.atomic
+def approve_count_session(session: StockCountSession, *, created_by=None) -> StockCountSession:
+    """اعتماد الجرد: إنشاء تسوية (COUNT) من الفروقات وترحيلها عبر
+    المسار القائم (post_stock_adjustment) — لا كتابة مباشرة على الأرصدة.
+
+    بنود التشغيلة تُجمَّع لكل منتج في التسوية، وتُضبط أرصدة
+    التشغيلات على المعدود بعد الترحيل. بنود بلا فرق لا تدخل التسوية.
+    """
+    if session.status != StockCountSession.Status.REVIEW:
+        raise ValueError("لا يمكن اعتماد جلسة ليست بانتظار المراجعة.")
+    lines = list(session.lines.select_related("product", "batch").all())
+    # تجميع الفروقات لكل منتج (دفتري/معدود الإجمالي) للتسوية.
+    by_product = {}
+    for line in lines:
+        entry = by_product.setdefault(line.product_id, {
+            "product": line.product, "system": Decimal("0"),
+            "counted": Decimal("0")})
+        entry["system"] += line.system_quantity
+        entry["counted"] += line.counted_quantity or Decimal("0")
+    diff_lines = [e for e in by_product.values()
+                  if e["counted"] != e["system"]]
+    if not diff_lines:
+        # لا فروقات — اعتماد بلا تسوية.
+        session.status = StockCountSession.Status.APPROVED
+        session.save(update_fields=["status"])
+        return session
+    number = _next_number(session.company, "adjustment_counter", "ADJ")
+    adjustment = StockAdjustment.objects.create(
+        company=session.company, branch=session.branch,
+        kind=StockAdjustment.Kind.COUNT, number=number,
+        adjustment_date=session.count_date, notes=f"جرد {session.number}",
+        created_by=created_by,
+    )
+    from .models import StockAdjustmentLine
+
+    for entry in diff_lines:
+        StockAdjustmentLine.objects.create(
+            adjustment=adjustment, product=entry["product"],
+            system_quantity=entry["system"],
+            counted_quantity=entry["counted"],
+        )
+    post_stock_adjustment(adjustment, created_by=created_by,
+                          count_session=session)
+    # ضبط أرصدة التشغيلات على المعدود (بعد الترحيل).
+    from .tracking import set_batch_quantity
+
+    for line in lines:
+        if line.batch_id and line.counted_quantity is not None:
+            set_batch_quantity(line.batch, line.counted_quantity)
+    session.adjustment = adjustment
+    session.status = StockCountSession.Status.APPROVED
+    session.save(update_fields=["adjustment", "status"])
+    log_action(user=created_by, company=session.company, action="approve",
+               resource_type="stock_count_session", object_id=session.pk,
+               label=session.number,
+               details={"adjustment": adjustment.number})
+    return session
+
+
+@transaction.atomic
+def cancel_count_session(session: StockCountSession, *, created_by=None) -> StockCountSession:
+    """إلغاء جلسة في المسودة/العدّ/المراجعة — بلا أي أثر مخزني."""
+    if session.status not in (StockCountSession.Status.DRAFT,
+                              StockCountSession.Status.COUNTING,
+                              StockCountSession.Status.REVIEW):
+        raise ValueError("لا يمكن إلغاء جلسة معتمدة أو ملغاة.")
+    session.status = StockCountSession.Status.CANCELLED
+    session.save(update_fields=["status"])
+    return session
+
+
+# ---------------------------------------------------------------------------
+# الحزمة (ب): سجل حركة المخزون (دفتر أستاذ المخزون)
+# ---------------------------------------------------------------------------
+
+def stock_movement_ledger(*, company, product=None, branch=None,
+                           date_from=None, date_to=None, kind=None) -> dict:
+    """دفتر حركة مخزون: رصيد افتتاحي + كل حركة (دخول/خروج) برصيد جارٍ.
+
+    الرصيد الجاري يُحسب من StockMovement نفسها (المصدر الوحيد)،
+    فلا مسار ثانٍ. التواريخ على created_at (تاريخ الحركة).
+    """
+    from django.db.models import Sum
+
+    qs = StockMovement.objects.filter(company=company)
+    if product is not None:
+        qs = qs.filter(product=product)
+    if branch is not None:
+        qs = qs.filter(branch=branch)
+    if kind:
+        qs = qs.filter(kind=kind)
+    opening = Decimal("0")
+    if date_from is not None:
+        opening = qs.filter(created_at__date__lt=date_from).aggregate(
+            total=Sum("quantity"))["total"] or Decimal("0")
+        qs = qs.filter(created_at__date__gte=date_from)
+    if date_to is not None:
+        qs = qs.filter(created_at__date__lte=date_to)
+    rows = []
+    running = opening
+    for mv in qs.select_related("product", "branch").order_by("created_at", "id"):
+        running += mv.quantity
+        rows.append({
+            "id": mv.pk,
+            "date": mv.created_at.date().isoformat(),
+            "product_id": mv.product_id,
+            "product_name": mv.product.name,
+            "branch_id": mv.branch_id,
+            "branch_name": mv.branch.name,
+            "kind": mv.kind,
+            "kind_display": mv.get_kind_display(),
+            "quantity_in": str(mv.quantity) if mv.quantity > 0 else "0",
+            "quantity_out": str(-mv.quantity) if mv.quantity < 0 else "0",
+            "unit_cost": str(mv.unit_cost),
+            "total_cost": str(mv.total_cost),
+            "source_type": mv.source_type,
+            "source_id": mv.source_id,
+            "balance": str(running),
+        })
+    return {
+        "opening_balance": str(opening),
+        "closing_balance": str(running),
+        "count": len(rows),
+        "rows": rows,
+    }

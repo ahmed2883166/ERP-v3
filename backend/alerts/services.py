@@ -256,6 +256,24 @@ def collect_alerts(company, today=None):
                 f"المستحق {outstanding} — الحد {customer.credit_limit}",
                 "/partners", outstanding))
 
+    # 8) تشغيلات تقترب صلاحيتها من الانتهاء (30 يومًا) أو منتهية
+    #    ولا يزال بها رصيد. (الحزمة ب: تتبع التشغيلة.)
+    expiry_soon = today + datetime.timedelta(days=INSURANCE_SOON_DAYS)
+    from retail.models import ProductBatch
+
+    for batch in ProductBatch.objects.filter(
+            company=company, quantity__gt=0,
+            expiry_date__isnull=False,
+            expiry_date__lte=expiry_soon).select_related("product", "branch"):
+        expired = batch.expiry_date < today
+        alerts.append(_alert(
+            "batch_expiry", "danger" if expired else "warning",
+            f"تشغيلة {'منتهية الصلاحية' if expired else 'قريبة الانتهاء'}: "
+            f"{batch.product.name} — {batch.batch_number}",
+            f"تنتهي {batch.expiry_date} — الكمية {batch.quantity} "
+            f"({batch.branch.name if batch.branch else '—'})",
+            "/retail/batches"))
+
     order = {"danger": 0, "warning": 1, "info": 2}
     alerts.sort(key=lambda a: order[a["severity"]])
     return {

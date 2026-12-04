@@ -579,6 +579,8 @@ export interface Product {
   reorder_level?: number;
   cost_method?: string;
   standard_cost?: number;
+  /** تتبع المخزون: NONE | BATCH | SERIAL */
+  tracking_mode?: string;
 }
 
 export interface StockRow {
@@ -706,6 +708,10 @@ export interface SalesInvoiceLine {
   line_total?: number;
   unit_cost?: number;
   cogs_amount?: number;
+  delivered_quantity?: number;
+  delivered_cogs?: number;
+  batch?: number | null;
+  serial_numbers?: string[];
 }
 
 export interface SalesPayment {
@@ -742,6 +748,7 @@ export interface SalesInvoice {
   branch_name?: string;
   sales_order?: number | null;
   treasury_account?: number | null;
+  price_list?: number | null;
   lines: SalesInvoiceLine[];
   payments?: SalesPayment[];
   company_name?: string;
@@ -760,7 +767,7 @@ export interface PurchaseOrderLine {
   product_name?: string;
   quantity: number;
   received_quantity?: number;
-  unit_cost: number;
+  unit_cost?: number;
   tax_rate: number;
   line_total?: number;
 }
@@ -776,6 +783,8 @@ export interface PurchaseOrder {
   subtotal?: number;
   tax_total?: number;
   total?: number;
+  price_list?: number | null;
+  rfq?: number | null;
   lines: PurchaseOrderLine[];
 }
 
@@ -788,6 +797,9 @@ export interface PurchaseInvoiceLine {
   unit_cost: number;
   tax_rate: number;
   line_total?: number;
+  batch_number?: string;
+  expiry_date?: string | null;
+  serial_numbers?: string[];
 }
 
 export interface PurchaseInvoice {
@@ -814,6 +826,7 @@ export interface PurchaseInvoice {
   wht_amount?: string | number;
   wht_amount_fc?: string | number;
   journal_number?: string | null;
+  price_list?: number | null;
   lines: PurchaseInvoiceLine[];
   /** حالة السداد للعرض فقط (مسدد/جزئي/غير مسدد/مرتجعة/معكوسة). */
   payment_status?: string | null;
@@ -860,6 +873,7 @@ export interface SupplierPayment {
   treasury_name?: string;
   branch_name?: string;
   notes?: string;
+  allocations?: Allocation[];
 }
 
 export interface QuotationLine {
@@ -886,11 +900,14 @@ export interface Quotation {
   discount_total?: number;
   tax_total?: number;
   total?: number;
+  price_list?: number | null;
   lines: QuotationLine[];
 }
 
 export interface SalesOrderLine extends QuotationLine {
-  invoiced_quantity?: number;
+  delivered_quantity?: number;
+  delivered_cost?: number;
+  delivered_invoiced_quantity?: number;
 }
 
 export interface SalesOrder {
@@ -906,6 +923,7 @@ export interface SalesOrder {
   discount_total?: number;
   tax_total?: number;
   total?: number;
+  price_list?: number | null;
   lines: SalesOrderLine[];
 }
 
@@ -921,6 +939,8 @@ export interface SalesReturnLine {
   line_total?: number;
   unit_cost?: number;
   cogs_amount?: number;
+  batch?: number | null;
+  serial_numbers?: string[];
 }
 
 export interface SalesReturn {
@@ -951,6 +971,7 @@ export interface CustomerReceipt {
   treasury_account_name?: string;
   branch_name?: string;
   notes?: string;
+  allocations?: Allocation[];
 }
 
 export interface StockTransferLine {
@@ -959,6 +980,8 @@ export interface StockTransferLine {
   product_name?: string;
   quantity: number;
   unit_cost?: number;
+  batch?: number | null;
+  serial_numbers?: string[];
 }
 
 export interface StockTransfer {
@@ -982,6 +1005,7 @@ export interface StockAdjustmentLine {
   unit_cost?: number;
   difference?: number;
   difference_value?: number;
+  batch?: number | null;
 }
 
 export interface StockAdjustment {
@@ -2775,3 +2799,281 @@ export const importExportApi = {
   template: (entity: string) =>
     apiDownload(`/import_export/template/?entity=${entity}`, `${entity}-template.xlsx`),
 };
+
+// ---------- الحزمة (ب): التجارة والمخزون ----------
+
+export interface PriceListLine {
+  id?: number;
+  product: number;
+  product_name?: string;
+  product_sku?: string;
+  price: number;
+  min_quantity?: number;
+  valid_from?: string | null;
+  valid_to?: string | null;
+}
+
+export interface PriceList {
+  id: number;
+  name: string;
+  kind: "SALE" | "PURCHASE";
+  is_default?: boolean;
+  target_display?: string;
+  customer?: number | null;
+  supplier?: number | null;
+  is_active?: boolean;
+  lines?: PriceListLine[];
+  lines_count?: number;
+  created_at?: string;
+}
+
+export interface ProductBatch {
+  id: number;
+  product: number;
+  product_name?: string;
+  branch?: number;
+  branch_name?: string;
+  batch_number: string;
+  expiry_date?: string | null;
+  quantity: number;
+  is_expired?: boolean;
+  created_at?: string;
+}
+
+export interface ProductSerial {
+  id: number;
+  product: number;
+  product_name?: string;
+  branch?: number;
+  branch_name?: string;
+  batch?: number | null;
+  serial_number: string;
+  status: "AVAILABLE" | "SOLD" | "RETURNED";
+  created_at?: string;
+}
+
+export interface DeliveryNoteLine {
+  id?: number;
+  order_line: number;
+  order_line_product?: string;
+  product: number;
+  product_name?: string;
+  quantity: number;
+  batch?: number | null;
+  serial_numbers?: string[];
+  unit_cost?: number;
+}
+
+export interface DeliveryNote {
+  id: number;
+  sales_order: number;
+  sales_order_number?: string;
+  branch?: number;
+  branch_name?: string;
+  number?: string;
+  delivery_date: string;
+  status?: string;
+  notes?: string;
+  lines: DeliveryNoteLine[];
+  created_at?: string;
+}
+
+export interface StockCountLine {
+  id: number;
+  session?: number;
+  product: number;
+  product_name?: string;
+  batch?: number | null;
+  batch_number?: string | null;
+  system_quantity?: number | null;
+  counted_quantity?: number | null;
+  difference?: number | null;
+}
+
+export interface StockCountSession {
+  id: number;
+  branch?: number;
+  branch_name?: string;
+  number?: string;
+  count_date: string;
+  status?: string;
+  adjustment?: number | null;
+  notes?: string;
+  lines?: StockCountLine[];
+  created_at?: string;
+}
+
+export interface StockMovementRow {
+  id: number;
+  product: number;
+  product_name?: string;
+  branch?: number;
+  branch_name?: string;
+  kind: string;
+  quantity: number;
+  unit_cost?: number;
+  total_cost?: number;
+  source_type?: string;
+  source_id?: string;
+  created_at: string;
+}
+
+export interface StockLedgerRow {
+  id?: number;
+  date: string;
+  kind: string;
+  kind_display?: string;
+  source_type?: string;
+  source_id?: string;
+  quantity_in: number | string;
+  quantity_out: number | string;
+  balance: number | string;
+  unit_cost?: number | string;
+  total_cost?: number | string;
+}
+
+export interface StockLedger {
+  opening_balance: string;
+  rows: StockLedgerRow[];
+  closing_balance: string;
+  count?: number;
+}
+
+export interface Allocation {
+  id?: number;
+  invoice: number;
+  invoice_number?: string;
+  amount: number;
+}
+
+export interface Attachment {
+  id: number;
+  content_type?: number;
+  object_id?: number;
+  file?: string;
+  original_name: string;
+  size?: number;
+  uploaded_by_name?: string | null;
+  created_at?: string;
+}
+
+export interface SupplierRFQLine {
+  id?: number;
+  rfq?: number;
+  product: number;
+  product_name?: string;
+  quantity: number;
+  notes?: string;
+}
+
+export interface SupplierRFQ {
+  id: number;
+  branch?: number;
+  branch_name?: string;
+  number?: string;
+  rfq_date: string;
+  status?: string;
+  notes?: string;
+  lines: SupplierRFQLine[];
+  quotes_count?: number;
+  created_at?: string;
+}
+
+export interface SupplierQuoteLine {
+  id?: number;
+  quote?: number;
+  rfq_line: number;
+  rfq_line_product?: string;
+  unit_price: number;
+  line_total?: string;
+}
+
+export interface SupplierQuote {
+  id: number;
+  rfq: number;
+  rfq_number?: string;
+  supplier: number;
+  supplier_name?: string;
+  status?: string;
+  delivery_days?: number;
+  valid_until?: string | null;
+  notes?: string;
+  lines: SupplierQuoteLine[];
+  total?: string;
+  created_at?: string;
+}
+
+export interface RfqComparisonOffer {
+  quote_id: number;
+  supplier_id: number;
+  supplier_name: string;
+  unit_price: string;
+  line_total: string;
+  delivery_days: number;
+  valid_until?: string | null;
+}
+
+export interface RfqComparisonLine {
+  rfq_line_id: number;
+  product_id: number;
+  product_name: string;
+  quantity: string;
+  best: RfqComparisonOffer | null;
+  offers: RfqComparisonOffer[];
+}
+
+export interface RfqComparison {
+  rfq_id: number;
+  rfq_number: string;
+  status: string;
+  lines: RfqComparisonLine[];
+  best_overall: {
+    quote_id: number;
+    supplier_id: number;
+    supplier_name: string;
+    total: string;
+    delivery_days: number;
+  } | null;
+  totals: {
+    quote_id: number;
+    supplier_id: number;
+    supplier_name: string;
+    total: string;
+    delivery_days: number;
+  }[];
+}
+
+export interface PurchaseAnalyticsRow {
+  supplier_id?: number;
+  supplier_name?: string;
+  product_id?: number;
+  product_name?: string;
+  sku?: string;
+  category?: string | null;
+  invoice_count?: number;
+  quantity?: string;
+  total: string;
+  // تباين الأسعار
+  order_number?: string;
+  order_date?: string;
+  old_price?: string;
+  new_price?: string;
+  variance_percent?: string;
+  // الالتزام بالتوريد
+  first_receipt_date?: string;
+  days_to_receive?: number;
+  on_time?: boolean;
+}
+
+export interface PurchaseAnalytics {
+  company?: number;
+  date_from: string;
+  date_to: string;
+  rows: PurchaseAnalyticsRow[];
+  grand_total?: string;
+  count?: number;
+  order_count?: number;
+  on_time_count?: number;
+  late_count?: number;
+  avg_days_to_receive?: string | null;
+}

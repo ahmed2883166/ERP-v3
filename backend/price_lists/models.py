@@ -1,0 +1,73 @@
+"""نماذج قوائم الأسعار — قائمة مسماة + بنود لكل منتج.
+
+قائمة واحدة افتراضية لكل شركة ونوع (بيع/شراء). القائمة تُربط بشريك
+(عميل/مورّد) أو تُختار صراحةً على المستند؛ والسعر الصريح في البند
+يلغيها دائمًا. البند قد يحدّد حدًا أدنى للكمية وفترة صلاحية.
+"""
+from decimal import Decimal
+
+from django.db import models
+
+MONEY = {"max_digits": 14, "decimal_places": 2}
+
+
+class PriceList(models.Model):
+    class Kind(models.TextChoices):
+        SALE = "SALE", "بيع"
+        PURCHASE = "PURCHASE", "شراء"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="price_lists",
+    )
+    name = models.CharField("اسم القائمة", max_length=128)
+    kind = models.CharField(
+        "النوع", max_length=10, choices=Kind.choices, default=Kind.SALE,
+    )
+    is_default = models.BooleanField("الافتراضية", default=False)
+    valid_from = models.DateField("صالحة من", null=True, blank=True)
+    valid_to = models.DateField("صالحة حتى", null=True, blank=True)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "قائمة أسعار"
+        verbose_name_plural = "قوائم الأسعار"
+        ordering = ["kind", "name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "kind"),
+                condition=models.Q(is_default=True),
+                name="uq_price_list_default_per_company_kind",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.name} ({self.get_kind_display()})"
+
+
+class PriceListLine(models.Model):
+    price_list = models.ForeignKey(
+        PriceList, on_delete=models.CASCADE, verbose_name="القائمة",
+        related_name="lines",
+    )
+    product = models.ForeignKey(
+        "retail.Product", on_delete=models.PROTECT, verbose_name="المنتج",
+        related_name="price_list_lines",
+    )
+    price = models.DecimalField("السعر", **MONEY)
+    min_quantity = models.DecimalField(
+        "الحد الأدنى للكمية", max_digits=14, decimal_places=3,
+        default=Decimal("1"),
+    )
+    valid_from = models.DateField("صالح من", null=True, blank=True)
+    valid_to = models.DateField("صالح حتى", null=True, blank=True)
+
+    class Meta:
+        verbose_name = "بند قائمة أسعار"
+        verbose_name_plural = "بنود قوائم الأسعار"
+        unique_together = [("price_list", "product", "min_quantity")]
+        ordering = ["product__name", "-min_quantity"]
+
+    def __str__(self):
+        return f"{self.price_list.name} — {self.product.name}: {self.price}"

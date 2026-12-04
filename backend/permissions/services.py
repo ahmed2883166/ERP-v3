@@ -40,6 +40,8 @@ PER_MODULE_ACTIONS = {
     "currency": ["view", "manage"],
     "budgets": ["view", "manage"],
     "tax": ["view", "manage"],
+    "price_lists": ["view", "create", "edit", "delete"],
+    "attachments": ["view", "create", "delete"],
     "permissions": ["view", "create", "edit", "delete", "manage"],
 }
 DEFAULT_ACTIONS = ["view", "create", "edit", "delete"]
@@ -89,6 +91,10 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("currency", "view"), ("currency", "manage"),
         ("budgets", "view"), ("budgets", "manage"),
         ("tax", "view"), ("tax", "manage"),
+        ("price_lists", "view"), ("price_lists", "create"),
+        ("price_lists", "edit"), ("price_lists", "delete"),
+        ("attachments", "view"), ("attachments", "create"),
+        ("attachments", "delete"),
         ("import_export", "view"), ("import_export", "create"),
         ("medical", "view"), ("medical", "create"), ("medical", "edit"),
         ("medical", "post"), ("medical", "reverse"), ("medical", "approve"),
@@ -111,6 +117,8 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("treasury", "view"),
         ("partners", "view"), ("partners", "create"),
         ("retail", "view"), ("retail", "create"), ("retail", "edit"), ("retail", "post"),
+        ("price_lists", "view"),
+        ("attachments", "view"), ("attachments", "create"),
         ("import_export", "view"), ("import_export", "create"),
         ("purchasing", "view"),
         ("reports", "view"),

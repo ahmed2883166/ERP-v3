@@ -1,8 +1,9 @@
 from django.urls import path
 
 from .views import (
-    ArAgingView, BalanceSheetView, IncomeStatementView, SalesByCustomerView,
-    SalesByPeriodView, SalesByProductView, StockReportView,
+    ArAgingView, BalanceSheetView, CashFlowView, IncomeStatementView,
+    RatiosView, SalesByCustomerView, SalesByPeriodView, SalesByProductView,
+    StockReportView, TrialBalanceComparisonView,
 )
 
 urlpatterns = [
@@ -13,4 +14,9 @@ urlpatterns = [
     path("sales-by-customer/", SalesByCustomerView.as_view(), name="sales-by-customer"),
     path("sales-by-period/", SalesByPeriodView.as_view(), name="sales-by-period"),
     path("stock/", StockReportView.as_view(), name="stock-report"),
+    # المرحلة 7 — القوائم المالية بسنة المقارنة + النسب المالية (من النواة).
+    path("trial-balance/", TrialBalanceComparisonView.as_view(),
+         name="trial-balance-comparison"),
+    path("cash-flow/", CashFlowView.as_view(), name="cash-flow"),
+    path("ratios/", RatiosView.as_view(), name="financial-ratios"),
 ]

@@ -1,13 +1,17 @@
 # بيان الموديول (MODULE_META) — المصدر الوحيد لتعريف هذا الموديول.
 MODULE_META = {
     "code": "reports",
-    "name_ar": "التقارير التجارية",
-    "name_en": "Commercial Reports",
-    "activity": "retail",
-    "version": "1.0.0",
-    "is_core": False,
-    "dependencies": ["accounting", "retail", "purchasing", "partners"],
-    "description_ar": "قائمة الدخل والميزانية وأعمار الذمم ومبيعات المنتجات والعملاء وتقييم المخزون.",
+    "name_ar": "التقارير والقوائم المالية",
+    "name_en": "Reports & Financial Statements",
+    # من النواة (المرحلة 7): القوائم المالية لكل شركة مهما كان نشاطها.
+    # الاعتمادات نواة فقط — تقارير المبيعات/المخزون تقرأ جداول التجزئة
+    # والمشتريات إن وُجدت، وتُرجع فارغًا بدونها؛ فلا يجوز أن يجرّ تفعيل
+    # النواة معه موديولي نشاط (تجزئة/مشتريات) فتظهر قوائمهما لكل شركة.
+    "activity": None,
+    "version": "2.0.0",
+    "is_core": True,
+    "dependencies": ["accounting", "partners"],
+    "description_ar": "قائمة الدخل والميزانية والتدفقات النقدية وميزان المراجعة وأعمار الذمم ومبيعات المنتجات والعملاء وتقييم المخزون — مع سنة المقارنة والنسب المالية.",
     "menus": [
         {"key": "income-statement", "label_ar": "قائمة الدخل", "path": "/reports/income-statement", "icon": "chart"},
         {"key": "balance-sheet", "label_ar": "الميزانية العمومية", "path": "/reports/balance-sheet", "icon": "chart"},
@@ -16,5 +20,11 @@ MODULE_META = {
         {"key": "sales-by-customer", "label_ar": "المبيعات حسب العميل", "path": "/reports/sales-by-customer", "icon": "user"},
         {"key": "sales-by-period", "label_ar": "المبيعات حسب الفترة", "path": "/reports/sales-by-period", "icon": "calendar"},
         {"key": "stock-report", "label_ar": "تقرير المخزون", "path": "/reports/stock", "icon": "warehouse"},
+        # المرحلة 7 — القوائم المالية بسنة المقارنة + النسب المالية.
+        {"key": "income-statement-comparison", "label_ar": "قائمة الدخل — مقارنة", "path": "/reports/income-statement-comparison", "icon": "chart"},
+        {"key": "balance-sheet-comparison", "label_ar": "الميزانية — مقارنة", "path": "/reports/balance-sheet-comparison", "icon": "chart"},
+        {"key": "trial-balance-comparison", "label_ar": "ميزان المراجعة — مقارنة", "path": "/reports/trial-balance-comparison", "icon": "scale"},
+        {"key": "cash-flow", "label_ar": "التدفقات النقدية", "path": "/reports/cash-flow", "icon": "cash"},
+        {"key": "ratios", "label_ar": "النسب المالية", "path": "/reports/ratios", "icon": "gauge"},
     ],
 }

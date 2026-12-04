@@ -52,6 +52,23 @@ class _ReportView(APIView):
                 status=status.HTTP_400_BAD_REQUEST)
         return date_from, date_to, None
 
+    def _compare_year(self, request):
+        """سنة المقارنة الاختيارية (compare_year) — عدد صحيح 1900..2100."""
+        raw = request.query_params.get("compare_year")
+        if not raw:
+            return None, None
+        try:
+            year = int(raw)
+        except (TypeError, ValueError):
+            return None, Response(
+                {"detail": "compare_year يجب أن تكون سنة (مثال: 2025)."},
+                status=status.HTTP_400_BAD_REQUEST)
+        if year < 1900 or year > 2100:
+            return None, Response(
+                {"detail": "compare_year يجب أن تكون بين 1900 و 2100."},
+                status=status.HTTP_400_BAD_REQUEST)
+        return year, None
+
 
 class IncomeStatementView(_ReportView):
     def get(self, request):
@@ -61,6 +78,12 @@ class IncomeStatementView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
+        compare_year, err = self._compare_year(request)
+        if err:
+            return err
+        if compare_year is not None:
+            return Response(services.income_statement_comparison(
+                company, date_from, date_to, compare_year))
         return Response(services.income_statement(company, date_from, date_to))
 
 
@@ -75,7 +98,79 @@ class BalanceSheetView(_ReportView):
             return Response(
                 {"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."},
                 status=status.HTTP_400_BAD_REQUEST)
+        compare_year, err = self._compare_year(request)
+        if err:
+            return err
+        if compare_year is not None:
+            return Response(services.balance_sheet_comparison(
+                company, as_of, compare_year))
         return Response(services.balance_sheet(company, as_of))
+
+
+class TrialBalanceComparisonView(_ReportView):
+    """ميزان المراجعة مع سنة المقارنة — بدون compare_year يرجع الميزان العادي."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from = _parse_date(
+            request.query_params.get("date_from"), None)
+        date_to = _parse_date(
+            request.query_params.get("date_to"), datetime.date.today())
+        if date_from is None and request.query_params.get("date_from"):
+            return Response(
+                {"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."},
+                status=status.HTTP_400_BAD_REQUEST)
+        if date_to is None:
+            return Response(
+                {"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."},
+                status=status.HTTP_400_BAD_REQUEST)
+        compare_year, err = self._compare_year(request)
+        if err:
+            return err
+        if compare_year is None:
+            compare_year = date_to.year - 1
+        return Response(services.trial_balance_comparison(
+            company, date_from, date_to, compare_year))
+
+
+class CashFlowView(_ReportView):
+    """قائمة التدفقات النقدية (الطريقة المباشرة) — مع سنة المقارنة اختياريًا."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        compare_year, err = self._compare_year(request)
+        if err:
+            return err
+        if compare_year is not None:
+            return Response(services.cash_flow_comparison(
+                company, date_from, date_to, compare_year))
+        return Response(services.cash_flow(company, date_from, date_to))
+
+
+class RatiosView(_ReportView):
+    """النسب المالية — الحالية + سنة المقارنة (افتراضيًا السنة السابقة)."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        compare_year, err = self._compare_year(request)
+        if err:
+            return err
+        if compare_year is None:
+            compare_year = date_from.year - 1
+        return Response(services.financial_ratios(
+            company, date_from, date_to, compare_year))
 
 
 class ArAgingView(_ReportView):

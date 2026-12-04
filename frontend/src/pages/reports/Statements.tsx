@@ -1,0 +1,277 @@
+// القوائم المالية بسنة المقارنة (المرحلة 7 — من النواة).
+// صفحتان في ملف واحد: قائمة الدخل + الميزانية، كل منهما بأعمدة
+// الحالي / السابق / الفرق / نسبة التغير.
+// ملاحظة: الصفحتان غير موصولتين بالقوائم بعد — التوصيل بعد دفع الطبي.
+import { useState } from "react";
+import { apiGet, companyIdOf, fmtMoney } from "../../api";
+import { useAuth } from "../../auth";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { monthStart, today } from "../commercial";
+
+interface ComparisonLine {
+  current: string;
+  prior: string;
+  variance: string;
+  change_pct: string | null;
+}
+
+interface IncomeStatementData {
+  revenue: string;
+  cogs: string;
+  gross_profit: string;
+  project_costs: string;
+  standard_cost_variance: string;
+  stock_difference: string;
+  other_expenses: string;
+  net_income: string;
+}
+
+interface IncomeStatementComparison {
+  date_from: string;
+  date_to: string;
+  compare_year: number;
+  prior_date_from: string;
+  prior_date_to: string;
+  current: IncomeStatementData;
+  prior: IncomeStatementData;
+  comparison: Record<string, ComparisonLine>;
+}
+
+interface BalanceSheetData {
+  assets: string;
+  liabilities: string;
+  equity: string;
+  net_income: string;
+  total_equity: string;
+  balanced: boolean;
+  difference: string;
+}
+
+interface BalanceSheetComparison {
+  as_of: string;
+  compare_year: number;
+  prior_as_of: string;
+  current: BalanceSheetData;
+  prior: BalanceSheetData;
+  comparison: Record<string, ComparisonLine>;
+}
+
+function fmtPct(v: string | null): string {
+  if (v == null) return "—";
+  const n = parseFloat(v);
+  if (Number.isNaN(n)) return "—";
+  return `${n > 0 ? "+" : ""}${n.toFixed(2)}%`;
+}
+
+function ComparisonTable({
+  rows,
+}: {
+  rows: { label: string; line: ComparisonLine; bold?: boolean }[];
+}) {
+  return (
+    <div className="table-wrap">
+      <table className="table">
+        <thead>
+          <tr>
+            <th>البند</th>
+            <th>الحالي</th>
+            <th>السابق</th>
+            <th>الفرق</th>
+            <th>التغير %</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.label}>
+              <td>{r.bold ? <strong>{r.label}</strong> : r.label}</td>
+              <td>{r.bold ? <strong>{fmtMoney(r.line.current)}</strong> : fmtMoney(r.line.current)}</td>
+              <td>{fmtMoney(r.line.prior)}</td>
+              <td>{fmtMoney(r.line.variance)}</td>
+              <td>{fmtPct(r.line.change_pct)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function YearInput({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  onChange: (v: number) => void;
+}) {
+  return (
+    <label className="field">
+      <span>{label}</span>
+      <input
+        type="number"
+        value={value}
+        min={1900}
+        max={2100}
+        onChange={(e) => onChange(parseInt(e.target.value, 10) || value)}
+      />
+    </label>
+  );
+}
+
+export function IncomeStatementComparisonPage() {
+  const { user } = useAuth();
+  const companyId = companyIdOf(user);
+  const thisYear = new Date().getFullYear();
+  const [dateFrom, setDateFrom] = useState(monthStart());
+  const [dateTo, setDateTo] = useState(today());
+  const [compareYear, setCompareYear] = useState(thisYear - 1);
+  const [applied, setApplied] = useState({
+    from: monthStart(),
+    to: today(),
+    year: thisYear - 1,
+  });
+  const rep = useLoad<IncomeStatementComparison>(
+    () =>
+      apiGet<IncomeStatementComparison>(
+        `/reports/income-statement/?company=${companyId}&date_from=${applied.from}&date_to=${applied.to}&compare_year=${applied.year}`,
+      ),
+    [companyId, applied.from, applied.to, applied.year],
+  );
+  const rows = rep.data
+    ? [
+        { label: "الإيرادات", line: rep.data.comparison.revenue },
+        { label: "تكلفة البضاعة المباعة", line: rep.data.comparison.cogs },
+        { label: "مجمل الربح", line: rep.data.comparison.gross_profit, bold: true },
+        { label: "تكاليف المشاريع", line: rep.data.comparison.project_costs },
+        { label: "فروق التكلفة المعيارية", line: rep.data.comparison.standard_cost_variance },
+        { label: "فروق المخزون", line: rep.data.comparison.stock_difference },
+        { label: "مصروفات أخرى", line: rep.data.comparison.other_expenses },
+        { label: "صافي الربح", line: rep.data.comparison.net_income, bold: true },
+      ]
+    : [];
+  return (
+    <div>
+      <PageHeader
+        title="قائمة الدخل — مقارنة"
+        subtitle="الفترة الحالية مقابل نفس الفترة في سنة المقارنة"
+      />
+      <Card title="الفترة وسنة المقارنة">
+        <div className="form-grid">
+          <label className="field">
+            <span>من</span>
+            <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
+          </label>
+          <label className="field">
+            <span>إلى</span>
+            <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
+          </label>
+          <YearInput label="سنة المقارنة" value={compareYear} onChange={setCompareYear} />
+          <div className="form-actions">
+            <button
+              className="btn btn-primary"
+              type="button"
+              onClick={() => setApplied({ from: dateFrom, to: dateTo, year: compareYear })}
+            >
+              عرض
+            </button>
+          </div>
+        </div>
+      </Card>
+      <Card title="النتيجة">
+        {rep.loading ? (
+          <Loading />
+        ) : rep.error ? (
+          <ErrorBox message={rep.error} />
+        ) : !rep.data ? (
+          <p className="muted">لا توجد بيانات.</p>
+        ) : (
+          <>
+            <p className="muted">
+              الفترة: {rep.data.date_from} ← {rep.data.date_to} — تقارن بـ{" "}
+              {rep.data.prior_date_from} ← {rep.data.prior_date_to}
+            </p>
+            <ComparisonTable rows={rows} />
+          </>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+export function BalanceSheetComparisonPage() {
+  const { user } = useAuth();
+  const companyId = companyIdOf(user);
+  const thisYear = new Date().getFullYear();
+  const [asOf, setAsOf] = useState(today());
+  const [compareYear, setCompareYear] = useState(thisYear - 1);
+  const [applied, setApplied] = useState({ asOf: today(), year: thisYear - 1 });
+  const rep = useLoad<BalanceSheetComparison>(
+    () =>
+      apiGet<BalanceSheetComparison>(
+        `/reports/balance-sheet/?company=${companyId}&as_of=${applied.asOf}&compare_year=${applied.year}`,
+      ),
+    [companyId, applied.asOf, applied.year],
+  );
+  const rows = rep.data
+    ? [
+        { label: "الأصول", line: rep.data.comparison.assets },
+        { label: "الخصوم", line: rep.data.comparison.liabilities },
+        { label: "حقوق الملكية", line: rep.data.comparison.equity },
+        { label: "صافي ربح الفترات", line: rep.data.comparison.net_income },
+        { label: "إجمالي حقوق الملكية", line: rep.data.comparison.total_equity, bold: true },
+        { label: "الفرق (يجب أن يكون صفرًا)", line: rep.data.comparison.difference },
+      ]
+    : [];
+  return (
+    <div>
+      <PageHeader
+        title="الميزانية العمومية — مقارنة"
+        subtitle="في تاريخ محدد مقابل نفس التاريخ في سنة المقارنة"
+      />
+      <Card title="التاريخ وسنة المقارنة">
+        <div className="form-grid">
+          <label className="field">
+            <span>في تاريخ</span>
+            <input type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} />
+          </label>
+          <YearInput label="سنة المقارنة" value={compareYear} onChange={setCompareYear} />
+          <div className="form-actions">
+            <button
+              className="btn btn-primary"
+              type="button"
+              onClick={() => setApplied({ asOf, year: compareYear })}
+            >
+              عرض
+            </button>
+          </div>
+        </div>
+      </Card>
+      <Card title="النتيجة">
+        {rep.loading ? (
+          <Loading />
+        ) : rep.error ? (
+          <ErrorBox message={rep.error} />
+        ) : !rep.data ? (
+          <p className="muted">لا توجد بيانات.</p>
+        ) : (
+          <>
+            {!rep.data.current.balanced && (
+              <ErrorBox message={`الميزانية الحالية غير متوازنة — الفرق ${fmtMoney(rep.data.current.difference)}`} />
+            )}
+            {!rep.data.prior.balanced && (
+              <ErrorBox message={`ميزانية سنة المقارنة غير متوازنة — الفرق ${fmtMoney(rep.data.prior.difference)}`} />
+            )}
+            {rep.data.current.balanced && rep.data.prior.balanced && (
+              <div className="success-box">الميزانيتان متوازنتان.</div>
+            )}
+            <p className="muted">
+              في تاريخ: {rep.data.as_of} — تقارن بـ {rep.data.prior_as_of}
+            </p>
+            <ComparisonTable rows={rows} />
+          </>
+        )}
+      </Card>
+    </div>
+  );
+}

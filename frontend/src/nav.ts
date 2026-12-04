@@ -58,6 +58,8 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/hr/settlements",
   "/hr/loans",
   "/treasury",
+  "/reconciliation",
+  "/cheques",
   "/custody",
   "/accruals",
   "/prepaid",
@@ -95,6 +97,8 @@ export const MODULE_LABELS: Record<string, string> = {
   audit: "سجل التدقيق",
   backup: "النسخ الاحتياطي والتصفير",
   treasury: "الخزينة والبنوك",
+  reconciliation: "مطابقة البنك",
+  cheques: "الشيكات الآجلة",
   custody: "العهد",
   accruals: "المصروفات المستحقة والمقدمة",
   cost_centers: "مراكز التكلفة",
@@ -152,7 +156,10 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
   {
     key: "treasury",
     label: "الخزينة والبنوك",
-    test: (m) => m.module === "treasury",
+    test: (m) =>
+      m.module === "treasury" ||
+      m.module === "reconciliation" ||
+      m.module === "cheques",
   },
   {
     key: "expenses",

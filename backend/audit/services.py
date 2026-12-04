@@ -35,6 +35,8 @@ RESOURCE_LABELS = {
     "backup": "نسخة احتياطية",
     "restore": "استعادة نسخة",
     "reset": "تصفير البرنامج",
+    "bank_reconciliation": "مطابقة بنك",
+    "cheque": "شيك",
 }
 
 

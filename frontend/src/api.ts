@@ -327,6 +327,120 @@ export interface TreasuryAccount {
   is_active?: boolean;
 }
 
+export interface ReconciliationBookItem {
+  entry_id: number;
+  number: string;
+  entry_date: string;
+  description: string;
+  debit: string;
+  credit: string;
+  amount: string;
+  matched: boolean;
+  carried: boolean;
+  carried_from?: string | null;
+}
+
+export interface ReconciliationStatementLine {
+  id: number;
+  line_date: string;
+  description: string;
+  amount: string;
+  matched_entry?: number | null;
+  matched_entry_number?: string | null;
+}
+
+export interface ReconciliationBlockerItem {
+  label: string;
+  date: string;
+  detail: string;
+}
+
+export interface ReconciliationBlocker {
+  kind: string;
+  title: string;
+  path: string;
+  count: number;
+  items: ReconciliationBlockerItem[];
+}
+
+export interface ReconciliationSummary {
+  book_balance: string;
+  statement_balance: string;
+  statement_lines_total: string;
+  deposits_in_transit: string;
+  outstanding_cheques: string;
+  adjusted_balance: string;
+  difference: string;
+  book_items: ReconciliationBookItem[];
+  statement_lines: ReconciliationStatementLine[];
+  unmatched_statement_lines: ReconciliationStatementLine[];
+  blockers: ReconciliationBlocker[];
+  can_complete: boolean;
+}
+
+export interface CarriedOutstanding {
+  id: number;
+  journal_entry: number;
+  entry_number: string;
+  amount: string;
+  kind: string;
+  kind_display: string;
+}
+
+export interface BankReconciliation {
+  id: number;
+  company?: number;
+  treasury_account: number;
+  treasury_account_name?: string;
+  year: number;
+  month: number;
+  period: string;
+  statement_balance: string;
+  status: string;
+  status_display?: string;
+  book_balance?: string | null;
+  adjusted_balance?: string | null;
+  difference?: string | null;
+  completed_at?: string | null;
+  created_at?: string;
+  summary?: ReconciliationSummary;
+  carried_items?: CarriedOutstanding[];
+}
+
+export interface Cheque {
+  id: number;
+  kind: string;
+  kind_display?: string;
+  cheque_number: string;
+  bank_name: string;
+  amount: string;
+  issue_date: string;
+  due_date: string;
+  customer?: number | null;
+  supplier?: number | null;
+  partner_name?: string;
+  related_invoice_id?: number | null;
+  related_invoice_number?: string;
+  status: string;
+  status_display?: string;
+  is_overdue?: boolean;
+  treasury_account?: number | null;
+  treasury_account_name?: string | null;
+  journal_entry?: number | null;
+  journal_entry_number?: string | null;
+  reversal_entry_number?: string | null;
+  notes?: string;
+  cleared_at?: string | null;
+  bounced_at?: string | null;
+  created_at?: string;
+}
+
+export interface DueCheques {
+  due_today: Cheque[];
+  overdue: Cheque[];
+  due_soon: Cheque[];
+}
+
 export interface TreasuryTx {
   id: number;
   treasury_account: number;

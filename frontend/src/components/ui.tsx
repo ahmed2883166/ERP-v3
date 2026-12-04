@@ -107,6 +107,22 @@ export function StockStatusBadge({
   return <StatusBadge tone="green">متوفر</StatusBadge>;
 }
 
+/** شارة حالة الشيك: بانتظار رمادي، مستحق كهرماني، مصفّى أخضر، مرتد/ملغى أحمر. */
+export const CHEQUE_STATUS_BADGE: Record<string, { label: string; tone: BadgeTone }> = {
+  PENDING: { label: "بانتظار الاستحقاق", tone: "grey" },
+  DUE: { label: "مستحق", tone: "amber" },
+  CLEARED: { label: "مصفّى", tone: "green" },
+  BOUNCED: { label: "مرتد", tone: "red" },
+  CANCELLED: { label: "ملغى", tone: "red" },
+};
+
+export function ChequeStatusBadge({ status }: { status?: string | null }) {
+  if (!status) return <>—</>;
+  const m = CHEQUE_STATUS_BADGE[status];
+  if (!m) return <>{status}</>;
+  return <StatusBadge tone={m.tone}>{m.label}</StatusBadge>;
+}
+
 export function useLoad<T>(loader: () => Promise<T>, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
   const [loading, setLoading] = useState(true);

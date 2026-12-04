@@ -1,0 +1,300 @@
+"""اختبارات الشيكات: التسجيل بلا قيد، التحصيل/الصرف، الارتداد،
+الإلغاء، الاستحقاق، والصلاحيات."""
+import datetime
+from decimal import Decimal
+
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from accounting.models import JournalEntry
+from accounting.services import get_account, post_journal
+from core.models import User
+from modules.tests import make_company
+from partners.models import Customer, Supplier
+from permissions.services import assign_role, seed_default_roles
+from retail.models import CustomerReceipt
+from treasury.models import TreasuryAccount
+
+from .models import Cheque
+from .services import (
+    bounce_cheque,
+    cancel_cheque,
+    clear_cheque,
+    create_cheque,
+    refresh_due_cheques,
+)
+
+
+class ChequeTests(TestCase):
+    def setUp(self):
+        self.company, self.user = make_company()
+        self.branch = self.company.branches.filter(is_main=True).first()
+        self.bank = TreasuryAccount.objects.create(
+            company=self.company, name="بنك الاختبار",
+            kind=TreasuryAccount.Kind.BANK,
+            account=get_account(self.company, "1010"),
+            opening_balance=Decimal("10000"),
+            current_balance=Decimal("10000"),
+        )
+        self.customer = Customer.objects.create(
+            company=self.company, name="عميل أ",
+            opening_balance=Decimal("5000"),
+        )
+        self.supplier = Supplier.objects.create(
+            company=self.company, name="مورّد ب",
+            opening_balance=Decimal("0"),
+        )
+        # دين مورّد قائم بفاتورة مرحّلة (حتى يقبل حارس الدفع).
+        post_journal(
+            company=self.company, entry_date=datetime.date.today(),
+            description="فاتورة شراء اختبار",
+            lines=[
+                {"account": get_account(self.company, "1200"),
+                 "debit": Decimal("3000"), "credit": Decimal("0")},
+                {"account": get_account(self.company, "2000"),
+                 "debit": Decimal("0"), "credit": Decimal("3000")},
+            ],
+            created_by=self.user,
+        )
+        from purchasing.models import PurchaseInvoice
+
+        self.purchase_invoice = PurchaseInvoice.objects.create(
+            company=self.company, branch=self.branch, supplier=self.supplier,
+            number="PI-TEST-1",
+            status=PurchaseInvoice.Status.POSTED,
+            invoice_date=datetime.date.today(), total=Decimal("3000"),
+            subtotal=Decimal("3000"),
+        )
+        roles = seed_default_roles(self.company)
+        self.viewer = User.objects.create_user(
+            username="viewer", password="Viewer123", role=User.Role.VIEWER,
+            company=self.company, branch=self.branch,
+        )
+        assign_role(self.viewer, roles["viewer"], self.company, self.branch)
+        self.today = datetime.date.today()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+
+    def _received(self, amount="1000", due_in_days=30, number="CH-1"):
+        return create_cheque(
+            company=self.company, kind=Cheque.Kind.RECEIVED,
+            cheque_number=number, bank_name="بنك مصر",
+            amount=Decimal(amount), issue_date=self.today,
+            due_date=self.today + datetime.timedelta(days=due_in_days),
+            customer=self.customer, treasury_account=self.bank,
+            created_by=self.user,
+        )
+
+    def _issued(self, amount="1000", due_in_days=30, number="CH-2"):
+        return create_cheque(
+            company=self.company, kind=Cheque.Kind.ISSUED,
+            cheque_number=number, bank_name="بنك مصر",
+            amount=Decimal(amount), issue_date=self.today,
+            due_date=self.today + datetime.timedelta(days=due_in_days),
+            supplier=self.supplier, treasury_account=self.bank,
+            created_by=self.user,
+        )
+
+    # -- التسجيل ------------------------------------------------------------
+    def test_create_posts_no_journal(self):
+        before = JournalEntry.objects.filter(company=self.company).count()
+        cheque = self._received()
+        self.assertEqual(cheque.status, Cheque.Status.PENDING)
+        self.assertIsNone(cheque.journal_entry)
+        self.assertEqual(
+            JournalEntry.objects.filter(company=self.company).count(), before)
+
+    def test_create_validates_kind_partner_and_dates(self):
+        with self.assertRaisesMessage(ValueError, "يحتاج عميلًا"):
+            create_cheque(
+                company=self.company, kind=Cheque.Kind.RECEIVED,
+                cheque_number="X1", bank_name="بنك", amount=Decimal("100"),
+                issue_date=self.today, due_date=self.today, created_by=self.user,
+            )
+        with self.assertRaisesMessage(ValueError, "قبل تاريخ الإصدار"):
+            create_cheque(
+                company=self.company, kind=Cheque.Kind.RECEIVED,
+                cheque_number="X2", bank_name="بنك", amount=Decimal("100"),
+                issue_date=self.today,
+                due_date=self.today - datetime.timedelta(days=1),
+                customer=self.customer, created_by=self.user,
+            )
+        self._received()
+        with self.assertRaisesMessage(ValueError, "مكرر"):
+            self._received()
+
+    # -- التحصيل/الصرف ------------------------------------------------------
+    def test_clear_received_posts_receipt_journal(self):
+        cheque = self._received("1000")
+        bank_before = self.bank.current_balance
+        clear_cheque(cheque, user=self.user)
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.status, Cheque.Status.CLEARED)
+        self.assertIsNotNone(cheque.journal_entry)
+        self.assertIsNotNone(cheque.clearance_receipt_id)
+        # القيد: مدين البنك / دائن 1100.
+        lines = list(cheque.journal_entry.lines.all())
+        bank_line = [l for l in lines if l.account.code == "1010"][0]
+        cust_line = [l for l in lines if l.account.code == "1100"][0]
+        self.assertEqual(bank_line.debit, Decimal("1000"))
+        self.assertEqual(cust_line.credit, Decimal("1000"))
+        # المستحق على العميل انخفض، ورصيد البنك الحالي زاد.
+        from retail.services import customer_outstanding
+
+        self.assertEqual(
+            customer_outstanding(self.company, self.customer),
+            Decimal("4000"))
+        self.bank.refresh_from_db()
+        self.assertEqual(self.bank.current_balance, bank_before + Decimal("1000"))
+        self.assertTrue(
+            CustomerReceipt.objects.filter(pk=cheque.clearance_receipt_id).exists())
+
+    def test_clear_issued_posts_supplier_payment_journal(self):
+        cheque = self._issued("1000")
+        bank_before = self.bank.current_balance
+        clear_cheque(cheque, user=self.user)
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.status, Cheque.Status.CLEARED)
+        lines = list(cheque.journal_entry.lines.all())
+        supp_line = [l for l in lines if l.account.code == "2000"][0]
+        bank_line = [l for l in lines if l.account.code == "1010"][0]
+        self.assertEqual(supp_line.debit, Decimal("1000"))
+        self.assertEqual(bank_line.credit, Decimal("1000"))
+        from purchasing.services import supplier_outstanding
+
+        self.assertEqual(
+            supplier_outstanding(self.company, self.supplier),
+            Decimal("2000"))
+        self.bank.refresh_from_db()
+        self.assertEqual(self.bank.current_balance, bank_before - Decimal("1000"))
+
+    def test_clear_refused_for_cleared_or_bounced(self):
+        cheque = self._received("1000")
+        clear_cheque(cheque, user=self.user)
+        with self.assertRaisesMessage(ValueError, "لا يمكن تحصيل/صرف"):
+            clear_cheque(cheque, user=self.user)
+
+    def test_clear_received_refused_above_customer_outstanding(self):
+        # دين العميل 5000 (افتتاحي) — شيك 6000 يتجاوز المستحق.
+        cheque = self._received("6000")
+        with self.assertRaisesMessage(ValueError, "أكبر من المستحق"):
+            clear_cheque(cheque, user=self.user)
+
+    def test_clear_requires_bank_account(self):
+        cheque = self._received("1000")
+        cheque.treasury_account = None
+        cheque.save(update_fields=["treasury_account"])
+        with self.assertRaisesMessage(ValueError, "حدّد حساب البنك"):
+            clear_cheque(cheque, user=self.user)
+
+    # -- الارتداد ------------------------------------------------------------
+    def test_bounce_pending_posts_no_journal(self):
+        before = JournalEntry.objects.filter(company=self.company).count()
+        cheque = self._received("1000")
+        bounce_cheque(cheque, user=self.user)
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.status, Cheque.Status.BOUNCED)
+        self.assertIsNone(cheque.journal_entry)
+        self.assertEqual(
+            JournalEntry.objects.filter(company=self.company).count(), before)
+
+    def test_bounce_cleared_reverses_journal_and_restores_balances(self):
+        cheque = self._received("1000")
+        clear_cheque(cheque, user=self.user)
+        entry = cheque.journal_entry
+        receipt_id = cheque.clearance_receipt_id
+        self.bank.refresh_from_db()
+        bank_before = self.bank.current_balance
+        bounce_cheque(cheque, user=self.user)
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.status, Cheque.Status.BOUNCED)
+        self.assertIsNotNone(cheque.reversal_entry)
+        entry.refresh_from_db()
+        self.assertEqual(entry.status, JournalEntry.Status.REVERSED)
+        # إيصال التحصيل حُذف — المستحق عاد كما كان.
+        self.assertFalse(CustomerReceipt.objects.filter(pk=receipt_id).exists())
+        from retail.services import customer_outstanding
+
+        self.assertEqual(
+            customer_outstanding(self.company, self.customer),
+            Decimal("5000"))
+        # رصيد البنك الحالي عاد كما كان قبل التحصيل.
+        self.bank.refresh_from_db()
+        self.assertEqual(self.bank.current_balance, bank_before - Decimal("1000"))
+        # المحصلة الصافية في الدفاتر صفر (الأصل + العكس).
+        from accounting.services import effective_journal_lines
+
+        net = sum(
+            (l.debit - l.credit)
+            for l in effective_journal_lines(self.company).filter(
+                account=get_account(self.company, "1010"),
+                entry__source_type="treasury_transaction",
+            )
+        )
+        self.assertEqual(net, Decimal("0"))
+
+    def test_bounce_cleared_issued_restores_supplier_and_bank(self):
+        cheque = self._issued("1000")
+        clear_cheque(cheque, user=self.user)
+        bounce_cheque(cheque, user=self.user)
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.status, Cheque.Status.BOUNCED)
+        from purchasing.services import supplier_outstanding
+
+        self.assertEqual(
+            supplier_outstanding(self.company, self.supplier),
+            Decimal("3000"))
+
+    # -- الإلغاء والاستحقاق --------------------------------------------------
+    def test_cancel_only_before_clearance(self):
+        cheque = self._received("1000")
+        cancel_cheque(cheque, user=self.user)
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.status, Cheque.Status.CANCELLED)
+        cheque2 = self._received("500", number="CH-9")
+        clear_cheque(cheque2, user=self.user)
+        with self.assertRaisesMessage(ValueError, "لا يمكن إلغاء"):
+            cancel_cheque(cheque2, user=self.user)
+
+    def test_pending_becomes_due_on_due_date(self):
+        cheque = self._received(
+            "1000", due_in_days=0, number="CH-DUE")
+        refresh_due_cheques(self.company)
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.status, Cheque.Status.DUE)
+
+    def test_due_endpoint_lists_due_and_overdue(self):
+        self._received("1000", due_in_days=0, number="CH-TODAY")
+        self._issued("500", due_in_days=-0, number="CH-X")
+        res = self.client.get("/api/cheques/cheques/due/")
+        self.assertEqual(res.status_code, 200, res.content)
+        self.assertEqual(len(res.data["due_today"]), 2)
+
+    # -- الواجهة والصلاحيات ---------------------------------------------------
+    def test_api_create_clear_bounce_and_viewer_forbidden(self):
+        res = self.client.post("/api/cheques/cheques/", {
+            "kind": "RECEIVED", "cheque_number": "API-1",
+            "bank_name": "بنك مصر", "amount": "1000",
+            "issue_date": str(self.today),
+            "due_date": str(self.today + datetime.timedelta(days=10)),
+            "customer": self.customer.pk,
+            "treasury_account": self.bank.pk,
+        }, format="json")
+        self.assertEqual(res.status_code, 201, res.content)
+        cid = res.data["id"]
+        res = self.client.post(f"/api/cheques/cheques/{cid}/clear/", {},
+                               format="json")
+        self.assertEqual(res.status_code, 200, res.content)
+        self.assertEqual(res.data["status"], "CLEARED")
+        res = self.client.post(f"/api/cheques/cheques/{cid}/bounce/", {},
+                               format="json")
+        self.assertEqual(res.status_code, 200, res.content)
+        self.assertEqual(res.data["status"], "BOUNCED")
+        self.client.force_authenticate(user=self.viewer)
+        res = self.client.post("/api/cheques/cheques/", {
+            "kind": "RECEIVED", "cheque_number": "API-2",
+            "bank_name": "بنك مصر", "amount": "100",
+            "issue_date": str(self.today), "due_date": str(self.today),
+            "customer": self.customer.pk,
+        }, format="json")
+        self.assertEqual(res.status_code, 403)

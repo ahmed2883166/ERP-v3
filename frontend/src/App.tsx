@@ -111,6 +111,8 @@ import { CustodyPage } from "./pages/custody";
 import { CostCentersPage } from "./pages/cost_centers";
 import { ImportExportPage } from "./pages/import_export";
 import TreasuryPage from "./pages/Treasury";
+import ReconciliationPage from "./pages/reconciliation/Reconciliation";
+import ChequesPage from "./pages/cheques/Cheques";
 import TrialBalancePage from "./pages/TrialBalance";
 import UserPanelPage from "./pages/UserPanel";
 import { Loading } from "./components/ui";
@@ -379,6 +381,8 @@ export default function App() {
                 <Route path="/accounting/fiscal-years" element={<FiscalYearsPage />} />
                 <Route path="/audit-log" element={<AuditLogPage />} />
                 <Route path="/backup" element={<BackupPage />} />
+                <Route path="/reconciliation" element={<ReconciliationPage />} />
+                <Route path="/cheques" element={<ChequesPage />} />
                 <Route path="/assets/register" element={<AssetsRegisterPage />} />
                 <Route path="/assets/depreciation" element={<AssetsDepreciationPage />} />
                 <Route path="/assets/reports" element={<AssetsReportsPage />} />

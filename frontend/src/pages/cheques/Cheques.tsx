@@ -1,0 +1,435 @@
+import { useState } from "react";
+import {
+  apiGet,
+  apiPost,
+  companyIdOf,
+  fmtMoney,
+  type Cheque,
+  type DueCheques,
+  type Partner,
+  type TreasuryAccount,
+} from "../../api";
+import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
+import {
+  Card,
+  ChequeStatusBadge,
+  ErrorBox,
+  Loading,
+  PageHeader,
+  useLoad,
+} from "../../components/ui";
+
+/**
+ * الشيكات الآجلة:
+ * - سجل شيكات واردة (من عملاء) وصادرة (لموردين)؛ التسجيل بلا أي قيد.
+ * - التحصيل/الصرف إجراء صريح عند الاستحقاق (وارد: إيصال تحصيل
+ *   مدين البنك / دائن 1100؛ صادر: دفعة مورّد مدين 2000 / دائن البنك).
+ * - الارتداد بعد التحصيل يعكس القيد ويعيد المستحق؛ وقبل التحصيل
+ *   يعلَّم مرتدًا بلا قيد. لا تحصيل تلقائي أبدًا.
+ */
+export default function ChequesPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("cheques:create");
+  const canClear = hasPerm("cheques:post");
+  const canBounce = hasPerm("cheques:reverse");
+  const companyId = companyIdOf(user);
+  const today = new Date().toISOString().slice(0, 10);
+  const [kindFilter, setKindFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [dueFilter, setDueFilter] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [kind, setKind] = useState<"RECEIVED" | "ISSUED">("RECEIVED");
+  const [number, setNumber] = useState("");
+  const [bankName, setBankName] = useState("");
+  const [amount, setAmount] = useState("");
+  const [issueDate, setIssueDate] = useState(today);
+  const [dueDate, setDueDate] = useState(today);
+  const [partnerId, setPartnerId] = useState<number | "">("");
+  const [accountId, setAccountId] = useState<number | "">("");
+  const [invoiceNumber, setInvoiceNumber] = useState("");
+  const [notes, setNotes] = useState("");
+
+  const cheques = useLoad<Cheque[]>(
+    () => {
+      const q = new URLSearchParams();
+      if (kindFilter) q.set("kind", kindFilter);
+      if (statusFilter) q.set("status", statusFilter);
+      if (dueFilter) q.set("due", dueFilter);
+      return apiGet<Cheque[]>(`/cheques/cheques/?${q.toString()}`);
+    },
+    [kindFilter, statusFilter, dueFilter, reloadKey],
+  );
+  const due = useLoad<DueCheques>(
+    () => apiGet<DueCheques>("/cheques/cheques/due/"),
+    [reloadKey],
+  );
+  const accounts = useLoad<TreasuryAccount[]>(
+    () => apiGet<TreasuryAccount[]>(`/treasury/accounts/?company=${companyId}`),
+    [companyId],
+  );
+  const customers = useLoad<Partner[]>(
+    () => apiGet<Partner[]>(`/partners/customers/?company=${companyId}`),
+    [companyId],
+  );
+  const suppliers = useLoad<Partner[]>(
+    () => apiGet<Partner[]>(`/partners/suppliers/?company=${companyId}`),
+    [companyId],
+  );
+  const bankAccounts = (accounts.data ?? []).filter((a) => a.kind === "BANK");
+  const partners = kind === "RECEIVED" ? customers.data ?? [] : suppliers.data ?? [];
+
+  const reload = () => {
+    setReloadKey((k) => k + 1);
+    setError(null);
+    setMsg(null);
+  };
+
+  const createCheque = async () => {
+    if (!number || !bankName || !amount || !partnerId || !accountId) {
+      setError("أكمل بيانات الشيك: الرقم والبنك والمبلغ والشريك وحساب البنك.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await apiPost<Cheque>("/cheques/cheques/", {
+        kind,
+        cheque_number: number,
+        bank_name: bankName,
+        amount,
+        issue_date: issueDate,
+        due_date: dueDate,
+        customer: kind === "RECEIVED" ? partnerId : null,
+        supplier: kind === "ISSUED" ? partnerId : null,
+        treasury_account: accountId,
+        related_invoice_number: invoiceNumber,
+        notes,
+      });
+      setNumber("");
+      setBankName("");
+      setAmount("");
+      setPartnerId("");
+      setInvoiceNumber("");
+      setNotes("");
+      setMsg("سُجّل الشيك — بلا أي قيد محاسبي حتى تحصيله.");
+      reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "تعذّر تسجيل الشيك.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runAction = async (
+    cheque: Cheque,
+    actionName: "clear" | "bounce" | "cancel",
+    confirmText: string,
+  ) => {
+    if (!window.confirm(confirmText)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await apiPost<Cheque>(
+        `/cheques/cheques/${cheque.id}/${actionName}/`,
+        {},
+      );
+      setMsg(
+        actionName === "clear"
+          ? `تم تحصيل/صرف الشيك ${cheque.cheque_number} (قيد ${updated.journal_entry_number ?? ""}).`
+          : actionName === "bounce"
+            ? `ارتد الشيك ${cheque.cheque_number}.`
+            : `أُلغي الشيك ${cheque.cheque_number}.`,
+      );
+      reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "تعذّر تنفيذ الإجراء.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (cheques.loading || due.loading) return <Loading />;
+  const dueToday = due.data?.due_today ?? [];
+  const overdue = due.data?.overdue ?? [];
+  const dueSoon = due.data?.due_soon ?? [];
+
+  return (
+    <div>
+      <PageHeader
+        title="الشيكات الآجلة"
+        subtitle="تسجيل الشيكات بلا قيد — والتحصيل/الصرف إجراء صريح عند الاستحقاق فقط"
+      />
+      <ErrorBox message={error} />
+      {msg && <div className="success-box">{msg}</div>}
+
+      {(overdue.length > 0 || dueToday.length > 0) && (
+        <Card title="شيكات مستحقة">
+          {overdue.length > 0 && (
+            <p style={{ color: "var(--danger)" }}>
+              متأخرة ({overdue.length}):{" "}
+              {overdue.map((c) => `${c.cheque_number} — ${c.partner_name}`).join("، ")}
+            </p>
+          )}
+          {dueToday.length > 0 && (
+            <p>
+              تستحق اليوم ({dueToday.length}):{" "}
+              {dueToday.map((c) => `${c.cheque_number} — ${c.partner_name}`).join("، ")}
+            </p>
+          )}
+          {dueSoon.length > 0 && (
+            <p className="muted">
+              تستحق خلال 7 أيام ({dueSoon.length}):{" "}
+              {dueSoon.map((c) => `${c.cheque_number} (${c.due_date})`).join("، ")}
+            </p>
+          )}
+        </Card>
+      )}
+
+      <Card title="تسجيل شيك جديد">
+        <div className="form-grid">
+          <label>
+            النوع
+            <select
+              value={kind}
+              onChange={(e) => {
+                setKind(e.target.value as "RECEIVED" | "ISSUED");
+                setPartnerId("");
+              }}
+            >
+              <option value="RECEIVED">وارد (من عميل)</option>
+              <option value="ISSUED">صادر (لمورّد)</option>
+            </select>
+          </label>
+          <label>
+            رقم الشيك
+            <input value={number} onChange={(e) => setNumber(e.target.value)} />
+          </label>
+          <label>
+            البنك المسحوب عليه
+            <input value={bankName} onChange={(e) => setBankName(e.target.value)} />
+          </label>
+          <label>
+            المبلغ
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+            />
+          </label>
+          <label>
+            تاريخ الإصدار
+            <input
+              type="date"
+              value={issueDate}
+              onChange={(e) => setIssueDate(e.target.value)}
+            />
+          </label>
+          <label>
+            تاريخ الاستحقاق
+            <input
+              type="date"
+              value={dueDate}
+              onChange={(e) => setDueDate(e.target.value)}
+            />
+          </label>
+          <label>
+            {kind === "RECEIVED" ? "العميل" : "المورّد"}
+            <select
+              value={partnerId}
+              onChange={(e) =>
+                setPartnerId(e.target.value ? Number(e.target.value) : "")
+              }
+            >
+              <option value="">— اختر —</option>
+              {partners.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            حساب البنك (للتحصيل/الصرف)
+            <select
+              value={accountId}
+              onChange={(e) =>
+                setAccountId(e.target.value ? Number(e.target.value) : "")
+              }
+            >
+              <option value="">— اختر —</option>
+              {bankAccounts.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            رقم الفاتورة المرتبطة (اختياري)
+            <input
+              value={invoiceNumber}
+              onChange={(e) => setInvoiceNumber(e.target.value)}
+            />
+          </label>
+          <label>
+            ملاحظات
+            <input value={notes} onChange={(e) => setNotes(e.target.value)} />
+          </label>
+          <div className="form-actions">
+            <button
+              className="btn btn-primary"
+              disabled={busy || !canCreate}
+              onClick={createCheque}
+            >
+              تسجيل الشيك
+            </button>
+          </div>
+        </div>
+      </Card>
+
+      <Card title="سجل الشيكات">
+        <div className="form-grid">
+          <label>
+            النوع
+            <select value={kindFilter} onChange={(e) => setKindFilter(e.target.value)}>
+              <option value="">الكل</option>
+              <option value="RECEIVED">وارد</option>
+              <option value="ISSUED">صادر</option>
+            </select>
+          </label>
+          <label>
+            الحالة
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+            >
+              <option value="">الكل</option>
+              <option value="PENDING">بانتظار الاستحقاق</option>
+              <option value="DUE">مستحق</option>
+              <option value="CLEARED">مصفّى</option>
+              <option value="BOUNCED">مرتد</option>
+              <option value="CANCELLED">ملغى</option>
+            </select>
+          </label>
+          <label>
+            الاستحقاق
+            <select value={dueFilter} onChange={(e) => setDueFilter(e.target.value)}>
+              <option value="">الكل</option>
+              <option value="today">يستحق اليوم</option>
+              <option value="overdue">متأخر</option>
+            </select>
+          </label>
+        </div>
+        {(cheques.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد شيكات مطابقة للفلاتر.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الرقم</th>
+                  <th>النوع</th>
+                  <th>الشريك</th>
+                  <th>البنك</th>
+                  <th>المبلغ</th>
+                  <th>الإصدار</th>
+                  <th>الاستحقاق</th>
+                  <th>الحالة</th>
+                  <th>القيد</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {(cheques.data ?? []).map((c) => (
+                  <tr key={c.id}>
+                    <td>{c.cheque_number}</td>
+                    <td>{c.kind_display}</td>
+                    <td>{c.partner_name || "—"}</td>
+                    <td>{c.bank_name}</td>
+                    <td>{fmtMoney(c.amount)}</td>
+                    <td>{c.issue_date}</td>
+                    <td>
+                      {c.due_date}
+                      {c.is_overdue ? " — متأخر" : ""}
+                    </td>
+                    <td>
+                      <ChequeStatusBadge status={c.status} />
+                    </td>
+                    <td>{c.journal_entry_number ?? "—"}</td>
+                    <td className="row-actions">
+                      {(c.status === "PENDING" || c.status === "DUE") && (
+                        <>
+                          <button
+                            className="btn btn-sm btn-outline-secondary"
+                            disabled={busy || !canClear}
+                            onClick={() =>
+                              runAction(
+                                c,
+                                "clear",
+                                `تحصيل/صرف الشيك ${c.cheque_number} بمبلغ ${fmtMoney(c.amount)}؟ سيُرحَّل القيد فورًا.`,
+                              )
+                            }
+                          >
+                            تحصيل/صرف
+                          </button>
+                          <button
+                            className="btn btn-sm btn-outline-danger"
+                            disabled={busy || !canBounce}
+                            onClick={() =>
+                              runAction(
+                                c,
+                                "bounce",
+                                `ارتداد الشيك ${c.cheque_number}؟`,
+                              )
+                            }
+                          >
+                            ارتداد
+                          </button>
+                          <button
+                            className="btn btn-sm btn-outline-secondary"
+                            disabled={busy || !canCreate}
+                            onClick={() =>
+                              runAction(
+                                c,
+                                "cancel",
+                                `إلغاء الشيك ${c.cheque_number}؟`,
+                              )
+                            }
+                          >
+                            إلغاء
+                          </button>
+                        </>
+                      )}
+                      {c.status === "CLEARED" && (
+                        <button
+                          className="btn btn-sm btn-outline-danger"
+                          disabled={busy || !canBounce}
+                          onClick={() =>
+                            runAction(
+                              c,
+                              "bounce",
+                              `ارتداد الشيك المحصَّل ${c.cheque_number}؟ سيُعكَس قيد التحصيل ويعود المستحق كما كان.`,
+                            )
+                          }
+                        >
+                          ارتداد
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

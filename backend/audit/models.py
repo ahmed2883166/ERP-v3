@@ -37,6 +37,7 @@ class AuditLog(models.Model):
         BACKUP = "backup", "نسخة احتياطية"
         RESTORE = "restore", "استعادة نسخة"
         RESET = "reset", "تصفير البرنامج"
+        MATCH = "match", "مطابقة بنك"
 
     company = models.ForeignKey(
         "core.Company", on_delete=models.PROTECT, verbose_name="الشركة",

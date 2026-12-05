@@ -1,13 +1,19 @@
 """اختبارات المحاسبة: التوازن، العكس، الفترة المقفلة، ميزان المراجعة."""
+
 import datetime
 from decimal import Decimal
 
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from accounting.models import JournalEntry
+from accounting.models import AccountPeriodBalance, JournalEntry
 from accounting.services import (
-    get_account, post_journal, reverse_journal, seed_default_chart,
+    _stored_trial_balance,
+    get_account,
+    post_journal,
+    recompute_all_balances,
+    reverse_journal,
+    seed_default_chart,
     trial_balance,
 )
 from core.models import Period, User
@@ -23,8 +29,11 @@ def make_company():
     roles = seed_default_roles(company)
     branch = company.branches.filter(is_main=True).first()
     user = User.objects.create_user(
-        username="admin", password="pass1234",
-        role=User.Role.ADMIN, company=company, branch=branch,
+        username="admin",
+        password="pass1234",
+        role=User.Role.ADMIN,
+        company=company,
+        branch=branch,
     )
     assign_role(user, roles["admin"], company, branch)
     return company, user
@@ -63,7 +72,9 @@ class JournalTests(TestCase):
 
     def test_reverse_journal(self):
         entry = post_journal(
-            company=self.company, entry_date=self.today, description="قيد",
+            company=self.company,
+            entry_date=self.today,
+            description="قيد",
             lines=[
                 {"account": self.cash, "debit": Decimal("500"), "credit": Decimal("0")},
                 {"account": self.revenue, "debit": Decimal("0"), "credit": Decimal("500")},
@@ -78,7 +89,9 @@ class JournalTests(TestCase):
 
     def test_reverse_twice_rejected(self):
         entry = post_journal(
-            company=self.company, entry_date=self.today, description="قيد",
+            company=self.company,
+            entry_date=self.today,
+            description="قيد",
             lines=[
                 {"account": self.cash, "debit": Decimal("10"), "credit": Decimal("0")},
                 {"account": self.revenue, "debit": Decimal("0"), "credit": Decimal("10")},
@@ -91,7 +104,8 @@ class JournalTests(TestCase):
     def test_closed_period_rejected(self):
         Period.objects.filter(
             fiscal_year__company=self.company,
-            start_date__lte=self.today, end_date__gte=self.today,
+            start_date__lte=self.today,
+            end_date__gte=self.today,
         ).update(is_closed=True)
         resp = self.client.post("/api/accounting/journals/", self._journal_body(), format="json")
         self.assertEqual(resp.status_code, 400)
@@ -99,7 +113,9 @@ class JournalTests(TestCase):
 
     def test_trial_balance(self):
         post_journal(
-            company=self.company, entry_date=self.today, description="قيد",
+            company=self.company,
+            entry_date=self.today,
+            description="قيد",
             lines=[
                 {"account": self.cash, "debit": Decimal("1000"), "credit": Decimal("0")},
                 {"account": self.revenue, "debit": Decimal("0"), "credit": Decimal("1000")},
@@ -117,7 +133,9 @@ class JournalTests(TestCase):
         # مصروف 2000 ثم عكسه: المحصلة صفر لا −2000.
         expense = get_account(self.company, "6000")
         entry = post_journal(
-            company=self.company, entry_date=self.today, description="مصروف",
+            company=self.company,
+            entry_date=self.today,
+            description="مصروف",
             lines=[
                 {"account": expense, "debit": Decimal("2000"), "credit": Decimal("0")},
                 {"account": self.cash, "debit": Decimal("0"), "credit": Decimal("2000")},
@@ -125,8 +143,7 @@ class JournalTests(TestCase):
         )
         rows = {r["code"]: r for r in trial_balance(self.company)["rows"]}
         self.assertEqual(rows["6000"]["balance"], Decimal("2000"))
-        resp = self.client.post(
-            f"/api/accounting/journals/{entry.pk}/reverse/", {}, format="json")
+        resp = self.client.post(f"/api/accounting/journals/{entry.pk}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         result = trial_balance(self.company)
         rows = {r["code"]: r for r in result["rows"]}
@@ -138,26 +155,24 @@ class JournalTests(TestCase):
         self.assertEqual(entry.status, JournalEntry.Status.REVERSED)
         reversal = JournalEntry.objects.get(reversal_of=entry)
         self.assertEqual(reversal.status, JournalEntry.Status.POSTED)
-        self.assertEqual(
-            JournalEntry.objects.filter(company=self.company).count(), 2)
+        self.assertEqual(JournalEntry.objects.filter(company=self.company).count(), 2)
 
     def test_reversal_of_reversal_restores(self):
         entry = post_journal(
-            company=self.company, entry_date=self.today, description="إيراد",
+            company=self.company,
+            entry_date=self.today,
+            description="إيراد",
             lines=[
                 {"account": self.cash, "debit": Decimal("500"), "credit": Decimal("0")},
                 {"account": self.revenue, "debit": Decimal("0"), "credit": Decimal("500")},
             ],
         )
-        self.client.post(
-            f"/api/accounting/journals/{entry.pk}/reverse/", {}, format="json")
+        self.client.post(f"/api/accounting/journals/{entry.pk}/reverse/", {}, format="json")
         rows = {r["code"]: r for r in trial_balance(self.company)["rows"]}
         self.assertEqual(rows["4000"]["balance"], Decimal("0"))
         # عكس قيد العكس نفسه يعيد الأثر الأصلي.
         reversal = JournalEntry.objects.get(reversal_of=entry)
-        resp = self.client.post(
-            f"/api/accounting/journals/{reversal.pk}/reverse/", {},
-            format="json")
+        resp = self.client.post(f"/api/accounting/journals/{reversal.pk}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         rows = {r["code"]: r for r in trial_balance(self.company)["rows"]}
         self.assertEqual(rows["1000"]["balance"], Decimal("500"))
@@ -165,7 +180,9 @@ class JournalTests(TestCase):
 
     def test_reversal_in_closed_period_refused(self):
         entry = post_journal(
-            company=self.company, entry_date=self.today, description="قيد",
+            company=self.company,
+            entry_date=self.today,
+            description="قيد",
             lines=[
                 {"account": self.cash, "debit": Decimal("100"), "credit": Decimal("0")},
                 {"account": self.revenue, "debit": Decimal("0"), "credit": Decimal("100")},
@@ -174,10 +191,10 @@ class JournalTests(TestCase):
         create_fiscal_year(self.company, self.today.year)
         Period.objects.filter(
             fiscal_year__company=self.company,
-            start_date__lte=self.today, end_date__gte=self.today,
+            start_date__lte=self.today,
+            end_date__gte=self.today,
         ).update(is_closed=True)
-        resp = self.client.post(
-            f"/api/accounting/journals/{entry.pk}/reverse/", {}, format="json")
+        resp = self.client.post(f"/api/accounting/journals/{entry.pk}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
         entry.refresh_from_db()
         self.assertEqual(entry.status, JournalEntry.Status.POSTED)
@@ -191,9 +208,14 @@ class OpeningEntryTests(TestCase):
         self.today = datetime.date.today()
 
     def _post(self, lines):
-        return self.client.post("/api/accounting/opening-entry/", {
-            "entry_date": str(self.today), "lines": lines,
-        }, format="json")
+        return self.client.post(
+            "/api/accounting/opening-entry/",
+            {
+                "entry_date": str(self.today),
+                "lines": lines,
+            },
+            format="json",
+        )
 
     def test_status_reports_covered_openings(self):
         resp = self.client.get("/api/accounting/opening-entry/")
@@ -203,10 +225,12 @@ class OpeningEntryTests(TestCase):
         self.assertIn("1000", resp.data["excluded_codes"])
 
     def test_balanced_opening_posts_against_3100(self):
-        resp = self._post([
-            {"account": "1200", "debit": "5000", "credit": "0"},
-            {"account": "3100", "debit": "0", "credit": "5000"},
-        ])
+        resp = self._post(
+            [
+                {"account": "1200", "debit": "5000", "credit": "0"},
+                {"account": "3100", "debit": "0", "credit": "5000"},
+            ]
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(resp.data["source_type"], "opening_entry")
         rows = {r["code"]: r for r in trial_balance(self.company)["rows"]}
@@ -214,37 +238,186 @@ class OpeningEntryTests(TestCase):
         self.assertEqual(rows["3100"]["balance"], Decimal("-5000"))
 
     def test_unbalanced_opening_refused(self):
-        resp = self._post([
-            {"account": "1200", "debit": "5000", "credit": "0"},
-            {"account": "3100", "debit": "0", "credit": "4000"},
-        ])
+        resp = self._post(
+            [
+                {"account": "1200", "debit": "5000", "credit": "0"},
+                {"account": "3100", "debit": "0", "credit": "4000"},
+            ]
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertEqual(JournalEntry.objects.filter(
-            source_type="opening_entry").count(), 0)
+        self.assertEqual(JournalEntry.objects.filter(source_type="opening_entry").count(), 0)
 
     def test_opening_without_3100_refused(self):
-        resp = self._post([
-            {"account": "1200", "debit": "5000", "credit": "0"},
-            {"account": "4000", "debit": "0", "credit": "5000"},
-        ])
+        resp = self._post(
+            [
+                {"account": "1200", "debit": "5000", "credit": "0"},
+                {"account": "4000", "debit": "0", "credit": "5000"},
+            ]
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_excluded_account_refused(self):
-        resp = self._post([
-            {"account": "1100", "debit": "5000", "credit": "0"},
-            {"account": "3100", "debit": "0", "credit": "5000"},
-        ])
+        resp = self._post(
+            [
+                {"account": "1100", "debit": "5000", "credit": "0"},
+                {"account": "3100", "debit": "0", "credit": "5000"},
+            ]
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("1100", resp.data["detail"])
 
     def test_second_opening_refused(self):
-        resp = self._post([
-            {"account": "1200", "debit": "5000", "credit": "0"},
-            {"account": "3100", "debit": "0", "credit": "5000"},
-        ])
+        resp = self._post(
+            [
+                {"account": "1200", "debit": "5000", "credit": "0"},
+                {"account": "3100", "debit": "0", "credit": "5000"},
+            ]
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
-        resp = self._post([
-            {"account": "1200", "debit": "100", "credit": "0"},
-            {"account": "3100", "debit": "0", "credit": "100"},
-        ])
+        resp = self._post(
+            [
+                {"account": "1200", "debit": "100", "credit": "0"},
+                {"account": "3100", "debit": "0", "credit": "100"},
+            ]
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
+
+
+# ---------------------------------------------------------------------------
+# الأرصدة الشهرية المخزّنة (حزمة C — البند 10).
+# ---------------------------------------------------------------------------
+
+
+class StoredBalanceTests(TestCase):
+    def setUp(self):
+        self.company, self.user = make_company()
+        self.cash = get_account(self.company, "1000")
+        self.revenue = get_account(self.company, "4000")
+        self.expense = get_account(self.company, "6000")
+
+    def _post(self, entry_date, debit_account, credit_account, amount):
+        return post_journal(
+            company=self.company,
+            entry_date=entry_date,
+            description="قيد اختبار",
+            lines=[
+                {"account": debit_account, "debit": Decimal(str(amount)), "credit": Decimal("0")},
+                {"account": credit_account, "debit": Decimal("0"), "credit": Decimal(str(amount))},
+            ],
+        )
+
+    def test_post_updates_stored_month_balance(self):
+        """ترحيل قيد يحدّث رصيد شهره المخزّن فورًا (الخطاف)."""
+        d = datetime.date(2026, 3, 10)
+        self._post(d, self.cash, self.revenue, 500)
+        row = AccountPeriodBalance.objects.get(company=self.company, account=self.cash, year=2026, month=3)
+        self.assertEqual(row.debit, Decimal("500"))
+        self.assertEqual(row.credit, Decimal("0"))
+        self.assertEqual(row.opening, Decimal("0"))
+        self.assertEqual(row.closing, Decimal("500"))
+        rev = AccountPeriodBalance.objects.get(company=self.company, account=self.revenue, year=2026, month=3)
+        self.assertEqual(rev.credit, Decimal("500"))
+        self.assertEqual(rev.closing, Decimal("-500"))
+
+    def test_stored_equals_live_for_full_months(self):
+        """المخزّن == الحي لنطاق شهور كاملة (شهرين متتاليين)."""
+        self._post(datetime.date(2026, 3, 10), self.cash, self.revenue, 500)
+        self._post(datetime.date(2026, 3, 20), self.expense, self.cash, 200)
+        self._post(datetime.date(2026, 4, 5), self.cash, self.revenue, 300)
+        live = trial_balance(
+            self.company,
+            date_from=datetime.date(2026, 3, 1),
+            date_to=datetime.date(2026, 4, 30),
+        )
+        stored = _stored_trial_balance(
+            self.company,
+            date_from=datetime.date(2026, 3, 1),
+            date_to=datetime.date(2026, 4, 30),
+        )
+        self.assertIsNotNone(stored, "الأرصدة المخزّنة لم تُستخدم رغم اكتمالها")
+        self.assertEqual(stored, live)
+        # trial_balance نفسه يرجع المخزّن.
+        self.assertEqual(
+            trial_balance(
+                self.company,
+                date_from=datetime.date(2026, 3, 1),
+                date_to=datetime.date(2026, 4, 30),
+            ),
+            live,
+        )
+
+    def test_opening_carries_from_prior_month(self):
+        """رصيد الافتتاح لشهر أبريل = صافي مارس."""
+        self._post(datetime.date(2026, 3, 10), self.cash, self.revenue, 500)
+        self._post(datetime.date(2026, 4, 5), self.expense, self.cash, 200)
+        row = AccountPeriodBalance.objects.get(company=self.company, account=self.cash, year=2026, month=4)
+        self.assertEqual(row.opening, Decimal("500"))
+        self.assertEqual(row.credit, Decimal("200"))
+        self.assertEqual(row.closing, Decimal("300"))
+
+    def test_partial_range_falls_back_to_live(self):
+        """نطاق ليس شهورًا كاملة → None (رجوع حي)."""
+        self._post(datetime.date(2026, 3, 10), self.cash, self.revenue, 500)
+        self.assertIsNone(
+            _stored_trial_balance(
+                self.company,
+                date_from=datetime.date(2026, 3, 10),
+                date_to=datetime.date(2026, 3, 31),
+            )
+        )
+        self.assertIsNone(_stored_trial_balance(self.company, None, None))
+
+    def test_missing_stored_month_falls_back_to_live(self):
+        """شهر فيه نشاط بلا صفوف مخزّنة (بيانات قديمة) → رجوع حي."""
+        self._post(datetime.date(2026, 3, 10), self.cash, self.revenue, 500)
+        AccountPeriodBalance.objects.filter(company=self.company, year=2026, month=3).delete()
+        self.assertIsNone(
+            _stored_trial_balance(
+                self.company,
+                date_from=datetime.date(2026, 3, 1),
+                date_to=datetime.date(2026, 3, 31),
+            )
+        )
+        # والحي ما زال صحيحًا.
+        live = trial_balance(
+            self.company,
+            date_from=datetime.date(2026, 3, 1),
+            date_to=datetime.date(2026, 3, 31),
+        )
+        self.assertEqual(Decimal(live["rows"][0]["debit"]), Decimal("500"))
+
+    def test_reversal_updates_reversal_month_and_nets_zero(self):
+        """عكس قيد يحدّث شهر قيد العكس، والمحصلة صفر (count both)."""
+        entry = self._post(datetime.date(2026, 3, 10), self.expense, self.cash, 200)
+        reverse_journal(entry, entry_date=datetime.date(2026, 3, 25))
+        row = AccountPeriodBalance.objects.get(company=self.company, account=self.expense, year=2026, month=3)
+        self.assertEqual(row.debit, Decimal("200"))
+        self.assertEqual(row.credit, Decimal("200"))
+        self.assertEqual(row.closing, Decimal("0"))
+        stored = _stored_trial_balance(
+            self.company,
+            date_from=datetime.date(2026, 3, 1),
+            date_to=datetime.date(2026, 3, 31),
+        )
+        live = trial_balance(
+            self.company,
+            date_from=datetime.date(2026, 3, 1),
+            date_to=datetime.date(2026, 3, 31),
+        )
+        self.assertEqual(stored, live)
+
+    def test_recompute_all_backfills(self):
+        """إعادة الحساب الكاملة تعبّئ الشهور بعد حذف الصفوف."""
+        self._post(datetime.date(2026, 3, 10), self.cash, self.revenue, 500)
+        self._post(datetime.date(2026, 4, 5), self.cash, self.revenue, 300)
+        AccountPeriodBalance.objects.filter(company=self.company).delete()
+        months, rows = recompute_all_balances(self.company)
+        self.assertEqual(months, 2)
+        self.assertEqual(rows, 4)
+        self.assertIsNotNone(
+            _stored_trial_balance(
+                self.company,
+                date_from=datetime.date(2026, 3, 1),
+                date_to=datetime.date(2026, 4, 30),
+            )
+        )

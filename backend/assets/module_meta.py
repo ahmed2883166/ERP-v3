@@ -16,9 +16,19 @@ MODULE_META = {
     "المكونات مع ترحيل الشراء.",
     "menus": [
         {"key": "assets-register", "label_ar": "سجل الأصول", "path": "/assets/register", "icon": "assets"},
-        {"key": "assets-depreciation", "label_ar": "الإهلاك الشهري", "path": "/assets/depreciation", "icon": "depreciation"},
+        {
+            "key": "assets-depreciation",
+            "label_ar": "الإهلاك الشهري",
+            "path": "/assets/depreciation",
+            "icon": "depreciation",
+        },
         {"key": "assets-movements", "label_ar": "نقل الأصول", "path": "/assets/movements", "icon": "transfer"},
-        {"key": "assets-physical-counts", "label_ar": "جرد الأصول الفعلي", "path": "/assets/physical-counts", "icon": "clipboard"},
+        {
+            "key": "assets-physical-counts",
+            "label_ar": "جرد الأصول الفعلي",
+            "path": "/assets/physical-counts",
+            "icon": "clipboard",
+        },
         {"key": "assets-reports", "label_ar": "تقارير الأصول", "path": "/assets/reports", "icon": "reports"},
     ],
 }

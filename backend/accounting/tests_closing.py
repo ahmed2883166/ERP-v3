@@ -7,6 +7,7 @@
   قائمة الموانع، وبعد معالجتها يُسمح بالإقفال.
 - عكس قيد الإقفال يعيد فتح السنة ويعيد أرصدة الأرباح والخسائر.
 """
+
 import datetime
 from decimal import Decimal
 
@@ -14,7 +15,10 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.closing import (
-    close_fiscal_year, pre_close_check, preview_close, reopen_fiscal_year,
+    close_fiscal_year,
+    pre_close_check,
+    preview_close,
+    reopen_fiscal_year,
 )
 from accounting.models import JournalEntry
 from accounting.services import post_journal, trial_balance
@@ -30,7 +34,9 @@ def _pl_journal(company, entry_date, revenue, expense):
     """قيدا أرباح وخسائر: إيراد مقابل نقد، ومصروف مقابل نقد."""
     if revenue:
         post_journal(
-            company=company, entry_date=entry_date, description="إيراد اختبار",
+            company=company,
+            entry_date=entry_date,
+            description="إيراد اختبار",
             lines=[
                 {"account": "1000", "debit": Decimal(revenue)},
                 {"account": "4000", "credit": Decimal(revenue)},
@@ -38,7 +44,9 @@ def _pl_journal(company, entry_date, revenue, expense):
         )
     if expense:
         post_journal(
-            company=company, entry_date=entry_date, description="مصروف اختبار",
+            company=company,
+            entry_date=entry_date,
+            description="مصروف اختبار",
             lines=[
                 {"account": "6000", "debit": Decimal(expense)},
                 {"account": "1000", "credit": Decimal(expense)},
@@ -106,9 +114,11 @@ class ClosingTests(TestCase):
 
     def test_close_blocked_by_draft_journal_then_allowed(self):
         draft = JournalEntry.objects.create(
-            company=self.company, number="JE-DRAFT-1",
+            company=self.company,
+            number="JE-DRAFT-1",
             entry_date=datetime.date(2024, 3, 1),
-            status=JournalEntry.Status.DRAFT, description="قيد مسودة",
+            status=JournalEntry.Status.DRAFT,
+            description="قيد مسودة",
         )
         blockers = pre_close_check(self.company, self.fy24)
         self.assertEqual(len(blockers), 1)
@@ -122,13 +132,16 @@ class ClosingTests(TestCase):
 
     def test_close_blocked_by_pending_invoice_then_allowed(self):
         branch = self.company.branches.filter(is_main=True).first()
-        customer = create_customer_with_opening(
-            company=self.company, name="عميل اختبار", opening_balance=0)
+        customer = create_customer_with_opening(company=self.company, name="عميل اختبار", opening_balance=0)
         inv = SalesInvoice.objects.create(
-            company=self.company, branch=branch, customer=customer,
-            number="INV-00001", invoice_date=datetime.date(2024, 3, 10),
+            company=self.company,
+            branch=branch,
+            customer=customer,
+            number="INV-00001",
+            invoice_date=datetime.date(2024, 3, 10),
             payment_method=SalesInvoice.PaymentMethod.CREDIT,
-            status=SalesInvoice.Status.PENDING_APPROVAL, total=Decimal("100"),
+            status=SalesInvoice.Status.PENDING_APPROVAL,
+            total=Decimal("100"),
         )
         blockers = pre_close_check(self.company, self.fy24)
         kinds = [b["kind"] for b in blockers]
@@ -158,23 +171,22 @@ class ClosingTests(TestCase):
 
     def test_close_api_returns_blockers_then_succeeds(self):
         JournalEntry.objects.create(
-            company=self.company, number="JE-DRAFT-2",
+            company=self.company,
+            number="JE-DRAFT-2",
             entry_date=datetime.date(2024, 5, 1),
-            status=JournalEntry.Status.DRAFT, description="قيد مسودة",
+            status=JournalEntry.Status.DRAFT,
+            description="قيد مسودة",
         )
         url = f"/api/core/fiscal-years/{self.fy24.pk}/"
-        resp = self.client.get(
-            f"{url}preview_close/?company={self.company.pk}")
+        resp = self.client.get(f"{url}preview_close/?company={self.company.pk}")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertFalse(resp.data["can_close"])
         self.assertEqual(resp.data["blockers"][0]["kind"], "draft_journals")
-        resp = self.client.post(
-            f"{url}close/?company={self.company.pk}", {}, format="json")
+        resp = self.client.post(f"{url}close/?company={self.company.pk}", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("blockers", resp.data)
         JournalEntry.objects.filter(number="JE-DRAFT-2").delete()
-        resp = self.client.post(
-            f"{url}close/?company={self.company.pk}", {}, format="json")
+        resp = self.client.post(f"{url}close/?company={self.company.pk}", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertIn("closing_entry_number", resp.data)
 
@@ -182,13 +194,14 @@ class ClosingTests(TestCase):
         branch = self.company.branches.filter(is_main=True).first()
         roles = seed_default_roles(self.company)
         viewer = User.objects.create_user(
-            username="viewer1", password="x", role=User.Role.VIEWER,
-            company=self.company, branch=branch,
+            username="viewer1",
+            password="x",
+            role=User.Role.VIEWER,
+            company=self.company,
+            branch=branch,
         )
         assign_role(viewer, roles["viewer"], self.company, branch)
         client = APIClient()
         client.force_authenticate(user=viewer)
-        resp = client.post(
-            f"/api/core/fiscal-years/{self.fy24.pk}/close/"
-            f"?company={self.company.pk}", {}, format="json")
+        resp = client.post(f"/api/core/fiscal-years/{self.fy24.pk}/close/?company={self.company.pk}", {}, format="json")
         self.assertEqual(resp.status_code, 403, resp.content)

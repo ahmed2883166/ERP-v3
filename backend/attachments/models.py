@@ -5,6 +5,7 @@
 مقيّدة في ALLOWED_MODELS. الملفات تحت media/attachments/<company>/...
 والتنزيل عبر واجهة API تتحقق من نطاق الشركة (لا روابط مباشرة).
 """
+
 import os
 
 from django.conf import settings
@@ -34,11 +35,15 @@ def attachment_upload_to(instance, filename):
 
 class Attachment(models.Model):
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="attachments",
     )
     content_type = models.ForeignKey(
-        ContentType, on_delete=models.CASCADE, verbose_name="نوع المستند",
+        ContentType,
+        on_delete=models.CASCADE,
+        verbose_name="نوع المستند",
     )
     object_id = models.PositiveIntegerField("معرّف المستند")
     document = GenericForeignKey("content_type", "object_id")
@@ -46,7 +51,10 @@ class Attachment(models.Model):
     original_name = models.CharField("اسم الملف الأصلي", max_length=255)
     size = models.PositiveIntegerField("الحجم (بايت)", default=0)
     uploaded_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         verbose_name="رفعه",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)

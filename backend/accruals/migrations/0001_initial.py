@@ -6,129 +6,344 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
-        ('accounting', '0002_initial'),
-        ('core', '0006_company_insurance_claim_counter_and_more'),
-        ('treasury', '0001_initial'),
+        ("accounting", "0002_initial"),
+        ("core", "0006_company_insurance_claim_counter_and_more"),
+        ("treasury", "0001_initial"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='Accrual',
+            name="Accrual",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('description', models.CharField(max_length=500, verbose_name='البيان')),
-                ('amount', models.DecimalField(decimal_places=2, max_digits=15, verbose_name='مبلغ الاستحقاق')),
-                ('due_date', models.DateField(verbose_name='تاريخ الاستحقاق')),
-                ('record_date', models.DateField(verbose_name='تاريخ التسجيل')),
-                ('status', models.CharField(choices=[('OPEN', 'مفتوح'), ('PARTIALLY_PAID', 'مسدد جزئيًا'), ('PAID', 'مسدد بالكامل'), ('REVERSED', 'معكوس')], default='OPEN', max_length=16, verbose_name='الحالة')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='accruals', to='core.company', verbose_name='الشركة')),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to=settings.AUTH_USER_MODEL, verbose_name='أنشأه')),
-                ('expense_account', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='accruals', to='accounting.chartofaccount', verbose_name='حساب المصروف')),
-                ('record_journal', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='accrual_records', to='accounting.journalentry', verbose_name='قيد التسجيل')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("description", models.CharField(max_length=500, verbose_name="البيان")),
+                ("amount", models.DecimalField(decimal_places=2, max_digits=15, verbose_name="مبلغ الاستحقاق")),
+                ("due_date", models.DateField(verbose_name="تاريخ الاستحقاق")),
+                ("record_date", models.DateField(verbose_name="تاريخ التسجيل")),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[
+                            ("OPEN", "مفتوح"),
+                            ("PARTIALLY_PAID", "مسدد جزئيًا"),
+                            ("PAID", "مسدد بالكامل"),
+                            ("REVERSED", "معكوس"),
+                        ],
+                        default="OPEN",
+                        max_length=16,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="accruals",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        to=settings.AUTH_USER_MODEL,
+                        verbose_name="أنشأه",
+                    ),
+                ),
+                (
+                    "expense_account",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="accruals",
+                        to="accounting.chartofaccount",
+                        verbose_name="حساب المصروف",
+                    ),
+                ),
+                (
+                    "record_journal",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="accrual_records",
+                        to="accounting.journalentry",
+                        verbose_name="قيد التسجيل",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'مصروف مستحق',
-                'verbose_name_plural': 'المصروفات المستحقة',
-                'ordering': ['-record_date', '-id'],
+                "verbose_name": "مصروف مستحق",
+                "verbose_name_plural": "المصروفات المستحقة",
+                "ordering": ["-record_date", "-id"],
             },
         ),
         migrations.CreateModel(
-            name='AccrualPayment',
+            name="AccrualPayment",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('amount', models.DecimalField(decimal_places=2, max_digits=15, verbose_name='المبلغ')),
-                ('payment_date', models.DateField(verbose_name='تاريخ الدفع')),
-                ('status', models.CharField(choices=[('POSTED', 'مرحّلة'), ('REVERSED', 'معكوسة')], default='POSTED', max_length=12, verbose_name='الحالة')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('accrual', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='payments', to='accruals.accrual', verbose_name='الاستحقاق')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='accrual_payments', to='core.company', verbose_name='الشركة')),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to=settings.AUTH_USER_MODEL, verbose_name='أنشأه')),
-                ('reversal_transaction', models.OneToOneField(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='accrual_payment_reversal', to='treasury.treasurytransaction', verbose_name='حركة العكس')),
-                ('transaction', models.OneToOneField(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='accrual_payment', to='treasury.treasurytransaction', verbose_name='حركة الخزينة')),
-                ('treasury_account', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='accrual_payments', to='treasury.treasuryaccount', verbose_name='حساب الخزينة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("amount", models.DecimalField(decimal_places=2, max_digits=15, verbose_name="المبلغ")),
+                ("payment_date", models.DateField(verbose_name="تاريخ الدفع")),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[("POSTED", "مرحّلة"), ("REVERSED", "معكوسة")],
+                        default="POSTED",
+                        max_length=12,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "accrual",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="payments",
+                        to="accruals.accrual",
+                        verbose_name="الاستحقاق",
+                    ),
+                ),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="accrual_payments",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        to=settings.AUTH_USER_MODEL,
+                        verbose_name="أنشأه",
+                    ),
+                ),
+                (
+                    "reversal_transaction",
+                    models.OneToOneField(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="accrual_payment_reversal",
+                        to="treasury.treasurytransaction",
+                        verbose_name="حركة العكس",
+                    ),
+                ),
+                (
+                    "transaction",
+                    models.OneToOneField(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="accrual_payment",
+                        to="treasury.treasurytransaction",
+                        verbose_name="حركة الخزينة",
+                    ),
+                ),
+                (
+                    "treasury_account",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="accrual_payments",
+                        to="treasury.treasuryaccount",
+                        verbose_name="حساب الخزينة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'دفعة استحقاق',
-                'verbose_name_plural': 'دفعات الاستحقاقات',
-                'ordering': ['-payment_date', '-id'],
+                "verbose_name": "دفعة استحقاق",
+                "verbose_name_plural": "دفعات الاستحقاقات",
+                "ordering": ["-payment_date", "-id"],
             },
         ),
         migrations.CreateModel(
-            name='Prepayment',
+            name="Prepayment",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('description', models.CharField(max_length=500, verbose_name='البيان')),
-                ('total_amount', models.DecimalField(decimal_places=2, max_digits=15, verbose_name='إجمالي المبلغ المقدم')),
-                ('months', models.PositiveIntegerField(verbose_name='عدد الشهور')),
-                ('start_month', models.DateField(verbose_name='شهر البداية (أول يوم في الشهر)')),
-                ('record_date', models.DateField(verbose_name='تاريخ الدفع')),
-                ('status', models.CharField(choices=[('ACTIVE', 'نشط'), ('COMPLETED', 'مكتمل'), ('REVERSED', 'معكوس')], default='ACTIVE', max_length=12, verbose_name='الحالة')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='prepayments', to='core.company', verbose_name='الشركة')),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to=settings.AUTH_USER_MODEL, verbose_name='أنشأه')),
-                ('expense_account', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='prepayments', to='accounting.chartofaccount', verbose_name='حساب المصروف')),
-                ('record_transaction', models.OneToOneField(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='prepayment_record', to='treasury.treasurytransaction', verbose_name='حركة الدفع')),
-                ('treasury_account', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='prepayments', to='treasury.treasuryaccount', verbose_name='حساب الخزينة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("description", models.CharField(max_length=500, verbose_name="البيان")),
+                (
+                    "total_amount",
+                    models.DecimalField(decimal_places=2, max_digits=15, verbose_name="إجمالي المبلغ المقدم"),
+                ),
+                ("months", models.PositiveIntegerField(verbose_name="عدد الشهور")),
+                ("start_month", models.DateField(verbose_name="شهر البداية (أول يوم في الشهر)")),
+                ("record_date", models.DateField(verbose_name="تاريخ الدفع")),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[("ACTIVE", "نشط"), ("COMPLETED", "مكتمل"), ("REVERSED", "معكوس")],
+                        default="ACTIVE",
+                        max_length=12,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="prepayments",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        to=settings.AUTH_USER_MODEL,
+                        verbose_name="أنشأه",
+                    ),
+                ),
+                (
+                    "expense_account",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="prepayments",
+                        to="accounting.chartofaccount",
+                        verbose_name="حساب المصروف",
+                    ),
+                ),
+                (
+                    "record_transaction",
+                    models.OneToOneField(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="prepayment_record",
+                        to="treasury.treasurytransaction",
+                        verbose_name="حركة الدفع",
+                    ),
+                ),
+                (
+                    "treasury_account",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="prepayments",
+                        to="treasury.treasuryaccount",
+                        verbose_name="حساب الخزينة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'مصروف مقدم',
-                'verbose_name_plural': 'المصروفات المقدمة',
-                'ordering': ['-record_date', '-id'],
+                "verbose_name": "مصروف مقدم",
+                "verbose_name_plural": "المصروفات المقدمة",
+                "ordering": ["-record_date", "-id"],
             },
         ),
         migrations.CreateModel(
-            name='Amortization',
+            name="Amortization",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('year', models.PositiveIntegerField(verbose_name='السنة')),
-                ('month', models.PositiveIntegerField(verbose_name='الشهر')),
-                ('amount', models.DecimalField(decimal_places=2, max_digits=15, verbose_name='مبلغ القسط')),
-                ('period_date', models.DateField(verbose_name='تاريخ الفترة (آخر يوم في الشهر)')),
-                ('status', models.CharField(choices=[('POSTED', 'مرحّل'), ('REVERSED', 'معكوس')], default='POSTED', max_length=12, verbose_name='الحالة')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='amortizations', to='core.company', verbose_name='الشركة')),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to=settings.AUTH_USER_MODEL, verbose_name='أنشأه')),
-                ('journal_entry', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='amortizations', to='accounting.journalentry', verbose_name='القيد')),
-                ('prepayment', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='amortizations', to='accruals.prepayment', verbose_name='المصروف المقدم')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("year", models.PositiveIntegerField(verbose_name="السنة")),
+                ("month", models.PositiveIntegerField(verbose_name="الشهر")),
+                ("amount", models.DecimalField(decimal_places=2, max_digits=15, verbose_name="مبلغ القسط")),
+                ("period_date", models.DateField(verbose_name="تاريخ الفترة (آخر يوم في الشهر)")),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[("POSTED", "مرحّل"), ("REVERSED", "معكوس")],
+                        default="POSTED",
+                        max_length=12,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="amortizations",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        to=settings.AUTH_USER_MODEL,
+                        verbose_name="أنشأه",
+                    ),
+                ),
+                (
+                    "journal_entry",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="amortizations",
+                        to="accounting.journalentry",
+                        verbose_name="القيد",
+                    ),
+                ),
+                (
+                    "prepayment",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="amortizations",
+                        to="accruals.prepayment",
+                        verbose_name="المصروف المقدم",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'قسط استهلاك مقدم',
-                'verbose_name_plural': 'أقساط استهلاك المقدم',
-                'ordering': ['prepayment', 'year', 'month'],
+                "verbose_name": "قسط استهلاك مقدم",
+                "verbose_name_plural": "أقساط استهلاك المقدم",
+                "ordering": ["prepayment", "year", "month"],
             },
         ),
         migrations.AddConstraint(
-            model_name='accrual',
-            constraint=models.CheckConstraint(condition=models.Q(('amount__gt', 0)), name='ck_accrual_amount_positive'),
+            model_name="accrual",
+            constraint=models.CheckConstraint(condition=models.Q(("amount__gt", 0)), name="ck_accrual_amount_positive"),
         ),
         migrations.AddConstraint(
-            model_name='accrualpayment',
-            constraint=models.CheckConstraint(condition=models.Q(('amount__gt', 0)), name='ck_accrual_payment_positive'),
+            model_name="accrualpayment",
+            constraint=models.CheckConstraint(
+                condition=models.Q(("amount__gt", 0)), name="ck_accrual_payment_positive"
+            ),
         ),
         migrations.AddConstraint(
-            model_name='prepayment',
-            constraint=models.CheckConstraint(condition=models.Q(('total_amount__gt', 0)), name='ck_prepayment_total_positive'),
+            model_name="prepayment",
+            constraint=models.CheckConstraint(
+                condition=models.Q(("total_amount__gt", 0)), name="ck_prepayment_total_positive"
+            ),
         ),
         migrations.AddConstraint(
-            model_name='prepayment',
-            constraint=models.CheckConstraint(condition=models.Q(('months__gte', 1)), name='ck_prepayment_months_positive'),
+            model_name="prepayment",
+            constraint=models.CheckConstraint(
+                condition=models.Q(("months__gte", 1)), name="ck_prepayment_months_positive"
+            ),
         ),
         migrations.AddConstraint(
-            model_name='amortization',
-            constraint=models.CheckConstraint(condition=models.Q(('amount__gt', 0)), name='ck_amortization_positive'),
+            model_name="amortization",
+            constraint=models.CheckConstraint(condition=models.Q(("amount__gt", 0)), name="ck_amortization_positive"),
         ),
         migrations.AddConstraint(
-            model_name='amortization',
-            constraint=models.CheckConstraint(condition=models.Q(('month__gte', 1), ('month__lte', 12)), name='ck_amortization_month_range'),
+            model_name="amortization",
+            constraint=models.CheckConstraint(
+                condition=models.Q(("month__gte", 1), ("month__lte", 12)), name="ck_amortization_month_range"
+            ),
         ),
         migrations.AddConstraint(
-            model_name='amortization',
-            constraint=models.UniqueConstraint(condition=models.Q(('status', 'POSTED')), fields=('prepayment', 'year', 'month'), name='uq_amortization_posted_month'),
+            model_name="amortization",
+            constraint=models.UniqueConstraint(
+                condition=models.Q(("status", "POSTED")),
+                fields=("prepayment", "year", "month"),
+                name="uq_amortization_posted_month",
+            ),
         ),
     ]

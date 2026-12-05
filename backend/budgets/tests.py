@@ -1,4 +1,5 @@
 """اختبارات موازنات الشركة: الشبكة، ومخطط مقابل فعلي، وعلامة التجاوز."""
+
 import datetime
 from decimal import Decimal
 
@@ -20,8 +21,11 @@ def make_company():
     roles = seed_default_roles(company)
     branch = company.branches.filter(is_main=True).first()
     user = User.objects.create_user(
-        username="admin", password="pass1234",
-        role=User.Role.ADMIN, company=company, branch=branch,
+        username="admin",
+        password="pass1234",
+        role=User.Role.ADMIN,
+        company=company,
+        branch=branch,
     )
     assign_role(user, roles["admin"], company, branch)
     return company, branch, user
@@ -39,28 +43,33 @@ class BudgetTests(TestCase):
         self.cash = get_account(self.company, "1000")
 
     def _save_grid(self, lines):
-        resp = self.client.post("/api/budgets/lines/save-grid/", {
-            "fiscal_year": self.fy.pk, "lines": lines,
-        }, format="json")
+        resp = self.client.post(
+            "/api/budgets/lines/save-grid/",
+            {
+                "fiscal_year": self.fy.pk,
+                "lines": lines,
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 200, resp.content)
         return resp.data
 
     def test_save_grid_and_report(self):
-        self._save_grid([
-            {"account": "6000", "month": 1, "amount": "1000"},
-            {"account": "6000", "month": 2, "amount": "1000"},
-            {"account": "4000", "month": 1, "amount": "5000"},
-        ])
+        self._save_grid(
+            [
+                {"account": "6000", "month": 1, "amount": "1000"},
+                {"account": "6000", "month": 2, "amount": "1000"},
+                {"account": "4000", "month": 1, "amount": "5000"},
+            ]
+        )
         # مصروف فعلي 1500 في يناير (يتجاوز مخطط 1000).
         post_journal(
-            company=self.company, entry_date=datetime.date(
-                self.fy.start_date.year, 1, 15),
+            company=self.company,
+            entry_date=datetime.date(self.fy.start_date.year, 1, 15),
             description="مصروف يناير",
             lines=[
-                {"account": self.expense, "debit": Decimal("1500"),
-                 "credit": Decimal("0")},
-                {"account": self.cash, "debit": Decimal("0"),
-                 "credit": Decimal("1500")},
+                {"account": self.expense, "debit": Decimal("1500"), "credit": Decimal("0")},
+                {"account": self.cash, "debit": Decimal("0"), "credit": Decimal("1500")},
             ],
         )
         report = budget_vs_actual(self.company, self.fy, up_to_month=2)
@@ -83,10 +92,8 @@ class BudgetTests(TestCase):
             entry_date=datetime.date(self.fy.start_date.year, 1, 10),
             description="مصروف زائد",
             lines=[
-                {"account": self.expense, "debit": Decimal("250"),
-                 "credit": Decimal("0")},
-                {"account": self.cash, "debit": Decimal("0"),
-                 "credit": Decimal("250")},
+                {"account": self.expense, "debit": Decimal("250"), "credit": Decimal("0")},
+                {"account": self.cash, "debit": Decimal("0"), "credit": Decimal("250")},
             ],
         )
         report = budget_vs_actual(self.company, self.fy, up_to_month=1)
@@ -109,18 +116,15 @@ class BudgetTests(TestCase):
             entry_date=datetime.date(self.fy.start_date.year, 1, 10),
             description="مصروف أكبر من الموازنة بكثير",
             lines=[
-                {"account": self.expense, "debit": Decimal("99999"),
-                 "credit": Decimal("0")},
-                {"account": self.cash, "debit": Decimal("0"),
-                 "credit": Decimal("99999")},
+                {"account": self.expense, "debit": Decimal("99999"), "credit": Decimal("0")},
+                {"account": self.cash, "debit": Decimal("0"), "credit": Decimal("99999")},
             ],
         )
         self.assertIsNotNone(entry.pk)
 
     def test_report_endpoint(self):
         self._save_grid([{"account": "6000", "month": 1, "amount": "100"}])
-        resp = self.client.get("/api/budgets/report/", {
-            "fiscal_year": self.fy.pk})
+        resp = self.client.get("/api/budgets/report/", {"fiscal_year": self.fy.pk})
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["fiscal_year"], self.fy.name)
         self.assertEqual(len(resp.data["rows"]), 1)
@@ -129,8 +133,8 @@ class BudgetTests(TestCase):
         from budgets.models import BudgetLine
 
         BudgetLine.objects.create(
-            company=self.company, fiscal_year=self.fy,
-            account=self.expense, month=1, amount=Decimal("0"))
+            company=self.company, fiscal_year=self.fy, account=self.expense, month=1, amount=Decimal("0")
+        )
         report = budget_vs_actual(self.company, self.fy)
         row = report["rows"][0]
         self.assertEqual(row["budgeted"], "0.00")

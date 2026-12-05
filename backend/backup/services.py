@@ -39,6 +39,7 @@
 البيانات الحالية قاعدة اختبار (اسمها يبدأ بـ test_) — الحارس في طبقة
 العرض، والدوال هنا قابلة للاختبار مباشرة.
 """
+
 import hashlib
 import logging
 import os
@@ -76,6 +77,7 @@ class BackupError(ValueError):
 # إعدادات الاتصال وأدوات PostgreSQL
 # ---------------------------------------------------------------------------
 
+
 def db_settings():
     """إعدادات اتصال قاعدة البيانات الحالية (من DATABASE_URL)."""
     cfg = settings.DATABASES["default"]
@@ -102,10 +104,7 @@ def _pg_env():
 def _pg_tool(name):
     path = shutil.which(name)
     if not path:
-        raise BackupError(
-            f"أداة {name} غير متوفرة في هذه البيئة — ثبّت حزمة "
-            "postgresql-client-19 (انظر Dockerfile)."
-        )
+        raise BackupError(f"أداة {name} غير متوفرة في هذه البيئة — ثبّت حزمة postgresql-client-19 (انظر Dockerfile).")
     return path
 
 
@@ -130,6 +129,7 @@ def database_size_bytes():
 # النسخ الاحتياطي (pg_dump)
 # ---------------------------------------------------------------------------
 
+
 def backup_dir():
     """مجلد النسخ التلقائية — من BACKUP_DIR أو backend/backups/."""
     configured = getattr(settings, "BACKUP_DIR", "") or ""
@@ -142,22 +142,34 @@ def run_pg_dump(output_path):
     """تنفيذ pg_dump -Fc في output_path. يرفع BackupError عند الفشل."""
     s = db_settings()
     cmd = [
-        _pg_tool("pg_dump"), "-Fc", "--no-owner", "--no-privileges",
-        "-h", s["HOST"], "-p", s["PORT"], "-U", s["USER"],
-        "-d", s["NAME"], "-f", str(output_path),
+        _pg_tool("pg_dump"),
+        "-Fc",
+        "--no-owner",
+        "--no-privileges",
+        "-h",
+        s["HOST"],
+        "-p",
+        s["PORT"],
+        "-U",
+        s["USER"],
+        "-d",
+        s["NAME"],
+        "-f",
+        str(output_path),
     ]
     try:
         result = subprocess.run(
-            cmd, env=_pg_env(), capture_output=True, text=True, timeout=3600,
+            cmd,
+            env=_pg_env(),
+            capture_output=True,
+            text=True,
+            timeout=3600,
         )
     except subprocess.TimeoutExpired:
         raise BackupError("انتهت مهلة إنشاء النسخة الاحتياطية.")
     if result.returncode != 0:
         detail = (result.stderr or "").strip().splitlines()
-        raise BackupError(
-            "فشل إنشاء النسخة الاحتياطية: "
-            + (detail[-1] if detail else "خطأ غير معروف من pg_dump.")
-        )
+        raise BackupError("فشل إنشاء النسخة الاحتياطية: " + (detail[-1] if detail else "خطأ غير معروف من pg_dump."))
     return Path(output_path)
 
 
@@ -185,10 +197,65 @@ def create_auto_backup():
     }
 
 
+SCHEDULED_BACKUP_PREFIX = "erp-v3-scheduled-backup-"
+
+
+def prune_scheduled_backups(keep=7):
+    """حذف النسخ المجدولة القديمة والاحتفاظ بآخر `keep` نسخة."""
+    files = sorted(
+        backup_dir().glob(f"{SCHEDULED_BACKUP_PREFIX}*.dump"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    for old in files[keep:]:
+        try:
+            old.unlink()
+        except OSError:
+            logger.warning("تعذّر حذف نسخة مجدولة قديمة: %s", old)
+
+
+def run_scheduled_backup(schedule):
+    """تشغيل جدول نسخ واحد وتسجيله في BackupRun.
+
+    لا يرفع الاستثناء عند فشل pg_dump — يسجّل FAILED ويعيد السجل،
+    حتى يكمل الأمر بقية الجداول.
+    """
+    from .models import BackupRun
+
+    run = BackupRun.objects.create(
+        company=schedule.company,
+        schedule=schedule,
+        status=BackupRun.STATUS_RUNNING,
+    )
+    filename = backup_filename_now(prefix=SCHEDULED_BACKUP_PREFIX)
+    path = backup_dir() / filename
+    try:
+        run_pg_dump(path)
+        run.filename = filename
+        run.size_bytes = path.stat().st_size
+        run.status = BackupRun.STATUS_OK
+    except BackupError as exc:
+        run.status = BackupRun.STATUS_FAILED
+        run.error = str(exc)
+        try:
+            if path.exists():
+                path.unlink()
+        except OSError:
+            pass
+    run.finished_at = timezone.now()
+    run.save(update_fields=["filename", "size_bytes", "status", "error", "finished_at"])
+    schedule.last_run_at = run.finished_at
+    schedule.save(update_fields=["last_run_at"])
+    if run.status == BackupRun.STATUS_OK:
+        prune_scheduled_backups(keep=schedule.keep_n)
+    return run
+
+
 def prune_auto_backups(keep=AUTO_BACKUP_KEEP):
     files = sorted(
         backup_dir().glob(f"{AUTO_BACKUP_PREFIX}*.dump"),
-        key=lambda p: p.stat().st_mtime, reverse=True,
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
     )
     for old in files[keep:]:
         try:
@@ -204,22 +271,27 @@ def list_auto_backups():
     out = []
     for path in sorted(
         backup_dir().glob(f"{AUTO_BACKUP_PREFIX}*.dump"),
-        key=lambda p: p.stat().st_mtime, reverse=True,
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
     ):
-        out.append({
-            "filename": path.name,
-            "size": path.stat().st_size,
-            "created_at": datetime.datetime.fromtimestamp(
-                path.stat().st_mtime, tz=datetime.timezone.utc,
-            ).isoformat(),
-            "download_url": f"/api/backup/auto/{path.name}/",
-        })
+        out.append(
+            {
+                "filename": path.name,
+                "size": path.stat().st_size,
+                "created_at": datetime.datetime.fromtimestamp(
+                    path.stat().st_mtime,
+                    tz=datetime.timezone.utc,
+                ).isoformat(),
+                "download_url": f"/api/backup/auto/{path.name}/",
+            }
+        )
     return out
 
 
 # ---------------------------------------------------------------------------
 # التحقق من ملف نسخة
 # ---------------------------------------------------------------------------
+
 
 def validate_backup(path):
     """التحقق أن الملف نسخة pg_dump مخصصة من قاعدة هذا البرنامج.
@@ -243,21 +315,19 @@ def validate_backup(path):
     try:
         result = subprocess.run(
             [_pg_tool("pg_restore"), "-l", str(p)],
-            capture_output=True, text=True, timeout=300,
+            capture_output=True,
+            text=True,
+            timeout=300,
         )
     except BackupError as exc:
         return False, str(exc)
     if result.returncode != 0:
         return False, "تعذّرت قراءة محتويات النسخة — الملف تالف أو غير مكتمل."
     toc = result.stdout or ""
-    missing = [
-        table for table in REQUIRED_TOC_TABLES
-        if f"TABLE DATA public {table} " not in toc
-    ]
+    missing = [table for table in REQUIRED_TOC_TABLES if f"TABLE DATA public {table} " not in toc]
     if missing:
         return False, (
-            "الملف نسخة pg_dump صحيحة لكنها ليست من قاعدة بيانات هذا البرنامج "
-            f"(جداول مفقودة: {', '.join(missing)})."
+            f"الملف نسخة pg_dump صحيحة لكنها ليست من قاعدة بيانات هذا البرنامج (جداول مفقودة: {', '.join(missing)})."
         )
     return True, ""
 
@@ -266,19 +336,23 @@ def validate_backup(path):
 # الاستعادة — قاعدة مؤقتة + تحقق + تبديل
 # ---------------------------------------------------------------------------
 
+
 def _maintenance_conn(dbname="postgres"):
     """اتصال psycopg بقاعدة صيانة (ليس قاعدة البرنامج)."""
     s = db_settings()
     return psycopg.connect(
-        dbname=dbname, user=s["USER"], password=s["PASSWORD"],
-        host=s["HOST"], port=int(s["PORT"]), autocommit=True,
+        dbname=dbname,
+        user=s["USER"],
+        password=s["PASSWORD"],
+        host=s["HOST"],
+        port=int(s["PORT"]),
+        autocommit=True,
     )
 
 
 def _terminate_backends(conn, dbname):
     conn.execute(
-        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-        "WHERE datname = %s AND pid <> pg_backend_pid()",
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()",
         (dbname,),
     )
 
@@ -301,8 +375,12 @@ def verify_database(dbname):
     """التحقق أن قاعدة تحتوي مخطط ERP-v3 وبيانات ترحيلات."""
     s = db_settings()
     with psycopg.connect(
-        dbname=dbname, user=s["USER"], password=s["PASSWORD"],
-        host=s["HOST"], port=int(s["PORT"]), autocommit=True,
+        dbname=dbname,
+        user=s["USER"],
+        password=s["PASSWORD"],
+        host=s["HOST"],
+        port=int(s["PORT"]),
+        autocommit=True,
     ) as conn:
         found = conn.execute(
             "SELECT count(*) FROM information_schema.tables "
@@ -330,18 +408,30 @@ def restore_to_database(path, target_db):
         s = db_settings()
         result = subprocess.run(
             [
-                _pg_tool("pg_restore"), "--no-owner", "--no-privileges",
-                "--exit-on-error", "--single-transaction",
-                "-h", s["HOST"], "-p", s["PORT"], "-U", s["USER"],
-                "-d", target_db, str(path),
+                _pg_tool("pg_restore"),
+                "--no-owner",
+                "--no-privileges",
+                "--exit-on-error",
+                "--single-transaction",
+                "-h",
+                s["HOST"],
+                "-p",
+                s["PORT"],
+                "-U",
+                s["USER"],
+                "-d",
+                target_db,
+                str(path),
             ],
-            env=_pg_env(), capture_output=True, text=True, timeout=3600,
+            env=_pg_env(),
+            capture_output=True,
+            text=True,
+            timeout=3600,
         )
         if result.returncode != 0:
             detail = (result.stderr or "").strip().splitlines()
             raise BackupError(
-                "فشلت الاستعادة في القاعدة المؤقتة: "
-                + (detail[-1] if detail else "خطأ غير معروف من pg_restore.")
+                "فشلت الاستعادة في القاعدة المؤقتة: " + (detail[-1] if detail else "خطأ غير معروف من pg_restore.")
             )
         verify_database(target_db)
     except Exception:
@@ -371,21 +461,16 @@ def perform_restore(path):
         with _maintenance_conn() as conn:
             _terminate_backends(conn, target)
             _terminate_backends(conn, tmp_db)
-            conn.execute(
-                'ALTER DATABASE "%s" RENAME TO "%s"'
-                % (target.replace('"', '""'), prev_db.replace('"', '""'))
-            )
+            conn.execute('ALTER DATABASE "%s" RENAME TO "%s"' % (target.replace('"', '""'), prev_db.replace('"', '""')))
             try:
                 conn.execute(
-                    'ALTER DATABASE "%s" RENAME TO "%s"'
-                    % (tmp_db.replace('"', '""'), target.replace('"', '""'))
+                    'ALTER DATABASE "%s" RENAME TO "%s"' % (tmp_db.replace('"', '""'), target.replace('"', '""'))
                 )
                 swapped = True
             except Exception:
                 # إعادة القديمة فورًا — لا يبقى البرنامج بلا قاعدة.
                 conn.execute(
-                    'ALTER DATABASE "%s" RENAME TO "%s"'
-                    % (prev_db.replace('"', '""'), target.replace('"', '""'))
+                    'ALTER DATABASE "%s" RENAME TO "%s"' % (prev_db.replace('"', '""'), target.replace('"', '""'))
                 )
                 raise BackupError("فشل تبديل قاعدة البيانات — بقيت البيانات القديمة.")
         connection.close()
@@ -406,15 +491,15 @@ def perform_restore(path):
 
 # جداول تُحتفظ بها عند التصفير (نظام لا بيانات عمل).
 WIPE_EXCLUDE_TABLES = {
-    "core_user",            # حسابات المستخدمين — ومنها المدير.
-    "core_currency",        # العملات — يلزمها إنشاء شركة جديدة.
+    "core_user",  # حسابات المستخدمين — ومنها المدير.
+    "core_currency",  # العملات — يلزمها إنشاء شركة جديدة.
     "permissions_permission",  # تعريفات الصلاحيات (بلا شركة).
-    "modules_module",       # سجل الموديولات.
+    "modules_module",  # سجل الموديولات.
     "modules_activitytype",  # أنواع الأنشطة.
-    "django_migrations",    # سجل الترحيلات.
-    "django_contenttype",   # أنواع المحتوى.
-    "django_session",       # الجلسات — ليبقى المدير مسجلًا دخوله.
-    "authtoken_token",      # رموز الدخول — ليبقى المدير مسجلًا دخوله.
+    "django_migrations",  # سجل الترحيلات.
+    "django_contenttype",  # أنواع المحتوى.
+    "django_session",  # الجلسات — ليبقى المدير مسجلًا دخوله.
+    "authtoken_token",  # رموز الدخول — ليبقى المدير مسجلًا دخوله.
     "backup_resetrequest",  # سجلات طلبات التصفير نفسها.
 }
 
@@ -546,11 +631,7 @@ def perform_wipe():
             if model is AuditLog:
                 continue
             model.objects.all().delete()
-    remaining = {
-        model._meta.label: model.objects.count()
-        for model in wipe_models
-        if model.objects.count()
-    }
+    remaining = {model._meta.label: model.objects.count() for model in wipe_models if model.objects.count()}
     return {
         "deleted": counts,
         "total_deleted": sum(counts.values()),
@@ -568,7 +649,8 @@ def confirm_reset(user, token, password, confirmation):
     from .models import ResetRequest
 
     req = ResetRequest.objects.filter(
-        token_hash=_hash_token(token or ""), user=user,
+        token_hash=_hash_token(token or ""),
+        user=user,
     ).first()
     if req is None:
         raise BackupError("رمز التصفير غير صحيح.")
@@ -585,7 +667,10 @@ def confirm_reset(user, token, password, confirmation):
         # تسجيل الحدث قبل المسح — الصف نفسه يُمسح مع الباقي (موثّق)،
         # ويبقى تأكيد التصفير في رد العملية وسجل طلبات التصفير.
         log_action(
-            user=user, company=company, action="reset", resource_type="reset",
+            user=user,
+            company=company,
+            action="reset",
+            resource_type="reset",
             label=f"تصفير البرنامج — {req.company_name}",
             details={
                 "backup_filename": req.backup_filename,

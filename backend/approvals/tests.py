@@ -1,5 +1,6 @@
 """اختبارات الاعتمادات المالية: سياسة الخصم، طلبات الاعتماد العامة،
 وبوابة الترحيل عند تجاوز حد الخصم."""
+
 import datetime
 from decimal import Decimal
 
@@ -8,17 +9,19 @@ from rest_framework.test import APIClient
 
 from accounting.services import get_account, seed_default_chart
 from approvals.models import (
-    DiscountApprovalPolicy, FinancialApprovalRequest,
+    DiscountApprovalPolicy,
 )
 from approvals.services import (
-    check_discount_policy, discount_approval_exists,
+    check_discount_policy,
+    discount_approval_exists,
 )
 from audit.models import AuditLog
 from core.models import User
 from core.services import create_company_with_setup
 from modules.services import activate_activity, activate_core_modules
 from partners.services import (
-    create_customer_with_opening, create_supplier_with_opening,
+    create_customer_with_opening,
+    create_supplier_with_opening,
 )
 from permissions.services import assign_role, seed_default_roles
 from retail.models import Product, Stock
@@ -33,20 +36,29 @@ def make_company():
     roles = seed_default_roles(company)
     branch = company.branches.filter(is_main=True).first()
     user = User.objects.create_user(
-        username="admin", password="pass1234",
-        role=User.Role.ADMIN, company=company, branch=branch,
+        username="admin",
+        password="pass1234",
+        role=User.Role.ADMIN,
+        company=company,
+        branch=branch,
     )
     assign_role(user, roles["admin"], company, branch)
     # معتمِد ثانٍ بدور مدير أيضًا (يملك approvals:approve
     # و retail:approve) — اعتماد الذات مرفوض في الحالتين.
     approver = User.objects.create_user(
-        username="approver", password="<redacted>",
-        role=User.Role.ADMIN, company=company, branch=branch,
+        username="approver",
+        password="<redacted>",
+        role=User.Role.ADMIN,
+        company=company,
+        branch=branch,
     )
     assign_role(approver, roles["admin"], company, branch)
     viewer = User.objects.create_user(
-        username="viewer", password="<redacted>",
-        role=User.Role.VIEWER, company=company, branch=branch,
+        username="viewer",
+        password="<redacted>",
+        role=User.Role.VIEWER,
+        company=company,
+        branch=branch,
     )
     assign_role(viewer, roles["viewer"], company, branch)
     return company, branch, user, approver, viewer
@@ -54,26 +66,29 @@ def make_company():
 
 class ApprovalTests(TestCase):
     def setUp(self):
-        (self.company, self.branch, self.user, self.approver,
-         self.viewer) = make_company()
+        (self.company, self.branch, self.user, self.approver, self.viewer) = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.today = str(datetime.date.today())
-        self.customer = create_customer_with_opening(
-            company=self.company, name="عميل اختبار", opening_balance=0)
-        self.supplier = create_supplier_with_opening(
-            company=self.company, name="مورّد اختبار", opening_balance=0)
+        self.customer = create_customer_with_opening(company=self.company, name="عميل اختبار", opening_balance=0)
+        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد اختبار", opening_balance=0)
         self.product = Product.objects.create(
-            company=self.company, name="صنف أ", sku="A1",
-            purchase_price=Decimal("50"), sale_price=Decimal("100"),
+            company=self.company,
+            name="صنف أ",
+            sku="A1",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
             cost_method="FIFO",
         )
         Stock.objects.create(
-            company=self.company, branch=self.branch,
-            product=self.product, quantity=Decimal("10"),
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("10"),
         )
         self.cash = TreasuryAccount.objects.create(
-            company=self.company, name="الصندوق",
+            company=self.company,
+            name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
             account=get_account(self.company, "1000"),
             current_balance=Decimal("100000"),
@@ -81,112 +96,100 @@ class ApprovalTests(TestCase):
 
     # ---------------------------------------------------------- مساعدات
     def _set_policy(self, **caps):
-        resp = self.client.put("/api/approvals/policy/", caps,
-                               format="json")
+        resp = self.client.put("/api/approvals/policy/", caps, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         return resp.data
 
     def _create_sales_invoice(self, discount_total=None, qty="2"):
         body = {
-            "branch": self.branch.pk, "customer": self.customer.pk,
-            "payment_method": "CREDIT", "invoice_date": self.today,
-            "lines": [{"product": self.product.pk, "quantity": qty,
-                       "price": "100"}],
+            "branch": self.branch.pk,
+            "customer": self.customer.pk,
+            "payment_method": "CREDIT",
+            "invoice_date": self.today,
+            "lines": [{"product": self.product.pk, "quantity": qty, "price": "100"}],
         }
         if discount_total is not None:
             body["discount_total"] = discount_total
-        resp = self.client.post("/api/retail/invoices/", body,
-                                format="json")
+        resp = self.client.post("/api/retail/invoices/", body, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
 
     def _approve_sales_invoice(self, invoice_id):
-        resp = self.client.post(
-            f"/api/retail/invoices/{invoice_id}/submit/", {}, format="json")
+        resp = self.client.post(f"/api/retail/invoices/{invoice_id}/submit/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.client.force_authenticate(user=self.approver)
-        resp = self.client.post(
-            f"/api/retail/invoices/{invoice_id}/approve/", {}, format="json")
+        resp = self.client.post(f"/api/retail/invoices/{invoice_id}/approve/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.client.force_authenticate(user=self.user)
 
     def _post_sales_invoice(self, invoice_id):
-        return self.client.post(
-            f"/api/retail/invoices/{invoice_id}/post/", {}, format="json")
+        return self.client.post(f"/api/retail/invoices/{invoice_id}/post/", {}, format="json")
 
     def _create_purchase_invoice(self, qty="1", unit_cost="100"):
         body = {
-            "branch": self.branch.pk, "supplier": self.supplier.pk,
+            "branch": self.branch.pk,
+            "supplier": self.supplier.pk,
             "invoice_date": self.today,
-            "lines": [{"product": self.product.pk, "quantity": qty,
-                       "unit_cost": unit_cost, "tax_rate": "0"}],
+            "lines": [{"product": self.product.pk, "quantity": qty, "unit_cost": unit_cost, "tax_rate": "0"}],
         }
-        resp = self.client.post("/api/purchasing/invoices/", body,
-                                format="json")
+        resp = self.client.post("/api/purchasing/invoices/", body, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
 
     def _create_request(self, doc_type, document_id, reason="اعتماد مطلوب"):
-        return self.client.post("/api/approvals/requests/", {
-            "doc_type": doc_type, "document_id": document_id,
-            "reason": reason,
-        }, format="json")
+        return self.client.post(
+            "/api/approvals/requests/",
+            {
+                "doc_type": doc_type,
+                "document_id": document_id,
+                "reason": reason,
+            },
+            format="json",
+        )
 
     # ------------------------------------------------------ سياسة الخصم
     def test_policy_get_empty_then_put(self):
         resp = self.client.get("/api/approvals/policy/")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertIsNone(resp.data)
-        data = self._set_policy(
-            sales_max_discount_pct="10",
-            sales_max_discount_amount="500")
+        data = self._set_policy(sales_max_discount_pct="10", sales_max_discount_amount="500")
         self.assertEqual(data["sales_max_discount_pct"], "10.00")
         self.assertEqual(data["sales_max_discount_amount"], "500.00")
         resp = self.client.get("/api/approvals/policy/")
         self.assertEqual(resp.data["sales_max_discount_pct"], "10.00")
         # بلا سياسة ثانية — PUT يحدّث السجل نفسه.
         self._set_policy(sales_max_discount_pct="15")
-        self.assertEqual(
-            DiscountApprovalPolicy.objects.filter(
-                company=self.company).count(), 1)
+        self.assertEqual(DiscountApprovalPolicy.objects.filter(company=self.company).count(), 1)
 
     def test_policy_permissions(self):
         self.client.force_authenticate(user=self.viewer)
         resp = self.client.get("/api/approvals/policy/")
         self.assertEqual(resp.status_code, 200, resp.content)
-        resp = self.client.put("/api/approvals/policy/", {
-            "sales_max_discount_pct": "10"}, format="json")
+        resp = self.client.put("/api/approvals/policy/", {"sales_max_discount_pct": "10"}, format="json")
         self.assertEqual(resp.status_code, 403, resp.content)
 
     def test_policy_invalid_pct_rejected(self):
-        resp = self.client.put("/api/approvals/policy/", {
-            "sales_max_discount_pct": "150"}, format="json")
+        resp = self.client.put("/api/approvals/policy/", {"sales_max_discount_pct": "150"}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_check_discount_policy_unit(self):
-        blocked, _ = check_discount_policy(
-            self.company, "SALES_INVOICE", Decimal("50"), Decimal("100"))
+        blocked, _ = check_discount_policy(self.company, "SALES_INVOICE", Decimal("50"), Decimal("100"))
         self.assertFalse(blocked)  # بلا سياسة = بلا حد.
         self._set_policy(sales_max_discount_pct="10")
-        blocked, reason = check_discount_policy(
-            self.company, "SALES_INVOICE", Decimal("20"), Decimal("40"))
+        blocked, reason = check_discount_policy(self.company, "SALES_INVOICE", Decimal("20"), Decimal("40"))
         self.assertTrue(blocked)
         self.assertIn("20", reason)
-        blocked, _ = check_discount_policy(
-            self.company, "SALES_INVOICE", Decimal("10"), Decimal("20"))
+        blocked, _ = check_discount_policy(self.company, "SALES_INVOICE", Decimal("10"), Decimal("20"))
         self.assertFalse(blocked)  # عند الحد تمامًا مسموح.
-        self._set_policy(sales_max_discount_pct=None,
-                         sales_max_discount_amount="30")
-        blocked, reason = check_discount_policy(
-            self.company, "SALES_INVOICE", Decimal("5"), Decimal("40"))
+        self._set_policy(sales_max_discount_pct=None, sales_max_discount_amount="30")
+        blocked, reason = check_discount_policy(self.company, "SALES_INVOICE", Decimal("5"), Decimal("40"))
         self.assertTrue(blocked)
         self.assertIn("40", reason)
 
     # ------------------------------------------------- دورة طلب الاعتماد
     def test_request_lifecycle_approve(self):
         inv = self._create_purchase_invoice()
-        resp = self._create_request(
-            "PURCHASE_INVOICE", inv["id"], reason="فاتورة كبيرة")
+        resp = self._create_request("PURCHASE_INVOICE", inv["id"], reason="فاتورة كبيرة")
         self.assertEqual(resp.status_code, 201, resp.content)
         req_id = resp.data["id"]
         self.assertEqual(resp.data["status"], "DRAFT")
@@ -197,48 +200,43 @@ class ApprovalTests(TestCase):
         resp = self._create_request("PURCHASE_INVOICE", inv["id"])
         self.assertEqual(resp.status_code, 400, resp.content)
         # الإرسال ثم الاعتماد.
-        resp = self.client.post(
-            f"/api/approvals/requests/{req_id}/submit/", {}, format="json")
+        resp = self.client.post(f"/api/approvals/requests/{req_id}/submit/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "PENDING")
         # منشئ الطلب لا يعتمد طلبه.
-        resp = self.client.post(
-            f"/api/approvals/requests/{req_id}/approve/", {}, format="json")
+        resp = self.client.post(f"/api/approvals/requests/{req_id}/approve/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
         self.client.force_authenticate(user=self.approver)
-        resp = self.client.post(
-            f"/api/approvals/requests/{req_id}/approve/", {}, format="json")
+        resp = self.client.post(f"/api/approvals/requests/{req_id}/approve/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "APPROVED")
         self.assertEqual(resp.data["approved_by"], self.approver.pk)
         # اعتماد ثانٍ مرفوض.
-        resp = self.client.post(
-            f"/api/approvals/requests/{req_id}/approve/", {}, format="json")
+        resp = self.client.post(f"/api/approvals/requests/{req_id}/approve/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
         # الاعتماد مسجَّل في سجل التدقيق.
-        self.assertTrue(AuditLog.objects.filter(
-            resource_type="financial_approval_request", object_id=req_id,
-            action="approve").exists())
+        self.assertTrue(
+            AuditLog.objects.filter(
+                resource_type="financial_approval_request", object_id=req_id, action="approve"
+            ).exists()
+        )
 
     def test_request_reject_requires_reason(self):
         inv = self._create_purchase_invoice()
         resp = self._create_request("PURCHASE_INVOICE", inv["id"])
         req_id = resp.data["id"]
-        self.client.post(
-            f"/api/approvals/requests/{req_id}/submit/", {}, format="json")
+        self.client.post(f"/api/approvals/requests/{req_id}/submit/", {}, format="json")
         self.client.force_authenticate(user=self.approver)
-        resp = self.client.post(
-            f"/api/approvals/requests/{req_id}/reject/", {}, format="json")
+        resp = self.client.post(f"/api/approvals/requests/{req_id}/reject/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
         resp = self.client.post(
-            f"/api/approvals/requests/{req_id}/reject/",
-            {"reason": "المبلغ غير مبرر"}, format="json")
+            f"/api/approvals/requests/{req_id}/reject/", {"reason": "المبلغ غير مبرر"}, format="json"
+        )
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "REJECTED")
         self.assertEqual(resp.data["rejection_reason"], "المبلغ غير مبرر")
         # المرفوض لا يُرسل مجددًا.
-        resp = self.client.post(
-            f"/api/approvals/requests/{req_id}/submit/", {}, format="json")
+        resp = self.client.post(f"/api/approvals/requests/{req_id}/submit/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_request_create_validation(self):
@@ -250,16 +248,27 @@ class ApprovalTests(TestCase):
         resp = self._create_request("PURCHASE_INVOICE", 999999)
         self.assertEqual(resp.status_code, 400, resp.content)
         # بلا سبب.
-        resp = self.client.post("/api/approvals/requests/", {
-            "doc_type": "PURCHASE_INVOICE", "document_id": inv["id"],
-            "reason": "  ",
-        }, format="json")
+        resp = self.client.post(
+            "/api/approvals/requests/",
+            {
+                "doc_type": "PURCHASE_INVOICE",
+                "document_id": inv["id"],
+                "reason": "  ",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
         # مبلغ سالب.
-        resp = self.client.post("/api/approvals/requests/", {
-            "doc_type": "PURCHASE_INVOICE", "document_id": inv["id"],
-            "reason": "اختبار", "requested_amount": "-5",
-        }, format="json")
+        resp = self.client.post(
+            "/api/approvals/requests/",
+            {
+                "doc_type": "PURCHASE_INVOICE",
+                "document_id": inv["id"],
+                "reason": "اختبار",
+                "requested_amount": "-5",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_request_create_forbidden_for_viewer(self):
@@ -276,8 +285,7 @@ class ApprovalTests(TestCase):
         self.assertEqual(len(resp.data), 1)
         resp = self.client.get("/api/approvals/requests/?status=APPROVED")
         self.assertEqual(len(resp.data), 0)
-        resp = self.client.get(
-            "/api/approvals/requests/?doc_type=SALES_INVOICE")
+        resp = self.client.get("/api/approvals/requests/?doc_type=SALES_INVOICE")
         self.assertEqual(len(resp.data), 0)
 
     # ------------------------------------------------------ بوابة الترحيل
@@ -291,17 +299,14 @@ class ApprovalTests(TestCase):
         self.assertIn("تتجاوز", resp.data["detail"])
         self.assertIn("اعتماد", resp.data["detail"])
         # طلب اعتماد على الفاتورة نفسها — اللقطة تحمل الخصم 20%.
-        resp = self._create_request(
-            "SALES_INVOICE", inv["id"], reason="خصم خاص لعميل كبير")
+        resp = self._create_request("SALES_INVOICE", inv["id"], reason="خصم خاص لعميل كبير")
         self.assertEqual(resp.status_code, 201, resp.content)
         req_id = resp.data["id"]
         self.assertEqual(resp.data["discount_pct"], "20.00")
         self.assertEqual(resp.data["discount_amount"], "40.00")
-        self.client.post(
-            f"/api/approvals/requests/{req_id}/submit/", {}, format="json")
+        self.client.post(f"/api/approvals/requests/{req_id}/submit/", {}, format="json")
         self.client.force_authenticate(user=self.approver)
-        resp = self.client.post(
-            f"/api/approvals/requests/{req_id}/approve/", {}, format="json")
+        resp = self.client.post(f"/api/approvals/requests/{req_id}/approve/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         # بعد الاعتماد: الترحيل يمر.
         self.client.force_authenticate(user=self.user)
@@ -326,11 +331,9 @@ class ApprovalTests(TestCase):
 
     def test_purchase_invoice_posts_despite_policy(self):
         # فاتورة الشراء بلا حقل خصم — حد السياسة لا يحظرها.
-        self._set_policy(purchase_max_discount_pct="1",
-                         purchase_max_discount_amount="1")
+        self._set_policy(purchase_max_discount_pct="1", purchase_max_discount_amount="1")
         inv = self._create_purchase_invoice(qty="2", unit_cost="100")
-        resp = self.client.post(
-            f"/api/purchasing/invoices/{inv['id']}/post/", {}, format="json")
+        resp = self.client.post(f"/api/purchasing/invoices/{inv['id']}/post/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
 
     def test_approval_covers_only_approved_discount(self):
@@ -338,18 +341,16 @@ class ApprovalTests(TestCase):
         inv = self._create_sales_invoice(discount_total="40")
         resp = self._create_request("SALES_INVOICE", inv["id"])
         req_id = resp.data["id"]
-        self.client.post(
-            f"/api/approvals/requests/{req_id}/submit/", {}, format="json")
+        self.client.post(f"/api/approvals/requests/{req_id}/submit/", {}, format="json")
         self.client.force_authenticate(user=self.approver)
-        self.client.post(
-            f"/api/approvals/requests/{req_id}/approve/", {}, format="json")
+        self.client.post(f"/api/approvals/requests/{req_id}/approve/", {}, format="json")
         # الاعتماد يغطي 20% / 40 بالضبط أو أقل — لا أكثر.
-        self.assertTrue(discount_approval_exists(
-            self.company, "SALES_INVOICE", inv["id"],
-            Decimal("20"), Decimal("40")))
-        self.assertTrue(discount_approval_exists(
-            self.company, "SALES_INVOICE", inv["id"],
-            Decimal("15"), Decimal("30")))
-        self.assertFalse(discount_approval_exists(
-            self.company, "SALES_INVOICE", inv["id"],
-            Decimal("25"), Decimal("50")))
+        self.assertTrue(
+            discount_approval_exists(self.company, "SALES_INVOICE", inv["id"], Decimal("20"), Decimal("40"))
+        )
+        self.assertTrue(
+            discount_approval_exists(self.company, "SALES_INVOICE", inv["id"], Decimal("15"), Decimal("30"))
+        )
+        self.assertFalse(
+            discount_approval_exists(self.company, "SALES_INVOICE", inv["id"], Decimal("25"), Decimal("50"))
+        )

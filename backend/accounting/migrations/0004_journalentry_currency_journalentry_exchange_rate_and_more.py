@@ -6,31 +6,41 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0003_journalline_cost_center'),
-        ('core', '0007_fiscalyear_closing_entry'),
+        ("accounting", "0003_journalline_cost_center"),
+        ("core", "0007_fiscalyear_closing_entry"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='journalentry',
-            name='currency',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='journal_entries', to='core.currency', verbose_name='العملة'),
+            model_name="journalentry",
+            name="currency",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="journal_entries",
+                to="core.currency",
+                verbose_name="العملة",
+            ),
         ),
         migrations.AddField(
-            model_name='journalentry',
-            name='exchange_rate',
-            field=models.DecimalField(decimal_places=6, default=Decimal('1'), max_digits=14, verbose_name='سعر الصرف'),
+            model_name="journalentry",
+            name="exchange_rate",
+            field=models.DecimalField(decimal_places=6, default=Decimal("1"), max_digits=14, verbose_name="سعر الصرف"),
         ),
         migrations.AddField(
-            model_name='journalline',
-            name='credit_fc',
-            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='دائن (عملة أجنبية)'),
+            model_name="journalline",
+            name="credit_fc",
+            field=models.DecimalField(
+                decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="دائن (عملة أجنبية)"
+            ),
         ),
         migrations.AddField(
-            model_name='journalline',
-            name='debit_fc',
-            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='مدين (عملة أجنبية)'),
+            model_name="journalline",
+            name="debit_fc",
+            field=models.DecimalField(
+                decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="مدين (عملة أجنبية)"
+            ),
         ),
     ]

@@ -17,6 +17,7 @@
   `opening_entry` يُرفض قيد ثانٍ (يمكن عكس الأول بالقيد العادي
   ثم إدخال قيد جديد).
 """
+
 from decimal import Decimal
 
 from django.db import models as dj_models
@@ -37,18 +38,19 @@ def opening_entry_status(company) -> dict:
     from treasury.models import TreasuryAccount
 
     entry = JournalEntry.objects.filter(
-        company=company, source_type="opening_entry",
+        company=company,
+        source_type="opening_entry",
         status=JournalEntry.Status.POSTED,
     ).first()
-    customers_total = (
-        Customer.objects.filter(company=company).aggregate(
-            total=dj_models.Sum("opening_balance"))["total"] or Decimal("0"))
-    suppliers_total = (
-        Supplier.objects.filter(company=company).aggregate(
-            total=dj_models.Sum("opening_balance"))["total"] or Decimal("0"))
-    treasury_total = (
-        TreasuryAccount.objects.filter(company=company).aggregate(
-            total=dj_models.Sum("opening_balance"))["total"] or Decimal("0"))
+    customers_total = Customer.objects.filter(company=company).aggregate(total=dj_models.Sum("opening_balance"))[
+        "total"
+    ] or Decimal("0")
+    suppliers_total = Supplier.objects.filter(company=company).aggregate(total=dj_models.Sum("opening_balance"))[
+        "total"
+    ] or Decimal("0")
+    treasury_total = TreasuryAccount.objects.filter(company=company).aggregate(total=dj_models.Sum("opening_balance"))[
+        "total"
+    ] or Decimal("0")
     return {
         "already_posted": entry is not None,
         "journal_number": entry.number if entry else None,
@@ -59,8 +61,8 @@ def opening_entry_status(company) -> dict:
             "suppliers_opening": str(suppliers_total),
             "treasury_opening": str(treasury_total),
             "note_ar": "أرصدة العملاء والمورّدين والخزينة الافتتاحية "
-                       "مغطاة بتدفقاتها الخاصة ولا تُدخل هنا حتى لا "
-                       "تُرحَّل مرتين.",
+            "مغطاة بتدفقاتها الخاصة ولا تُدخل هنا حتى لا "
+            "تُرحَّل مرتين.",
         },
     }
 
@@ -73,12 +75,11 @@ def post_opening_entry(company, lines, entry_date, user=None) -> JournalEntry:
     سطور 3100 ضمنها (فرق الموازنة الذي حسبته الواجهة).
     """
     if JournalEntry.objects.filter(
-        company=company, source_type="opening_entry",
+        company=company,
+        source_type="opening_entry",
         status=JournalEntry.Status.POSTED,
     ).exists():
-        raise ValueError(
-            "يوجد قيد افتتاحي مرحّل بالفعل — اعكس القيد القديم أولًا "
-            "إن أردت إدخال قيد افتتاحي جديد.")
+        raise ValueError("يوجد قيد افتتاحي مرحّل بالفعل — اعكس القيد القديم أولًا إن أردت إدخال قيد افتتاحي جديد.")
     if not lines:
         raise ValueError("القيد الافتتاحي يحتاج سطرًا واحدًا على الأقل.")
     total_debit = Decimal("0")
@@ -88,8 +89,7 @@ def post_opening_entry(company, lines, entry_date, user=None) -> JournalEntry:
     for raw in lines:
         account = raw.get("account")
         if isinstance(account, str):
-            account = ChartOfAccount.objects.filter(
-                company=company, code=account).first()
+            account = ChartOfAccount.objects.filter(company=company, code=account).first()
             if account is None:
                 raise ValueError(f"الحساب {raw.get('account')} غير موجود.")
         if account.company_id != company.pk:
@@ -98,7 +98,8 @@ def post_opening_entry(company, lines, entry_date, user=None) -> JournalEntry:
             raise ValueError(
                 f"الحساب {account.code} ({account.name_ar}) مغطى بتدفق "
                 "افتتاحي آخر (عميل/مورّد/خزينة) — لا يُدخل في القيد "
-                "الافتتاحي العام حتى لا يُرحَّل مرتين.")
+                "الافتتاحي العام حتى لا يُرحَّل مرتين."
+            )
         if account.code == OPENING_EQUITY_CODE:
             has_equity = True
         debit = Decimal(str(raw.get("debit") or "0"))
@@ -114,12 +115,10 @@ def post_opening_entry(company, lines, entry_date, user=None) -> JournalEntry:
         raise ValueError("القيد الافتتاحي يحتاج سطرًا واحدًا على الأقل.")
     if total_debit <= 0 or total_debit != total_credit:
         raise ValueError(
-            f"القيد الافتتاحي غير متوازن: مدين {total_debit} ≠ دائن "
-            f"{total_credit} — أدخل سطر 3100 بفرق الموازنة.")
+            f"القيد الافتتاحي غير متوازن: مدين {total_debit} ≠ دائن {total_credit} — أدخل سطر 3100 بفرق الموازنة."
+        )
     if not has_equity:
-        raise ValueError(
-            "القيد الافتتاحي يجب أن يتضمن حساب 3100 «رصيد افتتاحي» "
-            "كفرق موازِن.")
+        raise ValueError("القيد الافتتاحي يجب أن يتضمن حساب 3100 «رصيد افتتاحي» كفرق موازِن.")
     return post_journal(
         company=company,
         entry_date=entry_date,

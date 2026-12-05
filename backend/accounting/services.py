@@ -3,6 +3,8 @@
 كل مستند تجاري (فاتورة، قبض، صرف...) يرحّل قيده من هنا عبر post_journal،
 فلا يوجد أي إنشاء مباشر لقيود مرحّلة خارج هذه الخدمة.
 """
+
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
@@ -11,6 +13,7 @@ from django.utils import timezone
 from core.models import Company, Currency, Period
 
 from audit.services import log_action
+from core.cache_utils import bump_company_cache_version
 from cost_centers.models import CostCenter
 
 from .models import ChartOfAccount, JournalEntry, JournalLine
@@ -23,6 +26,7 @@ FX_DUST = Decimal("0.05")
 
 def _to_cents(value: Decimal) -> Decimal:
     return Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
+
 
 # الحالات الداخلة في الأرصدة: المرحّل والمعكوس معًا.
 # القيد المعكوس يبقى في التاريخ، وقيد العكس يلغيه (المحصلة صفر)؛
@@ -97,9 +101,7 @@ DEFAULT_CHART = [
 
 def seed_default_chart(company: Company):
     """إنشاء دليل الحسابات الافتراضي للشركة (إن لم يكن موجودًا)."""
-    existing = set(
-        ChartOfAccount.objects.filter(company=company).values_list("code", flat=True)
-    )
+    existing = set(ChartOfAccount.objects.filter(company=company).values_list("code", flat=True))
     to_create = [
         ChartOfAccount(company=company, code=code, name_ar=name, kind=kind)
         for code, name, kind in DEFAULT_CHART
@@ -162,7 +164,8 @@ def get_or_create_account(company: Company, code: str) -> ChartOfAccount:
         raise ValueError(f"الحساب {code} غير موجود في دليل حسابات الشركة.")
     name_ar, kind = known
     account, _ = ChartOfAccount.objects.get_or_create(
-        company=company, code=code,
+        company=company,
+        code=code,
         defaults={"name_ar": name_ar, "kind": kind},
     )
     return account
@@ -185,16 +188,28 @@ def _check_period_open(company: Company, entry_date):
         closed_what = (
             f"السنة المالية «{period.fiscal_year.name}» مقفلة"
             if period.fiscal_year.is_closed
-            else f"الفترة «{period.name}» مقفلة")
+            else f"الفترة «{period.name}» مقفلة"
+        )
         raise ValueError(
             f"{closed_what} — لا يمكن الترحيل بتاريخ {entry_date}. "
             "أعد فتح الفترة من صفحة السنوات المالية (صلاحية الإدارة) "
-            "إن كان الإقفال غير مقصود.")
+            "إن كان الإقفال غير مقصود."
+        )
 
 
 @transaction.atomic
-def post_journal(*, company, entry_date, description, lines, source_type="",
-                 source_id="", created_by=None, currency=None, exchange_rate=None) -> JournalEntry:
+def post_journal(
+    *,
+    company,
+    entry_date,
+    description,
+    lines,
+    source_type="",
+    source_id="",
+    created_by=None,
+    currency=None,
+    exchange_rate=None,
+) -> JournalEntry:
     """ترحيل قيد متوازن. lines: قائمة dicts فيها account (كائن أو كود) وdebit وcredit
     وcost_center اختياري (كائن أو معرّف أو غائب).
 
@@ -266,11 +281,10 @@ def post_journal(*, company, entry_date, description, lines, source_type="",
         elif has_fc and has_base:
             # المبالغان معًا: تحقق من الاتساق، ولا تعيد الحساب (حتى يعكس
             # قيد العكس القيد الأصلي بالمليم نفسه تمامًا).
-            if abs(debit - _to_cents(debit_fc * rate)) > Decimal("0.02") or \
-                    abs(credit - _to_cents(credit_fc * rate)) > Decimal("0.02"):
-                raise ValueError(
-                    "مبالغ السطر بالعملة الأساسية لا تطابق مبالغه الأجنبية "
-                    f"× سعر الصرف {rate}.")
+            if abs(debit - _to_cents(debit_fc * rate)) > Decimal("0.02") or abs(
+                credit - _to_cents(credit_fc * rate)
+            ) > Decimal("0.02"):
+                raise ValueError(f"مبالغ السطر بالعملة الأساسية لا تطابق مبالغه الأجنبية × سعر الصرف {rate}.")
         elif has_fc:
             debit = _to_cents(debit_fc * rate)
             credit = _to_cents(credit_fc * rate)
@@ -294,12 +308,9 @@ def post_journal(*, company, entry_date, description, lines, source_type="",
         total_credit += credit
         total_debit_fc += debit_fc
         total_credit_fc += credit_fc
-        prepared.append([account, debit, credit, raw.get("description") or "",
-                         cost_center, debit_fc, credit_fc])
+        prepared.append([account, debit, credit, raw.get("description") or "", cost_center, debit_fc, credit_fc])
     if not is_base and abs(total_debit_fc - total_credit_fc) > Decimal("0.02"):
-        raise ValueError(
-            f"القيد غير متوازن بالعملة الأجنبية: مدين {total_debit_fc} "
-            f"≠ دائن {total_credit_fc}.")
+        raise ValueError(f"القيد غير متوازن بالعملة الأجنبية: مدين {total_debit_fc} ≠ دائن {total_credit_fc}.")
     if total_debit <= 0 or total_debit != total_credit:
         # فرق تقريب تحويل فقط (حين اشتُق الأساسي من الأجنبي): امتصاصه
         # في أكبر سطر على الجانب الناقص؛ غير ذلك القيد مرفوض.
@@ -314,9 +325,7 @@ def post_journal(*, company, entry_date, description, lines, source_type="",
                 target[1] += -diff
                 total_debit += -diff
         else:
-            raise ValueError(
-                f"القيد غير متوازن: مدين {total_debit} ≠ دائن {total_credit}."
-            )
+            raise ValueError(f"القيد غير متوازن: مدين {total_debit} ≠ دائن {total_credit}.")
 
     locked_company = Company.objects.select_for_update().get(pk=company.pk)
     locked_company.journal_counter += 1
@@ -335,14 +344,35 @@ def post_journal(*, company, entry_date, description, lines, source_type="",
         currency=currency,
         exchange_rate=rate,
     )
-    JournalLine.objects.bulk_create([
-        JournalLine(entry=entry, account=acc, debit=d, credit=c, description=desc,
-                    cost_center=cc, debit_fc=dfc, credit_fc=cfc)
-        for acc, d, c, desc, cc, dfc, cfc in prepared
-    ])
-    log_action(user=created_by, company=company, action="post",
-               resource_type="journal_entry", object_id=entry.pk,
-               label=entry.number, details={"description": description})
+    JournalLine.objects.bulk_create(
+        [
+            JournalLine(
+                entry=entry,
+                account=acc,
+                debit=d,
+                credit=c,
+                description=desc,
+                cost_center=cc,
+                debit_fc=dfc,
+                credit_fc=cfc,
+            )
+            for acc, d, c, desc, cc, dfc, cfc in prepared
+        ]
+    )
+    log_action(
+        user=created_by,
+        company=company,
+        action="post",
+        resource_type="journal_entry",
+        object_id=entry.pk,
+        label=entry.number,
+        details={"description": description},
+    )
+    # إبطال قراءات الشركة المخزّنة (ميزان المراجعة) — القيد الجديد
+    # يغيّر الأرصدة فورًا فلا يصح أن يبقى الميزان القديم دقيقة كاملة.
+    bump_company_cache_version(company.pk)
+    # تحديث رصيد شهر القيد المخزّن (حزمة C — البند 10).
+    recompute_balances_for_entry(entry)
     return entry
 
 
@@ -395,17 +425,227 @@ def reverse_journal(entry: JournalEntry, *, created_by=None, entry_date=None) ->
     new_entry.save(update_fields=["reversal_of"])
     entry.status = JournalEntry.Status.REVERSED
     entry.save(update_fields=["status"])
-    log_action(user=created_by, company=entry.company, action="reverse",
-               resource_type="journal_entry", object_id=entry.pk,
-               label=entry.number,
-               details={"reversed_by": new_entry.number})
+    log_action(
+        user=created_by,
+        company=entry.company,
+        action="reverse",
+        resource_type="journal_entry",
+        object_id=entry.pk,
+        label=entry.number,
+        details={"reversed_by": new_entry.number},
+    )
     return new_entry
+
+
+def recompute_period_balances(company, year, month):
+    """إعادة حساب الأرصدة الشهرية المخزّنة لحسابات الشركة في شهر معيّن.
+
+    من سطور القيود الفعّالة (نفس اتفاق count both): opening = صافي
+    كل ما قبل أول الشهر، وdebit/credit = مجاميع الشهر، وclosing =
+    opening + debit − credit. تُحفظ صفوف الحسابات ذات النشاط فقط؛
+    ويُحذف صف حساب لم يعد له نشاط في الشهر.
+    تعيد عدد الصفوف المحفوظة.
+    """
+    import calendar
+
+    from django.db.models import Sum
+
+    from .models import AccountPeriodBalance
+
+    month_start = date(year, month, 1)
+    month_end = date(year, month, calendar.monthrange(year, month)[1])
+    fiscal_year = company.fiscal_years.filter(start_date__lte=month_start, end_date__gte=month_start).first()
+
+    lines = effective_journal_lines(company)
+    opening = (
+        lines.filter(entry__entry_date__lt=month_start)
+        .values("account__id")
+        .annotate(debit=Sum("debit"), credit=Sum("credit"))
+    )
+    opening_by_account = {
+        row["account__id"]: (row["debit"] or Decimal("0")) - (row["credit"] or Decimal("0")) for row in opening
+    }
+    month_rows = (
+        lines.filter(entry__entry_date__gte=month_start, entry__entry_date__lte=month_end)
+        .values("account__id")
+        .annotate(debit=Sum("debit"), credit=Sum("credit"))
+    )
+    active_ids = set()
+    saved = 0
+    for row in month_rows:
+        account_id = row["account__id"]
+        active_ids.add(account_id)
+        debit = row["debit"] or Decimal("0")
+        credit = row["credit"] or Decimal("0")
+        opening_value = opening_by_account.get(account_id, Decimal("0"))
+        AccountPeriodBalance.objects.update_or_create(
+            company=company,
+            account_id=account_id,
+            year=year,
+            month=month,
+            defaults={
+                "fiscal_year": fiscal_year,
+                "opening": opening_value,
+                "debit": debit,
+                "credit": credit,
+                "closing": opening_value + debit - credit,
+            },
+        )
+        saved += 1
+    # حسابات كانت في الشهر ولم يعد لها نشاط — احذف صفها حتى لا يبقى رصيد قديم.
+    AccountPeriodBalance.objects.filter(company=company, year=year, month=month).exclude(
+        account_id__in=active_ids
+    ).delete()
+    return saved
+
+
+def recompute_balances_for_entry(entry):
+    """تحديث رصيد شهر القيد بعد ترحيله (أو عكسه — قيد العكس يمر من
+    post_journal فيُحدَّث شهره هو؛ أما القيد الأصلي فيبقى REVERSED
+    داخلًا في الأرصدة فلا يتغيّر شهره).
+
+    ملاحظة: entry_date قد يصل نص ISO (من بيانات JSON في الطلبات)
+    لأن Django لا يحوّل النص إلى date في الكائن قبل حفظه — يُحوَّل هنا.
+    """
+    entry_date = entry.entry_date
+    if isinstance(entry_date, str):
+        entry_date = date.fromisoformat(entry_date)
+    recompute_period_balances(entry.company, entry_date.year, entry_date.month)
+
+
+def recompute_all_balances(company):
+    """إعادة حساب كل الشهور التي فيها قيود فعّالة (تعبئة خلفية / ليلية).
+    تعيد (عدد الشهور، عدد الصفوف)."""
+    months = (
+        effective_journal_lines(company)
+        .values_list("entry__entry_date__year", "entry__entry_date__month")
+        .distinct()
+        .order_by("entry__entry_date__year", "entry__entry_date__month")
+    )
+    total_rows = 0
+    count = 0
+    for year, month in months:
+        total_rows += recompute_period_balances(company, year, month)
+        count += 1
+    return count, total_rows
+
+
+def _month_range(date_from, date_to):
+    """شهور النطاق كأزواج (سنة، شهر) — أو None إن لم يكن النطاق
+    شهورًا كاملة (من أول شهر إلى آخره).
+
+    تقبل التواريخ ككائنات date أو نصوص ISO (واجهة ميزان المراجعة
+    تمرّر نصوصًا من query_params مباشرة)."""
+    import calendar
+    import datetime
+
+    if isinstance(date_from, str):
+        try:
+            date_from = datetime.date.fromisoformat(date_from)
+        except ValueError:
+            return None
+    if isinstance(date_to, str):
+        try:
+            date_to = datetime.date.fromisoformat(date_to)
+        except ValueError:
+            return None
+    if not date_from or not date_to:
+        return None
+    if date_from.day != 1:
+        return None
+    if date_to.day != calendar.monthrange(date_to.year, date_to.month)[1]:
+        return None
+    months = []
+    year, month = date_from.year, date_from.month
+    while (year, month) <= (date_to.year, date_to.month):
+        months.append((year, month))
+        month += 1
+        if month > 12:
+            month = 1
+            year += 1
+    return months
+
+
+def _stored_trial_balance(company, date_from, date_to):
+    """ميزان المراجعة من الأرصدة الشهرية المخزّنة — أو None إن كان
+    النطاق ليس شهورًا كاملة أو كان أي شهر فيه نشاط بلا صفوف مخزّنة
+    (فيُرجَع للحساب الحي)."""
+    from .models import AccountPeriodBalance
+
+    months = _month_range(date_from, date_to)
+    if not months:
+        return None
+    import calendar
+
+    # تجميع: opening من أول شهر فقط، وdebit/credit مجموع كل الشهور.
+    totals = {}
+    for idx, (year, month) in enumerate(months):
+        stored = list(
+            AccountPeriodBalance.objects.filter(company=company, year=year, month=month).select_related("account")
+        )
+        if not stored:
+            # شهر بلا صفوف: إن كان فيه قيود فعّالة فالأرصدة ناقصة → حي.
+            month_start = date(year, month, 1)
+            month_end = date(year, month, calendar.monthrange(year, month)[1])
+            if (
+                effective_journal_lines(company)
+                .filter(entry__entry_date__gte=month_start, entry__entry_date__lte=month_end)
+                .exists()
+            ):
+                return None
+            continue
+        for row in stored:
+            agg = totals.setdefault(
+                row.account_id,
+                {
+                    "account": row.account.name_ar,
+                    "code": row.account.code,
+                    "kind": row.account.kind,
+                    "opening": Decimal("0"),
+                    "debit": Decimal("0"),
+                    "credit": Decimal("0"),
+                },
+            )
+            if idx == 0:
+                agg["opening"] = row.opening
+            agg["debit"] += row.debit
+            agg["credit"] += row.credit
+    rows = []
+    total_debit = Decimal("0")
+    total_credit = Decimal("0")
+    for agg in sorted(totals.values(), key=lambda a: a["code"]):
+        debit = agg["debit"]
+        credit = agg["credit"]
+        if debit == 0 and credit == 0 and agg["opening"] == 0:
+            continue
+        total_debit += debit
+        total_credit += credit
+        rows.append(
+            {
+                "account": agg["account"],
+                "code": agg["code"],
+                "kind": agg["kind"],
+                "debit": debit,
+                "credit": credit,
+                "balance": agg["opening"] + debit - credit,
+            }
+        )
+    return {"rows": rows, "totals": {"debit": total_debit, "credit": total_credit}}
 
 
 def trial_balance(company: Company, date_from=None, date_to=None):
     """ميزان المراجعة: مجاميع المدين/الدائن لكل حساب من القيود الفعّالة
-    (مرحّلة + معكوسة يلغيها قيد العكس؛ المسودة مستبعدة)."""
+    (مرحّلة + معكوسة يلغيها قيد العكس؛ المسودة مستبعدة).
+
+    إن كان النطاق شهرًا كاملًا (أو شهورًا كاملة) وكانت الأرصدة
+    الشهرية المخزّنة مكتملة لذلك النطاق، تُستخدم هي بدل الحساب الحي؛
+    وإلا يُحسب حيًا من السطور كالمعتاد.
+    """
     from django.db.models import Sum
+
+    stored = _stored_trial_balance(company, date_from, date_to)
+    if stored is not None:
+        return stored
 
     lines = effective_journal_lines(company)
     if date_from:
@@ -427,14 +667,16 @@ def trial_balance(company: Company, date_from=None, date_to=None):
             continue
         total_debit += debit
         total_credit += credit
-        rows.append({
-            "account": row["account__name_ar"],
-            "code": row["account__code"],
-            "kind": row["account__kind"],
-            "debit": debit,
-            "credit": credit,
-            "balance": debit - credit,
-        })
+        rows.append(
+            {
+                "account": row["account__name_ar"],
+                "code": row["account__code"],
+                "kind": row["account__kind"],
+                "debit": debit,
+                "credit": credit,
+                "balance": debit - credit,
+            }
+        )
     return {
         "rows": rows,
         "totals": {"debit": total_debit, "credit": total_credit},

@@ -3,6 +3,7 @@
 الموازنة رقابة لا قيد: تجاوز سطر موازنة لا يمنع الترحيل أبدًا —
 التقرير فقط يبرز التجاوز بوضوح.
 """
+
 import calendar
 import datetime
 from decimal import Decimal
@@ -38,8 +39,7 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None) -> dict:
         # نهاية الشهر المطلوب: بداية السنة + (الشهر − 1) شهرًا.
         start = fiscal_year.start_date
         month_index = (start.month - 1) + (up_to_month - 1)
-        month_date = datetime.date(
-            start.year + month_index // 12, month_index % 12 + 1, 1)
+        month_date = datetime.date(start.year + month_index // 12, month_index % 12 + 1, 1)
         last_day = calendar.monthrange(month_date.year, month_date.month)[1]
         end = datetime.date(month_date.year, month_date.month, last_day)
         if end > fiscal_year.end_date:
@@ -50,19 +50,19 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None) -> dict:
 
     budgeted = (
         BudgetLine.objects.filter(
-            company=company, fiscal_year=fiscal_year, month__in=months,
+            company=company,
+            fiscal_year=fiscal_year,
+            month__in=months,
         )
         .values("account__code", "account__name_ar", "account__kind")
         .annotate(amount=Sum("amount"))
         .order_by("account__code")
     )
     actuals = {
-        row["account__code"]: _natural_net(
-            row["account__kind"], row["debit"], row["credit"])
+        row["account__code"]: _natural_net(row["account__kind"], row["debit"], row["credit"])
         for row in (
             effective_journal_lines(company)
-            .filter(entry__entry_date__gte=fiscal_year.start_date,
-                    entry__entry_date__lte=end)
+            .filter(entry__entry_date__gte=fiscal_year.start_date, entry__entry_date__lte=end)
             .values("account__code", "account__kind")
             .annotate(debit=Sum("debit"), credit=Sum("credit"))
         )
@@ -81,18 +81,18 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None) -> dict:
             overrun = actual > budget
         else:
             overrun = budget > 0 and actual < budget
-        rows.append({
-            "account_code": code,
-            "account_name": row["account__name_ar"],
-            "kind": row["account__kind"],
-            "budgeted": str(budget),
-            "actual": str(actual),
-            "variance": str(variance),
-            "variance_pct": (
-                str(_to_cents(variance / budget * Decimal("100")))
-                if budget != 0 else None),
-            "overrun": overrun,
-        })
+        rows.append(
+            {
+                "account_code": code,
+                "account_name": row["account__name_ar"],
+                "kind": row["account__kind"],
+                "budgeted": str(budget),
+                "actual": str(actual),
+                "variance": str(variance),
+                "variance_pct": (str(_to_cents(variance / budget * Decimal("100"))) if budget != 0 else None),
+                "overrun": overrun,
+            }
+        )
         total_budgeted += budget
         total_actual += actual
     return {

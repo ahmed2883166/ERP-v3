@@ -1,4 +1,5 @@
 """نماذج المحاسبة: دليل الحسابات، القيود، سطور القيود."""
+
 from decimal import Decimal
 
 from django.conf import settings
@@ -16,7 +17,9 @@ class ChartOfAccount(models.Model):
         EXPENSE = "expense", "مصروفات"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="accounts",
     )
     code = models.CharField("الكود", max_length=32)
@@ -24,8 +27,12 @@ class ChartOfAccount(models.Model):
     name_en = models.CharField("الاسم بالإنجليزية", max_length=255, blank=True)
     kind = models.CharField("النوع", max_length=16, choices=Kind.choices)
     parent = models.ForeignKey(
-        "self", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="الحساب الأب", related_name="children",
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الحساب الأب",
+        related_name="children",
     )
     is_active = models.BooleanField("نشط", default=True)
 
@@ -48,37 +55,51 @@ class JournalEntry(models.Model):
         REVERSED = "REVERSED", "معكوس"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="journal_entries",
     )
     number = models.CharField("رقم القيد", max_length=32)
     entry_date = models.DateField("تاريخ القيد")
-    status = models.CharField(
-        "الحالة", max_length=16, choices=Status.choices, default=Status.POSTED
-    )
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.POSTED)
     description = models.CharField("البيان", max_length=500, blank=True)
     # مصدر القيد (مستند تجاري): مثلاً sales_invoice / رقم المستند
     source_type = models.CharField("نوع المصدر", max_length=64, blank=True)
     source_id = models.CharField("رقم المصدر", max_length=64, blank=True)
     reversal_of = models.ForeignKey(
-        "self", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="عكس قيد", related_name="reversals",
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="عكس قيد",
+        related_name="reversals",
     )
     # عملة القيد: فارغة = عملة الشركة الأساسية. القيد بعملة أجنبية
     # يحمل مبالغه الأصلية في سطوره (debit_fc/credit_fc) ويُرحَّل
     # بالعملة الأساسية بعد التحويل بسعر الصرف الفعّال في تاريخه —
     # فالدفاتر والتقارير كلها بالعملة الأساسية دائمًا.
     currency = models.ForeignKey(
-        "core.Currency", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="العملة", related_name="journal_entries",
+        "core.Currency",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="العملة",
+        related_name="journal_entries",
     )
     exchange_rate = models.DecimalField(
-        "سعر الصرف", max_digits=14, decimal_places=6,
+        "سعر الصرف",
+        max_digits=14,
+        decimal_places=6,
         default=Decimal("1"),
     )
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="أنشأه", related_name="journal_entries",
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+        related_name="journal_entries",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
@@ -87,6 +108,9 @@ class JournalEntry(models.Model):
         verbose_name_plural = "القيود اليومية"
         unique_together = [("company", "number")]
         ordering = ["-entry_date", "-id"]
+        # فهرس التقارير الساخن: الشركة + الحالة + التاريخ يغطي
+        # effective_journal_lines + ميزان المراجعة + القوائم المالية.
+        indexes = [models.Index(fields=["company", "status", "entry_date"])]
 
     def __str__(self):
         return f"{self.number} ({self.get_status_display()})"
@@ -104,11 +128,15 @@ class JournalLine(models.Model):
     """سطر قيد: مدين أو دائن (وليس الاثنين معًا)."""
 
     entry = models.ForeignKey(
-        JournalEntry, on_delete=models.CASCADE, verbose_name="القيد",
+        JournalEntry,
+        on_delete=models.CASCADE,
+        verbose_name="القيد",
         related_name="lines",
     )
     account = models.ForeignKey(
-        ChartOfAccount, on_delete=models.PROTECT, verbose_name="الحساب",
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        verbose_name="الحساب",
         related_name="journal_lines",
     )
     debit = models.DecimalField("مدين", max_digits=15, decimal_places=2, default=Decimal("0"))
@@ -116,23 +144,80 @@ class JournalLine(models.Model):
     # المبلغ بعملة القيد الأصلية (يساوي المدين/الدائن إن كان القيد
     # بالعملة الأساسية). سطور القيد الداخلي (تكلفة بضاعة مثلًا) بلا
     # مبلغ أصلي — تُشتق من الأساسي بالقسمة على السعر.
-    debit_fc = models.DecimalField(
-        "مدين (عملة أجنبية)", max_digits=15, decimal_places=2,
-        default=Decimal("0"))
-    credit_fc = models.DecimalField(
-        "دائن (عملة أجنبية)", max_digits=15, decimal_places=2,
-        default=Decimal("0"))
+    debit_fc = models.DecimalField("مدين (عملة أجنبية)", max_digits=15, decimal_places=2, default=Decimal("0"))
+    credit_fc = models.DecimalField("دائن (عملة أجنبية)", max_digits=15, decimal_places=2, default=Decimal("0"))
     description = models.CharField("البيان", max_length=500, blank=True)
     # مركز التكلفة (المصروف التحليلي) — اختياري دائمًا؛ سطور قديمة بلا
     # مركز تدخل في سلة «بدون مركز تكلفة» في التقرير التحليلي.
     cost_center = models.ForeignKey(
-        "cost_centers.CostCenter", on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="مركز التكلفة", related_name="journal_lines",
+        "cost_centers.CostCenter",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="مركز التكلفة",
+        related_name="journal_lines",
     )
 
     class Meta:
         verbose_name = "سطر قيد"
         verbose_name_plural = "سطور القيود"
+        # فهارس التقارير: التجميع حسب الحساب ومركز التكلفة؛ الشركة
+        # والتاريخ على القيد نفسه (فهرسه أعلاه) فيُدمجان في الاستعلام.
+        indexes = [
+            models.Index(fields=["account", "entry"]),
+            models.Index(fields=["cost_center", "entry"]),
+        ]
 
     def __str__(self):
         return f"{self.entry.number} — {self.account.code} ({self.debit}/{self.credit})"
+
+
+class AccountPeriodBalance(models.Model):
+    """رصيد حساب مخزَّن لشهر ميلادي — يُحسب من سطور القيود الفعّالة
+    (مرحّلة + معكوسة، نفس اتفاق «count both») ويُستخدم في ميزان
+    المراجعة بدل الحساب الحي متى كان مكتملًا، مع الرجوع للحساب الحي
+    عند غيابه (بيانات قديمة أو شهر لم يُحسب بعد).
+
+    opening = صافي (مدين − دائن) لكل ما قبل أول الشهر؛
+    closing = opening + debit − credit.
+    """
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="period_balances",
+    )
+    account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.CASCADE,
+        verbose_name="الحساب",
+        related_name="period_balances",
+    )
+    fiscal_year = models.ForeignKey(
+        "core.FiscalYear",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="السنة المالية",
+        related_name="period_balances",
+    )
+    year = models.PositiveIntegerField("السنة")
+    month = models.PositiveSmallIntegerField("الشهر")
+    opening = models.DecimalField("الرصيد الافتتاحي", max_digits=15, decimal_places=2, default=Decimal("0"))
+    debit = models.DecimalField("مدين الشهر", max_digits=15, decimal_places=2, default=Decimal("0"))
+    credit = models.DecimalField("دائن الشهر", max_digits=15, decimal_places=2, default=Decimal("0"))
+    closing = models.DecimalField("الرصيد الختامي", max_digits=15, decimal_places=2, default=Decimal("0"))
+    computed_at = models.DateTimeField("حُسب في", auto_now=True)
+
+    class Meta:
+        verbose_name = "رصيد حساب شهري"
+        verbose_name_plural = "أرصدة الحسابات الشهرية"
+        unique_together = [("company", "account", "year", "month")]
+        indexes = [
+            models.Index(fields=["company", "year", "month"]),
+        ]
+        ordering = ["company", "year", "month", "account__code"]
+
+    def __str__(self):
+        return f"{self.account.code} {self.year}-{self.month:02d} — {self.closing}"

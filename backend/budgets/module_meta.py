@@ -12,7 +12,6 @@ MODULE_META = {
     "description_ar": "موازنة مخططة لكل حساب ولكل شهر من السنة المالية، "
     "وتقرير مخطط مقابل فعلي مع الانحراف — الموازنة رقابة لا قيد.",
     "menus": [
-        {"key": "budgets", "label_ar": "الموازنات",
-         "path": "/budgets", "icon": "budget"},
+        {"key": "budgets", "label_ar": "الموازنات", "path": "/budgets", "icon": "budget"},
     ],
 }

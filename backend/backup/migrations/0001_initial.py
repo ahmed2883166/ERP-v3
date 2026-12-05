@@ -6,7 +6,6 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
@@ -15,24 +14,32 @@ class Migration(migrations.Migration):
 
     operations = [
         migrations.CreateModel(
-            name='ResetRequest',
+            name="ResetRequest",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('token_hash', models.CharField(db_index=True, max_length=64, unique=True, verbose_name='تجزئة الرمز')),
-                ('company_name', models.CharField(max_length=255, verbose_name='اسم الشركة المطلوب كتابته')),
-                ('company_id', models.PositiveIntegerField(blank=True, null=True, verbose_name='معرّف الشركة')),
-                ('backup_filename', models.CharField(max_length=128, verbose_name='ملف النسخة الاحتياطية')),
-                ('backup_size', models.BigIntegerField(default=0, verbose_name='حجم النسخة (بايت)')),
-                ('backup_created_at', models.DateTimeField(verbose_name='وقت إنشاء النسخة')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='وقت الطلب')),
-                ('expires_at', models.DateTimeField(verbose_name='تنتهي الصلاحية')),
-                ('used_at', models.DateTimeField(blank=True, null=True, verbose_name='وقت التنفيذ')),
-                ('user', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='reset_requests', to=settings.AUTH_USER_MODEL, verbose_name='المستخدم')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("token_hash", models.CharField(db_index=True, max_length=64, unique=True, verbose_name="تجزئة الرمز")),
+                ("company_name", models.CharField(max_length=255, verbose_name="اسم الشركة المطلوب كتابته")),
+                ("company_id", models.PositiveIntegerField(blank=True, null=True, verbose_name="معرّف الشركة")),
+                ("backup_filename", models.CharField(max_length=128, verbose_name="ملف النسخة الاحتياطية")),
+                ("backup_size", models.BigIntegerField(default=0, verbose_name="حجم النسخة (بايت)")),
+                ("backup_created_at", models.DateTimeField(verbose_name="وقت إنشاء النسخة")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="وقت الطلب")),
+                ("expires_at", models.DateTimeField(verbose_name="تنتهي الصلاحية")),
+                ("used_at", models.DateTimeField(blank=True, null=True, verbose_name="وقت التنفيذ")),
+                (
+                    "user",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="reset_requests",
+                        to=settings.AUTH_USER_MODEL,
+                        verbose_name="المستخدم",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'طلب تصفير',
-                'verbose_name_plural': 'طلبات التصفير',
-                'ordering': ('-created_at',),
+                "verbose_name": "طلب تصفير",
+                "verbose_name_plural": "طلبات التصفير",
+                "ordering": ("-created_at",),
             },
         ),
     ]

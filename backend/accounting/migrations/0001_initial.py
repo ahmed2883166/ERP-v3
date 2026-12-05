@@ -5,58 +5,83 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
-    dependencies = [
-    ]
+    dependencies = []
 
     operations = [
         migrations.CreateModel(
-            name='ChartOfAccount',
+            name="ChartOfAccount",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('code', models.CharField(max_length=32, verbose_name='الكود')),
-                ('name_ar', models.CharField(max_length=255, verbose_name='الاسم بالعربية')),
-                ('name_en', models.CharField(blank=True, max_length=255, verbose_name='الاسم بالإنجليزية')),
-                ('kind', models.CharField(choices=[('asset', 'أصول'), ('liability', 'خصوم'), ('equity', 'حقوق ملكية'), ('revenue', 'إيرادات'), ('expense', 'مصروفات')], max_length=16, verbose_name='النوع')),
-                ('is_active', models.BooleanField(default=True, verbose_name='نشط')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("code", models.CharField(max_length=32, verbose_name="الكود")),
+                ("name_ar", models.CharField(max_length=255, verbose_name="الاسم بالعربية")),
+                ("name_en", models.CharField(blank=True, max_length=255, verbose_name="الاسم بالإنجليزية")),
+                (
+                    "kind",
+                    models.CharField(
+                        choices=[
+                            ("asset", "أصول"),
+                            ("liability", "خصوم"),
+                            ("equity", "حقوق ملكية"),
+                            ("revenue", "إيرادات"),
+                            ("expense", "مصروفات"),
+                        ],
+                        max_length=16,
+                        verbose_name="النوع",
+                    ),
+                ),
+                ("is_active", models.BooleanField(default=True, verbose_name="نشط")),
             ],
             options={
-                'verbose_name': 'حساب',
-                'verbose_name_plural': 'دليل الحسابات',
-                'ordering': ['company', 'code'],
+                "verbose_name": "حساب",
+                "verbose_name_plural": "دليل الحسابات",
+                "ordering": ["company", "code"],
             },
         ),
         migrations.CreateModel(
-            name='JournalEntry',
+            name="JournalEntry",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('number', models.CharField(max_length=32, verbose_name='رقم القيد')),
-                ('entry_date', models.DateField(verbose_name='تاريخ القيد')),
-                ('status', models.CharField(choices=[('DRAFT', 'مسودة'), ('POSTED', 'مرحّل'), ('REVERSED', 'معكوس')], default='POSTED', max_length=16, verbose_name='الحالة')),
-                ('description', models.CharField(blank=True, max_length=500, verbose_name='البيان')),
-                ('source_type', models.CharField(blank=True, max_length=64, verbose_name='نوع المصدر')),
-                ('source_id', models.CharField(blank=True, max_length=64, verbose_name='رقم المصدر')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("number", models.CharField(max_length=32, verbose_name="رقم القيد")),
+                ("entry_date", models.DateField(verbose_name="تاريخ القيد")),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[("DRAFT", "مسودة"), ("POSTED", "مرحّل"), ("REVERSED", "معكوس")],
+                        default="POSTED",
+                        max_length=16,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                ("description", models.CharField(blank=True, max_length=500, verbose_name="البيان")),
+                ("source_type", models.CharField(blank=True, max_length=64, verbose_name="نوع المصدر")),
+                ("source_id", models.CharField(blank=True, max_length=64, verbose_name="رقم المصدر")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
             ],
             options={
-                'verbose_name': 'قيد يومية',
-                'verbose_name_plural': 'القيود اليومية',
-                'ordering': ['-entry_date', '-id'],
+                "verbose_name": "قيد يومية",
+                "verbose_name_plural": "القيود اليومية",
+                "ordering": ["-entry_date", "-id"],
             },
         ),
         migrations.CreateModel(
-            name='JournalLine',
+            name="JournalLine",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('debit', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='مدين')),
-                ('credit', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='دائن')),
-                ('description', models.CharField(blank=True, max_length=500, verbose_name='البيان')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                (
+                    "debit",
+                    models.DecimalField(decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="مدين"),
+                ),
+                (
+                    "credit",
+                    models.DecimalField(decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="دائن"),
+                ),
+                ("description", models.CharField(blank=True, max_length=500, verbose_name="البيان")),
             ],
             options={
-                'verbose_name': 'سطر قيد',
-                'verbose_name_plural': 'سطور القيود',
+                "verbose_name": "سطر قيد",
+                "verbose_name_plural": "سطور القيود",
             },
         ),
     ]

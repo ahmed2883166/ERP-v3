@@ -1,4 +1,5 @@
 """اختبارات مركز التنبيهات والتقويم الضريبي — محسوبة عند القراءة."""
+
 import datetime
 from decimal import Decimal
 
@@ -23,8 +24,7 @@ from treasury.models import TreasuryAccount
 
 
 def make_company():
-    company = create_company_with_setup(
-        name="شركة الاختبار", currency_code="EGP", country="EG")
+    company = create_company_with_setup(name="شركة الاختبار", currency_code="EGP", country="EG")
     seed_default_chart(company)
     activate_core_modules(company)
     activate_activity(company, "retail")
@@ -32,17 +32,22 @@ def make_company():
     seed_company_hr_defaults(company)
     branch = company.branches.filter(is_main=True).first()
     user = User.objects.create_user(
-        username="admin", password="<redacted>", role=User.Role.ADMIN,
-        company=company, branch=branch)
+        username="admin", password="<redacted>", role=User.Role.ADMIN, company=company, branch=branch
+    )
     assign_role(user, roles["admin"], company, branch)
     return company, branch, user
 
 
 def _employee(company, branch, code="E001"):
     return Employee.objects.create(
-        company=company, code=code, full_name_ar="موظف اختبار",
-        branch=branch, hire_date=datetime.date(2026, 1, 1),
-        basic_salary=Decimal("30000"), currency=company.currency)
+        company=company,
+        code=code,
+        full_name_ar="موظف اختبار",
+        branch=branch,
+        hire_date=datetime.date(2026, 1, 1),
+        basic_salary=Decimal("30000"),
+        currency=company.currency,
+    )
 
 
 class AlertsTests(TestCase):
@@ -54,9 +59,11 @@ class AlertsTests(TestCase):
         self.today = datetime.date(2026, 12, 4)
         self.employee = _employee(self.company, self.branch)
         self.cash = TreasuryAccount.objects.create(
-            company=self.company, name="الصندوق",
+            company=self.company,
+            name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"))
+            account=get_account(self.company, "1000"),
+        )
 
     def _alerts(self, today=None, kind_prefix=None):
         """قائمة التنبيهات المسطحة من collect_alerts (شكلها الحقيقي:
@@ -77,10 +84,12 @@ class AlertsTests(TestCase):
         record_accrual(
             company=self.company,
             expense_account=get_account(self.company, "6000"),
-            amount=Decimal("12000"), description="إيجار مستحق",
+            amount=Decimal("12000"),
+            description="إيجار مستحق",
             due_date=self.today - datetime.timedelta(days=2),
             record_date=self.today - datetime.timedelta(days=10),
-            created_by=self.user)
+            created_by=self.user,
+        )
         items, data = self._alerts(kind_prefix="accrual")
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["severity"], "danger")
@@ -90,57 +99,71 @@ class AlertsTests(TestCase):
         record_accrual(
             company=self.company,
             expense_account=get_account(self.company, "6000"),
-            amount=Decimal("5000"), description="كهرباء",
+            amount=Decimal("5000"),
+            description="كهرباء",
             due_date=self.today + datetime.timedelta(days=3),
-            record_date=self.today, created_by=self.user)
+            record_date=self.today,
+            created_by=self.user,
+        )
         items, _ = self._alerts(kind_prefix="accrual")
         self.assertEqual(items[0]["severity"], "warning")
 
     def test_open_custody_alert(self):
         Custody.objects.create(
-            company=self.company, employee=self.employee,
-            amount=Decimal("3000"), issue_date=self.today,
-            purpose="عهدة مشتريات", treasury_account=self.cash)
+            company=self.company,
+            employee=self.employee,
+            amount=Decimal("3000"),
+            issue_date=self.today,
+            purpose="عهدة مشتريات",
+            treasury_account=self.cash,
+        )
         items, _ = self._alerts(kind_prefix="custody")
         self.assertEqual(len(items), 1)
 
     def test_old_open_custody_is_warning(self):
         Custody.objects.create(
-            company=self.company, employee=self.employee,
+            company=self.company,
+            employee=self.employee,
             amount=Decimal("3000"),
             issue_date=self.today - datetime.timedelta(days=40),
-            purpose="عهدة قديمة", treasury_account=self.cash)
+            purpose="عهدة قديمة",
+            treasury_account=self.cash,
+        )
         items, _ = self._alerts(kind_prefix="custody")
         self.assertEqual(items[0]["severity"], "warning")
 
     def test_cheque_due_within_7_days(self):
         Cheque.objects.create(
-            company=self.company, kind=Cheque.Kind.RECEIVED,
-            cheque_number="1001", bank_name="بنك", amount=Decimal("8000"),
+            company=self.company,
+            kind=Cheque.Kind.RECEIVED,
+            cheque_number="1001",
+            bank_name="بنك",
+            amount=Decimal("8000"),
             issue_date=self.today,
             due_date=self.today + datetime.timedelta(days=5),
-            status=Cheque.Status.PENDING)
+            status=Cheque.Status.PENDING,
+        )
         items, _ = self._alerts(kind_prefix="cheque")
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["severity"], "warning")
 
     def test_unpaid_payroll_liability_alert(self):
         post_journal(
-            company=self.company, entry_date=self.today,
+            company=self.company,
+            entry_date=self.today,
             description="التزام مرتبات",
             lines=[
-                {"account": get_account(self.company, "6000"),
-                 "debit": Decimal("20000"), "credit": Decimal("0")},
-                {"account": get_account(self.company, "2200"),
-                 "debit": Decimal("0"), "credit": Decimal("20000")},
-            ])
+                {"account": get_account(self.company, "6000"), "debit": Decimal("20000"), "credit": Decimal("0")},
+                {"account": get_account(self.company, "2200"), "debit": Decimal("0"), "credit": Decimal("20000")},
+            ],
+        )
         items, _ = self._alerts(kind_prefix="payroll")
         self.assertEqual(len(items), 1)
 
     def test_credit_limit_over_alert(self):
-        customer = create_customer_with_opening(
-            company=self.company, name="عميل", opening_balance=Decimal("5000"),
-            credit_limit=Decimal("4000"))
+        create_customer_with_opening(
+            company=self.company, name="عميل", opening_balance=Decimal("5000"), credit_limit=Decimal("4000")
+        )
         items, _ = self._alerts(kind_prefix="credit_limit")
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["severity"], "danger")
@@ -152,20 +175,24 @@ class AlertsTests(TestCase):
         category = AssetCategory.objects.filter(company=self.company).first()
         accounts = resolve_asset_accounts(self.company, category=category)
         Asset.objects.create(
-            company=self.company, branch=self.branch, category=category,
+            company=self.company,
+            branch=self.branch,
+            category=category,
             code=next_asset_code(self.company),
-            name_ar="سيارة", acquisition_date=self.today,
+            name_ar="سيارة",
+            acquisition_date=self.today,
             depreciation_start_date=self.today,
-            original_cost=Decimal("100000"), base_cost=Decimal("100000"),
+            original_cost=Decimal("100000"),
+            base_cost=Decimal("100000"),
             salvage_value=Decimal("0"),
-            useful_life_months=60, insurance_expiry=self.today,
+            useful_life_months=60,
+            insurance_expiry=self.today,
             asset_account=accounts["asset_account"],
-            accumulated_depreciation_account=accounts[
-                "accumulated_depreciation_account"],
-            depreciation_expense_account=accounts[
-                "depreciation_expense_account"],
+            accumulated_depreciation_account=accounts["accumulated_depreciation_account"],
+            depreciation_expense_account=accounts["depreciation_expense_account"],
             disposal_gain_account=accounts["disposal_gain_account"],
-            disposal_loss_account=accounts["disposal_loss_account"])
+            disposal_loss_account=accounts["disposal_loss_account"],
+        )
         items, _ = self._alerts(kind_prefix="insurance")
         self.assertEqual(len(items), 1)
 
@@ -174,8 +201,8 @@ class AlertsTests(TestCase):
         from core.models import Company
 
         Company.objects.filter(pk=self.company.pk).update(
-            created_at=datetime.datetime(2026, 9, 1,
-                                         tzinfo=datetime.timezone.utc))
+            created_at=datetime.datetime(2026, 9, 1, tzinfo=datetime.timezone.utc)
+        )
         self.company.refresh_from_db()
         # الفترة 2026-11 تستحق 2026-12-15 (افتراضي شهري يوم 15).
         periods = tax_due_periods(self.company, datetime.date(2026, 12, 14))["periods"]
@@ -184,34 +211,30 @@ class AlertsTests(TestCase):
         periods = tax_due_periods(self.company, datetime.date(2026, 12, 16))["periods"]
         by_key = {p["period_key"]: p for p in periods}
         self.assertEqual(by_key["2026-11"]["status"], "overdue")
-        items, data = self._alerts(datetime.date(2026, 12, 16),
-                                     kind_prefix="tax_filing")
-        self.assertTrue(any(
-            item["severity"] == "danger" for item in items))
+        items, data = self._alerts(datetime.date(2026, 12, 16), kind_prefix="tax_filing")
+        self.assertTrue(any(item["severity"] == "danger" for item in items))
 
     def test_mark_filed_stops_alert(self):
         from core.models import Company
 
         Company.objects.filter(pk=self.company.pk).update(
-            created_at=datetime.datetime(2026, 9, 1,
-                                         tzinfo=datetime.timezone.utc))
+            created_at=datetime.datetime(2026, 9, 1, tzinfo=datetime.timezone.utc)
+        )
         self.company.refresh_from_db()
         resp = self.client.post(
-            f"/api/alerts/tax-settings/mark-filed/{self.qs}",
-            {"period_key": "2026-11"}, format="json")
+            f"/api/alerts/tax-settings/mark-filed/{self.qs}", {"period_key": "2026-11"}, format="json"
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         periods = tax_due_periods(self.company, datetime.date(2026, 12, 16))["periods"]
         by_key = {p["period_key"]: p for p in periods}
         self.assertNotIn("2026-11", by_key)
-        items, _ = self._alerts(datetime.date(2026, 12, 16),
-                                  kind_prefix="tax_filing")
-        self.assertFalse(any(
-            "2026-11" in item["title"] for item in items))
+        items, _ = self._alerts(datetime.date(2026, 12, 16), kind_prefix="tax_filing")
+        self.assertFalse(any("2026-11" in item["title"] for item in items))
 
     def test_tax_settings_update(self):
         resp = self.client.put(
-            f"/api/alerts/tax-settings/save/{self.qs}",
-            {"frequency": "quarterly", "due_day": 20}, format="json")
+            f"/api/alerts/tax-settings/save/{self.qs}", {"frequency": "quarterly", "due_day": 20}, format="json"
+        )
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["frequency"], "quarterly")
         self.assertEqual(resp.data["due_day"], 20)
@@ -232,9 +255,9 @@ class AlertsTests(TestCase):
         # setUp فعّل التجزئة؛ نلغيها أولًا لنختبر أن النواة وحدها لا تعيدها.
         deactivate_module(self.company, "retail")
         activate_core_modules(self.company)
-        self.assertFalse(CompanyModule.objects.filter(
-            company=self.company, module__code="retail",
-            is_active=True).exists())
-        self.assertTrue(CompanyModule.objects.filter(
-            company=self.company, module__code="alerts",
-            is_active=True).exists())
+        self.assertFalse(
+            CompanyModule.objects.filter(company=self.company, module__code="retail", is_active=True).exists()
+        )
+        self.assertTrue(
+            CompanyModule.objects.filter(company=self.company, module__code="alerts", is_active=True).exists()
+        )

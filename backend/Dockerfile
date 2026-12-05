@@ -21,8 +21,10 @@ WORKDIR /app
 COPY requirements.txt /app/
 RUN pip install --no-cache-dir -r requirements.txt
 COPY backend/ /app/
-# ملفات static الخاصة بلوحة الإدارة (يخدمها WhiteNoise)
-RUN python manage.py collectstatic --noinput
+# ملفات static الخاصة بلوحة الإدارة (يخدمها WhiteNoise).
+# collectstatic لا يلمس قاعدة البيانات؛ القيمة الوهمية هنا فقط
+# لأن الإعدادات ترفض التشغيل بلا DATABASE_URL.
+RUN DATABASE_URL=postgres://erp:erp@localhost:5432/erp_v3 python manage.py collectstatic --noinput
 
 EXPOSE 8000
-CMD ["python", "manage.py", "runserver", "0.0.0.0:8000"]
+CMD ["gunicorn", "-c", "gunicorn.conf.py", "erp_v3.wsgi:application"]

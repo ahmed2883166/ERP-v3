@@ -6,31 +6,63 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
-        ('accounting', '0004_journalentry_currency_journalentry_exchange_rate_and_more'),
-        ('core', '0007_fiscalyear_closing_entry'),
+        ("accounting", "0004_journalentry_currency_journalentry_exchange_rate_and_more"),
+        ("core", "0007_fiscalyear_closing_entry"),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='BudgetLine',
+            name="BudgetLine",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('month', models.PositiveIntegerField(verbose_name='الشهر (1-12)')),
-                ('amount', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='المبلغ المخطط')),
-                ('account', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='budget_lines', to='accounting.chartofaccount', verbose_name='الحساب')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='budget_lines', to='core.company', verbose_name='الشركة')),
-                ('fiscal_year', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='budget_lines', to='core.fiscalyear', verbose_name='السنة المالية')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("month", models.PositiveIntegerField(verbose_name="الشهر (1-12)")),
+                (
+                    "amount",
+                    models.DecimalField(
+                        decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="المبلغ المخطط"
+                    ),
+                ),
+                (
+                    "account",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="budget_lines",
+                        to="accounting.chartofaccount",
+                        verbose_name="الحساب",
+                    ),
+                ),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="budget_lines",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "fiscal_year",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="budget_lines",
+                        to="core.fiscalyear",
+                        verbose_name="السنة المالية",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'سطر موازنة',
-                'verbose_name_plural': 'موازنات الشركة',
-                'ordering': ['fiscal_year', 'account__code', 'month'],
-                'constraints': [models.CheckConstraint(condition=models.Q(('month__gte', 1), ('month__lte', 12)), name='ck_budget_month_range')],
-                'unique_together': {('company', 'fiscal_year', 'account', 'month')},
+                "verbose_name": "سطر موازنة",
+                "verbose_name_plural": "موازنات الشركة",
+                "ordering": ["fiscal_year", "account__code", "month"],
+                "constraints": [
+                    models.CheckConstraint(
+                        condition=models.Q(("month__gte", 1), ("month__lte", 12)), name="ck_budget_month_range"
+                    )
+                ],
+                "unique_together": {("company", "fiscal_year", "account", "month")},
             },
         ),
     ]

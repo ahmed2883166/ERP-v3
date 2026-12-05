@@ -6,6 +6,7 @@
 والثبات مضمون على مستوى الموديل نفسه (لا حفظ ثانٍ ولا حذف ولا تحديث
 جماعي)، حتى لا يستطيع أحد مسح أثره بعد وقوعه.
 """
+
 from django.conf import settings
 from django.db import models
 
@@ -40,27 +41,41 @@ class AuditLog(models.Model):
         MATCH = "match", "مطابقة بنك"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.PROTECT, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.PROTECT,
+        verbose_name="الشركة",
         related_name="audit_logs",
     )
     user = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="المستخدم", related_name="audit_logs",
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="المستخدم",
+        related_name="audit_logs",
     )
     action = models.CharField(
-        "الإجراء", max_length=8, choices=Action.choices, db_index=True,
+        "الإجراء",
+        max_length=8,
+        choices=Action.choices,
+        db_index=True,
     )
     # نوع المستند: sales_invoice, purchase_order, journal_entry, ...
     resource_type = models.CharField("نوع المستند", max_length=40, db_index=True)
     object_id = models.PositiveIntegerField(
-        "معرّف المستند", null=True, blank=True, db_index=True,
+        "معرّف المستند",
+        null=True,
+        blank=True,
+        db_index=True,
     )
     # وسم بشري للمستند (رقم الفاتورة، رقم القيد، ...).
     label = models.CharField("بيان المستند", max_length=120, blank=True)
     # تفاصيل: قيم قديمة ← جديدة للتعديلات، أو سبب الرفض، أو المبلغ، ...
     details = models.JSONField("التفاصيل", default=dict, blank=True)
     created_at = models.DateTimeField(
-        "وقت الحدث", auto_now_add=True, db_index=True,
+        "وقت الحدث",
+        auto_now_add=True,
+        db_index=True,
     )
 
     objects = ImmutableAuditQuerySet.as_manager()

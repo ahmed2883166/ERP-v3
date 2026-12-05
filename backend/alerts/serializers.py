@@ -11,11 +11,20 @@ class TaxFilingSettingSerializer(serializers.ModelSerializer):
 
 
 class TaxFilingRecordSerializer(serializers.ModelSerializer):
-    filed_by_name = serializers.CharField(
-        source="filed_by.username", read_only=True, default="")
+    filed_by_name = serializers.CharField(source="filed_by.username", read_only=True, default="")
 
     class Meta:
         model = TaxFilingRecord
-        fields = ["id", "company", "period_key", "period_start", "period_end",
-                  "due_date", "filed_at", "filed_by", "filed_by_name", "notes"]
+        fields = [
+            "id",
+            "company",
+            "period_key",
+            "period_start",
+            "period_end",
+            "due_date",
+            "filed_at",
+            "filed_by",
+            "filed_by_name",
+            "notes",
+        ]
         read_only_fields = ["company", "filed_at", "filed_by"]

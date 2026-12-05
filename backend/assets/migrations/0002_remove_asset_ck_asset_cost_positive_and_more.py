@@ -5,22 +5,23 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0002_initial'),
-        ('assets', '0001_initial'),
-        ('core', '0005_company_asset_counter'),
-        ('treasury', '0001_initial'),
+        ("accounting", "0002_initial"),
+        ("assets", "0001_initial"),
+        ("core", "0005_company_asset_counter"),
+        ("treasury", "0001_initial"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.RemoveConstraint(
-            model_name='asset',
-            name='ck_asset_cost_positive',
+            model_name="asset",
+            name="ck_asset_cost_positive",
         ),
         migrations.AddConstraint(
-            model_name='asset',
-            constraint=models.CheckConstraint(condition=models.Q(('original_cost__gte', 0)), name='ck_asset_cost_nonnegative'),
+            model_name="asset",
+            constraint=models.CheckConstraint(
+                condition=models.Q(("original_cost__gte", 0)), name="ck_asset_cost_nonnegative"
+            ),
         ),
     ]

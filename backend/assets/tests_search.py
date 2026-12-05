@@ -3,6 +3,7 @@
 البحث: الكود + الاسم + الرقم التسلسلي + العهدة + اسم الفئة.
 الحالة: ACTIVE/DISPOSED. التاريخ: acquisition_date.
 """
+
 from assets.models import Asset
 from assets.tests import AssetsTestBase
 
@@ -14,15 +15,14 @@ class AssetSearchTests(AssetsTestBase):
         self.a2 = self._create_asset(acquisition_date="2027-06-15")
         # تمييز الثاني بالاسم والرقم التسلسلي والعهدة عبر ORM.
         Asset.objects.filter(pk=self.a2["id"]).update(
-            name_ar="سيارة إسعاف", serial_number="SN-777",
-            custodian="أحمد محمد")
+            name_ar="سيارة إسعاف", serial_number="SN-777", custodian="أحمد محمد"
+        )
         # استبعاد الأول عبر ORM (الفلترة على الحالة هي المقصودة هنا،
         # لا تدفق الاستبعاد نفسه — مغطى في tests.py).
         Asset.objects.filter(pk=self.a1["id"]).update(status="DISPOSED")
 
     def _list(self, query=""):
-        return self.client.get(
-            f"/api/assets/assets/?company={self.company.id}{query}")
+        return self.client.get(f"/api/assets/assets/?company={self.company.id}{query}")
 
     def test_search_by_code_finds(self):
         resp = self._list("&search=AST-00001")

@@ -1,4 +1,5 @@
 """واجهات سجل التدقيق — قراءة فقط (لا إنشاء ولا تعديل ولا حذف)."""
+
 from rest_framework import viewsets
 
 from core.permissions import CompanyScopedMixin

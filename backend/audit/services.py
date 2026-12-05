@@ -4,6 +4,7 @@
 يُسجَّل في سجل الأخطاء فقط، والعملية تكمل (نفس مبدأ البرنامج القديم:
 «Auditing must never turn a completed business request into a 500»).
 """
+
 import logging
 
 from .models import AuditLog
@@ -44,8 +45,7 @@ def resource_label(resource_type: str) -> str:
     return RESOURCE_LABELS.get(resource_type, resource_type)
 
 
-def log_action(*, user=None, company=None, action, resource_type,
-               object_id=None, label="", details=None):
+def log_action(*, user=None, company=None, action, resource_type, object_id=None, label="", details=None):
     """تسجيل حدث تدقيق واحد. لا يرفع استثناءً أبدًا."""
     if company is None:
         return None

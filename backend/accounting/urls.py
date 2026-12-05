@@ -2,7 +2,10 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from .views import (
-    ChartOfAccountViewSet, JournalEntryViewSet, OpeningEntryView, TrialBalanceView,
+    ChartOfAccountViewSet,
+    JournalEntryViewSet,
+    OpeningEntryView,
+    TrialBalanceView,
 )
 
 router = DefaultRouter()

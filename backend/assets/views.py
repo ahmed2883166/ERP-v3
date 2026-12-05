@@ -1,4 +1,5 @@
 """واجهات الأصول الثابتة — كل ViewSet يعلن permission_map لموديول assets."""
+
 import functools
 
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -14,28 +15,58 @@ from core.permissions import CompanyScopedMixin
 from permissions.permissions import ModulePermission
 
 from .models import (
-    Asset, AssetAdjustment, AssetCategory, AssetComponent, AssetCount,
-    AssetCountLine, AssetDepreciation, AssetDisposal, AssetMovement,
-    AssetPhysicalInventory, AssetPhysicalInventoryLine, AssetProduction,
+    Asset,
+    AssetAdjustment,
+    AssetCategory,
+    AssetComponent,
+    AssetCount,
+    AssetDepreciation,
+    AssetDisposal,
+    AssetMovement,
+    AssetPhysicalInventory,
+    AssetProduction,
     AssetReplacement,
 )
 from .serializers import (
-    AssetAdjustmentSerializer, AssetCategorySerializer,
-    AssetComponentSerializer, AssetCountLineSerializer, AssetCountSerializer,
-    AssetDepreciationSerializer, AssetDisposalSerializer,
-    AssetMovementSerializer, AssetPhysicalInventoryLineSerializer,
-    AssetPhysicalInventorySerializer, AssetProductionSerializer,
-    AssetReplacementSerializer, AssetSerializer,
+    AssetAdjustmentSerializer,
+    AssetCategorySerializer,
+    AssetComponentSerializer,
+    AssetCountLineSerializer,
+    AssetCountSerializer,
+    AssetDepreciationSerializer,
+    AssetDisposalSerializer,
+    AssetMovementSerializer,
+    AssetPhysicalInventoryLineSerializer,
+    AssetPhysicalInventorySerializer,
+    AssetProductionSerializer,
+    AssetReplacementSerializer,
+    AssetSerializer,
 )
 from .services import (
-    acquire_asset_cash, acquire_asset_via_invoice, cancel_asset_movement,
-    complete_asset_count, complete_asset_movement, complete_physical_inventory,
-    count_summary, create_asset_count, create_asset_movement,
-    create_physical_inventory, depreciation_schedule, dispose_asset,
-    dispose_component, movement_history, physical_inventory_summary,
-    record_impairment, record_production, record_revaluation,
-    register_report, replace_component, resolve_physical_line,
-    run_monthly_depreciation, seed_asset_categories, update_physical_line,
+    acquire_asset_cash,
+    acquire_asset_via_invoice,
+    cancel_asset_movement,
+    complete_asset_count,
+    complete_asset_movement,
+    complete_physical_inventory,
+    count_summary,
+    create_asset_count,
+    create_asset_movement,
+    create_physical_inventory,
+    depreciation_schedule,
+    dispose_asset,
+    dispose_component,
+    movement_history,
+    physical_inventory_summary,
+    record_impairment,
+    record_production,
+    record_revaluation,
+    register_report,
+    replace_component,
+    resolve_physical_line,
+    run_monthly_depreciation,
+    seed_asset_categories,
+    update_physical_line,
 )
 
 READ = ("assets", "view")
@@ -43,16 +74,16 @@ READ = ("assets", "view")
 
 def _service_error(func):
     """غلاف يحول ValidationError من الخدمات إلى 400 بدل 500."""
+
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
         try:
             return func(*args, **kwargs)
         except DjangoValidationError as exc:
-            raise DRFValidationError(
-                exc.message_dict if hasattr(exc, "message_dict") else str(exc)
-            ) from exc
+            raise DRFValidationError(exc.message_dict if hasattr(exc, "message_dict") else str(exc)) from exc
         except ValueError as exc:
             raise DRFValidationError(str(exc)) from exc
+
     return wrapper
 
 
@@ -60,9 +91,11 @@ class AssetCategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = AssetCategory.objects.all()
     serializer_class = AssetCategorySerializer
     permission_map = {
-        "list": READ, "retrieve": READ,
+        "list": READ,
+        "retrieve": READ,
         "create": ("assets", "create"),
-        "update": ("assets", "edit"), "partial_update": ("assets", "edit"),
+        "update": ("assets", "edit"),
+        "partial_update": ("assets", "edit"),
         "destroy": ("assets", "delete"),
     }
 
@@ -75,17 +108,18 @@ class AssetCategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 
 class AssetViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = Asset.objects.select_related(
-        "category", "branch", "company").prefetch_related(
-        "components", "depreciations")
+    queryset = Asset.objects.select_related("category", "branch", "company").prefetch_related(
+        "components", "depreciations"
+    )
     serializer_class = AssetSerializer
     filter_backends = [SearchFilter]
-    search_fields = ["code", "name_ar", "serial_number", "custodian",
-                     "category__name_ar"]
+    search_fields = ["code", "name_ar", "serial_number", "custodian", "category__name_ar"]
     permission_map = {
-        "list": READ, "retrieve": READ,
+        "list": READ,
+        "retrieve": READ,
         "create": ("assets", "create"),
-        "update": ("assets", "edit"), "partial_update": ("assets", "edit"),
+        "update": ("assets", "edit"),
+        "partial_update": ("assets", "edit"),
         "destroy": ("assets", "delete"),
         "acquire_cash": ("assets", "post"),
         "acquire_invoice": ("assets", "post"),
@@ -112,11 +146,9 @@ class AssetViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def perform_destroy(self, instance):
         if instance.is_acquired:
-            raise DjangoValidationError(
-                "لا يمكن حذف أصل سُجّل اقتناؤه — استبعده بدلًا من ذلك.")
+            raise DjangoValidationError("لا يمكن حذف أصل سُجّل اقتناؤه — استبعده بدلًا من ذلك.")
         if instance.depreciations.exists() or instance.disposals.exists():
-            raise DjangoValidationError(
-                "لا يمكن حذف أصل له حركات إهلاك أو استبعاد.")
+            raise DjangoValidationError("لا يمكن حذف أصل له حركات إهلاك أو استبعاد.")
         return super().perform_destroy(instance)
 
     @_service_error
@@ -124,8 +156,7 @@ class AssetViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def acquire_cash(self, request, pk=None):
         """اقتناء نقدي من أي حساب خزينة/بنك نشط."""
         asset = self.get_object()
-        asset = acquire_asset_cash(
-            asset, request.data.get("treasury_account"), user=request.user)
+        asset = acquire_asset_cash(asset, request.data.get("treasury_account"), user=request.user)
         return Response(self.get_serializer(asset).data)
 
     @_service_error
@@ -137,19 +168,20 @@ class AssetViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         asset = self.get_object()
         company = self.get_company()
         try:
-            supplier = Supplier.objects.get(
-                pk=request.data.get("supplier"), company=company)
+            supplier = Supplier.objects.get(pk=request.data.get("supplier"), company=company)
         except (Supplier.DoesNotExist, TypeError, ValueError):
-            return Response({"detail": "المورّد غير موجود."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "المورّد غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         invoice = acquire_asset_via_invoice(
-            asset, supplier=supplier,
+            asset,
+            supplier=supplier,
             invoice_number=request.data.get("invoice_number") or None,
             invoice_date=request.data.get("invoice_date") or None,
-            amount=request.data.get("amount"), user=request.user)
-        return Response({"invoice": invoice.id, "number": invoice.number,
-                         "asset": self.get_serializer(
-                             self.get_object()).data})
+            amount=request.data.get("amount"),
+            user=request.user,
+        )
+        return Response(
+            {"invoice": invoice.id, "number": invoice.number, "asset": self.get_serializer(self.get_object()).data}
+        )
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -157,10 +189,12 @@ class AssetViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         """استبعاد الأصل كله (قسط جزئي حتى التاريخ + قيد بربح/خسارة)."""
         asset = self.get_object()
         disposal = dispose_asset(
-            asset, disposal_date=request.data.get("disposal_date"),
+            asset,
+            disposal_date=request.data.get("disposal_date"),
             proceeds=request.data.get("proceeds") or "0",
             treasury_account_id=request.data.get("treasury_account"),
-            user=request.user)
+            user=request.user,
+        )
         return Response(AssetDisposalSerializer(disposal).data)
 
     @_service_error
@@ -169,16 +203,17 @@ class AssetViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         """استبعاد مكوّن واحد (جزئيه + قيد تقاعده + مزامنة تكلفة الأصل)."""
         asset = self.get_object()
         try:
-            component = AssetComponent.objects.get(
-                pk=request.data.get("component"), asset=asset)
+            component = AssetComponent.objects.get(pk=request.data.get("component"), asset=asset)
         except (AssetComponent.DoesNotExist, TypeError, ValueError):
-            return Response({"detail": "المكوّن غير موجود لهذا الأصل."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "المكوّن غير موجود لهذا الأصل."}, status=status.HTTP_400_BAD_REQUEST)
         disposal = dispose_component(
-            asset, component, disposal_date=request.data.get("disposal_date"),
+            asset,
+            component,
+            disposal_date=request.data.get("disposal_date"),
             proceeds=request.data.get("proceeds") or "0",
             treasury_account_id=request.data.get("treasury_account"),
-            user=request.user)
+            user=request.user,
+        )
         return Response(AssetDisposalSerializer(disposal).data)
 
     @_service_error
@@ -189,22 +224,19 @@ class AssetViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
         asset = self.get_object()
         try:
-            old_component = AssetComponent.objects.get(
-                pk=request.data.get("old_component"), asset=asset)
+            old_component = AssetComponent.objects.get(pk=request.data.get("old_component"), asset=asset)
         except (AssetComponent.DoesNotExist, TypeError, ValueError):
-            return Response({"detail": "المكوّن القديم غير موجود لهذا الأصل."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "المكوّن القديم غير موجود لهذا الأصل."}, status=status.HTTP_400_BAD_REQUEST)
         supplier = None
         supplier_id = request.data.get("supplier")
         if supplier_id:
             try:
-                supplier = Supplier.objects.get(
-                    pk=supplier_id, company=self.get_company())
+                supplier = Supplier.objects.get(pk=supplier_id, company=self.get_company())
             except (Supplier.DoesNotExist, TypeError, ValueError):
-                return Response({"detail": "المورّد غير موجود."},
-                                status=status.HTTP_400_BAD_REQUEST)
+                return Response({"detail": "المورّد غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         replacement = replace_component(
-            asset, old_component,
+            asset,
+            old_component,
             replacement_date=request.data.get("replacement_date"),
             new_code=request.data.get("new_code"),
             new_name=request.data.get("new_name"),
@@ -217,7 +249,8 @@ class AssetViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             invoice_number=request.data.get("invoice_number") or None,
             warranty=bool(request.data.get("is_warranty")),
             valuation_amount=request.data.get("valuation_amount") or None,
-            user=request.user)
+            user=request.user,
+        )
         return Response(AssetReplacementSerializer(replacement).data)
 
     @action(detail=True, methods=["get"])
@@ -230,8 +263,7 @@ class AssetViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def movements(self, request, pk=None):
         """تاريخ نقل الأصل كاملًا (الأحدث أولًا)."""
         asset = self.get_object()
-        return Response(AssetMovementSerializer(
-            movement_history(asset), many=True).data)
+        return Response(AssetMovementSerializer(movement_history(asset), many=True).data)
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -241,13 +273,15 @@ class AssetViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         component = None
         component_id = request.data.get("component")
         if component_id:
-            component = AssetComponent.objects.get(
-                pk=component_id, asset=asset)
+            component = AssetComponent.objects.get(pk=component_id, asset=asset)
         production = record_production(
-            asset, units=request.data.get("units"),
+            asset,
+            units=request.data.get("units"),
             production_date=request.data.get("production_date"),
-            user=request.user, component=component,
-            notes=request.data.get("notes") or "")
+            user=request.user,
+            component=component,
+            notes=request.data.get("notes") or "",
+        )
         return Response(AssetProductionSerializer(production).data)
 
     @_service_error
@@ -258,13 +292,15 @@ class AssetViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         component = None
         component_id = request.data.get("component")
         if component_id:
-            component = AssetComponent.objects.get(
-                pk=component_id, asset=asset)
+            component = AssetComponent.objects.get(pk=component_id, asset=asset)
         adjustment = record_impairment(
-            asset, amount=request.data.get("amount"),
+            asset,
+            amount=request.data.get("amount"),
             event_date=request.data.get("event_date"),
-            user=request.user, component=component,
-            notes=request.data.get("notes") or "")
+            user=request.user,
+            component=component,
+            notes=request.data.get("notes") or "",
+        )
         return Response(AssetAdjustmentSerializer(adjustment).data)
 
     @_service_error
@@ -275,13 +311,15 @@ class AssetViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         component = None
         component_id = request.data.get("component")
         if component_id:
-            component = AssetComponent.objects.get(
-                pk=component_id, asset=asset)
+            component = AssetComponent.objects.get(pk=component_id, asset=asset)
         adjustment = record_revaluation(
-            asset, new_book_value=request.data.get("new_book_value"),
+            asset,
+            new_book_value=request.data.get("new_book_value"),
             event_date=request.data.get("event_date"),
-            user=request.user, component=component,
-            notes=request.data.get("notes") or "")
+            user=request.user,
+            component=component,
+            notes=request.data.get("notes") or "",
+        )
         return Response(AssetAdjustmentSerializer(adjustment).data)
 
 
@@ -289,9 +327,11 @@ class AssetComponentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = AssetComponent.objects.select_related("asset", "asset__company")
     serializer_class = AssetComponentSerializer
     permission_map = {
-        "list": READ, "retrieve": READ,
+        "list": READ,
+        "retrieve": READ,
         "create": ("assets", "create"),
-        "update": ("assets", "edit"), "partial_update": ("assets", "edit"),
+        "update": ("assets", "edit"),
+        "partial_update": ("assets", "edit"),
         "destroy": ("assets", "delete"),
     }
     company_field = "asset__company"
@@ -299,26 +339,25 @@ class AssetComponentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def perform_create(self, serializer):
         asset = serializer.validated_data["asset"]
         if asset.company_id != self.get_company().id:
-            raise DjangoValidationError(
-                "المكوّن يجب أن يتبع أصلًا من نفس الشركة.")
+            raise DjangoValidationError("المكوّن يجب أن يتبع أصلًا من نفس الشركة.")
         obj = serializer.save()
         from .services import sync_asset_cost
+
         sync_asset_cost(obj.asset)
 
     def perform_destroy(self, instance):
         if instance.depreciations.exists():
-            raise DjangoValidationError(
-                "لا يمكن حذف مكوّن له إهلاك مرحّل — استبعده بدلًا من ذلك.")
+            raise DjangoValidationError("لا يمكن حذف مكوّن له إهلاك مرحّل — استبعده بدلًا من ذلك.")
         asset = instance.asset
         super().perform_destroy(instance)
         from .services import maybe_retire_empty_asset, sync_asset_cost
+
         sync_asset_cost(asset)
         maybe_retire_empty_asset(asset)
 
 
 class AssetDepreciationViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
-    queryset = AssetDepreciation.objects.select_related(
-        "asset", "component", "journal_entry")
+    queryset = AssetDepreciation.objects.select_related("asset", "component", "journal_entry")
     serializer_class = AssetDepreciationSerializer
     permission_map = {"list": READ, "retrieve": READ}
     company_field = "asset__company"
@@ -332,24 +371,21 @@ class AssetDepreciationViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet
 
 
 class AssetDisposalViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
-    queryset = AssetDisposal.objects.select_related(
-        "asset", "component", "journal_entry")
+    queryset = AssetDisposal.objects.select_related("asset", "component", "journal_entry")
     serializer_class = AssetDisposalSerializer
     permission_map = {"list": READ, "retrieve": READ}
     company_field = "asset__company"
 
 
 class AssetReplacementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
-    queryset = AssetReplacement.objects.select_related(
-        "asset", "old_component", "new_component")
+    queryset = AssetReplacement.objects.select_related("asset", "old_component", "new_component")
     serializer_class = AssetReplacementSerializer
     permission_map = {"list": READ, "retrieve": READ}
     company_field = "asset__company"
 
 
 class AssetAdjustmentViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
-    queryset = AssetAdjustment.objects.select_related(
-        "asset", "component", "journal_entry")
+    queryset = AssetAdjustment.objects.select_related("asset", "component", "journal_entry")
     serializer_class = AssetAdjustmentSerializer
     permission_map = {"list": READ, "retrieve": READ}
     company_field = "asset__company"
@@ -380,9 +416,11 @@ class AssetCountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = AssetCount.objects.prefetch_related("lines__asset")
     serializer_class = AssetCountSerializer
     permission_map = {
-        "list": READ, "retrieve": READ,
+        "list": READ,
+        "retrieve": READ,
         "create": ("assets", "create"),
-        "update": ("assets", "edit"), "partial_update": ("assets", "edit"),
+        "update": ("assets", "edit"),
+        "partial_update": ("assets", "edit"),
         "complete": ("assets", "post"),
     }
 
@@ -391,9 +429,10 @@ class AssetCountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         count = create_asset_count(
             self.get_company(),
             count_date=request.data.get("count_date"),
-            user=request.user, notes=request.data.get("notes") or "")
-        return Response(AssetCountSerializer(count).data,
-                        status=status.HTTP_201_CREATED)
+            user=request.user,
+            notes=request.data.get("notes") or "",
+        )
+        return Response(AssetCountSerializer(count).data, status=status.HTTP_201_CREATED)
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -420,6 +459,7 @@ class AssetCountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 class DepreciationRunView(APIView):
     """تشغيل الإهلاك الشهري — POST {year, month}."""
+
     permission_classes = [ModulePermission]
     required_permission = ("assets", "post")
 
@@ -427,39 +467,37 @@ class DepreciationRunView(APIView):
     def post(self, request):
         company = getattr(request.user, "company", None)
         if company is None:
-            return Response({"detail": "لا توجد شركة نشطة."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             year = int(request.data.get("year"))
             month = int(request.data.get("month"))
         except (TypeError, ValueError):
-            return Response({"detail": "أدخل السنة والشهر."},
-                            status=status.HTTP_400_BAD_REQUEST)
-        return Response(run_monthly_depreciation(
-            company, year, month, user=request.user))
+            return Response({"detail": "أدخل السنة والشهر."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(run_monthly_depreciation(company, year, month, user=request.user))
 
 
 class RegisterReportView(APIView):
     """تقرير سجل الأصول + الإجماليات."""
+
     permission_classes = [ModulePermission]
     required_permission = ("assets", "view")
 
     def get(self, request):
         company = getattr(request.user, "company", None)
         if company is None:
-            return Response({"detail": "لا توجد شركة نشطة."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
         return Response(register_report(company))
 
 
 class AssetMovementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = AssetMovement.objects.select_related(
-        "asset", "from_branch", "to_branch", "from_employee", "to_employee")
+    queryset = AssetMovement.objects.select_related("asset", "from_branch", "to_branch", "from_employee", "to_employee")
     serializer_class = AssetMovementSerializer
     permission_map = {
-        "list": READ, "retrieve": READ,
+        "list": READ,
+        "retrieve": READ,
         "create": ("assets", "create"),
-        "update": ("assets", "edit"), "partial_update": ("assets", "edit"),
+        "update": ("assets", "edit"),
+        "partial_update": ("assets", "edit"),
         "destroy": ("assets", "delete"),
         "complete": ("assets", "post"),
         "cancel": ("assets", "post"),
@@ -481,68 +519,66 @@ class AssetMovementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
         company = self.get_company()
         try:
-            asset = Asset.objects.get(pk=request.data.get("asset"),
-                                      company=company)
+            asset = Asset.objects.get(pk=request.data.get("asset"), company=company)
         except (Asset.DoesNotExist, TypeError, ValueError):
-            return Response({"detail": "الأصل غير موجود."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "الأصل غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         to_branch = None
         branch_id = request.data.get("to_branch")
         if branch_id:
             try:
                 to_branch = Branch.objects.get(pk=branch_id, company=company)
             except (Branch.DoesNotExist, TypeError, ValueError):
-                return Response({"detail": "فرع الوجهة غير موجود."},
-                                status=status.HTTP_400_BAD_REQUEST)
+                return Response({"detail": "فرع الوجهة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         to_employee = None
         employee_id = request.data.get("to_employee")
         if employee_id:
             try:
-                to_employee = Employee.objects.get(
-                    pk=employee_id, company=company)
+                to_employee = Employee.objects.get(pk=employee_id, company=company)
             except (Employee.DoesNotExist, TypeError, ValueError):
-                return Response({"detail": "موظف الوجهة غير موجود."},
-                                status=status.HTTP_400_BAD_REQUEST)
+                return Response({"detail": "موظف الوجهة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         movement = create_asset_movement(
-            company, asset, to_branch=to_branch, to_employee=to_employee,
+            company,
+            asset,
+            to_branch=to_branch,
+            to_employee=to_employee,
             to_custodian=request.data.get("to_custodian") or None,
             to_location=request.data.get("to_location") or None,
             movement_date=request.data.get("movement_date"),
             reason=request.data.get("reason") or "",
-            notes=request.data.get("notes") or "", user=request.user)
-        return Response(AssetMovementSerializer(movement).data,
-                        status=status.HTTP_201_CREATED)
+            notes=request.data.get("notes") or "",
+            user=request.user,
+        )
+        return Response(AssetMovementSerializer(movement).data, status=status.HTTP_201_CREATED)
 
     def perform_destroy(self, instance):
         if instance.status != AssetMovement.Status.OPEN:
-            raise DjangoValidationError(
-                "لا يمكن حذف نقل مكتمل أو ملغى — سجّل النقل أثرٌ دائم.")
+            raise DjangoValidationError("لا يمكن حذف نقل مكتمل أو ملغى — سجّل النقل أثرٌ دائم.")
         return super().perform_destroy(instance)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def complete(self, request, pk=None):
-        movement = complete_asset_movement(self.get_object(),
-                                           user=request.user)
+        movement = complete_asset_movement(self.get_object(), user=request.user)
         return Response(AssetMovementSerializer(movement).data)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
-        movement = cancel_asset_movement(self.get_object(),
-                                         user=request.user)
+        movement = cancel_asset_movement(self.get_object(), user=request.user)
         return Response(AssetMovementSerializer(movement).data)
 
 
-class AssetPhysicalInventoryViewSet(CompanyScopedMixin,
-                                    viewsets.ModelViewSet):
+class AssetPhysicalInventoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = AssetPhysicalInventory.objects.prefetch_related(
-        "lines__asset", "lines__expected_branch", "lines__counted_branch")
+        "lines__asset", "lines__expected_branch", "lines__counted_branch"
+    )
     serializer_class = AssetPhysicalInventorySerializer
     permission_map = {
-        "list": READ, "retrieve": READ,
+        "list": READ,
+        "retrieve": READ,
         "create": ("assets", "create"),
-        "update": ("assets", "edit"), "partial_update": ("assets", "edit"),
+        "update": ("assets", "edit"),
+        "partial_update": ("assets", "edit"),
         "destroy": ("assets", "delete"),
         "complete": ("assets", "post"),
         "mark_line": ("assets", "post"),
@@ -566,34 +602,32 @@ class AssetPhysicalInventoryViewSet(CompanyScopedMixin,
             try:
                 branch = Branch.objects.get(pk=branch_id, company=company)
             except (Branch.DoesNotExist, TypeError, ValueError):
-                return Response({"detail": "الفرع غير موجود."},
-                                status=status.HTTP_400_BAD_REQUEST)
+                return Response({"detail": "الفرع غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         inventory = create_physical_inventory(
-            company, count_date=request.data.get("count_date"),
-            branch=branch, user=request.user,
-            notes=request.data.get("notes") or "")
-        return Response(AssetPhysicalInventorySerializer(inventory).data,
-                        status=status.HTTP_201_CREATED)
+            company,
+            count_date=request.data.get("count_date"),
+            branch=branch,
+            user=request.user,
+            notes=request.data.get("notes") or "",
+        )
+        return Response(AssetPhysicalInventorySerializer(inventory).data, status=status.HTTP_201_CREATED)
 
     def perform_destroy(self, instance):
         if instance.status != AssetPhysicalInventory.Status.DRAFT:
-            raise DjangoValidationError(
-                "لا يمكن حذف جرد مكتمل — أثر الجرد دائم.")
+            raise DjangoValidationError("لا يمكن حذف جرد مكتمل — أثر الجرد دائم.")
         return super().perform_destroy(instance)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def complete(self, request, pk=None):
-        return Response(complete_physical_inventory(
-            self.get_object(), user=request.user))
+        return Response(complete_physical_inventory(self.get_object(), user=request.user))
 
     @action(detail=True, methods=["get"])
     def summary(self, request, pk=None):
         return Response(physical_inventory_summary(self.get_object()))
 
     @_service_error
-    @action(detail=True, methods=["post"],
-            url_path="lines/(?P<line_id>[^/.]+)/mark")
+    @action(detail=True, methods=["post"], url_path="lines/(?P<line_id>[^/.]+)/mark")
     def mark_line(self, request, pk=None, line_id=None):
         from core.models import Branch
 
@@ -603,32 +637,28 @@ class AssetPhysicalInventoryViewSet(CompanyScopedMixin,
         branch_id = request.data.get("counted_branch")
         if branch_id:
             try:
-                counted_branch = Branch.objects.get(
-                    pk=branch_id, company=inventory.company)
+                counted_branch = Branch.objects.get(pk=branch_id, company=inventory.company)
             except (Branch.DoesNotExist, TypeError, ValueError):
-                return Response({"detail": "فرع العدّ غير موجود."},
-                                status=status.HTTP_400_BAD_REQUEST)
+                return Response({"detail": "فرع العدّ غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         line = update_physical_line(
-            line, counted_branch=counted_branch,
-            counted_location=request.data.get("counted_location")
-            if "counted_location" in request.data else None,
-            counted_custodian=request.data.get("counted_custodian")
-            if "counted_custodian" in request.data else None,
-            found=request.data.get("found")
-            if "found" in request.data else None,
-            notes=request.data.get("notes")
-            if "notes" in request.data else None)
-        return Response(
-            AssetPhysicalInventoryLineSerializer(line).data)
+            line,
+            counted_branch=counted_branch,
+            counted_location=request.data.get("counted_location") if "counted_location" in request.data else None,
+            counted_custodian=request.data.get("counted_custodian") if "counted_custodian" in request.data else None,
+            found=request.data.get("found") if "found" in request.data else None,
+            notes=request.data.get("notes") if "notes" in request.data else None,
+        )
+        return Response(AssetPhysicalInventoryLineSerializer(line).data)
 
     @_service_error
-    @action(detail=True, methods=["post"],
-            url_path="lines/(?P<line_id>[^/.]+)/resolve")
+    @action(detail=True, methods=["post"], url_path="lines/(?P<line_id>[^/.]+)/resolve")
     def resolve_line(self, request, pk=None, line_id=None):
         inventory = self.get_object()
         line = inventory.lines.get(pk=line_id)
         line = resolve_physical_line(
-            line, resolution=request.data.get("resolution") or "",
-            note=request.data.get("note") or "", user=request.user)
-        return Response(
-            AssetPhysicalInventoryLineSerializer(line).data)
+            line,
+            resolution=request.data.get("resolution") or "",
+            note=request.data.get("note") or "",
+            user=request.user,
+        )
+        return Response(AssetPhysicalInventoryLineSerializer(line).data)

@@ -4,10 +4,8 @@ from rest_framework.routers import DefaultRouter
 from .views import AlertsView, TaxFilingRecordViewSet, TaxFilingSettingViewSet
 
 router = DefaultRouter()
-router.register(
-    "tax-settings", TaxFilingSettingViewSet, basename="tax-filing-setting")
-router.register(
-    "tax-filings", TaxFilingRecordViewSet, basename="tax-filing-record")
+router.register("tax-settings", TaxFilingSettingViewSet, basename="tax-filing-setting")
+router.register("tax-filings", TaxFilingRecordViewSet, basename="tax-filing-record")
 
 urlpatterns = [
     path("", include(router.urls)),

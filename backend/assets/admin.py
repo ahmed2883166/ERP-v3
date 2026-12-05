@@ -1,8 +1,14 @@
 from django.contrib import admin
 
 from .models import (
-    Asset, AssetCategory, AssetComponent, AssetDepreciation, AssetDisposal,
-    AssetMovement, AssetPhysicalInventory, AssetPhysicalInventoryLine,
+    Asset,
+    AssetCategory,
+    AssetComponent,
+    AssetDepreciation,
+    AssetDisposal,
+    AssetMovement,
+    AssetPhysicalInventory,
+    AssetPhysicalInventoryLine,
     AssetReplacement,
 )
 

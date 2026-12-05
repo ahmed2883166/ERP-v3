@@ -5,6 +5,7 @@
 لا تُعدَّل خدمات retail/purchasing هنا — الإشارة هي نقطة الربط
 الوحيدة، وتعمل فقط عند وجود سياسة مفعّلة للشركة.
 """
+
 from django.db.models.signals import pre_save
 from django.dispatch import receiver
 
@@ -18,8 +19,7 @@ def _old_status(model, pk):
     """حالة الصف الحالية في قاعدة البيانات (None إن كان جديدًا)."""
     if pk is None:
         return None
-    return model.objects.filter(pk=pk).values_list(
-        "status", flat=True).first()
+    return model.objects.filter(pk=pk).values_list("status", flat=True).first()
 
 
 def _gate(sender, instance, doc_type, target_status, **kwargs):

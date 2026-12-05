@@ -5,19 +5,144 @@
 مدير الشركة التي تُتحقق عند التأكيد. الرمز نفسه لا يُخزَّن —
 يُخزَّن تجزئة SHA-256 منه فقط.
 """
+
 from django.conf import settings
 from django.db import models
+
+
+class BackupSchedule(models.Model):
+    """جدول نسخ احتياطي مجدول — يُنفَّذ بالأمر run_scheduled_backups
+    (يُشغَّل من cron في لينكس أو Task Scheduler في ويندوز)."""
+
+    FREQUENCY_DAILY = "daily"
+    FREQUENCY_WEEKLY = "weekly"
+    FREQUENCY_CHOICES = (
+        (FREQUENCY_DAILY, "يوميًا"),
+        (FREQUENCY_WEEKLY, "أسبوعيًا"),
+    )
+    WEEKDAY_CHOICES = (
+        (0, "الاثنين"),
+        (1, "الثلاثاء"),
+        (2, "الأربعاء"),
+        (3, "الخميس"),
+        (4, "الجمعة"),
+        (5, "السبت"),
+        (6, "الأحد"),
+    )
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="backup_schedules",
+    )
+    frequency = models.CharField(
+        "التكرار",
+        max_length=10,
+        choices=FREQUENCY_CHOICES,
+        default=FREQUENCY_DAILY,
+    )
+    weekday = models.PositiveSmallIntegerField(
+        "يوم الأسبوع (للأسبوعي)",
+        choices=WEEKDAY_CHOICES,
+        null=True,
+        blank=True,
+        help_text="0 = الاثنين … 6 = الأحد. يُترك فارغًا لليومي.",
+    )
+    time_of_day = models.TimeField("وقت التنفيذ", default="02:00")
+    keep_n = models.PositiveIntegerField(
+        "الاحتفاظ بآخر N نسخة",
+        default=7,
+    )
+    is_active = models.BooleanField("مفعّل", default=True)
+    last_run_at = models.DateTimeField("آخر تشغيل", null=True, blank=True)
+    created_at = models.DateTimeField("أنشئ", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "جدول نسخ احتياطي"
+        verbose_name_plural = "جداول النسخ الاحتياطي"
+        ordering = ("company", "-is_active", "time_of_day")
+
+    def __str__(self):
+        freq = dict(self.FREQUENCY_CHOICES).get(self.frequency, self.frequency)
+        return f"نسخ {freq} {self.time_of_day} — {self.company}"
+
+    def is_due(self, now=None):
+        """مستحق إذا كان مفعّلًا، ولم يُنفَّذ اليوم، وحلّ وقته."""
+        from django.utils import timezone
+
+        if not self.is_active:
+            return False
+        now = now or timezone.now()
+        if self.last_run_at and self.last_run_at.date() == now.date():
+            return False
+        if self.frequency == self.FREQUENCY_WEEKLY:
+            if self.weekday is not None and now.weekday() != self.weekday:
+                return False
+        return now.time() >= self.time_of_day
+
+
+class BackupRun(models.Model):
+    """سجل تشغيل نسخة مجدولة (ناجحة أو فاشلة)."""
+
+    STATUS_RUNNING = "RUNNING"
+    STATUS_OK = "OK"
+    STATUS_FAILED = "FAILED"
+    STATUS_CHOICES = (
+        (STATUS_RUNNING, "جارٍ"),
+        (STATUS_OK, "ناجحة"),
+        (STATUS_FAILED, "فاشلة"),
+    )
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="backup_runs",
+    )
+    schedule = models.ForeignKey(
+        BackupSchedule,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="الجدول",
+        related_name="runs",
+    )
+    filename = models.CharField("ملف النسخة", max_length=128, blank=True, default="")
+    size_bytes = models.BigIntegerField("الحجم (بايت)", null=True, blank=True)
+    status = models.CharField(
+        "الحالة",
+        max_length=10,
+        choices=STATUS_CHOICES,
+        default=STATUS_RUNNING,
+    )
+    error = models.TextField("الخطأ", blank=True, default="")
+    started_at = models.DateTimeField("بدأ", auto_now_add=True)
+    finished_at = models.DateTimeField("انتهى", null=True, blank=True)
+
+    class Meta:
+        verbose_name = "تشغيل نسخة احتياطية"
+        verbose_name_plural = "سجل تشغيل النسخ الاحتياطية"
+        ordering = ("-started_at",)
+
+    def __str__(self):
+        return f"{self.filename or 'تشغيل'} — {self.status} — {self.started_at:%Y-%m-%d %H:%M}"
 
 
 class ResetRequest(models.Model):
     """طلب تصفير معلّق بانتظار التأكيد (كلمة السر + كتابة اسم الشركة)."""
 
     user = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
-        verbose_name="المستخدم", related_name="reset_requests",
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        verbose_name="المستخدم",
+        related_name="reset_requests",
     )
     token_hash = models.CharField(
-        "تجزئة الرمز", max_length=64, unique=True, db_index=True,
+        "تجزئة الرمز",
+        max_length=64,
+        unique=True,
+        db_index=True,
     )
     company_name = models.CharField("اسم الشركة المطلوب كتابته", max_length=255)
     company_id = models.PositiveIntegerField("معرّف الشركة", null=True, blank=True)

@@ -1,4 +1,5 @@
 """واجهات المصروفات المستحقة والمقدمة — permission_map لموديول accruals."""
+
 import functools
 
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -17,13 +18,21 @@ from treasury.models import TreasuryAccount
 
 from .models import Accrual, AccrualPayment, Amortization, Prepayment
 from .serializers import (
-    AccrualPaymentSerializer, AccrualSerializer, AmortizationSerializer,
+    AccrualPaymentSerializer,
+    AccrualSerializer,
+    AmortizationSerializer,
     PrepaymentSerializer,
 )
 from .services import (
-    amortize_prepayment, pay_accrual, record_accrual, record_prepayment,
-    reverse_accrual, reverse_accrual_payment, reverse_amortization,
-    reverse_prepayment, run_amortization,
+    amortize_prepayment,
+    pay_accrual,
+    record_accrual,
+    record_prepayment,
+    reverse_accrual,
+    reverse_accrual_payment,
+    reverse_amortization,
+    reverse_prepayment,
+    run_amortization,
 )
 
 READ = ("accruals", "view")
@@ -31,45 +40,42 @@ READ = ("accruals", "view")
 
 def _service_error(func):
     """غلاف يحول ValidationError من الخدمات إلى 400 بدل 500."""
+
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
         try:
             return func(*args, **kwargs)
         except DjangoValidationError as exc:
-            raise DRFValidationError(
-                exc.message_dict if hasattr(exc, "message_dict") else str(exc)
-            ) from exc
+            raise DRFValidationError(exc.message_dict if hasattr(exc, "message_dict") else str(exc)) from exc
         except ValueError as exc:
             raise DRFValidationError(str(exc)) from exc
+
     return wrapper
 
 
 def _expense_account(request, company):
     try:
-        return ChartOfAccount.objects.get(
-            pk=request.data.get("expense_account"), company=company)
+        return ChartOfAccount.objects.get(pk=request.data.get("expense_account"), company=company)
     except (ChartOfAccount.DoesNotExist, TypeError, ValueError):
         return None
 
 
 def _treasury_account(request, company, key="treasury_account"):
     try:
-        return TreasuryAccount.objects.get(
-            pk=request.data.get(key), company=company)
+        return TreasuryAccount.objects.get(pk=request.data.get(key), company=company)
     except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
         return None
 
 
 class AccrualViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = Accrual.objects.select_related(
-        "expense_account", "company").prefetch_related("payments")
+    queryset = Accrual.objects.select_related("expense_account", "company").prefetch_related("payments")
     serializer_class = AccrualSerializer
     filter_backends = [SearchFilter]
-    search_fields = ["description", "expense_account__name_ar",
-                     "expense_account__code"]
+    search_fields = ["description", "expense_account__name_ar", "expense_account__code"]
     http_method_names = ["get", "post", "head", "options"]
     permission_map = {
-        "list": READ, "retrieve": READ,
+        "list": READ,
+        "retrieve": READ,
         "create": ("accruals", "create"),
         "pay": ("accruals", "post"),
         "reverse": ("accruals", "reverse"),
@@ -87,18 +93,17 @@ class AccrualViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         company = self.get_company()
         account = _expense_account(request, company)
         if account is None:
-            return Response({"detail": "حساب المصروف غير موجود."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "حساب المصروف غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         accrual = record_accrual(
-            company=company, expense_account=account,
+            company=company,
+            expense_account=account,
             amount=request.data.get("amount"),
             description=request.data.get("description") or "",
             due_date=request.data.get("due_date"),
             record_date=request.data.get("record_date"),
             created_by=request.user,
         )
-        return Response(self.get_serializer(accrual).data,
-                        status=status.HTTP_201_CREATED)
+        return Response(self.get_serializer(accrual).data, status=status.HTTP_201_CREATED)
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -108,16 +113,15 @@ class AccrualViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         company = self.get_company()
         treasury_account = _treasury_account(request, company)
         if treasury_account is None:
-            return Response({"detail": "حساب الخزينة غير موجود."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         payment = pay_accrual(
-            accrual, treasury_account=treasury_account,
+            accrual,
+            treasury_account=treasury_account,
             amount=request.data.get("amount"),
             payment_date=request.data.get("payment_date"),
             created_by=request.user,
         )
-        return Response(AccrualPaymentSerializer(payment).data,
-                        status=status.HTTP_201_CREATED)
+        return Response(AccrualPaymentSerializer(payment).data, status=status.HTTP_201_CREATED)
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -129,11 +133,11 @@ class AccrualViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 
 class AccrualPaymentViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
-    queryset = AccrualPayment.objects.select_related(
-        "accrual", "treasury_account", "company")
+    queryset = AccrualPayment.objects.select_related("accrual", "treasury_account", "company")
     serializer_class = AccrualPaymentSerializer
     permission_map = {
-        "list": READ, "retrieve": READ,
+        "list": READ,
+        "retrieve": READ,
         "reverse": ("accruals", "reverse"),
     }
 
@@ -147,16 +151,16 @@ class AccrualPaymentViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
 
 
 class PrepaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = Prepayment.objects.select_related(
-        "expense_account", "treasury_account", "company").prefetch_related(
-        "amortizations")
+    queryset = Prepayment.objects.select_related("expense_account", "treasury_account", "company").prefetch_related(
+        "amortizations"
+    )
     serializer_class = PrepaymentSerializer
     filter_backends = [SearchFilter]
-    search_fields = ["description", "expense_account__name_ar",
-                     "expense_account__code"]
+    search_fields = ["description", "expense_account__name_ar", "expense_account__code"]
     http_method_names = ["get", "post", "head", "options"]
     permission_map = {
-        "list": READ, "retrieve": READ,
+        "list": READ,
+        "retrieve": READ,
         "create": ("accruals", "create"),
         "amortize": ("accruals", "post"),
         "schedule": READ,
@@ -175,14 +179,13 @@ class PrepaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         company = self.get_company()
         account = _expense_account(request, company)
         if account is None:
-            return Response({"detail": "حساب المصروف غير موجود."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "حساب المصروف غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         treasury_account = _treasury_account(request, company)
         if treasury_account is None:
-            return Response({"detail": "حساب الخزينة غير موجود."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         prep = record_prepayment(
-            company=company, expense_account=account,
+            company=company,
+            expense_account=account,
             total_amount=request.data.get("total_amount"),
             months=request.data.get("months"),
             start_month=self._parse_date(request.data.get("start_month")),
@@ -191,12 +194,12 @@ class PrepaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             record_date=request.data.get("record_date"),
             created_by=request.user,
         )
-        return Response(self.get_serializer(prep).data,
-                        status=status.HTTP_201_CREATED)
+        return Response(self.get_serializer(prep).data, status=status.HTTP_201_CREATED)
 
     @staticmethod
     def _parse_date(value):
         import datetime
+
         if not value:
             return None
         try:
@@ -209,24 +212,23 @@ class PrepaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def amortize(self, request, pk=None):
         """استهلاك شهر واحد من المصروف المقدم."""
         prep = self.get_object()
-        row = amortize_prepayment(
-            prep, request.data.get("year"), request.data.get("month"),
-            created_by=request.user)
-        return Response(AmortizationSerializer(row).data,
-                        status=status.HTTP_201_CREATED)
+        row = amortize_prepayment(prep, request.data.get("year"), request.data.get("month"), created_by=request.user)
+        return Response(AmortizationSerializer(row).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["get"])
     def schedule(self, request, pk=None):
         """جدول الاستهلاك شهرًا بشهر (المبلغ + هل استُهلك)."""
         prep = self.get_object()
-        return Response({
-            "prepayment": prep.id,
-            "total_amount": str(prep.total_amount),
-            "months": prep.months,
-            "months_amortized": prep.months_amortized,
-            "remaining_balance": str(prep.remaining_balance),
-            "schedule": prep.schedule(),
-        })
+        return Response(
+            {
+                "prepayment": prep.id,
+                "total_amount": str(prep.total_amount),
+                "months": prep.months,
+                "months_amortized": prep.months_amortized,
+                "remaining_balance": str(prep.remaining_balance),
+                "schedule": prep.schedule(),
+            }
+        )
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -238,11 +240,11 @@ class PrepaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 
 class AmortizationViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
-    queryset = Amortization.objects.select_related(
-        "prepayment", "company", "journal_entry")
+    queryset = Amortization.objects.select_related("prepayment", "company", "journal_entry")
     serializer_class = AmortizationSerializer
     permission_map = {
-        "list": READ, "retrieve": READ,
+        "list": READ,
+        "retrieve": READ,
         "reverse": ("accruals", "reverse"),
     }
 
@@ -257,17 +259,16 @@ class AmortizationViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
 
 class AmortizationRunView(APIView):
     """تشغيل استهلاك شهر لكل المصروفات المقدمة النشطة."""
+
     permission_classes = [ModulePermission]
     required_permission = ("accruals", "post")
 
     @_service_error
     def post(self, request):
         from core.permissions import company_from_request
+
         company = company_from_request(request)
         if company is None:
-            return Response({"detail": "حدد الشركة."},
-                            status=status.HTTP_400_BAD_REQUEST)
-        result = run_amortization(
-            company, request.data.get("year"), request.data.get("month"),
-            user=request.user)
+            return Response({"detail": "حدد الشركة."}, status=status.HTTP_400_BAD_REQUEST)
+        result = run_amortization(company, request.data.get("year"), request.data.get("month"), user=request.user)
         return Response(result)

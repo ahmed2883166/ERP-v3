@@ -2,6 +2,7 @@
 والرفضات: دفع فوق المتبقي، دفع بعد الإغلاق، استهلاك مكرر،
 عكس مع دفعات/أقساط مسجلة.
 """
+
 import datetime
 from decimal import Decimal
 
@@ -9,7 +10,9 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.services import (
-    effective_journal_lines, get_account, get_or_create_account,
+    effective_journal_lines,
+    get_account,
+    get_or_create_account,
     seed_default_chart,
 )
 from core.models import User
@@ -29,63 +32,82 @@ def gl_balance(company, code):
 
 class AccrualsTestBase(TestCase):
     def setUp(self):
-        self.company = create_company_with_setup(
-            name="شركة الاختبار", currency_code="EGP", country="EG")
+        self.company = create_company_with_setup(name="شركة الاختبار", currency_code="EGP", country="EG")
         seed_default_chart(self.company)
         activate_core_modules(self.company)
         roles = seed_default_roles(self.company)
         branch = self.company.branches.filter(is_main=True).first()
         self.user = User.objects.create_user(
-            username="admin", password="x", role=User.Role.ADMIN,
-            company=self.company, branch=branch)
+            username="admin", password="x", role=User.Role.ADMIN, company=self.company, branch=branch
+        )
         assign_role(self.user, roles["admin"], self.company, branch)
         create_fiscal_year(self.company, 2026)
         create_fiscal_year(self.company, 2027)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.cash = TreasuryAccount.objects.create(
-            company=self.company, name="الصندوق",
+            company=self.company,
+            name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"))
+            account=get_account(self.company, "1000"),
+        )
         post_treasury_transaction(
-            company=self.company, treasury_account=self.cash,
+            company=self.company,
+            treasury_account=self.cash,
             kind=TreasuryTransaction.Kind.RECEIPT,
-            amount=Decimal("100000"), transaction_date=datetime.date(2027, 1, 1),
+            amount=Decimal("100000"),
+            transaction_date=datetime.date(2027, 1, 1),
             description="تمويل الصندوق",
         )
         self.exp6000 = get_account(self.company, "6000")
 
     def _record_accrual(self, amount="12000", date="2027-01-10"):
-        resp = self.client.post("/api/accruals/accruals/", {
-            "expense_account": self.exp6000.pk, "amount": amount,
-            "description": "إيجار يناير", "due_date": "2027-01-31",
-            "record_date": date,
-        }, format="json")
+        resp = self.client.post(
+            "/api/accruals/accruals/",
+            {
+                "expense_account": self.exp6000.pk,
+                "amount": amount,
+                "description": "إيجار يناير",
+                "due_date": "2027-01-31",
+                "record_date": date,
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
 
     def _pay(self, accrual_id, amount, date="2027-01-20"):
         return self.client.post(
-            f"/api/accruals/accruals/{accrual_id}/pay/", {
-                "treasury_account": self.cash.pk, "amount": amount,
+            f"/api/accruals/accruals/{accrual_id}/pay/",
+            {
+                "treasury_account": self.cash.pk,
+                "amount": amount,
                 "payment_date": date,
-            }, format="json")
+            },
+            format="json",
+        )
 
-    def _record_prepayment(self, total="12000", months=12,
-                           start="2027-01-01", date="2027-01-01"):
-        resp = self.client.post("/api/accruals/prepayments/", {
-            "expense_account": self.exp6000.pk, "total_amount": total,
-            "months": months, "start_month": start,
-            "description": "إيجار سنة", "treasury_account": self.cash.pk,
-            "record_date": date,
-        }, format="json")
+    def _record_prepayment(self, total="12000", months=12, start="2027-01-01", date="2027-01-01"):
+        resp = self.client.post(
+            "/api/accruals/prepayments/",
+            {
+                "expense_account": self.exp6000.pk,
+                "total_amount": total,
+                "months": months,
+                "start_month": start,
+                "description": "إيجار سنة",
+                "treasury_account": self.cash.pk,
+                "record_date": date,
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
 
     def _amortize(self, prep_id, year, month):
         return self.client.post(
-            f"/api/accruals/prepayments/{prep_id}/amortize/",
-            {"year": year, "month": month}, format="json")
+            f"/api/accruals/prepayments/{prep_id}/amortize/", {"year": year, "month": month}, format="json"
+        )
 
 
 class AccrualTests(AccrualsTestBase):
@@ -125,22 +147,17 @@ class AccrualTests(AccrualsTestBase):
         data = self._record_accrual()
         payment = self._pay(data["id"], "5000")
         self.assertEqual(payment.status_code, 201, payment.content)
-        resp = self.client.post(
-            f"/api/accruals/accrual-payments/{payment.data['id']}/reverse/",
-            {}, format="json")
+        resp = self.client.post(f"/api/accruals/accrual-payments/{payment.data['id']}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "REVERSED")
         self.assertEqual(gl_balance(self.company, "2120"), Decimal("-12000"))
         self.assertEqual(gl_balance(self.company, "1000"), Decimal("100000"))
-        resp2 = self.client.post(
-            f"/api/accruals/accrual-payments/{payment.data['id']}/reverse/",
-            {}, format="json")
+        resp2 = self.client.post(f"/api/accruals/accrual-payments/{payment.data['id']}/reverse/", {}, format="json")
         self.assertEqual(resp2.status_code, 400, resp2.content)
 
     def test_reverse_accrual_without_payments(self):
         data = self._record_accrual()
-        resp = self.client.post(
-            f"/api/accruals/accruals/{data['id']}/reverse/", {}, format="json")
+        resp = self.client.post(f"/api/accruals/accruals/{data['id']}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "REVERSED")
         # اتفاق الأرصدة بعد إصلاح العكس: قيد التسجيل الأصلي يبقى داخلًا
@@ -151,16 +168,14 @@ class AccrualTests(AccrualsTestBase):
     def test_reverse_accrual_with_payments_refused(self):
         data = self._record_accrual()
         self._pay(data["id"], "5000")
-        resp = self.client.post(
-            f"/api/accruals/accruals/{data['id']}/reverse/", {}, format="json")
+        resp = self.client.post(f"/api/accruals/accruals/{data['id']}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_chart_has_2120_and_backfill(self):
-        self.assertEqual(
-            get_account(self.company, "2120").name_ar, "مصروفات مستحقة")
+        self.assertEqual(get_account(self.company, "2120").name_ar, "مصروفات مستحقة")
         from accounting.models import ChartOfAccount
-        ChartOfAccount.objects.filter(
-            company=self.company, code="2120").delete()
+
+        ChartOfAccount.objects.filter(company=self.company, code="2120").delete()
         account = get_or_create_account(self.company, "2120")
         self.assertEqual(account.kind, "liability")
 
@@ -212,17 +227,14 @@ class PrepaymentTests(AccrualsTestBase):
         self.assertEqual(self._amortize(data["id"], 2027, 4).status_code, 400)
 
     def test_run_amortization_month(self):
-        p1 = self._record_prepayment(total="12000", months=12)
-        p2 = self._record_prepayment(total="6000", months=6,
-                                     start="2027-02-01", date="2027-02-01")
-        resp = self.client.post("/api/accruals/amortization-runs/",
-                                {"year": 2027, "month": 2}, format="json")
+        self._record_prepayment(total="12000", months=12)
+        self._record_prepayment(total="6000", months=6, start="2027-02-01", date="2027-02-01")
+        resp = self.client.post("/api/accruals/amortization-runs/", {"year": 2027, "month": 2}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(len(resp.data["posted"]), 2)
         self.assertEqual(resp.data["skipped"], [])
         # تشغيل ثانٍ لنفس الشهر: الكل skipped.
-        resp = self.client.post("/api/accruals/amortization-runs/",
-                                {"year": 2027, "month": 2}, format="json")
+        resp = self.client.post("/api/accruals/amortization-runs/", {"year": 2027, "month": 2}, format="json")
         self.assertEqual(resp.data["posted"], [])
         self.assertEqual(len(resp.data["skipped"]), 2)
         self.assertEqual(gl_balance(self.company, "6000"), Decimal("2000"))
@@ -240,9 +252,7 @@ class PrepaymentTests(AccrualsTestBase):
     def test_reverse_amortization_then_reamortize(self):
         data = self._record_prepayment()
         row = self._amortize(data["id"], 2027, 1)
-        resp = self.client.post(
-            f"/api/accruals/amortizations/{row.data['id']}/reverse/", {},
-            format="json")
+        resp = self.client.post(f"/api/accruals/amortizations/{row.data['id']}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "REVERSED")
         # اتفاق الأرصدة بعد إصلاح العكس: قيد القسط الأصلي يبقى داخلًا
@@ -258,16 +268,12 @@ class PrepaymentTests(AccrualsTestBase):
     def test_reverse_prepayment_with_amortization_refused(self):
         data = self._record_prepayment()
         self._amortize(data["id"], 2027, 1)
-        resp = self.client.post(
-            f"/api/accruals/prepayments/{data['id']}/reverse/", {},
-            format="json")
+        resp = self.client.post(f"/api/accruals/prepayments/{data['id']}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_reverse_prepayment_restores(self):
         data = self._record_prepayment()
-        resp = self.client.post(
-            f"/api/accruals/prepayments/{data['id']}/reverse/", {},
-            format="json")
+        resp = self.client.post(f"/api/accruals/prepayments/{data['id']}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "REVERSED")
         self.assertEqual(gl_balance(self.company, "1300"), Decimal("0"))

@@ -5,28 +5,26 @@
 الحالات — استحقاق: OPEN/PARTIALLY_PAID/PAID/REVERSED؛
 مقدم: ACTIVE/COMPLETED/REVERSED.
 """
+
 from accruals.tests import AccrualsTestBase
 
 
 class AccrualSearchTests(AccrualsTestBase):
     def setUp(self):
         super().setUp()
-        self.a1 = self._record_accrual(
-            amount="12000", date="2027-01-10")  # «إيجار يناير»
-        self.a2 = self._record_accrual(
-            amount="5000", date="2027-03-05")
+        self.a1 = self._record_accrual(amount="12000", date="2027-01-10")  # «إيجار يناير»
+        self.a2 = self._record_accrual(amount="5000", date="2027-03-05")
         # تغيير بيان الثاني عبر ORM لتمييز البحث (الـ helper يثبّت البيان).
         from accruals.models import Accrual
-        Accrual.objects.filter(pk=self.a2["id"]).update(
-            description="صيانة معدات")
+
+        Accrual.objects.filter(pk=self.a2["id"]).update(description="صيانة معدات")
         self.a2["description"] = "صيانة معدات"
         # دفع جزئي للأول → PARTIALLY_PAID.
         resp = self._pay(self.a1["id"], "4000")
         self.assertEqual(resp.status_code, 201, resp.content)
 
     def _list(self, query=""):
-        return self.client.get(
-            f"/api/accruals/accruals/?company={self.company.id}{query}")
+        return self.client.get(f"/api/accruals/accruals/?company={self.company.id}{query}")
 
     def test_search_by_description_finds(self):
         resp = self._list("&search=إيجار")
@@ -65,23 +63,20 @@ class AccrualSearchTests(AccrualsTestBase):
 class PrepaymentSearchTests(AccrualsTestBase):
     def setUp(self):
         super().setUp()
-        self.p1 = self._record_prepayment(
-            total="12000", months=12, date="2027-01-01")  # «إيجار سنة»
-        self.p2 = self._record_prepayment(
-            total="6000", months=6, start="2027-04-01", date="2027-04-01")
+        self.p1 = self._record_prepayment(total="12000", months=12, date="2027-01-01")  # «إيجار سنة»
+        self.p2 = self._record_prepayment(total="6000", months=6, start="2027-04-01", date="2027-04-01")
         from accruals.models import Prepayment
-        Prepayment.objects.filter(pk=self.p2["id"]).update(
-            description="تأمين سنة")
+
+        Prepayment.objects.filter(pk=self.p2["id"]).update(description="تأمين سنة")
         self.p2["description"] = "تأمين سنة"
         # عكس الثاني → REVERSED (بلا أقساط).
         resp = self.client.post(
-            f"/api/accruals/prepayments/{self.p2['id']}/reverse/"
-            f"?company={self.company.id}", {}, format="json")
+            f"/api/accruals/prepayments/{self.p2['id']}/reverse/?company={self.company.id}", {}, format="json"
+        )
         self.assertEqual(resp.status_code, 200, resp.content)
 
     def _list(self, query=""):
-        return self.client.get(
-            f"/api/accruals/prepayments/?company={self.company.id}{query}")
+        return self.client.get(f"/api/accruals/prepayments/?company={self.company.id}{query}")
 
     def test_search_by_description_finds(self):
         resp = self._list("&search=تأمين")

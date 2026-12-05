@@ -7,33 +7,56 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
-        ('contenttypes', '0002_remove_content_type_name'),
-        ('core', '0008_company_count_counter_company_delivery_counter_and_more'),
+        ("contenttypes", "0002_remove_content_type_name"),
+        ("core", "0008_company_count_counter_company_delivery_counter_and_more"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='Attachment',
+            name="Attachment",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('object_id', models.PositiveIntegerField(verbose_name='معرّف المستند')),
-                ('file', models.FileField(upload_to=attachments.models.attachment_upload_to, verbose_name='الملف')),
-                ('original_name', models.CharField(max_length=255, verbose_name='اسم الملف الأصلي')),
-                ('size', models.PositiveIntegerField(default=0, verbose_name='الحجم (بايت)')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='attachments', to='core.company', verbose_name='الشركة')),
-                ('content_type', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to='contenttypes.contenttype', verbose_name='نوع المستند')),
-                ('uploaded_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to=settings.AUTH_USER_MODEL, verbose_name='رفعه')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("object_id", models.PositiveIntegerField(verbose_name="معرّف المستند")),
+                ("file", models.FileField(upload_to=attachments.models.attachment_upload_to, verbose_name="الملف")),
+                ("original_name", models.CharField(max_length=255, verbose_name="اسم الملف الأصلي")),
+                ("size", models.PositiveIntegerField(default=0, verbose_name="الحجم (بايت)")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="attachments",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "content_type",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        to="contenttypes.contenttype",
+                        verbose_name="نوع المستند",
+                    ),
+                ),
+                (
+                    "uploaded_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        to=settings.AUTH_USER_MODEL,
+                        verbose_name="رفعه",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'مرفق',
-                'verbose_name_plural': 'المرفقات',
-                'ordering': ['-created_at'],
+                "verbose_name": "مرفق",
+                "verbose_name_plural": "المرفقات",
+                "ordering": ["-created_at"],
             },
         ),
     ]

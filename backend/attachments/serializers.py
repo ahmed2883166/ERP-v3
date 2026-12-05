@@ -9,13 +9,24 @@ class AttachmentSerializer(serializers.ModelSerializer):
     class Meta:
         model = Attachment
         fields = [
-            "id", "company", "content_type", "object_id",
-            "file", "original_name", "size",
-            "uploaded_by", "uploaded_by_name", "created_at",
+            "id",
+            "company",
+            "content_type",
+            "object_id",
+            "file",
+            "original_name",
+            "size",
+            "uploaded_by",
+            "uploaded_by_name",
+            "created_at",
         ]
         read_only_fields = [
-            "company", "original_name", "size",
-            "uploaded_by", "uploaded_by_name", "created_at",
+            "company",
+            "original_name",
+            "size",
+            "uploaded_by",
+            "uploaded_by_name",
+            "created_at",
         ]
 
     def get_uploaded_by_name(self, obj):

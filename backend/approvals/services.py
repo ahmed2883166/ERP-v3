@@ -9,6 +9,7 @@
 - طلب الاعتماد: النمط مأخوذ من اعتماد فواتير المبيعات (retail): الحالة
   على الطلب، ولا يجوز لمنشئ الطلب أن يقرره، والرفض بسبب مكتوب.
 """
+
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
@@ -35,18 +36,14 @@ def sales_invoice_discount(invoice):
     بالعملة الأساسية (خصم البنود بعملة الفاتورة يُحوَّل بسعر صرفها).
     """
     lines = list(invoice.lines.all())
-    line_discount_fc = sum(
-        (line.discount_amount or Decimal("0")) for line in lines)
+    line_discount_fc = sum((line.discount_amount or Decimal("0")) for line in lines)
     header_fc = invoice.discount_total_fc or Decimal("0")
     gross_fc = (invoice.subtotal_fc or Decimal("0")) + line_discount_fc
     pct = Decimal("0")
     if gross_fc > 0:
-        pct = _to_cents(
-            (line_discount_fc + header_fc) / gross_fc * Decimal("100"))
+        pct = _to_cents((line_discount_fc + header_fc) / gross_fc * Decimal("100"))
     rate = invoice.exchange_rate or Decimal("1")
-    amount_base = _to_cents(
-        (invoice.discount_total or Decimal("0"))
-        + line_discount_fc / rate)
+    amount_base = _to_cents((invoice.discount_total or Decimal("0")) + line_discount_fc / rate)
     return pct, amount_base
 
 
@@ -73,15 +70,20 @@ def resolve_document(company, doc_type: str, document_id: int):
     أو لم ينتمِ إلى الشركة."""
     from assets.models import Asset
     from purchasing.models import (
-        PurchaseInvoice, PurchaseOrder, SupplierPayment,
+        PurchaseInvoice,
+        PurchaseOrder,
+        SupplierPayment,
     )
     from retail.models import SalesInvoice
     from treasury.models import TreasuryTransaction
 
     if doc_type == DOC.SALES_INVOICE:
-        doc = SalesInvoice.objects.filter(
-            company=company, pk=document_id).select_related(
-            "customer").prefetch_related("lines").first()
+        doc = (
+            SalesInvoice.objects.filter(company=company, pk=document_id)
+            .select_related("customer")
+            .prefetch_related("lines")
+            .first()
+        )
         if doc is None:
             raise ValueError("فاتورة البيع غير موجودة.")
         pct, amount = sales_invoice_discount(doc)
@@ -99,9 +101,7 @@ def resolve_document(company, doc_type: str, document_id: int):
         }
         return doc, snapshot, doc.total, pct, amount
     if doc_type == DOC.PURCHASE_INVOICE:
-        doc = PurchaseInvoice.objects.filter(
-            company=company, pk=document_id).select_related(
-            "supplier").first()
+        doc = PurchaseInvoice.objects.filter(company=company, pk=document_id).select_related("supplier").first()
         if doc is None:
             raise ValueError("فاتورة الشراء غير موجودة.")
         snapshot = {
@@ -115,9 +115,7 @@ def resolve_document(company, doc_type: str, document_id: int):
         }
         return doc, snapshot, doc.total, Decimal("0"), Decimal("0")
     if doc_type == DOC.PURCHASE_ORDER:
-        doc = PurchaseOrder.objects.filter(
-            company=company, pk=document_id).select_related(
-            "supplier").first()
+        doc = PurchaseOrder.objects.filter(company=company, pk=document_id).select_related("supplier").first()
         if doc is None:
             raise ValueError("أمر الشراء غير موجود.")
         snapshot = {
@@ -131,9 +129,7 @@ def resolve_document(company, doc_type: str, document_id: int):
         }
         return doc, snapshot, doc.total, Decimal("0"), Decimal("0")
     if doc_type == DOC.SUPPLIER_PAYMENT:
-        doc = SupplierPayment.objects.filter(
-            company=company, pk=document_id).select_related(
-            "supplier").first()
+        doc = SupplierPayment.objects.filter(company=company, pk=document_id).select_related("supplier").first()
         if doc is None:
             raise ValueError("دفعة المورّد غير موجودة.")
         snapshot = {
@@ -144,9 +140,11 @@ def resolve_document(company, doc_type: str, document_id: int):
         }
         return doc, snapshot, doc.amount, Decimal("0"), Decimal("0")
     if doc_type == DOC.TREASURY_MOVEMENT:
-        doc = TreasuryTransaction.objects.filter(
-            company=company, pk=document_id).select_related(
-            "treasury_account").first()
+        doc = (
+            TreasuryTransaction.objects.filter(company=company, pk=document_id)
+            .select_related("treasury_account")
+            .first()
+        )
         if doc is None:
             raise ValueError("حركة الخزينة غير موجودة.")
         snapshot = {
@@ -174,42 +172,35 @@ def resolve_document(company, doc_type: str, document_id: int):
 
 
 # ------------------------------------------------------------ سياسة الخصم
-def check_discount_policy(company, doc_type: str,
-                          discount_pct: Decimal,
-                          discount_amount: Decimal):
+def check_discount_policy(company, doc_type: str, discount_pct: Decimal, discount_amount: Decimal):
     """هل الخصم يتجاوز حد السياسة؟ يعيد (محظور؟، رسالة السبب أو None).
 
     بلا سياسة (أو غير مفعّلة) = بلا حد. تجاوز أيٍّ من الحدين (نسبة أو
     مبلغ) يحظر — الرسالة تذكر الحد المتجاوَز بالأرقام.
     """
-    policy = DiscountApprovalPolicy.objects.filter(
-        company=company, is_active=True).first()
+    policy = DiscountApprovalPolicy.objects.filter(company=company, is_active=True).first()
     if policy is None:
         return False, None
     max_pct, max_amount = policy.caps_for(doc_type)
     pct = Decimal(discount_pct or 0)
     amount = Decimal(discount_amount or 0)
     if max_pct is not None and pct > max_pct:
-        return True, (
-            f"نسبة الخصم {pct}% تتجاوز الحد المسموح "
-            f"{max_pct}% — يلزم اعتماد مالي معتمد قبل الترحيل.")
+        return True, (f"نسبة الخصم {pct}% تتجاوز الحد المسموح {max_pct}% — يلزم اعتماد مالي معتمد قبل الترحيل.")
     if max_amount is not None and amount > max_amount:
-        return True, (
-            f"مبلغ الخصم {amount} يتجاوز الحد المسموح "
-            f"{max_amount} — يلزم اعتماد مالي معتمد قبل الترحيل.")
+        return True, (f"مبلغ الخصم {amount} يتجاوز الحد المسموح {max_amount} — يلزم اعتماد مالي معتمد قبل الترحيل.")
     return False, None
 
 
-def discount_approval_exists(company, doc_type: str, document_id: int,
-                             discount_pct: Decimal,
-                             discount_amount: Decimal) -> bool:
+def discount_approval_exists(
+    company, doc_type: str, document_id: int, discount_pct: Decimal, discount_amount: Decimal
+) -> bool:
     """هل يوجد طلب اعتماد معتمد يغطي هذا الخصم؟ الاعتماد يغطي خصمًا
     حتى قيمه وقت الطلب؛ زيادة الخصم بعد الاعتماد تحتاج طلبًا جديدًا."""
     pct = Decimal(discount_pct or 0)
     amount = Decimal(discount_amount or 0)
     for req in FinancialApprovalRequest.objects.filter(
-            company=company, doc_type=doc_type, document_id=document_id,
-            status=FinancialApprovalRequest.Status.APPROVED):
+        company=company, doc_type=doc_type, document_id=document_id, status=FinancialApprovalRequest.Status.APPROVED
+    ):
         approved_pct = req.discount_pct or Decimal("0")
         approved_amount = req.discount_amount or Decimal("0")
         if pct <= approved_pct and amount <= approved_amount:
@@ -226,17 +217,13 @@ def enforce_discount_cap(invoice, doc_type: str) -> None:
     if calc is None:
         return
     pct, amount = calc(invoice)
-    blocked, reason = check_discount_policy(
-        invoice.company, doc_type, pct, amount)
+    blocked, reason = check_discount_policy(invoice.company, doc_type, pct, amount)
     if not blocked:
         return
-    if discount_approval_exists(
-            invoice.company, doc_type, invoice.pk, pct, amount):
+    if discount_approval_exists(invoice.company, doc_type, invoice.pk, pct, amount):
         return
     label = getattr(invoice, "number", str(invoice.pk))
-    raise ValueError(
-        f"ترحيل {label} مرفوض: {reason} أنشئ طلب اعتماد مالي "
-        f"على هذا المستند واعتمده المدير أولًا.")
+    raise ValueError(f"ترحيل {label} مرفوض: {reason} أنشئ طلب اعتماد مالي على هذا المستند واعتمده المدير أولًا.")
 
 
 # ------------------------------------------------------- دورة طلب الاعتماد
@@ -251,36 +238,43 @@ def _require_approver(user, company):
 
 
 @transaction.atomic
-def create_approval_request(company, *, doc_type, document_id, user=None,
-                            reason="", requested_amount=None):
+def create_approval_request(company, *, doc_type, document_id, user=None, reason="", requested_amount=None):
     """إنشاء طلب اعتماد مسودة على مستند — اللقطة والمبلغ والخصم من
     المستند نفسه وقت الطلب."""
     reason = str(reason or "").strip()
     if not reason:
         raise ValueError("سبب طلب الاعتماد مطلوب.")
-    _, snapshot, total, pct, amount = resolve_document(
-        company, doc_type, document_id)
-    if requested_amount is not None and Decimal(
-            str(requested_amount)) < 0:
+    _, snapshot, total, pct, amount = resolve_document(company, doc_type, document_id)
+    if requested_amount is not None and Decimal(str(requested_amount)) < 0:
         raise ValueError("المبلغ المطلوب لا يمكن أن يكون سالبًا.")
     if FinancialApprovalRequest.objects.filter(
-            company=company, doc_type=doc_type, document_id=document_id,
-            status__in=[FinancialApprovalRequest.Status.DRAFT,
-                        FinancialApprovalRequest.Status.PENDING]).exists():
+        company=company,
+        doc_type=doc_type,
+        document_id=document_id,
+        status__in=[FinancialApprovalRequest.Status.DRAFT, FinancialApprovalRequest.Status.PENDING],
+    ).exists():
         raise ValueError("يوجد طلب اعتماد مفتوح بالفعل على هذا المستند.")
     req = FinancialApprovalRequest.objects.create(
-        company=company, doc_type=doc_type, document_id=document_id,
+        company=company,
+        doc_type=doc_type,
+        document_id=document_id,
         document_number=snapshot.get("number") or str(document_id),
-        requested_amount=(
-            _to_cents(requested_amount) if requested_amount is not None
-            else total),
-        discount_pct=pct, discount_amount=amount,
-        reason=reason[:2000], snapshot=snapshot, requested_by=user,
+        requested_amount=(_to_cents(requested_amount) if requested_amount is not None else total),
+        discount_pct=pct,
+        discount_amount=amount,
+        reason=reason[:2000],
+        snapshot=snapshot,
+        requested_by=user,
     )
-    log_action(user=user, company=company, action="create",
-               resource_type="financial_approval_request", object_id=req.pk,
-               label=req.document_number,
-               details={"doc_type": doc_type, "amount": str(req.requested_amount)})
+    log_action(
+        user=user,
+        company=company,
+        action="create",
+        resource_type="financial_approval_request",
+        object_id=req.pk,
+        label=req.document_number,
+        details={"doc_type": doc_type, "amount": str(req.requested_amount)},
+    )
     return req
 
 
@@ -291,9 +285,15 @@ def submit_approval_request(req: FinancialApprovalRequest, *, user=None):
         raise ValueError("لا يمكن إرسال طلب ليس في حالة مسودة للاعتماد.")
     req.status = FinancialApprovalRequest.Status.PENDING
     req.save(update_fields=["status"])
-    log_action(user=user, company=req.company, action="submit",
-               resource_type="financial_approval_request", object_id=req.pk,
-               label=req.document_number, details={"doc_type": req.doc_type})
+    log_action(
+        user=user,
+        company=req.company,
+        action="submit",
+        resource_type="financial_approval_request",
+        object_id=req.pk,
+        label=req.document_number,
+        details={"doc_type": req.doc_type},
+    )
     return req
 
 
@@ -309,17 +309,20 @@ def approve_approval_request(req: FinancialApprovalRequest, *, user=None):
     req.approved_by = user
     req.approved_at = timezone.now()
     req.save(update_fields=["status", "approved_by", "approved_at"])
-    log_action(user=user, company=req.company, action="approve",
-               resource_type="financial_approval_request", object_id=req.pk,
-               label=req.document_number,
-               details={"doc_type": req.doc_type,
-                        "amount": str(req.requested_amount)})
+    log_action(
+        user=user,
+        company=req.company,
+        action="approve",
+        resource_type="financial_approval_request",
+        object_id=req.pk,
+        label=req.document_number,
+        details={"doc_type": req.doc_type, "amount": str(req.requested_amount)},
+    )
     return req
 
 
 @transaction.atomic
-def reject_approval_request(req: FinancialApprovalRequest, *, user=None,
-                            reason=""):
+def reject_approval_request(req: FinancialApprovalRequest, *, user=None, reason=""):
     """رفض طلب بانتظار الاعتماد — سبب الرفض إلزامي ويظهر للطالب."""
     if req.status != FinancialApprovalRequest.Status.PENDING:
         raise ValueError("لا يمكن رفض طلب ليس بانتظار الاعتماد.")
@@ -333,10 +336,14 @@ def reject_approval_request(req: FinancialApprovalRequest, *, user=None,
     req.rejection_reason = reason[:500]
     req.approved_by = user
     req.approved_at = timezone.now()
-    req.save(update_fields=["status", "rejection_reason", "approved_by",
-                            "approved_at"])
-    log_action(user=user, company=req.company, action="reject",
-               resource_type="financial_approval_request", object_id=req.pk,
-               label=req.document_number,
-               details={"reason": req.rejection_reason})
+    req.save(update_fields=["status", "rejection_reason", "approved_by", "approved_at"])
+    log_action(
+        user=user,
+        company=req.company,
+        action="reject",
+        resource_type="financial_approval_request",
+        object_id=req.pk,
+        label=req.document_number,
+        details={"reason": req.rejection_reason},
+    )
     return req

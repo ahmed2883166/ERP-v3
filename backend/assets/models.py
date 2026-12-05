@@ -11,6 +11,7 @@
 - الإهلاك قسط ثابت شهري فقط في هذه المرحلة؛ المكون له تكلفة وعمر مستقلان
   ويُهلك كوحدة مستقلة ضمن قيد الشهر المجمّع للأصل.
 """
+
 from decimal import Decimal
 
 from django.conf import settings
@@ -25,31 +26,53 @@ class AssetCategory(models.Model):
     """فئة أصل (أراضٍ، مبانٍ، سيارات...) مع حسابات افتراضية اختيارية."""
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="asset_categories",
     )
     code = models.CharField("الكود", max_length=32)
     name_ar = models.CharField("اسم الفئة", max_length=180)
     # حسابات افتراضية للفئة — إن لم تُضبط استُخدمت حسابات النظام (1400/1410/...).
     asset_account = models.ForeignKey(
-        "accounting.ChartOfAccount", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="حساب الأصل", related_name="asset_categories_cost",
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الأصل",
+        related_name="asset_categories_cost",
     )
     accumulated_depreciation_account = models.ForeignKey(
-        "accounting.ChartOfAccount", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="حساب مجمع الإهلاك", related_name="asset_categories_accum",
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مجمع الإهلاك",
+        related_name="asset_categories_accum",
     )
     depreciation_expense_account = models.ForeignKey(
-        "accounting.ChartOfAccount", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="حساب مصروف الإهلاك", related_name="asset_categories_expense",
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مصروف الإهلاك",
+        related_name="asset_categories_expense",
     )
     disposal_gain_account = models.ForeignKey(
-        "accounting.ChartOfAccount", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="حساب أرباح الاستبعاد", related_name="asset_categories_gain",
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب أرباح الاستبعاد",
+        related_name="asset_categories_gain",
     )
     disposal_loss_account = models.ForeignKey(
-        "accounting.ChartOfAccount", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="حساب خسائر الاستبعاد", related_name="asset_categories_loss",
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب خسائر الاستبعاد",
+        related_name="asset_categories_loss",
     )
     is_active = models.BooleanField("نشطة", default=True)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
@@ -65,9 +88,13 @@ class AssetCategory(models.Model):
 
     def clean(self):
         super().clean()
-        for field in ("asset_account", "accumulated_depreciation_account",
-                      "depreciation_expense_account", "disposal_gain_account",
-                      "disposal_loss_account"):
+        for field in (
+            "asset_account",
+            "accumulated_depreciation_account",
+            "depreciation_expense_account",
+            "disposal_gain_account",
+            "disposal_loss_account",
+        ):
             account = getattr(self, field, None)
             if account and account.company_id != self.company_id:
                 raise ValidationError({field: "الحساب يجب أن يتبع نفس الشركة."})
@@ -91,15 +118,21 @@ class Asset(models.Model):
         SUPPLIER_INVOICE = "SUPPLIER_INVOICE", "فاتورة مورّد (آجلة)"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="assets",
     )
     branch = models.ForeignKey(
-        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع",
+        "core.Branch",
+        on_delete=models.CASCADE,
+        verbose_name="الفرع",
         related_name="assets",
     )
     category = models.ForeignKey(
-        AssetCategory, on_delete=models.PROTECT, verbose_name="الفئة",
+        AssetCategory,
+        on_delete=models.PROTECT,
+        verbose_name="الفئة",
         related_name="assets",
     )
     code = models.CharField("كود الأصل", max_length=32)
@@ -112,75 +145,90 @@ class Asset(models.Model):
     depreciation_start_date = models.DateField("بداية الإهلاك")
     # التكلفة الإجمالية المرسملة = base_cost + مجموع تكاليف المكونات النشطة.
     # تُحدَّث من الخدمات عند كل تغيير للمكونات (انظر sync_asset_cost).
-    base_cost = models.DecimalField(
-        "التكلفة غير الموزعة على مكونات", **MONEY, default=Decimal("0"))
+    base_cost = models.DecimalField("التكلفة غير الموزعة على مكونات", **MONEY, default=Decimal("0"))
     original_cost = models.DecimalField("التكلفة الأصلية", **MONEY)
-    salvage_value = models.DecimalField(
-        "القيمة التخريدية", **MONEY, default=Decimal("0"))
+    salvage_value = models.DecimalField("القيمة التخريدية", **MONEY, default=Decimal("0"))
     useful_life_months = models.PositiveIntegerField("العمر الإنتاجي (شهر)")
     depreciation_method = models.CharField(
-        "طريقة الإهلاك", max_length=24, choices=Method.choices,
-        default=Method.STRAIGHT_LINE)
+        "طريقة الإهلاك", max_length=24, choices=Method.choices, default=Method.STRAIGHT_LINE
+    )
     # القسط المتناقص: معدل الإهلاك % من القيمة الدفترية سنويًا كنسبة من
     # معدل القسط الثابت (200 = ضعف القسط الثابت، أي المتناقص المضاعف).
     declining_rate = models.DecimalField(
-        "معدل الإهلاك المتناقص %", max_digits=5, decimal_places=2,
-        default=Decimal("200"))
+        "معدل الإهلاك المتناقص %", max_digits=5, decimal_places=2, default=Decimal("200")
+    )
     # وحدات الإنتاج: إجمالي الوحدات المتوقعة طوال عمر الأصل (للإهلاك
     # حسب الإنتاج الفعلي المسجَّل في AssetProduction).
-    total_units = models.DecimalField(
-        "إجمالي الوحدات المتوقعة", max_digits=14, decimal_places=3,
-        default=Decimal("0"))
+    total_units = models.DecimalField("إجمالي الوحدات المتوقعة", max_digits=14, decimal_places=3, default=Decimal("0"))
     # التأمين على الأصل — حقلا التاريخ يُستخدمان في تنبيهات قرب الانتهاء.
-    insurance_company = models.CharField(
-        "شركة التأمين", max_length=255, blank=True)
-    insurance_policy_no = models.CharField(
-        "رقم بوليصة التأمين", max_length=128, blank=True)
-    insurance_expiry = models.DateField(
-        "انتهاء التأمين", null=True, blank=True)
+    insurance_company = models.CharField("شركة التأمين", max_length=255, blank=True)
+    insurance_policy_no = models.CharField("رقم بوليصة التأمين", max_length=128, blank=True)
+    insurance_expiry = models.DateField("انتهاء التأمين", null=True, blank=True)
     asset_account = models.ForeignKey(
-        "accounting.ChartOfAccount", on_delete=models.PROTECT,
-        verbose_name="حساب الأصل", related_name="assets_cost",
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الأصل",
+        related_name="assets_cost",
     )
     accumulated_depreciation_account = models.ForeignKey(
-        "accounting.ChartOfAccount", on_delete=models.PROTECT,
-        verbose_name="حساب مجمع الإهلاك", related_name="assets_accum",
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب مجمع الإهلاك",
+        related_name="assets_accum",
     )
     depreciation_expense_account = models.ForeignKey(
-        "accounting.ChartOfAccount", on_delete=models.PROTECT,
-        verbose_name="حساب مصروف الإهلاك", related_name="assets_expense",
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب مصروف الإهلاك",
+        related_name="assets_expense",
     )
     disposal_gain_account = models.ForeignKey(
-        "accounting.ChartOfAccount", on_delete=models.PROTECT,
-        verbose_name="حساب أرباح الاستبعاد", related_name="assets_gain",
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب أرباح الاستبعاد",
+        related_name="assets_gain",
     )
     disposal_loss_account = models.ForeignKey(
-        "accounting.ChartOfAccount", on_delete=models.PROTECT,
-        verbose_name="حساب خسائر الاستبعاد", related_name="assets_loss",
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب خسائر الاستبعاد",
+        related_name="assets_loss",
     )
     acquisition_source = models.CharField(
-        "مصدر الاقتناء", max_length=24, choices=AcquisitionSource.choices,
-        default=AcquisitionSource.NONE)
+        "مصدر الاقتناء", max_length=24, choices=AcquisitionSource.choices, default=AcquisitionSource.NONE
+    )
     acquisition_journal = models.ForeignKey(
-        "accounting.JournalEntry", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="قيد الاقتناء", related_name="acquired_assets",
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد الاقتناء",
+        related_name="acquired_assets",
     )
     acquisition_treasury_transaction = models.ForeignKey(
-        "treasury.TreasuryTransaction", on_delete=models.PROTECT,
-        null=True, blank=True, verbose_name="حركة خزينة الاقتناء",
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حركة خزينة الاقتناء",
         related_name="asset_acquisitions",
     )
-    status = models.CharField(
-        "الحالة", max_length=12, choices=Status.choices, default=Status.ACTIVE)
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.ACTIVE)
     disposed_at = models.DateField("تاريخ الاستبعاد", null=True, blank=True)
-    disposal_proceeds = models.DecimalField(
-        "متحصلات الاستبعاد", **MONEY, null=True, blank=True)
+    disposal_proceeds = models.DecimalField("متحصلات الاستبعاد", **MONEY, null=True, blank=True)
     disposal_journal = models.ForeignKey(
-        "accounting.JournalEntry", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="قيد الاستبعاد", related_name="disposed_assets",
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد الاستبعاد",
+        related_name="disposed_assets",
     )
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         verbose_name="أنشأه",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
@@ -194,15 +242,10 @@ class Asset(models.Model):
         constraints = [
             # >= 0 لا > 0: أصل استُبعدت كل مكوناته ولم يبق له جزء أساسي
             # تكلفته صفر شرعًا ويُغلق تلقائيًا (انظر maybe_retire_empty_asset).
-            models.CheckConstraint(
-                condition=Q(original_cost__gte=0),
-                name="ck_asset_cost_nonnegative"),
-            models.CheckConstraint(
-                condition=Q(salvage_value__gte=0), name="ck_asset_salvage_nonnegative"),
-            models.CheckConstraint(
-                condition=Q(useful_life_months__gt=0), name="ck_asset_life_positive"),
-            models.CheckConstraint(
-                condition=Q(base_cost__gte=0), name="ck_asset_base_cost_nonnegative"),
+            models.CheckConstraint(condition=Q(original_cost__gte=0), name="ck_asset_cost_nonnegative"),
+            models.CheckConstraint(condition=Q(salvage_value__gte=0), name="ck_asset_salvage_nonnegative"),
+            models.CheckConstraint(condition=Q(useful_life_months__gt=0), name="ck_asset_life_positive"),
+            models.CheckConstraint(condition=Q(base_cost__gte=0), name="ck_asset_base_cost_nonnegative"),
         ]
 
     def __str__(self):
@@ -215,14 +258,16 @@ class Asset(models.Model):
         if self.category_id and self.category.company_id != self.company_id:
             raise ValidationError({"category": "الفئة لا تتبع الشركة."})
         if self.salvage_value > self.original_cost:
-            raise ValidationError(
-                {"salvage_value": "القيمة التخريدية لا يمكن أن تتجاوز التكلفة."})
+            raise ValidationError({"salvage_value": "القيمة التخريدية لا يمكن أن تتجاوز التكلفة."})
         if self.depreciation_start_date < self.acquisition_date:
-            raise ValidationError(
-                {"depreciation_start_date": "بداية الإهلاك لا تسبق تاريخ الاقتناء."})
-        for field in ("asset_account", "accumulated_depreciation_account",
-                      "depreciation_expense_account", "disposal_gain_account",
-                      "disposal_loss_account"):
+            raise ValidationError({"depreciation_start_date": "بداية الإهلاك لا تسبق تاريخ الاقتناء."})
+        for field in (
+            "asset_account",
+            "accumulated_depreciation_account",
+            "depreciation_expense_account",
+            "disposal_gain_account",
+            "disposal_loss_account",
+        ):
             account = getattr(self, field, None)
             if account and account.company_id != self.company_id:
                 raise ValidationError({field: "الحساب يجب أن يتبع نفس الشركة."})
@@ -232,13 +277,19 @@ class Asset(models.Model):
         """قائمة وحدات الإهلاك: (component أو None، التكلفة، التخريدية، العمر، البداية)."""
         result = []
         if self.base_cost > 0:
-            result.append((None, self.base_cost, self.salvage_value,
-                           self.useful_life_months, self.depreciation_start_date))
-        for comp in self.components.filter(
-                status=AssetComponent.Status.ACTIVE).order_by("code"):
-            result.append((comp, comp.original_cost, comp.salvage_value,
-                           comp.useful_life_months,
-                           comp.depreciation_start_date or self.depreciation_start_date))
+            result.append(
+                (None, self.base_cost, self.salvage_value, self.useful_life_months, self.depreciation_start_date)
+            )
+        for comp in self.components.filter(status=AssetComponent.Status.ACTIVE).order_by("code"):
+            result.append(
+                (
+                    comp,
+                    comp.original_cost,
+                    comp.salvage_value,
+                    comp.useful_life_months,
+                    comp.depreciation_start_date or self.depreciation_start_date,
+                )
+            )
         return result
 
     def accumulated_for_unit(self, component):
@@ -294,7 +345,8 @@ class Asset(models.Model):
         if self.original_cost != self.expected_cost_total():
             raise ValidationError(
                 f"تكلفة الأصل {self.code} ({self.original_cost}) لا تطابق "
-                f"مجموع مكوناته النشطة + الجزء الأساسي ({self.expected_cost_total()}).")
+                f"مجموع مكوناته النشطة + الجزء الأساسي ({self.expected_cost_total()})."
+            )
 
 
 class AssetComponent(models.Model):
@@ -306,24 +358,21 @@ class AssetComponent(models.Model):
         REPLACED = "REPLACED", "مستبدَل"
 
     asset = models.ForeignKey(
-        Asset, on_delete=models.PROTECT, verbose_name="الأصل",
+        Asset,
+        on_delete=models.PROTECT,
+        verbose_name="الأصل",
         related_name="components",
     )
     code = models.CharField("كود المكوّن", max_length=40)
     name_ar = models.CharField("اسم المكوّن", max_length=255)
     original_cost = models.DecimalField("تكلفة المكوّن", **MONEY)
-    salvage_value = models.DecimalField(
-        "القيمة التخريدية", **MONEY, default=Decimal("0"))
+    salvage_value = models.DecimalField("القيمة التخريدية", **MONEY, default=Decimal("0"))
     useful_life_months = models.PositiveIntegerField("العمر الإنتاجي (شهر)")
-    depreciation_start_date = models.DateField(
-        "بداية الإهلاك", null=True, blank=True)
+    depreciation_start_date = models.DateField("بداية الإهلاك", null=True, blank=True)
     # وحدات الإنتاج: إجمالي الوحدات المتوقعة لهذا المكوّن (لطريقة وحدات
     # الإنتاج) — صفر يعني استخدام إجمالي وحدات الأصل الأم.
-    total_units = models.DecimalField(
-        "إجمالي الوحدات المتوقعة", max_digits=14, decimal_places=3,
-        default=Decimal("0"))
-    status = models.CharField(
-        "الحالة", max_length=12, choices=Status.choices, default=Status.ACTIVE)
+    total_units = models.DecimalField("إجمالي الوحدات المتوقعة", max_digits=14, decimal_places=3, default=Decimal("0"))
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.ACTIVE)
     disposed_at = models.DateField("تاريخ الاستبعاد", null=True, blank=True)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
@@ -333,15 +382,9 @@ class AssetComponent(models.Model):
         unique_together = [("asset", "code")]
         ordering = ["asset", "code"]
         constraints = [
-            models.CheckConstraint(
-                condition=Q(original_cost__gt=0),
-                name="ck_asset_component_cost_positive"),
-            models.CheckConstraint(
-                condition=Q(salvage_value__gte=0),
-                name="ck_asset_component_salvage_nonnegative"),
-            models.CheckConstraint(
-                condition=Q(useful_life_months__gt=0),
-                name="ck_asset_component_life_positive"),
+            models.CheckConstraint(condition=Q(original_cost__gt=0), name="ck_asset_component_cost_positive"),
+            models.CheckConstraint(condition=Q(salvage_value__gte=0), name="ck_asset_component_salvage_nonnegative"),
+            models.CheckConstraint(condition=Q(useful_life_months__gt=0), name="ck_asset_component_life_positive"),
         ]
 
     def __str__(self):
@@ -350,13 +393,10 @@ class AssetComponent(models.Model):
     def clean(self):
         super().clean()
         if self.salvage_value > self.original_cost:
-            raise ValidationError(
-                {"salvage_value": "القيمة التخريدية للمكوّن لا تتجاوز تكلفته."})
+            raise ValidationError({"salvage_value": "القيمة التخريدية للمكوّن لا تتجاوز تكلفته."})
         if self.depreciation_start_date and self.asset_id:
             if self.depreciation_start_date < self.asset.acquisition_date:
-                raise ValidationError(
-                    {"depreciation_start_date":
-                     "بداية إهلاك المكوّن لا تسبق تاريخ اقتناء الأصل."})
+                raise ValidationError({"depreciation_start_date": "بداية إهلاك المكوّن لا تسبق تاريخ اقتناء الأصل."})
 
     @property
     def accumulated_depreciation(self):
@@ -371,19 +411,27 @@ class AssetDepreciation(models.Model):
     """قسط إهلاك وحدة (أصل أو مكوّن) عن فترة — سطر في قيد الشهر المجمّع."""
 
     asset = models.ForeignKey(
-        Asset, on_delete=models.PROTECT, verbose_name="الأصل",
+        Asset,
+        on_delete=models.PROTECT,
+        verbose_name="الأصل",
         related_name="depreciations",
     )
     component = models.ForeignKey(
-        AssetComponent, on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="المكوّن (فارغ = الجزء الأساسي)", related_name="depreciations",
+        AssetComponent,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="المكوّن (فارغ = الجزء الأساسي)",
+        related_name="depreciations",
     )
     period_date = models.DateField("تاريخ الفترة")
     amount = models.DecimalField("مبلغ القسط", **MONEY)
     is_partial = models.BooleanField("قسط جزئي (حتى تاريخ حدث)", default=False)
     journal_entry = models.ForeignKey(
-        "accounting.JournalEntry", on_delete=models.PROTECT,
-        verbose_name="القيد", related_name="asset_depreciations",
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        verbose_name="القيد",
+        related_name="asset_depreciations",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
@@ -392,8 +440,7 @@ class AssetDepreciation(models.Model):
         verbose_name_plural = "أقساط الإهلاك"
         ordering = ["period_date", "asset", "component"]
         constraints = [
-            models.CheckConstraint(
-                condition=Q(amount__gt=0), name="ck_asset_depr_positive"),
+            models.CheckConstraint(condition=Q(amount__gt=0), name="ck_asset_depr_positive"),
             # قسط شهري كامل واحد لكل وحدة في الشهر؛ الجزئي يُسمح بتكراره
             # (استبعادان في الشهر نفسه لكلٍّ قسطه الجزئي الخاص).
             models.UniqueConstraint(
@@ -412,30 +459,44 @@ class AssetDisposal(models.Model):
     """سجل استبعاد أصل كامل أو مكوّن — التاريخ المحاسبي للاستبعادات."""
 
     asset = models.ForeignKey(
-        Asset, on_delete=models.PROTECT, verbose_name="الأصل",
+        Asset,
+        on_delete=models.PROTECT,
+        verbose_name="الأصل",
         related_name="disposals",
     )
     component = models.ForeignKey(
-        AssetComponent, on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="المكوّن (فارغ = الأصل كله)", related_name="disposals",
+        AssetComponent,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="المكوّن (فارغ = الأصل كله)",
+        related_name="disposals",
     )
     disposal_date = models.DateField("تاريخ الاستبعاد")
     proceeds = models.DecimalField("متحصلات البيع", **MONEY, default=Decimal("0"))
     treasury_account = models.ForeignKey(
-        "treasury.TreasuryAccount", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="حساب الخزينة", related_name="asset_disposals",
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الخزينة",
+        related_name="asset_disposals",
     )
-    accumulated_depreciation = models.DecimalField(
-        "مجمع الإهلاك عند الاستبعاد", **MONEY)
+    accumulated_depreciation = models.DecimalField("مجمع الإهلاك عند الاستبعاد", **MONEY)
     net_book_value = models.DecimalField("القيمة الدفترية عند الاستبعاد", **MONEY)
     gain = models.DecimalField("ربح الاستبعاد", **MONEY, default=Decimal("0"))
     loss = models.DecimalField("خسارة الاستبعاد", **MONEY, default=Decimal("0"))
     journal_entry = models.ForeignKey(
-        "accounting.JournalEntry", on_delete=models.PROTECT,
-        verbose_name="قيد الاستبعاد", related_name="asset_disposals",
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        verbose_name="قيد الاستبعاد",
+        related_name="asset_disposals",
     )
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         verbose_name="أنشأه",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
@@ -463,43 +524,66 @@ class AssetReplacement(models.Model):
         WARRANTY = "WARRANTY", "ضمان (بلا مقابل نقدي)"
 
     asset = models.ForeignKey(
-        Asset, on_delete=models.PROTECT, verbose_name="الأصل",
+        Asset,
+        on_delete=models.PROTECT,
+        verbose_name="الأصل",
         related_name="replacements",
     )
     old_component = models.ForeignKey(
-        AssetComponent, on_delete=models.PROTECT, verbose_name="المكوّن القديم",
+        AssetComponent,
+        on_delete=models.PROTECT,
+        verbose_name="المكوّن القديم",
         related_name="replacements_as_old",
     )
     new_component = models.ForeignKey(
-        AssetComponent, on_delete=models.PROTECT, verbose_name="المكوّن الجديد",
+        AssetComponent,
+        on_delete=models.PROTECT,
+        verbose_name="المكوّن الجديد",
         related_name="replacements_as_new",
     )
     replacement_date = models.DateField("تاريخ الاستبدال")
     new_cost = models.DecimalField("تكلفة المكوّن الجديد", **MONEY)
     # تقييم صريح لاستبدال الضمان — لا صفر صامت: صفر بلا تقييم مرفوض.
-    valuation_amount = models.DecimalField(
-        "قيمة التقييم (للضمان)", **MONEY, null=True, blank=True)
+    valuation_amount = models.DecimalField("قيمة التقييم (للضمان)", **MONEY, null=True, blank=True)
     is_warranty = models.BooleanField("استبدال ضمان", default=False)
-    purchase_source = models.CharField(
-        "مصدر الشراء", max_length=24, choices=PurchaseSource.choices)
+    purchase_source = models.CharField("مصدر الشراء", max_length=24, choices=PurchaseSource.choices)
     treasury_account = models.ForeignKey(
-        "treasury.TreasuryAccount", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="حساب الخزينة", related_name="asset_replacements",
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الخزينة",
+        related_name="asset_replacements",
     )
     supplier_invoice = models.ForeignKey(
-        "purchasing.PurchaseInvoice", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="فاتورة المورّد", related_name="asset_replacements",
+        "purchasing.PurchaseInvoice",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="فاتورة المورّد",
+        related_name="asset_replacements",
     )
     purchase_journal = models.ForeignKey(
-        "accounting.JournalEntry", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="قيد الشراء", related_name="asset_replacement_purchases",
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد الشراء",
+        related_name="asset_replacement_purchases",
     )
     retirement_journal = models.ForeignKey(
-        "accounting.JournalEntry", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="قيد تقاعد القديم", related_name="asset_replacement_retirements",
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد تقاعد القديم",
+        related_name="asset_replacement_retirements",
     )
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         verbose_name="أنشأه",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
@@ -510,8 +594,10 @@ class AssetReplacement(models.Model):
         ordering = ["-replacement_date", "-id"]
 
     def __str__(self):
-        return (f"استبدال {self.asset.code}: {self.old_component.code} ← "
-                f"{self.new_component.code} ({self.replacement_date})")
+        return (
+            f"استبدال {self.asset.code}: {self.old_component.code} ← "
+            f"{self.new_component.code} ({self.replacement_date})"
+        )
 
 
 class AssetProduction(models.Model):
@@ -523,11 +609,16 @@ class AssetProduction(models.Model):
     """
 
     asset = models.ForeignKey(
-        Asset, on_delete=models.PROTECT, verbose_name="الأصل",
+        Asset,
+        on_delete=models.PROTECT,
+        verbose_name="الأصل",
         related_name="productions",
     )
     component = models.ForeignKey(
-        AssetComponent, on_delete=models.PROTECT, null=True, blank=True,
+        AssetComponent,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         verbose_name="المكوّن (فارغ = الجزء الأساسي)",
         related_name="productions",
     )
@@ -535,7 +626,10 @@ class AssetProduction(models.Model):
     units = models.DecimalField("الوحدات المنتَجة", max_digits=14, decimal_places=3)
     notes = models.CharField("ملاحظات", max_length=300, blank=True)
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         verbose_name="سجّلها",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
@@ -545,8 +639,7 @@ class AssetProduction(models.Model):
         verbose_name_plural = "إنتاج الأصول"
         ordering = ["-production_date", "-id"]
         constraints = [
-            models.CheckConstraint(
-                condition=Q(units__gt=0), name="ck_asset_production_units_positive"),
+            models.CheckConstraint(condition=Q(units__gt=0), name="ck_asset_production_units_positive"),
         ]
 
     def __str__(self):
@@ -568,11 +661,16 @@ class AssetAdjustment(models.Model):
         REVALUATION = "REVALUATION", "إعادة تقييم"
 
     asset = models.ForeignKey(
-        Asset, on_delete=models.PROTECT, verbose_name="الأصل",
+        Asset,
+        on_delete=models.PROTECT,
+        verbose_name="الأصل",
         related_name="adjustments",
     )
     component = models.ForeignKey(
-        AssetComponent, on_delete=models.PROTECT, null=True, blank=True,
+        AssetComponent,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         verbose_name="المكوّن (فارغ = الأصل كله)",
         related_name="adjustments",
     )
@@ -580,15 +678,19 @@ class AssetAdjustment(models.Model):
     event_date = models.DateField("التاريخ")
     amount = models.DecimalField("المبلغ", **MONEY)
     # لإعادة التقييم: القيمة الدفترية الجديدة بعد التعديل.
-    new_book_value = models.DecimalField(
-        "القيمة الدفترية الجديدة", **MONEY, null=True, blank=True)
+    new_book_value = models.DecimalField("القيمة الدفترية الجديدة", **MONEY, null=True, blank=True)
     notes = models.TextField("ملاحظات", blank=True)
     journal_entry = models.ForeignKey(
-        "accounting.JournalEntry", on_delete=models.PROTECT,
-        verbose_name="القيد", related_name="asset_adjustments",
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        verbose_name="القيد",
+        related_name="asset_adjustments",
     )
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         verbose_name="سجّلها",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
@@ -610,15 +712,19 @@ class AssetCount(models.Model):
         COMPLETED = "COMPLETED", "مكتمل"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="asset_counts",
     )
     count_date = models.DateField("تاريخ الجرد")
-    status = models.CharField(
-        "الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         verbose_name="أنشأه",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
@@ -637,11 +743,15 @@ class AssetCountLine(models.Model):
     ولا يرحّل قيودًا؛ الأصل المفقود يُبلَّغ عنه ليقرر المحاسب استبعاده."""
 
     count = models.ForeignKey(
-        AssetCount, on_delete=models.CASCADE, verbose_name="الجرد",
+        AssetCount,
+        on_delete=models.CASCADE,
+        verbose_name="الجرد",
         related_name="lines",
     )
     asset = models.ForeignKey(
-        Asset, on_delete=models.PROTECT, verbose_name="الأصل",
+        Asset,
+        on_delete=models.PROTECT,
+        verbose_name="الأصل",
         related_name="count_lines",
     )
     found = models.BooleanField("موجود فعليًا", default=True)
@@ -672,30 +782,50 @@ class AssetMovement(models.Model):
         CANCELLED = "CANCELLED", "ملغى"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="asset_movements",
     )
     asset = models.ForeignKey(
-        Asset, on_delete=models.PROTECT, verbose_name="الأصل",
+        Asset,
+        on_delete=models.PROTECT,
+        verbose_name="الأصل",
         related_name="movements",
     )
     document_number = models.CharField("رقم المستند", max_length=32)
     movement_date = models.DateField("تاريخ النقل")
     from_branch = models.ForeignKey(
-        "core.Branch", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="الفرع المصدر", related_name="asset_movements_from",
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع المصدر",
+        related_name="asset_movements_from",
     )
     to_branch = models.ForeignKey(
-        "core.Branch", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="الفرع الوجهة", related_name="asset_movements_to",
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع الوجهة",
+        related_name="asset_movements_to",
     )
     from_employee = models.ForeignKey(
-        "hr.Employee", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="الموظف المصدر", related_name="asset_movements_from",
+        "hr.Employee",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الموظف المصدر",
+        related_name="asset_movements_from",
     )
     to_employee = models.ForeignKey(
-        "hr.Employee", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="الموظف الوجهة", related_name="asset_movements_to",
+        "hr.Employee",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الموظف الوجهة",
+        related_name="asset_movements_to",
     )
     from_custodian = models.CharField("الأمين المصدر", max_length=255, blank=True)
     to_custodian = models.CharField("الأمين الوجهة", max_length=255, blank=True)
@@ -703,10 +833,12 @@ class AssetMovement(models.Model):
     to_location = models.CharField("الموقع الوجهة", max_length=255, blank=True)
     reason = models.CharField("سبب النقل", max_length=300, blank=True)
     notes = models.TextField("ملاحظات", blank=True)
-    status = models.CharField(
-        "الحالة", max_length=12, choices=Status.choices, default=Status.OPEN)
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.OPEN)
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         verbose_name="أنشأه",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
@@ -719,9 +851,7 @@ class AssetMovement(models.Model):
         ordering = ["-movement_date", "-id"]
         constraints = [
             # نقل مفتوح واحد فقط لكل أصل في أي لحظة.
-            models.UniqueConstraint(
-                fields=["asset"], condition=Q(status="OPEN"),
-                name="uq_asset_one_open_movement"),
+            models.UniqueConstraint(fields=["asset"], condition=Q(status="OPEN"), name="uq_asset_one_open_movement"),
         ]
 
     def __str__(self):
@@ -756,21 +886,28 @@ class AssetPhysicalInventory(models.Model):
         COMPLETED = "COMPLETED", "مكتمل"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="asset_physical_inventories",
     )
     document_number = models.CharField("رقم الجرد", max_length=32)
     branch = models.ForeignKey(
-        "core.Branch", on_delete=models.CASCADE, null=True, blank=True,
+        "core.Branch",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
         verbose_name="الفرع (فارغ = كل الفروع)",
         related_name="asset_physical_inventories",
     )
     count_date = models.DateField("تاريخ الجرد")
-    status = models.CharField(
-        "الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         verbose_name="أنشأه",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
@@ -805,16 +942,23 @@ class AssetPhysicalInventoryLine(models.Model):
         MARK_MISSING = "MARK_MISSING", "تثبيت الفقدان"
 
     inventory = models.ForeignKey(
-        AssetPhysicalInventory, on_delete=models.CASCADE, verbose_name="الجرد",
+        AssetPhysicalInventory,
+        on_delete=models.CASCADE,
+        verbose_name="الجرد",
         related_name="lines",
     )
     asset = models.ForeignKey(
-        Asset, on_delete=models.PROTECT, verbose_name="الأصل",
+        Asset,
+        on_delete=models.PROTECT,
+        verbose_name="الأصل",
         related_name="physical_count_lines",
     )
     # المتوقع — لقطة من السجل لحظة إنشاء الجرد.
     expected_branch = models.ForeignKey(
-        "core.Branch", on_delete=models.PROTECT, null=True, blank=True,
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         verbose_name="الفرع المتوقع",
         related_name="asset_physical_lines_expected",
     )
@@ -822,28 +966,34 @@ class AssetPhysicalInventoryLine(models.Model):
     expected_custodian = models.CharField("الأمين المتوقع", max_length=255, blank=True)
     # المعدود فعليًا — يبدأ مساويًا للمتوقع ويعدَّل عند وجود فرق.
     counted_branch = models.ForeignKey(
-        "core.Branch", on_delete=models.PROTECT, null=True, blank=True,
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         verbose_name="الفرع المعدود",
         related_name="asset_physical_lines_counted",
     )
     counted_location = models.CharField("الموقع المعدود", max_length=255, blank=True)
     counted_custodian = models.CharField("الأمين المعدود", max_length=255, blank=True)
     found = models.BooleanField("موجود فعليًا", default=True)
-    result = models.CharField(
-        "النتيجة", max_length=12, choices=Result.choices,
-        default=Result.FOUND)
+    result = models.CharField("النتيجة", max_length=12, choices=Result.choices, default=Result.FOUND)
     resolved = models.BooleanField("سُوّي", default=False)
-    resolution = models.CharField(
-        "التسوية", max_length=16, choices=Resolution.choices,
-        default=Resolution.NONE)
+    resolution = models.CharField("التسوية", max_length=16, choices=Resolution.choices, default=Resolution.NONE)
     resolution_note = models.CharField("ملاحظة التسوية", max_length=300, blank=True)
     # النقل المنشأ عند تأكيد نقلٍ من الجرد.
     movement = models.ForeignKey(
-        AssetMovement, on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="نقل التسوية", related_name="physical_count_lines",
+        AssetMovement,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="نقل التسوية",
+        related_name="physical_count_lines",
     )
     resolved_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         verbose_name="سوّاه",
     )
     resolved_at = models.DateTimeField("تاريخ التسوية", null=True, blank=True)

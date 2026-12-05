@@ -18,6 +18,7 @@
 5. فاتورة المورّد للأصل FK عادية (عدة فواتير لأصل واحد) — انظر
    `purchasing.services.post_purchase_invoice`.
 """
+
 import calendar
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
@@ -32,9 +33,18 @@ from core.services import next_number
 from treasury.models import TreasuryAccount, TreasuryTransaction
 
 from .models import (
-    Asset, AssetAdjustment, AssetCategory, AssetComponent, AssetCount,
-    AssetCountLine, AssetDepreciation, AssetDisposal, AssetMovement,
-    AssetPhysicalInventory, AssetPhysicalInventoryLine, AssetProduction,
+    Asset,
+    AssetAdjustment,
+    AssetCategory,
+    AssetComponent,
+    AssetCount,
+    AssetCountLine,
+    AssetDepreciation,
+    AssetDisposal,
+    AssetMovement,
+    AssetPhysicalInventory,
+    AssetPhysicalInventoryLine,
+    AssetProduction,
     AssetReplacement,
 )
 
@@ -97,8 +107,7 @@ def _per_unit_rate(cost, salvage, total_units) -> Decimal:
     """قسط وحدة الإنتاج الواحدة = (التكلفة − التخريدية) / إجمالي الوحدات."""
     total_units = Decimal(str(total_units))
     if total_units <= 0:
-        raise ValueError(
-            "طريقة وحدات الإنتاج تحتاج إجمالي وحدات متوقعة أكبر من صفر.")
+        raise ValueError("طريقة وحدات الإنتاج تحتاج إجمالي وحدات متوقعة أكبر من صفر.")
     return (Decimal(str(cost)) - Decimal(str(salvage))) / total_units
 
 
@@ -107,7 +116,8 @@ def seed_asset_categories(company):
     created = []
     for code, name_ar in DEFAULT_CATEGORIES:
         category, was_created = AssetCategory.objects.get_or_create(
-            company=company, code=code, defaults={"name_ar": name_ar})
+            company=company, code=code, defaults={"name_ar": name_ar}
+        )
         if was_created:
             created.append(category)
     return created
@@ -155,9 +165,11 @@ def maybe_retire_empty_asset(asset: Asset) -> Asset:
     أصل استُبعدت كل مكوناته واحدًا واحدًا هو أصل متقاعد فعليًا؛ إبقاؤه
     نشطًا بتكلفة صفر يفسد السجل، فتُغلق حالته بتاريخ آخر استبعاد.
     """
-    if (asset.status == Asset.Status.ACTIVE and asset.base_cost == 0
-            and not asset.components.filter(
-                status=AssetComponent.Status.ACTIVE).exists()):
+    if (
+        asset.status == Asset.Status.ACTIVE
+        and asset.base_cost == 0
+        and not asset.components.filter(status=AssetComponent.Status.ACTIVE).exists()
+    ):
         last = asset.disposals.order_by("-disposal_date", "-id").first()
         asset.status = Asset.Status.DISPOSED
         asset.disposed_at = last.disposal_date if last else asset.disposed_at
@@ -168,8 +180,7 @@ def maybe_retire_empty_asset(asset: Asset) -> Asset:
 # ---------------------------------------------------------------- اقتناء
 def _treasury_account_or_raise(company, treasury_account_id):
     try:
-        account = TreasuryAccount.objects.get(
-            pk=treasury_account_id, company=company)
+        account = TreasuryAccount.objects.get(pk=treasury_account_id, company=company)
     except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
         raise ValueError("اختر حساب خزينة أو بنك موجودًا.") from None
     if not account.is_active:
@@ -198,10 +209,8 @@ def acquire_asset_cash(asset: Asset, treasury_account_id, user=None) -> Asset:
         entry_date=asset.acquisition_date,
         description=f"اقتناء الأصل {asset.code} — {asset.name_ar}",
         lines=[
-            {"account": asset.asset_account, "debit": asset.original_cost,
-             "credit": ZERO},
-            {"account": locked.account, "debit": ZERO,
-             "credit": asset.original_cost},
+            {"account": asset.asset_account, "debit": asset.original_cost, "credit": ZERO},
+            {"account": locked.account, "debit": ZERO, "credit": asset.original_cost},
         ],
         source_type="asset_acquisition",
         source_id=str(asset.pk),
@@ -223,18 +232,21 @@ def acquire_asset_cash(asset: Asset, treasury_account_id, user=None) -> Asset:
     asset.acquisition_source = Asset.AcquisitionSource.CASH
     asset.acquisition_journal = entry
     asset.acquisition_treasury_transaction = txn
-    asset.save(update_fields=["acquisition_source", "acquisition_journal",
-                              "acquisition_treasury_transaction"])
-    log_action(user=user, company=asset.company, action="post",
-               resource_type="asset", object_id=asset.pk,
-               label=f"{asset.code} — {asset.name_ar}",
-               details={"amount": str(asset.original_cost), "source": "cash"})
+    asset.save(update_fields=["acquisition_source", "acquisition_journal", "acquisition_treasury_transaction"])
+    log_action(
+        user=user,
+        company=asset.company,
+        action="post",
+        resource_type="asset",
+        object_id=asset.pk,
+        label=f"{asset.code} — {asset.name_ar}",
+        details={"amount": str(asset.original_cost), "source": "cash"},
+    )
     return asset
 
 
 @transaction.atomic
-def acquire_asset_via_invoice(asset: Asset, *, supplier, invoice_number=None,
-                              invoice_date=None, amount, user=None):
+def acquire_asset_via_invoice(asset: Asset, *, supplier, invoice_number=None, invoice_date=None, amount, user=None):
     """اقتناء عبر فاتورة مورّد: إنشاء فاتورة أصل وترحيلها.
 
     الترحيل (في purchasing) مدين حساب الأصل / دائن الموردين (2000)،
@@ -251,8 +263,7 @@ def acquire_asset_via_invoice(asset: Asset, *, supplier, invoice_number=None,
         raise ValueError("مبلغ فاتورة الأصل يجب أن يكون أكبر من صفر.")
     invoice_date = invoice_date or asset.acquisition_date
     if invoice_number:
-        if PurchaseInvoice.objects.filter(
-                company=asset.company, number=invoice_number).exists():
+        if PurchaseInvoice.objects.filter(company=asset.company, number=invoice_number).exists():
             raise ValueError(f"رقم الفاتورة {invoice_number} مستخدم من قبل.")
         number = invoice_number
     else:
@@ -271,11 +282,15 @@ def acquire_asset_via_invoice(asset: Asset, *, supplier, invoice_number=None,
         created_by=user,
     )
     post_purchase_invoice(invoice, user=user)
-    log_action(user=user, company=asset.company, action="post",
-               resource_type="asset", object_id=asset.pk,
-               label=f"{asset.code} — {asset.name_ar}",
-               details={"amount": str(amount), "source": "supplier_invoice",
-                        "invoice": number})
+    log_action(
+        user=user,
+        company=asset.company,
+        action="post",
+        resource_type="asset",
+        object_id=asset.pk,
+        label=f"{asset.code} — {asset.name_ar}",
+        details={"amount": str(amount), "source": "supplier_invoice", "invoice": number},
+    )
     return invoice
 
 
@@ -293,8 +308,7 @@ def unmark_asset_acquired_by_invoice(asset: Asset, entry):
     if asset.acquisition_journal_id != entry.pk:
         return
     if asset.depreciations.exists():
-        raise ValueError(
-            "لا يمكن عكس فاتورة اقتناء الأصل بعد ترحيل إهلاك عليه.")
+        raise ValueError("لا يمكن عكس فاتورة اقتناء الأصل بعد ترحيل إهلاك عليه.")
     asset.acquisition_source = Asset.AcquisitionSource.NONE
     asset.acquisition_journal = None
     asset.save(update_fields=["acquisition_source", "acquisition_journal"])
@@ -303,9 +317,15 @@ def unmark_asset_acquired_by_invoice(asset: Asset, entry):
 # ---------------------------------------------------------------- إهلاك
 def _last_depreciation_date(asset: Asset, component, up_to):
     """تاريخ آخر قسط مرحّل للوحدة حتى التاريخ المحدد (أو بداية الإهلاك − يوم)."""
-    last = AssetDepreciation.objects.filter(
-        asset=asset, component=component, period_date__lte=up_to,
-    ).order_by("-period_date", "-id").first()
+    last = (
+        AssetDepreciation.objects.filter(
+            asset=asset,
+            component=component,
+            period_date__lte=up_to,
+        )
+        .order_by("-period_date", "-id")
+        .first()
+    )
     if last:
         return last.period_date
     start = asset.depreciation_start_date
@@ -328,8 +348,7 @@ def _unit_due(asset: Asset, component, up_to):
         cost, salvage, life = asset.base_cost, asset.salvage_value, asset.useful_life_months
         start = asset.depreciation_start_date
     else:
-        cost, salvage, life = (component.original_cost, component.salvage_value,
-                               component.useful_life_months)
+        cost, salvage, life = (component.original_cost, component.salvage_value, component.useful_life_months)
         start = component.depreciation_start_date or asset.depreciation_start_date
     if up_to < start:
         return ZERO
@@ -354,20 +373,23 @@ def _unit_due(asset: Asset, component, up_to):
     book_value = Decimal(str(cost)) - accumulated
     cursor = last_date + timedelta(days=1)
     while cursor <= up_to:
-        month_end = date(cursor.year, cursor.month,
-                         calendar.monthrange(cursor.year, cursor.month)[1])
+        month_end = date(cursor.year, cursor.month, calendar.monthrange(cursor.year, cursor.month)[1])
         seg_end = min(month_end, up_to)
         days_in_month = calendar.monthrange(cursor.year, cursor.month)[1]
         days = (seg_end - cursor).days + 1
         if method == Asset.Method.UNITS_OF_PRODUCTION:
-            units = AssetProduction.objects.filter(
-                asset=asset, component=component,
-                production_date__gte=cursor, production_date__lte=seg_end,
-            ).aggregate(total=Sum("units"))["total"] or ZERO
+            units = (
+                AssetProduction.objects.filter(
+                    asset=asset,
+                    component=component,
+                    production_date__gte=cursor,
+                    production_date__lte=seg_end,
+                ).aggregate(total=Sum("units"))["total"]
+                or ZERO
+            )
             total += per_unit * Decimal(str(units))
         elif method == Asset.Method.DECLINING_BALANCE:
-            charge = (book_value * rate / Decimal(life)
-                      * Decimal(days) / Decimal(days_in_month))
+            charge = book_value * rate / Decimal(life) * Decimal(days) / Decimal(days_in_month)
             total += charge
             book_value -= charge
         else:
@@ -376,8 +398,7 @@ def _unit_due(asset: Asset, component, up_to):
     return min(_q(total), remaining)
 
 
-def _post_depreciation(asset: Asset, items, entry_date, description, user,
-                       *, is_partial):
+def _post_depreciation(asset: Asset, items, entry_date, description, user, *, is_partial):
     """ترحيل قيد إهلاك مجمّع لوحدة/وحدات + إنشاء سطور الإهلاك.
 
     items: قائمة (component أو None، المبلغ، period_date).
@@ -390,10 +411,8 @@ def _post_depreciation(asset: Asset, items, entry_date, description, user,
         entry_date=entry_date,
         description=description,
         lines=[
-            {"account": asset.depreciation_expense_account, "debit": total,
-             "credit": ZERO},
-            {"account": asset.accumulated_depreciation_account, "debit": ZERO,
-             "credit": total},
+            {"account": asset.depreciation_expense_account, "debit": total, "credit": ZERO},
+            {"account": asset.accumulated_depreciation_account, "debit": ZERO, "credit": total},
         ],
         source_type="asset_depreciation",
         source_id=str(asset.pk),
@@ -401,20 +420,28 @@ def _post_depreciation(asset: Asset, items, entry_date, description, user,
     )
     for component, amount, period_date in items:
         AssetDepreciation.objects.create(
-            asset=asset, component=component, period_date=period_date,
-            amount=amount, is_partial=is_partial, journal_entry=entry)
-    log_action(user=user, company=asset.company, action="post",
-               resource_type="asset", object_id=asset.pk,
-               label=f"{asset.code} — {asset.name_ar} (إهلاك)",
-               details={"amount": str(total), "description": description})
+            asset=asset,
+            component=component,
+            period_date=period_date,
+            amount=amount,
+            is_partial=is_partial,
+            journal_entry=entry,
+        )
+    log_action(
+        user=user,
+        company=asset.company,
+        action="post",
+        resource_type="asset",
+        object_id=asset.pk,
+        label=f"{asset.code} — {asset.name_ar} (إهلاك)",
+        details={"amount": str(total), "description": description},
+    )
     return entry, total
 
 
 def _check_no_later_depreciation(asset: Asset, component, up_to):
-    if AssetDepreciation.objects.filter(
-            asset=asset, component=component, period_date__gt=up_to).exists():
-        raise ValueError(
-            "توجد أقساط إهلاك بتاريخ لاحق؛ لا يمكن احتساب إهلاك بتاريخ أسبق.")
+    if AssetDepreciation.objects.filter(asset=asset, component=component, period_date__gt=up_to).exists():
+        raise ValueError("توجد أقساط إهلاك بتاريخ لاحق؛ لا يمكن احتساب إهلاك بتاريخ أسبق.")
 
 
 @transaction.atomic
@@ -450,8 +477,8 @@ def post_partial_depreciation(asset: Asset, up_to_date, user=None, component=Non
     if not items:
         return None, ZERO
     return _post_depreciation(
-        asset, items, up_to_date,
-        f"إهلاك جزئي حتى {up_to_date} — {asset.name_ar}", user, is_partial=True)
+        asset, items, up_to_date, f"إهلاك جزئي حتى {up_to_date} — {asset.name_ar}", user, is_partial=True
+    )
 
 
 @transaction.atomic
@@ -466,7 +493,8 @@ def run_monthly_depreciation(company, year, month, user=None):
         raise ValueError("الشهر يجب أن يكون بين 1 و 12.")
     month_end = date(year, month, calendar.monthrange(year, month)[1])
     assets = Asset.objects.filter(
-        company=company, status=Asset.Status.ACTIVE,
+        company=company,
+        status=Asset.Status.ACTIVE,
         acquisition_journal__isnull=False,
         depreciation_start_date__lte=month_end,
     ).order_by("code")
@@ -482,9 +510,12 @@ def run_monthly_depreciation(company, year, month, user=None):
                         continue
                     # قسط كامل مرحّل لهذه الوحدة في هذا الشهر؟ تُتخطّى.
                     if AssetDepreciation.objects.filter(
-                            asset=locked, component=component, is_partial=False,
-                            period_date__year=year,
-                            period_date__month=month).exists():
+                        asset=locked,
+                        component=component,
+                        is_partial=False,
+                        period_date__year=year,
+                        period_date__month=month,
+                    ).exists():
                         continue
                     amount = _unit_due(locked, component, month_end)
                     if amount > 0:
@@ -493,67 +524,102 @@ def run_monthly_depreciation(company, year, month, user=None):
                     skipped.append({"asset": locked.code, "reason": "لا قسط مستحق"})
                     continue
                 entry, amount = _post_depreciation(
-                    locked, items, month_end,
+                    locked,
+                    items,
+                    month_end,
                     f"إهلاك الأصل {locked.name_ar} — {year}-{month:02d}",
-                    user, is_partial=False)
-                posted.append({"asset": locked.code, "amount": str(amount),
-                               "journal": entry.number if entry else None})
+                    user,
+                    is_partial=False,
+                )
+                posted.append({"asset": locked.code, "amount": str(amount), "journal": entry.number if entry else None})
                 total_amount += amount
         except ValueError as exc:
             errors.append({"asset": asset.code, "error": str(exc)})
     return {
-        "year": year, "month": month, "period_end": str(month_end),
-        "assets_posted": len(posted), "assets_skipped": len(skipped),
+        "year": year,
+        "month": month,
+        "period_end": str(month_end),
+        "assets_posted": len(posted),
+        "assets_skipped": len(skipped),
         "total_amount": str(total_amount),
-        "posted": posted, "skipped": skipped, "errors": errors,
+        "posted": posted,
+        "skipped": skipped,
+        "errors": errors,
     }
 
 
 # ---------------------------------------------------------------- استبعاد
-def _disposal_journal(asset: Asset, *, event_date, proceeds, treasury_account,
-                      accumulated, cost, gain, loss, user, label):
+def _disposal_journal(
+    asset: Asset, *, event_date, proceeds, treasury_account, accumulated, cost, gain, loss, user, label
+):
     """قيد الاستبعاد: مدين النقدية (إن وُجدت) + مدين مجمع الإهلاك +
     مدين خسارة الاستبعاد (أو دائن ربحها) / دائن تكلفة الأصل."""
     lines = []
     if proceeds > 0:
-        lines.append({"account": treasury_account.account, "debit": proceeds,
-                      "credit": ZERO, "description": f"متحصلات {label}"})
+        lines.append(
+            {"account": treasury_account.account, "debit": proceeds, "credit": ZERO, "description": f"متحصلات {label}"}
+        )
     if accumulated > 0:
-        lines.append({"account": asset.accumulated_depreciation_account,
-                      "debit": accumulated, "credit": ZERO,
-                      "description": f"إقفال مجمع إهلاك {label}"})
+        lines.append(
+            {
+                "account": asset.accumulated_depreciation_account,
+                "debit": accumulated,
+                "credit": ZERO,
+                "description": f"إقفال مجمع إهلاك {label}",
+            }
+        )
     if loss > 0:
-        lines.append({"account": asset.disposal_loss_account, "debit": loss,
-                      "credit": ZERO, "description": f"خسارة استبعاد {label}"})
-    lines.append({"account": asset.asset_account, "debit": ZERO, "credit": cost,
-                  "description": f"استبعاد تكلفة {label}"})
+        lines.append(
+            {
+                "account": asset.disposal_loss_account,
+                "debit": loss,
+                "credit": ZERO,
+                "description": f"خسارة استبعاد {label}",
+            }
+        )
+    lines.append(
+        {"account": asset.asset_account, "debit": ZERO, "credit": cost, "description": f"استبعاد تكلفة {label}"}
+    )
     if gain > 0:
-        lines.append({"account": asset.disposal_gain_account, "debit": ZERO,
-                      "credit": gain, "description": f"ربح استبعاد {label}"})
+        lines.append(
+            {
+                "account": asset.disposal_gain_account,
+                "debit": ZERO,
+                "credit": gain,
+                "description": f"ربح استبعاد {label}",
+            }
+        )
     return post_journal(
-        company=asset.company, entry_date=event_date,
+        company=asset.company,
+        entry_date=event_date,
         description=f"استبعاد {label}",
-        lines=lines, source_type="asset_disposal", source_id=str(asset.pk),
-        created_by=user)
+        lines=lines,
+        source_type="asset_disposal",
+        source_id=str(asset.pk),
+        created_by=user,
+    )
 
 
-def _record_treasury_receipt(asset: Asset, treasury_account, amount, event_date,
-                             description, entry, user):
+def _record_treasury_receipt(asset: Asset, treasury_account, amount, event_date, description, entry, user):
     locked = TreasuryAccount.objects.select_for_update().get(pk=treasury_account.pk)
     txn = TreasuryTransaction.objects.create(
-        company=asset.company, treasury_account=locked,
-        kind=TreasuryTransaction.Kind.RECEIPT, amount=amount,
-        transaction_date=event_date, description=description,
-        counterpart_account=asset.asset_account, journal_entry=entry,
-        created_by=user)
+        company=asset.company,
+        treasury_account=locked,
+        kind=TreasuryTransaction.Kind.RECEIPT,
+        amount=amount,
+        transaction_date=event_date,
+        description=description,
+        counterpart_account=asset.asset_account,
+        journal_entry=entry,
+        created_by=user,
+    )
     locked.current_balance += amount
     locked.save(update_fields=["current_balance"])
     return txn
 
 
 @transaction.atomic
-def dispose_asset(asset: Asset, disposal_date, proceeds, treasury_account_id=None,
-                  user=None) -> AssetDisposal:
+def dispose_asset(asset: Asset, disposal_date, proceeds, treasury_account_id=None, user=None) -> AssetDisposal:
     """استبعاد الأصل كله: قسط جزئي حتى التاريخ أولًا (دائمًا إن استحق)،
     ثم قيد الاستبعاد بربح/خسارة، ثم إغلاق الأصل ومكوناته."""
     asset = Asset.objects.select_for_update().get(pk=asset.pk)
@@ -569,8 +635,7 @@ def dispose_asset(asset: Asset, disposal_date, proceeds, treasury_account_id=Non
         _check_no_later_depreciation(asset, component, disposal_date)
     treasury_account = None
     if proceeds > 0:
-        treasury_account = _treasury_account_or_raise(
-            asset.company, treasury_account_id)
+        treasury_account = _treasury_account_or_raise(asset.company, treasury_account_id)
     # القسط الجزئي حتى تاريخ الاستبعاد — حتى لو رُحّل قسط الشهر نفسه.
     post_partial_depreciation(asset, disposal_date, user=user)
     accumulated = asset.accumulated_depreciation
@@ -579,38 +644,58 @@ def dispose_asset(asset: Asset, disposal_date, proceeds, treasury_account_id=Non
     gain = max(ZERO, proceeds - nbv)
     loss = max(ZERO, nbv - proceeds)
     entry = _disposal_journal(
-        asset, event_date=disposal_date, proceeds=proceeds,
-        treasury_account=treasury_account, accumulated=accumulated,
-        cost=asset.original_cost, gain=gain, loss=loss, user=user,
-        label=f"الأصل {asset.name_ar}")
+        asset,
+        event_date=disposal_date,
+        proceeds=proceeds,
+        treasury_account=treasury_account,
+        accumulated=accumulated,
+        cost=asset.original_cost,
+        gain=gain,
+        loss=loss,
+        user=user,
+        label=f"الأصل {asset.name_ar}",
+    )
     if proceeds > 0:
         _record_treasury_receipt(
-            asset, treasury_account, proceeds, disposal_date,
-            f"متحصلات استبعاد الأصل: {asset.name_ar}", entry, user)
+            asset, treasury_account, proceeds, disposal_date, f"متحصلات استبعاد الأصل: {asset.name_ar}", entry, user
+        )
     disposal = AssetDisposal.objects.create(
-        asset=asset, component=None, disposal_date=disposal_date,
-        proceeds=proceeds, treasury_account=treasury_account,
-        accumulated_depreciation=accumulated, net_book_value=nbv,
-        gain=gain, loss=loss, journal_entry=entry, created_by=user)
+        asset=asset,
+        component=None,
+        disposal_date=disposal_date,
+        proceeds=proceeds,
+        treasury_account=treasury_account,
+        accumulated_depreciation=accumulated,
+        net_book_value=nbv,
+        gain=gain,
+        loss=loss,
+        journal_entry=entry,
+        created_by=user,
+    )
     asset.components.filter(status=AssetComponent.Status.ACTIVE).update(
-        status=AssetComponent.Status.DISPOSED, disposed_at=disposal_date)
+        status=AssetComponent.Status.DISPOSED, disposed_at=disposal_date
+    )
     asset.status = Asset.Status.DISPOSED
     asset.disposed_at = disposal_date
     asset.disposal_proceeds = proceeds
     asset.disposal_journal = entry
-    asset.save(update_fields=["status", "disposed_at", "disposal_proceeds",
-                              "disposal_journal"])
-    log_action(user=user, company=asset.company, action="post",
-               resource_type="asset", object_id=asset.pk,
-               label=f"{asset.code} — {asset.name_ar} (استبعاد)",
-               details={"proceeds": str(proceeds), "gain": str(gain),
-                        "loss": str(loss)})
+    asset.save(update_fields=["status", "disposed_at", "disposal_proceeds", "disposal_journal"])
+    log_action(
+        user=user,
+        company=asset.company,
+        action="post",
+        resource_type="asset",
+        object_id=asset.pk,
+        label=f"{asset.code} — {asset.name_ar} (استبعاد)",
+        details={"proceeds": str(proceeds), "gain": str(gain), "loss": str(loss)},
+    )
     return disposal
 
 
 @transaction.atomic
-def dispose_component(asset: Asset, component: AssetComponent, disposal_date,
-                      proceeds, treasury_account_id=None, user=None) -> AssetDisposal:
+def dispose_component(
+    asset: Asset, component: AssetComponent, disposal_date, proceeds, treasury_account_id=None, user=None
+) -> AssetDisposal:
     """استبعاد مكوّن واحد: جزئيه حتى التاريخ أولًا، ثم قيد تقاعد المكوّن
     (مجمعه + ربح/خسارة مقابل تكلفته)، ثم تحديث تكلفة الأصل الإجمالية."""
     asset = Asset.objects.select_for_update().get(pk=asset.pk)
@@ -631,29 +716,48 @@ def dispose_component(asset: Asset, component: AssetComponent, disposal_date,
     _check_no_later_depreciation(asset, component, disposal_date)
     treasury_account = None
     if proceeds > 0:
-        treasury_account = _treasury_account_or_raise(
-            asset.company, treasury_account_id)
+        treasury_account = _treasury_account_or_raise(asset.company, treasury_account_id)
     post_partial_depreciation(asset, disposal_date, user=user, component=component)
     accumulated = component.accumulated_depreciation
-    accumulated = min(accumulated, max(
-        ZERO, component.original_cost - component.salvage_value))
+    accumulated = min(accumulated, max(ZERO, component.original_cost - component.salvage_value))
     nbv = component.original_cost - accumulated
     gain = max(ZERO, proceeds - nbv)
     loss = max(ZERO, nbv - proceeds)
     entry = _disposal_journal(
-        asset, event_date=disposal_date, proceeds=proceeds,
-        treasury_account=treasury_account, accumulated=accumulated,
-        cost=component.original_cost, gain=gain, loss=loss, user=user,
-        label=f"المكوّن {component.name_ar} من الأصل {asset.name_ar}")
+        asset,
+        event_date=disposal_date,
+        proceeds=proceeds,
+        treasury_account=treasury_account,
+        accumulated=accumulated,
+        cost=component.original_cost,
+        gain=gain,
+        loss=loss,
+        user=user,
+        label=f"المكوّن {component.name_ar} من الأصل {asset.name_ar}",
+    )
     if proceeds > 0:
         _record_treasury_receipt(
-            asset, treasury_account, proceeds, disposal_date,
-            f"متحصلات استبعاد المكوّن: {component.name_ar}", entry, user)
+            asset,
+            treasury_account,
+            proceeds,
+            disposal_date,
+            f"متحصلات استبعاد المكوّن: {component.name_ar}",
+            entry,
+            user,
+        )
     disposal = AssetDisposal.objects.create(
-        asset=asset, component=component, disposal_date=disposal_date,
-        proceeds=proceeds, treasury_account=treasury_account,
-        accumulated_depreciation=accumulated, net_book_value=nbv,
-        gain=gain, loss=loss, journal_entry=entry, created_by=user)
+        asset=asset,
+        component=component,
+        disposal_date=disposal_date,
+        proceeds=proceeds,
+        treasury_account=treasury_account,
+        accumulated_depreciation=accumulated,
+        net_book_value=nbv,
+        gain=gain,
+        loss=loss,
+        journal_entry=entry,
+        created_by=user,
+    )
     component.status = AssetComponent.Status.DISPOSED
     component.disposed_at = disposal_date
     component.save(update_fields=["status", "disposed_at"])
@@ -664,12 +768,24 @@ def dispose_component(asset: Asset, component: AssetComponent, disposal_date,
 
 # ---------------------------------------------------------------- استبدال
 @transaction.atomic
-def replace_component(asset: Asset, old_component: AssetComponent, *,
-                      replacement_date, new_code, new_name, new_cost,
-                      new_life_months, new_salvage=ZERO,
-                      purchase_source, treasury_account_id=None, supplier=None,
-                      invoice_number=None, warranty=False, valuation_amount=None,
-                      user=None) -> AssetReplacement:
+def replace_component(
+    asset: Asset,
+    old_component: AssetComponent,
+    *,
+    replacement_date,
+    new_code,
+    new_name,
+    new_cost,
+    new_life_months,
+    new_salvage=ZERO,
+    purchase_source,
+    treasury_account_id=None,
+    supplier=None,
+    invoice_number=None,
+    warranty=False,
+    valuation_amount=None,
+    user=None,
+) -> AssetReplacement:
     """استبدال مكوّن بآخر جديد مع ترحيل رجل الشراء دائمًا:
 
     1. القسط الجزئي للمكوّن القديم حتى تاريخ الاستبدال.
@@ -698,9 +814,7 @@ def replace_component(asset: Asset, old_component: AssetComponent, *,
         raise ValueError("عمر المكوّن الجديد يجب أن يكون أكبر من صفر.")
     if warranty:
         if valuation_amount is None or Decimal(str(valuation_amount)) <= 0:
-            raise ValueError(
-                "استبدال الضمان يحتاج قيمة تقييم صريحة أكبر من صفر — "
-                "لا يُسجَّل بصفر صامت.")
+            raise ValueError("استبدال الضمان يحتاج قيمة تقييم صريحة أكبر من صفر — لا يُسجَّل بصفر صامت.")
         new_cost = Decimal(str(valuation_amount))
     else:
         new_cost = Decimal(str(new_cost))
@@ -716,8 +830,7 @@ def replace_component(asset: Asset, old_component: AssetComponent, *,
     # 1) جزئي القديم حتى تاريخ الاستبدال.
     post_partial_depreciation(asset, replacement_date, user=user, component=old)
     old_accumulated = old.accumulated_depreciation
-    old_accumulated = min(old_accumulated, max(
-        ZERO, old.original_cost - old.salvage_value))
+    old_accumulated = min(old_accumulated, max(ZERO, old.original_cost - old.salvage_value))
     old_nbv = old.original_cost - old_accumulated
 
     # 2) رجل الشراء.
@@ -725,28 +838,33 @@ def replace_component(asset: Asset, old_component: AssetComponent, *,
     supplier_invoice = None
     treasury_account = None
     if purchase_source == AssetReplacement.PurchaseSource.CASH:
-        treasury_account = _treasury_account_or_raise(
-            asset.company, treasury_account_id)
-        locked = TreasuryAccount.objects.select_for_update().get(
-            pk=treasury_account.pk)
+        treasury_account = _treasury_account_or_raise(asset.company, treasury_account_id)
+        locked = TreasuryAccount.objects.select_for_update().get(pk=treasury_account.pk)
         if locked.current_balance < new_cost:
             raise ValueError("رصيد الخزينة لا يكفي لشراء المكوّن الجديد.")
         purchase_journal = post_journal(
-            company=asset.company, entry_date=replacement_date,
+            company=asset.company,
+            entry_date=replacement_date,
             description=f"شراء مكوّن بديل {new_name} للأصل {asset.name_ar}",
             lines=[
                 {"account": asset.asset_account, "debit": new_cost, "credit": ZERO},
                 {"account": locked.account, "debit": ZERO, "credit": new_cost},
             ],
-            source_type="asset_replacement_purchase", source_id=str(asset.pk),
-            created_by=user)
+            source_type="asset_replacement_purchase",
+            source_id=str(asset.pk),
+            created_by=user,
+        )
         TreasuryTransaction.objects.create(
-            company=asset.company, treasury_account=locked,
-            kind=TreasuryTransaction.Kind.PAYMENT, amount=new_cost,
+            company=asset.company,
+            treasury_account=locked,
+            kind=TreasuryTransaction.Kind.PAYMENT,
+            amount=new_cost,
             transaction_date=replacement_date,
             description=f"شراء مكوّن بديل: {new_name}",
             counterpart_account=asset.asset_account,
-            journal_entry=purchase_journal, created_by=user)
+            journal_entry=purchase_journal,
+            created_by=user,
+        )
         locked.current_balance -= new_cost
         locked.save(update_fields=["current_balance"])
     elif purchase_source == AssetReplacement.PurchaseSource.SUPPLIER_INVOICE:
@@ -756,76 +874,109 @@ def replace_component(asset: Asset, old_component: AssetComponent, *,
         if supplier is None:
             raise ValueError("استبدال بفاتورة مورّد يحتاج مورّدًا.")
         if invoice_number:
-            if PurchaseInvoice.objects.filter(
-                    company=asset.company, number=invoice_number).exists():
+            if PurchaseInvoice.objects.filter(company=asset.company, number=invoice_number).exists():
                 raise ValueError(f"رقم الفاتورة {invoice_number} مستخدم من قبل.")
             number = invoice_number
         else:
-            number = next_number(
-                asset.company, "purchase_invoice_counter", "PI")
+            number = next_number(asset.company, "purchase_invoice_counter", "PI")
         supplier_invoice = PurchaseInvoice.objects.create(
-            company=asset.company, branch=asset.branch, supplier=supplier,
-            number=number, invoice_date=replacement_date,
-            subtotal=new_cost, tax_total=ZERO, total=new_cost, asset=asset,
+            company=asset.company,
+            branch=asset.branch,
+            supplier=supplier,
+            number=number,
+            invoice_date=replacement_date,
+            subtotal=new_cost,
+            tax_total=ZERO,
+            total=new_cost,
+            asset=asset,
             notes=f"فاتورة مكوّن بديل {new_name} للأصل {asset.code}",
-            created_by=user)
+            created_by=user,
+        )
         post_purchase_invoice(supplier_invoice, user=user)
         purchase_journal = supplier_invoice.journal_entry
     else:  # WARRANTY — بلا مقابل نقدي، بالقيمة المقيَّمة صراحةً.
         purchase_journal = post_journal(
-            company=asset.company, entry_date=replacement_date,
+            company=asset.company,
+            entry_date=replacement_date,
             description=f"استبدال ضمان للمكوّن {new_name} — الأصل {asset.name_ar}",
             lines=[
                 {"account": asset.asset_account, "debit": new_cost, "credit": ZERO},
-                {"account": get_account(asset.company, ACCT_OTHER_REVENUE),
-                 "debit": ZERO, "credit": new_cost},
+                {"account": get_account(asset.company, ACCT_OTHER_REVENUE), "debit": ZERO, "credit": new_cost},
             ],
-            source_type="asset_replacement_warranty", source_id=str(asset.pk),
-            created_by=user)
+            source_type="asset_replacement_warranty",
+            source_id=str(asset.pk),
+            created_by=user,
+        )
 
     # 3) رجل تقاعد القديم: مجمعه + خسارته (قيمته الدفترية) / تكلفته.
     retirement_lines = []
     if old_accumulated > 0:
         retirement_lines.append(
-            {"account": asset.accumulated_depreciation_account,
-             "debit": old_accumulated, "credit": ZERO,
-             "description": f"إقفال مجمع إهلاك {old.name_ar}"})
+            {
+                "account": asset.accumulated_depreciation_account,
+                "debit": old_accumulated,
+                "credit": ZERO,
+                "description": f"إقفال مجمع إهلاك {old.name_ar}",
+            }
+        )
     if old_nbv > 0:
         retirement_lines.append(
-            {"account": asset.disposal_loss_account, "debit": old_nbv,
-             "credit": ZERO, "description": f"خسارة تقاعد {old.name_ar}"})
+            {
+                "account": asset.disposal_loss_account,
+                "debit": old_nbv,
+                "credit": ZERO,
+                "description": f"خسارة تقاعد {old.name_ar}",
+            }
+        )
     retirement_lines.append(
-        {"account": asset.asset_account, "debit": ZERO,
-         "credit": old.original_cost,
-         "description": f"تقاعد تكلفة {old.name_ar}"})
+        {
+            "account": asset.asset_account,
+            "debit": ZERO,
+            "credit": old.original_cost,
+            "description": f"تقاعد تكلفة {old.name_ar}",
+        }
+    )
     retirement_journal = post_journal(
-        company=asset.company, entry_date=replacement_date,
+        company=asset.company,
+        entry_date=replacement_date,
         description=f"تقاعد المكوّن {old.name_ar} من الأصل {asset.name_ar}",
         lines=retirement_lines,
-        source_type="asset_replacement_retirement", source_id=str(asset.pk),
-        created_by=user)
+        source_type="asset_replacement_retirement",
+        source_id=str(asset.pk),
+        created_by=user,
+    )
 
     # 4) تبديل المكونات ومزامنة تكلفة الأصل.
     new_component = AssetComponent.objects.create(
-        asset=asset, code=new_code, name_ar=new_name,
-        original_cost=new_cost, salvage_value=new_salvage,
+        asset=asset,
+        code=new_code,
+        name_ar=new_name,
+        original_cost=new_cost,
+        salvage_value=new_salvage,
         useful_life_months=new_life_months,
         depreciation_start_date=replacement_date,
-        status=AssetComponent.Status.ACTIVE)
+        status=AssetComponent.Status.ACTIVE,
+    )
     old.status = AssetComponent.Status.REPLACED
     old.disposed_at = replacement_date
     old.save(update_fields=["status", "disposed_at"])
     sync_asset_cost(asset)
     asset.check_cost_consistent()
     replacement = AssetReplacement.objects.create(
-        asset=asset, old_component=old, new_component=new_component,
-        replacement_date=replacement_date, new_cost=new_cost,
-        valuation_amount=(Decimal(str(valuation_amount))
-                          if valuation_amount is not None else None),
-        is_warranty=warranty, purchase_source=purchase_source,
-        treasury_account=treasury_account, supplier_invoice=supplier_invoice,
+        asset=asset,
+        old_component=old,
+        new_component=new_component,
+        replacement_date=replacement_date,
+        new_cost=new_cost,
+        valuation_amount=(Decimal(str(valuation_amount)) if valuation_amount is not None else None),
+        is_warranty=warranty,
+        purchase_source=purchase_source,
+        treasury_account=treasury_account,
+        supplier_invoice=supplier_invoice,
         purchase_journal=purchase_journal,
-        retirement_journal=retirement_journal, created_by=user)
+        retirement_journal=retirement_journal,
+        created_by=user,
+    )
     return replacement
 
 
@@ -842,8 +993,7 @@ def depreciation_schedule(asset: Asset, as_of=None):
     """
     as_of = as_of or date.today()
     units_out = []
-    totals = {"cost": ZERO, "accumulated": ZERO, "net_book_value": ZERO,
-              "monthly": ZERO}
+    totals = {"cost": ZERO, "accumulated": ZERO, "net_book_value": ZERO, "monthly": ZERO}
     for component, cost, salvage, life, start in asset.units():
         accumulated = asset.accumulated_for_unit(component)
         remaining = max(ZERO, cost - salvage - accumulated)
@@ -866,31 +1016,28 @@ def depreciation_schedule(asset: Asset, as_of=None):
             left = remaining
             book_value = Decimal(str(cost)) - accumulated
             while left > 0 and len(projection) <= life + 1:
-                month_end = date(cursor.year, cursor.month,
-                                 calendar.monthrange(cursor.year, cursor.month)[1])
+                month_end = date(cursor.year, cursor.month, calendar.monthrange(cursor.year, cursor.month)[1])
                 seg_end = month_end
                 days_in_month = calendar.monthrange(cursor.year, cursor.month)[1]
                 days = (seg_end - cursor).days + 1
                 if method == Asset.Method.DECLINING_BALANCE:
-                    amount = min(_q(book_value * rate / Decimal(life)
-                                    * Decimal(days) / Decimal(days_in_month)),
-                                 left)
+                    amount = min(_q(book_value * rate / Decimal(life) * Decimal(days) / Decimal(days_in_month)), left)
                     book_value -= amount
                 else:
-                    amount = min(_q(monthly * Decimal(days) / Decimal(days_in_month)),
-                                 left)
+                    amount = min(_q(monthly * Decimal(days) / Decimal(days_in_month)), left)
                 if amount <= 0:
                     break
-                projection.append({"period": f"{cursor.year}-{cursor.month:02d}",
-                                   "amount": str(amount)})
+                projection.append({"period": f"{cursor.year}-{cursor.month:02d}", "amount": str(amount)})
                 left -= amount
                 cursor = seg_end + timedelta(days=1)
         unit = {
             "component": component.id if component else None,
             "component_code": component.code if component else None,
             "component_name": component.name_ar if component else "الجزء الأساسي",
-            "cost": str(cost), "salvage_value": str(salvage),
-            "useful_life_months": life, "monthly_amount": str(monthly),
+            "cost": str(cost),
+            "salvage_value": str(salvage),
+            "useful_life_months": life,
+            "monthly_amount": str(monthly),
             "accumulated": str(accumulated),
             "remaining_depreciable": str(remaining),
             "net_book_value": str(cost - accumulated),
@@ -902,8 +1049,10 @@ def depreciation_schedule(asset: Asset, as_of=None):
         totals["net_book_value"] += cost - accumulated
         totals["monthly"] += monthly
     return {
-        "asset": asset.code, "asset_name": asset.name_ar,
-        "status": asset.status, "as_of": str(as_of),
+        "asset": asset.code,
+        "asset_name": asset.name_ar,
+        "status": asset.status,
+        "as_of": str(as_of),
         "depreciation_method": asset.depreciation_method,
         "units": units_out,
         "totals": {k: str(v) for k, v in totals.items()},
@@ -914,19 +1063,28 @@ def register_report(company):
     """تقرير السجل: كل أصل بتكلفته ومجمعه وقيمته الدفترية + الإجماليات."""
     rows = []
     totals = {"cost": ZERO, "accumulated": ZERO, "net_book_value": ZERO}
-    for asset in Asset.objects.filter(company=company).select_related(
-            "category", "branch").prefetch_related("components", "depreciations"):
+    for asset in (
+        Asset.objects.filter(company=company)
+        .select_related("category", "branch")
+        .prefetch_related("components", "depreciations")
+    ):
         accumulated = asset.accumulated_depreciation
         nbv = asset.original_cost - accumulated
-        rows.append({
-            "id": asset.id, "code": asset.code, "name": asset.name_ar,
-            "category": asset.category.name_ar, "branch": asset.branch.name,
-            "acquisition_date": str(asset.acquisition_date),
-            "original_cost": str(asset.original_cost),
-            "accumulated": str(accumulated), "net_book_value": str(nbv),
-            "status": asset.status,
-            "is_acquired": asset.is_acquired,
-        })
+        rows.append(
+            {
+                "id": asset.id,
+                "code": asset.code,
+                "name": asset.name_ar,
+                "category": asset.category.name_ar,
+                "branch": asset.branch.name,
+                "acquisition_date": str(asset.acquisition_date),
+                "original_cost": str(asset.original_cost),
+                "accumulated": str(accumulated),
+                "net_book_value": str(nbv),
+                "status": asset.status,
+                "is_acquired": asset.is_acquired,
+            }
+        )
         totals["cost"] += asset.original_cost
         totals["accumulated"] += accumulated
         totals["net_book_value"] += nbv
@@ -938,14 +1096,12 @@ ACCT_REVALUATION_SURPLUS = "3210"
 
 # ------------------------------------------------------- إنتاج (وحدات الإنتاج)
 @transaction.atomic
-def record_production(asset: Asset, units, production_date, user=None,
-                      component=None, notes="") -> AssetProduction:
+def record_production(asset: Asset, units, production_date, user=None, component=None, notes="") -> AssetProduction:
     """تسجيل إنتاج فعلي لوحدة بطريقة وحدات الإنتاج (بلا قيد — الإهلاك
     الشهري يجمع إنتاج الشهر ويرحّل قسطه)."""
     asset = Asset.objects.select_for_update().get(pk=asset.pk)
     if asset.depreciation_method != Asset.Method.UNITS_OF_PRODUCTION:
-        raise ValueError(
-            "تسجيل الإنتاج مخصص لأصول طريقة وحدات الإنتاج فقط.")
+        raise ValueError("تسجيل الإنتاج مخصص لأصول طريقة وحدات الإنتاج فقط.")
     if asset.status != Asset.Status.ACTIVE or not asset.is_acquired:
         raise ValueError("الأصل غير نشط أو لم يُقتنَ بعد.")
     units = Decimal(str(units or "0"))
@@ -960,8 +1116,13 @@ def record_production(asset: Asset, units, production_date, user=None,
         if component.status != AssetComponent.Status.ACTIVE:
             raise ValueError("المكوّن غير نشط.")
     return AssetProduction.objects.create(
-        asset=asset, component=component, production_date=production_date,
-        units=units, notes=notes or "", created_by=user)
+        asset=asset,
+        component=component,
+        production_date=production_date,
+        units=units,
+        notes=notes or "",
+        created_by=user,
+    )
 
 
 # ------------------------------------------------------- انخفاض قيمة وإعادة تقييم
@@ -977,15 +1138,13 @@ def _apply_cost_change(asset: Asset, component, delta: Decimal):
         asset.base_cost = _q(Decimal(str(asset.base_cost)) + delta)
         asset.save(update_fields=["base_cost"])
     else:
-        component.original_cost = _q(
-            Decimal(str(component.original_cost)) + delta)
+        component.original_cost = _q(Decimal(str(component.original_cost)) + delta)
         component.save(update_fields=["original_cost"])
     sync_asset_cost(asset)
 
 
 @transaction.atomic
-def record_impairment(asset: Asset, amount, event_date, user=None,
-                      component=None, notes="") -> AssetAdjustment:
+def record_impairment(asset: Asset, amount, event_date, user=None, component=None, notes="") -> AssetAdjustment:
     """انخفاض قيمة (اضمحلال): مدين مصروف الإهلاك / دائن مجمع الإهلاك.
 
     يخفض القيمة الدفترية عبر المجمع (accumulated_for_unit يشمل
@@ -1004,34 +1163,45 @@ def record_impairment(asset: Asset, amount, event_date, user=None,
     cost, _salv = _unit_cost_and_salvage(asset, component)
     nbv = Decimal(str(cost)) - asset.accumulated_for_unit(component)
     if amount > nbv:
-        raise ValueError(
-            f"مبلغ الانخفاض ({amount}) يتجاوز القيمة الدفترية ({nbv}).")
+        raise ValueError(f"مبلغ الانخفاض ({amount}) يتجاوز القيمة الدفترية ({nbv}).")
     entry = post_journal(
-        company=asset.company, entry_date=event_date,
+        company=asset.company,
+        entry_date=event_date,
         description=f"انخفاض قيمة الأصل {asset.name_ar}",
         lines=[
-            {"account": asset.depreciation_expense_account, "debit": amount,
-             "credit": ZERO},
-            {"account": asset.accumulated_depreciation_account, "debit": ZERO,
-             "credit": amount},
+            {"account": asset.depreciation_expense_account, "debit": amount, "credit": ZERO},
+            {"account": asset.accumulated_depreciation_account, "debit": ZERO, "credit": amount},
         ],
-        source_type="asset_impairment", source_id=str(asset.pk),
+        source_type="asset_impairment",
+        source_id=str(asset.pk),
         created_by=user,
     )
     adjustment = AssetAdjustment.objects.create(
-        asset=asset, component=component, kind=AssetAdjustment.Kind.IMPAIRMENT,
-        event_date=event_date, amount=amount, notes=notes or "",
-        journal_entry=entry, created_by=user)
-    log_action(user=user, company=asset.company, action="post",
-               resource_type="asset", object_id=asset.pk,
-               label=f"{asset.code} — {asset.name_ar} (انخفاض قيمة)",
-               details={"amount": str(amount)})
+        asset=asset,
+        component=component,
+        kind=AssetAdjustment.Kind.IMPAIRMENT,
+        event_date=event_date,
+        amount=amount,
+        notes=notes or "",
+        journal_entry=entry,
+        created_by=user,
+    )
+    log_action(
+        user=user,
+        company=asset.company,
+        action="post",
+        resource_type="asset",
+        object_id=asset.pk,
+        label=f"{asset.code} — {asset.name_ar} (انخفاض قيمة)",
+        details={"amount": str(amount)},
+    )
     return adjustment
 
 
 @transaction.atomic
-def record_revaluation(asset: Asset, new_book_value, event_date, user=None,
-                       component=None, notes="") -> AssetAdjustment:
+def record_revaluation(
+    asset: Asset, new_book_value, event_date, user=None, component=None, notes=""
+) -> AssetAdjustment:
     """إعادة تقييم وحدة إلى قيمة دفترية جديدة.
 
     - زيادة: مدين حساب الأصل / دائن احتياطي إعادة التقييم (3210).
@@ -1068,42 +1238,50 @@ def record_revaluation(asset: Asset, new_book_value, event_date, user=None,
         from_expense = decrease - from_surplus
         lines = []
         if from_surplus > 0:
-            lines.append({"account": surplus_account, "debit": from_surplus,
-                          "credit": ZERO})
+            lines.append({"account": surplus_account, "debit": from_surplus, "credit": ZERO})
         if from_expense > 0:
-            lines.append({"account": asset.depreciation_expense_account,
-                          "debit": from_expense, "credit": ZERO})
-        lines.append({"account": asset.asset_account, "debit": ZERO,
-                      "credit": decrease})
+            lines.append({"account": asset.depreciation_expense_account, "debit": from_expense, "credit": ZERO})
+        lines.append({"account": asset.asset_account, "debit": ZERO, "credit": decrease})
     new_cost = Decimal(str(cost)) + delta
     if new_cost < Decimal(str(salvage)):
         raise ValueError("القيمة الجديدة تقل عن القيمة التخريدية للوحدة.")
     entry = post_journal(
-        company=asset.company, entry_date=event_date,
+        company=asset.company,
+        entry_date=event_date,
         description=f"إعادة تقييم الأصل {asset.name_ar} إلى {new_book_value}",
-        lines=lines, source_type="asset_revaluation",
-        source_id=str(asset.pk), created_by=user,
+        lines=lines,
+        source_type="asset_revaluation",
+        source_id=str(asset.pk),
+        created_by=user,
     )
     _apply_cost_change(asset, component, delta)
     adjustment = AssetAdjustment.objects.create(
-        asset=asset, component=component, kind=AssetAdjustment.Kind.REVALUATION,
-        event_date=event_date, amount=abs(delta),
-        new_book_value=new_book_value, notes=notes or "",
-        journal_entry=entry, created_by=user)
-    log_action(user=user, company=asset.company, action="post",
-               resource_type="asset", object_id=asset.pk,
-               label=f"{asset.code} — {asset.name_ar} (إعادة تقييم)",
-               details={"new_book_value": str(new_book_value),
-                        "delta": str(delta)})
+        asset=asset,
+        component=component,
+        kind=AssetAdjustment.Kind.REVALUATION,
+        event_date=event_date,
+        amount=abs(delta),
+        new_book_value=new_book_value,
+        notes=notes or "",
+        journal_entry=entry,
+        created_by=user,
+    )
+    log_action(
+        user=user,
+        company=asset.company,
+        action="post",
+        resource_type="asset",
+        object_id=asset.pk,
+        label=f"{asset.code} — {asset.name_ar} (إعادة تقييم)",
+        details={"new_book_value": str(new_book_value), "delta": str(delta)},
+    )
     return adjustment
 
 
 def _revaluation_surplus(asset: Asset, component) -> Decimal:
     """رصيد احتياطي إعادة التقييم للوحدة = صافي زياداتها ناقص نقصانها
     (لا يقل عن صفر — الاحتياطي لا يسلب)."""
-    rows = AssetAdjustment.objects.filter(
-        asset=asset, component=component,
-        kind=AssetAdjustment.Kind.REVALUATION)
+    rows = AssetAdjustment.objects.filter(asset=asset, component=component, kind=AssetAdjustment.Kind.REVALUATION)
     total = ZERO
     for row in rows:
         # الزيادة تُسجَّل بمبلغ موجب والفرق موجب؛ النقص يُحسب من الفرق.
@@ -1113,8 +1291,7 @@ def _revaluation_surplus(asset: Asset, component) -> Decimal:
 
 def _is_revaluation_up(adjustment: AssetAdjustment) -> bool:
     """هل كان تعديل إعادة التقييم زيادة؟ (يُستدل من القيد: دائن 3210)."""
-    return adjustment.journal_entry.lines.filter(
-        account__code=ACCT_REVALUATION_SURPLUS, credit__gt=0).exists()
+    return adjustment.journal_entry.lines.filter(account__code=ACCT_REVALUATION_SURPLUS, credit__gt=0).exists()
 
 
 # ------------------------------------------------------- الجرد الفعلي
@@ -1122,16 +1299,9 @@ def _is_revaluation_up(adjustment: AssetAdjustment) -> bool:
 def create_asset_count(company, count_date, user=None, notes=""):
     """إنشاء جرد جديد بأسطر افتراضية لكل أصل نشط مقتنًى (موجود = نعم)."""
     count_date = _as_date(count_date, "تاريخ الجرد")
-    count = AssetCount.objects.create(
-        company=company, count_date=count_date, notes=notes or "",
-        created_by=user)
-    assets = Asset.objects.filter(
-        company=company, status=Asset.Status.ACTIVE,
-        acquisition_journal__isnull=False)
-    AssetCountLine.objects.bulk_create([
-        AssetCountLine(count=count, asset=asset, found=True)
-        for asset in assets
-    ])
+    count = AssetCount.objects.create(company=company, count_date=count_date, notes=notes or "", created_by=user)
+    assets = Asset.objects.filter(company=company, status=Asset.Status.ACTIVE, acquisition_journal__isnull=False)
+    AssetCountLine.objects.bulk_create([AssetCountLine(count=count, asset=asset, found=True) for asset in assets])
     return count
 
 
@@ -1140,7 +1310,8 @@ def count_summary(count: AssetCount) -> dict:
     lines = list(count.lines.select_related("asset").all())
     missing = [line.asset.code for line in lines if not line.found]
     return {
-        "id": count.id, "count_date": str(count.count_date),
+        "id": count.id,
+        "count_date": str(count.count_date),
         "status": count.status,
         "total": len(lines),
         "found": sum(1 for line in lines if line.found),
@@ -1158,19 +1329,33 @@ def complete_asset_count(count: AssetCount, user=None) -> dict:
     count.status = AssetCount.Status.COMPLETED
     count.save(update_fields=["status"])
     summary = count_summary(count)
-    log_action(user=user, company=count.company, action="post",
-               resource_type="asset", object_id=count.pk,
-               label=f"جرد أصول {count.count_date}",
-               details={"missing": summary["missing_codes"]})
+    log_action(
+        user=user,
+        company=count.company,
+        action="post",
+        resource_type="asset",
+        object_id=count.pk,
+        label=f"جرد أصول {count.count_date}",
+        details={"missing": summary["missing_codes"]},
+    )
     return summary
 
 
 # ------------------------------------------------- نقل الأصول بين الفروع
 @transaction.atomic
-def create_asset_movement(company, asset, *, to_branch=None, to_employee=None,
-                          to_custodian=None, to_location=None,
-                          movement_date=None, reason="", notes="",
-                          user=None):
+def create_asset_movement(
+    company,
+    asset,
+    *,
+    to_branch=None,
+    to_employee=None,
+    to_custodian=None,
+    to_location=None,
+    movement_date=None,
+    reason="",
+    notes="",
+    user=None,
+):
     """إنشاء نقل مفتوح: لقطة من مكان الأصل الحالي + الوجهة المطلوبة.
 
     القواعد: الأصل المستبعد لا يُنقل؛ أصلٌ له نقل مفتوح لا يُفتح له نقل
@@ -1185,8 +1370,7 @@ def create_asset_movement(company, asset, *, to_branch=None, to_employee=None,
         raise ValueError("لا يمكن نقل أصل مستبعد.")
     if asset.movements.filter(status=AssetMovement.Status.OPEN).exists():
         raise ValueError("للأصل نقل مفتوح بالفعل — أكمله أو ألغه أولًا.")
-    movement_date = _as_date(
-        movement_date or date.today(), "تاريخ النقل")
+    movement_date = _as_date(movement_date or date.today(), "تاريخ النقل")
     if to_branch is not None and to_branch.company_id != company.id:
         raise ValueError("فرع الوجهة لا يتبع الشركة.")
     if to_employee is not None and to_employee.company_id != company.id:
@@ -1202,19 +1386,32 @@ def create_asset_movement(company, asset, *, to_branch=None, to_employee=None,
     if not changed:
         raise ValueError("الوجهة مطابقة للمكان الحالي — لا شيء يُنقل.")
     movement = AssetMovement.objects.create(
-        company=company, asset=asset, movement_date=movement_date,
-        from_branch=asset.branch, to_branch=to_branch,
-        from_employee=None, to_employee=to_employee,
-        from_custodian=asset.custodian, to_custodian=to_custodian or "",
-        from_location=asset.location, to_location=to_location or "",
-        reason=reason or "", notes=notes or "", created_by=user)
+        company=company,
+        asset=asset,
+        movement_date=movement_date,
+        from_branch=asset.branch,
+        to_branch=to_branch,
+        from_employee=None,
+        to_employee=to_employee,
+        from_custodian=asset.custodian,
+        to_custodian=to_custodian or "",
+        from_location=asset.location,
+        to_location=to_location or "",
+        reason=reason or "",
+        notes=notes or "",
+        created_by=user,
+    )
     movement.document_number = f"AMV-{movement.pk:05d}"
     movement.save(update_fields=["document_number"])
-    log_action(user=user, company=company, action="create",
-               resource_type="asset", object_id=asset.pk,
-               label=f"نقل أصل {asset.code} ({movement.document_number})",
-               details={"to_branch": to_branch_id_or_none(to_branch),
-                        "reason": reason or ""})
+    log_action(
+        user=user,
+        company=company,
+        action="create",
+        resource_type="asset",
+        object_id=asset.pk,
+        label=f"نقل أصل {asset.code} ({movement.document_number})",
+        details={"to_branch": to_branch_id_or_none(to_branch), "reason": reason or ""},
+    )
     return movement
 
 
@@ -1253,12 +1450,15 @@ def complete_asset_movement(movement, user=None):
     movement.status = AssetMovement.Status.COMPLETED
     movement.completed_at = timezone.now()
     movement.save(update_fields=["status", "completed_at"])
-    log_action(user=user, company=movement.company, action="post",
-               resource_type="asset", object_id=asset.pk,
-               label=f"إكمال نقل {asset.code} ({movement.document_number})",
-               details={"branch": asset.branch_id,
-                        "custodian": asset.custodian,
-                        "location": asset.location})
+    log_action(
+        user=user,
+        company=movement.company,
+        action="post",
+        resource_type="asset",
+        object_id=asset.pk,
+        label=f"إكمال نقل {asset.code} ({movement.document_number})",
+        details={"branch": asset.branch_id, "custodian": asset.custodian, "location": asset.location},
+    )
     return movement
 
 
@@ -1270,18 +1470,25 @@ def cancel_asset_movement(movement, user=None):
         raise ValueError("لا يمكن إلغاء نقل غير مفتوح.")
     movement.status = AssetMovement.Status.CANCELLED
     movement.save(update_fields=["status"])
-    log_action(user=user, company=movement.company, action="create",
-               resource_type="asset", object_id=movement.asset_id,
-               label=f"إلغاء نقل {movement.asset.code} "
-                     f"({movement.document_number})",
-               details={})
+    log_action(
+        user=user,
+        company=movement.company,
+        action="create",
+        resource_type="asset",
+        object_id=movement.asset_id,
+        label=f"إلغاء نقل {movement.asset.code} ({movement.document_number})",
+        details={},
+    )
     return movement
 
 
 def movement_history(asset):
     """تاريخ نقل الأصل كاملًا (الأحدث أولًا) — للعرض في سجل الأصل."""
     return asset.movements.select_related(
-        "from_branch", "to_branch", "from_employee", "to_employee",
+        "from_branch",
+        "to_branch",
+        "from_employee",
+        "to_employee",
     ).order_by("-movement_date", "-id")
 
 
@@ -1290,16 +1497,17 @@ def _evaluate_line_result(line):
     """نتيجة السطر من المعدود مقابل المتوقع: مفقود / منقول / موجود."""
     if not line.found:
         return AssetPhysicalInventoryLine.Result.MISSING
-    if (line.counted_branch_id != line.expected_branch_id
-            or (line.counted_location or "") != (line.expected_location or "")
-            or (line.counted_custodian or "") != (line.expected_custodian or "")):
+    if (
+        line.counted_branch_id != line.expected_branch_id
+        or (line.counted_location or "") != (line.expected_location or "")
+        or (line.counted_custodian or "") != (line.expected_custodian or "")
+    ):
         return AssetPhysicalInventoryLine.Result.MOVED
     return AssetPhysicalInventoryLine.Result.FOUND
 
 
 @transaction.atomic
-def create_physical_inventory(company, count_date, branch=None, user=None,
-                              notes=""):
+def create_physical_inventory(company, count_date, branch=None, user=None, notes=""):
     """إنشاء جرد فعلي بأسطر لكل أصل نشط مقتنًى (في الفرع إن حُدّد).
 
     المعدود يبدأ مساويًا للمتوقع (لقطة السجل) والنتيجة «موجود»؛ من يعدّ
@@ -1310,38 +1518,39 @@ def create_physical_inventory(company, count_date, branch=None, user=None,
     if branch is not None and branch.company_id != company.id:
         raise ValueError("الفرع لا يتبع الشركة.")
     inventory = AssetPhysicalInventory.objects.create(
-        company=company, document_number="TMP", branch=branch,
-        count_date=count_date, notes=notes or "", created_by=user)
+        company=company, document_number="TMP", branch=branch, count_date=count_date, notes=notes or "", created_by=user
+    )
     inventory.document_number = f"APC-{inventory.pk:05d}"
     inventory.save(update_fields=["document_number"])
-    assets = Asset.objects.filter(
-        company=company, status=Asset.Status.ACTIVE,
-        acquisition_journal__isnull=False)
+    assets = Asset.objects.filter(company=company, status=Asset.Status.ACTIVE, acquisition_journal__isnull=False)
     if branch is not None:
         assets = assets.filter(branch=branch)
-    AssetPhysicalInventoryLine.objects.bulk_create([
-        AssetPhysicalInventoryLine(
-            inventory=inventory, asset=asset,
-            expected_branch=asset.branch,
-            expected_location=asset.location,
-            expected_custodian=asset.custodian,
-            counted_branch=asset.branch,
-            counted_location=asset.location,
-            counted_custodian=asset.custodian,
-            found=True,
-            result=AssetPhysicalInventoryLine.Result.FOUND)
-        for asset in assets
-    ])
+    AssetPhysicalInventoryLine.objects.bulk_create(
+        [
+            AssetPhysicalInventoryLine(
+                inventory=inventory,
+                asset=asset,
+                expected_branch=asset.branch,
+                expected_location=asset.location,
+                expected_custodian=asset.custodian,
+                counted_branch=asset.branch,
+                counted_location=asset.location,
+                counted_custodian=asset.custodian,
+                found=True,
+                result=AssetPhysicalInventoryLine.Result.FOUND,
+            )
+            for asset in assets
+        ]
+    )
     return inventory
 
 
 @transaction.atomic
-def update_physical_line(line, *, counted_branch=None, counted_location=None,
-                         counted_custodian=None, found=None, notes=None,
-                         user=None):
+def update_physical_line(
+    line, *, counted_branch=None, counted_location=None, counted_custodian=None, found=None, notes=None, user=None
+):
     """تعديل سطر جرد في المسودة وإعادة حساب نتيجته فورًا."""
-    line = AssetPhysicalInventoryLine.objects.select_for_update().get(
-        pk=line.pk)
+    line = AssetPhysicalInventoryLine.objects.select_for_update().get(pk=line.pk)
     if line.inventory.status != AssetPhysicalInventory.Status.DRAFT:
         raise ValueError("الجرد مكتمل — لا يمكن تعديل الأسطر.")
     if counted_branch is not None:
@@ -1357,22 +1566,21 @@ def update_physical_line(line, *, counted_branch=None, counted_location=None,
     if notes is not None:
         line.notes = notes
     line.result = _evaluate_line_result(line)
-    line.save(update_fields=["counted_branch", "counted_location",
-                             "counted_custodian", "found", "result",
-                             "notes"])
+    line.save(update_fields=["counted_branch", "counted_location", "counted_custodian", "found", "result", "notes"])
     return line
 
 
 def physical_inventory_summary(inventory) -> dict:
     """ملخص الجرد الفعلي: الإجمالي والنتائج والأسطر بلا تسوية."""
     lines = list(inventory.lines.select_related("asset").all())
-    by_result = {r: 0 for r in
-                 AssetPhysicalInventoryLine.Result.values}
+    by_result = {r: 0 for r in AssetPhysicalInventoryLine.Result.values}
     for line in lines:
         by_result[line.result] += 1
-    unresolved = [line.asset.code for line in lines
-                  if not line.resolved
-                  and line.result != AssetPhysicalInventoryLine.Result.FOUND]
+    unresolved = [
+        line.asset.code
+        for line in lines
+        if not line.resolved and line.result != AssetPhysicalInventoryLine.Result.FOUND
+    ]
     return {
         "id": inventory.id,
         "document_number": inventory.document_number,
@@ -1382,12 +1590,10 @@ def physical_inventory_summary(inventory) -> dict:
         "found": by_result[AssetPhysicalInventoryLine.Result.FOUND],
         "missing": by_result[AssetPhysicalInventoryLine.Result.MISSING],
         "moved": by_result[AssetPhysicalInventoryLine.Result.MOVED],
-        "missing_codes": [line.asset.code for line in lines
-                          if line.result
-                          == AssetPhysicalInventoryLine.Result.MISSING],
-        "moved_codes": [line.asset.code for line in lines
-                        if line.result
-                        == AssetPhysicalInventoryLine.Result.MOVED],
+        "missing_codes": [
+            line.asset.code for line in lines if line.result == AssetPhysicalInventoryLine.Result.MISSING
+        ],
+        "moved_codes": [line.asset.code for line in lines if line.result == AssetPhysicalInventoryLine.Result.MOVED],
         "unresolved": len(unresolved),
         "unresolved_codes": unresolved,
     }
@@ -1397,26 +1603,27 @@ def physical_inventory_summary(inventory) -> dict:
 def complete_physical_inventory(inventory, user=None):
     """إتمام الجرد: إعادة حساب كل النتائج؛ سطور «موجود» تُسوَّى تلقائيًا،
     وسطور «مفقود/منقول» تبقى بلا تسوية حتى يحسمها المحاسب سطرًا سطرًا."""
-    inventory = AssetPhysicalInventory.objects.select_for_update().get(
-        pk=inventory.pk)
+    inventory = AssetPhysicalInventory.objects.select_for_update().get(pk=inventory.pk)
     if inventory.status != AssetPhysicalInventory.Status.DRAFT:
         raise ValueError("الجرد مكتمل بالفعل.")
     for line in inventory.lines.all():
         line.result = _evaluate_line_result(line)
         if line.result == AssetPhysicalInventoryLine.Result.FOUND:
             line.resolved = True
-            line.resolution = (
-                AssetPhysicalInventoryLine.Resolution.NONE)
+            line.resolution = AssetPhysicalInventoryLine.Resolution.NONE
         line.save(update_fields=["result", "resolved", "resolution"])
     inventory.status = AssetPhysicalInventory.Status.COMPLETED
     inventory.save(update_fields=["status"])
     summary = physical_inventory_summary(inventory)
-    log_action(user=user, company=inventory.company, action="post",
-               resource_type="asset", object_id=inventory.pk,
-               label=f"جرد أصول فعلي {inventory.document_number} "
-                     f"({inventory.count_date})",
-               details={"missing": summary["missing_codes"],
-                        "moved": summary["moved_codes"]})
+    log_action(
+        user=user,
+        company=inventory.company,
+        action="post",
+        resource_type="asset",
+        object_id=inventory.pk,
+        label=f"جرد أصول فعلي {inventory.document_number} ({inventory.count_date})",
+        details={"missing": summary["missing_codes"], "moved": summary["moved_codes"]},
+    )
     return summary
 
 
@@ -1433,8 +1640,7 @@ def resolve_physical_line(line, resolution, note="", user=None):
     """
     from django.utils import timezone
 
-    line = AssetPhysicalInventoryLine.objects.select_for_update().get(
-        pk=line.pk)
+    line = AssetPhysicalInventoryLine.objects.select_for_update().get(pk=line.pk)
     if line.inventory.status != AssetPhysicalInventory.Status.COMPLETED:
         raise ValueError("سوِّ الفروقات بعد إتمام الجرد.")
     if line.resolved:
@@ -1444,23 +1650,18 @@ def resolve_physical_line(line, resolution, note="", user=None):
     if resolution == valid.CONFIRM_MOVE:
         if line.result != AssetPhysicalInventoryLine.Result.MOVED:
             raise ValueError("تأكيد النقل لسطر منقول فقط.")
-        if line.asset.movements.filter(
-                status=AssetMovement.Status.OPEN).exists():
+        if line.asset.movements.filter(status=AssetMovement.Status.OPEN).exists():
             raise ValueError("للأصل نقل مفتوح — أكمله أو ألغه قبل تسوية الجرد.")
         movement = create_asset_movement(
-            line.inventory.company, line.asset,
-            to_branch=(line.counted_branch
-                       if line.counted_branch_id != line.expected_branch_id
-                       else None),
-            to_custodian=(line.counted_custodian
-                          if line.counted_custodian != line.expected_custodian
-                          else None),
-            to_location=(line.counted_location
-                         if line.counted_location != line.expected_location
-                         else None),
+            line.inventory.company,
+            line.asset,
+            to_branch=(line.counted_branch if line.counted_branch_id != line.expected_branch_id else None),
+            to_custodian=(line.counted_custodian if line.counted_custodian != line.expected_custodian else None),
+            to_location=(line.counted_location if line.counted_location != line.expected_location else None),
             movement_date=line.inventory.count_date,
             reason=f"تسوية جرد {line.inventory.document_number}",
-            user=user)
+            user=user,
+        )
         complete_asset_movement(movement, user=user)
         line.movement = movement
     elif resolution == valid.CORRECT_COUNT:
@@ -1482,8 +1683,18 @@ def resolve_physical_line(line, resolution, note="", user=None):
     line.resolution_note = note or ""
     line.resolved_by = user
     line.resolved_at = timezone.now()
-    line.save(update_fields=["counted_branch", "counted_location",
-                             "counted_custodian", "result", "resolved",
-                             "resolution", "resolution_note", "movement",
-                             "resolved_by", "resolved_at"])
+    line.save(
+        update_fields=[
+            "counted_branch",
+            "counted_location",
+            "counted_custodian",
+            "result",
+            "resolved",
+            "resolution",
+            "resolution_note",
+            "movement",
+            "resolved_by",
+            "resolved_at",
+        ]
+    )
     return line

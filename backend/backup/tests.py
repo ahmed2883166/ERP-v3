@@ -4,15 +4,19 @@
 (حارس)، لذلك تُختبر آليتهما على مستوى الخدمة مباشرة، وتُختبر الواجهة
 على رفضها في بيئة الاختبار وعلى رفض غير المدير.
 """
-import os
+
 import tempfile
+from datetime import time as dtime
 from pathlib import Path
+from unittest.mock import patch
 
 import psycopg
+from django.core.management import call_command
 from django.test import TestCase, TransactionTestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
-from backup.models import ResetRequest
+from backup.models import BackupRun, BackupSchedule, ResetRequest
 from backup.services import (
     BackupError,
     backup_dir,
@@ -22,6 +26,7 @@ from backup.services import (
     request_reset,
     restore_to_database,
     run_pg_dump,
+    run_scheduled_backup,
     validate_backup,
 )
 from core.models import Company, User
@@ -38,8 +43,12 @@ SCRATCH_DB = "erp_v3_restore_check"
 def _scratch_conn(dbname):
     s = db_settings()
     return psycopg.connect(
-        dbname=dbname, user=s["USER"], password=s["PASSWORD"],
-        host=s["HOST"], port=int(s["PORT"]), autocommit=True,
+        dbname=dbname,
+        user=s["USER"],
+        password=s["PASSWORD"],
+        host=s["HOST"],
+        port=int(s["PORT"]),
+        autocommit=True,
     )
 
 
@@ -47,8 +56,7 @@ def _drop_scratch():
     try:
         with _scratch_conn("postgres") as conn:
             conn.execute(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-                "WHERE datname = %s AND pid <> pg_backend_pid()",
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()",
                 (SCRATCH_DB,),
             )
             conn.execute('DROP DATABASE IF EXISTS "%s"' % SCRATCH_DB)
@@ -63,12 +71,17 @@ class BackupTests(TestCase):
         self.user.save(update_fields=["password"])
         roles = seed_default_roles(self.company)
         self.viewer = User.objects.create_user(
-            username="viewer", password="viewer123",
-            role=User.Role.VIEWER, company=self.company, branch=self.branch,
+            username="viewer",
+            password="viewer123",
+            role=User.Role.VIEWER,
+            company=self.company,
+            branch=self.branch,
         )
         assign_role(self.viewer, roles["viewer"], self.company, self.branch)
         self.product = Product.objects.create(
-            company=self.company, name="صنف أ", sku="A1",
+            company=self.company,
+            name="صنف أ",
+            sku="A1",
         )
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
@@ -162,7 +175,9 @@ class BackupTests(TestCase):
         tmp = self._make_dump()
         with open(tmp, "rb") as f:
             resp = self.client.post(
-                "/api/backup/restore/", {"file": f}, format="multipart",
+                "/api/backup/restore/",
+                {"file": f},
+                format="multipart",
             )
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("الاختبارات", resp.data["detail"])
@@ -170,7 +185,9 @@ class BackupTests(TestCase):
     def test_restore_endpoint_refuses_non_admin(self):
         self.client.force_authenticate(user=self.viewer)
         resp = self.client.post(
-            "/api/backup/restore/", {"file": b"garbage"}, format="multipart",
+            "/api/backup/restore/",
+            {"file": b"garbage"},
+            format="multipart",
         )
         self.assertEqual(resp.status_code, 403, resp.content)
 
@@ -186,9 +203,12 @@ class BackupTests(TestCase):
             self.assertTrue(path.exists())
             self.assertTrue(path.read_bytes().startswith(b"PGDMP"))
             self.assertEqual(path.stat().st_size, backup["size"])
-            self.assertTrue(ResetRequest.objects.filter(
-                user=self.user, company_name="شركة الاختبار",
-            ).exists())
+            self.assertTrue(
+                ResetRequest.objects.filter(
+                    user=self.user,
+                    company_name="شركة الاختبار",
+                ).exists()
+            )
         finally:
             path.unlink(missing_ok=True)
 
@@ -210,7 +230,10 @@ class BackupTests(TestCase):
         data = self._request()
         with self.assertRaises(BackupError) as ctx:
             confirm_reset(
-                self.user, data["token"], "wrong-password", "شركة الاختبار",
+                self.user,
+                data["token"],
+                "wrong-password",
+                "شركة الاختبار",
             )
         self.assertIn("كلمة سر", str(ctx.exception))
         self.assertEqual(Company.objects.count(), 1)
@@ -219,7 +242,10 @@ class BackupTests(TestCase):
         data = self._request()
         with self.assertRaises(BackupError):
             confirm_reset(
-                self.user, data["token"], ADMIN_PASSWORD, "شركة أخرى",
+                self.user,
+                data["token"],
+                ADMIN_PASSWORD,
+                "شركة أخرى",
             )
         self.assertEqual(Company.objects.count(), 1)
 
@@ -230,13 +256,16 @@ class BackupTests(TestCase):
         self.assertEqual(Company.objects.count(), 1)
 
     def test_reset_success_wipes_business_keeps_admin(self):
-        other = Company.objects.create(
+        Company.objects.create(
             name="شركة ثانية",
             currency=self.company.currency,
         )
         data = self._request()
         summary = confirm_reset(
-            self.user, data["token"], ADMIN_PASSWORD, "شركة الاختبار",
+            self.user,
+            data["token"],
+            ADMIN_PASSWORD,
+            "شركة الاختبار",
         )
         self.assertEqual(Company.objects.count(), 0)
         self.assertEqual(Product.objects.count(), 0)
@@ -256,18 +285,30 @@ class BackupTests(TestCase):
         resp = self.client.post("/api/backup/reset/request/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("الاختبارات", resp.data["detail"])
-        resp = self.client.post("/api/backup/reset/confirm/", {
-            "token": "x", "password": "y", "confirmation": "z",
-        }, format="json")
+        resp = self.client.post(
+            "/api/backup/reset/confirm/",
+            {
+                "token": "x",
+                "password": "y",
+                "confirmation": "z",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_reset_endpoints_refuse_non_admin(self):
         self.client.force_authenticate(user=self.viewer)
         resp = self.client.post("/api/backup/reset/request/", {}, format="json")
         self.assertEqual(resp.status_code, 403, resp.content)
-        resp = self.client.post("/api/backup/reset/confirm/", {
-            "token": "x", "password": "y", "confirmation": "z",
-        }, format="json")
+        resp = self.client.post(
+            "/api/backup/reset/confirm/",
+            {
+                "token": "x",
+                "password": "y",
+                "confirmation": "z",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 403, resp.content)
 
     # -- المسح المباشر (وحدة perform_wipe) ----------------------------------
@@ -287,7 +328,9 @@ class BackupRestoreDataTests(TransactionTestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
         self.product = Product.objects.create(
-            company=self.company, name="صنف أ", sku="A1",
+            company=self.company,
+            name="صنف أ",
+            sku="A1",
         )
 
     def tearDown(self):
@@ -299,17 +342,102 @@ class BackupRestoreDataTests(TransactionTestCase):
             run_pg_dump(tmp)
             restore_to_database(tmp, SCRATCH_DB)
             with _scratch_conn(SCRATCH_DB) as conn:
-                companies = conn.execute(
-                    "SELECT count(*) FROM core_company"
-                ).fetchone()[0]
+                companies = conn.execute("SELECT count(*) FROM core_company").fetchone()[0]
                 self.assertEqual(companies, 1)
-                name = conn.execute(
-                    "SELECT name FROM core_company"
-                ).fetchone()[0]
+                name = conn.execute("SELECT name FROM core_company").fetchone()[0]
                 self.assertEqual(name, "شركة الاختبار")
-                products = conn.execute(
-                    "SELECT count(*) FROM retail_product"
-                ).fetchone()[0]
+                products = conn.execute("SELECT count(*) FROM retail_product").fetchone()[0]
                 self.assertEqual(products, 1)
         finally:
             tmp.unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------------------
+# النسخ الاحتياطي المجدول (حزمة C — البند 9).
+# ---------------------------------------------------------------------------
+
+
+class ScheduledBackupTests(TestCase):
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+
+    def _due_schedule(self, **kw):
+        defaults = dict(
+            company=self.company,
+            frequency=BackupSchedule.FREQUENCY_DAILY,
+            time_of_day=dtime(0, 0),
+            keep_n=3,
+            is_active=True,
+        )
+        defaults.update(kw)
+        return BackupSchedule.objects.create(**defaults)
+
+    def test_due_schedule_runs_and_logs_ok(self):
+        """جدول مستحق → تشغيل ناجح مسجَّل OK مع ملف على القرص."""
+        schedule = self._due_schedule()
+        with patch("backup.services.run_pg_dump") as dump:
+
+            def _fake(path):
+                Path(path).write_bytes(b"PGDMP-FAKE")
+
+            dump.side_effect = _fake
+            run = run_scheduled_backup(schedule)
+        self.assertEqual(run.status, BackupRun.STATUS_OK)
+        self.assertTrue(run.filename.startswith("erp-v3-scheduled-backup-"))
+        self.assertEqual(run.size_bytes, 10)
+        self.assertIsNotNone(run.finished_at)
+        schedule.refresh_from_db()
+        self.assertIsNotNone(schedule.last_run_at)
+        # لا يُعاد تشغيله في نفس اليوم.
+        self.assertFalse(schedule.is_due(timezone.now()))
+
+    def test_failed_pg_dump_logs_failed_without_crashing(self):
+        """فشل pg_dump → سجل FAILED ورسالة خطأ، ولا استثناء ينتشر."""
+        schedule = self._due_schedule()
+        with patch("backup.services.run_pg_dump", side_effect=BackupError("pg_dump مفقود")):
+            run = run_scheduled_backup(schedule)
+        self.assertEqual(run.status, BackupRun.STATUS_FAILED)
+        self.assertIn("pg_dump مفقود", run.error)
+        self.assertIsNotNone(run.finished_at)
+
+    def test_command_runs_due_and_skips_not_due(self):
+        """الأمر ينفّذ المستحق فقط ويتجاهل غير المستحق."""
+        due = self._due_schedule()
+        not_due = self._due_schedule(time_of_day=dtime(23, 59))
+        with patch("backup.services.run_pg_dump") as dump:
+            dump.side_effect = lambda p: Path(p).write_bytes(b"x")
+            call_command("run_scheduled_backups")
+        self.assertEqual(BackupRun.objects.filter(schedule=due).count(), 1)
+        self.assertEqual(BackupRun.objects.filter(schedule=not_due).count(), 0)
+
+    def test_weekly_schedule_only_on_its_weekday(self):
+        today = timezone.now().weekday()
+        schedule = self._due_schedule(
+            frequency=BackupSchedule.FREQUENCY_WEEKLY,
+            weekday=today,
+            time_of_day=dtime(0, 0),
+        )
+        self.assertTrue(schedule.is_due(timezone.now()))
+        schedule.weekday = (today + 1) % 7
+        self.assertFalse(schedule.is_due(timezone.now()))
+
+    def test_schedules_api_requires_admin_and_lists_runs(self):
+        schedule = self._due_schedule()
+        resp = self.client.get("/api/backup/schedules/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.json()), 1)
+        self.assertEqual(resp.json()[0]["id"], schedule.pk)
+        resp = self.client.get("/api/backup/runs/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json(), [])
+        resp = self.client.post(
+            "/api/backup/schedules/",
+            {
+                "frequency": "weekly",
+                "time_of_day": "03:00",
+                "keep_n": 5,
+            },
+        )
+        self.assertEqual(resp.status_code, 400)  # أسبوعي بلا يوم → مرفوض

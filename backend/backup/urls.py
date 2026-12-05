@@ -1,13 +1,20 @@
-from django.urls import path
+from django.urls import include, path
+from rest_framework.routers import DefaultRouter
 
 from .views import (
     AutoBackupDownloadView,
     BackupDownloadView,
     BackupRestoreView,
+    BackupRunViewSet,
+    BackupScheduleViewSet,
     BackupStatusView,
     ResetConfirmView,
     ResetRequestView,
 )
+
+router = DefaultRouter()
+router.register("schedules", BackupScheduleViewSet, basename="backup-schedules")
+router.register("runs", BackupRunViewSet, basename="backup-runs")
 
 urlpatterns = [
     path("status/", BackupStatusView.as_view(), name="backup-status"),
@@ -16,4 +23,5 @@ urlpatterns = [
     path("restore/", BackupRestoreView.as_view(), name="backup-restore"),
     path("reset/request/", ResetRequestView.as_view(), name="backup-reset-request"),
     path("reset/confirm/", ResetConfirmView.as_view(), name="backup-reset-confirm"),
+    path("", include(router.urls)),
 ]

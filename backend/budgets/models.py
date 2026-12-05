@@ -1,4 +1,5 @@
 """نماذج موازنات الشركة: مبلغ مخطط لكل حساب ولكل شهر من السنة المالية."""
+
 from decimal import Decimal
 
 from django.db import models
@@ -8,20 +9,25 @@ class BudgetLine(models.Model):
     """سطر موازنة: مبلغ مخطط لحساب في شهر من السنة المالية."""
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="budget_lines",
     )
     fiscal_year = models.ForeignKey(
-        "core.FiscalYear", on_delete=models.CASCADE, verbose_name="السنة المالية",
+        "core.FiscalYear",
+        on_delete=models.CASCADE,
+        verbose_name="السنة المالية",
         related_name="budget_lines",
     )
     account = models.ForeignKey(
-        "accounting.ChartOfAccount", on_delete=models.CASCADE,
-        verbose_name="الحساب", related_name="budget_lines",
+        "accounting.ChartOfAccount",
+        on_delete=models.CASCADE,
+        verbose_name="الحساب",
+        related_name="budget_lines",
     )
     month = models.PositiveIntegerField("الشهر (1-12)")
-    amount = models.DecimalField(
-        "المبلغ المخطط", max_digits=15, decimal_places=2, default=Decimal("0"))
+    amount = models.DecimalField("المبلغ المخطط", max_digits=15, decimal_places=2, default=Decimal("0"))
 
     class Meta:
         verbose_name = "سطر موازنة"

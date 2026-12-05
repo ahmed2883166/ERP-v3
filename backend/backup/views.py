@@ -4,22 +4,25 @@
 الذي يتطلب backup:view. الاستعادة والتصفير عمليتان على مستوى قاعدة
 البيانات كلها (لا تخص شركة واحدة)، لذلك لا تستخدمان CompanyScopedMixin.
 """
+
 import os
 import re
 import tempfile
 from pathlib import Path
 
-from django.conf import settings
 from django.http import FileResponse
-from rest_framework import status
+from rest_framework import status, viewsets
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.services import log_action
+from core.permissions import CompanyScopedMixin
 from permissions.permissions import ModulePermission
 
 from . import services
+from .models import BackupRun, BackupSchedule
+from .serializers import BackupRunSerializer, BackupScheduleSerializer
 from .services import BackupError, backup_dir, is_test_database
 
 SAFE_FILENAME = re.compile(r"^erp-v3-(auto-)?backup-\d{8}_\d{6}\.dump$")
@@ -47,17 +50,20 @@ class BackupStatusView(_BackupBase):
         from permissions.services import user_has_permission
 
         can_manage = user_has_permission(
-            request.user, _admin_company(request), "backup", "manage",
+            request.user,
+            _admin_company(request),
+            "backup",
+            "manage",
         )
-        return Response({
-            "database": s["NAME"],
-            "host": s["HOST"],
-            "size_bytes": services.database_size_bytes(),
-            "pg_tools": services.pg_tools_available(),
-            "auto_backups": (
-                services.list_auto_backups() if can_manage else []
-            ),
-        })
+        return Response(
+            {
+                "database": s["NAME"],
+                "host": s["HOST"],
+                "size_bytes": services.database_size_bytes(),
+                "pg_tools": services.pg_tools_available(),
+                "auto_backups": (services.list_auto_backups() if can_manage else []),
+            }
+        )
 
 
 class BackupDownloadView(_BackupBase):
@@ -71,12 +77,17 @@ class BackupDownloadView(_BackupBase):
             services.run_pg_dump(tmp)
             size = tmp.stat().st_size
             log_action(
-                user=request.user, company=_admin_company(request),
-                action="backup", resource_type="backup", label=filename,
+                user=request.user,
+                company=_admin_company(request),
+                action="backup",
+                resource_type="backup",
+                label=filename,
                 details={"size": size},
             )
             response = FileResponse(
-                open(tmp, "rb"), as_attachment=True, filename=filename,
+                open(tmp, "rb"),
+                as_attachment=True,
+                filename=filename,
                 content_type="application/octet-stream",
             )
             response["X-Backup-Filename"] = filename
@@ -93,14 +104,14 @@ class AutoBackupDownloadView(_BackupBase):
 
     def get(self, request, filename):
         if not SAFE_FILENAME.match(filename or ""):
-            return Response({"detail": "اسم الملف غير صالح."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "اسم الملف غير صالح."}, status=status.HTTP_400_BAD_REQUEST)
         path = backup_dir() / filename
         if not path.exists():
-            return Response({"detail": "ملف النسخة غير موجود."},
-                            status=status.HTTP_404_NOT_FOUND)
+            return Response({"detail": "ملف النسخة غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         return FileResponse(
-            open(path, "rb"), as_attachment=True, filename=filename,
+            open(path, "rb"),
+            as_attachment=True,
+            filename=filename,
             content_type="application/octet-stream",
         )
 
@@ -120,14 +131,11 @@ class BackupRestoreView(_BackupBase):
             )
         upload = request.FILES.get("file")
         if upload is None:
-            return Response({"detail": "أرفق ملف النسخة أولًا."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "أرفق ملف النسخة أولًا."}, status=status.HTTP_400_BAD_REQUEST)
         if upload.size > services.MAX_UPLOAD_BYTES:
-            return Response({"detail": "ملف النسخة كبير جدًا (الحد 2 غيغابايت)."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "ملف النسخة كبير جدًا (الحد 2 غيغابايت)."}, status=status.HTTP_400_BAD_REQUEST)
         tmp_path = Path(tempfile.gettempdir()) / (
-            f"erp-v3-restore-{request.user.pk}-"
-            f"{services.backup_filename_now(prefix='')}"
+            f"erp-v3-restore-{request.user.pk}-{services.backup_filename_now(prefix='')}"
         )
         try:
             with open(tmp_path, "wb") as dest:
@@ -135,20 +143,24 @@ class BackupRestoreView(_BackupBase):
                     dest.write(chunk)
             result = services.perform_restore(tmp_path)
             log_action(
-                user=request.user, company=_admin_company(request),
-                action="restore", resource_type="restore",
+                user=request.user,
+                company=_admin_company(request),
+                action="restore",
+                resource_type="restore",
                 label=result["restored_from"],
                 details={
                     "previous_database": result["previous_database"],
                     "database": result["database"],
                 },
             )
-            return Response({
-                "detail": "تمت الاستعادة بنجاح.",
-                "database": result["database"],
-                "previous_database": result["previous_database"],
-                "restored_from": result["restored_from"],
-            })
+            return Response(
+                {
+                    "detail": "تمت الاستعادة بنجاح.",
+                    "database": result["database"],
+                    "previous_database": result["previous_database"],
+                    "restored_from": result["restored_from"],
+                }
+            )
         except BackupError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         finally:
@@ -171,10 +183,12 @@ class ResetRequestView(_BackupBase):
             data = services.request_reset(request.user)
         except BackupError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response({
-            "detail": "تم إنشاء نسخة احتياطية تلقائية. راجعها قبل تأكيد التصفير.",
-            **data,
-        })
+        return Response(
+            {
+                "detail": "تم إنشاء نسخة احتياطية تلقائية. راجعها قبل تأكيد التصفير.",
+                **data,
+            }
+        )
 
 
 class ResetConfirmView(_BackupBase):
@@ -195,7 +209,42 @@ class ResetConfirmView(_BackupBase):
             )
         except BackupError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response({
-            "detail": "تم تصفير البرنامج بنجاح — عاد إلى حالة جديدة.",
-            **summary,
-        })
+        return Response(
+            {
+                "detail": "تم تصفير البرنامج بنجاح — عاد إلى حالة جديدة.",
+                **summary,
+            }
+        )
+
+
+# ---------------------------------------------------------------------------
+# جداول النسخ المجدولة + سجل التشغيل (إدارة فقط للكتابة، عرض للإدارة).
+# ---------------------------------------------------------------------------
+
+
+class BackupScheduleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """جداول النسخ المجدولة — إدارة فقط (قراءة وكتابة)."""
+
+    queryset = BackupSchedule.objects.select_related("company").all()
+    serializer_class = BackupScheduleSerializer
+    permission_classes = [IsAuthenticated, ModulePermission]
+    permission_map = {
+        "list": ("backup", "view"),
+        "retrieve": ("backup", "view"),
+        "create": ("backup", "manage"),
+        "update": ("backup", "manage"),
+        "partial_update": ("backup", "manage"),
+        "destroy": ("backup", "manage"),
+    }
+
+
+class BackupRunViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    """سجل تشغيل النسخ المجدولة — قراءة فقط."""
+
+    queryset = BackupRun.objects.select_related("company", "schedule").all()
+    serializer_class = BackupRunSerializer
+    permission_classes = [IsAuthenticated, ModulePermission]
+    permission_map = {
+        "list": ("backup", "view"),
+        "retrieve": ("backup", "view"),
+    }

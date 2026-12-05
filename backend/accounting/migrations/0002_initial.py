@@ -6,57 +6,97 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
-        ('accounting', '0001_initial'),
-        ('core', '0001_initial'),
+        ("accounting", "0001_initial"),
+        ("core", "0001_initial"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='chartofaccount',
-            name='company',
-            field=models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='accounts', to='core.company', verbose_name='الشركة'),
+            model_name="chartofaccount",
+            name="company",
+            field=models.ForeignKey(
+                on_delete=django.db.models.deletion.CASCADE,
+                related_name="accounts",
+                to="core.company",
+                verbose_name="الشركة",
+            ),
         ),
         migrations.AddField(
-            model_name='chartofaccount',
-            name='parent',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='children', to='accounting.chartofaccount', verbose_name='الحساب الأب'),
+            model_name="chartofaccount",
+            name="parent",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="children",
+                to="accounting.chartofaccount",
+                verbose_name="الحساب الأب",
+            ),
         ),
         migrations.AddField(
-            model_name='journalentry',
-            name='company',
-            field=models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='journal_entries', to='core.company', verbose_name='الشركة'),
+            model_name="journalentry",
+            name="company",
+            field=models.ForeignKey(
+                on_delete=django.db.models.deletion.CASCADE,
+                related_name="journal_entries",
+                to="core.company",
+                verbose_name="الشركة",
+            ),
         ),
         migrations.AddField(
-            model_name='journalentry',
-            name='created_by',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='journal_entries', to=settings.AUTH_USER_MODEL, verbose_name='أنشأه'),
+            model_name="journalentry",
+            name="created_by",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.SET_NULL,
+                related_name="journal_entries",
+                to=settings.AUTH_USER_MODEL,
+                verbose_name="أنشأه",
+            ),
         ),
         migrations.AddField(
-            model_name='journalentry',
-            name='reversal_of',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='reversals', to='accounting.journalentry', verbose_name='عكس قيد'),
+            model_name="journalentry",
+            name="reversal_of",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="reversals",
+                to="accounting.journalentry",
+                verbose_name="عكس قيد",
+            ),
         ),
         migrations.AddField(
-            model_name='journalline',
-            name='account',
-            field=models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='journal_lines', to='accounting.chartofaccount', verbose_name='الحساب'),
+            model_name="journalline",
+            name="account",
+            field=models.ForeignKey(
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="journal_lines",
+                to="accounting.chartofaccount",
+                verbose_name="الحساب",
+            ),
         ),
         migrations.AddField(
-            model_name='journalline',
-            name='entry',
-            field=models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='lines', to='accounting.journalentry', verbose_name='القيد'),
+            model_name="journalline",
+            name="entry",
+            field=models.ForeignKey(
+                on_delete=django.db.models.deletion.CASCADE,
+                related_name="lines",
+                to="accounting.journalentry",
+                verbose_name="القيد",
+            ),
         ),
         migrations.AlterUniqueTogether(
-            name='chartofaccount',
-            unique_together={('company', 'code')},
+            name="chartofaccount",
+            unique_together={("company", "code")},
         ),
         migrations.AlterUniqueTogether(
-            name='journalentry',
-            unique_together={('company', 'number')},
+            name="journalentry",
+            unique_together={("company", "number")},
         ),
     ]

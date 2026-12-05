@@ -3,11 +3,19 @@
 التنبيهات للقراءة فقط ومحسوبة عند الطلب؛ إعدادات التقويم وسجلات
 التقديم قابلة للتعديل من الإدارة.
 """
+
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from django.core.cache import cache
+
+from core.cache_utils import (
+    ALERTS_TTL,
+    alerts_cache_key,
+    tax_periods_cache_key,
+)
 from core.permissions import CompanyScopedMixin
 
 from .models import TaxFilingRecord, TaxFilingSetting
@@ -28,18 +36,29 @@ class AlertsView(APIView):
 
         company = company_from_request(request)
         if company is None:
-            return Response({"detail": "لا توجد شركة نشطة."},
-                            status=status.HTTP_400_BAD_REQUEST)
-        return Response(collect_alerts(company))
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        # قراءة محسوبة عند الطلب وتُخزَّن 300 ثانية — تنبيهات لا أرصدة،
+        # فتأخر 5 دقائق مقبول وموثّق.
+        key = alerts_cache_key(company.pk)
+        data = cache.get(key)
+        if data is None:
+            data = collect_alerts(company)
+            cache.set(key, data, ALERTS_TTL)
+        return Response(data)
 
 
 class TaxFilingSettingViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = TaxFilingSetting.objects.all()
     serializer_class = TaxFilingSettingSerializer
     permission_map = {
-        "list": READ, "retrieve": READ,
-        "create": MANAGE, "update": MANAGE, "partial_update": MANAGE,
-        "destroy": MANAGE, "due_periods": READ, "mark_filed": MANAGE,
+        "list": READ,
+        "retrieve": READ,
+        "create": MANAGE,
+        "update": MANAGE,
+        "partial_update": MANAGE,
+        "destroy": MANAGE,
+        "due_periods": READ,
+        "mark_filed": MANAGE,
         "save": MANAGE,
     }
 
@@ -51,15 +70,15 @@ class TaxFilingSettingViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         """حفظ إعداد التقويم (مفرد لكل شركة — يُنشأ عند أول حفظ)."""
         company = self.get_company()
         if company is None:
-            return Response({"detail": "لا توجد شركة نشطة."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
         from .models import TaxFilingSetting
 
         setting, _ = TaxFilingSetting.objects.get_or_create(company=company)
-        serializer = self.get_serializer(
-            setting, data=request.data, partial=True)
+        serializer = self.get_serializer(setting, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
+        # تغيّر التقويم فيبطل حساب الفترات المخزّن.
+        cache.delete(tax_periods_cache_key(company.pk))
         return Response(serializer.data)
 
     @action(detail=False, methods=["get"], url_path="due-periods")
@@ -67,42 +86,47 @@ class TaxFilingSettingViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         """فترات الإقرار غير المقدَّمة + إعداد التقويم الحالي."""
         company = self.get_company()
         if company is None:
-            return Response({"detail": "لا توجد شركة نشطة."},
-                            status=status.HTTP_400_BAD_REQUEST)
-        data = tax_due_periods(company)
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        key = tax_periods_cache_key(company.pk)
+        data = cache.get(key)
+        if data is None:
+            data = tax_due_periods(company)
+            cache.set(key, data, ALERTS_TTL)
         setting = data["setting"]
-        return Response({
-            "setting": TaxFilingSettingSerializer(setting).data,
-            "periods": data["periods"],
-        })
+        return Response(
+            {
+                "setting": TaxFilingSettingSerializer(setting).data,
+                "periods": data["periods"],
+            }
+        )
 
     @action(detail=False, methods=["post"], url_path="mark-filed")
     def mark_filed(self, request):
         """تسجيل تقديم إقرار عن فترة: {period_key} — تُشتق تواريخها من التقويم."""
         company = self.get_company()
         if company is None:
-            return Response({"detail": "لا توجد شركة نشطة."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
         period_key = request.data.get("period_key")
         if not period_key:
-            return Response({"detail": "أدخل مفتاح الفترة."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "أدخل مفتاح الفترة."}, status=status.HTTP_400_BAD_REQUEST)
         data = tax_due_periods(company)
-        period = next(
-            (p for p in data["periods"] if p["period_key"] == period_key), None)
+        period = next((p for p in data["periods"] if p["period_key"] == period_key), None)
         if period is None:
             return Response(
-                {"detail": "الفترة غير موجودة في الفترات المستحقة أو مقدَّمة بالفعل."},
-                status=status.HTTP_400_BAD_REQUEST)
+                {"detail": "الفترة غير موجودة في الفترات المستحقة أو مقدَّمة بالفعل."}, status=status.HTTP_400_BAD_REQUEST
+            )
         record = TaxFilingRecord.objects.create(
-            company=company, period_key=period_key,
+            company=company,
+            period_key=period_key,
             period_start=period["period_start"],
             period_end=period["period_end"],
             due_date=period["due_date"],
             filed_by=request.user,
-            notes=request.data.get("notes", ""))
-        return Response(TaxFilingRecordSerializer(record).data,
-                        status=status.HTTP_201_CREATED)
+            notes=request.data.get("notes", ""),
+        )
+        # تقديم إقرار يغيّر الفترات المستحقة فيبطل المخزّن منها.
+        cache.delete(tax_periods_cache_key(company.pk))
+        return Response(TaxFilingRecordSerializer(record).data, status=status.HTTP_201_CREATED)
 
 
 class TaxFilingRecordViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):

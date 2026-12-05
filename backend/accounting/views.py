@@ -1,4 +1,5 @@
 """واجهات المحاسبة: دليل الحسابات، القيود، ميزان المراجعة، القيد الافتتاحي."""
+
 import datetime
 
 from rest_framework import status, viewsets
@@ -7,6 +8,7 @@ from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from core.cache_utils import TRIAL_BALANCE_TTL, trial_balance_cache_key
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.models import Company
 from core.permissions import CompanyScopedMixin, company_from_request
@@ -26,9 +28,11 @@ class ChartOfAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = ChartOfAccount.objects.select_related("parent")
     serializer_class = ChartOfAccountSerializer
     permission_map = {
-        "list": ("accounting", "view"), "retrieve": ("accounting", "view"),
+        "list": ("accounting", "view"),
+        "retrieve": ("accounting", "view"),
         "create": ("accounting", "create"),
-        "update": ("accounting", "edit"), "partial_update": ("accounting", "edit"),
+        "update": ("accounting", "edit"),
+        "partial_update": ("accounting", "edit"),
         "destroy": ("accounting", "delete"),
     }
 
@@ -40,7 +44,8 @@ class JournalEntryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     search_fields = ["number", "description", "source_id"]
     http_method_names = ["get", "post", "head", "options"]
     permission_map = {
-        "list": ("accounting", "view"), "retrieve": ("accounting", "view"),
+        "list": ("accounting", "view"),
+        "retrieve": ("accounting", "view"),
         "create": ("accounting", "post"),
         "reverse": ("accounting", "reverse"),
     }
@@ -72,17 +77,14 @@ class JournalEntryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 description=data.get("description") or "",
                 lines=[
                     {
-                        "account": ChartOfAccount.objects.get(
-                            pk=line["account"], company=company
-                        ),
+                        "account": ChartOfAccount.objects.get(pk=line["account"], company=company),
                         "debit": line["debit"],
                         "credit": line["credit"],
                         "description": line.get("description") or "",
                         "cost_center": (
-                            CostCenter.objects.get(
-                                pk=line["cost_center"], company=company
-                            )
-                            if line.get("cost_center") else None
+                            CostCenter.objects.get(pk=line["cost_center"], company=company)
+                            if line.get("cost_center")
+                            else None
                         ),
                     }
                     for line in data["lines"]
@@ -93,9 +95,7 @@ class JournalEntryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             )
         except (ValueError, ChartOfAccount.DoesNotExist, CostCenter.DoesNotExist) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(
-            JournalEntrySerializer(entry).data, status=status.HTTP_201_CREATED
-        )
+        return Response(JournalEntrySerializer(entry).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
@@ -119,14 +119,18 @@ class TrialBalanceView(APIView):
             company_id = request.query_params.get("company")
             company = Company.objects.filter(pk=company_id).first() if company_id else None
         if company is None:
-            return Response(
-                {"detail": "الشركة مطلوبة."}, status=status.HTTP_400_BAD_REQUEST
-            )
-        result = trial_balance(
-            company,
-            date_from=request.query_params.get("date_from"),
-            date_to=request.query_params.get("date_to"),
-        )
+            return Response({"detail": "الشركة مطلوبة."}, status=status.HTTP_400_BAD_REQUEST)
+        # قراءة ساخنة (لوحة المعلومات): تُخزَّن 60 ثانية وتُبطَل عند كل
+        # ترحيل/عكس قيد — فلا يرى المستخدم رصيدًا قديمًا بعد ترحيله.
+        from django.core.cache import cache
+
+        date_from = request.query_params.get("date_from")
+        date_to = request.query_params.get("date_to")
+        key = trial_balance_cache_key(company.pk, date_from, date_to)
+        result = cache.get(key)
+        if result is None:
+            result = trial_balance(company, date_from=date_from, date_to=date_to)
+            cache.set(key, result, TRIAL_BALANCE_TTL)
         return Response(result)
 
 
@@ -138,8 +142,7 @@ class OpeningEntryView(APIView):
     def get(self, request):
         company = company_from_request(request)
         if company is None:
-            return Response({"detail": "لا توجد شركة نشطة."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
         return Response(opening_entry_status(company))
 
     def post(self, request):
@@ -147,48 +150,39 @@ class OpeningEntryView(APIView):
 
         company = company_from_request(request)
         if company is None:
-            return Response({"detail": "لا توجد شركة نشطة."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
         if not user_has_permission(request.user, company, "accounting", "post"):
-            return Response({"detail": "الصلاحية غير كافية."},
-                            status=status.HTTP_403_FORBIDDEN)
+            return Response({"detail": "الصلاحية غير كافية."}, status=status.HTTP_403_FORBIDDEN)
         raw_lines = request.data.get("lines") or []
         raw_date = request.data.get("entry_date")
         try:
-            entry_date = (datetime.date.fromisoformat(raw_date)
-                          if raw_date else datetime.date.today())
+            entry_date = datetime.date.fromisoformat(raw_date) if raw_date else datetime.date.today()
         except ValueError:
-            return Response({"detail": "التاريخ غير صحيح."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "التاريخ غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
         lines = []
         for raw in raw_lines:
             account = raw.get("account")
             if isinstance(account, str):
-                account = ChartOfAccount.objects.filter(
-                    company=company, code=account).first()
+                account = ChartOfAccount.objects.filter(company=company, code=account).first()
                 if account is None:
                     return Response(
-                        {"detail": f"الحساب {raw.get('account')} غير موجود."},
-                        status=status.HTTP_400_BAD_REQUEST)
+                        {"detail": f"الحساب {raw.get('account')} غير موجود."}, status=status.HTTP_400_BAD_REQUEST
+                    )
             elif isinstance(account, int):
-                account = ChartOfAccount.objects.filter(
-                    pk=account, company=company).first()
+                account = ChartOfAccount.objects.filter(pk=account, company=company).first()
                 if account is None:
-                    return Response(
-                        {"detail": "الحساب غير موجود."},
-                        status=status.HTTP_400_BAD_REQUEST)
+                    return Response({"detail": "الحساب غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
             else:
                 continue
-            lines.append({
-                "account": account,
-                "debit": raw.get("debit") or "0",
-                "credit": raw.get("credit") or "0",
-            })
+            lines.append(
+                {
+                    "account": account,
+                    "debit": raw.get("debit") or "0",
+                    "credit": raw.get("credit") or "0",
+                }
+            )
         try:
-            entry = post_opening_entry(
-                company, lines, entry_date, user=request.user)
+            entry = post_opening_entry(company, lines, entry_date, user=request.user)
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
-        return Response(
-            JournalEntrySerializer(entry).data, status=status.HTTP_201_CREATED)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(JournalEntrySerializer(entry).data, status=status.HTTP_201_CREATED)

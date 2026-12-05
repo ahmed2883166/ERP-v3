@@ -8,13 +8,13 @@
 اتفاق الأرصدة: تُستخدم effective_journal_lines (مرحّل + معكوس يلغيه قيد
 العكس)، فالمحصلة صفر لقيد معكوس — لا يُستخدم أبدًا فلتر POSTED فقط.
 """
+
 from decimal import Decimal
 
 from django.db import transaction
 from django.db.models import Sum
 
 from audit.services import log_action
-from core.models import FiscalYear
 
 from .models import ChartOfAccount, JournalEntry
 from .services import (
@@ -61,13 +61,15 @@ def _pl_balances(company, fiscal_year):
         if balance == 0:
             continue
         balance = balance.quantize(CENT)
-        rows.append({
-            "account_id": row["account__id"],
-            "code": row["account__code"],
-            "name": row["account__name_ar"],
-            "kind": kind,
-            "balance": balance,
-        })
+        rows.append(
+            {
+                "account_id": row["account__id"],
+                "code": row["account__code"],
+                "name": row["account__name_ar"],
+                "kind": kind,
+                "balance": balance,
+            }
+        )
         net += balance if kind == ChartOfAccount.Kind.REVENUE else -balance
     return rows, net.quantize(CENT)
 
@@ -88,23 +90,35 @@ def pre_close_check(company, fiscal_year):
     def _block(kind, title, path, rows, label_fn):
         if not rows:
             return
-        blockers.append({
-            "kind": kind,
-            "title": title,
-            "path": path,
-            "count": len(rows),
-            "items": [label_fn(r) for r in rows[:10]],
-        })
+        blockers.append(
+            {
+                "kind": kind,
+                "title": title,
+                "path": path,
+                "count": len(rows),
+                "items": [label_fn(r) for r in rows[:10]],
+            }
+        )
 
-    drafts = list(JournalEntry.objects.filter(
-        company=company, status=JournalEntry.Status.DRAFT,
-        entry_date__gte=start, entry_date__lte=end,
-    ).order_by("entry_date", "id"))
-    _block("draft_journals", "قيود مسودة غير مرحّلة", "/accounting/journals",
-           drafts, lambda e: {
-               "label": e.number, "date": str(e.entry_date),
-               "detail": e.description or "",
-           })
+    drafts = list(
+        JournalEntry.objects.filter(
+            company=company,
+            status=JournalEntry.Status.DRAFT,
+            entry_date__gte=start,
+            entry_date__lte=end,
+        ).order_by("entry_date", "id")
+    )
+    _block(
+        "draft_journals",
+        "قيود مسودة غير مرحّلة",
+        "/accounting/journals",
+        drafts,
+        lambda e: {
+            "label": e.number,
+            "date": str(e.entry_date),
+            "detail": e.description or "",
+        },
+    )
 
     from retail.models import SalesInvoice, SalesReturn
     from purchasing.models import PurchaseInvoice, PurchaseReturn
@@ -112,82 +126,154 @@ def pre_close_check(company, fiscal_year):
     from medical.models import VisitInvoice
     from contracting.models import ProgressBilling
 
-    pending = list(SalesInvoice.objects.filter(
-        company=company,
-        status__in=[SalesInvoice.Status.DRAFT, SalesInvoice.Status.PENDING_APPROVAL],
-        invoice_date__gte=start, invoice_date__lte=end,
-    ).order_by("invoice_date", "id"))
-    _block("sales_invoices", "فواتير مبيعات غير مرحّلة (مسودة أو بانتظار الاعتماد)",
-           "/retail/invoices", pending, lambda i: {
-               "label": i.number, "date": str(i.invoice_date),
-               "detail": f"{i.customer.name if i.customer else ''} — {i.total}",
-           })
+    pending = list(
+        SalesInvoice.objects.filter(
+            company=company,
+            status__in=[SalesInvoice.Status.DRAFT, SalesInvoice.Status.PENDING_APPROVAL],
+            invoice_date__gte=start,
+            invoice_date__lte=end,
+        ).order_by("invoice_date", "id")
+    )
+    _block(
+        "sales_invoices",
+        "فواتير مبيعات غير مرحّلة (مسودة أو بانتظار الاعتماد)",
+        "/retail/invoices",
+        pending,
+        lambda i: {
+            "label": i.number,
+            "date": str(i.invoice_date),
+            "detail": f"{i.customer.name if i.customer else ''} — {i.total}",
+        },
+    )
 
-    pinv = list(PurchaseInvoice.objects.filter(
-        company=company, status=PurchaseInvoice.Status.DRAFT,
-        invoice_date__gte=start, invoice_date__lte=end,
-    ).order_by("invoice_date", "id"))
-    _block("purchase_invoices", "فواتير شراء مسودة غير مرحّلة",
-           "/purchasing/invoices", pinv, lambda i: {
-               "label": i.number, "date": str(i.invoice_date),
-               "detail": f"{i.supplier.name if i.supplier else ''} — {i.total}",
-           })
+    pinv = list(
+        PurchaseInvoice.objects.filter(
+            company=company,
+            status=PurchaseInvoice.Status.DRAFT,
+            invoice_date__gte=start,
+            invoice_date__lte=end,
+        ).order_by("invoice_date", "id")
+    )
+    _block(
+        "purchase_invoices",
+        "فواتير شراء مسودة غير مرحّلة",
+        "/purchasing/invoices",
+        pinv,
+        lambda i: {
+            "label": i.number,
+            "date": str(i.invoice_date),
+            "detail": f"{i.supplier.name if i.supplier else ''} — {i.total}",
+        },
+    )
 
-    sret = list(SalesReturn.objects.filter(
-        company=company, status=SalesReturn.Status.DRAFT,
-        return_date__gte=start, return_date__lte=end,
-    ).order_by("return_date", "id"))
-    _block("sales_returns", "مرتجعات مبيعات مسودة غير مرحّلة",
-           "/retail/returns", sret, lambda r: {
-               "label": r.number, "date": str(r.return_date),
-               "detail": f"{r.customer.name if r.customer else ''} — {r.total}",
-           })
+    sret = list(
+        SalesReturn.objects.filter(
+            company=company,
+            status=SalesReturn.Status.DRAFT,
+            return_date__gte=start,
+            return_date__lte=end,
+        ).order_by("return_date", "id")
+    )
+    _block(
+        "sales_returns",
+        "مرتجعات مبيعات مسودة غير مرحّلة",
+        "/retail/returns",
+        sret,
+        lambda r: {
+            "label": r.number,
+            "date": str(r.return_date),
+            "detail": f"{r.customer.name if r.customer else ''} — {r.total}",
+        },
+    )
 
-    pret = list(PurchaseReturn.objects.filter(
-        company=company, status=PurchaseReturn.Status.DRAFT,
-        return_date__gte=start, return_date__lte=end,
-    ).order_by("return_date", "id"))
-    _block("purchase_returns", "مرتجعات مشتريات مسودة غير مرحّلة",
-           "/purchasing/returns", pret, lambda r: {
-               "label": r.number, "date": str(r.return_date),
-               "detail": f"{r.supplier.name if r.supplier else ''} — {r.total}",
-           })
+    pret = list(
+        PurchaseReturn.objects.filter(
+            company=company,
+            status=PurchaseReturn.Status.DRAFT,
+            return_date__gte=start,
+            return_date__lte=end,
+        ).order_by("return_date", "id")
+    )
+    _block(
+        "purchase_returns",
+        "مرتجعات مشتريات مسودة غير مرحّلة",
+        "/purchasing/returns",
+        pret,
+        lambda r: {
+            "label": r.number,
+            "date": str(r.return_date),
+            "detail": f"{r.supplier.name if r.supplier else ''} — {r.total}",
+        },
+    )
 
-    cycles = list(PayrollCycle.objects.filter(
-        company=company,
-        status__in=[PayrollCycle.Status.DRAFT, PayrollCycle.Status.CALCULATED,
-                    PayrollCycle.Status.REVIEW, PayrollCycle.Status.APPROVED],
-        period_end__gte=start, period_end__lte=end,
-    ).order_by("period_start", "id"))
-    _block("payroll_cycles", "دورات مرتبات غير مرحّلة",
-           "/hr/payroll", cycles, lambda c: {
-               "label": f"دورة {c.period_start} — {c.period_end}",
-               "date": str(c.period_end),
-               "detail": c.get_status_display(),
-           })
+    cycles = list(
+        PayrollCycle.objects.filter(
+            company=company,
+            status__in=[
+                PayrollCycle.Status.DRAFT,
+                PayrollCycle.Status.CALCULATED,
+                PayrollCycle.Status.REVIEW,
+                PayrollCycle.Status.APPROVED,
+            ],
+            period_end__gte=start,
+            period_end__lte=end,
+        ).order_by("period_start", "id")
+    )
+    _block(
+        "payroll_cycles",
+        "دورات مرتبات غير مرحّلة",
+        "/hr/payroll",
+        cycles,
+        lambda c: {
+            "label": f"دورة {c.period_start} — {c.period_end}",
+            "date": str(c.period_end),
+            "detail": c.get_status_display(),
+        },
+    )
 
-    visits = list(VisitInvoice.objects.filter(
-        company=company, status=VisitInvoice.Status.DRAFT,
-        invoice_date__gte=start, invoice_date__lte=end,
-    ).order_by("invoice_date", "id"))
-    _block("visit_invoices", "فواتير زيارات طبية مسودة غير مرحّلة",
-           "/medical/visit-invoices", visits, lambda v: {
-               "label": v.number or str(v.pk), "date": str(v.invoice_date),
-               "detail": str(v.total_amount),
-           })
+    visits = list(
+        VisitInvoice.objects.filter(
+            company=company,
+            status=VisitInvoice.Status.DRAFT,
+            invoice_date__gte=start,
+            invoice_date__lte=end,
+        ).order_by("invoice_date", "id")
+    )
+    _block(
+        "visit_invoices",
+        "فواتير زيارات طبية مسودة غير مرحّلة",
+        "/medical/visit-invoices",
+        visits,
+        lambda v: {
+            "label": v.number or str(v.pk),
+            "date": str(v.invoice_date),
+            "detail": str(v.total_amount),
+        },
+    )
 
-    billings = list(ProgressBilling.objects.filter(
-        company=company,
-        status__in=[ProgressBilling.Status.DRAFT, ProgressBilling.Status.SUBMITTED,
-                    ProgressBilling.Status.APPROVED],
-        billing_date__gte=start, billing_date__lte=end,
-    ).order_by("billing_date", "id"))
-    _block("progress_billings", "مستخلصات مقاولات غير مرحّلة",
-           "/contracting/billings", billings, lambda b: {
-               "label": b.number if hasattr(b, "number") else str(b.pk),
-               "date": str(b.billing_date),
-               "detail": f"{b.project.name if b.project else ''} — {b.net_amount}",
-           })
+    billings = list(
+        ProgressBilling.objects.filter(
+            company=company,
+            status__in=[
+                ProgressBilling.Status.DRAFT,
+                ProgressBilling.Status.SUBMITTED,
+                ProgressBilling.Status.APPROVED,
+            ],
+            billing_date__gte=start,
+            billing_date__lte=end,
+        ).order_by("billing_date", "id")
+    )
+    _block(
+        "progress_billings",
+        "مستخلصات مقاولات غير مرحّلة",
+        "/contracting/billings",
+        billings,
+        lambda b: {
+            "label": b.number if hasattr(b, "number") else str(b.pk),
+            "date": str(b.billing_date),
+            "detail": f"{b.project.name if b.project else ''} — {b.net_amount}",
+        },
+    )
 
     return blockers
 
@@ -210,15 +296,25 @@ def preview_close(company, fiscal_year):
         # إقفال الحساب: عكس رصيده — إيراد دائن يُقفل مدينًا، ومصروف
         # مدين يُقفل دائنًا؛ والطرف المقابل أرباح مرحلة (3200).
         if row["kind"] == ChartOfAccount.Kind.REVENUE:
-            closing_lines.append({
-                "code": row["code"], "name": row["name"], "kind": row["kind"],
-                "debit": row["balance"], "credit": ZERO,
-            })
+            closing_lines.append(
+                {
+                    "code": row["code"],
+                    "name": row["name"],
+                    "kind": row["kind"],
+                    "debit": row["balance"],
+                    "credit": ZERO,
+                }
+            )
         else:
-            closing_lines.append({
-                "code": row["code"], "name": row["name"], "kind": row["kind"],
-                "debit": ZERO, "credit": row["balance"],
-            })
+            closing_lines.append(
+                {
+                    "code": row["code"],
+                    "name": row["name"],
+                    "kind": row["kind"],
+                    "debit": ZERO,
+                    "credit": row["balance"],
+                }
+            )
     total_debit = sum((l["debit"] for l in closing_lines), ZERO).quantize(CENT)
     total_credit = sum((l["credit"] for l in closing_lines), ZERO).quantize(CENT)
     return {
@@ -226,13 +322,8 @@ def preview_close(company, fiscal_year):
         "fiscal_year_name": fiscal_year.name,
         "start_date": str(fiscal_year.start_date),
         "end_date": str(fiscal_year.end_date),
-        "rows": [
-            {**r, "balance": str(r["balance"])} for r in rows
-        ],
-        "closing_lines": [
-            {**l, "debit": str(l["debit"]), "credit": str(l["credit"])}
-            for l in closing_lines
-        ],
+        "rows": [{**r, "balance": str(r["balance"])} for r in rows],
+        "closing_lines": [{**l, "debit": str(l["debit"]), "credit": str(l["credit"])} for l in closing_lines],
         "net_profit": str(net),
         "total_debit": str(total_debit),
         "total_credit": str(total_credit),
@@ -264,10 +355,8 @@ def close_fiscal_year(company, fiscal_year, *, user=None):
         raise ValueError("السنة لها قيد إقفال بالفعل.")
     blockers = pre_close_check(company, fiscal_year)
     if blockers:
-        summary = "؛ ".join(
-            f"{b['title']}: {b['count']}" for b in blockers)
-        raise ValueError(
-            f"لا يمكن الإقفال — توجد موانع يجب معالجتها أولًا: {summary}.")
+        summary = "؛ ".join(f"{b['title']}: {b['count']}" for b in blockers)
+        raise ValueError(f"لا يمكن الإقفال — توجد موانع يجب معالجتها أولًا: {summary}.")
     rows, net = _pl_balances(company, fiscal_year)
     entry = None
     if rows:
@@ -296,14 +385,19 @@ def close_fiscal_year(company, fiscal_year, *, user=None):
     fiscal_year.is_closed = True
     fiscal_year.save(update_fields=["closing_entry", "is_closed"])
     fiscal_year.periods.update(is_closed=True)
-    log_action(user=user, company=company, action="close",
-               resource_type="fiscal_year", object_id=fiscal_year.pk,
-               label=fiscal_year.name,
-               details={
-                   "net_profit": str(net),
-                   "closing_entry": entry.number if entry else None,
-                   "has_activity": bool(rows),
-               })
+    log_action(
+        user=user,
+        company=company,
+        action="close",
+        resource_type="fiscal_year",
+        object_id=fiscal_year.pk,
+        label=fiscal_year.name,
+        details={
+            "net_profit": str(net),
+            "closing_entry": entry.number if entry else None,
+            "has_activity": bool(rows),
+        },
+    )
     return fiscal_year, entry
 
 
@@ -329,8 +423,13 @@ def reopen_fiscal_year(company, fiscal_year, *, user=None):
     fiscal_year.periods.update(is_closed=False)
     if entry is not None:
         reverse_journal(entry, created_by=user, entry_date=fiscal_year.end_date)
-    log_action(user=user, company=company, action="reopen",
-               resource_type="fiscal_year", object_id=fiscal_year.pk,
-               label=fiscal_year.name,
-               details={"closing_entry": entry.number if entry else None})
+    log_action(
+        user=user,
+        company=company,
+        action="reopen",
+        resource_type="fiscal_year",
+        object_id=fiscal_year.pk,
+        label=fiscal_year.name,
+        details={"closing_entry": entry.number if entry else None},
+    )
     return fiscal_year

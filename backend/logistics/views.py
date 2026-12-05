@@ -1,45 +1,578 @@
-from rest_framework import viewsets
+"""واجهات النقل كوسيط — الانتقالات والمال عبر services.py فقط."""
 
-from core.permissions import CompanyScopedMixin
+import datetime
+import functools
 
-from .models import Driver, Shipment, Trip, Vehicle
+from django.core.exceptions import ValidationError as DjangoValidationError
+from rest_framework import status, viewsets
+from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError as DRFValidationError
+from rest_framework.filters import SearchFilter
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from core.list_filters import filter_by_date_range, filter_by_status
+from core.permissions import BranchScopedMixin, CompanyScopedMixin, branch_from_request
+from partners.models import Supplier
+from retail.serializers import SalesInvoiceSerializer
+from treasury.models import TreasuryAccount
+
+from .models import (
+    Driver,
+    DriverCustody,
+    InsuranceRelease,
+    OwnerAdvance,
+    OwnerAgreement,
+    OwnerClaim,
+    OwnerSettlement,
+    RoutePrice,
+    ShipperProfile,
+    Shipment,
+    Trip,
+    Vehicle,
+    Waybill,
+    WaybillExtraCharge,
+)
 from .serializers import (
+    DriverCustodySerializer,
     DriverSerializer,
+    InsuranceReleaseSerializer,
+    OwnerAdvanceSerializer,
+    OwnerAgreementSerializer,
+    OwnerClaimSerializer,
+    OwnerSettlementSerializer,
+    RoutePriceSerializer,
+    ShipperProfileSerializer,
     ShipmentSerializer,
     TripSerializer,
     VehicleSerializer,
+    WaybillExtraChargeSerializer,
+    WaybillSerializer,
+)
+from .services import (
+    approve_claim,
+    create_invoice_from_waybills,
+    create_owner_settlement,
+    issue_driver_custody,
+    issue_owner_advance,
+    logistics_reports,
+    reject_claim,
+    release_insurance,
+    release_waybill_invoice,
+    reverse_insurance_release,
+    reverse_owner_settlement,
+    transition_waybill,
 )
 
 READ = ("logistics", "view")
-EDIT = {
-    "list": READ,
-    "retrieve": READ,
-    "create": ("logistics", "create"),
-    "update": ("logistics", "edit"),
-    "partial_update": ("logistics", "edit"),
-    "destroy": ("logistics", "delete"),
-}
+CREATE = ("logistics", "create")
+EDIT = ("logistics", "edit")
+DELETE = ("logistics", "delete")
+POST = ("logistics", "post")
+REVERSE = ("logistics", "reverse")
+APPROVE = ("logistics", "approve")
+BASE = {"list": READ, "retrieve": READ, "create": CREATE, "update": EDIT, "partial_update": EDIT, "destroy": DELETE}
 
 
-class VehicleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = Vehicle.objects.all()
+def _err(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except DjangoValidationError as exc:
+            raise DRFValidationError(exc.message_dict if hasattr(exc, "message_dict") else str(exc)) from exc
+        except ValueError as exc:
+            raise DRFValidationError(str(exc)) from exc
+
+    return wrapper
+
+
+def _date(value, field):
+    if value in (None, ""):
+        return None
+    try:
+        return datetime.date.fromisoformat(str(value))
+    except ValueError as exc:
+        raise DRFValidationError({field: "تاريخ غير صحيح."}) from exc
+
+
+class VehicleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    queryset = Vehicle.objects.select_related("owner", "branch").all()
     serializer_class = VehicleSerializer
-    permission_map = EDIT
+    permission_map = BASE
+    filter_backends = [SearchFilter]
+    search_fields = ["plate_number", "model", "vehicle_type", "owner__name"]
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        owner = self.request.query_params.get("owner")
+        return qs.filter(owner_id=owner) if owner else qs
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company())
 
 
-class DriverViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = Driver.objects.all()
+class DriverViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    queryset = Driver.objects.select_related("owner", "vehicle", "branch").prefetch_related("custodies").all()
     serializer_class = DriverSerializer
-    permission_map = EDIT
+    permission_map = BASE
+    filter_backends = [SearchFilter]
+    search_fields = ["name", "phone", "license_number", "owner__name"]
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        owner = self.request.query_params.get("owner")
+        return qs.filter(owner_id=owner) if owner else qs
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company())
 
 
 class ShipmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Shipment.objects.select_related("customer").all()
     serializer_class = ShipmentSerializer
-    permission_map = EDIT
+    permission_map = BASE
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company())
 
 
 class TripViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Trip.objects.select_related("vehicle", "driver").all()
     serializer_class = TripSerializer
-    permission_map = EDIT
+    permission_map = BASE
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company())
+
+
+class ShipperProfileViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = ShipperProfile.objects.select_related("customer", "delegate").all()
+    serializer_class = ShipperProfileSerializer
+    permission_map = BASE
+    filter_backends = [SearchFilter]
+    search_fields = ["customer__name", "delegate__full_name_ar"]
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company())
+
+
+class OwnerAgreementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = OwnerAgreement.objects.select_related("owner").all()
+    serializer_class = OwnerAgreementSerializer
+    permission_map = BASE
+    filter_backends = [SearchFilter]
+    search_fields = ["owner__name"]
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company())
+
+
+class RoutePriceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    queryset = RoutePrice.objects.select_related("shipper", "branch").all()
+    serializer_class = RoutePriceSerializer
+    permission_map = BASE
+    filter_backends = [SearchFilter]
+    search_fields = ["shipper__name", "origin", "destination", "vehicle_type"]
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        for param, field in (
+            ("shipper", "shipper_id"),
+            ("origin", "origin__icontains"),
+            ("destination", "destination__icontains"),
+        ):
+            value = self.request.query_params.get(param)
+            if value:
+                qs = qs.filter(**{field: value})
+        return filter_by_date_range(qs, self.request, "effective_from")
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company())
+
+
+class WaybillViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    queryset = (
+        Waybill.objects.select_related(
+            "branch", "shipper", "delegate", "owner", "vehicle", "driver", "sales_invoice", "settlement"
+        )
+        .prefetch_related("extra_charges")
+        .all()
+    )
+    serializer_class = WaybillSerializer
+    filter_backends = [SearchFilter]
+    search_fields = [
+        "number",
+        "shipper__name",
+        "delegate_name",
+        "owner__name",
+        "origin",
+        "destination",
+        "cargo_description",
+    ]
+    permission_map = {
+        **BASE,
+        "confirm": EDIT,
+        "start_transit": EDIT,
+        "deliver": POST,
+        "cancel": EDIT,
+        "create_invoice": POST,
+        "release_invoice": POST,
+    }
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "pickup_date")
+        for param, field in (
+            ("shipper", "shipper_id"),
+            ("delegate", "delegate_id"),
+            ("owner", "owner_id"),
+            ("driver", "driver_id"),
+            ("vehicle", "vehicle_id"),
+            ("origin", "origin__icontains"),
+            ("destination", "destination__icontains"),
+        ):
+            value = self.request.query_params.get(param)
+            if value:
+                qs = qs.filter(**{field: value})
+        if self.request.query_params.get("uninvoiced") in ("1", "true"):
+            qs = qs.filter(status__in=(Waybill.Status.DELIVERED, Waybill.Status.SETTLED), sales_invoice__isnull=True)
+        if self.request.query_params.get("unsettled") in ("1", "true"):
+            qs = qs.filter(status__in=(Waybill.Status.DELIVERED, Waybill.Status.INVOICED), settlement__isnull=True)
+        return qs
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company(), created_by=self.request.user)
+
+    def perform_destroy(self, instance):
+        if instance.status != Waybill.Status.DRAFT:
+            raise DRFValidationError("لا يمكن حذف بوليصة ليست مسودة — ألغها بدل الحذف.")
+        instance.delete()
+
+    def _response(self, waybill):
+        fresh = self.get_queryset().get(pk=waybill.pk)
+        return Response(self.get_serializer(fresh).data)
+
+    @action(detail=True, methods=["post"])
+    @_err
+    def confirm(self, request, pk=None):
+        return self._response(transition_waybill(self.get_object().pk, Waybill.Status.CONFIRMED, actor=request.user))
+
+    @action(detail=True, methods=["post"], url_path="start-transit")
+    @_err
+    def start_transit(self, request, pk=None):
+        return self._response(transition_waybill(self.get_object().pk, Waybill.Status.IN_TRANSIT, actor=request.user))
+
+    @action(detail=True, methods=["post"])
+    @_err
+    def deliver(self, request, pk=None):
+        return self._response(
+            transition_waybill(
+                self.get_object().pk,
+                Waybill.Status.DELIVERED,
+                actor=request.user,
+                delivery_date=_date(request.data.get("delivery_date"), "delivery_date"),
+            )
+        )
+
+    @action(detail=True, methods=["post"])
+    @_err
+    def cancel(self, request, pk=None):
+        return self._response(transition_waybill(self.get_object().pk, Waybill.Status.CANCELLED, actor=request.user))
+
+    @action(detail=False, methods=["post"], url_path="create-invoice")
+    @_err
+    def create_invoice(self, request):
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        invoice = create_invoice_from_waybills(
+            company=company,
+            waybill_ids=request.data.get("waybill_ids") or request.data.get("waybills"),
+            invoice_date=_date(request.data.get("invoice_date"), "invoice_date"),
+            actor=request.user,
+        )
+        return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"], url_path="release-invoice")
+    @_err
+    def release_invoice(self, request, pk=None):
+        return self._response(release_waybill_invoice(self.get_object().pk, actor=request.user))
+
+
+class WaybillExtraChargeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    queryset = WaybillExtraCharge.objects.select_related("waybill", "waybill__shipper", "waybill__owner").all()
+    serializer_class = WaybillExtraChargeSerializer
+    company_field = "waybill__company"
+    branch_field = "waybill__branch"
+    permission_map = BASE
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        waybill = self.request.query_params.get("waybill")
+        return qs.filter(waybill_id=waybill) if waybill else qs
+
+    def perform_create(self, serializer):
+        waybill = serializer.validated_data["waybill"]
+        if waybill.company_id != self.get_company().pk:
+            raise DRFValidationError({"waybill": "البوليصة لا تتبع هذه الشركة."})
+        branch = self.get_active_branch()
+        if branch is not None and waybill.branch_id not in (None, branch.pk):
+            raise DRFValidationError({"waybill": "البوليصة لا تتبع الفرع النشط."})
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        if instance.waybill.status in (
+            Waybill.Status.DELIVERED,
+            Waybill.Status.INVOICED,
+            Waybill.Status.SETTLED,
+            Waybill.Status.CANCELLED,
+        ):
+            raise DRFValidationError("لا يمكن حذف إضافة من بوليصة مسلمة/مفوترة/مسوّاة/ملغاة.")
+        waybill = instance.waybill
+        instance.delete()
+        from .services import refresh_waybill_snapshots
+
+        refresh_waybill_snapshots(waybill)
+        waybill.save()
+
+
+class OwnerClaimViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    queryset = OwnerClaim.objects.select_related("branch", "waybill__shipper", "owner").all()
+    serializer_class = OwnerClaimSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["owner__name", "waybill__number", "waybill__shipper__name", "reason"]
+    permission_map = {**BASE, "approve": APPROVE, "reject": APPROVE}
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "claim_date")
+        for param, field in (("owner", "owner_id"), ("waybill", "waybill_id"), ("kind", "kind")):
+            value = self.request.query_params.get(param)
+            if value:
+                qs = qs.filter(**{field: value})
+        return qs
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company(), created_by=self.request.user)
+
+    def perform_destroy(self, instance):
+        if instance.status != OwnerClaim.Status.DRAFT:
+            raise DRFValidationError("لا يمكن حذف مطالبة ليست مسودة.")
+        instance.delete()
+
+    @action(detail=True, methods=["post"])
+    @_err
+    def approve(self, request, pk=None):
+        claim = approve_claim(self.get_object().pk, actor=request.user)
+        return Response(self.get_serializer(claim).data)
+
+    @action(detail=True, methods=["post"])
+    @_err
+    def reject(self, request, pk=None):
+        claim = reject_claim(self.get_object().pk, actor=request.user)
+        return Response(self.get_serializer(claim).data)
+
+
+class DriverCustodyViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    queryset = DriverCustody.objects.select_related("branch", "waybill", "driver", "owner", "treasury_account").all()
+    serializer_class = DriverCustodySerializer
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {"list": READ, "retrieve": READ, "create": POST}
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        qs = filter_by_status(qs, self.request)
+        for param, field in (("driver", "driver_id"), ("owner", "owner_id"), ("waybill", "waybill_id")):
+            value = self.request.query_params.get(param)
+            if value:
+                qs = qs.filter(**{field: value})
+        return qs
+
+    @_err
+    def create(self, request, *args, **kwargs):
+        company = self.get_company()
+        driver = Driver.objects.filter(pk=request.data.get("driver"), company=company).first()
+        owner = Supplier.objects.filter(pk=request.data.get("owner"), company=company).first()
+        waybill = None
+        if request.data.get("waybill"):
+            waybill = Waybill.objects.filter(pk=request.data.get("waybill"), company=company).first()
+            if waybill is None:
+                raise DRFValidationError({"waybill": "البوليصة غير موجودة."})
+            owner = owner or waybill.owner
+            driver = driver or waybill.driver
+        treasury = TreasuryAccount.objects.filter(
+            pk=request.data.get("treasury_account"), company=company, is_active=True
+        ).first()
+        if driver is None or owner is None or treasury is None:
+            raise DRFValidationError("اختر السائق وصاحب العربية وحساب الخزينة.")
+        branch = (
+            branch_from_request(request)
+            or (waybill.branch if waybill else None)
+            or getattr(request.user, "branch", None)
+        )
+        custody = issue_driver_custody(
+            company=company,
+            branch=branch,
+            waybill=waybill,
+            driver=driver,
+            owner=owner,
+            amount=request.data.get("amount"),
+            custody_date=_date(request.data.get("custody_date"), "custody_date"),
+            treasury_account=treasury,
+            notes=request.data.get("notes") or "",
+            actor=request.user,
+        )
+        return Response(self.get_serializer(custody).data, status=status.HTTP_201_CREATED)
+
+
+class OwnerAdvanceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    queryset = OwnerAdvance.objects.select_related("branch", "owner", "treasury_account").all()
+    serializer_class = OwnerAdvanceSerializer
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {"list": READ, "retrieve": READ, "create": POST}
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        qs = filter_by_status(qs, self.request)
+        owner = self.request.query_params.get("owner")
+        return qs.filter(owner_id=owner) if owner else qs
+
+    @_err
+    def create(self, request, *args, **kwargs):
+        company = self.get_company()
+        owner = Supplier.objects.filter(pk=request.data.get("owner"), company=company).first()
+        treasury = TreasuryAccount.objects.filter(
+            pk=request.data.get("treasury_account"), company=company, is_active=True
+        ).first()
+        if owner is None or treasury is None:
+            raise DRFValidationError("اختر صاحب العربية وحساب الخزينة.")
+        advance = issue_owner_advance(
+            company=company,
+            branch=branch_from_request(request) or getattr(request.user, "branch", None),
+            owner=owner,
+            amount=request.data.get("amount"),
+            advance_date=_date(request.data.get("advance_date"), "advance_date"),
+            treasury_account=treasury,
+            notes=request.data.get("notes") or "",
+            actor=request.user,
+        )
+        return Response(self.get_serializer(advance).data, status=status.HTTP_201_CREATED)
+
+
+class OwnerSettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    queryset = (
+        OwnerSettlement.objects.select_related("branch", "owner", "treasury_account")
+        .prefetch_related("lines__waybill__shipper", "deductions")
+        .all()
+    )
+    serializer_class = OwnerSettlementSerializer
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {"list": READ, "retrieve": READ, "create": POST, "reverse": REVERSE}
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "settlement_date")
+        owner = self.request.query_params.get("owner")
+        return qs.filter(owner_id=owner) if owner else qs
+
+    @_err
+    def create(self, request, *args, **kwargs):
+        company = self.get_company()
+        owner = Supplier.objects.filter(pk=request.data.get("owner"), company=company).first()
+        if owner is None:
+            raise DRFValidationError({"owner": "صاحب العربية غير موجود."})
+        treasury = None
+        if request.data.get("treasury_account"):
+            treasury = TreasuryAccount.objects.filter(
+                pk=request.data.get("treasury_account"), company=company, is_active=True
+            ).first()
+            if treasury is None:
+                raise DRFValidationError({"treasury_account": "حساب الخزينة غير موجود."})
+        branch = branch_from_request(request) or getattr(request.user, "branch", None)
+        if request.data.get("branch"):
+            from core.models import Branch
+
+            branch = Branch.objects.filter(pk=request.data.get("branch"), company=company).first()
+            if branch is None:
+                raise DRFValidationError({"branch": "الفرع غير موجود."})
+        settlement = create_owner_settlement(
+            company=company,
+            branch=branch,
+            owner=owner,
+            waybill_ids=request.data.get("waybill_ids") or request.data.get("waybills"),
+            settlement_date=_date(request.data.get("settlement_date"), "settlement_date"),
+            treasury_account=treasury,
+            claim_items=request.data.get("claim_items") or request.data.get("claims"),
+            custody_items=request.data.get("custody_items") or request.data.get("custodies"),
+            advance_items=request.data.get("advance_items") or request.data.get("advances"),
+            notes=request.data.get("notes") or "",
+            actor=request.user,
+        )
+        fresh = self.get_queryset().get(pk=settlement.pk)
+        return Response(self.get_serializer(fresh).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    @_err
+    def reverse(self, request, pk=None):
+        settlement = reverse_owner_settlement(self.get_object().pk, actor=request.user)
+        return Response(self.get_serializer(settlement).data)
+
+
+class InsuranceReleaseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    queryset = InsuranceRelease.objects.select_related("branch", "owner", "treasury_account").all()
+    serializer_class = InsuranceReleaseSerializer
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {"list": READ, "retrieve": READ, "create": POST, "reverse": REVERSE}
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        owner = self.request.query_params.get("owner")
+        return qs.filter(owner_id=owner) if owner else qs
+
+    @_err
+    def create(self, request, *args, **kwargs):
+        company = self.get_company()
+        owner = Supplier.objects.filter(pk=request.data.get("owner"), company=company).first()
+        treasury = TreasuryAccount.objects.filter(
+            pk=request.data.get("treasury_account"), company=company, is_active=True
+        ).first()
+        if owner is None or treasury is None:
+            raise DRFValidationError("اختر صاحب العربية وحساب الخزينة.")
+        release = release_insurance(
+            company=company,
+            branch=branch_from_request(request) or getattr(request.user, "branch", None),
+            owner=owner,
+            amount=request.data.get("amount"),
+            release_date=_date(request.data.get("release_date"), "release_date"),
+            treasury_account=treasury,
+            notes=request.data.get("notes") or "",
+            actor=request.user,
+        )
+        return Response(self.get_serializer(release).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    @_err
+    def reverse(self, request, pk=None):
+        release = reverse_insurance_release(self.get_object().pk, actor=request.user)
+        return Response(self.get_serializer(release).data)
+
+
+class LogisticsReportsView(CompanyScopedMixin, APIView):
+    permission_map = {"get": READ}
+
+    def get(self, request):
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            logistics_reports(
+                company,
+                branch=branch_from_request(request),
+                date_from=_date(request.query_params.get("date_from"), "date_from"),
+                date_to=_date(request.query_params.get("date_to"), "date_to"),
+            )
+        )

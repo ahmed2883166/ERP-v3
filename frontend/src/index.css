@@ -145,6 +145,56 @@ h3 {
   margin-inline-end: 0.6rem;
   vertical-align: 1px;
 }
+.sidebar-search {
+  position: relative;
+  padding: 0.85rem 0.75rem 0.15rem;
+}
+.sidebar-search input {
+  width: 100%;
+  min-height: 42px;
+  padding: 0.55rem 0.8rem;
+  padding-inline-end: 2.4rem;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+.sidebar-search input::placeholder {
+  color: var(--sidebar-dim);
+}
+.sidebar-search input:focus {
+  border-color: rgba(255, 255, 255, 0.42);
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.38);
+}
+.sidebar-search-clear {
+  position: absolute;
+  inset-inline-end: 1.05rem;
+  top: calc(0.85rem + 5px);
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--sidebar-text);
+  font: inherit;
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.sidebar-search-clear:hover,
+.sidebar-search-clear:focus-visible {
+  background: var(--sidebar-hover);
+  color: #fff;
+}
+.nav-empty {
+  margin: 0.5rem 0.75rem;
+  color: var(--sidebar-dim);
+  font-size: 0.92rem;
+}
+.sidebar-toggle,
+.sidebar-backdrop {
+  display: none;
+}
 .nav {
   display: flex;
   flex-direction: column;
@@ -188,22 +238,37 @@ h3 {
   z-index: 10;
 }
 .company-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 800;
   font-size: 1.05rem;
   letter-spacing: -0.01em;
 }
 .branch-switcher {
   display: inline-flex;
+  flex: 0 1 auto;
+  min-width: 0;
   align-items: center;
   gap: 0.4rem;
 }
+.branch-label {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 .branch-switcher select {
+  width: auto;
+  min-width: 0;
+  max-width: 190px;
   padding: 0.3rem 0.5rem;
   border: 1px solid var(--border);
   border-radius: 0.5rem;
   background: var(--surface);
   color: var(--text);
   font: inherit;
+  text-overflow: ellipsis;
 }
 .content {
   padding: 2rem;
@@ -401,6 +466,7 @@ h3 {
 /* ---------- قائمة المستخدم في الشريط العلوي ---------- */
 .user-menu {
   position: relative;
+  flex-shrink: 0;
   margin-inline-start: auto;
 }
 .user-btn {
@@ -420,9 +486,17 @@ h3 {
 }
 .user-btn-text {
   display: flex;
+  min-width: 0;
   flex-direction: column;
   align-items: flex-start;
   line-height: 1.25;
+}
+.user-btn-name,
+.user-btn-role {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .user-btn-name {
   font-weight: 700;
@@ -810,8 +884,71 @@ textarea:focus {
 }
 
 @media (max-width: 900px) {
+  .shell {
+    display: block;
+  }
   .sidebar {
-    width: 180px;
+    position: fixed;
+    inset-block: 0;
+    inset-inline-start: 0;
+    z-index: 60;
+    width: min(300px, 86vw);
+    height: 100dvh;
+    box-shadow: var(--shadow-lg);
+    visibility: hidden;
+    transform: translateX(105%);
+    transition: transform 0.2s ease, visibility 0s linear 0.2s;
+  }
+  [dir="ltr"] .sidebar {
+    transform: translateX(-105%);
+  }
+  .sidebar.open {
+    visibility: visible;
+    transform: translateX(0);
+    transition: transform 0.2s ease;
+  }
+  .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 55;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    padding: 0;
+    background: rgba(15, 23, 42, 0.52);
+    cursor: pointer;
+  }
+  .main {
+    width: 100%;
+    min-height: 100dvh;
+  }
+  .topbar {
+    gap: 0.55rem;
+    padding: 0.6rem 0.75rem;
+  }
+  .sidebar-toggle {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 42px;
+    height: 42px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    color: var(--text);
+    font: inherit;
+    font-size: 1.25rem;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .sidebar-toggle:hover,
+  .sidebar-toggle:focus-visible {
+    background: var(--surface-muted);
+  }
+  .content {
+    padding: 1rem;
   }
   .pos-layout {
     grid-template-columns: 1fr;
@@ -821,20 +958,36 @@ textarea:focus {
   }
 }
 @media (max-width: 640px) {
-  .shell {
-    flex-direction: column;
+  .topbar {
+    gap: 0.45rem;
   }
-  .sidebar {
-    width: 100%;
-    height: auto;
-    position: static;
+  .company-name {
+    font-size: 0.98rem;
   }
-  .nav {
-    flex-direction: row;
-    flex-wrap: wrap;
+  .branch-label {
+    display: none;
   }
-  .content {
-    padding: 1rem;
+  .branch-switcher select {
+    max-width: 128px;
+    padding-inline: 0.4rem;
+  }
+  .user-btn {
+    gap: 0.3rem;
+    padding: 0.2rem;
+  }
+  .user-btn-text {
+    display: none;
+  }
+  .user-caret {
+    display: none;
+  }
+  .user-dropdown {
+    min-width: min(280px, calc(100vw - 1.5rem));
+  }
+}
+@media (max-width: 420px) {
+  .branch-switcher select {
+    max-width: 104px;
   }
 }
 

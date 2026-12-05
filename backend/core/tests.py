@@ -37,7 +37,7 @@ class SetupFlowTests(TestCase):
         fy = FiscalYear.objects.get(company=company)
         self.assertEqual(fy.periods.count(), 12)
 
-        # دليل الحسابات الافتراضي (43 حسابًا — 17 + 6 حسابات مرتبات من المرحلة 3
+        # دليل الحسابات الافتراضي (46 حسابًا — 17 + 6 حسابات مرتبات من المرحلة 3
         # + 4 حسابات مقاولات من المرحلة 4: 1310/2300/4300/6300
         # + 5 حسابات أصول ثابتة من المرحلة 5: 1400/1410/6400/4210/6401
         # + 2 حسابا قطاع طبي من المرحلة 6: 1120/4310
@@ -45,8 +45,10 @@ class SetupFlowTests(TestCase):
         # + 1 حساب الأرباح المرحلة من قيود الإقفال: 3200
         # + 1 حساب احتياطي إعادة التقييم من مرحلة الطباعة/العناصر الصغيرة: 3210
         # + 4 حسابات الحزمة أ (المحاسبة): 1140/2130 خصم منبع، 4710/5710 فروق عملة
-        # + 1 حساب الحزمة ب (التجارة والمخزون): 1210 بضاعة مسلّمة لم تُفوتر)
-        self.assertEqual(ChartOfAccount.objects.filter(company=company).count(), 43)
+        # + 1 حساب الحزمة ب (التجارة والمخزون): 1210 بضاعة مسلّمة لم تُفوتر
+        # + 3 حسابات وساطة النقل: 1170 عهد سائقين، 1180 دفعات/مطالبات أصحاب عربيات،
+        #   2320 تأمين وادخار أصحاب العربيات المحتجَز)
+        self.assertEqual(ChartOfAccount.objects.filter(company=company).count(), 46)
 
         # موديولات النواة مفعّلة
         core_codes = set(Module.objects.filter(is_core=True).values_list("code", flat=True))
@@ -164,3 +166,20 @@ class SetupFlowTests(TestCase):
         )
         self.assertEqual(resp.status_code, 403, resp.content)
         self.assertEqual(Company.objects.count(), 1)
+
+
+class LoginFlowTests(TestCase):
+    def test_login_returns_token_and_user(self):
+        """الواجهة تتوقع token + user؛ التوكن وحده يعيدها لصفحة الدخول."""
+        from core.models import User
+
+        User.objects.create_user(username="admin", password="pass1234", role=User.Role.ADMIN)
+        client = APIClient()
+        resp = client.post(
+            "/api/auth/login/",
+            {"username": "admin", "password": "pass1234"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertIn("token", resp.data)
+        self.assertEqual(resp.data["user"]["username"], "admin")

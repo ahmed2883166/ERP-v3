@@ -96,6 +96,11 @@ DEFAULT_CHART = [
     ("5710", "خسائر فروق عملة", ChartOfAccount.Kind.EXPENSE),
     # بضاعة مسلّمة لم تُفوتر بعد (الحزمة ب — أذونات التسليم).
     ("1210", "بضاعة مسلّمة لم تُفوتر", ChartOfAccount.Kind.ASSET),
+    # حسابات وساطة النقل: عهد سائقين، دفعات/مطالبات أصحاب عربيات،
+    # وتأمين/ادخار محتجَز مستحق لصاحب العربية (التزام لا إيراد).
+    ("1170", "عهد السائقين", ChartOfAccount.Kind.ASSET),
+    ("1180", "دفعات ومطالبات أصحاب العربيات", ChartOfAccount.Kind.ASSET),
+    ("2320", "تأمين وادخار أصحاب العربيات المحتجَز", ChartOfAccount.Kind.LIABILITY),
 ]
 
 
@@ -149,6 +154,9 @@ _KNOWN_ACCOUNTS = {
     "4710": ("أرباح فروق عملة", ChartOfAccount.Kind.REVENUE),
     "5710": ("خسائر فروق عملة", ChartOfAccount.Kind.EXPENSE),
     "1210": ("بضاعة مسلّمة لم تُفوتر", ChartOfAccount.Kind.ASSET),
+    "1170": ("عهد السائقين", ChartOfAccount.Kind.ASSET),
+    "1180": ("دفعات ومطالبات أصحاب العربيات", ChartOfAccount.Kind.ASSET),
+    "2320": ("تأمين وادخار أصحاب العربيات المحتجَز", ChartOfAccount.Kind.LIABILITY),
 }
 
 

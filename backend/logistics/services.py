@@ -1,0 +1,992 @@
+"""خدمات وساطة النقل: بوالص، فوترة شركات، تسويات أصحاب عربيات.
+
+الحساب الدقيق لكل بوليصة (قبل الضريبة):
+- SPREAD: الربح = سعر الشركة − سعر صاحب العربية؛ مستحق صاحب العربية
+  الأساسي = سعر صاحب العربية.
+- COMMISSION: العمولة = سعر صاحب العربية الإجمالي × النسبة؛ سعر الشركة
+  الأساسي يجب أن يساوي سعر صاحب العربية الإجمالي؛ مستحق صاحب العربية
+  الأساسي = سعر صاحب العربية − العمولة؛ الربح = العمولة.
+- مصروف على الشركة: يُضاف لفاتورة الشركة ويُمرر لصاحب العربية.
+- مصروف علينا: يُدفع لصاحب العربية وينقص الربح.
+- مصروف على صاحب العربية: خصم موثق عند التسوية فقط.
+لذلك: إجمالي الشركة قبل الضريبة = مستحق صاحب العربية قبل خصومات
+التسوية + الربح، بلا ازدواج.
+
+القيود:
+- تسليم البوليصة: مدين 6100 مصروفات نقل / دائن 2000 مستحق صاحب العربية
+  بإجمالي مستحقه قبل خصومات التسوية.
+- فاتورة الشركة عبر retail: مدين 1100 / دائن 4000 (+ ضريبة 2100 إن وجدت).
+- التسوية: مدين 2000 مقابل تأمين/ادخار 2320 (التزام)، عهد سائقين 1170،
+  دفعات مقدمة 1180، مطالبات لصالح الشركة 2120 أو تعويض لنا 4200،
+  وصافي نقدي من الخزينة مقابل 2000.
+- عهدة السائق: مدين 1170 / دائن الخزينة. الدفعة المقدمة: مدين 1180.
+- صرف التأمين/الادخار: مدين 2320 / دائن الخزينة.
+"""
+
+import datetime
+from decimal import ROUND_HALF_UP, Decimal
+
+from django.db import transaction
+from django.db.models import Q, Sum
+from django.utils import timezone
+
+from accounting.services import get_or_create_account, post_journal, reverse_journal
+from audit.services import log_action
+from core.models import Company
+from retail.models import Product, SalesInvoice
+from retail.serializers import SalesInvoiceSerializer
+from treasury.models import TreasuryAccount
+from treasury.services import post_treasury_transaction
+
+from .models import (
+    DriverCustody,
+    InsuranceRelease,
+    OwnerAdvance,
+    OwnerAgreement,
+    OwnerClaim,
+    OwnerSettlement,
+    OwnerSettlementLine,
+    RoutePrice,
+    SettlementDeduction,
+    ShipperProfile,
+    Waybill,
+    WaybillExtraCharge,
+)
+
+ZERO = Decimal("0")
+CENT = Decimal("0.01")
+
+
+def money(value) -> Decimal:
+    return Decimal(str(value or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _log(actor, company, action, resource, obj, label, details=None):
+    log_action(
+        user=actor,
+        company=company,
+        action=action,
+        resource_type=resource,
+        object_id=obj.pk,
+        label=label,
+        details=details or {},
+    )
+
+
+def lookup_route_price(*, company, shipper, origin, destination, vehicle_type="", on_date=None):
+    """أحدث سعر خط ساري لشركة بعينها؛ النوع المطابق يسبق السعر العام."""
+    on_date = on_date or datetime.date.today()
+    qs = RoutePrice.objects.filter(
+        company=company,
+        shipper=shipper,
+        origin__iexact=(origin or "").strip(),
+        destination__iexact=(destination or "").strip(),
+        is_active=True,
+        effective_from__lte=on_date,
+    ).filter(Q(effective_to__isnull=True) | Q(effective_to__gte=on_date))
+    if vehicle_type:
+        exact = qs.filter(vehicle_type__iexact=vehicle_type.strip()).order_by("-effective_from", "-id").first()
+        if exact:
+            return exact
+    if not vehicle_type:
+        return qs.order_by("-effective_from", "-id").first()
+    return qs.filter(vehicle_type="").order_by("-effective_from", "-id").first()
+
+
+def extra_totals(waybill) -> dict:
+    totals = {"CLIENT": ZERO, "OWNER": ZERO, "USER": ZERO}
+    charges = waybill.extra_charges.all() if waybill.pk else []
+    for charge in charges:
+        totals[charge.bearer] += money(charge.amount)
+    return totals
+
+
+def compute_waybill_amounts(waybill) -> dict:
+    """حساب الربح/العمولة/المستحق والتحقق من عدم الازدواج."""
+    client_price = money(waybill.client_price)
+    owner_price = money(waybill.owner_price)
+    if client_price < 0 or owner_price < 0:
+        raise ValueError("الأسعار لا يمكن أن تكون سالبة.")
+    extras = extra_totals(waybill)
+    if waybill.pricing_mode == Waybill.PricingMode.COMMISSION:
+        rate = Decimal(str(waybill.commission_rate or "0"))
+        if rate <= 0 or rate > 100:
+            raise ValueError("نسبة العمولة يجب أن تكون أكبر من صفر وحتى 100%.")
+        if client_price != owner_price:
+            raise ValueError(
+                "في وضع العمولة سعر الشركة الأساسي يجب أن يساوي سعر صاحب العربية الإجمالي؛ "
+                "إن اختلفا استخدم وضع فرق السعر حتى لا تُحسب العمولة والفرق معًا."
+            )
+        commission = money(owner_price * rate / Decimal("100"))
+        base_entitlement = money(owner_price - commission)
+        profit = commission
+    else:
+        commission = ZERO
+        base_entitlement = owner_price
+        profit = money(client_price - owner_price)
+    # مصروف علينا يُدفع لصاحب العربية وينقص الربح.
+    profit = money(profit - extras["USER"])
+    owner_gross = money(base_entitlement + extras["CLIENT"] + extras["USER"])
+    client_total = money(client_price + extras["CLIENT"])
+    if client_total != money(owner_gross + profit):
+        raise ValueError("حساب البوليصة غير متوازن: إجمالي الشركة لا يساوي مستحق صاحب العربية + الربح.")
+    additions_subtotal = money(extras["CLIENT"] + extras["OWNER"] + extras["USER"])
+    return {
+        "additions_subtotal": additions_subtotal,
+        "grand_total": client_total,
+        "commission_amount": commission,
+        "profit_amount": profit,
+        "base_entitlement": base_entitlement,
+        "owner_gross": owner_gross,
+        "client_total": client_total,
+        "extras": extras,
+    }
+
+
+def refresh_waybill_snapshots(waybill, *, apply_agreement=True):
+    """تحديث المندوب والربح والاحتجاز قبل التسليم/التسوية."""
+    if waybill.delegate_id is None:
+        profile = ShipperProfile.objects.filter(company=waybill.company, customer=waybill.shipper).first()
+        if profile and profile.delegate_id:
+            waybill.delegate = profile.delegate
+    if waybill.delegate_id:
+        waybill.delegate_name = waybill.delegate.full_name_ar
+    amounts = compute_waybill_amounts(waybill)
+    waybill.commission_amount = amounts["commission_amount"]
+    waybill.profit_amount = amounts["profit_amount"]
+    if apply_agreement and waybill.settlement_id is None:
+        agreement = OwnerAgreement.objects.filter(company=waybill.company, owner=waybill.owner, is_active=True).first()
+        if agreement:
+            waybill.withholding_type = agreement.withholding_type
+            waybill.withholding_rate = agreement.withholding_rate
+            if agreement.withholding_type == OwnerAgreement.WithholdingType.NONE:
+                waybill.withholding_amount = ZERO
+            elif agreement.withholding_fixed > 0:
+                waybill.withholding_amount = money(agreement.withholding_fixed)
+            else:
+                waybill.withholding_amount = money(amounts["owner_gross"] * agreement.withholding_rate / Decimal("100"))
+        else:
+            waybill.withholding_type = OwnerAgreement.WithholdingType.NONE
+            waybill.withholding_rate = ZERO
+            waybill.withholding_amount = ZERO
+    if waybill.withholding_amount > amounts["owner_gross"]:
+        raise ValueError("مبلغ التأمين/الادخار المحتجَز أكبر من مستحق صاحب العربية.")
+    return amounts
+
+
+def next_waybill_number(company) -> str:
+    Company.objects.select_for_update().get(pk=company.pk)
+    last = (
+        Waybill.objects.filter(company=company, number__startswith="WB-")
+        .order_by("-number")
+        .values_list("number", flat=True)
+        .first()
+    )
+    seq = 1
+    if last:
+        try:
+            seq = int(last.split("-")[-1]) + 1
+        except ValueError:
+            seq = Waybill.objects.filter(company=company).count() + 1
+    while Waybill.objects.filter(company=company, number=f"WB-{seq:05d}").exists():
+        seq += 1
+    return f"WB-{seq:05d}"
+
+
+def next_settlement_number(company) -> str:
+    Company.objects.select_for_update().get(pk=company.pk)
+    last = (
+        OwnerSettlement.objects.filter(company=company, number__startswith="OS-")
+        .order_by("-number")
+        .values_list("number", flat=True)
+        .first()
+    )
+    seq = 1
+    if last:
+        try:
+            seq = int(last.split("-")[-1]) + 1
+        except ValueError:
+            seq = OwnerSettlement.objects.filter(company=company).count() + 1
+    while OwnerSettlement.objects.filter(company=company, number=f"OS-{seq:05d}").exists():
+        seq += 1
+    return f"OS-{seq:05d}"
+
+
+@transaction.atomic
+def transition_waybill(waybill_id, target, *, actor=None, delivery_date=None):
+    waybill = (
+        Waybill.objects.select_for_update(of=("self",)).select_related("company", "shipper", "owner").get(pk=waybill_id)
+    )
+    allowed = {
+        Waybill.Status.DRAFT: {Waybill.Status.CONFIRMED, Waybill.Status.CANCELLED},
+        Waybill.Status.CONFIRMED: {Waybill.Status.IN_TRANSIT, Waybill.Status.CANCELLED},
+        Waybill.Status.IN_TRANSIT: {Waybill.Status.DELIVERED},
+        Waybill.Status.DELIVERED: set(),
+        Waybill.Status.INVOICED: set(),
+        Waybill.Status.SETTLED: set(),
+        Waybill.Status.CANCELLED: set(),
+    }
+    if target not in allowed.get(waybill.status, set()):
+        raise ValueError(f"لا يمكن نقل البوليصة من {waybill.get_status_display()} إلى {target}.")
+    if target in (Waybill.Status.CONFIRMED, Waybill.Status.DELIVERED):
+        if waybill.client_price <= 0 or waybill.owner_price <= 0:
+            raise ValueError("سعر الشركة وسعر صاحب العربية يجب أن يكونا أكبر من صفر قبل التأكيد/التسليم.")
+        amounts = refresh_waybill_snapshots(waybill)
+    else:
+        amounts = compute_waybill_amounts(waybill)
+    if target == Waybill.Status.DELIVERED:
+        waybill.delivery_date = delivery_date or waybill.delivery_date or datetime.date.today()
+        waybill.delivered_at = timezone.now()
+        if amounts["owner_gross"] > 0 and waybill.owner_journal_id is None:
+            waybill.owner_journal = post_journal(
+                company=waybill.company,
+                entry_date=waybill.delivery_date,
+                description=(
+                    f"مستحق صاحب العربية {waybill.owner.name} — بوليصة {waybill.number} لشركة {waybill.shipper.name}"
+                ),
+                lines=[
+                    {"account": get_or_create_account(waybill.company, "6100"), "debit": amounts["owner_gross"]},
+                    {"account": get_or_create_account(waybill.company, "2000"), "credit": amounts["owner_gross"]},
+                ],
+                source_type="waybill_owner_entitlement",
+                source_id=str(waybill.pk),
+                created_by=actor,
+            )
+    waybill.status = target
+    waybill.save()
+    _log(actor, waybill.company, "update", "waybill", waybill, waybill.number, {"status": target})
+    return waybill
+
+
+def _transport_product(company) -> Product:
+    product, _ = Product.objects.get_or_create(
+        company=company,
+        sku="__TRANSPORT__",
+        defaults={"name": "نقل بضائع", "unit": "بوليصة", "is_service": True, "is_active": True},
+    )
+    if not product.is_service:
+        raise ValueError("كود الصنف __TRANSPORT__ مستخدم لمنتج مخزني — غيّره قبل فوترة النقل.")
+    return product
+
+
+@transaction.atomic
+def create_invoice_from_waybills(*, company, waybill_ids, invoice_date=None, actor=None) -> SalesInvoice:
+    """فاتورة مسودة لشركة واحدة تجمع بوالص مسلمة غير مفوترة."""
+    ids = sorted({int(i) for i in (waybill_ids or [])})
+    if not ids:
+        raise ValueError("اختر بوليصة واحدة على الأقل.")
+    waybills = list(
+        Waybill.objects.select_for_update(of=("self",))
+        .select_related("branch", "shipper", "owner", "delegate")
+        .prefetch_related("extra_charges")
+        .filter(pk__in=ids, company=company)
+        .order_by("id")
+    )
+    if len(waybills) != len(ids):
+        raise ValueError("إحدى البوالص غير موجودة في هذه الشركة.")
+    first = waybills[0]
+    if first.branch_id is None:
+        raise ValueError("البوليصة تحتاج فرعًا قبل الفوترة.")
+    product = _transport_product(company)
+    lines = []
+    for waybill in waybills:
+        if waybill.shipper_id != first.shipper_id:
+            raise ValueError("لا يمكن خلط شركات مشحون لها في فاتورة واحدة.")
+        if waybill.branch_id != first.branch_id:
+            raise ValueError("كل بوالص الفاتورة يجب أن تكون من نفس الفرع.")
+        if waybill.status not in (Waybill.Status.DELIVERED, Waybill.Status.SETTLED) or waybill.sales_invoice_id:
+            raise ValueError(f"البوليصة {waybill.number} ليست مسلمة غير مفوترة.")
+        amounts = compute_waybill_amounts(waybill)
+        if amounts["client_total"] <= 0:
+            raise ValueError(f"البوليصة {waybill.number} بلا مبلغ قابل للفوترة.")
+        lines.append(
+            {
+                "product": product,
+                "quantity": Decimal("1"),
+                "unit_price": waybill.client_price,
+                "description": (
+                    f"بوليصة {waybill.number} — {waybill.shipper.name} — "
+                    f"{waybill.origin} إلى {waybill.destination} — صاحب العربية {waybill.owner.name}"
+                )[:255],
+                "tax_rate": waybill.tax_rate,
+                "discount_amount": ZERO,
+            }
+        )
+        for charge in waybill.extra_charges.all():
+            if charge.bearer != WaybillExtraCharge.Bearer.CLIENT or charge.amount <= 0:
+                continue
+            lines.append(
+                {
+                    "product": product,
+                    "quantity": Decimal("1"),
+                    "unit_price": charge.amount,
+                    "description": f"بوليصة {waybill.number} — {charge.get_kind_display()} {charge.description}"[:255],
+                    "tax_rate": waybill.tax_rate,
+                    "discount_amount": ZERO,
+                }
+            )
+    invoice = SalesInvoiceSerializer().create(
+        {
+            "company": company,
+            "branch": first.branch,
+            "customer": first.shipper,
+            "invoice_date": invoice_date or datetime.date.today(),
+            "payment_method": SalesInvoice.PaymentMethod.CREDIT,
+            "discount_total": ZERO,
+            "notes": (
+                f"فاتورة نقل لشركة {first.shipper.name} — بوالص: "
+                + "، ".join(w.number for w in waybills)
+                + (f" — المندوب: {first.delegate_name}" if first.delegate_name else "")
+            ),
+            "created_by": actor,
+            "lines": lines,
+        }
+    )
+    now = timezone.now()
+    for waybill in waybills:
+        waybill.sales_invoice = invoice
+        waybill.invoiced_at = now
+        waybill.status = Waybill.Status.SETTLED if waybill.settlement_id else Waybill.Status.INVOICED
+        waybill.save(update_fields=["sales_invoice", "invoiced_at", "status", "updated_at"])
+    _log(
+        actor,
+        company,
+        "invoice",
+        "waybill",
+        waybills[0],
+        invoice.number,
+        {"invoice": invoice.pk, "waybills": ids, "shipper": first.shipper_id},
+    )
+    return invoice
+
+
+@transaction.atomic
+def release_waybill_invoice(waybill_id, *, actor=None):
+    waybill = Waybill.objects.select_for_update(of=("self",)).select_related("sales_invoice").get(pk=waybill_id)
+    if not waybill.sales_invoice_id:
+        raise ValueError("البوليصة ليست مفوترة.")
+    if waybill.sales_invoice.status != SalesInvoice.Status.REVERSED:
+        raise ValueError("لا يمكن تحرير بوليصة وفاتورتها قائمة — احذف المسودة أو اعكس المرحّلة أولًا.")
+    waybill.sales_invoice = None
+    waybill.invoiced_at = None
+    waybill.status = Waybill.Status.SETTLED if waybill.settlement_id else Waybill.Status.DELIVERED
+    waybill.save(update_fields=["sales_invoice", "invoiced_at", "status", "updated_at"])
+    _log(actor, waybill.company, "update", "waybill", waybill, waybill.number)
+    return waybill
+
+
+def insurance_balance(owner, company=None) -> Decimal:
+    """رصيد التأمين/الادخار: محتجَز في تسويات مرحّلة − مصروف − مطالبات منه."""
+    settlements = OwnerSettlement.objects.filter(owner=owner, status=OwnerSettlement.Status.POSTED)
+    releases = InsuranceRelease.objects.filter(owner=owner, status=InsuranceRelease.Status.POSTED)
+    claims = OwnerClaim.objects.filter(owner=owner, deduction_source=OwnerClaim.Source.INSURANCE)
+    if company is not None:
+        settlements = settlements.filter(company=company)
+        releases = releases.filter(company=company)
+        claims = claims.filter(company=company)
+    withheld = settlements.aggregate(total=Sum("withholding_total"))["total"] or ZERO
+    released = releases.aggregate(total=Sum("amount"))["total"] or ZERO
+    claimed = claims.aggregate(total=Sum("amount_applied"))["total"] or ZERO
+    return money(withheld - released - claimed)
+
+
+def _claim_destination_account(company, claim):
+    return get_or_create_account(company, "2120" if claim.destination == OwnerClaim.Destination.SHIPPER else "4200")
+
+
+@transaction.atomic
+def approve_claim(claim_id, *, actor=None):
+    claim = (
+        OwnerClaim.objects.select_for_update(of=("self",))
+        .select_related("company", "owner", "waybill")
+        .get(pk=claim_id)
+    )
+    if claim.status != OwnerClaim.Status.DRAFT:
+        raise ValueError("المطالبة ليست مسودة.")
+    if claim.amount <= 0 or not claim.reason.strip():
+        raise ValueError("المطالبة تحتاج مبلغًا موجبًا وسببًا موثقًا.")
+    if claim.deduction_source == OwnerClaim.Source.INSURANCE:
+        balance = insurance_balance(claim.owner, claim.company)
+        if claim.amount > balance:
+            raise ValueError(f"رصيد التأمين/الادخار ({balance}) لا يكفي لهذه المطالبة ({claim.amount}).")
+        claim.journal_entry = post_journal(
+            company=claim.company,
+            entry_date=claim.claim_date,
+            description=f"خصم مطالبة من تأمين صاحب العربية {claim.owner.name}: {claim.reason}",
+            lines=[
+                {"account": get_or_create_account(claim.company, "2320"), "debit": claim.amount},
+                {"account": _claim_destination_account(claim.company, claim), "credit": claim.amount},
+            ],
+            source_type="owner_claim_insurance",
+            source_id=str(claim.pk),
+            created_by=actor,
+        )
+        claim.amount_applied = claim.amount
+        claim.status = OwnerClaim.Status.SETTLED
+    else:
+        claim.status = OwnerClaim.Status.APPROVED
+    claim.approved_by = actor
+    claim.approved_at = timezone.now()
+    claim.save()
+    _log(actor, claim.company, "approve", "owner_claim", claim, str(claim.amount), {"owner": claim.owner_id})
+    return claim
+
+
+@transaction.atomic
+def reject_claim(claim_id, *, actor=None):
+    claim = OwnerClaim.objects.select_for_update().get(pk=claim_id)
+    if claim.status != OwnerClaim.Status.DRAFT:
+        raise ValueError("لا يمكن رفض مطالبة ليست مسودة.")
+    claim.status = OwnerClaim.Status.REJECTED
+    claim.save(update_fields=["status", "updated_at"])
+    return claim
+
+
+def _treasury_for(company, treasury_account_id, *, required=True):
+    if not treasury_account_id:
+        if required:
+            raise ValueError("اختر حساب الخزينة.")
+        return None
+    account = TreasuryAccount.objects.filter(pk=treasury_account_id, company=company, is_active=True).first()
+    if account is None:
+        raise ValueError("حساب الخزينة غير موجود في هذه الشركة.")
+    return account
+
+
+@transaction.atomic
+def issue_driver_custody(
+    *, company, branch, waybill, driver, owner, amount, custody_date, treasury_account, notes="", actor=None
+):
+    amount = money(amount)
+    if amount <= 0:
+        raise ValueError("مبلغ العهدة يجب أن يكون أكبر من صفر.")
+    if driver.company_id != company.pk or owner.company_id != company.pk:
+        raise ValueError("السائق وصاحب العربية يجب أن يتبعا نفس الشركة.")
+    if driver.owner_id and driver.owner_id != owner.pk:
+        raise ValueError("السائق تابع لصاحب عربية آخر.")
+    if waybill is not None and (waybill.company_id != company.pk or waybill.owner_id != owner.pk):
+        raise ValueError("البوليصة لا تتبع صاحب العربية المحدد.")
+    custody = DriverCustody.objects.create(
+        company=company,
+        branch=branch,
+        waybill=waybill,
+        driver=driver,
+        owner=owner,
+        amount=amount,
+        custody_date=custody_date or datetime.date.today(),
+        treasury_account=treasury_account,
+        notes=notes or "",
+        created_by=actor,
+    )
+    custody.treasury_transaction = post_treasury_transaction(
+        company=company,
+        treasury_account=treasury_account,
+        kind="PAYMENT",
+        amount=amount,
+        transaction_date=custody.custody_date,
+        description=f"عهدة سائق {driver.name} — صاحب العربية {owner.name}"
+        + (f" — بوليصة {waybill.number}" if waybill else ""),
+        counterpart_account=get_or_create_account(company, "1170"),
+        created_by=actor,
+    )
+    custody.save(update_fields=["treasury_transaction", "updated_at"])
+    _log(actor, company, "create", "driver_custody", custody, str(amount), {"driver": driver.pk})
+    return custody
+
+
+@transaction.atomic
+def issue_owner_advance(*, company, branch, owner, amount, advance_date, treasury_account, notes="", actor=None):
+    amount = money(amount)
+    if amount <= 0:
+        raise ValueError("مبلغ الدفعة المقدمة يجب أن يكون أكبر من صفر.")
+    advance = OwnerAdvance.objects.create(
+        company=company,
+        branch=branch,
+        owner=owner,
+        amount=amount,
+        advance_date=advance_date or datetime.date.today(),
+        treasury_account=treasury_account,
+        notes=notes or "",
+        created_by=actor,
+    )
+    advance.treasury_transaction = post_treasury_transaction(
+        company=company,
+        treasury_account=treasury_account,
+        kind="PAYMENT",
+        amount=amount,
+        transaction_date=advance.advance_date,
+        description=f"دفعة مقدمة لصاحب العربية {owner.name}",
+        counterpart_account=get_or_create_account(company, "1180"),
+        created_by=actor,
+    )
+    advance.save(update_fields=["treasury_transaction", "updated_at"])
+    _log(actor, company, "create", "owner_advance", advance, str(amount), {"owner": owner.pk})
+    return advance
+
+
+def _allocation_items(raw_items, model, company, owner):
+    """تطبيع [{id, amount?}] مع قفل الصفوف والتحقق من الملكية."""
+    items = []
+    seen = set()
+    for raw in raw_items or []:
+        if isinstance(raw, dict):
+            pk, amount = raw.get("id"), raw.get("amount")
+        else:
+            pk, amount = raw, None
+        pk = int(pk)
+        if pk in seen:
+            raise ValueError("عنصر خصم مكرر في التسوية.")
+        seen.add(pk)
+        obj = model.objects.select_for_update(of=("self",)).filter(pk=pk, company=company, owner=owner).first()
+        if obj is None:
+            raise ValueError("أحد عناصر الخصم غير موجود لصاحب العربية هذا.")
+        requested = money(amount) if amount not in (None, "") else obj.remaining
+        if requested <= 0 or requested > obj.remaining:
+            raise ValueError("مبلغ خصم غير صحيح أو أكبر من المتبقي.")
+        items.append((obj, requested))
+    return items
+
+
+@transaction.atomic
+def create_owner_settlement(
+    *,
+    company,
+    branch,
+    owner,
+    waybill_ids,
+    settlement_date=None,
+    treasury_account=None,
+    claim_items=None,
+    custody_items=None,
+    advance_items=None,
+    notes="",
+    actor=None,
+):
+    """تسوية مرحّلة ذرية؛ الخصومات الزائدة تبقى أرصدة موثقة لا تختفي."""
+    settlement_date = settlement_date or datetime.date.today()
+    ids = sorted({int(i) for i in (waybill_ids or [])})
+    if not ids:
+        raise ValueError("اختر بوليصة واحدة على الأقل للتسوية.")
+    waybills = list(
+        Waybill.objects.select_for_update(of=("self",))
+        .select_related("branch", "shipper", "owner")
+        .prefetch_related("extra_charges")
+        .filter(pk__in=ids, company=company, owner=owner)
+        .order_by("id")
+    )
+    if len(waybills) != len(ids):
+        raise ValueError("إحدى البوالص غير موجودة لصاحب العربية هذا.")
+    lines_data = []
+    gross = withholding = owner_extras = commission = ZERO
+    for waybill in waybills:
+        if waybill.branch_id != (branch.pk if branch else None):
+            raise ValueError("كل بوالص التسوية يجب أن تكون من نفس الفرع.")
+        if waybill.status not in (Waybill.Status.DELIVERED, Waybill.Status.INVOICED) or waybill.settlement_id:
+            raise ValueError(f"البوليصة {waybill.number} ليست مسلمة غير مسوّاة.")
+        amounts = compute_waybill_amounts(waybill)
+        gross += amounts["owner_gross"]
+        withholding += money(waybill.withholding_amount)
+        owner_extras += amounts["extras"]["OWNER"]
+        commission += money(waybill.commission_amount)
+        lines_data.append((waybill, amounts))
+    claims = _allocation_items(claim_items, OwnerClaim, company, owner)
+    for claim, _amount in claims:
+        if claim.deduction_source != OwnerClaim.Source.SETTLEMENT or claim.status not in (
+            OwnerClaim.Status.APPROVED,
+            OwnerClaim.Status.PARTIAL,
+        ):
+            raise ValueError("المطالبة يجب أن تكون معتمدة ومصدر خصمها التسوية.")
+    custodies = _allocation_items(custody_items, DriverCustody, company, owner)
+    advances = _allocation_items(advance_items, OwnerAdvance, company, owner)
+    for obj, _amount in custodies + advances:
+        if obj.status not in ("OPEN", "PARTIAL"):
+            raise ValueError("عهدة/دفعة مقدمة ليست مفتوحة للخصم.")
+
+    available = money(gross - withholding - owner_extras)
+    if available < 0:
+        raise ValueError("الاحتجاز ومصروفات صاحب العربية أكبر من مستحقه — راجع البوالص قبل التسوية.")
+    # تطبيق الخصومات المطلوبة حتى حد المستحق؛ الباقي يبقى رصيدًا صريحًا.
+    applied = {"claims": [], "custodies": [], "advances": []}
+    remaining_available = available
+    for key, items in (("claims", claims), ("custodies", custodies), ("advances", advances)):
+        for obj, requested in items:
+            amount = min(requested, remaining_available)
+            if amount > 0:
+                applied[key].append((obj, money(amount)))
+                remaining_available = money(remaining_available - amount)
+    claims_total = sum((a for _o, a in applied["claims"]), ZERO)
+    custody_total = sum((a for _o, a in applied["custodies"]), ZERO)
+    advances_total = sum((a for _o, a in applied["advances"]), ZERO)
+    net_paid = money(remaining_available)
+    if net_paid > 0 and treasury_account is None:
+        raise ValueError("اختر حساب الخزينة لصرف صافي التسوية.")
+
+    settlement = OwnerSettlement.objects.create(
+        company=company,
+        branch=branch,
+        number=next_settlement_number(company),
+        owner=owner,
+        settlement_date=settlement_date,
+        treasury_account=treasury_account,
+        gross_entitlement=money(gross),
+        commission_total=money(commission),
+        withholding_total=money(withholding),
+        custody_total=money(custody_total),
+        claims_total=money(claims_total),
+        advances_total=money(advances_total),
+        owner_extras_total=money(owner_extras),
+        net_paid=net_paid,
+        notes=notes or "",
+        created_by=actor,
+    )
+    for waybill, amounts in lines_data:
+        OwnerSettlementLine.objects.create(
+            settlement=settlement,
+            waybill=waybill,
+            entitlement=amounts["owner_gross"],
+            withholding=waybill.withholding_amount,
+            owner_extras=amounts["extras"]["OWNER"],
+        )
+        waybill.settlement = settlement
+        waybill.settled_at = timezone.now()
+        waybill.status = Waybill.Status.SETTLED if waybill.sales_invoice_id else Waybill.Status.DELIVERED
+        waybill.save(update_fields=["settlement", "settled_at", "status", "updated_at"])
+
+    journal_lines = []
+    debit_2000 = money(withholding + owner_extras + claims_total + custody_total + advances_total)
+    if debit_2000 > 0:
+        journal_lines.append({"account": get_or_create_account(company, "2000"), "debit": debit_2000})
+        if withholding > 0:
+            journal_lines.append({"account": get_or_create_account(company, "2320"), "credit": withholding})
+        if owner_extras > 0:
+            # مصروف تحمله صاحب العربية وكنا دفعناه/استحققناه عنه: تعويض لنا.
+            journal_lines.append({"account": get_or_create_account(company, "4200"), "credit": owner_extras})
+        # تجميع المطالبات حسب وجهتها حتى لا تتكرر سطور الحساب نفسه بلا داع.
+        claim_by_destination = {}
+        for claim, amount in applied["claims"]:
+            claim_by_destination[claim.destination] = claim_by_destination.get(claim.destination, ZERO) + amount
+        for destination, amount in claim_by_destination.items():
+            code = "2120" if destination == OwnerClaim.Destination.SHIPPER else "4200"
+            journal_lines.append({"account": get_or_create_account(company, code), "credit": amount})
+        if custody_total > 0:
+            journal_lines.append({"account": get_or_create_account(company, "1170"), "credit": custody_total})
+        if advances_total > 0:
+            journal_lines.append({"account": get_or_create_account(company, "1180"), "credit": advances_total})
+        settlement.journal_entry = post_journal(
+            company=company,
+            entry_date=settlement_date,
+            description=f"خصومات تسوية صاحب العربية {owner.name} — {settlement.number}",
+            lines=journal_lines,
+            source_type="owner_settlement_deductions",
+            source_id=str(settlement.pk),
+            created_by=actor,
+        )
+        settlement.save(update_fields=["journal_entry", "updated_at"])
+
+    for claim, amount in applied["claims"]:
+        SettlementDeduction.objects.create(
+            settlement=settlement, kind=SettlementDeduction.Kind.CLAIM, claim=claim, amount=amount
+        )
+        claim.amount_applied = money(claim.amount_applied + amount)
+        claim.status = OwnerClaim.Status.SETTLED if claim.remaining == 0 else OwnerClaim.Status.PARTIAL
+        claim.save(update_fields=["amount_applied", "status", "updated_at"])
+    for custody, amount in applied["custodies"]:
+        SettlementDeduction.objects.create(
+            settlement=settlement, kind=SettlementDeduction.Kind.CUSTODY, custody=custody, amount=amount
+        )
+        custody.amount_recovered = money(custody.amount_recovered + amount)
+        custody.status = DriverCustody.Status.RECOVERED if custody.remaining == 0 else DriverCustody.Status.PARTIAL
+        custody.save(update_fields=["amount_recovered", "status", "updated_at"])
+    for advance, amount in applied["advances"]:
+        SettlementDeduction.objects.create(
+            settlement=settlement, kind=SettlementDeduction.Kind.ADVANCE, advance=advance, amount=amount
+        )
+        advance.amount_recovered = money(advance.amount_recovered + amount)
+        advance.status = OwnerAdvance.Status.RECOVERED if advance.remaining == 0 else OwnerAdvance.Status.PARTIAL
+        advance.save(update_fields=["amount_recovered", "status", "updated_at"])
+
+    if net_paid > 0:
+        settlement.treasury_transaction = post_treasury_transaction(
+            company=company,
+            treasury_account=treasury_account,
+            kind="PAYMENT",
+            amount=net_paid,
+            transaction_date=settlement_date,
+            description=f"صافي تسوية صاحب العربية {owner.name} — {settlement.number}",
+            counterpart_account=get_or_create_account(company, "2000"),
+            created_by=actor,
+        )
+        settlement.save(update_fields=["treasury_transaction", "updated_at"])
+    _log(
+        actor,
+        company,
+        "post",
+        "owner_settlement",
+        settlement,
+        settlement.number,
+        {"owner": owner.pk, "waybills": ids, "net_paid": str(net_paid)},
+    )
+    return settlement
+
+
+def _restore_treasury_balance(account, amount):
+    locked = TreasuryAccount.objects.select_for_update().get(pk=account.pk)
+    locked.current_balance += money(amount)
+    locked.save(update_fields=["current_balance"])
+
+
+@transaction.atomic
+def reverse_owner_settlement(settlement_id, *, actor=None):
+    settlement = (
+        OwnerSettlement.objects.select_for_update(of=("self",))
+        .select_related("company", "owner", "treasury_account", "treasury_transaction", "journal_entry")
+        .prefetch_related("lines__waybill", "deductions__claim", "deductions__custody", "deductions__advance")
+        .get(pk=settlement_id)
+    )
+    if settlement.status != OwnerSettlement.Status.POSTED:
+        raise ValueError("التسوية ليست مرحّلة.")
+    if settlement.treasury_transaction_id and settlement.treasury_transaction.journal_entry_id:
+        reverse_journal(settlement.treasury_transaction.journal_entry, created_by=actor)
+        _restore_treasury_balance(settlement.treasury_account, settlement.net_paid)
+    if settlement.journal_entry_id:
+        reverse_journal(settlement.journal_entry, created_by=actor)
+    for deduction in settlement.deductions.all():
+        if deduction.claim_id:
+            claim = deduction.claim
+            claim.amount_applied = money(claim.amount_applied - deduction.amount)
+            claim.status = OwnerClaim.Status.APPROVED if claim.amount_applied == 0 else OwnerClaim.Status.PARTIAL
+            claim.save(update_fields=["amount_applied", "status", "updated_at"])
+        elif deduction.custody_id:
+            custody = deduction.custody
+            custody.amount_recovered = money(custody.amount_recovered - deduction.amount)
+            custody.status = (
+                DriverCustody.Status.OPEN if custody.amount_recovered == 0 else DriverCustody.Status.PARTIAL
+            )
+            custody.save(update_fields=["amount_recovered", "status", "updated_at"])
+        elif deduction.advance_id:
+            advance = deduction.advance
+            advance.amount_recovered = money(advance.amount_recovered - deduction.amount)
+            advance.status = OwnerAdvance.Status.OPEN if advance.amount_recovered == 0 else OwnerAdvance.Status.PARTIAL
+            advance.save(update_fields=["amount_recovered", "status", "updated_at"])
+    for line in settlement.lines.all():
+        waybill = line.waybill
+        waybill.settlement = None
+        waybill.settled_at = None
+        waybill.status = Waybill.Status.INVOICED if waybill.sales_invoice_id else Waybill.Status.DELIVERED
+        waybill.save(update_fields=["settlement", "settled_at", "status", "updated_at"])
+        line.delete()
+    settlement.deductions.all().delete()
+    settlement.status = OwnerSettlement.Status.REVERSED
+    settlement.save(update_fields=["status", "updated_at"])
+    _log(actor, settlement.company, "reverse", "owner_settlement", settlement, settlement.number)
+    return settlement
+
+
+@transaction.atomic
+def release_insurance(*, company, branch, owner, amount, release_date, treasury_account, notes="", actor=None):
+    amount = money(amount)
+    if amount <= 0:
+        raise ValueError("مبلغ صرف التأمين/الادخار يجب أن يكون أكبر من صفر.")
+    balance = insurance_balance(owner, company)
+    if amount > balance:
+        raise ValueError(f"رصيد التأمين/الادخار ({balance}) لا يكفي للصرف ({amount}).")
+    release = InsuranceRelease.objects.create(
+        company=company,
+        branch=branch,
+        owner=owner,
+        amount=amount,
+        release_date=release_date or datetime.date.today(),
+        treasury_account=treasury_account,
+        notes=notes or "",
+        created_by=actor,
+    )
+    release.treasury_transaction = post_treasury_transaction(
+        company=company,
+        treasury_account=treasury_account,
+        kind="PAYMENT",
+        amount=amount,
+        transaction_date=release.release_date,
+        description=f"صرف تأمين/ادخار صاحب العربية {owner.name}",
+        counterpart_account=get_or_create_account(company, "2320"),
+        created_by=actor,
+    )
+    release.save(update_fields=["treasury_transaction", "updated_at"])
+    _log(actor, company, "post", "insurance_release", release, str(amount), {"owner": owner.pk})
+    return release
+
+
+@transaction.atomic
+def reverse_insurance_release(release_id, *, actor=None):
+    release = (
+        InsuranceRelease.objects.select_for_update(of=("self",))
+        .select_related("treasury_account", "treasury_transaction")
+        .get(pk=release_id)
+    )
+    if release.status != InsuranceRelease.Status.POSTED:
+        raise ValueError("صرف التأمين/الادخار ليس مرحّلًا.")
+    if release.treasury_transaction_id and release.treasury_transaction.journal_entry_id:
+        reverse_journal(release.treasury_transaction.journal_entry, created_by=actor)
+        _restore_treasury_balance(release.treasury_account, release.amount)
+    release.status = InsuranceRelease.Status.REVERSED
+    release.save(update_fields=["status", "updated_at"])
+    return release
+
+
+def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
+    waybills = Waybill.objects.filter(company=company).select_related("shipper", "owner", "delegate", "sales_invoice")
+    if branch is not None:
+        waybills = waybills.filter(branch=branch)
+    if date_from:
+        waybills = waybills.filter(pickup_date__gte=date_from)
+    if date_to:
+        waybills = waybills.filter(pickup_date__lte=date_to)
+    waybills = list(waybills.prefetch_related("extra_charges"))
+
+    def grouped(key_fn, name_fn):
+        rows = {}
+        for wb in waybills:
+            if wb.status == Waybill.Status.CANCELLED:
+                continue
+            key = key_fn(wb)
+            row = rows.setdefault(
+                key,
+                {
+                    "id": key,
+                    "name": name_fn(wb),
+                    "waybills": 0,
+                    "client_total": ZERO,
+                    "owner_gross": ZERO,
+                    "profit": ZERO,
+                },
+            )
+            amounts = compute_waybill_amounts(wb)
+            row["waybills"] += 1
+            row["client_total"] += amounts["client_total"]
+            row["owner_gross"] += amounts["owner_gross"]
+            row["profit"] += amounts["profit_amount"]
+        return [
+            {**row, **{k: str(money(row[k])) for k in ("client_total", "owner_gross", "profit")}}
+            for row in sorted(rows.values(), key=lambda r: r["name"])
+        ]
+
+    uninvoiced = [
+        {
+            "id": wb.pk,
+            "number": wb.number,
+            "shipper": wb.shipper.name,
+            "delegate": wb.delegate_name,
+            "owner": wb.owner.name,
+            "route": f"{wb.origin} → {wb.destination}",
+            "client_total": str(compute_waybill_amounts(wb)["client_total"]),
+            "profit": str(wb.profit_amount),
+        }
+        for wb in waybills
+        if wb.status in (Waybill.Status.DELIVERED, Waybill.Status.SETTLED) and not wb.sales_invoice_id
+    ]
+
+    # مستحقات الشركات من فواتير النقل المرحّلة عبر مسار التحصيل الحالي.
+    from retail.services import sales_invoice_payment_map
+
+    invoice_ids = {wb.sales_invoice_id for wb in waybills if wb.sales_invoice_id}
+    invoices = list(
+        SalesInvoice.objects.filter(
+            company=company, pk__in=invoice_ids, status=SalesInvoice.Status.POSTED
+        ).select_related("customer")
+    )
+    payments = sales_invoice_payment_map(company, invoices)
+    company_rows = {}
+    for invoice in invoices:
+        row = company_rows.setdefault(
+            invoice.customer_id,
+            {
+                "id": invoice.customer_id,
+                "name": invoice.customer.name if invoice.customer else "",
+                "invoiced": ZERO,
+                "collected": ZERO,
+                "outstanding": ZERO,
+            },
+        )
+        paid = payments.get(invoice.pk, {}).get("paid_amount", ZERO)
+        row["invoiced"] += invoice.total
+        row["collected"] += paid
+        row["outstanding"] += max(invoice.total - paid, ZERO)
+
+    owners = {}
+    for wb in waybills:
+        owners[wb.owner_id] = wb.owner
+    owner_balances = []
+    for owner in owners.values():
+        unsettled = sum(
+            (
+                compute_waybill_amounts(wb)["owner_gross"]
+                for wb in waybills
+                if wb.owner_id == owner.pk
+                and wb.status in (Waybill.Status.DELIVERED, Waybill.Status.INVOICED)
+                and not wb.settlement_id
+            ),
+            ZERO,
+        )
+        claims_open = sum(
+            (
+                c.remaining
+                for c in OwnerClaim.objects.filter(company=company, owner=owner).exclude(
+                    status__in=(OwnerClaim.Status.DRAFT, OwnerClaim.Status.REJECTED, OwnerClaim.Status.SETTLED)
+                )
+            ),
+            ZERO,
+        )
+        owner_balances.append(
+            {
+                "id": owner.pk,
+                "name": owner.name,
+                "unsettled_entitlement": str(money(unsettled)),
+                "insurance_balance": str(insurance_balance(owner, company)),
+                "open_claims": str(money(claims_open)),
+            }
+        )
+
+    custody_rows = {}
+    for custody in (
+        DriverCustody.objects.filter(company=company)
+        .exclude(status=DriverCustody.Status.REVERSED)
+        .select_related("driver", "owner")
+    ):
+        row = custody_rows.setdefault(
+            custody.driver_id,
+            {"id": custody.driver_id, "name": custody.driver.name, "owner": custody.owner.name, "balance": ZERO},
+        )
+        row["balance"] += custody.remaining
+
+    period_rows = {}
+    for wb in waybills:
+        if wb.status == Waybill.Status.CANCELLED or not wb.pickup_date:
+            continue
+        period = wb.pickup_date.strftime("%Y-%m")
+        row = period_rows.setdefault(period, {"period": period, "waybills": 0, "profit": ZERO, "client_total": ZERO})
+        row["waybills"] += 1
+        row["profit"] += wb.profit_amount
+        row["client_total"] += compute_waybill_amounts(wb)["client_total"]
+
+    return {
+        "by_shipper": grouped(lambda wb: wb.shipper_id, lambda wb: wb.shipper.name),
+        "by_delegate": grouped(lambda wb: wb.delegate_id or 0, lambda wb: wb.delegate_name or "بدون مندوب"),
+        "by_owner": grouped(lambda wb: wb.owner_id, lambda wb: wb.owner.name),
+        "by_route": grouped(lambda wb: f"{wb.origin}→{wb.destination}", lambda wb: f"{wb.origin} → {wb.destination}"),
+        "by_status": grouped(lambda wb: wb.status, lambda wb: wb.get_status_display()),
+        "profit_by_period": [
+            {**row, "profit": str(money(row["profit"])), "client_total": str(money(row["client_total"]))}
+            for row in sorted(period_rows.values(), key=lambda r: r["period"])
+        ],
+        "uninvoiced_delivered": uninvoiced,
+        "uninvoiced_total": str(money(sum((Decimal(r["client_total"]) for r in uninvoiced), ZERO))),
+        "shipper_receivables": [
+            {**row, **{k: str(money(row[k])) for k in ("invoiced", "collected", "outstanding")}}
+            for row in sorted(company_rows.values(), key=lambda r: r["name"])
+        ],
+        "owner_balances": sorted(owner_balances, key=lambda r: r["name"]),
+        "driver_custody_balances": [
+            {**row, "balance": str(money(row["balance"]))}
+            for row in sorted(custody_rows.values(), key=lambda r: r["name"])
+            if row["balance"] != 0
+        ],
+    }

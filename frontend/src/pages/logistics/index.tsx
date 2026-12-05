@@ -1,0 +1,311 @@
+import { useMemo, useState, type FormEvent } from "react";
+import {
+  apiDelete,
+  apiGet,
+  apiPost,
+  apiUploadForm,
+  companyIdOf,
+  type Branch,
+  type Employee,
+  type Partner,
+  type TreasuryAccount,
+} from "../../api";
+import { useAuth } from "../../auth";
+import { AttachmentsCard } from "../../components/Attachments";
+import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
+import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone } from "../../components/ui";
+import { usePermissions } from "../../permissions";
+
+type Row = Record<string, any>;
+const today = () => new Date().toISOString().slice(0, 10);
+const money = (v: unknown) => Number(v ?? 0).toLocaleString("ar-EG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const asList = (v: unknown): Employee[] => (Array.isArray(v) ? (v as Employee[]) : ((v as { results: Employee[] }).results ?? []));
+const tone = (status: string): BadgeTone =>
+  status === "SETTLED" || status === "DELIVERED" || status === "APPROVED" ? "green" :
+  status === "INVOICED" || status === "IN_TRANSIT" || status === "POSTED" ? "blue" :
+  status === "CANCELLED" || status === "REJECTED" ? "red" :
+  status === "CONFIRMED" || status === "PARTIAL" ? "amber" : "grey";
+
+function useCommon() {
+  const { user } = useAuth();
+  const companyId = companyIdOf(user);
+  const customers = useLoad<Partner[]>(() => apiGet(`/partners/customers/?company=${companyId ?? 0}`), [companyId]);
+  const suppliers = useLoad<Partner[]>(() => apiGet(`/partners/suppliers/?company=${companyId ?? 0}`), [companyId]);
+  const branches = useLoad<Branch[]>(() => apiGet(`/core/branches/?company=${companyId ?? 0}`), [companyId]);
+  const employees = useLoad<Employee[]>(() => apiGet(`/hr/employees/?company=${companyId ?? 0}`).then(asList), [companyId]);
+  const treasury = useLoad<TreasuryAccount[]>(() => apiGet(`/treasury/accounts/?company=${companyId ?? 0}`), [companyId]);
+  const vehicles = useLoad<Row[]>(() => apiGet(`/logistics/vehicles/?company=${companyId ?? 0}`), [companyId]);
+  const drivers = useLoad<Row[]>(() => apiGet(`/logistics/drivers/?company=${companyId ?? 0}`), [companyId]);
+  return { companyId, customers, suppliers, branches, employees, treasury, vehicles, drivers };
+}
+
+function Select({ label, value, onChange, options, required }: { label: string; value: string; onChange: (v: string) => void; options: { id: number | string; name: string }[]; required?: boolean }) {
+  return <label>{label}<select required={required} value={value} onChange={(e) => onChange(e.target.value)}><option value="">اختر…</option>{options.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></label>;
+}
+function Field({ label, value, onChange, type = "text", required }: { label: string; value: string; onChange: (v: string) => void; type?: string; required?: boolean }) {
+  return <label>{label}<input required={required} type={type} value={value} onChange={(e) => onChange(e.target.value)} /></label>;
+}
+
+export function WaybillsPage() {
+  const common = useCommon();
+  const { hasPerm } = usePermissions();
+  const [search, setSearch] = useState(""); const debounced = useDebouncedValue(search);
+  const [status, setStatus] = useState(""); const [dateFrom, setDateFrom] = useState(""); const [dateTo, setDateTo] = useState("");
+  const [shipperFilter, setShipperFilter] = useState(""); const [delegateFilter, setDelegateFilter] = useState(""); const [ownerFilter, setOwnerFilter] = useState("");
+  const [selected, setSelected] = useState<Row | null>(null);
+  const [invoiceIds, setInvoiceIds] = useState<number[]>([]);
+  const [error, setError] = useState<string | null>(null); const [notice, setNotice] = useState<string | null>(null);
+  const [form, setForm] = useState<Row>({ branch: "", shipper: "", owner: "", vehicle: "", driver: "", origin: "", destination: "", pickup_date: today(), cargo_description: "", pieces: "", weight: "", volume: "", client_price: "", owner_price: "", pricing_mode: "SPREAD", commission_rate: "0", tax_rate: "0", notes: "" });
+  const [addition, setAddition] = useState<Row>({ kind: "ROAD_SCALE", description: "ميزان طريق", amount: "", bearer: "CLIENT", charge_date: today(), paid_by: "DRIVER", reimburse_to: "OWNER_DRIVER", notes: "" });
+  const [receipt, setReceipt] = useState<File | null>(null);
+  const query = useMemo(() => {
+    const q = new URLSearchParams({ company: String(common.companyId ?? 0) });
+    if (debounced) q.set("search", debounced); if (status) q.set("status", status);
+    if (dateFrom) q.set("date_from", dateFrom); if (dateTo) q.set("date_to", dateTo);
+    if (shipperFilter) q.set("shipper", shipperFilter); if (delegateFilter) q.set("delegate", delegateFilter); if (ownerFilter) q.set("owner", ownerFilter);
+    return q.toString();
+  }, [common.companyId, debounced, status, dateFrom, dateTo, shipperFilter, delegateFilter, ownerFilter]);
+  const list = useLoad<Row[]>(() => apiGet(`/logistics/waybills/?${query}`), [query]);
+  const reload = async (id?: number) => {
+    const rows = await apiGet<Row[]>(`/logistics/waybills/?${query}`); list.setData(rows);
+    if (id) setSelected(rows.find((r) => r.id === id) ?? null);
+  };
+  const act = async (fn: () => Promise<unknown>, msg: string, id?: number) => {
+    setError(null); setNotice(null);
+    try { await fn(); setNotice(msg); await reload(id); }
+    catch (e) { setError(e instanceof Error ? e.message : "تعذّر تنفيذ العملية"); }
+  };
+  const create = (e: FormEvent) => { e.preventDefault(); void act(async () => {
+    const payload = { ...form, branch: form.branch ? Number(form.branch) : null, shipper: Number(form.shipper), owner: Number(form.owner), vehicle: form.vehicle ? Number(form.vehicle) : null, driver: form.driver ? Number(form.driver) : null, client_price: form.client_price || null };
+    const created = await apiPost<Row>("/logistics/waybills/", payload); setSelected(created);
+  }, "تم إنشاء البوليصة"); };
+  const addAddition = (e: FormEvent) => { e.preventDefault(); if (!selected) return; void act(async () => {
+    const payload = { ...addition, waybill: selected.id, reimburse_to: addition.bearer === "OWNER" ? "NONE" : "OWNER_DRIVER" };
+    if (receipt) {
+      const data = new FormData(); Object.entries(payload).forEach(([k, v]) => data.append(k, String(v ?? ""))); data.append("receipt", receipt);
+      await apiUploadForm("/logistics/waybill-additions/", data);
+    } else await apiPost("/logistics/waybill-additions/", payload);
+    setReceipt(null);
+  }, "تمت إضافة البند إلى «إضافات» وجمعه في الإجمالي", selected.id); };
+  const createInvoice = () => void act(async () => {
+    const invoice = await apiPost<Row>("/logistics/waybills/create-invoice/", { waybill_ids: invoiceIds, invoice_date: today() });
+    setNotice(`تم إنشاء فاتورة مسودة ${invoice.number ?? ""} بإجمالي ${money(invoice.total)}`); setInvoiceIds([]);
+  }, "تم إنشاء فاتورة الشركة");
+  const statuses = [["DRAFT","مسودة"],["CONFIRMED","مؤكدة"],["IN_TRANSIT","في الطريق"],["DELIVERED","مسلمة"],["INVOICED","مفوترة"],["SETTLED","مسوّاة"],["CANCELLED","ملغاة"]].map(([value,label])=>({value,label}));
+  return <div>
+    <PageHeader title="البوالص" subtitle="اسم الشركة المشحون لها ظاهر بوضوح في كل بوليصة حتى لا تختلط بوالص الشركات." />
+    <ErrorBox message={error} />{notice && <div className="success-box">{notice}</div>}
+    <Card title="بوليصة جديدة">
+      <form onSubmit={create} className="form-grid">
+        <Select label="الشركة المشحون لها" required value={form.shipper} onChange={(v)=>setForm({...form,shipper:v})} options={common.customers.data ?? []} />
+        <Select label="صاحب العربية" required value={form.owner} onChange={(v)=>setForm({...form,owner:v,vehicle:"",driver:""})} options={common.suppliers.data ?? []} />
+        <Select label="الفرع" value={form.branch} onChange={(v)=>setForm({...form,branch:v})} options={common.branches.data ?? []} />
+        <Select label="العربية" value={form.vehicle} onChange={(v)=>setForm({...form,vehicle:v})} options={(common.vehicles.data ?? []).filter((v)=>!form.owner || String(v.owner)===form.owner).map((v)=>({id:v.id,name:`${v.plate_number} ${v.vehicle_type ?? ""}`}))} />
+        <Select label="السائق" value={form.driver} onChange={(v)=>setForm({...form,driver:v})} options={(common.drivers.data ?? []).filter((d)=>!form.owner || String(d.owner)===form.owner).map((d)=>({id:d.id,name:d.name}))} />
+        <Field label="من" required value={form.origin} onChange={(v)=>setForm({...form,origin:v})} />
+        <Field label="إلى" required value={form.destination} onChange={(v)=>setForm({...form,destination:v})} />
+        <Field label="تاريخ التحميل" type="date" value={form.pickup_date} onChange={(v)=>setForm({...form,pickup_date:v})} />
+        <Field label="وصف الحمولة" value={form.cargo_description} onChange={(v)=>setForm({...form,cargo_description:v})} />
+        <Field label="عدد الطرود" type="number" value={form.pieces} onChange={(v)=>setForm({...form,pieces:v})} />
+        <Field label="الوزن" type="number" value={form.weight} onChange={(v)=>setForm({...form,weight:v})} />
+        <Field label="الحجم" type="number" value={form.volume} onChange={(v)=>setForm({...form,volume:v})} />
+        <Field label="سعر الشركة (اتركه فارغًا لسعر الخط)" type="number" value={form.client_price} onChange={(v)=>setForm({...form,client_price:v})} />
+        <Field label="سعر صاحب العربية" required type="number" value={form.owner_price} onChange={(v)=>setForm({...form,owner_price:v})} />
+        <label>طريقة الربح<select value={form.pricing_mode} onChange={(e)=>setForm({...form,pricing_mode:e.target.value})}><option value="SPREAD">فرق سعر</option><option value="COMMISSION">عمولة %</option></select></label>
+        <Field label="نسبة العمولة %" type="number" value={form.commission_rate} onChange={(v)=>setForm({...form,commission_rate:v})} />
+        <Field label="ضريبة الفاتورة %" type="number" value={form.tax_rate} onChange={(v)=>setForm({...form,tax_rate:v})} />
+        <button className="btn btn-primary" disabled={!hasPerm("logistics:create")}>إنشاء بوليصة</button>
+      </form>
+    </Card>
+    <Card title="قائمة البوالص">
+      <ListFilters search={search} onSearchChange={setSearch} searchPlaceholder="ابحث برقم البوليصة أو الشركة أو الخط…" statusOptions={statuses} status={status} onStatusChange={setStatus} showDates dateFrom={dateFrom} dateTo={dateTo} onDateFromChange={setDateFrom} onDateToChange={setDateTo} count={list.data?.length ?? null} onClear={()=>{setSearch("");setStatus("");setDateFrom("");setDateTo("");setShipperFilter("");setDelegateFilter("");setOwnerFilter("");}} />
+      <div className="form-grid">
+        <Select label="فلتر الشركة" value={shipperFilter} onChange={setShipperFilter} options={common.customers.data ?? []} />
+        <Select label="فلتر المندوب" value={delegateFilter} onChange={setDelegateFilter} options={(common.employees.data ?? []).map((e)=>({id:e.id,name:e.full_name_ar}))} />
+        <Select label="فلتر صاحب العربية" value={ownerFilter} onChange={setOwnerFilter} options={common.suppliers.data ?? []} />
+      </div>
+      {invoiceIds.length > 0 && <button className="btn btn-primary" onClick={createInvoice}>فوترة البوالص المختارة لشركة واحدة ({invoiceIds.length})</button>}
+      {list.loading ? <Loading /> : <div className="table-wrap"><table><thead><tr><th>فوترة</th><th>البوليصة</th><th>الشركة المشحون لها</th><th>المندوب</th><th>صاحب العربية</th><th>الخط</th><th>سعر الشركة</th><th>مجموع الإضافات</th><th>الإجمالي</th><th>الربح</th><th>الحالة</th><th></th></tr></thead><tbody>
+        {(list.data ?? []).map((w)=><tr key={w.id}>
+          <td>{!w.sales_invoice && ["DELIVERED","SETTLED"].includes(w.status) && <input type="checkbox" checked={invoiceIds.includes(w.id)} onChange={(e)=>setInvoiceIds(e.target.checked?[...invoiceIds,w.id]:invoiceIds.filter((id)=>id!==w.id))} />}</td>
+          <td>{w.number}</td><td><strong style={{fontSize:"1.05rem"}}>{w.shipper_name}</strong></td><td>{w.delegate_name || "—"}</td><td>{w.owner_name}</td><td>{w.origin} ← {w.destination}</td>
+          <td>{money(w.client_price)}{w.price_overridden ? " (معدّل يدويًا)" : ""}</td><td>{money(w.additions_subtotal)}</td><td><strong>{money(w.grand_total)}</strong></td><td>{money(w.profit_amount)}</td>
+          <td><StatusBadge tone={tone(w.status)}>{w.status_display}</StatusBadge></td>
+          <td><button className="btn btn-sm btn-outline-primary" onClick={()=>setSelected(w)}>فتح</button></td></tr>)}
+      </tbody></table></div>}
+    </Card>
+    {selected && <Card title={`بوليصة ${selected.number} — ${selected.shipper_name}`}>
+      <p><strong>الشركة:</strong> {selected.shipper_name} · <strong>المندوب:</strong> {selected.delegate_name || "—"} · <strong>صاحب العربية:</strong> {selected.owner_name} · <strong>الخط:</strong> {selected.origin} ← {selected.destination}</p>
+      <p>سعر الشركة {money(selected.client_price)} · سعر صاحب العربية {money(selected.owner_price)} · {selected.pricing_mode_display} · العمولة {money(selected.commission_amount)} · الربح {money(selected.profit_amount)} · مستحق صاحب العربية قبل الخصومات {money(selected.owner_gross)}</p>
+      <div style={{display:"flex",gap:".5rem",flexWrap:"wrap"}}>
+        {selected.status==="DRAFT" && <button className="btn btn-sm btn-primary" onClick={()=>void act(()=>apiPost(`/logistics/waybills/${selected.id}/confirm/`,{}),"تم التأكيد",selected.id)}>تأكيد</button>}
+        {selected.status==="CONFIRMED" && <button className="btn btn-sm btn-primary" onClick={()=>void act(()=>apiPost(`/logistics/waybills/${selected.id}/start-transit/`,{}),"البوليصة في الطريق",selected.id)}>بدء الرحلة</button>}
+        {selected.status==="IN_TRANSIT" && <button className="btn btn-sm btn-success" onClick={()=>void act(()=>apiPost(`/logistics/waybills/${selected.id}/deliver/`,{delivery_date:today()}),"تم التسليم وإثبات مستحق صاحب العربية",selected.id)}>تسليم</button>}
+        {["DRAFT","CONFIRMED"].includes(selected.status) && <button className="btn btn-sm btn-outline-danger" onClick={()=>void act(()=>apiPost(`/logistics/waybills/${selected.id}/cancel/`,{}),"تم الإلغاء",selected.id)}>إلغاء</button>}
+        {selected.sales_invoice && <button className="btn btn-sm btn-outline-secondary" onClick={()=>void act(()=>apiPost(`/logistics/waybills/${selected.id}/release-invoice/`,{}),"تم فك ربط الفاتورة إن كانت محذوفة/معكوسة",selected.id)}>فك ربط فاتورة {selected.invoice_number}</button>}
+      </div>
+      <h3>إضافات</h3>
+      <div className="table-wrap"><table><thead><tr><th>النوع</th><th>البيان</th><th>التاريخ</th><th>المبلغ</th><th>يتحمله</th><th>دفعها</th><th>التعويض</th><th>إيصال</th><th></th></tr></thead><tbody>
+        {(selected.additions ?? selected.extra_charges ?? []).map((a: Row)=><tr key={a.id}><td>{a.kind_display}</td><td>{a.description}</td><td>{a.charge_date || "—"}</td><td>{money(a.amount)}</td><td>{a.bearer_display}</td><td>{a.paid_by_display}</td><td>{a.reimburse_to_display}</td><td>{a.receipt ? <a href={a.receipt}>عرض</a> : "—"}</td><td>{!["DELIVERED","INVOICED","SETTLED","CANCELLED"].includes(selected.status) && <button className="btn btn-sm btn-outline-danger" onClick={()=>void act(()=>apiDelete(`/logistics/waybill-additions/${a.id}/`),"تم حذف الإضافة",selected.id)}>حذف</button>}</td></tr>)}
+      </tbody></table></div>
+      <p><strong>مجموع الإضافات: {money(selected.additions_subtotal)}</strong> · إضافات على الشركة {money(selected.extras_client)} · علينا {money(selected.extras_user)} · على صاحب العربية {money(selected.extras_owner)}</p>
+      <p><strong>الإجمالي على الشركة شامل الإضافات: {money(selected.grand_total)}</strong></p>
+      {!["DELIVERED","INVOICED","SETTLED","CANCELLED"].includes(selected.status) && <form onSubmit={addAddition} className="form-grid">
+        <label>نوع الإضافة<select value={addition.kind} onChange={(e)=>setAddition({...addition,kind:e.target.value,description:e.target.value==="ROAD_SCALE"?"ميزان طريق":e.target.value==="OVERNIGHT"?"مبيت":addition.description})}><option value="ROAD_SCALE">ميزان طريق</option><option value="OVERNIGHT">مبيت</option><option value="WAITING">انتظار</option><option value="LOADING">تحميل/تفريغ</option><option value="TOLLS">رسوم طريق</option><option value="EMPTY_RETURN">عودة فارغة</option><option value="OTHER">أخرى</option></select></label>
+        <Field label="البيان" value={addition.description} onChange={(v)=>setAddition({...addition,description:v})} />
+        <Field label="المبلغ" required type="number" value={addition.amount} onChange={(v)=>setAddition({...addition,amount:v})} />
+        <Field label="التاريخ" type="date" value={addition.charge_date} onChange={(v)=>setAddition({...addition,charge_date:v})} />
+        <label>يتحمله<select value={addition.bearer} onChange={(e)=>setAddition({...addition,bearer:e.target.value})}><option value="CLIENT">الشركة — يظهر في فاتورتها ويعوّض في التسوية</option><option value="USER">نحن — يعوّض في التسوية وينقص الربح</option><option value="OWNER">صاحب العربية — خصم موثق بلا تعويض</option></select></label>
+        <label>دفعها<select value={addition.paid_by} onChange={(e)=>setAddition({...addition,paid_by:e.target.value})}><option value="DRIVER">السائق</option><option value="OWNER">صاحب العربية</option><option value="USER">نحن</option><option value="CLIENT">الشركة</option></select></label>
+        <label>إيصال/مرفق<input type="file" onChange={(e)=>setReceipt(e.target.files?.[0] ?? null)} /></label>
+        <button className="btn btn-primary">إضافة إلى الإضافات</button>
+      </form>}
+      <AttachmentsCard model="logistics.waybill" objectId={selected.id} title="مرفقات البوليصة" />
+    </Card>}
+  </div>;
+}
+
+export function RoutePricesPage() {
+  const common = useCommon(); const [error,setError]=useState<string|null>(null); const [notice,setNotice]=useState<string|null>(null);
+  const prices=useLoad<Row[]>(()=>apiGet(`/logistics/route-prices/?company=${common.companyId ?? 0}`),[common.companyId]);
+  const profiles=useLoad<Row[]>(()=>apiGet(`/logistics/shipper-profiles/?company=${common.companyId ?? 0}`),[common.companyId]);
+  const agreements=useLoad<Row[]>(()=>apiGet(`/logistics/owner-agreements/?company=${common.companyId ?? 0}`),[common.companyId]);
+  const [price,setPrice]=useState<Row>({branch:"",shipper:"",origin:"",destination:"",vehicle_type:"",price:"",effective_from:today(),effective_to:"",notes:""});
+  const [profile,setProfile]=useState<Row>({customer:"",delegate:"",notes:""});
+  const [agreement,setAgreement]=useState<Row>({owner:"",withholding_type:"INSURANCE",withholding_rate:"0",withholding_fixed:"0",release_month:"12",release_day:"31",notes:""});
+  const submit=async(e:FormEvent,url:string,payload:Row,msg:string,reload:()=>Promise<unknown>)=>{e.preventDefault();setError(null);try{await apiPost(url,payload);setNotice(msg);await reload();}catch(err){setError(err instanceof Error?err.message:"تعذّر الحفظ");}};
+  return <div><PageHeader title="أسعار خطوط السير وبيانات الشركات" subtitle="لكل شركة أسعارها ومندوبها؛ الأسعار القديمة تبقى محفوظة ولا تغيّر بوالص سابقة."/><ErrorBox message={error}/>{notice&&<div className="success-box">{notice}</div>}
+    <Card title="سعر خط جديد"><form className="form-grid" onSubmit={(e)=>void submit(e,"/logistics/route-prices/",{...price,branch:price.branch?Number(price.branch):null,shipper:Number(price.shipper),effective_to:price.effective_to||null},"تم حفظ سعر الخط",async()=>prices.setData(await apiGet(`/logistics/route-prices/?company=${common.companyId ?? 0}`)))}>
+      <Select label="الشركة" required value={price.shipper} onChange={(v)=>setPrice({...price,shipper:v})} options={common.customers.data??[]}/><Select label="الفرع" value={price.branch} onChange={(v)=>setPrice({...price,branch:v})} options={common.branches.data??[]}/>
+      <Field label="من" required value={price.origin} onChange={(v)=>setPrice({...price,origin:v})}/><Field label="إلى" required value={price.destination} onChange={(v)=>setPrice({...price,destination:v})}/>
+      <Field label="نوع العربية" value={price.vehicle_type} onChange={(v)=>setPrice({...price,vehicle_type:v})}/><Field label="السعر" required type="number" value={price.price} onChange={(v)=>setPrice({...price,price:v})}/>
+      <Field label="ساري من" type="date" value={price.effective_from} onChange={(v)=>setPrice({...price,effective_from:v})}/><Field label="ساري إلى" type="date" value={price.effective_to} onChange={(v)=>setPrice({...price,effective_to:v})}/>
+      <button className="btn btn-primary">حفظ السعر</button></form></Card>
+    <Card title="أسعار الخطوط"><div className="table-wrap"><table><thead><tr><th>الشركة</th><th>الخط</th><th>نوع العربية</th><th>السعر</th><th>من</th><th>إلى</th></tr></thead><tbody>{(prices.data??[]).map((p)=><tr key={p.id}><td><strong>{p.shipper_name}</strong></td><td>{p.origin} ← {p.destination}</td><td>{p.vehicle_type||"الكل"}</td><td>{money(p.price)}</td><td>{p.effective_from}</td><td>{p.effective_to||"مفتوح"}</td></tr>)}</tbody></table></div></Card>
+    <Card title="مندوب كل شركة"><form className="form-grid" onSubmit={(e)=>void submit(e,"/logistics/shipper-profiles/",{customer:Number(profile.customer),delegate:profile.delegate?Number(profile.delegate):null,notes:profile.notes},"تم حفظ مندوب الشركة",async()=>profiles.setData(await apiGet(`/logistics/shipper-profiles/?company=${common.companyId ?? 0}`)))}>
+      <Select label="الشركة" required value={profile.customer} onChange={(v)=>setProfile({...profile,customer:v})} options={common.customers.data??[]}/><Select label="المندوب من طرفنا" value={profile.delegate} onChange={(v)=>setProfile({...profile,delegate:v})} options={(common.employees.data??[]).map((x)=>({id:x.id,name:x.full_name_ar}))}/><button className="btn btn-primary">حفظ المندوب</button></form>
+      <ul>{(profiles.data??[]).map((p)=><li key={p.id}><strong>{p.customer_name}</strong> — المندوب: {p.delegate_name||"—"}</li>)}</ul></Card>
+    <Card title="اتفاق تأمين/ادخار صاحب العربية"><form className="form-grid" onSubmit={(e)=>void submit(e,"/logistics/owner-agreements/",{...agreement,owner:Number(agreement.owner),release_month:Number(agreement.release_month),release_day:Number(agreement.release_day)},"تم حفظ اتفاق الاحتجاز",async()=>agreements.setData(await apiGet(`/logistics/owner-agreements/?company=${common.companyId ?? 0}`)))}>
+      <Select label="صاحب العربية" required value={agreement.owner} onChange={(v)=>setAgreement({...agreement,owner:v})} options={common.suppliers.data??[]}/>
+      <label>النوع<select value={agreement.withholding_type} onChange={(e)=>setAgreement({...agreement,withholding_type:e.target.value})}><option value="NONE">بدون احتجاز</option><option value="INSURANCE">تأمين/ضمان</option><option value="SAVINGS">ادخار</option></select></label>
+      <Field label="النسبة %" type="number" value={agreement.withholding_rate} onChange={(v)=>setAgreement({...agreement,withholding_rate:v})}/><Field label="أو مبلغ ثابت" type="number" value={agreement.withholding_fixed} onChange={(v)=>setAgreement({...agreement,withholding_fixed:v})}/>
+      <Field label="شهر الصرف" type="number" value={agreement.release_month} onChange={(v)=>setAgreement({...agreement,release_month:v})}/><Field label="يوم الصرف" type="number" value={agreement.release_day} onChange={(v)=>setAgreement({...agreement,release_day:v})}/>
+      <button className="btn btn-primary">حفظ الاتفاق</button></form>
+      <ul>{(agreements.data??[]).map((a)=><li key={a.id}>{a.owner_name}: {a.withholding_type_display} {a.withholding_rate}% / {money(a.withholding_fixed)} — الرصيد المحتجَز {money(a.insurance_balance)}</li>)}</ul></Card>
+  </div>;
+}
+
+export function OwnerSettlementsPage() {
+  const common=useCommon(); const [owner,setOwner]=useState(""); const [treasury,setTreasury]=useState(""); const [branch,setBranch]=useState("");
+  const [waybillIds,setWaybillIds]=useState<number[]>([]); const [claimIds,setClaimIds]=useState<number[]>([]); const [custodyIds,setCustodyIds]=useState<number[]>([]); const [advanceIds,setAdvanceIds]=useState<number[]>([]);
+  const [error,setError]=useState<string|null>(null); const [notice,setNotice]=useState<string|null>(null);
+  const waybills=useLoad<Row[]>(()=>owner?apiGet(`/logistics/waybills/?company=${common.companyId ?? 0}&owner=${owner}&unsettled=1`):Promise.resolve([]),[common.companyId,owner]);
+  const claims=useLoad<Row[]>(()=>owner?apiGet(`/logistics/claims/?company=${common.companyId ?? 0}&owner=${owner}&status=APPROVED`):Promise.resolve([]),[common.companyId,owner]);
+  const custodies=useLoad<Row[]>(()=>owner?apiGet(`/logistics/driver-custodies/?company=${common.companyId ?? 0}&owner=${owner}`):Promise.resolve([]),[common.companyId,owner]);
+  const advances=useLoad<Row[]>(()=>owner?apiGet(`/logistics/owner-advances/?company=${common.companyId ?? 0}&owner=${owner}`):Promise.resolve([]),[common.companyId,owner]);
+  const settlements=useLoad<Row[]>(()=>apiGet(`/logistics/owner-settlements/?company=${common.companyId ?? 0}`),[common.companyId]);
+  const reports=useLoad<Row>(()=>apiGet(`/logistics/reports/?company=${common.companyId ?? 0}`),[common.companyId]);
+  const [custody,setCustody]=useState<Row>({waybill:"",driver:"",amount:"",custody_date:today(),treasury_account:""});
+  const [advance,setAdvance]=useState<Row>({amount:"",advance_date:today(),treasury_account:""});
+  const [release,setRelease]=useState<Row>({amount:"",release_date:today(),treasury_account:""});
+  const toggle=(ids:number[],set:(v:number[])=>void,id:number,checked:boolean)=>set(checked?[...ids,id]:ids.filter((x)=>x!==id));
+  const run=async(fn:()=>Promise<unknown>,msg:string)=>{setError(null);setNotice(null);try{await fn();setNotice(msg);settlements.setData(await apiGet(`/logistics/owner-settlements/?company=${common.companyId ?? 0}`));reports.setData(await apiGet(`/logistics/reports/?company=${common.companyId ?? 0}`));}catch(e){setError(e instanceof Error?e.message:"تعذّرت العملية");}};
+  return <div><PageHeader title="تسويات أصحاب العربيات" subtitle="المستحق ناقص العمولة والتأمين/الادخار والعهد والمطالبات والدفعات المقدمة = صافي الصرف."/><ErrorBox message={error}/>{notice&&<div className="success-box">{notice}</div>}
+    <Card title="تسوية جديدة"><div className="form-grid">
+      <Select label="صاحب العربية" required value={owner} onChange={(v)=>{setOwner(v);setWaybillIds([]);setClaimIds([]);setCustodyIds([]);setAdvanceIds([]);}} options={common.suppliers.data??[]}/>
+      <Select label="الفرع" value={branch} onChange={setBranch} options={common.branches.data??[]}/>
+      <Select label="حساب الخزينة للصرف" value={treasury} onChange={setTreasury} options={(common.treasury.data??[]).map((t)=>({id:t.id,name:t.name}))}/>
+    </div>
+    <h3>بوالص مسلمة غير مسوّاة</h3><div className="table-wrap"><table><thead><tr><th></th><th>البوليصة</th><th>الشركة</th><th>الخط</th><th>مجموع الإضافات</th><th>مستحق صاحب العربية</th><th>تأمين/ادخار</th></tr></thead><tbody>{(waybills.data??[]).map((w)=><tr key={w.id}><td><input type="checkbox" checked={waybillIds.includes(w.id)} onChange={(e)=>toggle(waybillIds,setWaybillIds,w.id,e.target.checked)}/></td><td>{w.number}</td><td><strong>{w.shipper_name}</strong></td><td>{w.origin} ← {w.destination}</td><td>{money(w.additions_subtotal)}</td><td>{money(w.owner_gross)}</td><td>{money(w.withholding_amount)}</td></tr>)}</tbody></table></div>
+    <h3>خصومات موثقة تختارها بنفسك</h3>
+    <p>مطالبات معتمدة: {(claims.data??[]).filter((c)=>Number(c.remaining)>0).map((c)=><label key={c.id} style={{marginInlineEnd:"1rem"}}><input type="checkbox" checked={claimIds.includes(c.id)} onChange={(e)=>toggle(claimIds,setClaimIds,c.id,e.target.checked)}/> {c.kind_display} {money(c.remaining)} ({c.waybill_number})</label>)}</p>
+    <p>عهد سائقين: {(custodies.data??[]).filter((c)=>Number(c.remaining)>0).map((c)=><label key={c.id} style={{marginInlineEnd:"1rem"}}><input type="checkbox" checked={custodyIds.includes(c.id)} onChange={(e)=>toggle(custodyIds,setCustodyIds,c.id,e.target.checked)}/> {c.driver_name} {money(c.remaining)}</label>)}</p>
+    <p>دفعات مقدمة: {(advances.data??[]).filter((a)=>Number(a.remaining)>0).map((a)=><label key={a.id} style={{marginInlineEnd:"1rem"}}><input type="checkbox" checked={advanceIds.includes(a.id)} onChange={(e)=>toggle(advanceIds,setAdvanceIds,a.id,e.target.checked)}/> {money(a.remaining)} بتاريخ {a.advance_date}</label>)}</p>
+    <button className="btn btn-primary" disabled={!owner||waybillIds.length===0} onClick={()=>void run(async()=>{const s=await apiPost<Row>("/logistics/owner-settlements/",{branch:branch?Number(branch):null,owner:Number(owner),waybill_ids:waybillIds,settlement_date:today(),treasury_account:treasury?Number(treasury):null,claims:claimIds,custodies:custodyIds,advances:advanceIds});setNotice(`تسوية ${s.number}: صافي الصرف ${money(s.net_paid)}`);setWaybillIds([]);},"تمت التسوية")}>تنفيذ التسوية والصرف</button></Card>
+    <Card title="عهدة سائق / دفعة مقدمة / صرف تأمين"><div className="form-grid">
+      <Select label="سائق العهدة" value={custody.driver} onChange={(v)=>setCustody({...custody,driver:v})} options={(common.drivers.data??[]).filter((d)=>!owner||String(d.owner)===owner).map((d)=>({id:d.id,name:d.name}))}/>
+      <Field label="رقم بوليصة العهدة (اختياري)" type="number" value={custody.waybill} onChange={(v)=>setCustody({...custody,waybill:v})}/>
+      <Field label="مبلغ العهدة" type="number" value={custody.amount} onChange={(v)=>setCustody({...custody,amount:v})}/>
+      <Select label="خزينة العهدة" value={custody.treasury_account} onChange={(v)=>setCustody({...custody,treasury_account:v})} options={(common.treasury.data??[]).map((t)=>({id:t.id,name:t.name}))}/>
+      <button className="btn btn-outline-primary" onClick={()=>void run(()=>apiPost("/logistics/driver-custodies/",{owner:Number(owner),driver:Number(custody.driver),waybill:custody.waybill?Number(custody.waybill):null,amount:custody.amount,custody_date:custody.custody_date,treasury_account:Number(custody.treasury_account)}),"تم صرف عهدة السائق")}>صرف عهدة</button>
+      <Field label="دفعة مقدمة لصاحب العربية" type="number" value={advance.amount} onChange={(v)=>setAdvance({...advance,amount:v})}/>
+      <Select label="خزينة الدفعة" value={advance.treasury_account} onChange={(v)=>setAdvance({...advance,treasury_account:v})} options={(common.treasury.data??[]).map((t)=>({id:t.id,name:t.name}))}/>
+      <button className="btn btn-outline-primary" onClick={()=>void run(()=>apiPost("/logistics/owner-advances/",{owner:Number(owner),amount:advance.amount,advance_date:advance.advance_date,treasury_account:Number(advance.treasury_account)}),"تم صرف الدفعة المقدمة")}>صرف دفعة مقدمة</button>
+      <Field label="صرف تأمين/ادخار محتجَز" type="number" value={release.amount} onChange={(v)=>setRelease({...release,amount:v})}/>
+      <Select label="خزينة صرف التأمين" value={release.treasury_account} onChange={(v)=>setRelease({...release,treasury_account:v})} options={(common.treasury.data??[]).map((t)=>({id:t.id,name:t.name}))}/>
+      <button className="btn btn-outline-success" onClick={()=>void run(()=>apiPost("/logistics/insurance-releases/",{owner:Number(owner),amount:release.amount,release_date:release.release_date,treasury_account:Number(release.treasury_account)}),"تم صرف التأمين/الادخار")}>صرف التأمين</button>
+    </div></Card>
+    <Card title="أرصدة التأمين والادخار"><div className="table-wrap"><table><thead><tr><th>صاحب العربية</th><th>تأمين/ادخار محتجَز</th><th>مطالبات باقية</th><th>عهد باقية</th><th>دفعات باقية</th></tr></thead><tbody>{(reports.data?.owner_balances??[]).map((o:Row)=><tr key={o.owner_id}><td>{o.name}</td><td>{money(o.insurance_balance)}</td><td>{money(o.claims_remaining)}</td><td>{money(o.custody_remaining)}</td><td>{money(o.advances_remaining)}</td></tr>)}</tbody></table></div></Card>
+    <Card title="التسويات"><div className="table-wrap"><table><thead><tr><th>التسوية</th><th>صاحب العربية</th><th>المستحق</th><th>عمولة</th><th>تأمين/ادخار</th><th>عهد</th><th>مطالبات</th><th>دفعات</th><th>صافي الصرف</th><th>الحالة</th><th></th></tr></thead><tbody>{(settlements.data??[]).map((s)=><tr key={s.id}><td>{s.number}</td><td>{s.owner_name}</td><td>{money(s.gross_entitlement)}</td><td>{money(s.commission_total)}</td><td>{money(s.withholding_total)}</td><td>{money(s.custody_total)}</td><td>{money(s.claims_total)}</td><td>{money(s.advances_total)}</td><td><strong>{money(s.net_paid)}</strong></td><td><StatusBadge tone={tone(s.status)}>{s.status_display}</StatusBadge></td><td>{s.status==="POSTED"&&<button className="btn btn-sm btn-outline-danger" onClick={()=>void run(()=>apiPost(`/logistics/owner-settlements/${s.id}/reverse/`,{}),"تم عكس التسوية")}>عكس</button>}</td></tr>)}</tbody></table></div></Card>
+  </div>;
+}
+
+export function ClaimsPage() {
+  const common=useCommon(); const [search,setSearch]=useState(""); const debounced=useDebouncedValue(search); const [status,setStatus]=useState("");
+  const [error,setError]=useState<string|null>(null); const [notice,setNotice]=useState<string|null>(null); const [selected,setSelected]=useState<Row|null>(null);
+  const query=`company=${common.companyId ?? 0}${debounced?`&search=${encodeURIComponent(debounced)}`:""}${status?`&status=${status}`:""}`;
+  const list=useLoad<Row[]>(()=>apiGet(`/logistics/claims/?${query}`),[query]);
+  const waybills=useLoad<Row[]>(()=>apiGet(`/logistics/waybills/?company=${common.companyId ?? 0}`),[common.companyId]);
+  const [form,setForm]=useState<Row>({branch:"",waybill:"",owner:"",kind:"SHORTAGE",amount:"",reason:"",deduction_source:"SETTLEMENT",destination:"SHIPPER",claim_date:today()});
+  const run=async(fn:()=>Promise<unknown>,msg:string)=>{setError(null);try{await fn();setNotice(msg);list.setData(await apiGet(`/logistics/claims/?${query}`));}catch(e){setError(e instanceof Error?e.message:"تعذّرت العملية");}};
+  return <div><PageHeader title="المطالبات والخصومات" subtitle="عجز أو تلف أو حادث أو تأخير أو خصم شركة — بمستند واعتماد، ولا خصم صامت."/><ErrorBox message={error}/>{notice&&<div className="success-box">{notice}</div>}
+    <Card title="مطالبة جديدة"><form className="form-grid" onSubmit={(e)=>{e.preventDefault();void run(()=>apiPost("/logistics/claims/",{...form,branch:form.branch?Number(form.branch):null,waybill:Number(form.waybill),owner:Number(form.owner)}),"تم إنشاء المطالبة كمسودة");}}>
+      <Select label="البوليصة" required value={form.waybill} onChange={(v)=>{const w=(waybills.data??[]).find((x)=>String(x.id)===v);setForm({...form,waybill:v,owner:w?String(w.owner):form.owner});}} options={(waybills.data??[]).map((w)=>({id:w.id,name:`${w.number} — ${w.shipper_name} — ${w.owner_name}`}))}/>
+      <Select label="صاحب العربية" required value={form.owner} onChange={(v)=>setForm({...form,owner:v})} options={common.suppliers.data??[]}/><Select label="الفرع" value={form.branch} onChange={(v)=>setForm({...form,branch:v})} options={common.branches.data??[]}/>
+      <label>النوع<select value={form.kind} onChange={(e)=>setForm({...form,kind:e.target.value})}><option value="SHORTAGE">عجز حمولة</option><option value="ACCIDENT">حادث</option><option value="DAMAGE">تلف</option><option value="DELAY">تأخير</option><option value="SHIPPER_DEDUCTION">خصم من الشركة</option><option value="OTHER">أخرى</option></select></label>
+      <Field label="المبلغ" required type="number" value={form.amount} onChange={(v)=>setForm({...form,amount:v})}/><Field label="السبب والمستند" required value={form.reason} onChange={(v)=>setForm({...form,reason:v})}/>
+      <label>يخصم من<select value={form.deduction_source} onChange={(e)=>setForm({...form,deduction_source:e.target.value})}><option value="SETTLEMENT">تسوية صاحب العربية</option><option value="INSURANCE">رصيد التأمين/الادخار</option></select></label>
+      <label>لصالح<select value={form.destination} onChange={(e)=>setForm({...form,destination:e.target.value})}><option value="SHIPPER">الشركة المشحون لها</option><option value="USER">نحن (استرداد)</option></select></label>
+      <Field label="التاريخ" type="date" value={form.claim_date} onChange={(v)=>setForm({...form,claim_date:v})}/><button className="btn btn-primary">إنشاء مطالبة</button></form></Card>
+    <Card title="المطالبات"><ListFilters search={search} onSearchChange={setSearch} status={status} onStatusChange={setStatus} statusOptions={[{value:"DRAFT",label:"مسودة"},{value:"APPROVED",label:"معتمدة"},{value:"PARTIAL",label:"مخصومة جزئيًا"},{value:"SETTLED",label:"مخصومة"},{value:"REJECTED",label:"مرفوضة"}]} count={list.data?.length??null}/>
+    <div className="table-wrap"><table><thead><tr><th>البوليصة</th><th>الشركة</th><th>صاحب العربية</th><th>النوع</th><th>المبلغ</th><th>المخصوم</th><th>الباقي</th><th>الحالة</th><th></th></tr></thead><tbody>{(list.data??[]).map((c)=><tr key={c.id}><td>{c.waybill_number}</td><td><strong>{c.shipper_name}</strong></td><td>{c.owner_name}</td><td>{c.kind_display}</td><td>{money(c.amount)}</td><td>{money(c.amount_applied)}</td><td>{money(c.remaining)}</td><td><StatusBadge tone={tone(c.status)}>{c.status_display}</StatusBadge></td><td>
+      <button className="btn btn-sm btn-outline-primary" onClick={()=>setSelected(c)}>مرفقات</button>{" "}
+      {c.status==="DRAFT"&&<><button className="btn btn-sm btn-success" onClick={()=>void run(()=>apiPost(`/logistics/claims/${c.id}/approve/`,{}),"تم اعتماد المطالبة")}>اعتماد</button>{" "}<button className="btn btn-sm btn-outline-danger" onClick={()=>void run(()=>apiPost(`/logistics/claims/${c.id}/reject/`,{}),"تم رفض المطالبة")}>رفض</button></>}
+    </td></tr>)}</tbody></table></div></Card>
+    {selected&&<AttachmentsCard model="logistics.ownerclaim" objectId={selected.id} title={`أدلة مطالبة ${selected.waybill_number}`}/>}
+  </div>;
+}
+
+export function VehiclesDriversPage() {
+  const common=useCommon(); const [error,setError]=useState<string|null>(null); const [notice,setNotice]=useState<string|null>(null);
+  const [vehicle,setVehicle]=useState<Row>({owner:"",branch:"",plate_number:"",model:"",vehicle_type:"",capacity_kg:"",status:"ACTIVE"});
+  const [driver,setDriver]=useState<Row>({owner:"",vehicle:"",branch:"",name:"",phone:"",license_number:"",is_active:true});
+  const run=async(fn:()=>Promise<unknown>,msg:string)=>{setError(null);try{await fn();setNotice(msg);common.vehicles.setData(await apiGet(`/logistics/vehicles/?company=${common.companyId ?? 0}`));common.drivers.setData(await apiGet(`/logistics/drivers/?company=${common.companyId ?? 0}`));}catch(e){setError(e instanceof Error?e.message:"تعذّر الحفظ");}};
+  return <div><PageHeader title="العربيات والسائقون" subtitle="العربية والسائق تابعان لصاحب العربية الخارجي، والتسجيل للمتابعة لا للملكية."/><ErrorBox message={error}/>{notice&&<div className="success-box">{notice}</div>}
+    <Card title="عربية جديدة"><form className="form-grid" onSubmit={(e)=>{e.preventDefault();void run(()=>apiPost("/logistics/vehicles/",{...vehicle,owner:vehicle.owner?Number(vehicle.owner):null,branch:vehicle.branch?Number(vehicle.branch):null,capacity_kg:vehicle.capacity_kg||null}),"تم حفظ العربية");}}>
+      <Select label="صاحب العربية" value={vehicle.owner} onChange={(v)=>setVehicle({...vehicle,owner:v})} options={common.suppliers.data??[]}/><Select label="الفرع" value={vehicle.branch} onChange={(v)=>setVehicle({...vehicle,branch:v})} options={common.branches.data??[]}/>
+      <Field label="رقم اللوحة" required value={vehicle.plate_number} onChange={(v)=>setVehicle({...vehicle,plate_number:v})}/><Field label="الموديل" value={vehicle.model} onChange={(v)=>setVehicle({...vehicle,model:v})}/>
+      <Field label="نوع العربية" value={vehicle.vehicle_type} onChange={(v)=>setVehicle({...vehicle,vehicle_type:v})}/><Field label="الحمولة كجم" type="number" value={vehicle.capacity_kg} onChange={(v)=>setVehicle({...vehicle,capacity_kg:v})}/>
+      <button className="btn btn-primary">حفظ العربية</button></form>
+      <div className="table-wrap"><table><thead><tr><th>اللوحة</th><th>صاحب العربية</th><th>النوع</th><th>الموديل</th><th>الحالة</th></tr></thead><tbody>{(common.vehicles.data??[]).map((v)=><tr key={v.id}><td>{v.plate_number}</td><td>{v.owner_name||"—"}</td><td>{v.vehicle_type||"—"}</td><td>{v.model||"—"}</td><td>{v.status}</td></tr>)}</tbody></table></div></Card>
+    <Card title="سائق جديد"><form className="form-grid" onSubmit={(e)=>{e.preventDefault();void run(()=>apiPost("/logistics/drivers/",{...driver,owner:driver.owner?Number(driver.owner):null,vehicle:driver.vehicle?Number(driver.vehicle):null,branch:driver.branch?Number(driver.branch):null}),"تم حفظ السائق");}}>
+      <Select label="صاحب العربية" value={driver.owner} onChange={(v)=>setDriver({...driver,owner:v,vehicle:""})} options={common.suppliers.data??[]}/>
+      <Select label="العربية" value={driver.vehicle} onChange={(v)=>setDriver({...driver,vehicle:v})} options={(common.vehicles.data??[]).filter((v)=>!driver.owner||String(v.owner)===driver.owner).map((v)=>({id:v.id,name:v.plate_number}))}/>
+      <Select label="الفرع" value={driver.branch} onChange={(v)=>setDriver({...driver,branch:v})} options={common.branches.data??[]}/>
+      <Field label="اسم السائق" required value={driver.name} onChange={(v)=>setDriver({...driver,name:v})}/><Field label="الهاتف" value={driver.phone} onChange={(v)=>setDriver({...driver,phone:v})}/><Field label="رقم الرخصة" value={driver.license_number} onChange={(v)=>setDriver({...driver,license_number:v})}/>
+      <button className="btn btn-primary">حفظ السائق</button></form>
+      <div className="table-wrap"><table><thead><tr><th>السائق</th><th>صاحب العربية</th><th>العربية</th><th>الهاتف</th><th>رصيد العهدة</th></tr></thead><tbody>{(common.drivers.data??[]).map((d)=><tr key={d.id}><td>{d.name}</td><td>{d.owner_name||"—"}</td><td>{d.vehicle_plate||"—"}</td><td>{d.phone||"—"}</td><td>{money(d.custody_balance)}</td></tr>)}</tbody></table></div></Card>
+  </div>;
+}
+
+export function LogisticsReportsPage() {
+  const { user }=useAuth(); const companyId=companyIdOf(user); const [dateFrom,setDateFrom]=useState(""); const [dateTo,setDateTo]=useState("");
+  const query=`company=${companyId ?? 0}${dateFrom?`&date_from=${dateFrom}`:""}${dateTo?`&date_to=${dateTo}`:""}`;
+  const report=useLoad<Row>(()=>apiGet(`/logistics/reports/?${query}`),[query]);
+  const table=(title:string,rows:Row[]|undefined,cols:[string,string][])=> <Card title={title}><div className="table-wrap"><table><thead><tr>{cols.map(([,label])=><th key={label}>{label}</th>)}</tr></thead><tbody>{(rows??[]).map((r,i)=><tr key={i}>{cols.map(([key])=><td key={key}>{typeof r[key]==="number"||String(r[key]??"").match(/^-?\d+\.\d+$/) ? money(r[key]) : String(r[key]??"—")}</td>)}</tr>)}</tbody></table></div></Card>;
+  return <div><PageHeader title="تقارير النقل" subtitle="بوالص وربح وتحصيل شركات وأرصدة أصحاب عربيات وعهد سائقين."/>
+    <Card title="الفترة"><div className="form-grid"><Field label="من" type="date" value={dateFrom} onChange={setDateFrom}/><Field label="إلى" type="date" value={dateTo} onChange={setDateTo}/></div></Card>
+    {report.loading?<Loading/>:<>
+      {table("حسب الشركة المشحون لها",report.data?.by_shipper,[["name","الشركة"],["waybills","بوالص"],["client_total","إجمالي شامل الإضافات"],["additions_subtotal","مجموع الإضافات"],["profit","الربح"]])}
+      {table("حسب المندوب",report.data?.by_delegate,[["name","المندوب"],["waybills","بوالص"],["client_total","الإجمالي"],["profit","الربح"]])}
+      {table("حسب صاحب العربية",report.data?.by_owner,[["name","صاحب العربية"],["waybills","بوالص"],["owner_gross","المستحق"],["profit","الربح"]])}
+      {table("حسب الخط",report.data?.by_route,[["route","الخط"],["waybills","بوالص"],["client_total","الإجمالي"],["profit","الربح"]])}
+      {table("حسب الحالة",report.data?.by_status,[["status_display","الحالة"],["waybills","بوالص"],["client_total","الإجمالي"],["profit","الربح"]])}
+      {table("ربح الفترة",report.data?.profit_by_period,[["period","الشهر"],["waybills","بوالص"],["profit","الربح"]])}
+      {table("بوالص مسلمة غير مفوترة",report.data?.uninvoiced_delivered,[["number","البوليصة"],["shipper_name","الشركة"],["owner_name","صاحب العربية"],["route","الخط"],["additions_subtotal","مجموع الإضافات"],["grand_total","الإجمالي"]])}
+      {table("تحصيل الشركات",report.data?.shipper_receivables,[["name","الشركة"],["invoiced","مفوتر"],["collected","محصّل"],["outstanding","متبقٍ"]])}
+      {table("أرصدة أصحاب العربيات",report.data?.owner_balances,[["name","صاحب العربية"],["insurance_balance","تأمين/ادخار"],["claims_remaining","مطالبات"],["custody_remaining","عهد"],["advances_remaining","دفعات مقدمة"]])}
+      {table("عهد السائقين",report.data?.driver_custody,[["name","السائق"],["owner_name","صاحب العربية"],["balance","رصيد العهدة"]])}
+    </>}
+  </div>;
+}

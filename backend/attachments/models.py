@@ -27,6 +27,9 @@ ALLOWED_MODELS = {
     ("assets", "asset"),
     ("services", "servicecontract"),
     ("services", "serviceorder"),
+    ("logistics", "waybill"),
+    ("logistics", "ownerclaim"),
+    ("logistics", "waybillextracharge"),
 }
 
 

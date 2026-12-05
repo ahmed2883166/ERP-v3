@@ -105,7 +105,12 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/services/contracts",
   "/services/orders",
   "/services/reports",
+  "/logistics/waybills",
+  "/logistics/route-prices",
+  "/logistics/owner-settlements",
+  "/logistics/claims",
   "/logistics/vehicles",
+  "/logistics/reports",
   "/logistics/shipments",
   "/logistics/trips",
   "/medical/patients",
@@ -339,6 +344,35 @@ export function groupMenus(menus: MenuItem[]): NavGroup[] {
   const rest = menus.filter((m) => m.path !== "/" && !used.has(m.key));
   if (rest.length > 0) groups.push({ key: "other", label: "أخرى", items: rest });
   return groups;
+}
+
+function normalizeNavSearch(value: string): string {
+  return value
+    .trim()
+    .toLocaleLowerCase("ar")
+    .replace(/[\u064B-\u065F\u0670]/g, "")
+    .replace(/[إأآ]/g, "ا")
+    .replace(/ى/g, "ي")
+    .replace(/ة/g, "ه");
+}
+
+/** بحث القائمة الجانبية داخل العناصر الظاهرة أصلًا بعد تصفية الصلاحيات.
+ *  مطابقة اسم المجموعة تُظهر كل عناصرها، ومطابقة عنصر تُظهره وحده. */
+export function filterNavGroups(groups: NavGroup[], query: string): NavGroup[] {
+  const needle = normalizeNavSearch(query);
+  if (!needle) return groups;
+  return groups.flatMap((group) => {
+    if (normalizeNavSearch(group.label).includes(needle)) return [group];
+    const items = group.items.filter((item) =>
+      normalizeNavSearch(item.label_ar).includes(needle),
+    );
+    return items.length > 0 ? [{ ...group, items }] : [];
+  });
+}
+
+export function navSearchMatches(label: string, query: string): boolean {
+  const needle = normalizeNavSearch(query);
+  return !needle || normalizeNavSearch(label).includes(needle);
 }
 
 /** إخفاء عناصر القائمة التي لا يملك المستخدم صلاحية عرضها

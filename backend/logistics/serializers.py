@@ -1,14 +1,59 @@
+from decimal import Decimal
 from rest_framework import serializers
+from core.permissions import default_branch_for_create
+from .models import (
+    Driver,
+    DriverCustody,
+    InsuranceRelease,
+    OwnerAdvance,
+    OwnerAgreement,
+    OwnerClaim,
+    OwnerSettlement,
+    RoutePrice,
+    ShipperProfile,
+    Shipment,
+    Trip,
+    Vehicle,
+    Waybill,
+    WaybillExtraCharge,
+)
+from .services import compute_waybill_amounts, insurance_balance, lookup_route_price, refresh_waybill_snapshots
 
-from .models import Driver, Shipment, Trip, Vehicle
+
+def _company(serializer, attrs):
+    if serializer.instance is not None:
+        return serializer.instance.company
+    if attrs.get("company") is not None:
+        return attrs["company"]
+    request = serializer.context.get("request")
+    user = getattr(request, "user", None)
+    if user is not None and getattr(user, "is_superuser", False):
+        cid = request.query_params.get("company") or request.data.get("company")
+        if cid:
+            from core.models import Company
+
+            return Company.objects.filter(pk=cid).first()
+    return getattr(user, "company", None)
+
+
+def _check(company, field, obj):
+    if company is not None and obj is not None and obj.company_id != company.pk:
+        raise serializers.ValidationError({field: "يجب أن يتبع نفس الشركة."})
 
 
 class VehicleSerializer(serializers.ModelSerializer):
+    owner_name = serializers.CharField(source="owner.name", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+
     class Meta:
         model = Vehicle
         fields = [
             "id",
             "company",
+            "owner",
+            "owner_name",
+            "branch",
+            "branch_name",
             "plate_number",
             "model",
             "driver_name",
@@ -18,12 +63,53 @@ class VehicleSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ["company"]
 
+    def validate(self, attrs):
+        c = _company(self, attrs)
+        _check(c, "owner", attrs.get("owner", getattr(self.instance, "owner", None)))
+        _check(c, "branch", attrs.get("branch", getattr(self.instance, "branch", None)))
+        return attrs
+
 
 class DriverSerializer(serializers.ModelSerializer):
+    owner_name = serializers.CharField(source="owner.name", read_only=True)
+    vehicle_plate = serializers.CharField(source="vehicle.plate_number", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    custody_balance = serializers.SerializerMethodField()
+
     class Meta:
         model = Driver
-        fields = ["id", "company", "name", "phone", "license_number", "is_active"]
+        fields = [
+            "id",
+            "company",
+            "owner",
+            "owner_name",
+            "vehicle",
+            "vehicle_plate",
+            "branch",
+            "branch_name",
+            "name",
+            "phone",
+            "license_number",
+            "is_active",
+            "custody_balance",
+        ]
         read_only_fields = ["company"]
+
+    def get_custody_balance(self, obj):
+        return str(
+            sum((c.remaining for c in obj.custodies.exclude(status="REVERSED")), Decimal("0")).quantize(Decimal("0.01"))
+        )
+
+    def validate(self, attrs):
+        c = _company(self, attrs)
+        owner = attrs.get("owner", getattr(self.instance, "owner", None))
+        vehicle = attrs.get("vehicle", getattr(self.instance, "vehicle", None))
+        _check(c, "owner", owner)
+        _check(c, "vehicle", vehicle)
+        _check(c, "branch", attrs.get("branch", getattr(self.instance, "branch", None)))
+        if vehicle is not None and owner is not None and vehicle.owner_id not in (None, owner.pk):
+            raise serializers.ValidationError({"vehicle": "العربية تابعة لصاحب عربية آخر."})
+        return attrs
 
 
 class ShipmentSerializer(serializers.ModelSerializer):
@@ -63,3 +149,679 @@ class TripSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = ["company", "created_at"]
+
+
+class ShipperProfileSerializer(serializers.ModelSerializer):
+    customer_name = serializers.CharField(source="customer.name", read_only=True)
+    delegate_name = serializers.CharField(source="delegate.full_name_ar", read_only=True)
+
+    class Meta:
+        model = ShipperProfile
+        fields = [
+            "id",
+            "company",
+            "customer",
+            "customer_name",
+            "delegate",
+            "delegate_name",
+            "notes",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["company", "created_at", "updated_at"]
+
+    def validate(self, attrs):
+        c = _company(self, attrs)
+        _check(c, "customer", attrs.get("customer", getattr(self.instance, "customer", None)))
+        _check(c, "delegate", attrs.get("delegate", getattr(self.instance, "delegate", None)))
+        return attrs
+
+
+class OwnerAgreementSerializer(serializers.ModelSerializer):
+    owner_name = serializers.CharField(source="owner.name", read_only=True)
+    withholding_type_display = serializers.CharField(source="get_withholding_type_display", read_only=True)
+    insurance_balance = serializers.SerializerMethodField()
+
+    class Meta:
+        model = OwnerAgreement
+        fields = [
+            "id",
+            "company",
+            "owner",
+            "owner_name",
+            "withholding_type",
+            "withholding_type_display",
+            "withholding_rate",
+            "withholding_fixed",
+            "release_month",
+            "release_day",
+            "notes",
+            "is_active",
+            "insurance_balance",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["company", "created_at", "updated_at"]
+
+    def get_insurance_balance(self, obj):
+        return str(insurance_balance(obj.owner, obj.company))
+
+    def validate(self, attrs):
+        c = _company(self, attrs)
+        _check(c, "owner", attrs.get("owner", getattr(self.instance, "owner", None)))
+        month = attrs.get("release_month", getattr(self.instance, "release_month", 12))
+        day = attrs.get("release_day", getattr(self.instance, "release_day", 31))
+        if not (1 <= month <= 12 and 1 <= day <= 31):
+            raise serializers.ValidationError("تاريخ صرف التأمين/الادخار غير صحيح.")
+        return attrs
+
+
+class RoutePriceSerializer(serializers.ModelSerializer):
+    shipper_name = serializers.CharField(source="shipper.name", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+
+    class Meta:
+        model = RoutePrice
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "branch_name",
+            "shipper",
+            "shipper_name",
+            "origin",
+            "destination",
+            "vehicle_type",
+            "price",
+            "effective_from",
+            "effective_to",
+            "is_active",
+            "notes",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["company", "created_at", "updated_at"]
+
+    def validate(self, attrs):
+        c = _company(self, attrs)
+        _check(c, "shipper", attrs.get("shipper", getattr(self.instance, "shipper", None)))
+        _check(c, "branch", attrs.get("branch", getattr(self.instance, "branch", None)))
+        start = attrs.get("effective_from", getattr(self.instance, "effective_from", None))
+        end = attrs.get("effective_to", getattr(self.instance, "effective_to", None))
+        if start and end and end < start:
+            raise serializers.ValidationError({"effective_to": "تاريخ انتهاء السعر قبل بدايته."})
+        return attrs
+
+
+class WaybillExtraChargeSerializer(serializers.ModelSerializer):
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
+    bearer_display = serializers.CharField(source="get_bearer_display", read_only=True)
+    paid_by_display = serializers.CharField(source="get_paid_by_display", read_only=True)
+    reimburse_to_display = serializers.CharField(source="get_reimburse_to_display", read_only=True)
+
+    class Meta:
+        model = WaybillExtraCharge
+        fields = [
+            "id",
+            "waybill",
+            "kind",
+            "kind_display",
+            "description",
+            "amount",
+            "bearer",
+            "bearer_display",
+            "charge_date",
+            "paid_by",
+            "paid_by_display",
+            "reimburse_to",
+            "reimburse_to_display",
+            "receipt",
+            "notes",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["created_at", "updated_at"]
+
+    def validate(self, attrs):
+        wb = attrs.get("waybill", getattr(self.instance, "waybill", None))
+        if wb is not None and wb.status in (
+            Waybill.Status.DELIVERED,
+            Waybill.Status.INVOICED,
+            Waybill.Status.SETTLED,
+            Waybill.Status.CANCELLED,
+        ):
+            raise serializers.ValidationError("لا يمكن تعديل إضافات بوليصة مسلمة/مفوترة/مسوّاة/ملغاة.")
+        amount = attrs.get("amount", getattr(self.instance, "amount", None))
+        if amount is not None and amount <= 0:
+            raise serializers.ValidationError({"amount": "المبلغ يجب أن يكون أكبر من صفر."})
+        bearer = attrs.get("bearer", getattr(self.instance, "bearer", WaybillExtraCharge.Bearer.CLIENT))
+        reimburse = attrs.get("reimburse_to", getattr(self.instance, "reimburse_to", "OWNER_DRIVER"))
+        if bearer in (WaybillExtraCharge.Bearer.CLIENT, WaybillExtraCharge.Bearer.USER) and reimburse != "OWNER_DRIVER":
+            raise serializers.ValidationError(
+                {"reimburse_to": "الإضافة على الشركة أو علينا يجب تعويض صاحب العربية/السائق في التسوية."}
+            )
+        if bearer == WaybillExtraCharge.Bearer.OWNER and reimburse != "NONE":
+            raise serializers.ValidationError({"reimburse_to": "الإضافة على صاحب العربية خصم موثق بلا تعويض."})
+        if (
+            attrs.get("kind", getattr(self.instance, "kind", None)) == WaybillExtraCharge.Kind.OTHER
+            and not (attrs.get("description", getattr(self.instance, "description", "")) or "").strip()
+        ):
+            raise serializers.ValidationError({"description": "اكتب بيان الإضافة الأخرى."})
+        return attrs
+
+    def create(self, validated_data):
+        obj = super().create(validated_data)
+        refresh_waybill_snapshots(obj.waybill)
+        obj.waybill.save()
+        return obj
+
+    def update(self, instance, validated_data):
+        obj = super().update(instance, validated_data)
+        refresh_waybill_snapshots(obj.waybill)
+        obj.waybill.save()
+        return obj
+
+
+class WaybillSerializer(serializers.ModelSerializer):
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    shipper_name = serializers.CharField(source="shipper.name", read_only=True)
+    owner_name = serializers.CharField(source="owner.name", read_only=True)
+    vehicle_plate = serializers.CharField(source="vehicle.plate_number", read_only=True)
+    driver_name = serializers.CharField(source="driver.name", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    pricing_mode_display = serializers.CharField(source="get_pricing_mode_display", read_only=True)
+    withholding_type_display = serializers.CharField(source="get_withholding_type_display", read_only=True)
+    invoice_number = serializers.CharField(source="sales_invoice.number", read_only=True)
+    invoice_status = serializers.CharField(source="sales_invoice.status", read_only=True)
+    settlement_number = serializers.CharField(source="settlement.number", read_only=True)
+    extra_charges = WaybillExtraChargeSerializer(many=True, read_only=True)
+    additions = WaybillExtraChargeSerializer(many=True, read_only=True, source="extra_charges")
+    additions_subtotal = serializers.SerializerMethodField()
+    client_total = serializers.SerializerMethodField()
+    grand_total = serializers.SerializerMethodField()
+    owner_gross = serializers.SerializerMethodField()
+    extras_client = serializers.SerializerMethodField()
+    extras_owner = serializers.SerializerMethodField()
+    extras_user = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Waybill
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "branch_name",
+            "number",
+            "shipper",
+            "shipper_name",
+            "delegate",
+            "delegate_name",
+            "owner",
+            "owner_name",
+            "vehicle",
+            "vehicle_plate",
+            "driver",
+            "driver_name",
+            "origin",
+            "destination",
+            "pickup_date",
+            "delivery_date",
+            "cargo_description",
+            "pieces",
+            "weight",
+            "volume",
+            "route_price",
+            "client_price",
+            "price_overridden",
+            "owner_price",
+            "pricing_mode",
+            "pricing_mode_display",
+            "commission_rate",
+            "commission_amount",
+            "profit_amount",
+            "tax_rate",
+            "withholding_type",
+            "withholding_type_display",
+            "withholding_rate",
+            "withholding_amount",
+            "status",
+            "status_display",
+            "sales_invoice",
+            "invoice_number",
+            "invoice_status",
+            "invoiced_at",
+            "settlement",
+            "settlement_number",
+            "settled_at",
+            "owner_journal",
+            "delivered_at",
+            "notes",
+            "extra_charges",
+            "additions",
+            "additions_subtotal",
+            "client_total",
+            "grand_total",
+            "owner_gross",
+            "extras_client",
+            "extras_owner",
+            "extras_user",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "company",
+            "number",
+            "delegate_name",
+            "commission_amount",
+            "profit_amount",
+            "withholding_type",
+            "withholding_rate",
+            "withholding_amount",
+            "status",
+            "sales_invoice",
+            "invoiced_at",
+            "settlement",
+            "settled_at",
+            "owner_journal",
+            "delivered_at",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+
+    def _amounts(self, obj):
+        try:
+            return compute_waybill_amounts(obj)
+        except ValueError:
+            return {
+                "additions_subtotal": Decimal("0"),
+                "client_total": Decimal("0"),
+                "grand_total": Decimal("0"),
+                "owner_gross": Decimal("0"),
+                "extras": {"CLIENT": Decimal("0"), "OWNER": Decimal("0"), "USER": Decimal("0")},
+            }
+
+    def get_additions_subtotal(self, obj):
+        return str(self._amounts(obj)["additions_subtotal"])
+
+    def get_client_total(self, obj):
+        return str(self._amounts(obj)["client_total"])
+
+    def get_grand_total(self, obj):
+        return str(self._amounts(obj)["grand_total"])
+
+    def get_owner_gross(self, obj):
+        return str(self._amounts(obj)["owner_gross"])
+
+    def get_extras_client(self, obj):
+        return str(self._amounts(obj)["extras"]["CLIENT"])
+
+    def get_extras_owner(self, obj):
+        return str(self._amounts(obj)["extras"]["OWNER"])
+
+    def get_extras_user(self, obj):
+        return str(self._amounts(obj)["extras"]["USER"])
+
+    def validate(self, attrs):
+        attrs = default_branch_for_create(self, attrs)
+        company = _company(self, attrs)
+        if company is not None:
+            attrs["company"] = company
+        inst = self.instance
+        if inst is not None and inst.status in (
+            Waybill.Status.DELIVERED,
+            Waybill.Status.INVOICED,
+            Waybill.Status.SETTLED,
+            Waybill.Status.CANCELLED,
+        ):
+            protected = {
+                "branch",
+                "shipper",
+                "owner",
+                "vehicle",
+                "driver",
+                "origin",
+                "destination",
+                "client_price",
+                "owner_price",
+                "pricing_mode",
+                "commission_rate",
+                "tax_rate",
+            }
+            if protected.intersection(attrs):
+                raise serializers.ValidationError("لا يمكن تعديل بيانات بوليصة مسلمة/مفوترة/مسوّاة/ملغاة.")
+        vals = {
+            f: attrs.get(f, getattr(inst, f, None))
+            for f in (
+                "branch",
+                "shipper",
+                "delegate",
+                "owner",
+                "vehicle",
+                "driver",
+                "origin",
+                "destination",
+                "pickup_date",
+                "client_price",
+                "owner_price",
+                "pricing_mode",
+                "commission_rate",
+            )
+        }
+        for f in ("branch", "shipper", "delegate", "owner", "vehicle", "driver"):
+            _check(company, f, vals[f])
+        if (
+            vals["vehicle"] is not None
+            and vals["owner"] is not None
+            and vals["vehicle"].owner_id not in (None, vals["owner"].pk)
+        ):
+            raise serializers.ValidationError({"vehicle": "العربية تابعة لصاحب عربية آخر."})
+        if (
+            vals["driver"] is not None
+            and vals["owner"] is not None
+            and vals["driver"].owner_id not in (None, vals["owner"].pk)
+        ):
+            raise serializers.ValidationError({"driver": "السائق تابع لصاحب عربية آخر."})
+        explicit = "client_price" in attrs and attrs.get("client_price") not in (None, "")
+        if company is not None and vals["shipper"] is not None and vals["origin"] and vals["destination"]:
+            route = lookup_route_price(
+                company=company,
+                shipper=vals["shipper"],
+                origin=vals["origin"],
+                destination=vals["destination"],
+                vehicle_type=vals["vehicle"].vehicle_type if vals["vehicle"] else "",
+                on_date=vals["pickup_date"],
+            )
+            if route is not None:
+                attrs["route_price"] = route
+                if not explicit and (inst is None or not inst.client_price):
+                    attrs["client_price"] = route.price
+                    vals["client_price"] = route.price
+                    attrs["price_overridden"] = False
+                elif explicit:
+                    attrs["price_overridden"] = Decimal(str(attrs["client_price"])) != route.price
+            elif explicit:
+                attrs["route_price"] = None
+                attrs["price_overridden"] = True
+        probe = Waybill(
+            company=company,
+            shipper=vals["shipper"],
+            owner=vals["owner"],
+            origin=vals["origin"] or "",
+            destination=vals["destination"] or "",
+            client_price=vals["client_price"] or Decimal("0"),
+            owner_price=vals["owner_price"] or Decimal("0"),
+            pricing_mode=vals["pricing_mode"] or Waybill.PricingMode.SPREAD,
+            commission_rate=vals["commission_rate"] or Decimal("0"),
+        )
+        if inst is not None:
+            probe.pk = inst.pk
+        try:
+            compute_waybill_amounts(probe)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
+        return attrs
+
+    def create(self, validated_data):
+        from django.db import transaction
+        from .services import next_waybill_number
+
+        with transaction.atomic():
+            wb = Waybill(**validated_data)
+            wb.number = next_waybill_number(wb.company)
+            refresh_waybill_snapshots(wb)
+            wb.save()
+            return wb
+
+    def update(self, instance, validated_data):
+        for f, v in validated_data.items():
+            setattr(instance, f, v)
+        refresh_waybill_snapshots(instance)
+        instance.save()
+        return instance
+
+
+class OwnerClaimSerializer(serializers.ModelSerializer):
+    owner_name = serializers.CharField(source="owner.name", read_only=True)
+    waybill_number = serializers.CharField(source="waybill.number", read_only=True)
+    shipper_name = serializers.CharField(source="waybill.shipper.name", read_only=True)
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    remaining = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
+
+    class Meta:
+        model = OwnerClaim
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "waybill",
+            "waybill_number",
+            "shipper_name",
+            "owner",
+            "owner_name",
+            "kind",
+            "kind_display",
+            "amount",
+            "amount_applied",
+            "remaining",
+            "reason",
+            "deduction_source",
+            "destination",
+            "status",
+            "status_display",
+            "claim_date",
+            "journal_entry",
+            "approved_by",
+            "approved_at",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "company",
+            "amount_applied",
+            "status",
+            "journal_entry",
+            "approved_by",
+            "approved_at",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate(self, attrs):
+        attrs = default_branch_for_create(self, attrs)
+        c = _company(self, attrs)
+        wb = attrs.get("waybill", getattr(self.instance, "waybill", None))
+        owner = attrs.get("owner", getattr(self.instance, "owner", None))
+        _check(c, "waybill", wb)
+        _check(c, "owner", owner)
+        _check(c, "branch", attrs.get("branch", getattr(self.instance, "branch", None)))
+        if wb is not None and owner is not None and wb.owner_id != owner.pk:
+            raise serializers.ValidationError({"owner": "صاحب العربية لا يطابق بوليصة المطالبة."})
+        if self.instance is not None and self.instance.status != OwnerClaim.Status.DRAFT:
+            raise serializers.ValidationError("لا يمكن تعديل مطالبة معتمدة/مخصومة/مرفوضة.")
+        return attrs
+
+
+class DriverCustodySerializer(serializers.ModelSerializer):
+    driver_name = serializers.CharField(source="driver.name", read_only=True)
+    owner_name = serializers.CharField(source="owner.name", read_only=True)
+    waybill_number = serializers.CharField(source="waybill.number", read_only=True)
+    remaining = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+
+    class Meta:
+        model = DriverCustody
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "waybill",
+            "waybill_number",
+            "driver",
+            "driver_name",
+            "owner",
+            "owner_name",
+            "amount",
+            "amount_recovered",
+            "remaining",
+            "custody_date",
+            "treasury_account",
+            "treasury_transaction",
+            "status",
+            "status_display",
+            "notes",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "company",
+            "amount_recovered",
+            "treasury_transaction",
+            "status",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+
+
+class OwnerAdvanceSerializer(serializers.ModelSerializer):
+    owner_name = serializers.CharField(source="owner.name", read_only=True)
+    remaining = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+
+    class Meta:
+        model = OwnerAdvance
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "owner",
+            "owner_name",
+            "amount",
+            "amount_recovered",
+            "remaining",
+            "advance_date",
+            "treasury_account",
+            "treasury_transaction",
+            "status",
+            "status_display",
+            "notes",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "company",
+            "amount_recovered",
+            "treasury_transaction",
+            "status",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+
+
+class OwnerSettlementSerializer(serializers.ModelSerializer):
+    owner_name = serializers.CharField(source="owner.name", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    waybills = serializers.SerializerMethodField()
+    deductions = serializers.SerializerMethodField()
+
+    class Meta:
+        model = OwnerSettlement
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "branch_name",
+            "number",
+            "owner",
+            "owner_name",
+            "settlement_date",
+            "treasury_account",
+            "gross_entitlement",
+            "commission_total",
+            "withholding_total",
+            "custody_total",
+            "claims_total",
+            "advances_total",
+            "owner_extras_total",
+            "net_paid",
+            "status",
+            "status_display",
+            "journal_entry",
+            "treasury_transaction",
+            "notes",
+            "waybills",
+            "deductions",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+    def get_waybills(self, obj):
+        return [
+            {
+                "id": l.waybill_id,
+                "number": l.waybill.number,
+                "shipper": l.waybill.shipper.name,
+                "route": f"{l.waybill.origin} → {l.waybill.destination}",
+                "entitlement": str(l.entitlement),
+                "withholding": str(l.withholding),
+                "owner_extras": str(l.owner_extras),
+                "additions_subtotal": str(compute_waybill_amounts(l.waybill)["additions_subtotal"]),
+            }
+            for l in obj.lines.select_related("waybill__shipper").all()
+        ]
+
+    def get_deductions(self, obj):
+        return [
+            {
+                "id": d.pk,
+                "kind": d.kind,
+                "amount": str(d.amount),
+                "claim": d.claim_id,
+                "custody": d.custody_id,
+                "advance": d.advance_id,
+            }
+            for d in obj.deductions.all()
+        ]
+
+
+class InsuranceReleaseSerializer(serializers.ModelSerializer):
+    owner_name = serializers.CharField(source="owner.name", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    insurance_balance = serializers.SerializerMethodField()
+
+    class Meta:
+        model = InsuranceRelease
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "owner",
+            "owner_name",
+            "amount",
+            "release_date",
+            "treasury_account",
+            "treasury_transaction",
+            "status",
+            "status_display",
+            "notes",
+            "insurance_balance",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["company", "treasury_transaction", "status", "created_by", "created_at", "updated_at"]
+
+    def get_insurance_balance(self, obj):
+        return str(insurance_balance(obj.owner, obj.company))

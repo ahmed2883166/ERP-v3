@@ -1,7 +1,8 @@
-"""نماذج النقل (المرحلة 1: بيانات أساسية — التدفقات الكاملة في المرحلة 2)."""
+"""نماذج نقل البضائع كوسيط: بوالص، أسعار خطوط، تسويات أصحاب عربيات."""
 
 from decimal import Decimal
 
+from django.conf import settings
 from django.db import models
 
 MONEY = {"max_digits": 14, "decimal_places": 2}
@@ -18,6 +19,22 @@ class Vehicle(models.Model):
         on_delete=models.CASCADE,
         verbose_name="الشركة",
         related_name="vehicles",
+    )
+    owner = models.ForeignKey(
+        "partners.Supplier",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="صاحب العربية",
+        related_name="vehicles",
+    )
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="logistics_vehicles",
     )
     plate_number = models.CharField("رقم اللوحة", max_length=32)
     model = models.CharField("الموديل", max_length=128, blank=True)
@@ -42,6 +59,30 @@ class Driver(models.Model):
         on_delete=models.CASCADE,
         verbose_name="الشركة",
         related_name="drivers",
+    )
+    owner = models.ForeignKey(
+        "partners.Supplier",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="صاحب العربية",
+        related_name="drivers",
+    )
+    vehicle = models.ForeignKey(
+        Vehicle,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="العربية",
+        related_name="drivers",
+    )
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="logistics_drivers",
     )
     name = models.CharField("الاسم", max_length=128)
     phone = models.CharField("الهاتف", max_length=32, blank=True)
@@ -136,3 +177,651 @@ class Trip(models.Model):
 
     def __str__(self):
         return f"{self.origin} → {self.destination} ({self.vehicle})"
+
+
+class ShipperProfile(models.Model):
+    """إعداد شركة مشحون لها: مندوب من طرفنا مسؤول عنها."""
+
+    company = models.ForeignKey("core.Company", on_delete=models.CASCADE, related_name="shipper_profiles")
+    customer = models.OneToOneField(
+        "partners.Customer",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة المشحون لها",
+        related_name="shipper_profile",
+    )
+    delegate = models.ForeignKey(
+        "hr.Employee",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="المندوب من طرفنا",
+        related_name="shipper_companies",
+    )
+    notes = models.TextField("ملاحظات", blank=True)
+    is_active = models.BooleanField("نشطة", default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "شركة مشحون لها"
+        verbose_name_plural = "الشركات المشحون لها"
+        ordering = ["customer__name"]
+
+
+class OwnerAgreement(models.Model):
+    """اتفاق صاحب عربية: تأمين/ادخار محتجَز يُرد لاحقًا (التزام لا إيراد)."""
+
+    class WithholdingType(models.TextChoices):
+        NONE = "NONE", "بدون احتجاز"
+        INSURANCE = "INSURANCE", "تأمين"
+        SAVINGS = "SAVINGS", "ادخار"
+
+    company = models.ForeignKey("core.Company", on_delete=models.CASCADE, related_name="owner_agreements")
+    owner = models.OneToOneField(
+        "partners.Supplier",
+        on_delete=models.CASCADE,
+        verbose_name="صاحب العربية",
+        related_name="logistics_agreement",
+    )
+    withholding_type = models.CharField(
+        "نوع الاحتجاز", max_length=16, choices=WithholdingType.choices, default=WithholdingType.NONE
+    )
+    withholding_rate = models.DecimalField("نسبة الاحتجاز %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    withholding_fixed = models.DecimalField("احتجاز ثابت للبوليصة", **MONEY, default=Decimal("0"))
+    release_month = models.PositiveSmallIntegerField("شهر الصرف", default=12)
+    release_day = models.PositiveSmallIntegerField("يوم الصرف", default=31)
+    notes = models.TextField("ملاحظات", blank=True)
+    is_active = models.BooleanField("نشط", default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "اتفاق صاحب عربية"
+        verbose_name_plural = "اتفاقات أصحاب العربيات"
+        ordering = ["owner__name"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(withholding_rate__gte=0) & models.Q(withholding_rate__lte=100),
+                name="ck_owner_withholding_rate",
+            )
+        ]
+
+
+class RoutePrice(models.Model):
+    """سعر خط سير لشركة مشحون لها بعينها — نفس الخط يختلف سعره بين الشركات."""
+
+    company = models.ForeignKey("core.Company", on_delete=models.CASCADE, related_name="route_prices")
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="route_prices",
+    )
+    shipper = models.ForeignKey(
+        "partners.Customer",
+        on_delete=models.PROTECT,
+        verbose_name="الشركة المشحون لها",
+        related_name="route_prices",
+    )
+    origin = models.CharField("من", max_length=128)
+    destination = models.CharField("إلى", max_length=128)
+    vehicle_type = models.CharField("نوع العربية", max_length=64, blank=True)
+    price = models.DecimalField("السعر", **MONEY)
+    effective_from = models.DateField("ساري من")
+    effective_to = models.DateField("ساري إلى", null=True, blank=True)
+    is_active = models.BooleanField("نشط", default=True)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "سعر خط سير"
+        verbose_name_plural = "أسعار خطوط السير"
+        ordering = ["shipper__name", "origin", "destination", "-effective_from"]
+
+
+class Waybill(models.Model):
+    """بوليصة نقل — المستند المركزي لعمل الوسيط.
+
+    الحساب (بلا ازدواج):
+    - SPREAD: ربحنا = سعر الشركة − سعر صاحب العربية.
+    - COMMISSION: العمولة % من سعر صاحب العربية الإجمالي، وسعر الشركة
+      الأساسي يساوي سعر صاحب العربية الإجمالي؛ مستحق صاحب العربية
+      الأساسي = سعر صاحب العربية − العمولة، وربحنا = العمولة.
+    - مصروفات على الشركة: تُفوتر للشركة وتُمرر لصاحب العربية.
+    - مصروفات علينا: تُدفع لصاحب العربية وتنقص الربح.
+    - مصروفات على صاحب العربية: خصم موثق عند التسوية، لا تدخل الربح.
+    إذن: إجمالي الشركة = مستحق صاحب العربية قبل الخصومات + الربح.
+    """
+
+    class PricingMode(models.TextChoices):
+        SPREAD = "SPREAD", "فرق سعر"
+        COMMISSION = "COMMISSION", "عمولة"
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        CONFIRMED = "CONFIRMED", "مؤكدة"
+        IN_TRANSIT = "IN_TRANSIT", "في الطريق"
+        DELIVERED = "DELIVERED", "تم التسليم"
+        INVOICED = "INVOICED", "مفوترة"
+        SETTLED = "SETTLED", "مسوّاة"
+        CANCELLED = "CANCELLED", "ملغاة"
+
+    company = models.ForeignKey("core.Company", on_delete=models.CASCADE, related_name="waybills")
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="waybills",
+    )
+    number = models.CharField("رقم البوليصة", max_length=32, blank=True)
+    shipper = models.ForeignKey(
+        "partners.Customer",
+        on_delete=models.PROTECT,
+        verbose_name="الشركة المشحون لها",
+        related_name="waybills",
+    )
+    delegate = models.ForeignKey(
+        "hr.Employee",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="المندوب",
+        related_name="waybills",
+    )
+    delegate_name = models.CharField("اسم المندوب", max_length=180, blank=True)
+    owner = models.ForeignKey(
+        "partners.Supplier",
+        on_delete=models.PROTECT,
+        verbose_name="صاحب العربية",
+        related_name="waybills",
+    )
+    vehicle = models.ForeignKey(
+        Vehicle,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="العربية",
+        related_name="waybills",
+    )
+    driver = models.ForeignKey(
+        Driver,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="السائق",
+        related_name="waybills",
+    )
+    origin = models.CharField("من", max_length=128)
+    destination = models.CharField("إلى", max_length=128)
+    pickup_date = models.DateField("تاريخ الاستلام", null=True, blank=True)
+    delivery_date = models.DateField("تاريخ التسليم", null=True, blank=True)
+    cargo_description = models.TextField("وصف الحمولة", blank=True)
+    pieces = models.DecimalField("عدد القطع", max_digits=12, decimal_places=2, default=Decimal("0"))
+    weight = models.DecimalField("الوزن (كجم)", max_digits=12, decimal_places=2, default=Decimal("0"))
+    volume = models.DecimalField("الحجم", max_digits=12, decimal_places=3, default=Decimal("0"))
+    route_price = models.ForeignKey(
+        RoutePrice,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="سعر الخط المستخدم",
+        related_name="waybills",
+    )
+    client_price = models.DecimalField("سعر الشركة المشحون لها", **MONEY, default=Decimal("0"))
+    price_overridden = models.BooleanField("السعر معدّل يدويًا", default=False)
+    owner_price = models.DecimalField("سعر صاحب العربية", **MONEY, default=Decimal("0"))
+    pricing_mode = models.CharField(
+        "طريقة الربح", max_length=16, choices=PricingMode.choices, default=PricingMode.SPREAD
+    )
+    commission_rate = models.DecimalField("نسبة العمولة %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    commission_amount = models.DecimalField("مبلغ العمولة", **MONEY, default=Decimal("0"))
+    profit_amount = models.DecimalField("الربح", **MONEY, default=Decimal("0"))
+    tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    withholding_type = models.CharField(
+        "نوع الاحتجاز",
+        max_length=16,
+        choices=OwnerAgreement.WithholdingType.choices,
+        default=OwnerAgreement.WithholdingType.NONE,
+    )
+    withholding_rate = models.DecimalField("نسبة الاحتجاز %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    withholding_amount = models.DecimalField("مبلغ التأمين/الادخار", **MONEY, default=Decimal("0"))
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
+    sales_invoice = models.ForeignKey(
+        "retail.SalesInvoice",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="فاتورة الشركة",
+        related_name="waybills",
+    )
+    invoiced_at = models.DateTimeField(null=True, blank=True)
+    settlement = models.ForeignKey(
+        "OwnerSettlement",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="تسوية صاحب العربية",
+        related_name="waybill_rows",
+    )
+    settled_at = models.DateTimeField(null=True, blank=True)
+    owner_journal = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد مستحق صاحب العربية",
+        related_name="waybills",
+    )
+    delivered_at = models.DateTimeField(null=True, blank=True)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="waybills"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "بوليصة"
+        verbose_name_plural = "البوالص"
+        ordering = ["-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_waybill_number"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(commission_rate__gte=0) & models.Q(commission_rate__lte=100),
+                name="ck_waybill_commission_rate",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.number or self.pk} — {self.shipper} — {self.origin} → {self.destination}"
+
+
+class WaybillExtraCharge(models.Model):
+    class Kind(models.TextChoices):
+        ROAD_SCALE = "ROAD_SCALE", "ميزان طريق"
+        OVERNIGHT = "OVERNIGHT", "مبيت"
+        WAITING = "WAITING", "انتظار"
+        LOADING = "LOADING", "تحميل/تنزيل"
+        TOLLS = "TOLLS", "كارتات/رسوم طرق"
+        EMPTY_RETURN = "EMPTY_RETURN", "عودة فاضية"
+        OTHER = "OTHER", "أخرى"
+
+    class Bearer(models.TextChoices):
+        CLIENT = "CLIENT", "على الشركة المشحون لها"
+        OWNER = "OWNER", "على صاحب العربية"
+        USER = "USER", "علينا"
+
+    waybill = models.ForeignKey(Waybill, on_delete=models.CASCADE, related_name="extra_charges")
+    kind = models.CharField("النوع", max_length=20, choices=Kind.choices, default=Kind.OTHER)
+    description = models.CharField("البيان", max_length=255, blank=True)
+    amount = models.DecimalField("المبلغ", **MONEY)
+    bearer = models.CharField("يتحمله", max_length=12, choices=Bearer.choices, default=Bearer.CLIENT)
+    charge_date = models.DateField("تاريخ الإضافة", null=True, blank=True)
+    paid_by = models.CharField(
+        "دفعها",
+        max_length=12,
+        choices=[("DRIVER", "السائق"), ("OWNER", "صاحب العربية"), ("USER", "نحن"), ("CLIENT", "الشركة")],
+        default="DRIVER",
+    )
+    reimburse_to = models.CharField(
+        "التعويض لصالح",
+        max_length=16,
+        choices=[("OWNER_DRIVER", "صاحب العربية/السائق في التسوية"), ("NONE", "بدون تعويض")],
+        default="OWNER_DRIVER",
+    )
+    receipt = models.FileField("إيصال/مرفق", upload_to="logistics/additions/", null=True, blank=True)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "إضافة على بوليصة"
+        verbose_name_plural = "إضافات البوالص"
+        ordering = ["id"]
+
+
+class OwnerClaim(models.Model):
+    """مطالبة/خصم موثق على صاحب العربية — لا شطب صامت أبدًا."""
+
+    class Kind(models.TextChoices):
+        SHORTAGE = "SHORTAGE", "عجز حمولة"
+        ACCIDENT = "ACCIDENT", "حادث"
+        DAMAGE = "DAMAGE", "تلفيات"
+        DELAY = "DELAY", "تأخير"
+        SHIPPER_DEDUCTION = "SHIPPER_DEDUCTION", "خصم من الشركة"
+        OTHER = "OTHER", "أخرى"
+
+    class Source(models.TextChoices):
+        SETTLEMENT = "SETTLEMENT", "من التسوية"
+        INSURANCE = "INSURANCE", "من التأمين/الادخار"
+
+    class Destination(models.TextChoices):
+        SHIPPER = "SHIPPER", "مستحق للشركة المشحون لها"
+        USER = "USER", "تعويض لنا"
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        APPROVED = "APPROVED", "معتمدة"
+        PARTIAL = "PARTIAL", "مخصومة جزئيًا"
+        SETTLED = "SETTLED", "مخصومة بالكامل"
+        REJECTED = "REJECTED", "مرفوضة"
+
+    company = models.ForeignKey("core.Company", on_delete=models.CASCADE, related_name="owner_claims")
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="owner_claims",
+    )
+    waybill = models.ForeignKey(
+        Waybill,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="البوليصة",
+        related_name="claims",
+    )
+    owner = models.ForeignKey(
+        "partners.Supplier", on_delete=models.PROTECT, verbose_name="صاحب العربية", related_name="claims"
+    )
+    kind = models.CharField("النوع", max_length=24, choices=Kind.choices, default=Kind.OTHER)
+    amount = models.DecimalField("المبلغ", **MONEY)
+    amount_applied = models.DecimalField("المخصوم فعلًا", **MONEY, default=Decimal("0"))
+    reason = models.TextField("السبب")
+    deduction_source = models.CharField("مصدر الخصم", max_length=16, choices=Source.choices, default=Source.SETTLEMENT)
+    destination = models.CharField(
+        "المبلغ لصالح", max_length=12, choices=Destination.choices, default=Destination.SHIPPER
+    )
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
+    claim_date = models.DateField("تاريخ المطالبة")
+    journal_entry = models.ForeignKey(
+        "accounting.JournalEntry", on_delete=models.PROTECT, null=True, blank=True, related_name="owner_claims"
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="approved_owner_claims"
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="owner_claims"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "مطالبة على صاحب عربية"
+        verbose_name_plural = "مطالبات أصحاب العربيات"
+        ordering = ["-claim_date", "-id"]
+
+    @property
+    def remaining(self):
+        return self.amount - self.amount_applied
+
+
+class DriverCustody(models.Model):
+    class Status(models.TextChoices):
+        OPEN = "OPEN", "مفتوحة"
+        PARTIAL = "PARTIAL", "مخصومة جزئيًا"
+        RECOVERED = "RECOVERED", "مخصومة بالكامل"
+        REVERSED = "REVERSED", "معكوسة"
+
+    company = models.ForeignKey("core.Company", on_delete=models.CASCADE, related_name="driver_custodies")
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="driver_custodies",
+    )
+    waybill = models.ForeignKey(
+        Waybill,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="البوليصة",
+        related_name="driver_custodies",
+    )
+    driver = models.ForeignKey(Driver, on_delete=models.PROTECT, verbose_name="السائق", related_name="custodies")
+    owner = models.ForeignKey(
+        "partners.Supplier", on_delete=models.PROTECT, verbose_name="صاحب العربية", related_name="driver_custodies"
+    )
+    amount = models.DecimalField("مبلغ العهدة", **MONEY)
+    amount_recovered = models.DecimalField("المخصوم", **MONEY, default=Decimal("0"))
+    custody_date = models.DateField("تاريخ الصرف")
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة",
+        related_name="driver_custodies",
+    )
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="driver_custody",
+    )
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.OPEN)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="driver_custodies"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "عهدة سائق"
+        verbose_name_plural = "عهد السائقين"
+        ordering = ["-custody_date", "-id"]
+
+    @property
+    def remaining(self):
+        return self.amount - self.amount_recovered
+
+
+class OwnerAdvance(models.Model):
+    class Status(models.TextChoices):
+        OPEN = "OPEN", "مفتوحة"
+        PARTIAL = "PARTIAL", "مخصومة جزئيًا"
+        RECOVERED = "RECOVERED", "مخصومة بالكامل"
+        REVERSED = "REVERSED", "معكوسة"
+
+    company = models.ForeignKey("core.Company", on_delete=models.CASCADE, related_name="owner_advances")
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="owner_advances",
+    )
+    owner = models.ForeignKey(
+        "partners.Supplier", on_delete=models.PROTECT, verbose_name="صاحب العربية", related_name="advances"
+    )
+    amount = models.DecimalField("مبلغ الدفعة المقدمة", **MONEY)
+    amount_recovered = models.DecimalField("المخصوم", **MONEY, default=Decimal("0"))
+    advance_date = models.DateField("التاريخ")
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة",
+        related_name="owner_advances",
+    )
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="owner_advance",
+    )
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.OPEN)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="owner_advances"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "دفعة مقدمة لصاحب عربية"
+        verbose_name_plural = "دفعات أصحاب العربيات المقدمة"
+        ordering = ["-advance_date", "-id"]
+
+    @property
+    def remaining(self):
+        return self.amount - self.amount_recovered
+
+
+class OwnerSettlement(models.Model):
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّلة"
+        REVERSED = "REVERSED", "معكوسة"
+
+    company = models.ForeignKey("core.Company", on_delete=models.CASCADE, related_name="owner_settlements")
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="owner_settlements",
+    )
+    number = models.CharField("رقم التسوية", max_length=32, blank=True)
+    owner = models.ForeignKey(
+        "partners.Supplier", on_delete=models.PROTECT, verbose_name="صاحب العربية", related_name="settlements"
+    )
+    settlement_date = models.DateField("تاريخ التسوية")
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الخزينة",
+        related_name="owner_settlements",
+    )
+    gross_entitlement = models.DecimalField("إجمالي مستحق صاحب العربية", **MONEY, default=Decimal("0"))
+    commission_total = models.DecimalField("إجمالي العمولة", **MONEY, default=Decimal("0"))
+    withholding_total = models.DecimalField("تأمين/ادخار محتجَز", **MONEY, default=Decimal("0"))
+    custody_total = models.DecimalField("عهد سائق مخصومة", **MONEY, default=Decimal("0"))
+    claims_total = models.DecimalField("مطالبات مخصومة", **MONEY, default=Decimal("0"))
+    advances_total = models.DecimalField("دفعات مقدمة مخصومة", **MONEY, default=Decimal("0"))
+    owner_extras_total = models.DecimalField("مصروفات على صاحب العربية", **MONEY, default=Decimal("0"))
+    net_paid = models.DecimalField("الصافي المدفوع الآن", **MONEY, default=Decimal("0"))
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.POSTED)
+    journal_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="owner_settlements",
+    )
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="owner_settlement",
+    )
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="owner_settlements"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "تسوية صاحب عربية"
+        verbose_name_plural = "تسويات أصحاب العربيات"
+        ordering = ["-settlement_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"), condition=~models.Q(number=""), name="uq_owner_settlement_number"
+            )
+        ]
+
+
+class OwnerSettlementLine(models.Model):
+    settlement = models.ForeignKey(OwnerSettlement, on_delete=models.CASCADE, related_name="lines")
+    waybill = models.OneToOneField(Waybill, on_delete=models.PROTECT, related_name="settlement_line")
+    entitlement = models.DecimalField("مستحق البوليصة", **MONEY)
+    withholding = models.DecimalField("الاحتجاز", **MONEY, default=Decimal("0"))
+    owner_extras = models.DecimalField("مصروفات على صاحب العربية", **MONEY, default=Decimal("0"))
+
+    class Meta:
+        ordering = ["id"]
+
+
+class SettlementDeduction(models.Model):
+    class Kind(models.TextChoices):
+        CLAIM = "CLAIM", "مطالبة"
+        CUSTODY = "CUSTODY", "عهدة سائق"
+        ADVANCE = "ADVANCE", "دفعة مقدمة"
+
+    settlement = models.ForeignKey(OwnerSettlement, on_delete=models.CASCADE, related_name="deductions")
+    kind = models.CharField(max_length=12, choices=Kind.choices)
+    claim = models.ForeignKey(OwnerClaim, on_delete=models.PROTECT, null=True, blank=True, related_name="deductions")
+    custody = models.ForeignKey(
+        DriverCustody, on_delete=models.PROTECT, null=True, blank=True, related_name="deductions"
+    )
+    advance = models.ForeignKey(
+        OwnerAdvance, on_delete=models.PROTECT, null=True, blank=True, related_name="deductions"
+    )
+    amount = models.DecimalField("المبلغ المخصوم", **MONEY)
+
+    class Meta:
+        ordering = ["id"]
+
+
+class InsuranceRelease(models.Model):
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey("core.Company", on_delete=models.CASCADE, related_name="insurance_releases")
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="insurance_releases",
+    )
+    owner = models.ForeignKey(
+        "partners.Supplier", on_delete=models.PROTECT, verbose_name="صاحب العربية", related_name="insurance_releases"
+    )
+    amount = models.DecimalField("مبلغ الصرف", **MONEY)
+    release_date = models.DateField("تاريخ الصرف")
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة",
+        related_name="insurance_releases",
+    )
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="insurance_release",
+    )
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.POSTED)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="insurance_releases"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "صرف تأمين/ادخار"
+        verbose_name_plural = "صرف التأمين/الادخار"
+        ordering = ["-release_date", "-id"]

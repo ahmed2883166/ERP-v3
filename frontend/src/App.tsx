@@ -20,7 +20,13 @@ import {
 } from "./api";
 import { useAuth } from "./auth";
 import { usePermissions } from "./permissions";
-import { groupMenus, isMenuVisible, KNOWN_ROUTES } from "./nav";
+import {
+  filterNavGroups,
+  groupMenus,
+  isMenuVisible,
+  KNOWN_ROUTES,
+  navSearchMatches,
+} from "./nav";
 import DashboardPage from "./pages/Dashboard";
 const InvoicesPage = lazy(() => import("./pages/Invoices"));
 const JournalsPage = lazy(() => import("./pages/Journals"));
@@ -78,7 +84,12 @@ const ServiceOrdersPage = lazy(() => import("./pages/services").then((m) => ({ d
 const ServiceReportsPage = lazy(() => import("./pages/services").then((m) => ({ default: m.ServiceReportsPage })));
 const ShipmentsPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.ShipmentsPage })));
 const TripsPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.TripsPage })));
-const VehiclesPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.VehiclesPage })));
+const VehiclesPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.VehiclesDriversPage })));
+const WaybillsPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.WaybillsPage })));
+const RoutePricesPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.RoutePricesPage })));
+const OwnerSettlementsPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.OwnerSettlementsPage })));
+const LogisticsClaimsPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.ClaimsPage })));
+const LogisticsReportsPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.LogisticsReportsPage })));
 const AppointmentsPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.AppointmentsPage })));
 const ClaimsPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.ClaimsPage })));
 const MedicalInvoicesPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.InvoicesPage })));
@@ -171,6 +182,8 @@ function Shell({ children }: { children: ReactNode }) {
   const [companyName, setCompanyName] = useState<string>("");
   const [branches, setBranches] = useState<Branch[]>([]);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [navSearch, setNavSearch] = useState("");
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {
     try {
       const raw = localStorage.getItem(NAV_OPEN_KEY);
@@ -214,6 +227,12 @@ function Shell({ children }: { children: ReactNode }) {
   );
 
   const groups = useMemo(() => groupMenus(visibleMenus), [visibleMenus]);
+  const searchingNav = navSearch.trim().length > 0;
+  const filteredGroups = useMemo(
+    () => filterNavGroups(groups, navSearch),
+    [groups, navSearch],
+  );
+  const showDashboardLink = navSearchMatches("لوحة التحكم", navSearch);
 
   // Persist open/closed groups, and always auto-open the group that
   // contains the current route.
@@ -235,6 +254,19 @@ function Shell({ children }: { children: ReactNode }) {
       );
     }
   }, [location.pathname, groups]);
+
+  useEffect(() => {
+    setSidebarOpen(false);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSidebarOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [sidebarOpen]);
 
   const toggleGroup = (key: string) =>
     setOpenGroups((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -267,50 +299,108 @@ function Shell({ children }: { children: ReactNode }) {
 
   return (
     <div className="shell">
-      <aside className="sidebar">
+      {sidebarOpen && (
+        <button
+          type="button"
+          className="sidebar-backdrop"
+          aria-label="إغلاق القائمة"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
+      <aside
+        id="app-sidebar"
+        className={`sidebar${sidebarOpen ? " open" : ""}`}
+        aria-label="القائمة الرئيسية"
+      >
         <div className="brand">ERP-v3</div>
+        <div className="sidebar-search">
+          <label className="visually-hidden" htmlFor="sidebar-search-input">
+            بحث في القائمة
+          </label>
+          <input
+            id="sidebar-search-input"
+            type="search"
+            value={navSearch}
+            onChange={(event) => setNavSearch(event.target.value)}
+            placeholder="ابحث في القائمة…"
+            autoComplete="off"
+          />
+          {searchingNav && (
+            <button
+              type="button"
+              className="sidebar-search-clear"
+              aria-label="مسح بحث القائمة"
+              onClick={() => setNavSearch("")}
+            >
+              ×
+            </button>
+          )}
+        </div>
         <nav className="nav">
-          <NavLink to="/" end>
-            لوحة التحكم
-          </NavLink>
+          {showDashboardLink && (
+            <NavLink to="/" end onClick={() => setSidebarOpen(false)}>
+              لوحة التحكم
+            </NavLink>
+          )}
           {!menusLoaded ? (
             <div className="nav-skeleton" aria-hidden="true">
               {[0, 1, 2, 3, 4, 5].map((i) => (
                 <div key={i} className="nav-skeleton-bar" />
               ))}
             </div>
+          ) : filteredGroups.length === 0 ? (
+            <p className="nav-empty">لا توجد نتائج مطابقة في القائمة.</p>
           ) : (
-            groups.map((g) => (
-              <div key={g.key} className="nav-group">
-                <button
-                  type="button"
-                  className="nav-group-toggle"
-                  aria-expanded={!!openGroups[g.key]}
-                  onClick={() => toggleGroup(g.key)}
-                >
-                  <span>{g.label}</span>
-                  <span className={`caret${openGroups[g.key] ? " open" : ""}`}>▾</span>
-                </button>
-                {openGroups[g.key] && (
-                  <div className="nav-group-items">
-                    {g.items.map((m) => (
-                      <NavLink key={m.key} to={m.path}>
-                        {m.label_ar}
-                      </NavLink>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))
+            filteredGroups.map((g) => {
+              const groupOpen = searchingNav || !!openGroups[g.key];
+              return (
+                <div key={g.key} className="nav-group">
+                  <button
+                    type="button"
+                    className="nav-group-toggle"
+                    aria-expanded={groupOpen}
+                    onClick={() => toggleGroup(g.key)}
+                  >
+                    <span>{g.label}</span>
+                    <span className={`caret${groupOpen ? " open" : ""}`}>▾</span>
+                  </button>
+                  {groupOpen && (
+                    <div className="nav-group-items">
+                      {g.items.map((m) => (
+                        <NavLink
+                          key={m.key}
+                          to={m.path}
+                          onClick={() => setSidebarOpen(false)}
+                        >
+                          {m.label_ar}
+                        </NavLink>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })
           )}
         </nav>
       </aside>
       <div className="main">
         <header className="topbar">
-          <span className="company-name">{companyName || "شركتي"}</span>
+          <button
+            type="button"
+            className="sidebar-toggle"
+            aria-label={sidebarOpen ? "إغلاق القائمة" : "فتح القائمة"}
+            aria-expanded={sidebarOpen}
+            aria-controls="app-sidebar"
+            onClick={() => setSidebarOpen((open) => !open)}
+          >
+            <span aria-hidden="true">☰</span>
+          </button>
+          <span className="company-name" title={companyName || "شركتي"}>
+            {companyName || "شركتي"}
+          </span>
           {branches.length > 0 && (
             <label className="branch-switcher">
-              <span className="muted small">الفرع:</span>
+              <span className="muted small branch-label">الفرع:</span>
               <select
                 value={activeBranch}
                 onChange={(e) => onBranchChange(e.target.value)}
@@ -519,7 +609,12 @@ export default function App() {
                   <Route path="/services/contracts" element={<ServiceContractsPage />} />
                   <Route path="/services/orders" element={<ServiceOrdersPage />} />
                   <Route path="/services/reports" element={<ServiceReportsPage />} />
+                  <Route path="/logistics/waybills" element={<WaybillsPage />} />
+                  <Route path="/logistics/route-prices" element={<RoutePricesPage />} />
+                  <Route path="/logistics/owner-settlements" element={<OwnerSettlementsPage />} />
+                  <Route path="/logistics/claims" element={<LogisticsClaimsPage />} />
                   <Route path="/logistics/vehicles" element={<VehiclesPage />} />
+                  <Route path="/logistics/reports" element={<LogisticsReportsPage />} />
                   <Route path="/logistics/shipments" element={<ShipmentsPage />} />
                   <Route path="/logistics/trips" element={<TripsPage />} />
                   <Route path="/medical/patients" element={<PatientsPage />} />

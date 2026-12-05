@@ -1,12 +1,39 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
-from .views import DriverViewSet, ShipmentViewSet, TripViewSet, VehicleViewSet
+from .views import (
+    DriverCustodyViewSet,
+    DriverViewSet,
+    InsuranceReleaseViewSet,
+    LogisticsReportsView,
+    OwnerAdvanceViewSet,
+    OwnerAgreementViewSet,
+    OwnerClaimViewSet,
+    OwnerSettlementViewSet,
+    RoutePriceViewSet,
+    ShipperProfileViewSet,
+    ShipmentViewSet,
+    TripViewSet,
+    VehicleViewSet,
+    WaybillExtraChargeViewSet,
+    WaybillViewSet,
+)
 
 router = DefaultRouter()
 router.register("vehicles", VehicleViewSet)
 router.register("drivers", DriverViewSet)
 router.register("shipments", ShipmentViewSet)
 router.register("trips", TripViewSet)
+router.register("shipper-profiles", ShipperProfileViewSet)
+router.register("owner-agreements", OwnerAgreementViewSet)
+router.register("route-prices", RoutePriceViewSet)
+router.register("waybills", WaybillViewSet)
+router.register("waybill-additions", WaybillExtraChargeViewSet)
+router.register("extra-charges", WaybillExtraChargeViewSet, basename="extra-charge")
+router.register("claims", OwnerClaimViewSet)
+router.register("driver-custodies", DriverCustodyViewSet)
+router.register("owner-advances", OwnerAdvanceViewSet)
+router.register("owner-settlements", OwnerSettlementViewSet)
+router.register("insurance-releases", InsuranceReleaseViewSet)
 
-urlpatterns = [path("", include(router.urls))]
+urlpatterns = [path("reports/", LogisticsReportsView.as_view()), path("", include(router.urls))]

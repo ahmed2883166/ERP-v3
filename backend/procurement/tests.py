@@ -430,7 +430,7 @@ class RefundTests(ProcurementBaseTests):
         self.cash.save(update_fields=["current_balance"])
         ref = self._create_customer_refund(receipt.pk, "150")
         resp = self.client.post(f"/api/procurement/customer-refunds/{ref['id']}/post/")
-        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.status_code, 409, resp.content)
 
     def _make_supplier_return(self):
         inv = self._posted_invoice(qty="10")

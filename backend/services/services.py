@@ -5,7 +5,7 @@
   نفسه، وتخضع لاعتمادها وترحيلها المعتادين — لا مسار فوترة ثانٍ.
 - الخامة تُصرف من المخزون مرة واحدة عند التنفيذ بقيد تكلفة؛ بند
   الفاتورة بعدها إيراد فقط عبر منتج خدمة غير مخزني، فلا خصم ثانٍ.
-- العقد الشهري يغطي أجرة أوامر الشغل في دورته؛ لا فوترة منفردة لها.
+- العقد الشهري يغطي قيمة الاشتراك؛ أجرة الساعات الفعلية لأمر بلا مبلغ ثابت تُفوتر في الدورة ولا تسقط صامتًا.
 - توليد دورة موجودة يعيدها كما هي ولا ينشئ فاتورة ثانية.
 """
 
@@ -156,8 +156,11 @@ def start_order(order_id, actor=None) -> ServiceOrder:
 
 
 @transaction.atomic
-def consume_order_materials(order_id, actor=None, material_ids=None) -> list[ServiceWorkOrderMaterial]:
-    """صرف الخامات غير المصروفة مرة واحدة؛ إعادة الاستدعاء بلا أثر."""
+def consume_order_materials(order_id, actor=None, material_ids=None, issue_date=None) -> list[ServiceWorkOrderMaterial]:
+    """صرف الخامات غير المصروفة مرة واحدة بتاريخ الصرف الفعلي؛ إعادة الاستدعاء بلا أثر."""
+    issue_date = issue_date or datetime.date.today()
+    if isinstance(issue_date, str):
+        issue_date = datetime.date.fromisoformat(issue_date)
     order = _locked_order(order_id)
     if order.status in (ServiceOrder.Status.INVOICED, ServiceOrder.Status.CANCELLED):
         raise ValueError("لا يمكن صرف خامات لأمر مفوتر أو ملغي.")
@@ -215,7 +218,7 @@ def consume_order_materials(order_id, actor=None, material_ids=None) -> list[Ser
         if total_cost > 0:
             journal = post_journal(
                 company=order.company,
-                entry_date=order.scheduled_date or datetime.date.today(),
+                entry_date=issue_date,
                 description=f"صرف خامة لأمر شغل خدمة — {order.title}",
                 lines=[
                     {
@@ -546,10 +549,26 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
         )
     billed = {}
     for order in orders:
+        order_billed = order_material_charge(order)
+        # أجرة الساعات لا تدخل قيمة الاشتراك الثابتة؛ تُفوتر صراحة.
+        if order.amount <= 0:
+            hourly_charge = order_service_charge(order)
+            if hourly_charge > 0:
+                lines.append(
+                    {
+                        "product": product,
+                        "quantity": Decimal("1"),
+                        "unit_price": hourly_charge,
+                        "description": f"أجرة ساعات — {order.title}"[:255],
+                        "tax_rate": contract.tax_rate,
+                        "discount_amount": Decimal("0"),
+                    }
+                )
+                order_billed += hourly_charge
         lines.extend(_material_invoice_lines(order, product))
-        billed[order.pk] = order_material_charge(order)
+        billed[order.pk] = _money(order_billed)
     if not lines:
-        raise ValueError("دورة بلا قيمة اشتراك ولا خامات قابلة للفوترة.")
+        raise ValueError("دورة بلا قيمة اشتراك ولا أجرة ساعات ولا خامات قابلة للفوترة.")
 
     cycle = ServiceBillingCycle.objects.create(
         company=contract.company,

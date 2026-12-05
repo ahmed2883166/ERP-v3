@@ -260,7 +260,12 @@ class ServiceOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
     @_service_error
     def consume_materials(self, request, pk=None):
         order = self.get_object()
-        consume_order_materials(order.pk, actor=request.user, material_ids=request.data.get("material_ids"))
+        consume_order_materials(
+            order.pk,
+            actor=request.user,
+            material_ids=request.data.get("material_ids"),
+            issue_date=_parse_date(request.data.get("issue_date"), "issue_date"),
+        )
         return self._order_response(order)
 
     @action(detail=False, methods=["post"], url_path="create-invoice")

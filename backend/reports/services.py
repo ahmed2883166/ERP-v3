@@ -32,42 +32,67 @@ CENT = Decimal("0.01")
 # والنسب. (تصحيح المرحلة 7: النسخة السابقة غطّت 15 حسابًا فقط فأسقطت
 # إيرادات المقاولات والطبّي ومصروفات المرتبات والإهلاك وتكاليف المشاريع،
 # فكانت قائمة الدخل والميزانية ناقصتين لأي شركة تستخدمها.)
-REVENUE_CODES = {"4000", "4100", "4200", "4210", "4300", "4310"}
+REVENUE_CODES = {"4000", "4100", "4200", "4210", "4300", "4310", "4710"}
 COGS_CODES = {"5000"}
 PROJECT_COST_CODES = {"6300"}
 STD_VARIANCE_CODES = {"5100"}
 STOCK_DIFF_CODES = {"5200"}
-OTHER_EXPENSE_CODES = {"6000", "6100", "6200", "6210", "6400", "6401"}
+OTHER_EXPENSE_CODES = {"6000", "6100", "6200", "6210", "6400", "6401", "5710"}
 ALL_EXPENSE_CODES = COGS_CODES | PROJECT_COST_CODES | STD_VARIANCE_CODES | STOCK_DIFF_CODES | OTHER_EXPENSE_CODES
 ASSET_CODES = {
     "1000",
     "1010",
+    "1020",  # صندوق النثريات (يُنشأ عند الحاجة)
     "1100",
     "1120",
+    "1140",  # ضريبة خصم منبع مدينة
     "1150",
+    "1160",  # عهد الموظفين
+    "1170",  # عهد السائقين
+    "1180",  # دفعات ومطالبات أصحاب العربيات
     "1200",
+    "1210",  # بضاعة مسلّمة لم تُفوتر
+    "1220",  # تكلفة نقل مؤجلة لبوالص مسلمة لم تُفوتر
     "1300",
     "1310",
     "1400",
     "1410",
 }
-LIABILITY_CODES = {"2000", "2100", "2110", "2200", "2210", "2300"}
-EQUITY_CODES = {"3000", "3100"}
+LIABILITY_CODES = {
+    "2000",
+    "2020",  # بضاعة مستلمة لم تُفوتر (GRNI، يُنشأ عند الحاجة)
+    "2100",
+    "2110",
+    "2120",  # مصروفات مستحقة
+    "2130",  # ضريبة خصم منبع مستحقة
+    "2200",
+    "2210",
+    "2300",
+    "2320",  # تأمين وادخار أصحاب العربيات المحتجَز
+}
+EQUITY_CODES = {"3000", "3100", "3200", "3210"}  # + أرباح مرحلة + احتياطي إعادة تقييم
 # الأصول المتداولة (كل الأصول عدا صافي الأصول الثابتة 1400 + 1410).
 CURRENT_ASSET_CODES = {
     "1000",
     "1010",
+    "1020",
     "1100",
     "1120",
+    "1140",
     "1150",
+    "1160",
+    "1170",
+    "1180",
     "1200",
+    "1210",
+    "1220",
     "1300",
     "1310",
 }
-CASH_CODES = {"1000", "1010"}
+CASH_CODES = {"1000", "1010", "1020"}
 # تصنيف التدفقات النقدية حسب الحساب المقابل في القيد.
 INVESTING_CODES = {"1400", "1410"}
-FINANCING_CODES = {"3000", "3100"}
+FINANCING_CODES = {"3000", "3100", "3200"}
 
 
 def _money(value) -> str:
@@ -90,12 +115,14 @@ def _account_net(rows, codes):
 def income_statement(company, date_from, date_to) -> dict:
     """قائمة الدخل لفترة: إيرادات − تكلفة بضاعة − مصروفات = صافي الربح."""
     rows = trial_balance(company, date_from=date_from, date_to=date_to)["rows"]
-    revenue = _account_net(rows, REVENUE_CODES)
+    # الإجماليات بحسب النوع حتى لا يسقط حساب إيراد/مصروف مخصص أو
+    # منشأ عند الحاجة؛ التصنيفات الفرعية تبقى بمجموعات الأكواد.
+    revenue = _kind_net(rows, "revenue")
     cogs = _account_net(rows, COGS_CODES)
     project_costs = _account_net(rows, PROJECT_COST_CODES)
     std_variance = _account_net(rows, STD_VARIANCE_CODES)
     stock_diff = _account_net(rows, STOCK_DIFF_CODES)
-    other_expenses = _account_net(rows, OTHER_EXPENSE_CODES)
+    other_expenses = _kind_net(rows, "expense") - cogs - project_costs - std_variance - stock_diff
     gross_profit = revenue - cogs
     net_income = gross_profit - project_costs - std_variance - stock_diff - other_expenses
     return {
@@ -113,15 +140,36 @@ def income_statement(company, date_from, date_to) -> dict:
     }
 
 
+def _kind_net(rows, kind):
+    """صافي كل حسابات نوع واحد في اتجاهها الطبيعي — يشمل الحسابات
+    المنشأة عند الحاجة وأي حساب مخصص، فلا يسقط رصيد من الميزانية
+    لمجرد أن كوده غير مدرج في مجموعة أكواد."""
+    total = Decimal("0")
+    for row in rows:
+        if row["kind"] != kind:
+            continue
+        net = Decimal(row["debit"] or "0") - Decimal(row["credit"] or "0")
+        if kind in ("liability", "equity", "revenue"):
+            net = -net
+        total += net
+    return total.quantize(CENT)
+
+
 def balance_sheet(company, as_of_date) -> dict:
-    """الميزانية في تاريخ: أصول = خصوم + حقوق ملكية + صافي ربح كل الفترات."""
+    """الميزانية في تاريخ: أصول = خصوم + حقوق ملكية + صافي ربح كل الفترات.
+
+    الإجماليات بحسب نوع الحساب لا بمجموعات أكواد، حتى تدخل الأرباح
+    المرحلة (3200) بعد الإقفال والمصروفات المستحقة (2120) وبضاعة
+    مستلمة لم تُفوتر (2020) والتأمين المحتجَز (2320) وفروق العملة
+    (4710/5710) وأي حساب منشأ عند الحاجة — فتتوازن الميزانية دائمًا.
+    """
     rows = trial_balance(company, date_to=as_of_date)["rows"]
-    assets = _account_net(rows, ASSET_CODES)
-    liabilities = _account_net(rows, LIABILITY_CODES)
-    equity = _account_net(rows, EQUITY_CODES)
+    assets = _kind_net(rows, "asset")
+    liabilities = _kind_net(rows, "liability")
+    equity = _kind_net(rows, "equity")
     # صافي ربح كل الفترات = إيرادات − كل المصروفات.
-    revenue = _account_net(rows, REVENUE_CODES)
-    expenses = _account_net(rows, ALL_EXPENSE_CODES)
+    revenue = _kind_net(rows, "revenue")
+    expenses = _kind_net(rows, "expense")
     net_income = revenue - expenses
     total_equity = equity + net_income
     balanced = assets == (liabilities + total_equity)

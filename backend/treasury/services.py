@@ -4,7 +4,13 @@ from decimal import Decimal
 
 from django.db import transaction
 
-from accounting.services import get_account, post_journal
+from accounting.services import (
+    NegativeTreasuryConfirmationRequired,
+    get_account,
+    post_journal,
+)
+from audit.services import log_action
+from core.confirmations import negative_treasury_confirmed
 
 from .models import TreasuryAccount, TreasuryTransaction
 
@@ -19,35 +25,62 @@ def post_treasury_transaction(
     transaction_date,
     description="",
     counterpart_account=None,
+    counterpart_lines=None,
     created_by=None,
+    confirm_negative_treasury=None,
 ) -> TreasuryTransaction:
     """إنشاء حركة خزينة + ترحيل قيدها + تحديث الرصيد.
 
     قبض: مدين حساب الخزينة / دائن الحساب المقابل (افتراضي: إيرادات أخرى 4200).
     صرف: مدين الحساب المقابل (افتراضي: مصروفات عمومية 6000) / دائن حساب الخزينة.
+    counterpart_lines اختياري: أسطر مقابلة متعددة بدل الحساب الواحد
+    (سداد فاتورة أجنبية: ذمة بقيمتها الدفترية + فرق عملة محقق)،
+    ومجموعها الصافي يجب أن يساوي مبلغ الحركة (يتحقق post_journal
+    من توازن القيد كله).
     """
     amount = Decimal(str(amount))
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
     if kind == TreasuryTransaction.Kind.RECEIPT:
         counterpart = counterpart_account or get_account(company, "4200")
-        lines = [
-            {"account": treasury_account.account, "debit": amount, "credit": Decimal("0")},
-            {"account": counterpart, "debit": Decimal("0"), "credit": amount},
-        ]
+        lines = [{"account": treasury_account.account, "debit": amount, "credit": Decimal("0")}]
+        lines += counterpart_lines or [{"account": counterpart, "debit": Decimal("0"), "credit": amount}]
     elif kind == TreasuryTransaction.Kind.PAYMENT:
         counterpart = counterpart_account or get_account(company, "6000")
-        lines = [
-            {"account": counterpart, "debit": amount, "credit": Decimal("0")},
-            {"account": treasury_account.account, "debit": Decimal("0"), "credit": amount},
-        ]
+        lines = list(counterpart_lines or [{"account": counterpart, "debit": amount, "credit": Decimal("0")}])
+        lines.append({"account": treasury_account.account, "debit": Decimal("0"), "credit": amount})
     else:
         raise ValueError("نوع الحركة غير صحيح.")
 
+    confirmed_negative = None
     if kind == TreasuryTransaction.Kind.PAYMENT:
         locked = TreasuryAccount.objects.select_for_update().get(pk=treasury_account.pk)
         if locked.current_balance < amount:
-            raise ValueError("الرصيد الحالي لحساب الخزينة لا يكفي لهذا الصرف.")
+            # ليس منعًا نهائيًا: تحذير رصيد سالب يحتاج تأكيدًا صريحًا
+            # (نفس آلية post_journal، لكن على رصيد حساب الخزينة نفسه
+            # الذي قد يختلف عن رصيد حساب الدليل بقيود يدوية).
+            confirmed = (
+                negative_treasury_confirmed() if confirm_negative_treasury is None else bool(confirm_negative_treasury)
+            )
+            if not confirmed:
+                raise NegativeTreasuryConfirmationRequired(
+                    [
+                        {
+                            "account_code": treasury_account.account.code,
+                            "account_name": treasury_account.name,
+                            "current_balance": locked.current_balance,
+                            "resulting_balance": locked.current_balance - amount,
+                            "entry_date": transaction_date,
+                        }
+                    ]
+                )
+            confirmed_negative = {
+                "account_code": treasury_account.account.code,
+                "account_name": treasury_account.name,
+                "current_balance": str(locked.current_balance),
+                "resulting_balance": str(locked.current_balance - amount),
+                "entry_date": str(transaction_date),
+            }
 
     entry = post_journal(
         company=company,
@@ -56,6 +89,7 @@ def post_treasury_transaction(
         lines=lines,
         source_type="treasury_transaction",
         created_by=created_by,
+        confirm_negative_treasury=confirm_negative_treasury,
     )
     txn = TreasuryTransaction.objects.create(
         company=company,
@@ -74,4 +108,14 @@ def post_treasury_transaction(
     else:
         locked.current_balance -= amount
     locked.save(update_fields=["current_balance"])
+    if confirmed_negative:
+        log_action(
+            user=created_by,
+            company=company,
+            action="confirm_negative_treasury",
+            resource_type="treasury_transaction",
+            object_id=txn.pk,
+            label=treasury_account.name,
+            details={"warnings": [confirmed_negative]},
+        )
     return txn

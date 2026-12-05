@@ -39,6 +39,10 @@ class AuditLog(models.Model):
         RESTORE = "restore", "استعادة نسخة"
         RESET = "reset", "تصفير البرنامج"
         MATCH = "match", "مطابقة بنك"
+        CONFIRM_NEGATIVE_TREASURY = (
+            "confirm_negative_treasury",
+            "تأكيد رصيد خزينة سالب",
+        )
 
     company = models.ForeignKey(
         "core.Company",
@@ -56,7 +60,7 @@ class AuditLog(models.Model):
     )
     action = models.CharField(
         "الإجراء",
-        max_length=8,
+        max_length=32,
         choices=Action.choices,
         db_index=True,
     )

@@ -235,6 +235,7 @@ class ProjectPnLTests(TestCase):
                 "description": "نقل",
                 "amount": "1000",
                 "expense_date": self.today,
+                "confirm_negative_treasury": True,
             },
             format="json",
         )
@@ -271,6 +272,7 @@ class ProjectPnLTests(TestCase):
                 "payment_date": self.today,
                 "amount": "4750",
                 "retention_held": "250",
+                "confirm_negative_treasury": True,
             },
             format="json",
         )

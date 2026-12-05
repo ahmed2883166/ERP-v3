@@ -774,7 +774,7 @@ def approve_cycle(cycle_id, actor=None):
     # تأكيد إدراج سطور دورات المكافآت التي سحبها احتساب هذه الدورة —
     # بعد الاعتماد لا إعادة احتساب، فالإدراج نهائي ومرة واحدة.
     claimed = BonusLine.objects.filter(included_cycle=cycle, included_at__isnull=True)
-    run_ids = list(claimed.values_list("run_id", flat=True).distinct())
+    run_ids = list(claimed.order_by().values_list("run_id", flat=True).distinct())
     claimed.update(included_at=timezone.now())
     for run in BonusRun.objects.filter(pk__in=run_ids):
         if not run.lines.filter(included_at__isnull=True).exists():
@@ -809,15 +809,21 @@ def post_payroll_cycle(cycle_id, actor=None):
     cycle = PayrollCycle.objects.select_for_update().select_related("company").get(pk=cycle_id)
     if cycle.status != PayrollCycle.Status.APPROVED:
         raise ValidationError("يجب اعتماد دورة المرتبات قبل الترحيل المحاسبي.")
-    already_posted = cycle.postings.filter(journal_entry__status=JournalEntry.Status.POSTED)
+    already_posted = cycle.postings.filter(is_current=True, journal_entry__status=JournalEntry.Status.POSTED)
     if already_posted.exists():
         raise ValidationError("تم ترحيل هذه الدورة من قبل.")
     if not cycle.results.exists():
         raise ValidationError("لا توجد نتائج احتساب لترحيلها.")
     accounts = _payroll_accounts(cycle.company)
-    branch_ids = list(cycle.results.values_list("employee__branch_id", flat=True).distinct())
+    # order_by() يلغي ترتيب النموذج (employee__code) الذي كان يدخل
+    # في DISTINCT فيكرر الفرع مرة لكل موظف ويرحّل الدورة مضاعفة.
+    branch_ids = list(cycle.results.order_by().values_list("employee__branch_id", flat=True).distinct())
     if not branch_ids or None in branch_ids:
         raise ValidationError("يجب إسناد كل موظفي دورة المرتبات إلى فرع قبل الترحيل.")
+    if len(branch_ids) != len(set(branch_ids)):
+        raise ValidationError("توجد فروع مكررة في ترحيل دورة المرتبات؛ أوقف الترحيل وراجع النتائج.")
+    if cycle.postings.filter(is_current=True, branch_id__in=branch_ids).exists():
+        raise ValidationError("يوجد ترحيل حالي لهذه الدورة في أحد الفروع؛ لا يمكن الترحيل مرتين.")
     posted = []
     for branch_id in branch_ids:
         results = (
@@ -952,9 +958,12 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None):
     cycle = PayrollCycle.objects.select_for_update().select_related("company").get(pk=cycle_id)
     if cycle.status != PayrollCycle.Status.POSTED:
         raise ValidationError("يجب ترحيل استحقاق المرتبات محاسبيًا قبل الصرف.")
-    postings = list(cycle.postings.select_related("branch").order_by("branch__name"))
+    postings = list(cycle.postings.filter(is_current=True).select_related("branch").order_by("branch__name"))
     if not postings or any(item.payment_treasury_transaction_id for item in postings):
         raise ValidationError("لا توجد قيود مرتبات جاهزة للصرف أو تم الصرف من قبل.")
+    posting_branch_ids = [item.branch_id for item in postings]
+    if len(posting_branch_ids) != len(set(posting_branch_ids)):
+        raise ValidationError("يوجد أكثر من ترحيل حالي لنفس الفرع في دورة المرتبات؛ رُفض الصرف حتى لا يتضاعف.")
     try:
         treasury_account = TreasuryAccount.objects.select_for_update().get(pk=treasury_account_id)
     except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
@@ -1043,7 +1052,7 @@ def reverse_payroll_payment(cycle_id, actor=None):
     cycle = PayrollCycle.objects.select_for_update().select_related("company").get(pk=cycle_id)
     if cycle.status != PayrollCycle.Status.PAID:
         raise ValidationError("لا يوجد صرف منشور لعكسه في هذه الدورة.")
-    postings = list(cycle.postings.select_related("branch").order_by("branch__name"))
+    postings = list(cycle.postings.filter(is_current=True).select_related("branch").order_by("branch__name"))
     if not postings or any(not item.payment_treasury_transaction_id for item in postings):
         raise ValidationError("مستندات الصرف غير مكتملة لكل الفروع.")
     accounts = _payroll_accounts(cycle.company)
@@ -1119,7 +1128,7 @@ def reverse_payroll_posting(cycle_id, actor=None):
     cycle = PayrollCycle.objects.select_for_update().select_related("company").get(pk=cycle_id)
     if cycle.status != PayrollCycle.Status.POSTED:
         raise ValidationError("لا يوجد ترحيل منشور لعكسه في هذه الدورة.")
-    postings = list(cycle.postings.select_related("journal_entry"))
+    postings = list(cycle.postings.filter(is_current=True).select_related("journal_entry"))
     if not postings:
         raise ValidationError("لا توجد قيود ترحيل لهذه الدورة.")
     reversed_items = []
@@ -1128,6 +1137,8 @@ def reverse_payroll_posting(cycle_id, actor=None):
         if entry.status != JournalEntry.Status.POSTED:
             continue
         reversal = reverse_journal(entry, created_by=actor)
+        posting.is_current = False
+        posting.save(update_fields=("is_current",))
         reversed_items.append(
             {
                 "branch_id": posting.branch_id,
@@ -1430,7 +1441,7 @@ def change_employee_salary(employee, new_salary, effective_date, change_type, re
 
 
 @transaction.atomic
-def disburse_loan(loan, treasury_account, actor=None):
+def disburse_loan(loan, treasury_account, actor=None, confirm_negative_treasury=None):
     """صرف سلفة من الخزينة: مدين 1150 / دائن الخزينة + إنشاء الأقساط."""
     if loan.disbursement_transaction_id:
         raise ValidationError("تم صرف هذه السلفة من قبل.")
@@ -1445,6 +1456,7 @@ def disburse_loan(loan, treasury_account, actor=None):
         description=f"صرف سلفة {loan.reference} — {loan.employee.full_name_ar}",
         counterpart_account=receivable,
         created_by=actor,
+        confirm_negative_treasury=confirm_negative_treasury,
     )
     loan.disbursement_transaction = txn
     loan.disbursed_at = timezone.now()
@@ -2375,7 +2387,7 @@ def settle_trip_difference(trip_id, treasury_account, actor=None):
             treasury_account=treasury_account,
             kind=TreasuryTransaction.Kind.PAYMENT,
             amount=difference,
-            transaction_date=timezone.now().date(),
+            transaction_date=trip.end_date,
             description=f"صرف فرق مهمة {trip.destination} — {trip.employee.full_name_ar}",
             counterpart_account=payable,
             created_by=actor,
@@ -2387,7 +2399,7 @@ def settle_trip_difference(trip_id, treasury_account, actor=None):
             treasury_account=treasury_account,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=-difference,
-            transaction_date=timezone.now().date(),
+            transaction_date=trip.end_date,
             description=f"رد باقي سلفة مهمة {trip.destination} — {trip.employee.full_name_ar}",
             counterpart_account=custody,
             created_by=actor,
@@ -2439,7 +2451,7 @@ def reverse_business_trip(trip_id, actor=None):
             treasury_account=trip.advance_transaction.treasury_account,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=trip.advance_transaction.amount,
-            transaction_date=timezone.now().date(),
+            transaction_date=trip.advance_transaction.transaction_date,
             description=f"عكس سلفة مهمة {trip.destination} — {trip.employee.full_name_ar}",
             counterpart_account=custody,
             created_by=actor,

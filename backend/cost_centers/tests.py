@@ -55,6 +55,7 @@ class CostCenterTests(TestCase):
                 },
                 {"account": get_account(self.company, "1000"), "debit": Decimal("0"), "credit": Decimal("100")},
             ],
+            confirm_negative_treasury=True,
         )
         line = JournalLine.objects.get(entry=entry, account__code="6000")
         self.assertEqual(line.cost_center, center)
@@ -70,6 +71,7 @@ class CostCenterTests(TestCase):
                 "company": self.company.id,
                 "entry_date": "2026-12-04",
                 "description": "مصروف",
+                "confirm_negative_treasury": True,
                 "lines": [
                     {
                         "account": get_account(self.company, "6000").id,

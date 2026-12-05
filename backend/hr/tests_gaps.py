@@ -146,7 +146,7 @@ class EndOfServiceSettlementTests(HrTestBase):
             installment_amount=Decimal("1000"),
             outstanding_balance=Decimal("6000"),
         )
-        disburse_loan(loan, self.cash, actor=self.user)
+        disburse_loan(loan, self.cash, actor=self.user, confirm_negative_treasury=True)
         resp = self.client.post(
             "/api/hr/eos-settlements/",
             {"employee": emp.pk, "termination_date": "2027-01-01", "reason": "resignation", "unused_leave_days": "10"},
@@ -181,7 +181,7 @@ class EndOfServiceSettlementTests(HrTestBase):
         self.assertEqual(loan.outstanding_balance, Decimal("0.00"))
         resp = self.client.post(
             f"/api/hr/eos-settlements/{settlement_id}/pay/",
-            {"treasury_account": self.cash.pk},
+            {"treasury_account": self.cash.pk, "confirm_negative_treasury": True},
             format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)

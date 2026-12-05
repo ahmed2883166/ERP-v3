@@ -48,7 +48,7 @@ class SetupFlowTests(TestCase):
         # + 1 حساب الحزمة ب (التجارة والمخزون): 1210 بضاعة مسلّمة لم تُفوتر
         # + 3 حسابات وساطة النقل: 1170 عهد سائقين، 1180 دفعات/مطالبات أصحاب عربيات،
         #   2320 تأمين وادخار أصحاب العربيات المحتجَز)
-        self.assertEqual(ChartOfAccount.objects.filter(company=company).count(), 46)
+        self.assertEqual(ChartOfAccount.objects.filter(company=company).count(), 47)
 
         # موديولات النواة مفعّلة
         core_codes = set(Module.objects.filter(is_core=True).values_list("code", flat=True))

@@ -67,6 +67,7 @@ class PurchasePaymentStatusTests(TestCase):
             payment_date=datetime.date.today(),
             amount=Decimal(amount),
             user=self.user,
+            confirm_negative_treasury=True,
         )
 
     def _status(self, invoice_id):

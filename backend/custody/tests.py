@@ -156,7 +156,8 @@ class CustodyIssueTests(CustodyTestBase):
             },
             format="json",
         )
-        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(resp.status_code, 409, resp.content)
+        self.assertEqual(resp.data["code"], "negative_treasury_confirmation_required")
 
     def test_reverse_issue_restores(self):
         data = self._issue(amount="5000")

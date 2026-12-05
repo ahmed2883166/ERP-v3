@@ -291,6 +291,29 @@ class ExecutionAndInvoiceTests(ServicesBase):
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertNotEqual(resp.data["id"], invoice_id)
 
+    def test_material_issue_uses_actual_date_not_closed_scheduled_month(self):
+        from core.models import Period
+
+        product = self.make_product(sku="PART-DATE")
+        scheduled = datetime.date(self.today.year, 5, 15)
+        order = self.make_order(scheduled_date=str(scheduled))
+        material = self.add_material(order["id"], product, quantity="1")
+        for action in ("assign", "start"):
+            payload = {"technician": self.technician.pk} if action == "assign" else {}
+            resp = self.client.post(f"/api/services/orders/{order['id']}/{action}/", payload, format="json")
+            self.assertEqual(resp.status_code, 200, resp.content)
+        Period.objects.filter(
+            fiscal_year__company=self.company, start_date__lte=scheduled, end_date__gte=scheduled
+        ).update(is_closed=True)
+        resp = self.client.post(
+            f"/api/services/orders/{order['id']}/consume-materials/",
+            {"issue_date": str(self.today)},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        journal = JournalEntry.objects.get(source_type="service_material_issue", source_id=str(material["id"]))
+        self.assertEqual(journal.entry_date, self.today)
+
 
 class SubscriptionTests(ServicesBase):
     def test_monthly_cycle_includes_materials_and_is_idempotent(self):
@@ -334,6 +357,28 @@ class SubscriptionTests(ServicesBase):
         self.assertEqual(resp.data["id"], cycle["id"])
         self.assertEqual(ServiceBillingCycle.objects.filter(contract_id=contract["id"]).count(), 1)
         self.assertEqual(SalesInvoice.objects.filter(customer=self.customer).count(), 1)
+
+    def test_monthly_cycle_invoices_hourly_labor(self):
+        contract = self.make_contract(
+            title="اشتراك مع أجرة ساعات",
+            billing_mode="MONTHLY",
+            price="3000",
+            hourly_rate="100",
+            start_date=str(self.today.replace(day=1)),
+            billing_day=1,
+        )
+        self.activate_contract(contract["id"])
+        order = self.make_order(contract=contract["id"], customer=None, branch=None, amount="0", hourly_rate="0")
+        self.run_order_to_done(order["id"], actual_hours="2")
+        resp = self.client.post(
+            f"/api/services/contracts/{contract['id']}/generate-cycle/",
+            {"period": str(self.today)},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data["invoice_total"], "3200.00")
+        order_obj = ServiceOrder.objects.get(pk=order["id"])
+        self.assertEqual(order_obj.billed_amount, Decimal("200.00"))
 
     def test_partial_month_proration_due_catchup_and_command(self):
         partial = self.make_contract(

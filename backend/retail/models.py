@@ -921,6 +921,9 @@ class CustomerReceipt(models.Model):
     number = models.CharField("رقم الإيصال", max_length=32)
     receipt_date = models.DateField("التاريخ")
     amount = models.DecimalField("المبلغ", **MONEY)
+    # جزء المستحق الأصلي بالأساسي الذي أُقفل فعلًا (يختلف عن النقد
+    # المحصّل عند سداد فاتورة أجنبية بفرق عملة محقق). فارغ = amount.
+    settled_base = models.DecimalField("المسدد من المستحق الأصلي", null=True, blank=True, **MONEY)
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -1624,6 +1627,8 @@ class ReceiptAllocation(models.Model):
         related_name="receipt_allocations",
     )
     amount = models.DecimalField("المبلغ المخصص", **MONEY)
+    amount_fc = models.DecimalField("المبلغ الأجنبي المسدد", null=True, blank=True, **MONEY)
+    settled_base = models.DecimalField("المسدد من المستحق الأصلي", null=True, blank=True, **MONEY)
 
     class Meta:
         verbose_name = "تخصيص إيصال"

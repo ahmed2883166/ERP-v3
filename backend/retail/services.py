@@ -152,7 +152,10 @@ def customer_outstanding(company, customer) -> Decimal:
         Decimal("0"),
     )
     total -= sum(
-        (r.amount for r in CustomerReceipt.objects.filter(company=company, customer=customer)),
+        (
+            (r.settled_base if r.settled_base is not None else r.amount)
+            for r in CustomerReceipt.objects.filter(company=company, customer=customer)
+        ),
         Decimal("0"),
     )
     total -= sum(
@@ -245,11 +248,14 @@ def sales_invoice_payment_map(company, invoices):
         }
         # التخصيصات المخزَّنة (سداد فواتير محددة) — تُحسب كما هي،
         # ولا تدخل في تجمع FIFO.
+        from django.db.models import F
+        from django.db.models.functions import Coalesce
+
         stored = {
             row["invoice_id"]: row["total"] or Decimal("0")
             for row in ReceiptAllocation.objects.filter(invoice_id__in=posted_ids)
             .values("invoice_id")
-            .annotate(total=Sum("amount"))
+            .annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
         }
         # مجمع الإيصالات (بلا ربط بفاتورة) — يُخصَّص FIFO.
         # الإيصالات ذات التخصيصات المخزَّنة مستثناة من التجمع (مجموع
@@ -262,7 +268,7 @@ def sales_invoice_payment_map(company, invoices):
         )
         pool = sum(
             (
-                r.amount
+                (r.settled_base if r.settled_base is not None else r.amount)
                 for r in CustomerReceipt.objects.filter(
                     company=company,
                     customer_id=customer_id,
@@ -772,6 +778,10 @@ def post_sales_invoice(
         label=invoice.number,
         details={"total": str(invoice.total)},
     )
+    # بوالص النقل: إثبات التكلفة المؤجلة في شهر الفوترة نفسه.
+    from logistics.services import recognize_waybill_costs_for_invoice
+
+    recognize_waybill_costs_for_invoice(invoice, actor=created_by)
     if invoice.sales_order_id:
         _refresh_order_status(invoice.sales_order)
     return invoice
@@ -848,6 +858,9 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInv
                     company=invoice.company, branch=invoice.branch, product=line.product, serial_numbers=numbers
                 )
     reverse_journal(invoice.journal_entry, created_by=created_by)
+    from logistics.services import reverse_waybill_costs_for_invoice
+
+    reverse_waybill_costs_for_invoice(invoice, actor=created_by)
     # إعادة أرصدة الخزينة كما كانت قبل الترحيل.
     if invoice.payment_method != SalesInvoice.PaymentMethod.CREDIT:
         from treasury.models import TreasuryAccount
@@ -1344,17 +1357,27 @@ def invoice_remaining_for_allocation(company, invoice) -> Decimal:
         sales_invoice=invoice,
     ).aggregate(total=Sum("total"))["total"] or Decimal("0")
     direct = SalesPayment.objects.filter(invoice=invoice).aggregate(total=Sum("amount"))["total"] or Decimal("0")
-    stored = ReceiptAllocation.objects.filter(invoice=invoice).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    from django.db.models import F
+    from django.db.models.functions import Coalesce
+
+    stored = ReceiptAllocation.objects.filter(invoice=invoice).aggregate(
+        total=Sum(Coalesce(F("settled_base"), F("amount")))
+    )["total"] or Decimal("0")
     return (owed - returns - direct - stored).quantize(CENT)
 
 
-def _validate_allocations(company, customer, allocations, amount):
-    """تحقق من قائمة تخصيصات إيصال: [(invoice_id, amount)].
+def _validate_allocations(company, customer, allocations, amount, receipt_date=None):
+    """تحقق من قائمة تخصيصات إيصال.
 
-    - كل فاتورة مرحّلة ولنفس العميل، والمبلغ > 0 ولا يتجاوز متبقيها.
+    - كل فاتورة مرحّلة ولنفس العميل، والمبلغ > 0 ولا يتجاوز متبقيها
+      (لفاتورة أجنبية: المبلغ الأجنبي المسدد لا يتجاوز متبقيها
+      الأجنبي، والنقد قد يتجاوز المتبقي الأصلي بفرق عملة محقق).
     - مجموع التخصيصات يساوي مبلغ الإيصال تمامًا (بلا جزء بلا تخصيص).
-    يعيد [(invoice, amount)] بعد التحقق.
+    يعيد [(invoice, amount, fx)] — fx فرق عملة محقق أو None (فاتورة
+    أساسية، أو أجنبية بلا سعر صرف في تاريخ التحصيل وبلا amount_fc).
     """
+    from currency.services import settled_invoice_fx
+
     allocations = list(allocations or [])
     if not allocations:
         return []
@@ -1376,10 +1399,19 @@ def _validate_allocations(company, customer, allocations, amount):
         if invoice.customer_id != customer.pk:
             raise ValueError(f"الفاتورة {invoice.number} لا تخص العميل {customer.name}.")
         remaining = invoice_remaining_for_allocation(company, invoice)
-        if alloc_amount > remaining:
+        fx = settled_invoice_fx(
+            company,
+            kind="SALES",
+            invoice=invoice,
+            cash_amount=alloc_amount,
+            settlement_date=receipt_date,
+            remaining_base_original=remaining,
+            amount_fc=item.get("amount_fc"),
+        )
+        if fx is None and alloc_amount > remaining:
             raise ValueError(f"تخصيص {alloc_amount} على الفاتورة {invoice.number} يتجاوز متبقيها ({remaining}).")
         total += alloc_amount
-        checked.append((invoice, alloc_amount))
+        checked.append((invoice, alloc_amount, fx))
     if total != Decimal(str(amount)):
         raise ValueError(f"مجموع التخصيصات ({total}) يجب أن يساوي مبلغ الإيصال ({amount}).")
     return checked
@@ -1397,33 +1429,71 @@ def create_customer_receipt(
     notes="",
     allocations=None,
     created_by=None,
+    confirm_negative_treasury=None,
 ) -> CustomerReceipt:
     """إيصال تحصيل: قبض خزينة مقابل ذمم العميل (حساب 1100).
 
     يُرفض التحصيل الزائد عن المستحق. allocations اختياري:
-    [{invoice, amount}] — تخصيص مخزَّن على فواتير محددة (مجموعه
-    يساوي مبلغ الإيصال)؛ بدونه يبقى الإيصال على مستوى العميل
-    ويُوزَّع FIFO للعرض فقط كما كان.
+    [{invoice, amount, amount_fc?}] — تخصيص مخزَّن على فواتير محددة
+    (مجموعه يساوي مبلغ الإيصال)؛ بدونه يبقى الإيصال على مستوى
+    العميل ويُوزَّع FIFO للعرض فقط كما كان، وبلا فرق عملة محقق لأن
+    مزيج الفواتير غير محدد حينها.
+
+    فاتورة أجنبية مخصصة: تُقفل الذمة (1100) بقيمتها الدفترية بعد
+    إعادة التقييم، والفرق بين النقد المحصّل والقيمة الدفترية فرق
+    عملة محقق (ربح دائن 4710 / خسارة مدين 5710) في القيد نفسه.
     """
+    from accounting.services import get_or_create_account
     from treasury.services import post_treasury_transaction
 
     amount = Decimal(str(amount))
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
+    receipt_date = receipt_date or datetime.date.today()
+    checked_allocations = _validate_allocations(company, customer, allocations, amount, receipt_date=receipt_date)
+    settled_total = sum(
+        (fx["settled_original_base"] if fx else alloc for _inv, alloc, fx in checked_allocations),
+        Decimal("0"),
+    )
     outstanding = customer_outstanding(company, customer)
-    if amount > outstanding:
+    guard_amount = settled_total if checked_allocations else amount
+    if guard_amount > outstanding:
         raise ValueError(f"المبلغ ({amount}) أكبر من المستحق على العميل ({outstanding}).")
-    checked_allocations = _validate_allocations(company, customer, allocations, amount)
+    counterpart_lines = None
+    if any(fx for _inv, _alloc, fx in checked_allocations):
+        carrying_total = sum(
+            (fx["carrying_settled"] if fx else alloc for _inv, alloc, fx in checked_allocations),
+            Decimal("0"),
+        )
+        gains = sum(
+            (fx["realized_signed"] for _inv, _alloc, fx in checked_allocations if fx and fx["realized_signed"] > 0),
+            Decimal("0"),
+        )
+        losses = sum(
+            (-fx["realized_signed"] for _inv, _alloc, fx in checked_allocations if fx and fx["realized_signed"] < 0),
+            Decimal("0"),
+        )
+        counterpart_lines = [{"account": get_account(company, "1100"), "debit": Decimal("0"), "credit": carrying_total}]
+        if gains > 0:
+            counterpart_lines.append(
+                {"account": get_or_create_account(company, "4710"), "debit": Decimal("0"), "credit": gains}
+            )
+        if losses > 0:
+            counterpart_lines.append(
+                {"account": get_or_create_account(company, "5710"), "debit": losses, "credit": Decimal("0")}
+            )
     number = _next_number(company, "receipt_counter", "RCPT")
     txn = post_treasury_transaction(
         company=company,
         treasury_account=treasury_account,
         kind="RECEIPT",
         amount=amount,
-        transaction_date=receipt_date or datetime.date.today(),
+        transaction_date=receipt_date,
         description=f"تحصيل من العميل {customer.name} — {number}",
         counterpart_account=get_account(company, "1100"),
+        counterpart_lines=counterpart_lines,
         created_by=created_by,
+        confirm_negative_treasury=confirm_negative_treasury,
     )
     receipt = CustomerReceipt.objects.create(
         company=company,
@@ -1432,13 +1502,20 @@ def create_customer_receipt(
         treasury_account=treasury_account,
         treasury_transaction=txn,
         number=number,
-        receipt_date=receipt_date or datetime.date.today(),
+        receipt_date=receipt_date,
         amount=amount,
+        settled_base=settled_total if checked_allocations else None,
         notes=notes,
         created_by=created_by,
     )
-    for invoice, alloc_amount in checked_allocations:
-        ReceiptAllocation.objects.create(receipt=receipt, invoice=invoice, amount=alloc_amount)
+    for invoice, alloc_amount, fx in checked_allocations:
+        ReceiptAllocation.objects.create(
+            receipt=receipt,
+            invoice=invoice,
+            amount=alloc_amount,
+            amount_fc=fx["fc_settled"] if fx else None,
+            settled_base=fx["settled_original_base"] if fx else None,
+        )
     return receipt
 
 

@@ -13,9 +13,14 @@
 التسوية + الربح، بلا ازدواج.
 
 القيود:
-- تسليم البوليصة: مدين 6100 مصروفات نقل / دائن 2000 مستحق صاحب العربية
-  بإجمالي مستحقه قبل خصومات التسوية.
-- فاتورة الشركة عبر retail: مدين 1100 / دائن 4000 (+ ضريبة 2100 إن وجدت).
+- تسليم البوليصة: مدين 1220 تكلفة نقل مؤجلة / دائن 2000 مستحق صاحب
+  العربية بإجمالي مستحقه قبل خصومات التسوية، فلا تظهر خسارة وهمية
+  في شهر التسليم قبل فوترة الشركة.
+- إضافات على صاحب العربية دفعناها نحن: مدين 6100 / دائن 2120 عند
+  التسليم (مصروف مستحق)، وعند التسوية يُخصم الاسترداد من 6100 لا
+  يُسجل إيرادًا في 4200.
+- ترحيل فاتورة الشركة عبر retail: مدين 1100 / دائن 4000 (+ ضريبة
+  2100 إن وجدت)، ومعه مدين 6100 / دائن 1220 مرة واحدة لكل بوليصة.
 - التسوية: مدين 2000 مقابل تأمين/ادخار 2320 (التزام)، عهد سائقين 1170،
   دفعات مقدمة 1180، مطالبات لصالح الشركة 2120 أو تعويض لنا 4200،
   وصافي نقدي من الخزينة مقابل 2000.
@@ -237,25 +242,120 @@ def transition_waybill(waybill_id, target, *, actor=None, delivery_date=None):
     if target == Waybill.Status.DELIVERED:
         waybill.delivery_date = delivery_date or waybill.delivery_date or datetime.date.today()
         waybill.delivered_at = timezone.now()
-        if amounts["owner_gross"] > 0 and waybill.owner_journal_id is None:
-            waybill.owner_journal = post_journal(
-                company=waybill.company,
-                entry_date=waybill.delivery_date,
-                description=(
-                    f"مستحق صاحب العربية {waybill.owner.name} — بوليصة {waybill.number} لشركة {waybill.shipper.name}"
+        if waybill.owner_journal_id is None:
+            owner_extras_paid_by_us = sum(
+                (
+                    money(charge.amount)
+                    for charge in waybill.extra_charges.all()
+                    if charge.bearer == WaybillExtraCharge.Bearer.OWNER and charge.paid_by == "USER"
                 ),
-                lines=[
-                    {"account": get_or_create_account(waybill.company, "6100"), "debit": amounts["owner_gross"]},
-                    {"account": get_or_create_account(waybill.company, "2000"), "credit": amounts["owner_gross"]},
-                ],
-                source_type="waybill_owner_entitlement",
-                source_id=str(waybill.pk),
-                created_by=actor,
+                ZERO,
             )
+            journal_lines = []
+            if amounts["owner_gross"] > 0:
+                journal_lines.extend(
+                    [
+                        {
+                            "account": get_or_create_account(waybill.company, "1220"),
+                            "debit": amounts["owner_gross"],
+                        },
+                        {
+                            "account": get_or_create_account(waybill.company, "2000"),
+                            "credit": amounts["owner_gross"],
+                        },
+                    ]
+                )
+            if owner_extras_paid_by_us > 0:
+                journal_lines.extend(
+                    [
+                        {
+                            "account": get_or_create_account(waybill.company, "6100"),
+                            "debit": owner_extras_paid_by_us,
+                        },
+                        {
+                            "account": get_or_create_account(waybill.company, "2120"),
+                            "credit": owner_extras_paid_by_us,
+                        },
+                    ]
+                )
+            if journal_lines:
+                waybill.owner_journal = post_journal(
+                    company=waybill.company,
+                    entry_date=waybill.delivery_date,
+                    description=(
+                        f"مستحق صاحب العربية {waybill.owner.name} — بوليصة {waybill.number} "
+                        f"لشركة {waybill.shipper.name}"
+                    ),
+                    lines=journal_lines,
+                    source_type="waybill_owner_entitlement",
+                    source_id=str(waybill.pk),
+                    created_by=actor,
+                )
     waybill.status = target
     waybill.save()
     _log(actor, waybill.company, "update", "waybill", waybill, waybill.number, {"status": target})
     return waybill
+
+
+def _deferred_waybill_cost(waybill) -> Decimal:
+    """المبلغ المؤجل فعلًا في 1220 بقيد التسليم؛ صفر للبوالص القديمة."""
+    if not waybill.owner_journal_id:
+        return ZERO
+    total = ZERO
+    for line in waybill.owner_journal.lines.select_related("account").all():
+        if line.account.code == "1220":
+            total += money(line.debit - line.credit)
+    return money(total)
+
+
+@transaction.atomic
+def recognize_waybill_costs_for_invoice(invoice, *, actor=None):
+    """إثبات تكلفة البوالص المؤجلة عند ترحيل فاتورة الشركة مرة واحدة."""
+    waybills = list(
+        Waybill.objects.select_for_update(of=("self",))
+        .select_related("company", "owner", "shipper", "owner_journal", "cost_recognition_journal")
+        .filter(company=invoice.company, sales_invoice=invoice)
+        .order_by("id")
+    )
+    for waybill in waybills:
+        if waybill.cost_recognition_journal_id and waybill.cost_recognition_journal.status == "POSTED":
+            continue
+        deferred = _deferred_waybill_cost(waybill)
+        if deferred <= 0:
+            continue
+        waybill.cost_recognition_journal = post_journal(
+            company=waybill.company,
+            entry_date=invoice.invoice_date,
+            description=f"إثبات تكلفة نقل بوليصة {waybill.number} عند فوترة {waybill.shipper.name}",
+            lines=[
+                {"account": get_or_create_account(waybill.company, "6100"), "debit": deferred},
+                {"account": get_or_create_account(waybill.company, "1220"), "credit": deferred},
+            ],
+            source_type="waybill_cost_recognition",
+            source_id=str(waybill.pk),
+            created_by=actor,
+        )
+        waybill.save(update_fields=["cost_recognition_journal", "updated_at"])
+    return waybills
+
+
+@transaction.atomic
+def reverse_waybill_costs_for_invoice(invoice, *, actor=None):
+    """عكس إثبات التكلفة عند عكس فاتورة الشركة، بتاريخ الإثبات الأصلي."""
+    waybills = list(
+        Waybill.objects.select_for_update(of=("self",))
+        .select_related("cost_recognition_journal")
+        .filter(company=invoice.company, sales_invoice=invoice)
+        .order_by("id")
+    )
+    for waybill in waybills:
+        journal = waybill.cost_recognition_journal
+        if journal is not None and journal.status == "POSTED":
+            reverse_journal(journal, created_by=actor, entry_date=journal.entry_date)
+        if waybill.cost_recognition_journal_id:
+            waybill.cost_recognition_journal = None
+            waybill.save(update_fields=["cost_recognition_journal", "updated_at"])
+    return waybills
 
 
 def _transport_product(company) -> Product:
@@ -577,7 +677,7 @@ def create_owner_settlement(
     if len(waybills) != len(ids):
         raise ValueError("إحدى البوالص غير موجودة لصاحب العربية هذا.")
     lines_data = []
-    gross = withholding = owner_extras = commission = ZERO
+    gross = withholding = owner_extras = owner_extras_paid_by_us = commission = ZERO
     for waybill in waybills:
         if waybill.branch_id != (branch.pk if branch else None):
             raise ValueError("كل بوالص التسوية يجب أن تكون من نفس الفرع.")
@@ -587,6 +687,14 @@ def create_owner_settlement(
         gross += amounts["owner_gross"]
         withholding += money(waybill.withholding_amount)
         owner_extras += amounts["extras"]["OWNER"]
+        owner_extras_paid_by_us += sum(
+            (
+                money(charge.amount)
+                for charge in waybill.extra_charges.all()
+                if charge.bearer == WaybillExtraCharge.Bearer.OWNER and charge.paid_by == "USER"
+            ),
+            ZERO,
+        )
         commission += money(waybill.commission_amount)
         lines_data.append((waybill, amounts))
     claims = _allocation_items(claim_items, OwnerClaim, company, owner)
@@ -658,9 +766,12 @@ def create_owner_settlement(
         journal_lines.append({"account": get_or_create_account(company, "2000"), "debit": debit_2000})
         if withholding > 0:
             journal_lines.append({"account": get_or_create_account(company, "2320"), "credit": withholding})
-        if owner_extras > 0:
-            # مصروف تحمله صاحب العربية وكنا دفعناه/استحققناه عنه: تعويض لنا.
-            journal_lines.append({"account": get_or_create_account(company, "4200"), "credit": owner_extras})
+        if owner_extras_paid_by_us > 0:
+            # الاسترداد يخفض المصروف المسجل عند الدفع/الاستحقاق، لا إيراد وهمي.
+            journal_lines.append({"account": get_or_create_account(company, "6100"), "credit": owner_extras_paid_by_us})
+        other_owner_extras = money(owner_extras - owner_extras_paid_by_us)
+        if other_owner_extras > 0:
+            journal_lines.append({"account": get_or_create_account(company, "4200"), "credit": other_owner_extras})
         # تجميع المطالبات حسب وجهتها حتى لا تتكرر سطور الحساب نفسه بلا داع.
         claim_by_destination = {}
         for claim, amount in applied["claims"]:
@@ -745,11 +856,24 @@ def reverse_owner_settlement(settlement_id, *, actor=None):
     )
     if settlement.status != OwnerSettlement.Status.POSTED:
         raise ValueError("التسوية ليست مرحّلة.")
+    if settlement.withholding_total > 0:
+        remaining_insurance = money(
+            insurance_balance(settlement.owner, settlement.company) - settlement.withholding_total
+        )
+        if remaining_insurance < 0:
+            raise ValueError(
+                "لا يمكن عكس هذه التسوية لأن تأمين/ادخار صاحب العربية المحتجَز فيها "
+                "استُخدم لاحقًا في صرف أو مطالبة؛ اعكس الصرف/المطالبة أولًا حتى لا يصبح رصيد 2320 مدينًا."
+            )
     if settlement.treasury_transaction_id and settlement.treasury_transaction.journal_entry_id:
-        reverse_journal(settlement.treasury_transaction.journal_entry, created_by=actor)
+        reverse_journal(
+            settlement.treasury_transaction.journal_entry,
+            created_by=actor,
+            entry_date=settlement.settlement_date,
+        )
         _restore_treasury_balance(settlement.treasury_account, settlement.net_paid)
     if settlement.journal_entry_id:
-        reverse_journal(settlement.journal_entry, created_by=actor)
+        reverse_journal(settlement.journal_entry, created_by=actor, entry_date=settlement.settlement_date)
     for deduction in settlement.deductions.all():
         if deduction.claim_id:
             claim = deduction.claim
@@ -825,7 +949,7 @@ def reverse_insurance_release(release_id, *, actor=None):
     if release.status != InsuranceRelease.Status.POSTED:
         raise ValueError("صرف التأمين/الادخار ليس مرحّلًا.")
     if release.treasury_transaction_id and release.treasury_transaction.journal_entry_id:
-        reverse_journal(release.treasury_transaction.journal_entry, created_by=actor)
+        reverse_journal(release.treasury_transaction.journal_entry, created_by=actor, entry_date=release.release_date)
         _restore_treasury_balance(release.treasury_account, release.amount)
     release.status = InsuranceRelease.Status.REVERSED
     release.save(update_fields=["status", "updated_at"])

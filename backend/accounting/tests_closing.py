@@ -51,6 +51,8 @@ def _pl_journal(company, entry_date, revenue, expense):
                 {"account": "6000", "debit": Decimal(expense)},
                 {"account": "1000", "credit": Decimal(expense)},
             ],
+            # مصروف أكبر من النقدية في اختبار الخسارة — تأكيد صريح.
+            confirm_negative_treasury=True,
         )
 
 

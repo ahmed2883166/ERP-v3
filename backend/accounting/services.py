@@ -8,12 +8,12 @@ from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
-from django.utils import timezone
 
 from core.models import Company, Currency, Period
 
 from audit.services import log_action
 from core.cache_utils import bump_company_cache_version
+from core.confirmations import negative_treasury_confirmed
 from cost_centers.models import CostCenter
 
 from .models import ChartOfAccount, JournalEntry, JournalLine
@@ -35,6 +35,34 @@ def _to_cents(value: Decimal) -> Decimal:
 # الحالة REVERSED علامة حالة وعرض فقط، وليست استبعادًا من المجاميع —
 # استبعاد الأصل مع احتساب قيد العكس كان يقلب أثره سالبًا مضاعفًا (−2×).
 EFFECTIVE_STATUSES = (JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED)
+
+
+class NegativeTreasuryConfirmationRequired(Exception):
+    """تحذير: الترحيل يُنزل رصيد خزينة تحت الصفر ويحتاج تأكيدًا صريحًا.
+
+    ليس ValueError عمدًا: كثير من الواجهات تلتقط ValueError وتحوّله
+    إلى رد 400 نصي، فيضيع كود التحذير المنظم. هذا الاستثناء يصل إلى
+    معالج الاستثناءات الموحد فيُرجع 409 بكود
+    ``negative_treasury_confirmation_required`` وقائمة الحسابات
+    المتأثرة وأرصدتها قبل الترحيل وبعده، فتطلب الواجهة تأكيد
+    المستخدم وتعيد الطلب نفسه مع علم التأكيد. بلا تأكيد لا يُرحَّل
+    شيء (الاستثناء داخل معاملة ذرية فيتراجع كل شيء).
+    """
+
+    code = "negative_treasury_confirmation_required"
+
+    def __init__(self, warnings):
+        self.warnings = warnings
+        parts = [
+            f"حساب «{w['account_name']}» ({w['account_code']}) رصيده "
+            f"{w['current_balance']} وسيصبح {w['resulting_balance']}"
+            for w in warnings
+        ]
+        super().__init__("تحذير: هذا الترحيل سيُنزل رصيد الخزينة تحت الصفر — " + "؛ ".join(parts) + ". هل أنت متأكد؟")
+
+    def __reduce__(self):
+        # قابلية التسلسل (مشغّل اختبارات متوازٍ/عمليات فرعية).
+        return (self.__class__, (self.warnings,))
 
 
 def effective_journal_lines(company=None):
@@ -100,6 +128,7 @@ DEFAULT_CHART = [
     # وتأمين/ادخار محتجَز مستحق لصاحب العربية (التزام لا إيراد).
     ("1170", "عهد السائقين", ChartOfAccount.Kind.ASSET),
     ("1180", "دفعات ومطالبات أصحاب العربيات", ChartOfAccount.Kind.ASSET),
+    ("1220", "تكلفة نقل مؤجلة — بوالص مسلمة لم تُفوتر", ChartOfAccount.Kind.ASSET),
     ("2320", "تأمين وادخار أصحاب العربيات المحتجَز", ChartOfAccount.Kind.LIABILITY),
 ]
 
@@ -126,6 +155,8 @@ def get_account(company: Company, code: str) -> ChartOfAccount:
 
 # أسماء الحسابات التي قد تُنشأ عند الحاجة (لشركات أُنشئت قبل إضافتها للدليل).
 _KNOWN_ACCOUNTS = {
+    "1020": ("صندوق النثريات", ChartOfAccount.Kind.ASSET),
+    "2020": ("بضاعة مستلمة لم تُفوتر", ChartOfAccount.Kind.LIABILITY),
     "5100": ("فروقات التكلفة المعيارية", ChartOfAccount.Kind.EXPENSE),
     "5200": ("فروقات جرد المخزون", ChartOfAccount.Kind.EXPENSE),
     "1150": ("سلف الموظفين", ChartOfAccount.Kind.ASSET),
@@ -156,6 +187,7 @@ _KNOWN_ACCOUNTS = {
     "1210": ("بضاعة مسلّمة لم تُفوتر", ChartOfAccount.Kind.ASSET),
     "1170": ("عهد السائقين", ChartOfAccount.Kind.ASSET),
     "1180": ("دفعات ومطالبات أصحاب العربيات", ChartOfAccount.Kind.ASSET),
+    "1220": ("تكلفة نقل مؤجلة — بوالص مسلمة لم تُفوتر", ChartOfAccount.Kind.ASSET),
     "2320": ("تأمين وادخار أصحاب العربيات المحتجَز", ChartOfAccount.Kind.LIABILITY),
 }
 
@@ -205,6 +237,67 @@ def _check_period_open(company: Company, entry_date):
         )
 
 
+# حسابات الخزينة في الدليل: النقدية والبنك افتراضيًا، وأي حساب مربوط
+# بحساب خزينة فعلي (TreasuryAccount) للشركة.
+TREASURY_ACCOUNT_CODES = ("1000", "1010")
+
+
+def _negative_treasury_warnings(company, entry_date, prepared):
+    """حسابات خزينة سيُنزلها هذا القيد تحت الصفر.
+
+    الرصيد محسوب كما في تاريخ القيد (as-of entry_date) من السطور
+    الفعّالة (count both: مرحّلة + معكوسة يلغيها قيد العكس)، لا
+    الرصيد الحالي: قيد بتاريخ قديم صرف قبل قبض لاحق كان سالبًا في
+    وقته فعلًا فيستحق التحذير، وقيد مستقبلي لا يتأثر بقيود بعده.
+    يُحذَّر فقط حين يُنقص القيد الرصيد وينتهي سالبًا؛ قيد يرفع رصيدًا
+    سالبًا أصلًا (قبض) لا يُحذَّر. استعلام تجميع واحد على الحسابات
+    المتأثرة فقط، وفهرس (account, entry) موجود أصلًا.
+    """
+    from django.db.models import Q, Sum
+
+    if isinstance(entry_date, str):
+        entry_date = date.fromisoformat(entry_date)
+    deltas = {}
+    accounts = {}
+    for account, debit, credit, *_rest in prepared:
+        deltas[account.pk] = deltas.get(account.pk, ZERO) + debit - credit
+        accounts[account.pk] = account
+    candidate_ids = [pk for pk, delta in deltas.items() if delta < 0]
+    if not candidate_ids:
+        return []
+    treasury_ids = set(
+        ChartOfAccount.objects.filter(company=company, pk__in=candidate_ids)
+        .filter(Q(code__in=TREASURY_ACCOUNT_CODES) | Q(treasury_accounts__company=company))
+        .order_by()
+        .values_list("pk", flat=True)
+        .distinct()
+    )
+    if not treasury_ids:
+        return []
+    balances = {
+        row["account_id"]: (row["debit"] or ZERO) - (row["credit"] or ZERO)
+        for row in effective_journal_lines(company)
+        .filter(account_id__in=treasury_ids, entry__entry_date__lte=entry_date)
+        .values("account_id")
+        .annotate(debit=Sum("debit"), credit=Sum("credit"))
+    }
+    warnings = []
+    for pk in sorted(treasury_ids, key=lambda p: accounts[p].code):
+        current = balances.get(pk, ZERO)
+        resulting = current + deltas[pk]
+        if resulting < 0:
+            warnings.append(
+                {
+                    "account_code": accounts[pk].code,
+                    "account_name": accounts[pk].name_ar,
+                    "current_balance": current,
+                    "resulting_balance": resulting,
+                    "entry_date": entry_date,
+                }
+            )
+    return warnings
+
+
 @transaction.atomic
 def post_journal(
     *,
@@ -217,6 +310,8 @@ def post_journal(
     created_by=None,
     currency=None,
     exchange_rate=None,
+    confirm_negative_treasury=None,
+    check_negative_treasury=True,
 ) -> JournalEntry:
     """ترحيل قيد متوازن. lines: قائمة dicts فيها account (كائن أو كود) وdebit وcredit
     وcost_center اختياري (كائن أو معرّف أو غائب).
@@ -232,6 +327,14 @@ def post_journal(
     بصمت أبدًا. فرق تقريب التحويل (حتى 5 قروش) يُمتص في أكبر سطر.
 
     يتحقق من: التوازن بالمليم (Decimal)، وأن مجموع المدين > صفر، وأن الفترة مفتوحة.
+
+    رصيد خزينة سالب: إن كان القيد سيُنزل حساب نقدية/بنك (1000/1010
+    أو مربوطًا بحساب خزينة) تحت الصفر كما في تاريخ القيد، يتوقف
+    الترحيل بـ NegativeTreasuryConfirmationRequired ما لم يصل تأكيد
+    صريح (confirm_negative_treasury أو ترويسة الطلب عبر الوسيط).
+    ليس منعًا: كشف البنك والقيد بتاريخ قديم قد يكونان صحيحين، لكن
+    لا يمرّان بصمت، ويُسجَّل المؤكِّد في سجل التدقيق.
+    check_negative_treasury=False للمسارات النظامية الداخلية فقط.
     """
     if not lines:
         raise ValueError("القيد يحتاج سطرًا واحدًا على الأقل.")
@@ -335,6 +438,15 @@ def post_journal(
         else:
             raise ValueError(f"القيد غير متوازن: مدين {total_debit} ≠ دائن {total_credit}.")
 
+    negative_warnings = []
+    if check_negative_treasury:
+        negative_warnings = _negative_treasury_warnings(company, entry_date, prepared)
+        confirmed = (
+            negative_treasury_confirmed() if confirm_negative_treasury is None else bool(confirm_negative_treasury)
+        )
+        if negative_warnings and not confirmed:
+            raise NegativeTreasuryConfirmationRequired(negative_warnings)
+
     locked_company = Company.objects.select_for_update().get(pk=company.pk)
     locked_company.journal_counter += 1
     locked_company.save(update_fields=["journal_counter"])
@@ -376,6 +488,29 @@ def post_journal(
         label=entry.number,
         details={"description": description},
     )
+    if negative_warnings:
+        # تأكيد صريح لترحيل أنزل رصيد خزينة تحت الصفر — من أكّد وكم
+        # أصبح الرصيد، حتى لا يمر السالب بلا أثر تدقيقي.
+        log_action(
+            user=created_by,
+            company=company,
+            action="confirm_negative_treasury",
+            resource_type="journal_entry",
+            object_id=entry.pk,
+            label=entry.number,
+            details={
+                "warnings": [
+                    {
+                        "account_code": w["account_code"],
+                        "account_name": w["account_name"],
+                        "current_balance": str(w["current_balance"]),
+                        "resulting_balance": str(w["resulting_balance"]),
+                        "entry_date": str(w["entry_date"]),
+                    }
+                    for w in negative_warnings
+                ]
+            },
+        )
     # إبطال قراءات الشركة المخزّنة (ميزان المراجعة) — القيد الجديد
     # يغيّر الأرصدة فورًا فلا يصح أن يبقى الميزان القديم دقيقة كاملة.
     bump_company_cache_version(company.pk)
@@ -385,7 +520,9 @@ def post_journal(
 
 
 @transaction.atomic
-def reverse_journal(entry: JournalEntry, *, created_by=None, entry_date=None) -> JournalEntry:
+def reverse_journal(
+    entry: JournalEntry, *, created_by=None, entry_date=None, confirm_negative_treasury=None
+) -> JournalEntry:
     """عكس قيد مرحّل: قيد جديد معكوس + القيد الأصلي يصبح REVERSED.
 
     اتفاق الأرصدة (انظر EFFECTIVE_STATUSES): القيد الأصلي يبقى داخلًا
@@ -394,13 +531,16 @@ def reverse_journal(entry: JournalEntry, *, created_by=None, entry_date=None) ->
     ظاهران ومربوطان عبر reversal_of، والعكس الثاني مرفوض لأن الحالة
     لم تعد POSTED.
 
-    entry_date: تاريخ قيد العكس (اليوم افتراضيًا). إعادة فتح سنة مالية
-    تمرّر تاريخ نهاية السنة حتى يلغي قيد العكس قيد الإقفال داخل السنة
-    نفسها فتعود أرصدة الإيرادات والمصروفات ظاهرة فيها.
+    entry_date: تاريخ قيد العكس؛ الافتراضي تاريخ القيد الأصلي نفسه
+    حتى لا يتشوه شهر لاحق، وتُفحص فترة هذا التاريخ الفعلي لا فترة
+    اليوم. إعادة فتح سنة مالية تمرّر تاريخ نهاية السنة حتى يلغي قيد
+    العكس قيد الإقفال داخل السنة نفسها فتعود أرصدة الإيرادات
+    والمصروفات ظاهرة فيها.
     """
     if entry.status != JournalEntry.Status.POSTED:
         raise ValueError("لا يمكن عكس قيد غير مرحّل.")
-    _check_period_open(entry.company, timezone.now().date())
+    reversal_date = entry_date or entry.entry_date
+    _check_period_open(entry.company, reversal_date)
 
     reversed_lines = [
         {
@@ -420,7 +560,7 @@ def reverse_journal(entry: JournalEntry, *, created_by=None, entry_date=None) ->
     ]
     new_entry = post_journal(
         company=entry.company,
-        entry_date=entry_date or timezone.now().date(),
+        entry_date=reversal_date,
         description=f"عكس قيد {entry.number}: {entry.description}",
         lines=reversed_lines,
         source_type=entry.source_type,
@@ -428,6 +568,7 @@ def reverse_journal(entry: JournalEntry, *, created_by=None, entry_date=None) ->
         created_by=created_by,
         currency=entry.currency,
         exchange_rate=entry.exchange_rate,
+        confirm_negative_treasury=confirm_negative_treasury,
     )
     new_entry.reversal_of = entry
     new_entry.save(update_fields=["reversal_of"])

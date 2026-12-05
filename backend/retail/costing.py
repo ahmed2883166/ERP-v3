@@ -489,7 +489,17 @@ def transfer_stock(
 
 @transaction.atomic
 def remove_receipt_layers(
-    *, company, branch, product, quantity, unit_cost, source_type, source_id, created_by=None, warehouse=None
+    *,
+    company,
+    branch,
+    product,
+    quantity,
+    unit_cost,
+    source_type,
+    source_id,
+    created_by=None,
+    warehouse=None,
+    insufficient_layer_message=None,
 ) -> Decimal:
     """إلغاء استلام: سحب الكمية المستلمة من المخزون.
 
@@ -529,7 +539,10 @@ def remove_receipt_layers(
         )
         remaining_in_layers = sum((l.quantity for l in layers), Decimal("0"))
         if remaining_in_layers < quantity:
-            raise ValueError(f"تم صرف جزء من الكمية المستلمة من {product.name} — لا يمكن إلغاء الاستلام.")
+            raise ValueError(
+                insufficient_layer_message
+                or f"تم صرف جزء من الكمية المستلمة من {product.name} — لا يمكن إلغاء الاستلام."
+            )
         remaining = quantity
         for layer in layers:
             if remaining <= 0:
@@ -546,6 +559,11 @@ def remove_receipt_layers(
             old_qty = stock.quantity
             old_avg = stock.average_cost
             new_qty = old_qty - quantity
+            if total > (old_qty * old_avg).quantize(CENT) + CENT:
+                raise ValueError(
+                    f"قيمة الكمية المسحوبة من {product.name} ({total}) تتجاوز قيمة المخزون "
+                    f"الحالية ({(old_qty * old_avg).quantize(CENT)}) — لا يمكن السحب بتكلفة الاستلام الأصلية."
+                )
             if new_qty > 0 and old_qty > 0:
                 stock.average_cost = ((old_qty * old_avg - total) / new_qty).quantize(COST4)
                 if stock.average_cost < 0:
@@ -559,6 +577,72 @@ def remove_receipt_layers(
         kind=StockMovement.Kind.PURCHASE_RETURN,
         quantity=-quantity,
         unit_cost=(total / quantity).quantize(COST4) if quantity else Decimal("0"),
+        source_type=source_type,
+        source_id=source_id,
+        created_by=created_by,
+        warehouse=resolved,
+    )
+    return total
+
+
+@transaction.atomic
+def restore_receipt_layers(
+    *, company, branch, product, quantity, unit_cost, source_type, source_id, created_by=None, warehouse=None
+) -> Decimal:
+    """عكس إزالة استلام بعينه: الكمية تعود لطبقتها الأصلية (FIFO)
+    أو بتكلفتها الأصلية مع إعادة حساب المتوسط (AVG) — استعادة دقيقة
+    لما أزاله remove_receipt_layers، لا طبقة جديدة بتاريخ اليوم."""
+    quantity = Decimal(str(quantity))
+    unit_cost = Decimal(str(unit_cost))
+    if quantity <= 0:
+        raise ValueError("الكمية يجب أن تكون أكبر من صفر.")
+    method = resolve_cost_method(company, product)
+    if method != "FIFO":
+        restore_stock(
+            company=company,
+            branch=branch,
+            product=product,
+            quantity=quantity,
+            unit_cost=unit_cost,
+            kind=StockMovement.Kind.PURCHASE_RETURN,
+            source_type=source_type,
+            source_id=source_id,
+            created_by=created_by,
+            warehouse=warehouse,
+        )
+        return (quantity * unit_cost).quantize(CENT)
+    resolved = _resolve_warehouse(company, branch, warehouse)
+    stock = _get_stock(company, branch, product, warehouse=resolved)
+    layer = (
+        _layer_filter(company=company, branch=branch, product=product, warehouse=resolved)
+        .select_for_update()
+        .filter(source_type=source_type, source_id=str(source_id))
+        .order_by("created_at", "id")
+        .first()
+    )
+    if layer is None:
+        layer = StockCostLayer.objects.create(
+            company=company,
+            branch=branch,
+            warehouse=resolved,
+            product=product,
+            quantity=Decimal("0"),
+            unit_cost=unit_cost,
+            source_type=source_type,
+            source_id=str(source_id),
+        )
+    layer.quantity += quantity
+    layer.save(update_fields=["quantity"])
+    stock.quantity += quantity
+    stock.save(update_fields=["quantity"])
+    total = (quantity * layer.unit_cost).quantize(CENT)
+    _log_movement(
+        company=company,
+        branch=branch,
+        product=product,
+        kind=StockMovement.Kind.PURCHASE_RETURN,
+        quantity=quantity,
+        unit_cost=layer.unit_cost,
         source_type=source_type,
         source_id=source_id,
         created_by=created_by,

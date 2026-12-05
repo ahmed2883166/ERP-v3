@@ -174,7 +174,7 @@ class ChequeTests(TestCase):
     def test_clear_issued_posts_supplier_payment_journal(self):
         cheque = self._issued("1000")
         bank_before = self.bank.current_balance
-        clear_cheque(cheque, user=self.user)
+        clear_cheque(cheque, user=self.user, confirm_negative_treasury=True)
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.CLEARED)
         lines = list(cheque.journal_entry.lines.all())
@@ -252,7 +252,7 @@ class ChequeTests(TestCase):
 
     def test_bounce_cleared_issued_restores_supplier_and_bank(self):
         cheque = self._issued("1000")
-        clear_cheque(cheque, user=self.user)
+        clear_cheque(cheque, user=self.user, confirm_negative_treasury=True)
         bounce_cheque(cheque, user=self.user)
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.BOUNCED)

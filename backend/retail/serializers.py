@@ -887,7 +887,7 @@ class ReceiptAllocationSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ReceiptAllocation
-        fields = ["id", "receipt", "invoice", "invoice_number", "amount"]
+        fields = ["id", "receipt", "invoice", "invoice_number", "amount", "amount_fc", "settled_base"]
         read_only_fields = ["receipt"]
 
 

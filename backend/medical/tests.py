@@ -424,6 +424,43 @@ class PrescriptionTests(MedicalBase):
         resp = self.client.post(f"/api/medical/prescriptions/{rx['id']}/dispense/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
 
+    def test_dispense_uses_total_stock_across_warehouses(self):
+        from warehouses.models import Warehouse
+
+        visit = self._make_visit()
+        product = Product.objects.create(
+            company=self.company,
+            name="دواء موزع",
+            sku="MED-SPLIT",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
+        )
+        warehouses = [
+            Warehouse.objects.create(
+                company=self.company, branch=self.branch, code="MED-A", name="مخزن أ", is_default=True
+            ),
+            Warehouse.objects.create(company=self.company, branch=self.branch, code="MED-B", name="مخزن ب"),
+        ]
+        for warehouse, cost in zip(warehouses, ("40", "60"), strict=True):
+            receive_stock(
+                company=self.company,
+                branch=self.branch,
+                warehouse=warehouse,
+                product=product,
+                quantity=Decimal("1"),
+                unit_cost=Decimal(cost),
+                source_type="test",
+                source_id=f"split-{warehouse.code}",
+            )
+        rx = self._make_prescription(visit["id"], product, qty="2")
+        dispensed = self._dispense(rx["id"])
+        self.assertEqual(dispensed["status"], "DISPENSED")
+        self.assertEqual(dispensed["lines"][0]["total_cost"], "100.00")
+        self.assertEqual(
+            list(Stock.objects.filter(product=product).order_by("warehouse__code").values_list("quantity", flat=True)),
+            [Decimal("0.000"), Decimal("0.000")],
+        )
+
 
 class LabOrderTests(MedicalBase):
     def test_record_result(self):
@@ -584,6 +621,29 @@ class PaymentTests(MedicalBase):
         )
         self.assertEqual(resp.status_code, 400, resp.content)
 
+    def test_reverse_payment_uses_original_payment_date(self):
+        from medical.models import VisitPayment
+
+        _, posted, _ = self._full_visit()
+        original_date = datetime.date(datetime.date.today().year, 5, 15)
+        resp = self.client.post(
+            f"/api/medical/visit-invoices/{posted['id']}/collect/",
+            {
+                "branch": self.branch.pk,
+                "treasury_account": self.cash.pk,
+                "kind": "PATIENT",
+                "payment_date": str(original_date),
+                "amount": "165",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        resp = self.client.post(f"/api/medical/visit-payments/{resp.data['id']}/reverse/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        payment = VisitPayment.objects.get(pk=resp.data["id"])
+        self.assertEqual(payment.reversal_transaction.transaction_date, original_date)
+        self.assertEqual(payment.reversal_transaction.journal_entry.entry_date, original_date)
+
 
 class InsuranceClaimTests(MedicalBase):
     def _submit(self, invoice_id):
@@ -697,6 +757,20 @@ class InsuranceClaimTests(MedicalBase):
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
+
+    def test_rejection_journal_uses_original_invoice_date(self):
+        from medical.models import InsuranceClaim, VisitInvoice
+
+        _, posted, _ = self._full_visit()
+        original_date = datetime.date(datetime.date.today().year, 5, 15)
+        VisitInvoice.objects.filter(pk=posted["id"]).update(invoice_date=original_date)
+        claim = self._submit(posted["id"])
+        resp = self.client.post(
+            f"/api/medical/insurance-claims/{claim['id']}/decide/", {"decision": "REJECTED"}, format="json"
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        claim_obj = InsuranceClaim.objects.get(pk=claim["id"])
+        self.assertEqual(claim_obj.journal_entry.entry_date, original_date)
 
     def test_claim_visible_on_visit(self):
         visit, posted, _ = self._full_visit()

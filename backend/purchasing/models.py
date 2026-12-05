@@ -457,6 +457,9 @@ class SupplierPayment(models.Model):
     number = models.CharField("رقم الدفعة", max_length=32)
     payment_date = models.DateField("التاريخ")
     amount = models.DecimalField("المبلغ", **MONEY)
+    # جزء المستحق الأصلي بالأساسي الذي أُقفل فعلًا (يختلف عن النقد
+    # المدفوع عند سداد فاتورة أجنبية بفرق عملة محقق). فارغ = amount.
+    settled_base = models.DecimalField("المسدد من المستحق الأصلي", null=True, blank=True, **MONEY)
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -651,6 +654,10 @@ class PaymentAllocation(models.Model):
         related_name="payment_allocations",
     )
     amount = models.DecimalField("المبلغ المخصص", **MONEY)
+    # سداد فاتورة أجنبية: المبلغ الأجنبي المسدد وجزء المستحق الأصلي
+    # بالأساسي الذي أُقفل (amount هو النقد المدفوع بالأساسي).
+    amount_fc = models.DecimalField("المبلغ الأجنبي المسدد", null=True, blank=True, **MONEY)
+    settled_base = models.DecimalField("المسدد من المستحق الأصلي", null=True, blank=True, **MONEY)
 
     class Meta:
         verbose_name = "تخصيص دفعة مورّد"

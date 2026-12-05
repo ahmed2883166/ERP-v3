@@ -89,6 +89,7 @@ class ReconciliationTests(TestCase):
             transaction_date=datetime.date(self.year, self.month, day),
             description="صرف اختبار",
             created_by=self.user,
+            confirm_negative_treasury=True,
         )
 
     def _recon(self, statement_balance):

@@ -472,7 +472,7 @@ class PaymentAllocationSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = PaymentAllocation
-        fields = ["id", "payment", "invoice", "invoice_number", "amount"]
+        fields = ["id", "payment", "invoice", "invoice_number", "amount", "amount_fc", "settled_base"]
         read_only_fields = ["payment"]
 
 

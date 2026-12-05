@@ -8,7 +8,14 @@ from accounting.services import get_account, post_journal, reverse_journal
 from audit.services import log_action
 from core.services import next_number
 from partners.models import Supplier
-from retail.costing import consume_stock, receive_stock, remove_receipt_layers
+from retail.costing import (
+    consume_stock,
+    receive_stock,
+    remove_receipt_layers,
+    resolve_cost_method,
+    restore_receipt_layers,
+    standard_unit_cost,
+)
 from treasury.services import post_treasury_transaction
 
 from .models import (
@@ -516,13 +523,46 @@ def reverse_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInv
 
 
 # --------------------------------------------------------------- مرتجع مورّد
+def _return_invoice_line(pr, line):
+    """بند فاتورة الشراء الذي يخصه بند المرتجع — أو None لمرتجع مستقل.
+
+    الربط الصريح invoice_line أولًا؛ وإلا إن كان المرتجع مرتبطًا
+    بفاتورة يُبحث عن بندها للمنتج نفسه (وبسعر المرتجع عند التكرار).
+    غموض بلا ربط صريح يُرفض بدل تخمين طبقة تكلفة خاطئة.
+    """
+    if line.invoice_line_id:
+        invoice_line = line.invoice_line
+        if pr.purchase_invoice_id and invoice_line.invoice_id != pr.purchase_invoice_id:
+            raise ValueError("بند فاتورة الشراء المرتبط لا ينتمي إلى فاتورة هذا المرتجع.")
+        if invoice_line.product_id != line.product_id:
+            raise ValueError("بند فاتورة الشراء المرتبط لا يخص منتج بند المرتجع.")
+        return invoice_line
+    if not pr.purchase_invoice_id:
+        return None
+    candidates = list(pr.purchase_invoice.lines.filter(product=line.product))
+    if len(candidates) == 1:
+        return candidates[0]
+    priced = [c for c in candidates if c.unit_cost == line.unit_cost]
+    if len(priced) == 1:
+        return priced[0]
+    raise ValueError(
+        f"حدّد بند فاتورة الشراء الذي يخصه مرتجع {line.product.name} — الفاتورة فيها أكثر من بند للمنتج نفسه."
+    )
+
+
 @transaction.atomic
 def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
-    """ترحيل مرتجع مورّد: خصم المخزون بالتكلفة الفعلية + تخفيض الذمم.
+    """ترحيل مرتجع مورّد: خصم المخزون وتخفيض الذمم بسعر الفاتورة.
 
-    الدائن (المورّد) يُخفَّض بسعر الفاتورة الأصلي؛ فإن اختلفت التكلفة
-    الفعلية المخصومة عن سعر المورّد يُرحَّل الفرق على 4200 (مكسب) أو
-    5200 (خسارة) — وعمليًا يكون الفرق صفرًا ما لم تتغير الأسعار.
+    مرتجع مرتبط بفاتورة شراء: تُزال الكمية بتكلفة تلك الفاتورة
+    بعينها (تحديد خاص) — FIFO من طبقة بند الفاتورة نفسها، وAVG
+    بتكلفة وحدة الفاتورة مع إعادة حساب المتوسط — فلا فرق وهمي على
+    4200/5200 في الحالة العادية. إن كانت طبقة الفاتورة قد صُرف
+    جزء منها وبقي فيها أقل من كمية المرتجع يُرفض الترحيل برسالة
+    واضحة (لا سحب من طبقات أخرى بسعر مختلف). مرتجع مستقل بلا
+    فاتورة: صرف عادي بطريقة تقييم المنتج، وفرقه عن سعر المورّد
+    على 4200/5200 كما كان (قاعدة موثقة). منتج STD: الإزالة
+    بالتكلفة المعيارية وفرقها عن سعر الفاتورة فرق تكلفة على 5100.
     """
     if pr.status != PurchaseReturn.Status.DRAFT:
         raise ValueError("المرتجع ليس في حالة مسودة.")
@@ -531,7 +571,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     # مبالغ خاطئة — يُرفض برسالة واضحة بدل قيد خاطئ.
     if pr.purchase_invoice_id is not None and pr.purchase_invoice.currency_id is not None:
         raise ValueError("مرتجع فاتورة بعملة أجنبية غير مدعوم بعد — سجّل المرتجع كقيد يدوي بعملة الشركة.")
-    lines = list(pr.lines.select_related("product").all())
+    lines = list(pr.lines.select_related("product", "invoice_line").all())
     if not lines:
         raise ValueError("المرتجع بلا بنود.")
     totals = compute_totals(lines)
@@ -540,19 +580,54 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     pr.total = totals["total"]
 
     removed_total = Decimal("0")
+    std_diff = Decimal("0")
+    other_diff = Decimal("0")
     for line in lines:
-        removed = consume_stock(
-            company=pr.company,
-            branch=pr.branch,
-            product=line.product,
-            quantity=line.quantity,
-            source_type="purchase_return",
-            source_id=str(line.pk),
-            created_by=user,
-        )
+        invoice_line = _return_invoice_line(pr, line)
+        method = resolve_cost_method(pr.company, line.product)
+        if invoice_line is not None:
+            # طبقة الاستلام: بند الفاتورة مباشرة، أو بند إذن الاستلام
+            # إن استلمت البضاعة بإذن وفُوترت بعده.
+            if invoice_line.goods_receipt_line_id:
+                source_type, source_id = "goods_receipt_line", str(invoice_line.goods_receipt_line_id)
+                receipt_unit_cost = invoice_line.goods_receipt_line.unit_cost
+            else:
+                source_type, source_id = "purchase_invoice_line", str(invoice_line.pk)
+                receipt_unit_cost = invoice_line.unit_cost
+            unit_cost = standard_unit_cost(line.product) if method == "STD" else receipt_unit_cost
+            removed = remove_receipt_layers(
+                company=pr.company,
+                branch=pr.branch,
+                product=line.product,
+                quantity=line.quantity,
+                unit_cost=unit_cost,
+                source_type=source_type,
+                source_id=source_id,
+                created_by=user,
+                insufficient_layer_message=(
+                    f"الكمية المتبقية في طبقة فاتورة الشراء من {line.product.name} "
+                    f"لا تكفي لمرتجع {line.quantity} — صُرف جزء منها بالفعل، "
+                    "فلا يُسحب الباقي من طبقات أخرى بسعر مختلف."
+                ),
+            )
+        else:
+            removed = consume_stock(
+                company=pr.company,
+                branch=pr.branch,
+                product=line.product,
+                quantity=line.quantity,
+                source_type="purchase_return",
+                source_id=str(line.pk),
+                created_by=user,
+            )
         line.removed_cost = removed
         line.save(update_fields=["removed_cost"])
         removed_total += removed
+        line_subtotal = (line.quantity * line.unit_cost).quantize(CENT)
+        if method == "STD":
+            std_diff += line_subtotal - removed
+        else:
+            other_diff += line_subtotal - removed
         # تتبع التشغيلة/السيريال عند الارتجاع — التشغيلة إلزامية
         # لمنتج متتبع بها (حتى يُعاد إليها عند عكس المرتجع)،
         # والسيريالات إلزامية لمنتج متتبع بها.
@@ -585,11 +660,16 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         entry_lines.append(
             {"account": get_account(pr.company, "2100"), "debit": Decimal("0"), "credit": totals["tax_total"]}
         )
-    diff = (totals["subtotal"] - removed_total).quantize(CENT)
-    if diff > 0:
-        entry_lines.append({"account": get_account(pr.company, "4200"), "debit": Decimal("0"), "credit": diff})
-    elif diff < 0:
-        entry_lines.append({"account": get_account(pr.company, "5200"), "debit": -diff, "credit": Decimal("0")})
+    std_diff = std_diff.quantize(CENT)
+    if std_diff > 0:
+        entry_lines.append({"account": get_account(pr.company, "5100"), "debit": Decimal("0"), "credit": std_diff})
+    elif std_diff < 0:
+        entry_lines.append({"account": get_account(pr.company, "5100"), "debit": -std_diff, "credit": Decimal("0")})
+    other_diff = other_diff.quantize(CENT)
+    if other_diff > 0:
+        entry_lines.append({"account": get_account(pr.company, "4200"), "debit": Decimal("0"), "credit": other_diff})
+    elif other_diff < 0:
+        entry_lines.append({"account": get_account(pr.company, "5200"), "debit": -other_diff, "credit": Decimal("0")})
 
     entry = post_journal(
         company=pr.company,
@@ -614,25 +694,43 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
 
 @transaction.atomic
 def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
-    """عكس مرتجع مورّد: إعادة الكمية للمخزون وعكس قيد المرتجع."""
+    """عكس مرتجع مورّد: إعادة الكمية لطبقتها الأصلية وعكس قيد المرتجع."""
     if pr.status != PurchaseReturn.Status.POSTED:
         raise ValueError("لا يمكن عكس مرتجع غير مرحّل.")
     if not pr.journal_entry_id:
         raise ValueError("المرتجع بلا قيد.")
     from retail.costing import restore_stock
 
-    lines = list(pr.lines.select_related("product").all())
+    lines = list(pr.lines.select_related("product", "invoice_line").all())
     for line in lines:
-        restore_stock(
-            company=pr.company,
-            branch=pr.branch,
-            product=line.product,
-            quantity=line.quantity,
-            unit_cost=line.removed_cost / line.quantity if line.quantity else Decimal("0"),
-            source_type="purchase_return_reversal",
-            source_id=str(line.pk),
-            created_by=user,
-        )
+        invoice_line = _return_invoice_line(pr, line)
+        unit_cost = line.removed_cost / line.quantity if line.quantity else Decimal("0")
+        if invoice_line is not None:
+            if invoice_line.goods_receipt_line_id:
+                source_type, source_id = "goods_receipt_line", str(invoice_line.goods_receipt_line_id)
+            else:
+                source_type, source_id = "purchase_invoice_line", str(invoice_line.pk)
+            restore_receipt_layers(
+                company=pr.company,
+                branch=pr.branch,
+                product=line.product,
+                quantity=line.quantity,
+                unit_cost=unit_cost,
+                source_type=source_type,
+                source_id=source_id,
+                created_by=user,
+            )
+        else:
+            restore_stock(
+                company=pr.company,
+                branch=pr.branch,
+                product=line.product,
+                quantity=line.quantity,
+                unit_cost=unit_cost,
+                source_type="purchase_return_reversal",
+                source_id=str(line.pk),
+                created_by=user,
+            )
         # إعادة التتبع: التشغيلة إلى رصيدها، والسيريالات إلى متاحة.
         from retail.models import ProductBatch, ProductSerial
 
@@ -677,10 +775,14 @@ def supplier_outstanding(company, supplier) -> Decimal:
         supplier=supplier,
         status=PurchaseReturn.Status.POSTED,
     ).aggregate(total=Sum("total"))["total"] or Decimal("0")
+    from django.db.models import F
+    from django.db.models.functions import Coalesce
+
+    # المسدد من المستحق الأصلي (يختلف عن النقد عند فرق عملة محقق).
     paid = SupplierPayment.objects.filter(
         company=company,
         supplier=supplier,
-    ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
     return (supplier.opening_balance + invoices - returns - paid).quantize(CENT)
 
 
@@ -751,7 +853,7 @@ def purchase_invoice_payment_map(company, invoices):
         )
         pool = sum(
             (
-                p.amount
+                (p.settled_base if p.settled_base is not None else p.amount)
                 for p in SupplierPayment.objects.filter(
                     company=company,
                     supplier_id=supplier_id,
@@ -760,6 +862,9 @@ def purchase_invoice_payment_map(company, invoices):
             Decimal("0"),
         )
         # التخصيصات المخزَّنة على فواتير محددة.
+        from django.db.models import F
+        from django.db.models.functions import Coalesce
+
         stored = {
             row["invoice_id"]: row["total"] or Decimal("0")
             for row in PaymentAllocation.objects.filter(
@@ -767,7 +872,7 @@ def purchase_invoice_payment_map(company, invoices):
                 invoice__company=company,
             )
             .values("invoice_id")
-            .annotate(total=Sum("amount"))
+            .annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
         }
         opening = Decimal("0")
         supplier = Supplier.objects.filter(pk=supplier_id).first()
@@ -845,12 +950,25 @@ def purchase_invoice_remaining_for_allocation(company, invoice) -> Decimal:
         status=PurchaseReturn.Status.POSTED,
         purchase_invoice=invoice,
     ).aggregate(total=Sum("total"))["total"] or Decimal("0")
-    stored = PaymentAllocation.objects.filter(invoice=invoice).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    from django.db.models import F
+    from django.db.models.functions import Coalesce
+
+    stored = PaymentAllocation.objects.filter(invoice=invoice).aggregate(
+        total=Sum(Coalesce(F("settled_base"), F("amount")))
+    )["total"] or Decimal("0")
     return (owed - returns - stored).quantize(CENT)
 
 
-def _validate_payment_allocations(company, supplier, allocations, amount):
-    """تحقق من تخصيصات دفعة مورّد — مجموعها يساوي مبلغ الدفعة تمامًا."""
+def _validate_payment_allocations(company, supplier, allocations, amount, payment_date=None):
+    """تحقق من تخصيصات دفعة مورّد — مجموعها يساوي مبلغ الدفعة تمامًا.
+
+    يعيد [(invoice, amount, fx)] حيث fx نتيجة settled_invoice_fx
+    لفاتورة أجنبية (فرق عملة محقق) أو None. فاتورة أجنبية بلا سعر
+    صرف في تاريخ الدفع وبلا amount_fc صريح: fx=None ويبقى السداد
+    بالنقد كما كان — القيمة الدفترية غير قابلة للتحديد حينها.
+    """
+    from currency.services import settled_invoice_fx
+
     allocations = list(allocations or [])
     if not allocations:
         return []
@@ -872,10 +990,19 @@ def _validate_payment_allocations(company, supplier, allocations, amount):
         if invoice.supplier_id != supplier.pk:
             raise ValueError(f"الفاتورة {invoice.number} لا تخص المورّد {supplier.name}.")
         remaining = purchase_invoice_remaining_for_allocation(company, invoice)
-        if alloc_amount > remaining:
+        fx = settled_invoice_fx(
+            company,
+            kind="PURCHASE",
+            invoice=invoice,
+            cash_amount=alloc_amount,
+            settlement_date=payment_date,
+            remaining_base_original=remaining,
+            amount_fc=item.get("amount_fc"),
+        )
+        if fx is None and alloc_amount > remaining:
             raise ValueError(f"تخصيص {alloc_amount} على الفاتورة {invoice.number} يتجاوز متبقيها ({remaining}).")
         total += alloc_amount
-        checked.append((invoice, alloc_amount))
+        checked.append((invoice, alloc_amount, fx))
     if total != Decimal(str(amount)):
         raise ValueError(f"مجموع التخصيصات ({total}) يجب أن يساوي مبلغ الدفعة ({amount}).")
     return checked
@@ -883,21 +1010,68 @@ def _validate_payment_allocations(company, supplier, allocations, amount):
 
 @transaction.atomic
 def create_supplier_payment(
-    *, company, branch, supplier, treasury_account, payment_date, amount, notes="", user=None, allocations=None
+    *,
+    company,
+    branch,
+    supplier,
+    treasury_account,
+    payment_date,
+    amount,
+    notes="",
+    user=None,
+    allocations=None,
+    confirm_negative_treasury=None,
 ) -> SupplierPayment:
-    """دفعة لمورّد عبر الخزينة — مرفوضة عند عدم كفاية الرصيد أو تجاوز المستحق.
+    """دفعة لمورّد عبر الخزينة — مرفوضة عند تجاوز المستحق.
 
-    allocations اختياري: [{invoice, amount}] — تخصيص مخزَّن على فواتير
-    محددة (مجموعه يساوي مبلغ الدفعة)؛ بدونه تبقى الدفعة على مستوى
-    المورّد وتُوزَّع FIFO للعرض فقط كما كانت.
+    allocations اختياري: [{invoice, amount, amount_fc?}] — تخصيص
+    مخزَّن على فواتير محددة (مجموعه يساوي مبلغ الدفعة)؛ بدونه تبقى
+    الدفعة على مستوى المورّد وتُوزَّع FIFO للعرض فقط كما كانت،
+    وبلا فرق عملة محقق لأن مزيج الفواتير غير محدد حينها.
+
+    فاتورة أجنبية مخصصة: تُقفل الذمة (2000) بقيمتها الدفترية بعد
+    إعادة التقييم، والفرق بين النقد المدفوع والقيمة الدفترية فرق
+    عملة محقق (خسارة مدين 5710 / ربح دائن 4710) في القيد نفسه.
     """
+    from accounting.services import get_or_create_account
+
     amount = Decimal(str(amount))
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
+    checked_allocations = _validate_payment_allocations(
+        company, supplier, allocations, amount, payment_date=payment_date
+    )
+    settled_total = sum(
+        (fx["settled_original_base"] if fx else alloc for _inv, alloc, fx in checked_allocations),
+        Decimal("0"),
+    )
     outstanding = supplier_outstanding(company, supplier)
-    if amount > outstanding:
+    guard_amount = settled_total if checked_allocations else amount
+    if guard_amount > outstanding:
         raise ValueError(f"المبلغ ({amount}) يتجاوز المستحق للمورّد ({outstanding}).")
-    checked_allocations = _validate_payment_allocations(company, supplier, allocations, amount)
+    counterpart_lines = None
+    if any(fx for _inv, _alloc, fx in checked_allocations):
+        carrying_total = sum(
+            (fx["carrying_settled"] if fx else alloc for _inv, alloc, fx in checked_allocations),
+            Decimal("0"),
+        )
+        losses = sum(
+            (fx["realized_signed"] for _inv, _alloc, fx in checked_allocations if fx and fx["realized_signed"] > 0),
+            Decimal("0"),
+        )
+        gains = sum(
+            (-fx["realized_signed"] for _inv, _alloc, fx in checked_allocations if fx and fx["realized_signed"] < 0),
+            Decimal("0"),
+        )
+        counterpart_lines = [{"account": get_account(company, "2000"), "debit": carrying_total, "credit": Decimal("0")}]
+        if losses > 0:
+            counterpart_lines.append(
+                {"account": get_or_create_account(company, "5710"), "debit": losses, "credit": Decimal("0")}
+            )
+        if gains > 0:
+            counterpart_lines.append(
+                {"account": get_or_create_account(company, "4710"), "debit": Decimal("0"), "credit": gains}
+            )
     txn = post_treasury_transaction(
         company=company,
         treasury_account=treasury_account,
@@ -905,8 +1079,10 @@ def create_supplier_payment(
         amount=amount,
         transaction_date=payment_date,
         counterpart_account=get_account(company, "2000"),
+        counterpart_lines=counterpart_lines,
         description=f"دفعة للمورّد {supplier.name}",
         created_by=user,
+        confirm_negative_treasury=confirm_negative_treasury,
     )
     payment = SupplierPayment.objects.create(
         company=company,
@@ -917,11 +1093,18 @@ def create_supplier_payment(
         number=next_number(company, "supplier_payment_counter", "SP"),
         payment_date=payment_date,
         amount=amount,
+        settled_base=settled_total if checked_allocations else None,
         notes=notes,
         created_by=user,
     )
-    for invoice, alloc_amount in checked_allocations:
-        PaymentAllocation.objects.create(payment=payment, invoice=invoice, amount=alloc_amount)
+    for invoice, alloc_amount, fx in checked_allocations:
+        PaymentAllocation.objects.create(
+            payment=payment,
+            invoice=invoice,
+            amount=alloc_amount,
+            amount_fc=fx["fc_settled"] if fx else None,
+            settled_base=fx["settled_original_base"] if fx else None,
+        )
     log_action(
         user=user,
         company=company,

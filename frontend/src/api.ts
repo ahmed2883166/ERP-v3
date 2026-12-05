@@ -23,8 +23,8 @@ export function setActiveBranch(value: string | null): void {
   else localStorage.removeItem(BRANCH_KEY);
 }
 
-function headers(): Record<string, string> {
-  const h: Record<string, string> = { "Content-Type": "application/json" };
+function headers(extra?: Record<string, string>): Record<string, string> {
+  const h: Record<string, string> = { "Content-Type": "application/json", ...extra };
   const t = getToken();
   if (t) h["Authorization"] = `Token ${t}`;
   const b = getActiveBranch();
@@ -65,60 +65,99 @@ export async function apiGet<T>(path: string): Promise<T> {
   return handle<T>(res);
 }
 
-export async function apiPost<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${base()}${path}`, {
-    method: "POST",
-    headers: headers(),
-    body: JSON.stringify(body),
-  });
+/**
+ * تحذير رصيد خزينة سالب: الخادم يرد 409 بكود منظم قبل ترحيل أي شيء.
+ * نعرض التأكيد على المستخدم، وإن وافق نعيد الطلب نفسه مرة واحدة مع
+ * ترويسة التأكيد الصريح؛ وإن ألغى يبقى كل شيء غير مرحّل ويظهر
+ * التحذير كرسالة خطأ. يعمل لكل الشاشات لأن كل الطلبات المعدِّلة
+ * تمر من هنا.
+ */
+export const NEGATIVE_TREASURY_CODE =
+  "negative_treasury_confirmation_required";
+
+async function withNegativeTreasuryConfirm<T>(
+  doFetch: (extra: Record<string, string>) => Promise<Response>,
+): Promise<T> {
+  const res = await doFetch({});
+  if (res.status === 409) {
+    const data = (await res
+      .clone()
+      .json()
+      .catch(() => null)) as { code?: string; detail?: string } | null;
+    if (data?.code === NEGATIVE_TREASURY_CODE) {
+      const message =
+        data.detail ??
+        "تحذير: هذا الترحيل سيُنزل رصيد الخزينة تحت الصفر. هل أنت متأكد؟";
+      if (!window.confirm(message)) throw new Error(message);
+      const retry = await doFetch({
+        "X-Confirm-Negative-Treasury": "true",
+      });
+      return handle<T>(retry);
+    }
+  }
   return handle<T>(res);
+}
+
+export async function apiPost<T>(path: string, body: unknown): Promise<T> {
+  return withNegativeTreasuryConfirm<T>((extra) =>
+    fetch(`${base()}${path}`, {
+      method: "POST",
+      headers: headers(extra),
+      body: JSON.stringify(body),
+    }),
+  );
 }
 
 export async function apiPostNoBody<T>(path: string): Promise<T> {
-  const res = await fetch(`${base()}${path}`, {
-    method: "POST",
-    headers: headers(),
-  });
-  return handle<T>(res);
+  return withNegativeTreasuryConfirm<T>((extra) =>
+    fetch(`${base()}${path}`, {
+      method: "POST",
+      headers: headers(extra),
+    }),
+  );
 }
 
 export async function apiPut<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${base()}${path}`, {
-    method: "PUT",
-    headers: headers(),
-    body: JSON.stringify(body),
-  });
-  return handle<T>(res);
+  return withNegativeTreasuryConfirm<T>((extra) =>
+    fetch(`${base()}${path}`, {
+      method: "PUT",
+      headers: headers(extra),
+      body: JSON.stringify(body),
+    }),
+  );
 }
 
 export async function apiPatch<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${base()}${path}`, {
-    method: "PATCH",
-    headers: headers(),
-    body: JSON.stringify(body),
-  });
-  return handle<T>(res);
+  return withNegativeTreasuryConfirm<T>((extra) =>
+    fetch(`${base()}${path}`, {
+      method: "PATCH",
+      headers: headers(extra),
+      body: JSON.stringify(body),
+    }),
+  );
 }
 
 export async function apiDelete<T>(path: string): Promise<T> {
-  const res = await fetch(`${base()}${path}`, {
-    method: "DELETE",
-    headers: headers(),
-  });
-  return handle<T>(res);
+  return withNegativeTreasuryConfirm<T>((extra) =>
+    fetch(`${base()}${path}`, {
+      method: "DELETE",
+      headers: headers(extra),
+    }),
+  );
 }
 
 /** رفع ملف (FormData) — بلا Content-Type ليتولى المتصفح الحد الفاصل. */
 export async function apiUploadForm<T>(path: string, form: FormData): Promise<T> {
-  const h: Record<string, string> = {};
-  const t = getToken();
-  if (t) h["Authorization"] = `Token ${t}`;
-  const res = await fetch(`${base()}${path}`, {
-    method: "POST",
-    headers: h,
-    body: form,
+  return withNegativeTreasuryConfirm<T>((extra) => {
+    const h: Record<string, string> = { ...extra };
+    const t = getToken();
+    if (t) h["Authorization"] = `Token ${t}`;
+    return fetch(`${base()}${path}`, {
+      method: "POST",
+      headers: h,
+      body: form,
+    });
   });
-  return handle<T>(res);
 }
 
 /** تنزيل ملف — يحفظه المتصفح بالاسم المعطى. */

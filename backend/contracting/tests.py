@@ -348,7 +348,7 @@ class SubcontractorFlowTests(TestCase):
         self.contract_id = contract.data["id"]
         self.assertEqual(contract.data["outstanding"], "50000.00")
 
-    def _pay(self, amount, retention="0"):
+    def _pay(self, amount, retention="0", confirm=True):
         return self.client.post(
             "/api/contracting/subcontractor-payments/",
             {
@@ -358,6 +358,7 @@ class SubcontractorFlowTests(TestCase):
                 "payment_date": self.today,
                 "amount": amount,
                 "retention_held": retention,
+                "confirm_negative_treasury": confirm,
             },
             format="json",
         )
@@ -385,8 +386,9 @@ class SubcontractorFlowTests(TestCase):
     def test_payment_insufficient_balance_refused(self):
         self.cash.current_balance = Decimal("1000")
         self.cash.save(update_fields=["current_balance"])
-        resp = self._pay("5000")
-        self.assertEqual(resp.status_code, 400, resp.content)
+        resp = self._pay("5000", confirm=False)
+        self.assertEqual(resp.status_code, 409, resp.content)
+        self.assertEqual(resp.data["code"], "negative_treasury_confirmation_required")
 
     def test_reverse_payment_restores_balance(self):
         resp = self._pay("20000", "2000")
@@ -444,6 +446,7 @@ class DirectExpenseTests(TestCase):
                 "description": "نقل معدات",
                 "amount": "3000",
                 "expense_date": self.today,
+                "confirm_negative_treasury": True,
             },
             format="json",
         )
@@ -473,4 +476,5 @@ class DirectExpenseTests(TestCase):
             },
             format="json",
         )
-        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(resp.status_code, 409, resp.content)
+        self.assertEqual(resp.data["code"], "negative_treasury_confirmation_required")

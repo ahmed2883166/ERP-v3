@@ -8,6 +8,7 @@ from rest_framework.test import APIClient
 
 from accounting.models import AccountPeriodBalance, JournalEntry
 from accounting.services import (
+    NegativeTreasuryConfirmationRequired,
     _stored_trial_balance,
     effective_journal_lines,
     get_account,
@@ -17,6 +18,7 @@ from accounting.services import (
     seed_default_chart,
     trial_balance,
 )
+from audit.models import AuditLog
 from core.models import Period, User
 from core.services import create_company_with_setup, create_fiscal_year
 from modules.services import activate_core_modules
@@ -102,6 +104,45 @@ class JournalTests(TestCase):
         resp = self.client.post(f"/api/accounting/journals/{entry.pk}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 400)
 
+    def test_reversal_defaults_to_original_date_and_checks_that_period(self):
+        original_date = datetime.date(self.today.year, 5, 15)
+        entry = post_journal(
+            company=self.company,
+            entry_date=original_date,
+            description="إيراد مايو",
+            lines=[
+                {"account": self.cash, "debit": Decimal("500"), "credit": Decimal("0")},
+                {"account": self.revenue, "debit": Decimal("0"), "credit": Decimal("500")},
+            ],
+        )
+        # إقفال فترة اليوم لا يمنع عكسًا بتاريخ الأصل المفتوح.
+        Period.objects.filter(
+            fiscal_year__company=self.company,
+            start_date__lte=self.today,
+            end_date__gte=self.today,
+        ).update(is_closed=True)
+        reversal = reverse_journal(entry, created_by=self.user)
+        self.assertEqual(reversal.entry_date, original_date)
+
+        second = post_journal(
+            company=self.company,
+            entry_date=original_date,
+            description="إيراد مايو ثانٍ",
+            lines=[
+                {"account": self.cash, "debit": Decimal("100"), "credit": Decimal("0")},
+                {"account": self.revenue, "debit": Decimal("0"), "credit": Decimal("100")},
+            ],
+        )
+        Period.objects.filter(
+            fiscal_year__company=self.company,
+            start_date__lte=original_date,
+            end_date__gte=original_date,
+        ).update(is_closed=True)
+        with self.assertRaises(ValueError):
+            reverse_journal(second, created_by=self.user)
+        second.refresh_from_db()
+        self.assertEqual(second.status, JournalEntry.Status.POSTED)
+
     def test_closed_period_rejected(self):
         Period.objects.filter(
             fiscal_year__company=self.company,
@@ -141,6 +182,7 @@ class JournalTests(TestCase):
                 {"account": expense, "debit": Decimal("2000"), "credit": Decimal("0")},
                 {"account": self.cash, "debit": Decimal("0"), "credit": Decimal("2000")},
             ],
+            confirm_negative_treasury=True,
         )
         rows = {r["code"]: r for r in trial_balance(self.company)["rows"]}
         self.assertEqual(rows["6000"]["balance"], Decimal("2000"))
@@ -177,7 +219,7 @@ class JournalTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         rows = {r["code"]: r for r in trial_balance(self.company)["rows"]}
         self.assertEqual(rows["1000"]["balance"], Decimal("500"))
-        self.assertEqual(rows["4000"]["balance"], Decimal("-500"))
+        self.assertEqual(rows["4000"]["balance"], Decimal("-500.00"))
 
     def test_reversal_in_closed_period_refused(self):
         entry = post_journal(
@@ -305,6 +347,8 @@ class StoredBalanceTests(TestCase):
                 {"account": debit_account, "debit": Decimal(str(amount)), "credit": Decimal("0")},
                 {"account": credit_account, "debit": Decimal("0"), "credit": Decimal(str(amount))},
             ],
+            # بعض قيود الاختبار تصرف من صندوق فارغ — تأكيد صريح.
+            confirm_negative_treasury=True,
         )
 
     def test_post_updates_stored_month_balance(self):
@@ -318,7 +362,7 @@ class StoredBalanceTests(TestCase):
         self.assertEqual(row.closing, Decimal("500"))
         rev = AccountPeriodBalance.objects.get(company=self.company, account=self.revenue, year=2026, month=3)
         self.assertEqual(rev.credit, Decimal("500"))
-        self.assertEqual(rev.closing, Decimal("-500"))
+        self.assertEqual(rev.closing, Decimal("-500.00"))
 
     def test_stored_equals_live_for_full_months(self):
         """المخزّن == الحي لنطاق شهور كاملة (شهرين متتاليين)."""
@@ -483,3 +527,144 @@ class StoredBalanceTests(TestCase):
                 date_to=datetime.date(2026, 4, 30),
             )
         )
+
+
+class NegativeTreasuryWarningTests(TestCase):
+    """تحذير رصيد خزينة سالب: تأكيد صريح لا منع، ولا مرور بصمت."""
+
+    def setUp(self):
+        self.company, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.today = datetime.date.today()
+        self.cash = get_account(self.company, "1000")
+        self.revenue = get_account(self.company, "4000")
+        self.expense = get_account(self.company, "6000")
+
+    def _spend_body(self, amount=500):
+        return {
+            "company": self.company.pk,
+            "entry_date": str(self.today),
+            "description": "صرف من الصندوق",
+            "lines": [
+                {"account": self.expense.pk, "debit": str(amount), "credit": "0"},
+                {"account": self.cash.pk, "debit": "0", "credit": str(amount)},
+            ],
+        }
+
+    def _post(self, debit_account, credit_account, amount, entry_date=None, **kwargs):
+        return post_journal(
+            company=self.company,
+            entry_date=entry_date or self.today,
+            description="قيد اختبار",
+            lines=[
+                {"account": debit_account, "debit": amount, "credit": 0},
+                {"account": credit_account, "debit": 0, "credit": amount},
+            ],
+            created_by=self.user,
+            **kwargs,
+        )
+
+    def test_warning_without_confirm_posts_nothing(self):
+        resp = self.client.post("/api/accounting/journals/", self._spend_body(), format="json")
+        self.assertEqual(resp.status_code, 409)
+        self.assertEqual(resp.data["code"], "negative_treasury_confirmation_required")
+        warning = resp.data["warnings"][0]
+        self.assertEqual(warning["account_code"], "1000")
+        self.assertEqual(Decimal(warning["current_balance"]), Decimal("0"))
+        self.assertEqual(Decimal(warning["resulting_balance"]), Decimal("-500.00"))
+        self.assertEqual(JournalEntry.objects.filter(company=self.company).count(), 0)
+
+    def test_confirm_header_posts_and_audits(self):
+        resp = self.client.post(
+            "/api/accounting/journals/",
+            self._spend_body(),
+            format="json",
+            HTTP_X_CONFIRM_NEGATIVE_TREASURY="true",
+        )
+        self.assertEqual(resp.status_code, 201)
+        audit = AuditLog.objects.get(company=self.company, action="confirm_negative_treasury")
+        self.assertEqual(audit.user, self.user)
+        self.assertEqual(audit.details["warnings"][0]["resulting_balance"], "-500.00")
+
+    def test_positive_balance_posting_unaffected(self):
+        self._post(self.cash, self.revenue, 1000)
+        entry = self._post(self.expense, self.cash, 400)
+        self.assertIsNotNone(entry.pk)
+        self.assertFalse(AuditLog.objects.filter(company=self.company, action="confirm_negative_treasury").exists())
+
+    def test_receipt_into_negative_balance_needs_no_confirm(self):
+        self._post(self.expense, self.cash, 100, confirm_negative_treasury=True)
+        # قبض يرفع رصيدًا سالبًا أصلًا — لا تحذير.
+        self._post(self.cash, self.revenue, 50)
+
+    def test_backdated_entry_warns_as_of_entry_date(self):
+        # قبض لاحق يجعل الرصيد الحالي موجبًا، لكن الصرف بتاريخ أقدم
+        # كان سالبًا في وقته — التحذير كما في تاريخ القيد.
+        self._post(self.cash, self.revenue, 1000, entry_date=datetime.date(2026, 1, 10))
+        with self.assertRaises(NegativeTreasuryConfirmationRequired):
+            self._post(self.expense, self.cash, 100, entry_date=datetime.date(2026, 1, 5))
+        self._post(
+            self.expense,
+            self.cash,
+            100,
+            entry_date=datetime.date(2026, 1, 5),
+            confirm_negative_treasury=True,
+        )
+
+    def test_reversal_restoring_balance_and_reversal_into_negative(self):
+        self._post(self.cash, self.revenue, 1000)
+        spend = self._post(self.expense, self.cash, 400)
+        reverse_journal(spend, created_by=self.user)
+        balance = sum(
+            line.debit - line.credit for line in effective_journal_lines(self.company).filter(account=self.cash)
+        )
+        self.assertEqual(balance, Decimal("1000"))
+        # عكس قبض بعد صرف مبلغه يُنزل الصندوق تحت الصفر — تحذير.
+        receipt = self._post(self.cash, self.revenue, 300)
+        self._post(self.expense, self.cash, 1300)
+        with self.assertRaises(NegativeTreasuryConfirmationRequired):
+            reverse_journal(receipt, created_by=self.user)
+        reverse_journal(receipt, created_by=self.user, confirm_negative_treasury=True)
+
+    def test_treasury_payment_warning_confirm_and_audit(self):
+        from treasury.models import TreasuryAccount, TreasuryTransaction
+        from treasury.services import post_treasury_transaction
+
+        branch = self.company.branches.filter(is_main=True).first()
+        account = TreasuryAccount.objects.create(
+            company=self.company,
+            name="صندوق الفرع",
+            kind=TreasuryAccount.Kind.CASH,
+            account=self.cash,
+            current_balance=Decimal("50"),
+            branch=branch,
+        )
+        with self.assertRaises(NegativeTreasuryConfirmationRequired):
+            post_treasury_transaction(
+                company=self.company,
+                treasury_account=account,
+                kind=TreasuryTransaction.Kind.PAYMENT,
+                amount=80,
+                transaction_date=self.today,
+                created_by=self.user,
+            )
+        self.assertEqual(TreasuryTransaction.objects.count(), 0)
+        txn = post_treasury_transaction(
+            company=self.company,
+            treasury_account=account,
+            kind=TreasuryTransaction.Kind.PAYMENT,
+            amount=80,
+            transaction_date=self.today,
+            created_by=self.user,
+            confirm_negative_treasury=True,
+        )
+        account.refresh_from_db()
+        self.assertEqual(account.current_balance, Decimal("-30"))
+        audit = AuditLog.objects.get(
+            company=self.company,
+            action="confirm_negative_treasury",
+            resource_type="treasury_transaction",
+            object_id=txn.pk,
+        )
+        self.assertEqual(audit.user, self.user)

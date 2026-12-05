@@ -198,3 +198,109 @@ class ReportTests(TestCase):
                 },
             )
             self.assertEqual(resp.status_code, 200, (path, resp.content))
+
+
+class BalanceSheetCompletenessTests(TestCase):
+    """ميزانية متوازنة بعد الإقفال ومع الحسابات المنشأة عند الحاجة."""
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.today = datetime.date.today()
+
+    def _journal(self, debit_code, credit_code, amount, entry_date=None):
+        from accounting.services import get_or_create_account, post_journal
+
+        return post_journal(
+            company=self.company,
+            entry_date=entry_date or self.today,
+            description="قيد اختبار ميزانية",
+            lines=[
+                {"account": get_or_create_account(self.company, debit_code), "debit": amount, "credit": 0},
+                {"account": get_or_create_account(self.company, credit_code), "debit": 0, "credit": amount},
+            ],
+            created_by=self.user,
+            confirm_negative_treasury=True,
+        )
+
+    def test_balance_sheet_balances_after_closing_and_lazy_accounts(self):
+        from accounting.closing import close_fiscal_year
+        from core.services import create_fiscal_year
+
+        fy = create_fiscal_year(self.company, 2024)
+        d = datetime.date(2024, 6, 15)
+        self._journal("1000", "4000", 1000, d)  # إيراد
+        self._journal("6000", "1000", 300, d)  # مصروف نقدي
+        self._journal("6000", "2120", 200, d)  # مصروف مستحق
+        self._journal("1200", "2020", 500, d)  # بضاعة مستلمة لم تُفوتر
+        self._journal("6000", "2320", 150, d)  # تأمين محتجَز
+        self._journal("1000", "4710", 80, d)  # ربح فروق عملة
+        self._journal("5710", "1000", 30, d)  # خسارة فروق عملة
+        # قائمة الدخل تشمل فروق العملة: إيراد 1080، مصروفات أخرى 680.
+        income = income_statement(self.company, datetime.date(2024, 1, 1), datetime.date(2024, 12, 31))
+        self.assertEqual(Decimal(income["revenue"]), Decimal("1080.00"))
+        self.assertEqual(Decimal(income["other_expenses"]), Decimal("680.00"))
+        self.assertEqual(Decimal(income["net_income"]), Decimal("400.00"))
+        close_fiscal_year(self.company, fy, user=self.user)
+        result = balance_sheet(self.company, datetime.date(2024, 12, 31))
+        self.assertTrue(result["balanced"], result)
+        self.assertEqual(Decimal(result["difference"]), Decimal("0.00"))
+        # خصوم: 2120 (200) + 2020 (500) + 2320 (150) = 850
+        self.assertEqual(Decimal(result["liabilities"]), Decimal("850.00"))
+        # حقوق ملكية: أرباح مرحلة 3200 = صافي ربح 400 بعد الإقفال
+        self.assertEqual(Decimal(result["equity"]), Decimal("400.00"))
+        self.assertEqual(Decimal(result["net_income"]), Decimal("0.00"))
+
+    def test_every_seeded_or_lazy_account_is_classified_exactly_once(self):
+        from accounting.models import ChartOfAccount
+        from accounting.services import DEFAULT_CHART, _KNOWN_ACCOUNTS
+        from reports.services import (
+            ALL_EXPENSE_CODES,
+            ASSET_CODES,
+            CURRENT_ASSET_CODES,
+            EQUITY_CODES,
+            LIABILITY_CODES,
+            REVENUE_CODES,
+        )
+
+        expected = {kind: set() for kind in ChartOfAccount.Kind.values}
+        for code, _name, kind in DEFAULT_CHART:
+            expected[str(kind)].add(code)
+        for code, (_name, kind) in _KNOWN_ACCOUNTS.items():
+            expected[str(kind)].add(code)
+        self.assertEqual(ASSET_CODES, expected["asset"])
+        self.assertEqual(LIABILITY_CODES, expected["liability"])
+        self.assertEqual(EQUITY_CODES, expected["equity"])
+        self.assertEqual(REVENUE_CODES, expected["revenue"])
+        self.assertEqual(ALL_EXPENSE_CODES, expected["expense"])
+        classified = [ASSET_CODES, LIABILITY_CODES, EQUITY_CODES, REVENUE_CODES, ALL_EXPENSE_CODES]
+        self.assertEqual(sum(len(codes) for codes in classified), len(set().union(*classified)))
+        self.assertTrue(CURRENT_ASSET_CODES <= ASSET_CODES)
+        self.assertEqual(ASSET_CODES - CURRENT_ASSET_CODES, {"1400", "1410"})
+
+    def test_custom_revenue_and_expense_accounts_enter_income_statement(self):
+        from accounting.models import ChartOfAccount
+        from accounting.services import post_journal
+
+        revenue = ChartOfAccount.objects.create(
+            company=self.company, code="4999", name_ar="إيراد مخصص", kind=ChartOfAccount.Kind.REVENUE
+        )
+        expense = ChartOfAccount.objects.create(
+            company=self.company, code="6999", name_ar="مصروف مخصص", kind=ChartOfAccount.Kind.EXPENSE
+        )
+        cash = get_account(self.company, "1000")
+        for debit, credit, amount in ((cash, revenue, 700), (expense, cash, 200)):
+            post_journal(
+                company=self.company,
+                entry_date=self.today,
+                description="حساب مخصص",
+                lines=[
+                    {"account": debit, "debit": amount, "credit": 0},
+                    {"account": credit, "debit": 0, "credit": amount},
+                ],
+                created_by=self.user,
+                confirm_negative_treasury=True,
+            )
+        result = income_statement(self.company, self.today, self.today)
+        self.assertEqual(Decimal(result["revenue"]), Decimal("700.00"))
+        self.assertEqual(Decimal(result["other_expenses"]), Decimal("200.00"))
+        self.assertEqual(Decimal(result["net_income"]), Decimal("500.00"))

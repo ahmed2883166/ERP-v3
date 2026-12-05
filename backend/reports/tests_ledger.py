@@ -105,6 +105,7 @@ class LedgerBase(TestCase):
                 {"account": get_account(self.company, code), "debit": Decimal(str(d)), "credit": Decimal(str(c))}
                 for code, d, c in lines
             ],
+            confirm_negative_treasury=True,
         )
 
     def _sell(self, number, qty, date, tax_rate="0", method="CREDIT"):
@@ -289,6 +290,7 @@ class PartnerStatementTests(LedgerBase):
             payment_date=self.prev2,
             amount=Decimal("500"),
             user=self.user,
+            confirm_negative_treasury=True,
         )
         # داخل الفترة: فاتورة 400، مرتجع 100، دفعة 200.
         self._buy("PI-NEW", "8", self.first + datetime.timedelta(days=1))
@@ -315,6 +317,7 @@ class PartnerStatementTests(LedgerBase):
             payment_date=self.first + datetime.timedelta(days=3),
             amount=Decimal("200"),
             user=self.user,
+            confirm_negative_treasury=True,
         )
         result = partner_statement(self.company, "supplier", self.supplier, self.first, self.today)
         self.assertEqual(Decimal(result["opening_balance"]), Decimal("1300.00"))
@@ -375,6 +378,7 @@ class AnalyticalExpensesTests(LedgerBase):
                 },
                 {"account": get_account(self.company, "1000"), "debit": Decimal("0"), "credit": Decimal(str(amount))},
             ],
+            confirm_negative_treasury=True,
         )
 
     def test_grouped_by_center_and_account(self):
@@ -433,6 +437,7 @@ class AnalyticalExpensesTests(LedgerBase):
                 },
                 {"account": get_account(self.company, "1000"), "debit": Decimal("0"), "credit": Decimal("1000")},
             ],
+            confirm_negative_treasury=True,
         )
         reverse_journal(entry, created_by=self.user)
         result = analytical_expenses(self.company, self.first, self.today)

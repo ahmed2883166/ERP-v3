@@ -417,6 +417,14 @@ class Waybill(models.Model):
         verbose_name="قيد مستحق صاحب العربية",
         related_name="waybills",
     )
+    cost_recognition_journal = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد إثبات تكلفة النقل عند الفوترة",
+        related_name="waybill_cost_recognitions",
+    )
     delivered_at = models.DateTimeField(null=True, blank=True)
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(

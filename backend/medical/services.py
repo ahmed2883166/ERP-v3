@@ -238,34 +238,59 @@ def dispense_prescription(prescription_id, actor=None) -> Prescription:
         rx.status = Prescription.Status.PARTIAL
         rx.save(update_fields=("status",))
         return rx
-    # تحقق مسبق من كل صنف قبل أي استهلاك — رسالة واضحة قبل التراجع.
+    # تحقق مسبق من إجمالي كل صنف عبر مخازن الفرع قبل أي استهلاك.
+    required_by_product = {}
     for line in stocked:
         if line.quantity <= 0:
             raise ValueError(f"كمية السطر {line.medicine_name} يجب أن تكون أكبر من صفر.")
-        stock = Stock.objects.filter(
+        required_by_product[line.product_id] = required_by_product.get(line.product_id, Decimal("0")) + line.quantity
+    available_by_product = {
+        row["product_id"]: row["total"] or Decimal("0")
+        for row in Stock.objects.filter(
             company=rx.company,
             branch=visit.branch,
-            product=line.product,
-        ).first()
-        available = stock.quantity if stock else Decimal("0")
-        if available < line.quantity:
+            product_id__in=required_by_product,
+        )
+        .values("product_id")
+        .annotate(total=Sum("quantity"))
+    }
+    for line in stocked:
+        available = available_by_product.get(line.product_id, Decimal("0"))
+        if available < required_by_product[line.product_id]:
             raise ValueError(
                 f"الكمية المتاحة من {line.medicine_name} غير كافية "
-                f"(المتاح {available}، المطلوب {line.quantity}) — لم يُصرف شيء."
+                f"(المتاح {available}، المطلوب {required_by_product[line.product_id]}) — لم يُصرف شيء."
             )
     accounts = _accounts(rx.company)
     total_cost = Decimal("0")
     for line in stocked:
-        cost = consume_stock(
-            company=rx.company,
-            branch=visit.branch,
-            product=line.product,
-            quantity=line.quantity,
-            kind="SALE",
-            source_type="prescription_line",
-            source_id=line.pk,
-            created_by=actor,
+        # الصرف من كل مخازن الفرع عند تقسيم الرصيد؛ الافتراضي أولًا.
+        remaining = line.quantity
+        cost = Decimal("0")
+        stock_rows = list(
+            Stock.objects.select_for_update(of=("self",))
+            .filter(company=rx.company, branch=visit.branch, product=line.product, quantity__gt=0)
+            .select_related("warehouse")
+            .order_by("-warehouse__is_default", "warehouse_id", "id")
         )
+        for stock in stock_rows:
+            if remaining <= 0:
+                break
+            take = min(remaining, stock.quantity)
+            cost += consume_stock(
+                company=rx.company,
+                branch=visit.branch,
+                product=line.product,
+                quantity=take,
+                kind="SALE",
+                source_type="prescription_line",
+                source_id=line.pk,
+                created_by=actor,
+                warehouse=stock.warehouse,
+            )
+            remaining -= take
+        if remaining > 0:
+            raise ValueError(f"الكمية المتاحة من {line.medicine_name} غير كافية — لم يُصرف شيء.")
         unit = _money(cost / line.quantity if line.quantity else Decimal("0"))
         line.unit_cost = unit
         line.total_cost = cost
@@ -588,7 +613,7 @@ def reverse_visit_payment(payment_id, actor=None) -> VisitPayment:
         treasury_account=payment.treasury_account,
         kind=TreasuryTransaction.Kind.PAYMENT,
         amount=payment.amount,
-        transaction_date=timezone.now().date(),
+        transaction_date=payment.payment_date,
         description=f"عكس تحصيل زيارة {payment.invoice.number}",
         counterpart_account=get_or_create_account(payment.company, counterpart_code),
         created_by=actor,
@@ -678,7 +703,7 @@ def decide_insurance_claim(claim_id, decision, approved_amount=None, notes="", a
         accounts = _accounts(claim.company)
         entry = post_journal(
             company=claim.company,
-            entry_date=timezone.now().date(),
+            entry_date=claim.invoice.invoice_date,
             description=f"إعادة تصنيف الجزء المرفوض من مطالبة التأمين {claim.number} على المريض",
             lines=[
                 {"account": accounts["receivable"], "debit": rejected, "credit": Decimal("0")},

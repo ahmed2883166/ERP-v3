@@ -160,6 +160,7 @@ class SupplierAllocationTests(TestCase):
                 {"invoice": inv1["id"], "amount": Decimal("100")},
                 {"invoice": inv2["id"], "amount": Decimal("150")},
             ],
+            confirm_negative_treasury=True,
         )
         self.assertEqual(payment.allocations.count(), 2)
         resp = self.client.get(f"/api/purchasing/invoices/{inv1['id']}/")

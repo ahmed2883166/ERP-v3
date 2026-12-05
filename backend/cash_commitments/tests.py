@@ -304,6 +304,7 @@ class CashCommitmentAlertTests(CashCommitmentTestBase):
                 "approved_amount": "10000",
                 "initial_funding_amount": "10000",
                 "funding_treasury_account": self.cash.pk,
+                "confirm_negative_treasury": True,
             },
             format="json",
         )

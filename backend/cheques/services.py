@@ -173,7 +173,9 @@ def refresh_due_cheques(company):
 
 
 @transaction.atomic
-def clear_cheque(cheque, *, user=None, treasury_account=None, clear_date=None, allocations=None):
+def clear_cheque(
+    cheque, *, user=None, treasury_account=None, clear_date=None, allocations=None, confirm_negative_treasury=None
+):
     """تحصيل شيك وارد / صرف شيك صادر — الإجراء الوحيد الذي يرحّل قيدًا.
 
     وارد: إيصال تحصيل (مدين البنك / دائن 1100).
@@ -210,6 +212,7 @@ def clear_cheque(cheque, *, user=None, treasury_account=None, clear_date=None, a
             notes=f"تحصيل شيك رقم {cheque.cheque_number} — {cheque.bank_name}",
             allocations=allocations,
             created_by=user,
+            confirm_negative_treasury=confirm_negative_treasury,
         )
         cheque.clearance_receipt_id = receipt.pk
         cheque.journal_entry = receipt.treasury_transaction.journal_entry
@@ -226,6 +229,7 @@ def clear_cheque(cheque, *, user=None, treasury_account=None, clear_date=None, a
             notes=f"صرف شيك رقم {cheque.cheque_number} — {cheque.bank_name}",
             user=user,
             allocations=allocations,
+            confirm_negative_treasury=confirm_negative_treasury,
         )
         cheque.clearance_payment_id = payment.pk
         cheque.journal_entry = payment.treasury_transaction.journal_entry

@@ -264,13 +264,14 @@ class PayrollCycleTests(HrTestBase):
         )
         self.assertEqual(resp.status_code, 400, resp.content)
 
-        # الصرف يرفض عند عدم كفاية الرصيد، ثم ينجح بعد التمويل.
+        # الصرف يتوقف بتحذير الرصيد السالب عند عدم كفاية الرصيد، ثم ينجح بعد التمويل.
         resp = self.client.post(
             f"/api/hr/payroll-cycles/{cycle_id}/pay/",
             {"treasury_account": self.cash.pk},
             format="json",
         )
-        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(resp.status_code, 409, resp.content)
+        self.assertEqual(resp.data["code"], "negative_treasury_confirmation_required")
         self._fund()
         resp = self.client.post(
             f"/api/hr/payroll-cycles/{cycle_id}/pay/",
@@ -304,6 +305,43 @@ class PayrollCycleTests(HrTestBase):
         self.assertEqual(cycle.status, PayrollCycle.Status.APPROVED)
         entry.refresh_from_db()
         self.assertEqual(entry.status, JournalEntry.Status.REVERSED)
+
+    def test_three_employees_one_branch_post_and_pay_once(self):
+        from hr.models import PayrollPosting
+
+        for code in ("E001", "E002", "E003"):
+            self._employee(code=code, basic="10000", insurance_wage="10000")
+        cycle_id = self._cycle()
+        cycle = self._run_cycle_to(cycle_id, "posted")
+        net_total = sum((row.net_pay for row in cycle.results.all()), Decimal("0"))
+        self.assertEqual(PayrollPosting.objects.filter(cycle=cycle, is_current=True).count(), 1)
+        self.assertEqual(JournalEntry.objects.filter(source_type="payroll", source_id=str(cycle.pk)).count(), 1)
+        self._fund("100000")
+        resp = self.client.post(
+            f"/api/hr/payroll-cycles/{cycle_id}/pay/", {"treasury_account": self.cash.pk}, format="json"
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(len(resp.data["payments"]), 1)
+        self.assertEqual(Decimal(resp.data["payments"][0]["amount"]), net_total)
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("100000") - net_total)
+
+    def test_multi_branch_payroll_posts_once_per_branch(self):
+        from core.models import Branch
+        from hr.models import PayrollPosting
+
+        branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
+        self._employee(code="E001", basic="10000", insurance_wage="10000")
+        self._employee(code="E002", basic="10000", insurance_wage="10000")
+        third = self._employee(code="E003", basic="10000", insurance_wage="10000")
+        third.branch = branch2
+        third.save(update_fields=("branch",))
+        cycle_id = self._cycle()
+        cycle = self._run_cycle_to(cycle_id, "posted")
+        postings = PayrollPosting.objects.filter(cycle=cycle, is_current=True)
+        self.assertEqual(postings.count(), 2)
+        self.assertEqual(set(postings.values_list("branch_id", flat=True)), {self.branch.pk, branch2.pk})
+        self.assertEqual(JournalEntry.objects.filter(source_type="payroll", source_id=str(cycle.pk)).count(), 2)
 
     def test_calculate_refused_when_ruleset_does_not_cover_period(self):
         self._employee()

@@ -71,6 +71,7 @@ class BudgetTests(TestCase):
                 {"account": self.expense, "debit": Decimal("1500"), "credit": Decimal("0")},
                 {"account": self.cash, "debit": Decimal("0"), "credit": Decimal("1500")},
             ],
+            confirm_negative_treasury=True,
         )
         report = budget_vs_actual(self.company, self.fy, up_to_month=2)
         rows = {r["account_code"]: r for r in report["rows"]}
@@ -95,6 +96,7 @@ class BudgetTests(TestCase):
                 {"account": self.expense, "debit": Decimal("250"), "credit": Decimal("0")},
                 {"account": self.cash, "debit": Decimal("0"), "credit": Decimal("250")},
             ],
+            confirm_negative_treasury=True,
         )
         report = budget_vs_actual(self.company, self.fy, up_to_month=1)
         row = report["rows"][0]
@@ -119,6 +121,7 @@ class BudgetTests(TestCase):
                 {"account": self.expense, "debit": Decimal("99999"), "credit": Decimal("0")},
                 {"account": self.cash, "debit": Decimal("0"), "credit": Decimal("99999")},
             ],
+            confirm_negative_treasury=True,
         )
         self.assertIsNotNone(entry.pk)
 

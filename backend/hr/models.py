@@ -1028,7 +1028,17 @@ class PayrollPosting(models.Model):
         on_delete=models.PROTECT,
         related_name="payroll_payment_reversal",
     )
+    is_current = models.BooleanField("الترحيل الحالي", default=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("cycle", "branch"),
+                condition=Q(is_current=True),
+                name="uq_hr_payroll_posting_current_cycle_branch",
+            )
+        ]
 
 
 class PayrollLiabilitySettlement(CompanyScopedModel):

@@ -17,6 +17,7 @@ const ACTIONS = [
   { value: "approve", label: "اعتماد" },
   { value: "reject", label: "رفض" },
   { value: "submit", label: "إرسال للاعتماد" },
+  { value: "confirm_negative_treasury", label: "تأكيد رصيد خزينة سالب" },
 ];
 
 const RESOURCE_TYPES = [

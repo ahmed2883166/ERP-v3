@@ -284,7 +284,8 @@ class InvoiceAndSettlementTests(LogisticsBase):
         delivered = self.deliver(wb["id"])
         self.assertEqual(delivered["owner_gross"], "9500.00")
         self.assertEqual(delivered["withholding_amount"], "475.00")
-        self.assertEqual(self.gl("6100"), Decimal("9500.00"))
+        self.assertEqual(self.gl("6100"), Decimal("0.00"))
+        self.assertEqual(self.gl("1220"), Decimal("9500.00"))
         self.assertEqual(self.gl("2000"), Decimal("-9500.00"))
 
         resp = self.client.post(
@@ -296,6 +297,7 @@ class InvoiceAndSettlementTests(LogisticsBase):
                 "amount": "1000",
                 "custody_date": str(self.today),
                 "treasury_account": self.treasury.pk,
+                "confirm_negative_treasury": True,
             },
             format="json",
         )
@@ -308,6 +310,7 @@ class InvoiceAndSettlementTests(LogisticsBase):
                 "amount": "500",
                 "advance_date": str(self.today),
                 "treasury_account": self.treasury.pk,
+                "confirm_negative_treasury": True,
             },
             format="json",
         )
@@ -344,6 +347,7 @@ class InvoiceAndSettlementTests(LogisticsBase):
                 "claims": [claim["id"]],
                 "custodies": [{"id": custody["id"], "amount": "600"}],
                 "advances": [advance["id"]],
+                "confirm_negative_treasury": True,
             },
             format="json",
         )
@@ -377,6 +381,7 @@ class InvoiceAndSettlementTests(LogisticsBase):
                 "amount": "475",
                 "release_date": str(self.today),
                 "treasury_account": self.treasury.pk,
+                "confirm_negative_treasury": True,
             },
             format="json",
         )
@@ -400,6 +405,7 @@ class InvoiceAndSettlementTests(LogisticsBase):
                 "owner": self.owner.pk,
                 "waybill_ids": [wb["id"]],
                 "treasury_account": self.treasury.pk,
+                "confirm_negative_treasury": True,
             },
             format="json",
         )
@@ -454,3 +460,139 @@ class InvoiceAndSettlementTests(LogisticsBase):
                 sum((line.credit for line in lines), Decimal("0")),
             )
         self.assertEqual(SalesInvoice.objects.count(), 0)
+
+
+class DeferredCostAndSettlementGuardTests(LogisticsBase):
+    def test_delivered_uninvoiced_defers_cost_and_owner_extra_recovers_expense(self):
+        from reports.services import income_statement
+        from retail.services import reverse_sales_invoice
+
+        self.route_price(price="10000")
+        wb = self.waybill(pickup_date="2026-05-30", client_price="10000")
+        self.add_addition(
+            wb["id"], amount="80", bearer="OWNER", paid_by="USER", reimburse_to="NONE", charge_date="2026-05-31"
+        )
+        for action in ("confirm", "start-transit"):
+            resp = self.client.post(f"/api/logistics/waybills/{wb['id']}/{action}/", {}, format="json")
+            self.assertEqual(resp.status_code, 200, resp.content)
+        resp = self.client.post(
+            f"/api/logistics/waybills/{wb['id']}/deliver/", {"delivery_date": "2026-05-31"}, format="json"
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(self.gl("1220"), Decimal("9000.00"))
+        self.assertEqual(self.gl("6100"), Decimal("80.00"))
+        self.assertEqual(self.gl("2120"), Decimal("-80.00"))
+        may = income_statement(self.company, datetime.date(2026, 5, 1), datetime.date(2026, 5, 31))
+        self.assertEqual(Decimal(may["revenue"]), Decimal("0.00"))
+        self.assertEqual(Decimal(may["other_expenses"]), Decimal("80.00"))
+
+        resp = self.client.post(
+            "/api/logistics/waybills/create-invoice/",
+            {"waybill_ids": [wb["id"]], "invoice_date": "2026-06-15"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        invoice_id = resp.data["id"]
+        self.assertEqual(self.gl("6100"), Decimal("80.00"))  # المسودة لا تثبت تكلفة
+        self.post_invoice(invoice_id)
+        self.assertEqual(self.gl("1220"), Decimal("0.00"))
+        self.assertEqual(self.gl("6100"), Decimal("9080.00"))
+        june = income_statement(self.company, datetime.date(2026, 6, 1), datetime.date(2026, 6, 30))
+        self.assertEqual(Decimal(june["revenue"]), Decimal("10000.00"))
+        self.assertEqual(Decimal(june["other_expenses"]), Decimal("9000.00"))
+        self.assertEqual(Decimal(june["net_income"]), Decimal("1000.00"))
+
+        reverse_sales_invoice(SalesInvoice.objects.get(pk=invoice_id), created_by=self.admin)
+        self.assertEqual(self.gl("1220"), Decimal("9000.00"))
+        self.assertEqual(self.gl("6100"), Decimal("80.00"))
+        resp = self.client.post(f"/api/logistics/waybills/{wb['id']}/release-invoice/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        resp = self.client.post(
+            "/api/logistics/waybills/create-invoice/",
+            {"waybill_ids": [wb["id"]], "invoice_date": "2026-06-20"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.post_invoice(resp.data["id"])
+        self.assertEqual(self.gl("6100"), Decimal("9080.00"))  # لا ازدواج بعد إعادة الفوترة
+
+        resp = self.client.post(
+            "/api/logistics/owner-settlements/",
+            {
+                "branch": self.branch.pk,
+                "owner": self.owner.pk,
+                "waybill_ids": [wb["id"]],
+                "settlement_date": "2026-06-21",
+                "treasury_account": self.treasury.pk,
+                "confirm_negative_treasury": True,
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data["net_paid"], "8920.00")
+        self.assertEqual(self.gl("6100"), Decimal("9000.00"))
+        self.assertEqual(self.gl("4200"), Decimal("0.00"))
+        self.assertEqual(self.gl("2000"), Decimal("0.00"))
+
+    def test_reverse_settlement_refused_after_insurance_used(self):
+        from logistics.models import InsuranceRelease, OwnerSettlement
+
+        self.client.post(
+            "/api/logistics/owner-agreements/",
+            {"owner": self.owner.pk, "withholding_type": "INSURANCE", "withholding_fixed": "1000"},
+            format="json",
+        )
+        self.route_price(price="10000")
+        wb = self.waybill()
+        self.deliver(wb["id"])
+        resp = self.client.post(
+            "/api/logistics/owner-settlements/",
+            {
+                "branch": self.branch.pk,
+                "owner": self.owner.pk,
+                "waybill_ids": [wb["id"]],
+                "settlement_date": "2026-05-20",
+                "treasury_account": self.treasury.pk,
+                "confirm_negative_treasury": True,
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        settlement_id = resp.data["id"]
+        resp = self.client.post(
+            "/api/logistics/insurance-releases/",
+            {
+                "owner": self.owner.pk,
+                "amount": "1000",
+                "release_date": "2026-06-20",
+                "treasury_account": self.treasury.pk,
+                "confirm_negative_treasury": True,
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        release_id = resp.data["id"]
+        self.treasury.refresh_from_db()
+        balance_before = self.treasury.current_balance
+        resp = self.client.post(f"/api/logistics/owner-settlements/{settlement_id}/reverse/", {}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("2320", str(resp.data))
+        settlement = OwnerSettlement.objects.get(pk=settlement_id)
+        self.assertEqual(settlement.status, OwnerSettlement.Status.POSTED)
+        self.assertEqual(self.gl("2320"), Decimal("0.00"))
+        self.treasury.refresh_from_db()
+        self.assertEqual(self.treasury.current_balance, balance_before)
+
+        resp = self.client.post(f"/api/logistics/insurance-releases/{release_id}/reverse/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        release = InsuranceRelease.objects.get(pk=release_id)
+        reversal = release.treasury_transaction.journal_entry.reversals.get()
+        self.assertEqual(reversal.entry_date, datetime.date(2026, 6, 20))
+        resp = self.client.post(f"/api/logistics/owner-settlements/{settlement_id}/reverse/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        settlement.refresh_from_db()
+        self.assertEqual(settlement.journal_entry.reversals.get().entry_date, datetime.date(2026, 5, 20))
+        self.assertEqual(
+            settlement.treasury_transaction.journal_entry.reversals.get().entry_date,
+            datetime.date(2026, 5, 20),
+        )

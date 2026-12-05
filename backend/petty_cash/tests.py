@@ -154,7 +154,7 @@ class PettyCashFundTests(PettyCashTestBase):
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertEqual(PettyCashFund.objects.count(), 0)
 
-    def test_funding_above_treasury_balance_refused(self):
+    def test_funding_above_treasury_balance_warns_negative(self):
         body = {
             "name": "صندوق",
             "code": "PC-02",
@@ -164,7 +164,8 @@ class PettyCashFundTests(PettyCashTestBase):
             "funding_treasury_account": self.cash.pk,
         }
         resp = self.client.post("/api/petty_cash/funds/", body, format="json")
-        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(resp.status_code, 409, resp.content)
+        self.assertEqual(resp.data["code"], "negative_treasury_confirmation_required")
 
     def test_duplicate_code_refused(self):
         self._create_fund(code="PC-01")

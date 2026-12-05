@@ -169,3 +169,125 @@ class InvoiceFxRevaluationTests(TestCase):
         resp = self.client.post(f"/api/currency/invoice-revaluations/{row_id}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "REVERSED")
+
+
+class RealizedFxSettlementTests(TestCase):
+    """فرق عملة محقق عند سداد فاتورة أجنبية مخصصة صراحةً."""
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.usd = get_or_create_currency("USD")
+        self.today = datetime.date.today()
+        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
+        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
+        self.cash = TreasuryAccount.objects.create(
+            company=self.company,
+            name="صندوق",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.company, "1000"),
+            current_balance=Decimal("100000"),
+        )
+        ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=self.today, rate=Decimal("40"))
+        self.day2 = self.today + datetime.timedelta(days=1)
+        self.day3 = self.today + datetime.timedelta(days=2)
+
+    def _journal(self, debit_code, credit_code, amount, entry_date=None):
+        from accounting.services import post_journal
+
+        return post_journal(
+            company=self.company,
+            entry_date=entry_date or self.today,
+            description="قيد اختبار",
+            lines=[
+                {"account": get_account(self.company, debit_code), "debit": amount, "credit": 0},
+                {"account": get_account(self.company, credit_code), "debit": 0, "credit": amount},
+            ],
+            created_by=self.user,
+            confirm_negative_treasury=True,
+        )
+
+    def _lines(self, entry):
+        return {line.account.code: (line.debit, line.credit) for line in entry.lines.select_related("account").all()}
+
+    def test_supplier_payment_realized_loss_exact_scenario(self):
+        from purchasing.services import create_supplier_payment, purchase_invoice_payment_map
+
+        # شراء 200$ @40 = 8000، إعادة تقييم @42، دفع 100$ @43 = 4300.
+        invoice = PurchaseInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            number="P-USD-FX",
+            invoice_date=self.today,
+            status=PurchaseInvoice.Status.POSTED,
+            total=Decimal("8000"),
+            currency=self.usd,
+            exchange_rate=Decimal("40"),
+            total_fc=Decimal("200"),
+        )
+        self._journal("1200", "2000", 8000)
+        self._journal("1000", "3000", 10000)
+        ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=self.day2, rate=Decimal("42"))
+        revalue_open_invoices(self.company, self.usd, self.day2, user=self.user)
+        ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=self.day3, rate=Decimal("43"))
+        payment = create_supplier_payment(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            treasury_account=self.cash,
+            payment_date=self.day3,
+            amount=Decimal("4300"),
+            user=self.user,
+            allocations=[{"invoice": invoice.pk, "amount": "4300"}],
+        )
+        lines = self._lines(payment.treasury_transaction.journal_entry)
+        self.assertEqual(lines["2000"], (Decimal("4200"), Decimal("0")))
+        self.assertEqual(lines["5710"], (Decimal("100"), Decimal("0")))
+        self.assertEqual(lines["1000"], (Decimal("0"), Decimal("4300")))
+        allocation = payment.allocations.get()
+        self.assertEqual(allocation.amount_fc, Decimal("100"))
+        self.assertEqual(allocation.settled_base, Decimal("4000"))
+        self.assertEqual(payment.settled_base, Decimal("4000"))
+        remaining = purchase_invoice_payment_map(self.company, [invoice])[invoice.pk]["remaining_amount"]
+        self.assertEqual(remaining, Decimal("4000"))
+
+    def test_customer_receipt_realized_gain(self):
+        from retail.services import create_customer_receipt, sales_invoice_payment_map
+
+        # بيع 100$ @40 = 4000، إعادة تقييم @42، تحصيل 50$ @43 = 2150.
+        invoice = SalesInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            number="S-USD-FX",
+            invoice_date=self.today,
+            payment_method=SalesInvoice.PaymentMethod.CREDIT,
+            status=SalesInvoice.Status.POSTED,
+            total=Decimal("4000"),
+            currency=self.usd,
+            exchange_rate=Decimal("40"),
+            total_fc=Decimal("100"),
+        )
+        self._journal("1100", "4000", 4000)
+        ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=self.day2, rate=Decimal("42"))
+        revalue_open_invoices(self.company, self.usd, self.day2, user=self.user)
+        ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=self.day3, rate=Decimal("43"))
+        receipt = create_customer_receipt(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            treasury_account=self.cash,
+            amount=Decimal("2150"),
+            receipt_date=self.day3,
+            allocations=[{"invoice": invoice.pk, "amount": "2150"}],
+            created_by=self.user,
+        )
+        lines = self._lines(receipt.treasury_transaction.journal_entry)
+        self.assertEqual(lines["1000"], (Decimal("2150"), Decimal("0")))
+        self.assertEqual(lines["1100"], (Decimal("0"), Decimal("2100")))
+        self.assertEqual(lines["4710"], (Decimal("0"), Decimal("50")))
+        allocation = receipt.allocations.get()
+        self.assertEqual(allocation.amount_fc, Decimal("50"))
+        self.assertEqual(allocation.settled_base, Decimal("2000"))
+        remaining = sales_invoice_payment_map(self.company, [invoice])[invoice.pk]["remaining_amount"]
+        self.assertEqual(remaining, Decimal("2000"))

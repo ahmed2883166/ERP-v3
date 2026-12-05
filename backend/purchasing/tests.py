@@ -213,7 +213,8 @@ class PurchasingFlowTests(TestCase):
             "amount": "500",
         }
         resp = self.client.post("/api/purchasing/payments/", body, format="json")
-        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(resp.status_code, 409, resp.content)
+        self.assertEqual(resp.data["code"], "negative_treasury_confirmation_required")
         self.assertEqual(SupplierPayment.objects.count(), 0)
         self.cash.refresh_from_db()
         self.assertEqual(self.cash.current_balance, Decimal("100"))
@@ -228,6 +229,7 @@ class PurchasingFlowTests(TestCase):
             "treasury_account": self.cash.pk,
             "payment_date": self.today,
             "amount": "300",
+            "confirm_negative_treasury": True,
         }
         resp = self.client.post("/api/purchasing/payments/", body, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
@@ -264,3 +266,122 @@ class PurchasingFlowTests(TestCase):
         lines = {line.account.code: (line.debit, line.credit) for line in entry.lines.all()}
         self.assertEqual(lines["2000"][0], Decimal("150.00"))
         self.assertEqual(lines["1200"][1], Decimal("150.00"))
+
+
+class PurchaseReturnSpecificCostTests(TestCase):
+    """مرتجع مرتبط بفاتورة يُزال بتكلفة تلك الفاتورة — بلا ربح وهمي."""
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
+        self.today = datetime.date.today()
+
+    def _product(self, sku, method):
+        return Product.objects.create(
+            company=self.company,
+            name=f"صنف {sku}",
+            sku=sku,
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
+            cost_method=method,
+        )
+
+    def _buy(self, product, number, qty, unit_cost):
+        from purchasing.models import PurchaseInvoiceLine
+        from purchasing.services import post_purchase_invoice
+
+        invoice = PurchaseInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            number=number,
+            invoice_date=self.today,
+        )
+        line = PurchaseInvoiceLine.objects.create(
+            invoice=invoice,
+            product=product,
+            quantity=Decimal(qty),
+            unit_cost=Decimal(unit_cost),
+            tax_rate=Decimal("0"),
+        )
+        post_purchase_invoice(invoice, user=self.user)
+        return invoice, line
+
+    def _return(self, invoice, invoice_line, product, qty, unit_cost):
+        from purchasing.models import PurchaseReturn, PurchaseReturnLine
+        from purchasing.services import post_purchase_return
+
+        pr = PurchaseReturn.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            purchase_invoice=invoice,
+            number=f"PR-{invoice.number}",
+            return_date=self.today,
+        )
+        PurchaseReturnLine.objects.create(
+            purchase_return=pr,
+            product=product,
+            invoice_line=invoice_line,
+            quantity=Decimal(qty),
+            unit_cost=Decimal(unit_cost),
+            tax_rate=Decimal("0"),
+        )
+        return post_purchase_return(pr, user=self.user)
+
+    def _gl(self, code):
+        from accounting.services import effective_journal_lines
+
+        lines = effective_journal_lines(self.company).filter(account__code=code)
+        return sum((line.debit - line.credit for line in lines), Decimal("0"))
+
+    def _stock(self, product):
+        return Stock.objects.get(branch=self.branch, product=product)
+
+    def test_fifo_return_removes_invoice_layer_no_phantom_income(self):
+        from retail.costing import stock_value
+        from retail.models import StockCostLayer
+
+        product = self._product("FIFO-RET", "FIFO")
+        self._buy(product, "PI-50", 10, 50)
+        invoice60, line60 = self._buy(product, "PI-60", 10, 60)
+        pr = self._return(invoice60, line60, product, 2, 60)
+        # المخزون نقص 120 (طبقة 60) لا 100 (أقدم طبقة)، ولا دخل وهمي.
+        self.assertEqual(pr.lines.get().removed_cost, Decimal("120"))
+        self.assertEqual(self._gl("4200"), Decimal("0"))
+        self.assertEqual(self._gl("5200"), Decimal("0"))
+        self.assertEqual(stock_value(self.company, self.branch, product), Decimal("980"))
+        layer60 = StockCostLayer.objects.get(source_type="purchase_invoice_line", source_id=str(line60.pk))
+        self.assertEqual(layer60.quantity, Decimal("8"))
+        # عكس المرتجع يعيد الطبقة الأصلية بالضبط.
+        from purchasing.services import reverse_purchase_return
+
+        reverse_purchase_return(pr, user=self.user)
+        layer60.refresh_from_db()
+        self.assertEqual(layer60.quantity, Decimal("10"))
+        self.assertEqual(self._stock(product).quantity, Decimal("20"))
+        self.assertEqual(stock_value(self.company, self.branch, product), Decimal("1100"))
+
+    def test_avg_return_removes_invoice_cost_and_recomputes_average(self):
+        from retail.costing import stock_value
+
+        product = self._product("AVG-RET", "AVG")
+        self._buy(product, "PI-A50", 10, 50)
+        invoice60, line60 = self._buy(product, "PI-A60", 10, 60)
+        self.assertEqual(self._stock(product).average_cost, Decimal("55"))
+        pr = self._return(invoice60, line60, product, 2, 60)
+        self.assertEqual(pr.lines.get().removed_cost, Decimal("120"))
+        self.assertEqual(self._gl("4200"), Decimal("0"))
+        self.assertEqual(self._gl("5200"), Decimal("0"))
+        stock = self._stock(product)
+        self.assertEqual(stock.quantity, Decimal("18"))
+        # (1100 − 120) / 18 = 54.4444
+        self.assertEqual(stock.average_cost, Decimal("54.4444"))
+        self.assertEqual(stock_value(self.company, self.branch, product), Decimal("980"))
+        from purchasing.services import reverse_purchase_return
+
+        reverse_purchase_return(pr, user=self.user)
+        stock = self._stock(product)
+        self.assertEqual(stock.quantity, Decimal("20"))
+        self.assertEqual(stock.average_cost, Decimal("55"))
+        self.assertEqual(stock_value(self.company, self.branch, product), Decimal("1100"))

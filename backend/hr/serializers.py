@@ -551,6 +551,7 @@ class PayrollPostingSerializer(serializers.ModelSerializer):
             "payment_journal_entry",
             "payment_treasury_transaction",
             "payment_reversal_transaction",
+            "is_current",
             "created_at",
         ]
 

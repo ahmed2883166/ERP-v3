@@ -537,3 +537,72 @@ def reverse_invoice_revaluation(row_id, *, user=None):
             details={"difference": str(row.difference)},
         )
         return row
+
+
+def settled_invoice_fx(
+    company,
+    *,
+    kind,
+    invoice,
+    cash_amount,
+    settlement_date,
+    remaining_base_original,
+    amount_fc=None,
+):
+    """فرق عملة محقق عند سداد جزء من فاتورة أجنبية مخصصة صراحةً.
+
+    القيمة الدفترية للجزء المسدد = (المتبقي بالأساسي الأصلي + فروق
+    إعادة التقييم التراكمية غير المعكوسة) بنسبة المبلغ الأجنبي
+    المسدد إلى المتبقي الأجنبي. المبلغ الأجنبي المسدد من amount_fc
+    الصريح إن وُجد، وإلا النقد المدفوع ÷ سعر الصرف الفعّال في تاريخ
+    السداد. بلا سعر ولا مبلغ أجنبي صريح لا يمكن تحديد القيمة
+    الدفترية فيُعاد None ويبقى السداد كما كان (موثق في مسار الدفع).
+
+    يعيد dict: fc_settled, carrying_settled, settled_original_base
+    (جزء المستحق الأصلي بالأساسي الذي أُقفل)، realized_signed =
+    النقد − القيمة الدفترية (للمورد: موجب = خسارة محققة؛ للعميل:
+    موجب = ربح محقق).
+    """
+    if not invoice.currency_id or invoice.currency_id == company.currency_id:
+        return None
+    cash_amount = _to_cents(cash_amount)
+    remaining_base_original = _to_cents(remaining_base_original)
+    owed_base_original = _to_cents(invoice.total - (invoice.wht_amount or Decimal("0")))
+    owed_fc = _to_cents(invoice.total_fc - (invoice.wht_amount_fc or Decimal("0")))
+    if owed_base_original <= 0 or owed_fc <= 0 or remaining_base_original <= 0:
+        return None
+    remaining_fc = _to_cents(owed_fc * remaining_base_original / owed_base_original)
+    if remaining_fc <= 0:
+        return None
+    if amount_fc is not None and Decimal(str(amount_fc)) > 0:
+        fc_settled = _to_cents(amount_fc)
+        rate = cash_amount / fc_settled if fc_settled else None
+    else:
+        rate = get_rate_for_date(company, invoice.currency, settlement_date)
+        if rate is None or rate <= 0:
+            return None
+        fc_settled = _to_cents(cash_amount / rate)
+    if fc_settled <= 0:
+        return None
+    if fc_settled > remaining_fc + CENT:
+        raise ValueError(
+            f"المبلغ الأجنبي المسدد ({fc_settled} {invoice.currency.code}) "
+            f"يتجاوز المتبقي على الفاتورة {invoice.number} ({remaining_fc})."
+        )
+    fc_settled = min(fc_settled, remaining_fc)
+    cumulative = _cumulative_invoice_difference(kind, invoice.pk)
+    carrying_before = _to_cents(remaining_base_original + cumulative)
+    if fc_settled == remaining_fc:
+        carrying_settled = carrying_before
+        settled_original_base = remaining_base_original
+    else:
+        ratio = fc_settled / remaining_fc
+        carrying_settled = _to_cents(carrying_before * ratio)
+        settled_original_base = _to_cents(remaining_base_original * ratio)
+    return {
+        "fc_settled": fc_settled,
+        "rate": rate,
+        "carrying_settled": carrying_settled,
+        "settled_original_base": settled_original_base,
+        "realized_signed": _to_cents(cash_amount - carrying_settled),
+    }

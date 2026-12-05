@@ -62,8 +62,48 @@ class BackupStatusView(_BackupBase):
                 "size_bytes": services.database_size_bytes(),
                 "pg_tools": services.pg_tools_available(),
                 "auto_backups": (services.list_auto_backups() if can_manage else []),
+                "secondary": _secondary_payload(request) if can_manage else None,
             }
         )
+
+
+def _secondary_payload(request):
+    settings_obj = services.get_backup_settings(_admin_company(request))
+    if settings_obj is None:
+        return None
+    return {
+        "secondary_dir": settings_obj.secondary_dir,
+        "warning": services.secondary_drive_warning(settings_obj.secondary_dir),
+        "last_status": settings_obj.last_secondary_status,
+        "last_error": settings_obj.last_secondary_error,
+        "last_at": settings_obj.last_secondary_at.isoformat() if settings_obj.last_secondary_at else None,
+    }
+
+
+class BackupSettingsView(_BackupBase):
+    """إعداد وجهة النسخة الثانية (درايف آخر غير C:) — إدارة فقط."""
+
+    def get(self, request):
+        return Response(_secondary_payload(request) or {"secondary_dir": ""})
+
+    def put(self, request):
+        company = _admin_company(request)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        path_str = (request.data.get("secondary_dir") or "").strip()
+        warning = None
+        if path_str:
+            try:
+                _, warning = services.validate_secondary_dir(path_str)
+            except BackupError as exc:
+                return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        settings_obj = services.get_backup_settings(company)
+        settings_obj.secondary_dir = path_str
+        settings_obj.save(update_fields=["secondary_dir", "updated_at"])
+        payload = _secondary_payload(request)
+        payload["warning"] = warning
+        payload["detail"] = "تم حفظ مجلد النسخة الثانية." if path_str else "تم إيقاف النسخة الثانية."
+        return Response(payload)
 
 
 class BackupDownloadView(_BackupBase):
@@ -76,13 +116,14 @@ class BackupDownloadView(_BackupBase):
             tmp = Path(tempfile.gettempdir()) / filename
             services.run_pg_dump(tmp)
             size = tmp.stat().st_size
+            secondary = services.copy_to_secondary(_admin_company(request), tmp, prefix="erp-v3-backup-", keep=7)
             log_action(
                 user=request.user,
                 company=_admin_company(request),
                 action="backup",
                 resource_type="backup",
                 label=filename,
-                details={"size": size},
+                details={"size": size, "secondary": secondary},
             )
             response = FileResponse(
                 open(tmp, "rb"),
@@ -92,6 +133,9 @@ class BackupDownloadView(_BackupBase):
             )
             response["X-Backup-Filename"] = filename
             response["X-Backup-Size"] = str(size)
+            response["X-Secondary-Backup"] = (
+                "ok" if secondary["ok"] else ("failed" if secondary["configured"] else "not-configured")
+            )
             response["Content-Length"] = str(size)
             return response
         except BackupError as exc:

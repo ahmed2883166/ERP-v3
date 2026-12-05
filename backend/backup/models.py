@@ -117,6 +117,8 @@ class BackupRun(models.Model):
         default=STATUS_RUNNING,
     )
     error = models.TextField("الخطأ", blank=True, default="")
+    secondary_status = models.CharField("حالة النسخة الثانية", max_length=16, blank=True, default="")
+    secondary_error = models.TextField("خطأ النسخة الثانية", blank=True, default="")
     started_at = models.DateTimeField("بدأ", auto_now_add=True)
     finished_at = models.DateTimeField("انتهى", null=True, blank=True)
 
@@ -165,3 +167,26 @@ class ResetRequest(models.Model):
     @property
     def is_used(self):
         return self.used_at is not None
+
+
+class BackupSettings(models.Model):
+    """إعدادات النسخ الاحتياطي لشركة — وجهة ثانية على درايف آخر."""
+
+    company = models.OneToOneField(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="backup_settings",
+    )
+    secondary_dir = models.CharField("مجلد النسخة الثانية", max_length=512, blank=True, default="")
+    last_secondary_status = models.CharField("آخر حالة نسخة ثانية", max_length=16, blank=True, default="")
+    last_secondary_error = models.TextField("آخر خطأ نسخة ثانية", blank=True, default="")
+    last_secondary_at = models.DateTimeField("آخر نسخة ثانية", null=True, blank=True)
+    updated_at = models.DateTimeField("آخر تحديث", auto_now=True)
+
+    class Meta:
+        verbose_name = "إعدادات النسخ الاحتياطي"
+        verbose_name_plural = "إعدادات النسخ الاحتياطي"
+
+    def __str__(self):
+        return f"نسخ {self.company}: {self.secondary_dir or 'بدون وجهة ثانية'}"

@@ -44,6 +44,9 @@
   --warning: #d97706;
   --warning-soft: #fffbeb;
   --sidebar-bg: #1b2138;
+  --sidebar-bg-1: #1e2440;
+  --sidebar-bg-2: #171c31;
+  --accent-rgb: 79, 70, 229;
   --sidebar-text: #b7c0d6;
   --sidebar-dim: #8b96b0;
   --sidebar-hover: rgba(255, 255, 255, 0.07);
@@ -51,6 +54,104 @@
   --radius-sm: 10px;
   --shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 4px 16px rgba(16, 24, 40, 0.04);
   --shadow-lg: 0 12px 32px rgba(16, 24, 40, 0.12);
+}
+
+/* ---------- الثيمات لكل مستخدم (متغيرات CSS فقط) ---------- */
+:root[data-theme="dark"] {
+  --bs-body-bg: #0f172a;
+  --bs-body-color: #e2e8f0;
+  --bs-primary: #818cf8;
+  --bs-primary-rgb: 129, 140, 248;
+  --bs-link-color: #a5b4fc;
+  --bs-link-color-rgb: 165, 180, 252;
+  --bs-link-hover-color: #c7d2fe;
+  --bs-border-color: #334155;
+  --bg: #0f172a;
+  --surface: #1e293b;
+  --surface-muted: #172033;
+  --surface-hover: #243044;
+  --text: #e2e8f0;
+  --muted: #a8b6c8;
+  --border: #334155;
+  --border-strong: #475569;
+  --accent: #818cf8;
+  --accent-hover: #6366f1;
+  --accent-strong: #a5b4fc;
+  --accent-soft: #252b4d;
+  --accent-rgb: 129, 140, 248;
+  --danger: #f87171;
+  --danger-hover: #ef4444;
+  --danger-soft: #3b1d24;
+  --success: #4ade80;
+  --success-hover: #22c55e;
+  --success-soft: #14301f;
+  --warning: #fbbf24;
+  --warning-soft: #3a2d10;
+  --sidebar-bg-1: #111827;
+  --sidebar-bg-2: #0b1120;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 4px 16px rgba(0, 0, 0, 0.25);
+  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.45);
+  color-scheme: dark;
+}
+:root[data-theme="emerald"] {
+  --bs-primary: #059669;
+  --bs-primary-rgb: 5, 150, 105;
+  --bs-link-color: #059669;
+  --bs-link-color-rgb: 5, 150, 105;
+  --bs-link-hover-color: #047857;
+  --accent: #059669;
+  --accent-hover: #047857;
+  --accent-strong: #065f46;
+  --accent-soft: #ecfdf5;
+  --accent-rgb: 5, 150, 105;
+  --sidebar-bg-1: #12352b;
+  --sidebar-bg-2: #0b2620;
+}
+:root[data-theme="ocean"] {
+  --bs-primary: #0284c7;
+  --bs-primary-rgb: 2, 132, 199;
+  --bs-link-color: #0284c7;
+  --bs-link-color-rgb: 2, 132, 199;
+  --bs-link-hover-color: #0369a1;
+  --accent: #0284c7;
+  --accent-hover: #0369a1;
+  --accent-strong: #075985;
+  --accent-soft: #f0f9ff;
+  --accent-rgb: 2, 132, 199;
+  --sidebar-bg-1: #123044;
+  --sidebar-bg-2: #0b2233;
+}
+.theme-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+.theme-option {
+  font: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.6rem 1rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 700;
+}
+.theme-option:hover {
+  background: var(--surface-hover);
+}
+.theme-option.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.theme-swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
 }
 
 * {
@@ -72,7 +173,7 @@ body {
 }
 
 ::selection {
-  background: #e0e7ff;
+  background: var(--accent-soft);
 }
 
 a {
@@ -119,7 +220,7 @@ h3 {
 .sidebar {
   width: 248px;
   flex-shrink: 0;
-  background: linear-gradient(180deg, #1e2440 0%, #171c31 100%);
+  background: linear-gradient(180deg, var(--sidebar-bg-1) 0%, var(--sidebar-bg-2) 100%);
   color: var(--sidebar-text);
   display: flex;
   flex-direction: column;
@@ -357,7 +458,7 @@ h3 {
   --bs-btn-border-color: var(--accent);
   --bs-btn-hover-bg: var(--accent-hover);
   --bs-btn-hover-border-color: var(--accent-hover);
-  --bs-btn-focus-shadow-rgb: 79, 70, 229;
+  --bs-btn-focus-shadow-rgb: var(--accent-rgb);
   --bs-btn-active-bg: var(--accent-strong);
   --bs-btn-active-border-color: var(--accent-strong);
   --bs-btn-disabled-bg: var(--accent);
@@ -368,7 +469,7 @@ h3 {
   --bs-btn-border-color: var(--accent);
   --bs-btn-hover-bg: var(--accent);
   --bs-btn-hover-border-color: var(--accent);
-  --bs-btn-focus-shadow-rgb: 79, 70, 229;
+  --bs-btn-focus-shadow-rgb: var(--accent-rgb);
   --bs-btn-active-bg: var(--accent);
   --bs-btn-active-border-color: var(--accent);
   --bs-btn-disabled-color: var(--accent);
@@ -609,7 +710,7 @@ select:focus,
 textarea:focus {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.15);
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.18);
 }
 
 .field {
@@ -647,7 +748,7 @@ textarea:focus {
 .error-box {
   background: var(--danger-soft);
   color: var(--danger);
-  border: 1px solid #fecaca;
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   padding: 0.7rem 1rem;
   margin: 0.5rem 0;
@@ -656,7 +757,7 @@ textarea:focus {
 .success-box {
   background: var(--success-soft);
   color: var(--success);
-  border: 1px solid #bbf7d0;
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   padding: 0.7rem 1rem;
   margin: 0.5rem 0;
@@ -678,12 +779,12 @@ textarea:focus {
 .table td {
   text-align: start;
   padding: 0.65rem 0.8rem;
-  border-bottom: 1px solid #eef1f6;
+  border-bottom: 1px solid var(--border);
   vertical-align: middle;
 }
 .table thead th {
   background: var(--surface-hover);
-  color: #475569;
+  color: var(--muted);
   font-size: 0.85rem;
   font-weight: 700;
 }

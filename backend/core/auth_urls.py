@@ -4,7 +4,7 @@ from rest_framework.authtoken.views import ObtainAuthToken
 from rest_framework.response import Response
 
 from .serializers import UserSerializer
-from .views import me
+from .views import change_password, forgot_password, me, reset_password, update_theme
 
 
 class LoginWithUserView(ObtainAuthToken):
@@ -21,4 +21,8 @@ class LoginWithUserView(ObtainAuthToken):
 urlpatterns = [
     path("login/", LoginWithUserView.as_view(), name="login"),
     path("me/", me, name="me"),
+    path("change-password/", change_password, name="change-password"),
+    path("theme/", update_theme, name="theme"),
+    path("forgot-password/", forgot_password, name="forgot-password"),
+    path("reset-password/", reset_password, name="reset-password"),
 ]

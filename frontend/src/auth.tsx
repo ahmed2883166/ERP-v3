@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { apiGet, apiPost, type User } from "./api";
+import { applyTheme, cachedTheme, isThemeName } from "./theme";
 
 interface AuthState {
   user: User | null;
@@ -15,6 +16,8 @@ interface AuthState {
   loading: boolean;
   login: (username: string, password: string) => Promise<void>;
   loginWithToken: (token: string, user: User) => void;
+  updateSession: (token: string, user: User) => void;
+  updateUser: (user: User) => void;
   logout: () => void;
   refreshMe: () => Promise<void>;
 }
@@ -22,6 +25,10 @@ interface AuthState {
 const AuthContext = createContext<AuthState | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  useState(() => {
+    applyTheme(cachedTheme());
+    return null;
+  });
   const [user, setUser] = useState<User | null>(() => {
     try {
       const raw = localStorage.getItem("erp_user");
@@ -38,6 +45,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refreshMe = useCallback(async () => {
     try {
       const me = await apiGet<User>("/auth/me/");
+      if (isThemeName(me.theme)) applyTheme(me.theme);
       setUser(me);
       localStorage.setItem("erp_user", JSON.stringify(me));
     } catch {
@@ -61,6 +69,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       username,
       password,
     });
+    if (isThemeName(res.user.theme)) applyTheme(res.user.theme);
     localStorage.setItem("erp_token", res.token);
     localStorage.setItem("erp_user", JSON.stringify(res.user));
     setToken(res.token);
@@ -68,9 +77,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const loginWithToken = useCallback((t: string, u: User) => {
+    if (isThemeName(u.theme)) applyTheme(u.theme);
     localStorage.setItem("erp_token", t);
     localStorage.setItem("erp_user", JSON.stringify(u));
     setToken(t);
+    setUser(u);
+  }, []);
+
+  const updateUser = useCallback((u: User) => {
+    if (isThemeName(u.theme)) applyTheme(u.theme);
+    localStorage.setItem("erp_user", JSON.stringify(u));
     setUser(u);
   }, []);
 
@@ -82,8 +98,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo<AuthState>(
-    () => ({ user, token, loading, login, loginWithToken, logout, refreshMe }),
-    [user, token, loading, login, loginWithToken, logout, refreshMe],
+    () => ({
+      user,
+      token,
+      loading,
+      login,
+      loginWithToken,
+      updateSession: loginWithToken,
+      updateUser,
+      logout,
+      refreshMe,
+    }),
+    [user, token, loading, login, loginWithToken, updateUser, logout, refreshMe],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -7,6 +7,7 @@ import {
   apiGet,
   apiPatch,
   apiPost,
+  apiPut,
   apiUploadForm,
   type AutoBackupInfo,
   type BackupRun,
@@ -128,6 +129,31 @@ export default function BackupPage() {
       setDlError(e instanceof Error ? e.message : "تعذّر تحميل النسخة.");
     } finally {
       setDlBusy(false);
+    }
+  };
+
+  // -- وجهة النسخة الثانية --
+  const [secondaryDir, setSecondaryDir] = useState<string | null>(null);
+  const [secondaryMsg, setSecondaryMsg] = useState<string | null>(null);
+  const [secondaryError, setSecondaryError] = useState<string | null>(null);
+  const [secondaryBusy, setSecondaryBusy] = useState(false);
+
+  const saveSecondary = async (e: FormEvent) => {
+    e.preventDefault();
+    setSecondaryMsg(null);
+    setSecondaryError(null);
+    setSecondaryBusy(true);
+    try {
+      const data = await apiPut<{ detail: string; warning: string | null }>(
+        "/backup/settings/",
+        { secondary_dir: secondaryDir ?? status.data?.secondary?.secondary_dir ?? "" },
+      );
+      setSecondaryMsg(data.warning ? `${data.detail} ${data.warning}` : data.detail);
+      setReloadKey((k) => k + 1);
+    } catch (err) {
+      setSecondaryError(err instanceof Error ? err.message : "تعذّر حفظ مجلد النسخة الثانية.");
+    } finally {
+      setSecondaryBusy(false);
     }
   };
 
@@ -318,6 +344,43 @@ export default function BackupPage() {
             ) : null}
           </Card>
 
+          <Card title="نسخة ثانية على درايف آخر">
+            <p className="muted">
+              كل نسخة جديدة (يدوية أو مجدولة أو قبل التصفير) تُنسخ أيضًا إلى هذا
+              المجلد — الأفضل على درايف غير C: مثل{" "}
+              <code dir="ltr">D:\ERP-v3-Backups</code>. اتركه فارغًا للإيقاف.
+            </p>
+            <form onSubmit={saveSecondary} className="form-grid">
+              <label className="field field-wide">
+                <span>مجلد النسخة الثانية</span>
+                <input
+                  dir="ltr"
+                  value={secondaryDir ?? st?.secondary?.secondary_dir ?? ""}
+                  onChange={(e) => setSecondaryDir(e.target.value)}
+                  placeholder="D:\ERP-v3-Backups"
+                />
+              </label>
+              <div className="form-actions">
+                <button type="submit" className="btn btn-primary" disabled={secondaryBusy}>
+                  {secondaryBusy ? "جارٍ الحفظ…" : "حفظ الوجهة الثانية"}
+                </button>
+              </div>
+            </form>
+            {secondaryMsg && <div className="success-box">{secondaryMsg}</div>}
+            <ErrorBox message={secondaryError} />
+            {st?.secondary?.warning ? (
+              <div className="error-box">{st.secondary.warning}</div>
+            ) : null}
+            {st?.secondary?.last_status ? (
+              <p className="muted small">
+                آخر نسخة ثانية:{" "}
+                {st.secondary.last_status === "OK" ? "ناجحة" : "فاشلة"}
+                {st.secondary.last_at ? ` — ${fmtDate(st.secondary.last_at)}` : ""}
+                {st.secondary.last_error ? ` — ${st.secondary.last_error}` : ""}
+              </p>
+            ) : null}
+          </Card>
+
           <Card title="النسخ المجدولة">
             <p className="muted">
               جدول تلقائي يأخذ نسخة من قاعدة البيانات في وقت محدد — يُنفَّذ
@@ -430,8 +493,12 @@ export default function BackupPage() {
                       <td>{fmtSize(r.size_bytes)}</td>
                       <td>
                         {r.status_display}
-                        {r.status === "FAILED" && r.error ? (
-                          <div className="muted small">{r.error}</div>
+                        {r.error ? <div className="muted small">{r.error}</div> : null}
+                        {r.secondary_status ? (
+                          <div className="muted small">
+                            النسخة الثانية: {r.secondary_status === "OK" ? "ناجحة" : "فاشلة"}
+                            {r.secondary_error ? ` — ${r.secondary_error}` : ""}
+                          </div>
                         ) : null}
                       </td>
                       <td>{fmtDate(r.started_at)}</td>

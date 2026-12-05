@@ -48,6 +48,8 @@ class BackupRunSerializer(serializers.ModelSerializer):
             "status",
             "status_display",
             "error",
+            "secondary_status",
+            "secondary_error",
             "started_at",
             "finished_at",
         ]

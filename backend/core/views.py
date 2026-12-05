@@ -8,7 +8,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import Branch, Company, Currency, FiscalYear, Period, User
+from .models import Branch, Company, Currency, FiscalYear, PasswordResetToken, Period, User
 from .permissions import CompanyScopedMixin
 from .serializers import (
     BranchSerializer,
@@ -26,6 +26,52 @@ from .services import create_company_with_setup
 @permission_classes([IsAuthenticated])
 def me(request):
     """بيانات المستخدم الحالي."""
+    return Response(UserSerializer(request.user).data)
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def change_password(request):
+    """تغيير المستخدم كلمة مروره بنفسه مع تدوير توكن الجلسة."""
+    user = request.user
+    current_password = request.data.get("current_password") or ""
+    new_password = request.data.get("new_password") or ""
+    confirm_password = request.data.get("confirm_password")
+    if not user.check_password(current_password):
+        return Response({"detail": "كلمة المرور الحالية غير صحيحة."}, status=status.HTTP_400_BAD_REQUEST)
+    if len(new_password) < 6:
+        return Response({"detail": "كلمة المرور الجديدة 6 أحرف فأكثر."}, status=status.HTTP_400_BAD_REQUEST)
+    if confirm_password is not None and confirm_password != new_password:
+        return Response({"detail": "تأكيد كلمة المرور غير مطابق."}, status=status.HTTP_400_BAD_REQUEST)
+    with transaction.atomic():
+        user.set_password(new_password)
+        user.save(update_fields=["password"])
+        Token.objects.filter(user=user).delete()
+        token = Token.objects.create(user=user)
+    if user.company_id:
+        from audit.services import log_action
+
+        log_action(
+            user=user,
+            company=user.company,
+            action="update",
+            resource_type="user",
+            object_id=user.pk,
+            label=user.username,
+            details={"event": "password_changed"},
+        )
+    return Response({"token": token.key, "user": UserSerializer(user).data})
+
+
+@api_view(["PATCH"])
+@permission_classes([IsAuthenticated])
+def update_theme(request):
+    """حفظ ثيم المستخدم الحالي ليتبعه على أي جهاز."""
+    theme = request.data.get("theme") or ""
+    if theme not in User.Theme.values:
+        return Response({"detail": "الثيم غير معروف."}, status=status.HTTP_400_BAD_REQUEST)
+    request.user.theme = theme
+    request.user.save(update_fields=["theme"])
     return Response(UserSerializer(request.user).data)
 
 
@@ -337,3 +383,123 @@ class PeriodViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         return qs
 
     serializer_class = PeriodSerializer
+
+
+# رد عام دائمًا حتى لا يُكشف وجود الحساب أو بريده.
+_FORGOT_GENERIC = (
+    "إذا كان الحساب موجودًا وله بريد إلكتروني مسجل، ستصلك رسالة لإعادة تعيين كلمة المرور. "
+    "إن لم تصلك الرسالة، اطلب من مدير النظام إعادة تعيين كلمة المرور من صفحة المستخدمين."
+)
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def forgot_password(request):
+    """طلب رابط إعادة تعيين كلمة المرور بالبريد — رد عام دائمًا."""
+    import hashlib
+    import secrets
+    from datetime import timedelta
+
+    from django.conf import settings
+    from django.core.cache import cache
+    from django.db.models import Q
+    from django.utils import timezone
+
+    identifier = (request.data.get("identifier") or "").strip()
+    # حد إساءة بسيط: 5 طلبات/ساعة لكل معرّف وعنوان، والرد يبقى عامًا.
+    ip = request.META.get("REMOTE_ADDR", "")
+    key = "forgot-password:" + hashlib.sha256(f"{identifier.lower()}|{ip}".encode()).hexdigest()
+    try:
+        count = cache.get(key, 0)
+        if count >= 5:
+            return Response({"detail": _FORGOT_GENERIC})
+        cache.set(key, count + 1, timeout=3600)
+    except Exception:
+        pass
+    if identifier:
+        user = (
+            User.objects.filter(Q(username__iexact=identifier) | Q(email__iexact=identifier), is_active=True)
+            .exclude(email="")
+            .select_related("company")
+            .first()
+        )
+        smtp_unconfigured = (
+            settings.EMAIL_BACKEND.endswith("smtp.EmailBackend")
+            and not settings.EMAIL_HOST_USER
+            and settings.EMAIL_HOST in ("", "localhost")
+        )
+        if user is not None and user.company_id and not smtp_unconfigured:
+            raw_token = secrets.token_urlsafe(32)
+            PasswordResetToken.objects.filter(user=user, used_at__isnull=True).update(used_at=timezone.now())
+            PasswordResetToken.objects.create(
+                user=user,
+                token_hash=hashlib.sha256(raw_token.encode()).hexdigest(),
+                expires_at=timezone.now() + timedelta(hours=1),
+            )
+            link = request.build_absolute_uri(f"/reset-password?token={raw_token}")
+            from notifications.services import send_notification_email
+
+            send_notification_email(
+                company=user.company,
+                to=user.email,
+                subject="إعادة تعيين كلمة مرور ERP-v3",
+                body=(
+                    f"مرحبًا {user.first_name or user.username}،\n\n"
+                    "طلبت إعادة تعيين كلمة المرور. افتح الرابط التالي خلال ساعة واحدة:\n"
+                    f"{link}\n\n"
+                    "الرابط يعمل مرة واحدة فقط. إن لم تطلب ذلك، تجاهل هذه الرسالة."
+                ),
+                event="password_reset",
+                related_type="user",
+                related_id=user.pk,
+            )
+    return Response({"detail": _FORGOT_GENERIC})
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def reset_password(request):
+    """تعيين كلمة مرور جديدة برمز البريد — أحادي الاستخدام ومنتهي الصلاحية."""
+    import hashlib
+
+    from django.utils import timezone
+
+    raw_token = (request.data.get("token") or "").strip()
+    new_password = request.data.get("new_password") or ""
+    confirm_password = request.data.get("confirm_password")
+    if len(new_password) < 6:
+        return Response({"detail": "كلمة المرور الجديدة 6 أحرف فأكثر."}, status=status.HTTP_400_BAD_REQUEST)
+    if confirm_password is not None and confirm_password != new_password:
+        return Response({"detail": "تأكيد كلمة المرور غير مطابق."}, status=status.HTTP_400_BAD_REQUEST)
+    token_hash = hashlib.sha256(raw_token.encode()).hexdigest() if raw_token else ""
+    reset = (
+        PasswordResetToken.objects.select_related("user")
+        .filter(token_hash=token_hash, used_at__isnull=True, expires_at__gt=timezone.now())
+        .first()
+    )
+    if reset is None:
+        return Response(
+            {"detail": "رابط إعادة التعيين غير صالح أو منتهي الصلاحية. اطلب رابطًا جديدًا أو راجع مدير النظام."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    with transaction.atomic():
+        user = reset.user
+        user.set_password(new_password)
+        user.save(update_fields=["password"])
+        reset.used_at = timezone.now()
+        reset.save(update_fields=["used_at"])
+        PasswordResetToken.objects.filter(user=user, used_at__isnull=True).update(used_at=timezone.now())
+        Token.objects.filter(user=user).delete()
+    if user.company_id:
+        from audit.services import log_action
+
+        log_action(
+            user=user,
+            company=user.company,
+            action="update",
+            resource_type="user",
+            object_id=user.pk,
+            label=user.username,
+            details={"event": "password_reset_by_email"},
+        )
+    return Response({"detail": "تم تعيين كلمة المرور الجديدة. سجّل دخولك بها الآن."})

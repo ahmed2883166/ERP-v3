@@ -6,6 +6,7 @@ from .views import (
     BackupDownloadView,
     BackupRestoreView,
     BackupRunViewSet,
+    BackupSettingsView,
     BackupScheduleViewSet,
     BackupStatusView,
     ResetConfirmView,
@@ -18,6 +19,7 @@ router.register("runs", BackupRunViewSet, basename="backup-runs")
 
 urlpatterns = [
     path("status/", BackupStatusView.as_view(), name="backup-status"),
+    path("settings/", BackupSettingsView.as_view(), name="backup-settings"),
     path("download/", BackupDownloadView.as_view(), name="backup-download"),
     path("auto/<str:filename>/", AutoBackupDownloadView.as_view(), name="backup-auto-download"),
     path("restore/", BackupRestoreView.as_view(), name="backup-restore"),

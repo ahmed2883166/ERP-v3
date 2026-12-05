@@ -2,11 +2,15 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   apiGet,
+  apiPatch,
+  apiPost,
   companyIdOf,
   type Branch,
   type Company,
   type MenuItem,
+  type User,
 } from "../api";
+import { applyTheme, THEMES, type ThemeName } from "../theme";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { groupMenus, isMenuVisible, MODULE_LABELS } from "../nav";
@@ -30,7 +34,7 @@ const ACTION_LABELS: Record<string, string> = {
  * الصلاحيات)، وملخص الصلاحيات مجمّعة حسب الموديول.
  */
 export default function UserPanelPage() {
-  const { user } = useAuth();
+  const { user, updateSession, updateUser } = useAuth();
   const { roles, permissions, hasPerm } = usePermissions();
   const companyId = companyIdOf(user);
   const [companyName, setCompanyName] = useState("");
@@ -38,6 +42,59 @@ export default function UserPanelPage() {
   const [menus, setMenus] = useState<MenuItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [passwordMsg, setPasswordMsg] = useState<string | null>(null);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [themeMsg, setThemeMsg] = useState<string | null>(null);
+  const [themeError, setThemeError] = useState<string | null>(null);
+
+  const changePassword = async () => {
+    setPasswordMsg(null);
+    setPasswordError(null);
+    if (newPassword.length < 6) {
+      setPasswordError("كلمة المرور الجديدة 6 أحرف فأكثر.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordError("تأكيد كلمة المرور غير مطابق.");
+      return;
+    }
+    setPasswordBusy(true);
+    try {
+      const res = await apiPost<{ token: string; user: User }>("/auth/change-password/", {
+        current_password: currentPassword,
+        new_password: newPassword,
+        confirm_password: confirmPassword,
+      });
+      updateSession(res.token, res.user);
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setPasswordMsg("تم تغيير كلمة المرور، وجلستك الحالية مستمرة.");
+    } catch (e) {
+      setPasswordError(e instanceof Error ? e.message : "تعذّر تغيير كلمة المرور");
+    } finally {
+      setPasswordBusy(false);
+    }
+  };
+
+  const pickTheme = async (theme: ThemeName) => {
+    setThemeMsg(null);
+    setThemeError(null);
+    const previous = user?.theme ?? "light";
+    applyTheme(theme);
+    try {
+      const updated = await apiPatch<User>("/auth/theme/", { theme });
+      updateUser(updated);
+      setThemeMsg("تم حفظ الثيم، وسيظهر على أي جهاز تسجّل دخولك منه.");
+    } catch (e) {
+      applyTheme(previous);
+      setThemeError(e instanceof Error ? e.message : "تعذّر حفظ الثيم");
+    }
+  };
 
   useEffect(() => {
     if (!companyId) return;
@@ -130,6 +187,70 @@ export default function UserPanelPage() {
                 </div>
               </div>
             </div>
+          </Card>
+
+          <Card title="الثيم">
+            <div className="theme-picker" role="radiogroup" aria-label="اختيار الثيم">
+              {THEMES.map((t) => (
+                <button
+                  key={t.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={(user?.theme ?? "light") === t.value}
+                  className={`theme-option${(user?.theme ?? "light") === t.value ? " selected" : ""}`}
+                  onClick={() => void pickTheme(t.value)}
+                >
+                  <span className="theme-swatch" style={{ background: t.swatch }} aria-hidden="true" />
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            {themeMsg && <div className="success-box">{themeMsg}</div>}
+            <ErrorBox message={themeError} />
+          </Card>
+
+          <Card title="تغيير كلمة المرور">
+            <div className="form-grid">
+              <label className="field">
+                <span>كلمة المرور الحالية</span>
+                <input
+                  type="password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  autoComplete="current-password"
+                />
+              </label>
+              <label className="field">
+                <span>كلمة المرور الجديدة</span>
+                <input
+                  type="password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  autoComplete="new-password"
+                />
+              </label>
+              <label className="field">
+                <span>تأكيد كلمة المرور الجديدة</span>
+                <input
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  autoComplete="new-password"
+                />
+              </label>
+              <div className="form-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={passwordBusy || !currentPassword || !newPassword}
+                  onClick={() => void changePassword()}
+                >
+                  تغيير كلمة المرور
+                </button>
+              </div>
+            </div>
+            {passwordMsg && <div className="success-box">{passwordMsg}</div>}
+            <ErrorBox message={passwordError} />
           </Card>
 
           <Card title="اختصارات سريعة حسب دوري">

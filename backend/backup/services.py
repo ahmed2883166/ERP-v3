@@ -138,6 +138,102 @@ def backup_dir():
     return base
 
 
+def _windows_drive(path_str):
+    """حرف درايف ويندوز من مسار مثل D:\\Backups — أو None."""
+    text = str(path_str or "").strip()
+    if len(text) >= 2 and text[1] == ":" and text[0].isalpha():
+        return text[0].upper()
+    return None
+
+
+def secondary_drive_warning(path_str):
+    """تنبيه إن كانت الوجهة الثانية على نفس درايف البرنامج أو C:."""
+    drive = _windows_drive(path_str)
+    if not drive:
+        return None
+    primary_drive = _windows_drive(str(backup_dir())) or _windows_drive(str(settings.BASE_DIR))
+    if drive == "C" or (primary_drive and drive == primary_drive):
+        return (
+            f"تنبيه: الوجهة على الدرايف {drive}: وهو نفس درايف البرنامج/النظام — "
+            "الأفضل درايف آخر (مثل D:) حتى لا تضيع النسختان معًا."
+        )
+    return None
+
+
+def validate_secondary_dir(path_str):
+    """التحقق أن المجلد موجود أو قابل للإنشاء وقابل للكتابة.
+
+    يعيد (Path, warning) أو يرفع BackupError برسالة عربية واضحة.
+    """
+    text = (path_str or "").strip()
+    if not text:
+        raise BackupError("أدخل مسار مجلد النسخة الثانية، مثل D:\\ERP-v3-Backups.")
+    path = Path(text)
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / ".erp-v3-write-test"
+        probe.write_bytes(b"ok")
+        probe.unlink()
+    except OSError as exc:
+        raise BackupError(
+            f"تعذّر استخدام مجلد النسخة الثانية «{text}» — تأكد أن الدرايف موجود "
+            f"وأن المسار قابل للكتابة. ({exc.strerror or exc})"
+        )
+    return path, secondary_drive_warning(text)
+
+
+def get_backup_settings(company):
+    from .models import BackupSettings
+
+    if company is None:
+        return None
+    settings_obj, _ = BackupSettings.objects.get_or_create(company=company)
+    return settings_obj
+
+
+def _prune_dir(directory, prefix, keep):
+    files = sorted(
+        Path(directory).glob(f"{prefix}*.dump"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    for old in files[keep:]:
+        try:
+            old.unlink()
+        except OSError:
+            logger.warning("تعذّر حذف نسخة قديمة: %s", old)
+
+
+def copy_to_secondary(company, primary_path, *, prefix, keep):
+    """نسخ نسخة جديدة إلى الوجهة الثانية إن ضُبطت.
+
+    لا يرفع استثناءً ولا يحذف الأساسية أبدًا؛ يعيد نتيجة صريحة
+    {configured, ok, path, error, warning} وتُسجَّل في إعدادات الشركة.
+    """
+    result = {"configured": False, "ok": False, "path": "", "error": "", "warning": None}
+    settings_obj = get_backup_settings(company)
+    if settings_obj is None or not settings_obj.secondary_dir.strip():
+        return result
+    result["configured"] = True
+    result["warning"] = secondary_drive_warning(settings_obj.secondary_dir)
+    try:
+        dest_dir, _ = validate_secondary_dir(settings_obj.secondary_dir)
+        dest = dest_dir / Path(primary_path).name
+        shutil.copy2(primary_path, dest)
+        _prune_dir(dest_dir, prefix, keep)
+        result.update(ok=True, path=str(dest))
+    except Exception as exc:  # فشل الثانية يُسجَّل ولا يكسر الأساسية
+        result["error"] = str(exc)
+        logger.warning("فشل نسخ النسخة الاحتياطية إلى الوجهة الثانية: %s", exc)
+    settings_obj.last_secondary_status = "OK" if result["ok"] else "FAILED"
+    settings_obj.last_secondary_error = result["error"]
+    settings_obj.last_secondary_at = timezone.now()
+    settings_obj.save(
+        update_fields=["last_secondary_status", "last_secondary_error", "last_secondary_at", "updated_at"]
+    )
+    return result
+
+
 def run_pg_dump(output_path):
     """تنفيذ pg_dump -Fc في output_path. يرفع BackupError عند الفشل."""
     s = db_settings()
@@ -178,7 +274,7 @@ def backup_filename_now(prefix="erp-v3-backup-"):
     return f"{prefix}{ts}.dump"
 
 
-def create_auto_backup():
+def create_auto_backup(company=None):
     """نسخة احتياطية تلقائية محفوظة على القرص (لطلبات التصفير).
 
     تعيد بياناتها (اسم الملف/الحجم/التاريخ/رابط التنزيل). النسخ القديمة
@@ -188,12 +284,14 @@ def create_auto_backup():
     path = backup_dir() / filename
     run_pg_dump(path)
     size = path.stat().st_size
+    secondary = copy_to_secondary(company, path, prefix=AUTO_BACKUP_PREFIX, keep=AUTO_BACKUP_KEEP)
     prune_auto_backups()
     return {
         "filename": filename,
         "size": size,
         "created_at": timezone.now().isoformat(),
         "download_url": f"/api/backup/auto/{filename}/",
+        "secondary": secondary,
     }
 
 
@@ -202,16 +300,7 @@ SCHEDULED_BACKUP_PREFIX = "erp-v3-scheduled-backup-"
 
 def prune_scheduled_backups(keep=7):
     """حذف النسخ المجدولة القديمة والاحتفاظ بآخر `keep` نسخة."""
-    files = sorted(
-        backup_dir().glob(f"{SCHEDULED_BACKUP_PREFIX}*.dump"),
-        key=lambda p: p.stat().st_mtime,
-        reverse=True,
-    )
-    for old in files[keep:]:
-        try:
-            old.unlink()
-        except OSError:
-            logger.warning("تعذّر حذف نسخة مجدولة قديمة: %s", old)
+    _prune_dir(backup_dir(), SCHEDULED_BACKUP_PREFIX, keep)
 
 
 def run_scheduled_backup(schedule):
@@ -234,6 +323,12 @@ def run_scheduled_backup(schedule):
         run.filename = filename
         run.size_bytes = path.stat().st_size
         run.status = BackupRun.STATUS_OK
+        secondary = copy_to_secondary(schedule.company, path, prefix=SCHEDULED_BACKUP_PREFIX, keep=schedule.keep_n)
+        if secondary["configured"]:
+            run.secondary_status = "OK" if secondary["ok"] else "FAILED"
+            run.secondary_error = secondary["error"]
+            if not secondary["ok"]:
+                run.error = f"النسخة الأساسية نجحت، لكن النسخة الثانية فشلت: {secondary['error']}"
     except BackupError as exc:
         run.status = BackupRun.STATUS_FAILED
         run.error = str(exc)
@@ -243,7 +338,17 @@ def run_scheduled_backup(schedule):
         except OSError:
             pass
     run.finished_at = timezone.now()
-    run.save(update_fields=["filename", "size_bytes", "status", "error", "finished_at"])
+    run.save(
+        update_fields=[
+            "filename",
+            "size_bytes",
+            "status",
+            "error",
+            "secondary_status",
+            "secondary_error",
+            "finished_at",
+        ]
+    )
     schedule.last_run_at = run.finished_at
     schedule.save(update_fields=["last_run_at"])
     if run.status == BackupRun.STATUS_OK:
@@ -252,16 +357,7 @@ def run_scheduled_backup(schedule):
 
 
 def prune_auto_backups(keep=AUTO_BACKUP_KEEP):
-    files = sorted(
-        backup_dir().glob(f"{AUTO_BACKUP_PREFIX}*.dump"),
-        key=lambda p: p.stat().st_mtime,
-        reverse=True,
-    )
-    for old in files[keep:]:
-        try:
-            old.unlink()
-        except OSError:
-            logger.warning("تعذّر حذف نسخة قديمة: %s", old)
+    _prune_dir(backup_dir(), AUTO_BACKUP_PREFIX, keep)
 
 
 def list_auto_backups():
@@ -543,7 +639,7 @@ def request_reset(user):
     if company is None:
         raise BackupError("لا توجد شركة نشطة لهذا المستخدم.")
     # النسخة التلقائية قبل أي شيء — هي ضمان عدم فقدان البيانات.
-    backup = create_auto_backup()
+    backup = create_auto_backup(company=company)
     summary = deletion_summary()
     sessions = active_sessions_count(company)
     token = secrets.token_urlsafe(32)

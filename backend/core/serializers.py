@@ -54,6 +54,7 @@ class UserSerializer(serializers.ModelSerializer):
             "company",
             "company_name",
             "branch",
+            "theme",
             "is_active",
         ]
         read_only_fields = ["id", "company"]

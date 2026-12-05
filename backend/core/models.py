@@ -121,6 +121,12 @@ class User(AbstractUser):
         SALES = "sales", "مبيعات"
         VIEWER = "viewer", "مشاهدة فقط"
 
+    class Theme(models.TextChoices):
+        LIGHT = "light", "فاتح"
+        DARK = "dark", "داكن"
+        EMERALD = "emerald", "زمردي"
+        OCEAN = "ocean", "محيطي"
+
     role = models.CharField("الدور", max_length=20, choices=Role.choices, default=Role.VIEWER)
     company = models.ForeignKey(
         Company,
@@ -139,6 +145,7 @@ class User(AbstractUser):
         related_name="users",
     )
     phone = models.CharField("الهاتف", max_length=32, blank=True)
+    theme = models.CharField("الثيم", max_length=20, choices=Theme.choices, default=Theme.LIGHT)
 
     class Meta:
         verbose_name = "مستخدم"
@@ -195,3 +202,23 @@ class Period(models.Model):
 
     def __str__(self):
         return f"{self.fiscal_year.name} — {self.name}"
+
+
+class PasswordResetToken(models.Model):
+    """رمز إعادة تعيين كلمة المرور — يُحفظ مجزّأً فقط، أحادي الاستخدام."""
+
+    user = models.ForeignKey(
+        User, on_delete=models.CASCADE, verbose_name="المستخدم", related_name="password_reset_tokens"
+    )
+    token_hash = models.CharField("بصمة الرمز", max_length=64, unique=True)
+    expires_at = models.DateTimeField("ينتهي في")
+    used_at = models.DateTimeField("استُخدم في", null=True, blank=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "رمز إعادة تعيين كلمة المرور"
+        verbose_name_plural = "رموز إعادة تعيين كلمة المرور"
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.user.username} — {self.created_at:%Y-%m-%d %H:%M}"

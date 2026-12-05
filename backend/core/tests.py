@@ -183,3 +183,158 @@ class LoginFlowTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertIn("token", resp.data)
         self.assertEqual(resp.data["user"]["username"], "admin")
+
+    def test_change_password_rotates_token(self):
+        from core.models import User
+
+        User.objects.create_user(username="admin", password="pass1234", role=User.Role.ADMIN)
+        client = APIClient()
+        login = client.post(
+            "/api/auth/login/",
+            {"username": "admin", "password": "pass1234"},
+            format="json",
+        )
+        old_token = login.data["token"]
+        self.assertEqual(login.data["user"]["theme"], "light")
+        client.credentials(HTTP_AUTHORIZATION=f"Token {old_token}")
+        resp = client.post(
+            "/api/auth/change-password/",
+            {
+                "current_password": "pass1234",
+                "new_password": "newpass123",
+                "confirm_password": "newpass123",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        new_token = resp.data["token"]
+        self.assertNotEqual(new_token, old_token)
+        # التوكن القديم مات، والجديد يعمل
+        client.credentials(HTTP_AUTHORIZATION=f"Token {old_token}")
+        self.assertEqual(client.get("/api/auth/me/").status_code, 401)
+        client.credentials(HTTP_AUTHORIZATION=f"Token {new_token}")
+        self.assertEqual(client.get("/api/auth/me/").status_code, 200)
+        # كلمة المرور القديمة لا تدخل، والجديدة تدخل
+        anon = APIClient()
+        self.assertEqual(
+            anon.post(
+                "/api/auth/login/",
+                {"username": "admin", "password": "pass1234"},
+                format="json",
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            anon.post(
+                "/api/auth/login/",
+                {"username": "admin", "password": "newpass123"},
+                format="json",
+            ).status_code,
+            200,
+        )
+
+    def test_change_password_wrong_current_and_unauthenticated(self):
+        from core.models import User
+
+        user = User.objects.create_user(username="admin", password="pass1234", role=User.Role.ADMIN)
+        anon = APIClient()
+        resp = anon.post(
+            "/api/auth/change-password/",
+            {"current_password": "pass1234", "new_password": "newpass123"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 401)
+        client = APIClient()
+        client.force_authenticate(user=user)
+        resp = client.post(
+            "/api/auth/change-password/",
+            {"current_password": "wrong-pass", "new_password": "newpass123"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400)
+        user.refresh_from_db()
+        self.assertTrue(user.check_password("pass1234"))
+
+    def test_update_theme_persists_and_validates(self):
+        from core.models import User
+
+        user = User.objects.create_user(username="admin", password="pass1234", role=User.Role.ADMIN)
+        client = APIClient()
+        client.force_authenticate(user=user)
+        resp = client.patch("/api/auth/theme/", {"theme": "dark"}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["theme"], "dark")
+        user.refresh_from_db()
+        self.assertEqual(user.theme, "dark")
+        resp = client.patch("/api/auth/theme/", {"theme": "neon"}, format="json")
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(APIClient().patch("/api/auth/theme/", {"theme": "dark"}, format="json").status_code, 401)
+
+    def test_forgot_password_generic_and_reset_single_use(self):
+        import re
+        from datetime import timedelta
+
+        from django.core import mail
+        from django.test import override_settings
+        from rest_framework.authtoken.models import Token
+
+        from core.models import PasswordResetToken
+        from retail.tests import make_company
+
+        _, _, user = make_company()
+        user.email = "admin@example.com"
+        user.save(update_fields=["email"])
+        old_token = Token.objects.create(user=user)
+        client = APIClient()
+        with override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"):
+            unknown = client.post("/api/auth/forgot-password/", {"identifier": "nobody"}, format="json")
+            known = client.post("/api/auth/forgot-password/", {"identifier": "admin"}, format="json")
+        self.assertEqual(unknown.status_code, 200)
+        self.assertEqual(unknown.data, known.data)
+        self.assertEqual(len(mail.outbox), 1)
+        match = re.search(r"token=([A-Za-z0-9_\-]+)", mail.outbox[0].body)
+        self.assertIsNotNone(match)
+        raw_token = match.group(1)
+        stored = PasswordResetToken.objects.get(user=user)
+        self.assertNotEqual(stored.token_hash, raw_token)
+        self.assertLessEqual(stored.expires_at - stored.created_at, timedelta(hours=1, minutes=1))
+
+        resp = client.post(
+            "/api/auth/reset-password/",
+            {"token": raw_token, "new_password": "resetpass123", "confirm_password": "resetpass123"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        user.refresh_from_db()
+        self.assertTrue(user.check_password("resetpass123"))
+        self.assertFalse(Token.objects.filter(key=old_token.key).exists())
+        # استخدام ثانٍ مرفوض
+        resp = client.post(
+            "/api/auth/reset-password/",
+            {"token": raw_token, "new_password": "another123"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400)
+
+    def test_reset_password_expired_token_refused(self):
+        import hashlib
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from core.models import PasswordResetToken, User
+
+        user = User.objects.create_user(username="admin", password="pass1234", role=User.Role.ADMIN)
+        PasswordResetToken.objects.create(
+            user=user,
+            token_hash=hashlib.sha256(b"expired-token").hexdigest(),
+            expires_at=timezone.now() - timedelta(minutes=1),
+        )
+        resp = APIClient().post(
+            "/api/auth/reset-password/",
+            {"token": "expired-token", "new_password": "resetpass123"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400)
+        user.refresh_from_db()
+        self.assertTrue(user.check_password("pass1234"))

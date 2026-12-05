@@ -38,6 +38,7 @@ RESOURCE_LABELS = {
     "reset": "تصفير البرنامج",
     "bank_reconciliation": "مطابقة بنك",
     "cheque": "شيك",
+    "user": "مستخدم",
 }
 
 

@@ -188,6 +188,7 @@ export interface User {
   username: string;
   first_name?: string;
   role?: string;
+  theme?: "light" | "dark" | "emerald" | "ocean";
   branch?: number | null;
   company?: number | { id: number; name?: string } | null;
 }
@@ -683,12 +684,21 @@ export interface AutoBackupInfo {
   download_url: string;
 }
 
+export interface SecondaryBackupInfo {
+  secondary_dir: string;
+  warning: string | null;
+  last_status: string;
+  last_error: string;
+  last_at: string | null;
+}
+
 export interface BackupStatus {
   database: string;
   host: string;
   size_bytes: number | null;
   pg_tools: { pg_dump: boolean; pg_restore: boolean };
   auto_backups: AutoBackupInfo[];
+  secondary?: SecondaryBackupInfo | null;
 }
 
 export interface BackupSchedule {
@@ -711,6 +721,8 @@ export interface BackupRun {
   status: string;
   status_display: string;
   error: string;
+  secondary_status?: string;
+  secondary_error?: string;
   started_at: string;
   finished_at: string | null;
 }

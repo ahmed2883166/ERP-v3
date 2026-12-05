@@ -441,3 +441,77 @@ class ScheduledBackupTests(TestCase):
             },
         )
         self.assertEqual(resp.status_code, 400)  # أسبوعي بلا يوم → مرفوض
+
+
+class SecondaryBackupTests(TestCase):
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.primary = Path(self.tmp.name) / "primary"
+        self.secondary = Path(self.tmp.name) / "secondary"
+        self.primary.mkdir()
+        from django.test import override_settings
+
+        self._override = override_settings(BACKUP_DIR=str(self.primary))
+        self._override.enable()
+        self.addCleanup(self._override.disable)
+
+    def _set_secondary(self, path):
+        from backup.models import BackupSettings
+
+        BackupSettings.objects.update_or_create(company=self.company, defaults={"secondary_dir": str(path)})
+
+    def test_scheduled_backup_copied_to_secondary_with_retention(self):
+        self._set_secondary(self.secondary)
+        # نسخ ثانية قديمة زائدة عن الاحتفاظ
+        self.secondary.mkdir(parents=True)
+        for i in range(4):
+            old = self.secondary / f"erp-v3-scheduled-backup-2026010{i}_000000.dump"
+            old.write_bytes(b"old")
+        schedule = BackupSchedule.objects.create(
+            company=self.company,
+            frequency=BackupSchedule.FREQUENCY_DAILY,
+            time_of_day=dtime(0, 0),
+            keep_n=2,
+            is_active=True,
+        )
+        with patch("backup.services.run_pg_dump", side_effect=lambda p: Path(p).write_bytes(b"PGDMP-FAKE")):
+            run = run_scheduled_backup(schedule)
+        self.assertEqual(run.status, BackupRun.STATUS_OK)
+        self.assertEqual(run.secondary_status, "OK")
+        self.assertTrue((self.secondary / run.filename).exists())
+        self.assertEqual(len(list(self.secondary.glob("erp-v3-scheduled-backup-*.dump"))), 2)
+
+    def test_unwritable_secondary_reported_primary_kept(self):
+        blocker = Path(self.tmp.name) / "blocker"
+        blocker.write_bytes(b"file not dir")
+        self._set_secondary(blocker / "sub")
+        schedule = BackupSchedule.objects.create(
+            company=self.company,
+            frequency=BackupSchedule.FREQUENCY_DAILY,
+            time_of_day=dtime(0, 0),
+            keep_n=2,
+            is_active=True,
+        )
+        with patch("backup.services.run_pg_dump", side_effect=lambda p: Path(p).write_bytes(b"PGDMP-FAKE")):
+            run = run_scheduled_backup(schedule)
+        self.assertEqual(run.status, BackupRun.STATUS_OK)
+        self.assertEqual(run.secondary_status, "FAILED")
+        self.assertTrue(run.secondary_error)
+        self.assertTrue((self.primary / run.filename).exists())
+
+    def test_settings_endpoint_validates_and_warns_same_drive(self):
+        resp = self.client.put("/api/backup/settings/", {"secondary_dir": str(self.secondary)}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["secondary_dir"], str(self.secondary))
+        blocker = Path(self.tmp.name) / "blocker2"
+        blocker.write_bytes(b"x")
+        resp = self.client.put("/api/backup/settings/", {"secondary_dir": str(blocker / "sub")}, format="json")
+        self.assertEqual(resp.status_code, 400)
+        from backup.services import secondary_drive_warning
+
+        self.assertIsNotNone(secondary_drive_warning("C:\\ERP-v3-Backups"))
+        self.assertIsNone(secondary_drive_warning("D:\\ERP-v3-Backups"))

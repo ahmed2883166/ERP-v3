@@ -6,32 +6,58 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
-        ('core', '0007_fiscalyear_closing_entry'),
+        ("core", "0007_fiscalyear_closing_entry"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='ExchangeRate',
+            name="ExchangeRate",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('rate_date', models.DateField(verbose_name='ساري من تاريخ')),
-                ('rate', models.DecimalField(decimal_places=6, max_digits=14, verbose_name='سعر الصرف')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإدخال')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='exchange_rates', to='core.company', verbose_name='الشركة')),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to=settings.AUTH_USER_MODEL, verbose_name='أدخله')),
-                ('currency', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='exchange_rates', to='core.currency', verbose_name='العملة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("rate_date", models.DateField(verbose_name="ساري من تاريخ")),
+                ("rate", models.DecimalField(decimal_places=6, max_digits=14, verbose_name="سعر الصرف")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإدخال")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="exchange_rates",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        to=settings.AUTH_USER_MODEL,
+                        verbose_name="أدخله",
+                    ),
+                ),
+                (
+                    "currency",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="exchange_rates",
+                        to="core.currency",
+                        verbose_name="العملة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'سعر صرف',
-                'verbose_name_plural': 'أسعار الصرف',
-                'ordering': ['company', 'currency', '-rate_date'],
-                'constraints': [models.CheckConstraint(condition=models.Q(('rate__gt', 0)), name='ck_exchange_rate_positive')],
-                'unique_together': {('company', 'currency', 'rate_date')},
+                "verbose_name": "سعر صرف",
+                "verbose_name_plural": "أسعار الصرف",
+                "ordering": ["company", "currency", "-rate_date"],
+                "constraints": [
+                    models.CheckConstraint(condition=models.Q(("rate__gt", 0)), name="ck_exchange_rate_positive")
+                ],
+                "unique_together": {("company", "currency", "rate_date")},
             },
         ),
     ]

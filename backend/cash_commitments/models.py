@@ -12,6 +12,7 @@
 - الدفع الجزئي مسموح؛ الدفع الزائد عن المتبقي مرفوض.
 - الحالة مشتقة من الدفعات المرحّلة: مفتوح / مسدد جزئيًا / مسدد.
 """
+
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
@@ -41,30 +42,37 @@ class CashCommitment(models.Model):
         PAID = "PAID", "مسدد"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="cash_commitments",
     )
-    type = models.CharField(
-        "النوع", max_length=16, choices=Type.choices, default=Type.OTHER)
+    type = models.CharField("النوع", max_length=16, choices=Type.choices, default=Type.OTHER)
     title = models.CharField("البيان", max_length=500)
     description = models.TextField("تفاصيل", blank=True)
     amount = models.DecimalField("المبلغ (بعملة الالتزام)", **MONEY)
     currency = models.ForeignKey(
-        "core.Currency", on_delete=models.PROTECT, verbose_name="العملة",
+        "core.Currency",
+        on_delete=models.PROTECT,
+        verbose_name="العملة",
         related_name="cash_commitments",
     )
     exchange_rate = models.DecimalField(
-        "سعر الصرف (أساسي لكل وحدة)", max_digits=18, decimal_places=6,
-        default=Decimal("1"))
+        "سعر الصرف (أساسي لكل وحدة)", max_digits=18, decimal_places=6, default=Decimal("1")
+    )
     due_date = models.DateField("تاريخ الاستحقاق")
     payable_account = models.ForeignKey(
-        "accounting.ChartOfAccount", on_delete=models.PROTECT,
-        verbose_name="الحساب المستحق", related_name="cash_commitments",
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        verbose_name="الحساب المستحق",
+        related_name="cash_commitments",
     )
-    status = models.CharField(
-        "الحالة", max_length=16, choices=Status.choices, default=Status.OPEN)
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.OPEN)
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         verbose_name="أنشأه",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
@@ -74,12 +82,8 @@ class CashCommitment(models.Model):
         verbose_name_plural = "الالتزامات النقدية المجدولة"
         ordering = ["due_date", "-id"]
         constraints = [
-            models.CheckConstraint(
-                condition=Q(amount__gt=0),
-                name="ck_cash_commitment_amount_positive"),
-            models.CheckConstraint(
-                condition=Q(exchange_rate__gt=0),
-                name="ck_cash_commitment_rate_positive"),
+            models.CheckConstraint(condition=Q(amount__gt=0), name="ck_cash_commitment_amount_positive"),
+            models.CheckConstraint(condition=Q(exchange_rate__gt=0), name="ck_cash_commitment_rate_positive"),
         ]
 
     def __str__(self):
@@ -93,16 +97,16 @@ class CashCommitment(models.Model):
     @property
     def paid_amount(self) -> Decimal:
         """ما دُفع بعملة الالتزام (دفعات مرحّلة فقط)."""
-        return self.payments.filter(
-            status=CashCommitmentPayment.Status.POSTED).aggregate(
-            total=Sum("amount"))["total"] or Decimal("0")
+        return self.payments.filter(status=CashCommitmentPayment.Status.POSTED).aggregate(total=Sum("amount"))[
+            "total"
+        ] or Decimal("0")
 
     @property
     def paid_base(self) -> Decimal:
         """ما دُفع بالعملة الأساسية."""
-        return self.payments.filter(
-            status=CashCommitmentPayment.Status.POSTED).aggregate(
-            total=Sum("amount_base"))["total"] or Decimal("0")
+        return self.payments.filter(status=CashCommitmentPayment.Status.POSTED).aggregate(total=Sum("amount_base"))[
+            "total"
+        ] or Decimal("0")
 
     @property
     def remaining_amount(self) -> Decimal:
@@ -131,38 +135,49 @@ class CashCommitmentPayment(models.Model):
         REVERSED = "REVERSED", "معكوسة"
 
     commitment = models.ForeignKey(
-        CashCommitment, on_delete=models.PROTECT, verbose_name="الالتزام",
+        CashCommitment,
+        on_delete=models.PROTECT,
+        verbose_name="الالتزام",
         related_name="payments",
     )
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="cash_commitment_payments",
     )
     treasury_account = models.ForeignKey(
-        "treasury.TreasuryAccount", on_delete=models.PROTECT,
-        verbose_name="حساب الخزينة", related_name="cash_commitment_payments",
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة",
+        related_name="cash_commitment_payments",
     )
     amount = models.DecimalField("المبلغ (بعملة الالتزام)", **MONEY)
-    exchange_rate = models.DecimalField(
-        "سعر الصرف لحظة الدفع", max_digits=18, decimal_places=6,
-        default=Decimal("1"))
-    amount_base = models.DecimalField(
-        "المبلغ بالعملة الأساسية", **MONEY, default=Decimal("0"))
+    exchange_rate = models.DecimalField("سعر الصرف لحظة الدفع", max_digits=18, decimal_places=6, default=Decimal("1"))
+    amount_base = models.DecimalField("المبلغ بالعملة الأساسية", **MONEY, default=Decimal("0"))
     payment_date = models.DateField("تاريخ الدفع")
     transaction = models.OneToOneField(
-        "treasury.TreasuryTransaction", on_delete=models.PROTECT,
-        null=True, blank=True, verbose_name="حركة الخزينة",
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حركة الخزينة",
         related_name="cash_commitment_payment",
     )
     reversal_transaction = models.OneToOneField(
-        "treasury.TreasuryTransaction", on_delete=models.PROTECT,
-        null=True, blank=True, verbose_name="حركة العكس",
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حركة العكس",
         related_name="cash_commitment_payment_reversal",
     )
-    status = models.CharField(
-        "الحالة", max_length=12, choices=Status.choices, default=Status.POSTED)
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.POSTED)
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         verbose_name="أنشأه",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
@@ -172,12 +187,8 @@ class CashCommitmentPayment(models.Model):
         verbose_name_plural = "دفعات الالتزامات النقدية"
         ordering = ["-payment_date", "-id"]
         constraints = [
-            models.CheckConstraint(
-                condition=Q(amount__gt=0),
-                name="ck_cash_commitment_payment_positive"),
-            models.CheckConstraint(
-                condition=Q(exchange_rate__gt=0),
-                name="ck_cash_commitment_payment_rate_positive"),
+            models.CheckConstraint(condition=Q(amount__gt=0), name="ck_cash_commitment_payment_positive"),
+            models.CheckConstraint(condition=Q(exchange_rate__gt=0), name="ck_cash_commitment_payment_rate_positive"),
         ]
 
     def __str__(self):

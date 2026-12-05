@@ -13,6 +13,6 @@ MODULE_META = {
     "menus": [
         {"key": "dashboard", "label_ar": "لوحة التحكم", "path": "/", "icon": "dashboard"},
         {"key": "companies", "label_ar": "الشركات والفروع", "path": "/core/companies", "icon": "building"},
-        {"key": "users", "label_ar": "المستخدمون", "path": "/core/users", "icon": "users"},
+        {"key": "users", "label_ar": "المستخدمون", "path": "/users", "icon": "users"},
     ],
 }

@@ -1,4 +1,5 @@
 """واجهات العملات الأجنبية: أسعار الصرف وإعادة التقييم."""
+
 import datetime
 
 from rest_framework import status, viewsets
@@ -12,7 +13,9 @@ from core.permissions import CompanyScopedMixin, company_from_request
 from .models import ExchangeRate
 from .serializers import CurrencySerializer, ExchangeRateSerializer
 from .services import (
-    foreign_currencies, get_rate_for_date, revaluation_preview, revalue_currency,
+    get_rate_for_date,
+    revaluation_preview,
+    revalue_currency,
 )
 
 READ = ("currency", "view")
@@ -27,22 +30,27 @@ class CurrencyListView(APIView):
     def get(self, request):
         company = company_from_request(request)
         if company is None:
-            return Response({"detail": "لا توجد شركة نشطة."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
         currencies = Currency.objects.all().order_by("code")
-        return Response({
-            "base_currency": CurrencySerializer(company.currency).data,
-            "currencies": CurrencySerializer(currencies, many=True).data,
-        })
+        return Response(
+            {
+                "base_currency": CurrencySerializer(company.currency).data,
+                "currencies": CurrencySerializer(currencies, many=True).data,
+            }
+        )
 
 
 class ExchangeRateViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = ExchangeRate.objects.select_related("currency").all()
     serializer_class = ExchangeRateSerializer
     permission_map = {
-        "list": READ, "retrieve": READ,
-        "create": MANAGE, "update": MANAGE, "partial_update": MANAGE,
-        "destroy": MANAGE, "rate_for_date": READ,
+        "list": READ,
+        "retrieve": READ,
+        "create": MANAGE,
+        "update": MANAGE,
+        "partial_update": MANAGE,
+        "destroy": MANAGE,
+        "rate_for_date": READ,
     }
 
     def perform_create(self, serializer):
@@ -51,8 +59,7 @@ class ExchangeRateViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         if currency.pk == company.currency_id:
             from rest_framework import serializers as drf_serializers
 
-            raise drf_serializers.ValidationError(
-                "عملة الشركة الأساسية لا تحتاج سعر صرف.")
+            raise drf_serializers.ValidationError("عملة الشركة الأساسية لا تحتاج سعر صرف.")
         serializer.save(company=company, created_by=self.request.user)
 
     @action(detail=False, methods=["get"], url_path="rate-for-date")
@@ -60,25 +67,25 @@ class ExchangeRateViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         """سعر عملة فعّال في تاريخ: ?currency=USD&date=YYYY-MM-DD."""
         company = self.get_company()
         if company is None:
-            return Response({"detail": "لا توجد شركة نشطة."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
         code = request.query_params.get("currency")
         raw_date = request.query_params.get("date")
         if not code or not raw_date:
-            return Response({"detail": "أدخل العملة والتاريخ."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "أدخل العملة والتاريخ."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             currency = Currency.objects.get(code=code)
             on_date = datetime.date.fromisoformat(raw_date)
         except (Currency.DoesNotExist, ValueError):
-            return Response({"detail": "العملة أو التاريخ غير صحيح."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "العملة أو التاريخ غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
         rate = get_rate_for_date(company, currency, on_date)
-        return Response({
-            "currency": code, "date": raw_date,
-            "rate": str(rate) if rate is not None else None,
-            "is_base": currency.pk == company.currency_id,
-        })
+        return Response(
+            {
+                "currency": code,
+                "date": raw_date,
+                "rate": str(rate) if rate is not None else None,
+                "is_base": currency.pk == company.currency_id,
+            }
+        )
 
 
 class RevaluationView(APIView):
@@ -89,27 +96,28 @@ class RevaluationView(APIView):
     def _params(self, request):
         company = company_from_request(request)
         if company is None:
-            return None, None, None, Response(
-                {"detail": "لا توجد شركة نشطة."},
-                status=status.HTTP_400_BAD_REQUEST)
+            return None, None, None, Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
         code = request.query_params.get("currency") or request.data.get("currency")
-        raw_date = (request.query_params.get("date")
-                    or request.data.get("date")
-                    or str(datetime.date.today()))
+        raw_date = request.query_params.get("date") or request.data.get("date") or str(datetime.date.today())
         if not code:
-            return None, None, None, Response(
-                {"detail": "أدخل العملة."}, status=status.HTTP_400_BAD_REQUEST)
+            return None, None, None, Response({"detail": "أدخل العملة."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             currency = Currency.objects.get(code=code)
             as_of = datetime.date.fromisoformat(raw_date)
         except (Currency.DoesNotExist, ValueError):
-            return None, None, None, Response(
-                {"detail": "العملة أو التاريخ غير صحيح."},
-                status=status.HTTP_400_BAD_REQUEST)
+            return (
+                None,
+                None,
+                None,
+                Response({"detail": "العملة أو التاريخ غير صحيح."}, status=status.HTTP_400_BAD_REQUEST),
+            )
         if currency.pk == company.currency_id:
-            return None, None, None, Response(
-                {"detail": "عملة الشركة الأساسية لا تُعاد تقييمها."},
-                status=status.HTTP_400_BAD_REQUEST)
+            return (
+                None,
+                None,
+                None,
+                Response({"detail": "عملة الشركة الأساسية لا تُعاد تقييمها."}, status=status.HTTP_400_BAD_REQUEST),
+            )
         return company, currency, as_of, None
 
     def get(self, request):
@@ -119,28 +127,27 @@ class RevaluationView(APIView):
         try:
             return Response(revaluation_preview(company, currency, as_of))
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
     def post(self, request):
         company, currency, as_of, err = self._params(request)
         if err is not None:
             return err
         if not self._can_manage(request, company):
-            return Response({"detail": "الصلاحية غير كافية."},
-                            status=status.HTTP_403_FORBIDDEN)
+            return Response({"detail": "الصلاحية غير كافية."}, status=status.HTTP_403_FORBIDDEN)
         try:
-            entry, preview = revalue_currency(
-                company, currency, as_of, user=request.user)
+            entry, preview = revalue_currency(company, currency, as_of, user=request.user)
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
-        return Response({
-            "preview": preview,
-            "journal_number": entry.number if entry else None,
-            "journal_id": entry.pk if entry else None,
-            "posted": entry is not None,
-        }, status=status.HTTP_201_CREATED if entry else status.HTTP_200_OK)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            {
+                "preview": preview,
+                "journal_number": entry.number if entry else None,
+                "journal_id": entry.pk if entry else None,
+                "posted": entry is not None,
+            },
+            status=status.HTTP_201_CREATED if entry else status.HTTP_200_OK,
+        )
 
     def _can_manage(self, request, company):
         from permissions.services import user_has_permission

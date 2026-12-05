@@ -3,6 +3,7 @@
 البحث: الغرض + اسم/كود الموظف. الحالة: OPEN/PARTIALLY_SETTLED/CLOSED.
 التاريخ: issue_date.
 """
+
 from custody.tests import CustodyTestBase
 
 
@@ -16,8 +17,7 @@ class CustodySearchTests(CustodyTestBase):
         self.assertEqual(resp.status_code, 201, resp.content)
 
     def _list(self, query=""):
-        return self.client.get(
-            f"/api/custody/custodies/?company={self.company.id}{query}")
+        return self.client.get(f"/api/custody/custodies/?company={self.company.id}{query}")
 
     def test_search_by_employee_name_finds(self):
         resp = self._list("&search=E001")

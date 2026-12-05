@@ -1,4 +1,5 @@
 """نماذج النقل (المرحلة 1: بيانات أساسية — التدفقات الكاملة في المرحلة 2)."""
+
 from decimal import Decimal
 
 from django.db import models
@@ -13,7 +14,9 @@ class Vehicle(models.Model):
         INACTIVE = "INACTIVE", "متوقفة"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="vehicles",
     )
     plate_number = models.CharField("رقم اللوحة", max_length=32)
@@ -35,7 +38,9 @@ class Vehicle(models.Model):
 
 class Driver(models.Model):
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="drivers",
     )
     name = models.CharField("الاسم", max_length=128)
@@ -60,12 +65,18 @@ class Shipment(models.Model):
         CANCELLED = "CANCELLED", "ملغاة"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="shipments",
     )
     customer = models.ForeignKey(
-        "partners.Customer", on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="العميل", related_name="shipments",
+        "partners.Customer",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="العميل",
+        related_name="shipments",
     )
     origin = models.CharField("من", max_length=128)
     destination = models.CharField("إلى", max_length=128)
@@ -92,16 +103,24 @@ class Trip(models.Model):
         CANCELLED = "CANCELLED", "ملغاة"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="trips",
     )
     vehicle = models.ForeignKey(
-        Vehicle, on_delete=models.PROTECT, verbose_name="المركبة",
+        Vehicle,
+        on_delete=models.PROTECT,
+        verbose_name="المركبة",
         related_name="trips",
     )
     driver = models.ForeignKey(
-        Driver, on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="السائق", related_name="trips",
+        Driver,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="السائق",
+        related_name="trips",
     )
     driver_name = models.CharField("اسم السائق", max_length=128, blank=True)
     origin = models.CharField("من", max_length=128)

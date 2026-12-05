@@ -4,20 +4,32 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('core', '0002_company_adjustment_counter_and_more'),
+        ("core", "0002_company_adjustment_counter_and_more"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='company',
-            name='country',
-            field=models.CharField(choices=[('EG', 'مصر'), ('SA', 'السعودية')], default='EG', max_length=2, verbose_name='البلد'),
+            model_name="company",
+            name="country",
+            field=models.CharField(
+                choices=[("EG", "مصر"), ("SA", "السعودية")], default="EG", max_length=2, verbose_name="البلد"
+            ),
         ),
         migrations.AlterField(
-            model_name='user',
-            name='role',
-            field=models.CharField(choices=[('admin', 'مدير النظام'), ('accountant', 'محاسب'), ('hr', 'موارد بشرية'), ('sales', 'مبيعات'), ('viewer', 'مشاهدة فقط')], default='viewer', max_length=20, verbose_name='الدور'),
+            model_name="user",
+            name="role",
+            field=models.CharField(
+                choices=[
+                    ("admin", "مدير النظام"),
+                    ("accountant", "محاسب"),
+                    ("hr", "موارد بشرية"),
+                    ("sales", "مبيعات"),
+                    ("viewer", "مشاهدة فقط"),
+                ],
+                default="viewer",
+                max_length=20,
+                verbose_name="الدور",
+            ),
         ),
     ]

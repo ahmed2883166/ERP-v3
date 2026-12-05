@@ -6,50 +6,150 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
-        ('accounting', '0003_journalline_cost_center'),
-        ('core', '0007_fiscalyear_closing_entry'),
-        ('partners', '0001_initial'),
-        ('treasury', '0001_initial'),
+        ("accounting", "0003_journalline_cost_center"),
+        ("core", "0007_fiscalyear_closing_entry"),
+        ("partners", "0001_initial"),
+        ("treasury", "0001_initial"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='Cheque',
+            name="Cheque",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('kind', models.CharField(choices=[('RECEIVED', 'وارد (من عميل)'), ('ISSUED', 'صادر (لمورّد)')], max_length=16, verbose_name='النوع')),
-                ('cheque_number', models.CharField(max_length=64, verbose_name='رقم الشيك')),
-                ('bank_name', models.CharField(max_length=255, verbose_name='البنك المسحوب عليه')),
-                ('amount', models.DecimalField(decimal_places=2, max_digits=15, verbose_name='المبلغ')),
-                ('issue_date', models.DateField(verbose_name='تاريخ الإصدار')),
-                ('due_date', models.DateField(verbose_name='تاريخ الاستحقاق')),
-                ('related_invoice_id', models.PositiveIntegerField(blank=True, null=True, verbose_name='معرّف الفاتورة المرتبطة')),
-                ('related_invoice_number', models.CharField(blank=True, max_length=64, verbose_name='رقم الفاتورة المرتبطة')),
-                ('status', models.CharField(choices=[('PENDING', 'بانتظار الاستحقاق'), ('DUE', 'مستحق'), ('CLEARED', 'مصفّى'), ('BOUNCED', 'مرتد'), ('CANCELLED', 'ملغى')], default='PENDING', max_length=16, verbose_name='الحالة')),
-                ('clearance_receipt_id', models.PositiveIntegerField(blank=True, null=True, verbose_name='إيصال التحصيل')),
-                ('clearance_payment_id', models.PositiveIntegerField(blank=True, null=True, verbose_name='دفعة المورّد')),
-                ('notes', models.TextField(blank=True, verbose_name='ملاحظات')),
-                ('cleared_at', models.DateTimeField(blank=True, null=True, verbose_name='وقت التحصيل/الصرف')),
-                ('bounced_at', models.DateTimeField(blank=True, null=True, verbose_name='وقت الارتداد')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='cheques', to='core.company', verbose_name='الشركة')),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='created_cheques', to=settings.AUTH_USER_MODEL, verbose_name='أنشأه')),
-                ('customer', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='cheques', to='partners.customer', verbose_name='العميل')),
-                ('journal_entry', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='cleared_cheques', to='accounting.journalentry', verbose_name='قيد التحصيل/الصرف')),
-                ('reversal_entry', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='bounced_cheques', to='accounting.journalentry', verbose_name='قيد عكس الارتداد')),
-                ('supplier', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='cheques', to='partners.supplier', verbose_name='المورّد')),
-                ('treasury_account', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='cheques', to='treasury.treasuryaccount', verbose_name='حساب البنك')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                (
+                    "kind",
+                    models.CharField(
+                        choices=[("RECEIVED", "وارد (من عميل)"), ("ISSUED", "صادر (لمورّد)")],
+                        max_length=16,
+                        verbose_name="النوع",
+                    ),
+                ),
+                ("cheque_number", models.CharField(max_length=64, verbose_name="رقم الشيك")),
+                ("bank_name", models.CharField(max_length=255, verbose_name="البنك المسحوب عليه")),
+                ("amount", models.DecimalField(decimal_places=2, max_digits=15, verbose_name="المبلغ")),
+                ("issue_date", models.DateField(verbose_name="تاريخ الإصدار")),
+                ("due_date", models.DateField(verbose_name="تاريخ الاستحقاق")),
+                (
+                    "related_invoice_id",
+                    models.PositiveIntegerField(blank=True, null=True, verbose_name="معرّف الفاتورة المرتبطة"),
+                ),
+                (
+                    "related_invoice_number",
+                    models.CharField(blank=True, max_length=64, verbose_name="رقم الفاتورة المرتبطة"),
+                ),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[
+                            ("PENDING", "بانتظار الاستحقاق"),
+                            ("DUE", "مستحق"),
+                            ("CLEARED", "مصفّى"),
+                            ("BOUNCED", "مرتد"),
+                            ("CANCELLED", "ملغى"),
+                        ],
+                        default="PENDING",
+                        max_length=16,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                (
+                    "clearance_receipt_id",
+                    models.PositiveIntegerField(blank=True, null=True, verbose_name="إيصال التحصيل"),
+                ),
+                (
+                    "clearance_payment_id",
+                    models.PositiveIntegerField(blank=True, null=True, verbose_name="دفعة المورّد"),
+                ),
+                ("notes", models.TextField(blank=True, verbose_name="ملاحظات")),
+                ("cleared_at", models.DateTimeField(blank=True, null=True, verbose_name="وقت التحصيل/الصرف")),
+                ("bounced_at", models.DateTimeField(blank=True, null=True, verbose_name="وقت الارتداد")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="cheques",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        related_name="created_cheques",
+                        to=settings.AUTH_USER_MODEL,
+                        verbose_name="أنشأه",
+                    ),
+                ),
+                (
+                    "customer",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="cheques",
+                        to="partners.customer",
+                        verbose_name="العميل",
+                    ),
+                ),
+                (
+                    "journal_entry",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="cleared_cheques",
+                        to="accounting.journalentry",
+                        verbose_name="قيد التحصيل/الصرف",
+                    ),
+                ),
+                (
+                    "reversal_entry",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="bounced_cheques",
+                        to="accounting.journalentry",
+                        verbose_name="قيد عكس الارتداد",
+                    ),
+                ),
+                (
+                    "supplier",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="cheques",
+                        to="partners.supplier",
+                        verbose_name="المورّد",
+                    ),
+                ),
+                (
+                    "treasury_account",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="cheques",
+                        to="treasury.treasuryaccount",
+                        verbose_name="حساب البنك",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'شيك',
-                'verbose_name_plural': 'الشيكات',
-                'ordering': ['due_date', 'id'],
-                'unique_together': {('company', 'kind', 'cheque_number')},
+                "verbose_name": "شيك",
+                "verbose_name_plural": "الشيكات",
+                "ordering": ["due_date", "id"],
+                "unique_together": {("company", "kind", "cheque_number")},
             },
         ),
     ]

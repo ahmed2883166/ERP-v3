@@ -1,4 +1,5 @@
 """اختبارات معالج الإعداد: شركة + أدوار + مدير + موديولات + دليل حسابات."""
+
 from django.test import TestCase
 from rest_framework.test import APIClient
 
@@ -11,14 +12,20 @@ from permissions.models import Role, UserRole
 class SetupFlowTests(TestCase):
     def test_setup_creates_everything(self):
         client = APIClient()
-        resp = client.post("/api/setup/", {
-            "company": {
-                "name": "شركة الاختبار", "currency_code": "EGP",
-                "tax_number": "123", "phone": "01000000000",
+        resp = client.post(
+            "/api/setup/",
+            {
+                "company": {
+                    "name": "شركة الاختبار",
+                    "currency_code": "EGP",
+                    "tax_number": "123",
+                    "phone": "01000000000",
+                },
+                "admin": {"username": "admin", "password": "pass1234", "first_name": "أحمد"},
+                "activities": ["retail", "restaurant"],
             },
-            "admin": {"username": "admin", "password": "pass1234", "first_name": "أحمد"},
-            "activities": ["retail", "restaurant"],
-        }, format="json")
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         company = Company.objects.get(name="شركة الاختبار")
 
@@ -42,12 +49,9 @@ class SetupFlowTests(TestCase):
         self.assertEqual(ChartOfAccount.objects.filter(company=company).count(), 43)
 
         # موديولات النواة مفعّلة
-        core_codes = set(
-            Module.objects.filter(is_core=True).values_list("code", flat=True)
-        )
+        core_codes = set(Module.objects.filter(is_core=True).values_list("code", flat=True))
         active = set(
-            CompanyModule.objects.filter(company=company, is_active=True)
-            .values_list("module__code", flat=True)
+            CompanyModule.objects.filter(company=company, is_active=True).values_list("module__code", flat=True)
         )
         self.assertTrue(core_codes <= active, f"النواة غير مفعّلة بالكامل: {core_codes - active}")
         self.assertIn("permissions", active)
@@ -62,19 +66,19 @@ class SetupFlowTests(TestCase):
 
         # الأدوار الخمسة الافتراضية + إسناد المدير (أُضيف دور HR في المرحلة 3)
         self.assertEqual(Role.objects.filter(company=company).count(), 5)
-        self.assertTrue(
-            UserRole.objects.filter(
-                company=company, user__username="admin", role__code="admin"
-            ).exists()
-        )
+        self.assertTrue(UserRole.objects.filter(company=company, user__username="admin", role__code="admin").exists())
 
     def test_setup_rejects_bad_input(self):
         client = APIClient()
-        resp = client.post("/api/setup/", {
-            "company": {"name": ""},
-            "admin": {"username": "a", "password": "123"},
-            "activities": [],
-        }, format="json")
+        resp = client.post(
+            "/api/setup/",
+            {
+                "company": {"name": ""},
+                "admin": {"username": "a", "password": "123"},
+                "activities": [],
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 400)
 
     def test_setup_with_existing_admin_after_reset(self):
@@ -82,26 +86,28 @@ class SetupFlowTests(TestCase):
         from core.models import User
 
         admin = User.objects.create_user(
-            username="admin", password="pass1234", role=User.Role.ADMIN,
+            username="admin",
+            password="pass1234",
+            role=User.Role.ADMIN,
         )
         client = APIClient()
         client.force_authenticate(user=admin)
-        resp = client.post("/api/setup/", {
-            "company": {"name": "شركة جديدة", "currency_code": "EGP"},
-            "admin": {},
-            "activities": ["retail"],
-        }, format="json")
+        resp = client.post(
+            "/api/setup/",
+            {
+                "company": {"name": "شركة جديدة", "currency_code": "EGP"},
+                "admin": {},
+                "activities": ["retail"],
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(resp.data["user"]["username"], "admin")
         self.assertIn("token", resp.data)
         admin.refresh_from_db()
         self.assertEqual(admin.company.name, "شركة جديدة")
         self.assertEqual(User.objects.count(), 1)  # بلا مستخدم جديد
-        self.assertTrue(
-            UserRole.objects.filter(
-                company=admin.company, user=admin, role__code="admin"
-            ).exists()
-        )
+        self.assertTrue(UserRole.objects.filter(company=admin.company, user=admin, role__code="admin").exists())
 
     def test_setup_with_existing_admin_refuses_when_has_company(self):
         from retail.tests import make_company
@@ -109,26 +115,36 @@ class SetupFlowTests(TestCase):
         _, _, admin = make_company()
         client = APIClient()
         client.force_authenticate(user=admin)
-        resp = client.post("/api/setup/", {
-            "company": {"name": "شركة ثانية", "currency_code": "EGP"},
-            "admin": {},
-            "activities": [],
-        }, format="json")
+        resp = client.post(
+            "/api/setup/",
+            {
+                "company": {"name": "شركة ثانية", "currency_code": "EGP"},
+                "admin": {},
+                "activities": [],
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_setup_with_existing_admin_refuses_non_admin(self):
         from core.models import User
 
         viewer = User.objects.create_user(
-            username="viewer", password="pass1234", role=User.Role.VIEWER,
+            username="viewer",
+            password="pass1234",
+            role=User.Role.VIEWER,
         )
         client = APIClient()
         client.force_authenticate(user=viewer)
-        resp = client.post("/api/setup/", {
-            "company": {"name": "شركة جديدة", "currency_code": "EGP"},
-            "admin": {},
-            "activities": [],
-        }, format="json")
+        resp = client.post(
+            "/api/setup/",
+            {
+                "company": {"name": "شركة جديدة", "currency_code": "EGP"},
+                "admin": {},
+                "activities": [],
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_setup_refuses_second_company_with_new_admin(self):
@@ -137,10 +153,14 @@ class SetupFlowTests(TestCase):
 
         make_company()
         client = APIClient()
-        resp = client.post("/api/setup/", {
-            "company": {"name": "شركة ثانية", "currency_code": "EGP"},
-            "admin": {"username": "admin2", "password": "pass1234"},
-            "activities": [],
-        }, format="json")
+        resp = client.post(
+            "/api/setup/",
+            {
+                "company": {"name": "شركة ثانية", "currency_code": "EGP"},
+                "admin": {"username": "admin2", "password": "pass1234"},
+                "activities": [],
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 403, resp.content)
         self.assertEqual(Company.objects.count(), 1)

@@ -4,6 +4,7 @@
 أي موديول جديد يضيف مساراته تحت /api/<code>/ دون أي تعديل هنا —
 يكفي أن يحمل ملف `urls.py`.
 """
+
 from importlib.util import find_spec
 
 from django.contrib import admin

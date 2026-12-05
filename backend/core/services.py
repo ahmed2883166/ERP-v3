@@ -1,4 +1,5 @@
 """خدمات النواة: إنشاء شركة جديدة بكل بنيتها الافتراضية."""
+
 import calendar
 from datetime import date
 
@@ -34,8 +35,18 @@ def create_fiscal_year(company, year: int) -> FiscalYear:
     )
     if created:
         arabic_months = [
-            "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
-            "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر",
+            "يناير",
+            "فبراير",
+            "مارس",
+            "أبريل",
+            "مايو",
+            "يونيو",
+            "يوليو",
+            "أغسطس",
+            "سبتمبر",
+            "أكتوبر",
+            "نوفمبر",
+            "ديسمبر",
         ]
         for month in range(1, 13):
             last_day = calendar.monthrange(year, month)[1]
@@ -61,9 +72,9 @@ def next_number(company, counter_field: str, prefix: str) -> str:
 
 
 @transaction.atomic
-def create_company_with_setup(*, name, currency_code="EGP", tax_number="",
-                               phone="", email="", address="", activities=None,
-                               country="EG"):
+def create_company_with_setup(
+    *, name, currency_code="EGP", tax_number="", phone="", email="", address="", activities=None, country="EG"
+):
     """إنشاء شركة + فرع رئيسي + سنة مالية حالية. لا ينشئ دليل الحسابات
     (مسؤولية accounting) ولا يفعّل الموديولات (مسؤولية modules)."""
     from .models import Company

@@ -4,13 +4,16 @@
 تُحفظ على القيود والفواتير للعرض والتتبع، وتُحوَّل للأساسي بسعر
 الصرف الفعّال في تاريخ المستند (HALF_UP للقرش).
 """
+
 from decimal import Decimal, ROUND_HALF_UP
 
-from django.db import models as dj_models
 from django.db.models import Sum
 
 from accounting.services import (
-    effective_journal_lines, get_account, get_or_create_account, post_journal,
+    effective_journal_lines,
+    get_account,
+    get_or_create_account,
+    post_journal,
 )
 from audit.services import log_action
 from core.models import Company, Currency
@@ -33,7 +36,9 @@ def get_rate_for_date(company: Company, currency: Currency, on_date):
 
     row = (
         ExchangeRate.objects.filter(
-            company=company, currency=currency, rate_date__lte=on_date,
+            company=company,
+            currency=currency,
+            rate_date__lte=on_date,
         )
         .order_by("-rate_date", "-id")
         .values_list("rate", flat=True)
@@ -68,14 +73,11 @@ def resolve_rate_for_invoice(company: Company, currency, on_date, explicit_rate=
         return currency, rate
     rate = get_rate_for_date(company, currency, on_date)
     if rate is None:
-        raise ValueError(
-            f"لا يوجد سعر صرف لـ {currency.code} في {on_date} — "
-            "أدخل سعر الصرف أولًا.")
+        raise ValueError(f"لا يوجد سعر صرف لـ {currency.code} في {on_date} — أدخل سعر الصرف أولًا.")
     return currency, Decimal(rate)
 
 
-def split_invoice_totals(company: Company, currency, rate,
-                         subtotal_fc, discount_fc, tax_fc, total_fc) -> dict:
+def split_invoice_totals(company: Company, currency, rate, subtotal_fc, discount_fc, tax_fc, total_fc) -> dict:
     """تقسيم إجماليات فاتورة (محسوبة بعملتها) إلى أساسي وأجنبي.
 
     يعيد dict فيه subtotal/tax_total/total بالعملة الأساسية (ما تراه
@@ -144,9 +146,7 @@ def revaluation_preview(company: Company, currency: Currency, as_of_date):
     """
     rate = get_rate_for_date(company, currency, as_of_date)
     if rate is None:
-        raise ValueError(
-            f"لا يوجد سعر صرف لـ {currency.code} في {as_of_date} — "
-            "أدخل سعر الصرف أولًا.")
+        raise ValueError(f"لا يوجد سعر صرف لـ {currency.code} في {as_of_date} — أدخل سعر الصرف أولًا.")
     # الرصيد الأجنبي من قيود تلك العملة فقط؛ أما الرصيد الأساسي
     # فيُحسب من كل القيود الفعّالة على الحساب (بما فيها قيود إعادة
     # التقييم السابقة — وهي بعملة الشركة — حتى لا يُرحَّل الفرق
@@ -165,17 +165,15 @@ def revaluation_preview(company: Company, currency: Currency, as_of_date):
         for row in (
             fc_lines.values("account__code", "account__name_ar", "account__kind")
             .annotate(
-                debit_fc=Sum("debit_fc"), credit_fc=Sum("credit_fc"),
+                debit_fc=Sum("debit_fc"),
+                credit_fc=Sum("credit_fc"),
             )
             .order_by("account__code")
         )
     }
     base_grouped = {
         row["account__code"]: row
-        for row in (
-            base_lines.values("account__code")
-            .annotate(debit=Sum("debit"), credit=Sum("credit"))
-        )
+        for row in (base_lines.values("account__code").annotate(debit=Sum("debit"), credit=Sum("credit")))
     }
     details = []
     total_diff = Decimal("0")
@@ -191,15 +189,17 @@ def revaluation_preview(company: Company, currency: Currency, as_of_date):
         diff = _to_cents(target - base_net)
         if diff == 0:
             continue
-        details.append({
-            "account_code": code,
-            "account_name": row["account__name_ar"],
-            "kind": kind,
-            "balance_fc": str(fc_net),
-            "balance_base": str(base_net),
-            "target_base": str(target),
-            "difference": str(diff),
-        })
+        details.append(
+            {
+                "account_code": code,
+                "account_name": row["account__name_ar"],
+                "kind": kind,
+                "balance_fc": str(fc_net),
+                "balance_base": str(base_net),
+                "target_base": str(target),
+                "difference": str(diff),
+            }
+        )
         total_diff += diff
     return {
         "currency": currency.code,
@@ -229,27 +229,27 @@ def revalue_currency(company: Company, currency: Currency, as_of_date, user=None
         if d["kind"] in ("liability", "equity", "revenue"):
             # خصم: زيادة قيمته خسارة، ونقصها ربح.
             if diff > 0:
-                entry_lines.append({"account": get_or_create_account(company, "5710"),
-                                    "debit": diff, "credit": Decimal("0")})
-                entry_lines.append({"account": account,
-                                    "debit": Decimal("0"), "credit": diff})
+                entry_lines.append(
+                    {"account": get_or_create_account(company, "5710"), "debit": diff, "credit": Decimal("0")}
+                )
+                entry_lines.append({"account": account, "debit": Decimal("0"), "credit": diff})
             else:
-                entry_lines.append({"account": account,
-                                    "debit": -diff, "credit": Decimal("0")})
-                entry_lines.append({"account": get_or_create_account(company, "4710"),
-                                    "debit": Decimal("0"), "credit": -diff})
+                entry_lines.append({"account": account, "debit": -diff, "credit": Decimal("0")})
+                entry_lines.append(
+                    {"account": get_or_create_account(company, "4710"), "debit": Decimal("0"), "credit": -diff}
+                )
         else:
             # أصل: زيادة قيمته ربح، ونقصها خسارة.
             if diff > 0:
-                entry_lines.append({"account": account,
-                                    "debit": diff, "credit": Decimal("0")})
-                entry_lines.append({"account": get_or_create_account(company, "4710"),
-                                    "debit": Decimal("0"), "credit": diff})
+                entry_lines.append({"account": account, "debit": diff, "credit": Decimal("0")})
+                entry_lines.append(
+                    {"account": get_or_create_account(company, "4710"), "debit": Decimal("0"), "credit": diff}
+                )
             else:
-                entry_lines.append({"account": get_or_create_account(company, "5710"),
-                                    "debit": -diff, "credit": Decimal("0")})
-                entry_lines.append({"account": account,
-                                    "debit": Decimal("0"), "credit": -diff})
+                entry_lines.append(
+                    {"account": get_or_create_account(company, "5710"), "debit": -diff, "credit": Decimal("0")}
+                )
+                entry_lines.append({"account": account, "debit": Decimal("0"), "credit": -diff})
     entry = post_journal(
         company=company,
         entry_date=as_of_date,
@@ -259,10 +259,18 @@ def revalue_currency(company: Company, currency: Currency, as_of_date, user=None
         source_id=f"{currency.code}:{as_of_date}",
         created_by=user,
     )
-    log_action(user=user, company=company, action="post",
-               resource_type="fx_revaluation", object_id=entry.pk,
-               label=entry.number,
-               details={"currency": currency.code, "rate": preview["rate"],
-                        "as_of_date": str(as_of_date),
-                        "total_difference": preview["total_difference"]})
+    log_action(
+        user=user,
+        company=company,
+        action="post",
+        resource_type="fx_revaluation",
+        object_id=entry.pk,
+        label=entry.number,
+        details={
+            "currency": currency.code,
+            "rate": preview["rate"],
+            "as_of_date": str(as_of_date),
+            "total_difference": preview["total_difference"],
+        },
+    )
     return entry, preview

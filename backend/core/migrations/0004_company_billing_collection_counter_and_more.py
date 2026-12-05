@@ -4,40 +4,39 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('core', '0003_company_country_alter_user_role'),
+        ("core", "0003_company_country_alter_user_role"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='company',
-            name='billing_collection_counter',
-            field=models.PositiveIntegerField(default=0, verbose_name='عدّاد تحصيلات المستخلصات'),
+            model_name="company",
+            name="billing_collection_counter",
+            field=models.PositiveIntegerField(default=0, verbose_name="عدّاد تحصيلات المستخلصات"),
         ),
         migrations.AddField(
-            model_name='company',
-            name='billing_counter',
-            field=models.PositiveIntegerField(default=0, verbose_name='عدّاد المستخلصات'),
+            model_name="company",
+            name="billing_counter",
+            field=models.PositiveIntegerField(default=0, verbose_name="عدّاد المستخلصات"),
         ),
         migrations.AddField(
-            model_name='company',
-            name='direct_expense_counter',
-            field=models.PositiveIntegerField(default=0, verbose_name='عدّاد مصروفات المشاريع المباشرة'),
+            model_name="company",
+            name="direct_expense_counter",
+            field=models.PositiveIntegerField(default=0, verbose_name="عدّاد مصروفات المشاريع المباشرة"),
         ),
         migrations.AddField(
-            model_name='company',
-            name='material_issue_counter',
-            field=models.PositiveIntegerField(default=0, verbose_name='عدّاد صرفيات مواد المشاريع'),
+            model_name="company",
+            name="material_issue_counter",
+            field=models.PositiveIntegerField(default=0, verbose_name="عدّاد صرفيات مواد المشاريع"),
         ),
         migrations.AddField(
-            model_name='company',
-            name='subcontractor_contract_counter',
-            field=models.PositiveIntegerField(default=0, verbose_name='عدّاد عقود مقاولي الباطن'),
+            model_name="company",
+            name="subcontractor_contract_counter",
+            field=models.PositiveIntegerField(default=0, verbose_name="عدّاد عقود مقاولي الباطن"),
         ),
         migrations.AddField(
-            model_name='company',
-            name='subcontractor_payment_counter',
-            field=models.PositiveIntegerField(default=0, verbose_name='عدّاد مدفوعات مقاولي الباطن'),
+            model_name="company",
+            name="subcontractor_payment_counter",
+            field=models.PositiveIntegerField(default=0, verbose_name="عدّاد مدفوعات مقاولي الباطن"),
         ),
     ]

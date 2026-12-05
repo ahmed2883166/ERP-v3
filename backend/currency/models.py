@@ -4,7 +4,6 @@
 (مثلًا USD = 48.50 جنيه). الأسعار تُدخل يدويًا من الإدارة —
 لا يوجد مصدر أسعار حي في النظام.
 """
-from decimal import Decimal
 
 from django.conf import settings
 from django.db import models
@@ -14,19 +13,28 @@ class ExchangeRate(models.Model):
     """سعر صرف عملة أجنبية مقابل عملة الشركة الأساسية، سارٍ من تاريخه."""
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="exchange_rates",
     )
     currency = models.ForeignKey(
-        "core.Currency", on_delete=models.PROTECT, verbose_name="العملة",
+        "core.Currency",
+        on_delete=models.PROTECT,
+        verbose_name="العملة",
         related_name="exchange_rates",
     )
     rate_date = models.DateField("ساري من تاريخ")
     rate = models.DecimalField(
-        "سعر الصرف", max_digits=14, decimal_places=6,
+        "سعر الصرف",
+        max_digits=14,
+        decimal_places=6,
     )
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         verbose_name="أدخله",
     )
     created_at = models.DateTimeField("تاريخ الإدخال", auto_now_add=True)

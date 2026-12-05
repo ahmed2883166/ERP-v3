@@ -5,6 +5,7 @@ DRF لا يحوّل `django.core.exceptions.ValidationError` إلى رد 400 —
 الحفظ في save) إلى 400 واضحة تحمل رسائل التحقق نفسها، ويترك بقية
 الاستثناءات لمعالج DRF الافتراضي.
 """
+
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.views import exception_handler as drf_exception_handler

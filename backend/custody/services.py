@@ -10,6 +10,7 @@
   دائن 2200 بالمستحق للموظف) + حركة خزينة مرتجع (مدين الخزينة /
   دائن 1160) إن وُجد مرتجع. العكس بقيد عكسي لا بحذف.
 """
+
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
@@ -18,9 +19,12 @@ from django.utils import timezone
 
 from accounting.models import JournalEntry
 from accounting.services import (
-    get_account, get_or_create_account, post_journal, reverse_journal,
+    get_or_create_account,
+    post_journal,
+    reverse_journal,
 )
-from treasury.models import TreasuryAccount, TreasuryTransaction
+from audit.services import log_action
+from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
 from .models import Custody, CustodySettlement, CustodySettlementLine
@@ -50,13 +54,11 @@ def _validate_expense_account(company, account):
     if account.company_id != company.pk:
         raise ValidationError("حساب المصروف لا يتبع الشركة.")
     if account.kind != "expense":
-        raise ValidationError(
-            f"الحساب {account.code} ليس حساب مصروف — اختر حساب مصروفات (6xxx).")
+        raise ValidationError(f"الحساب {account.code} ليس حساب مصروف — اختر حساب مصروفات (6xxx).")
 
 
 @transaction.atomic
-def issue_custody(*, company, employee, amount, purpose, treasury_account,
-                  issue_date, created_by=None) -> Custody:
+def issue_custody(*, company, employee, amount, purpose, treasury_account, issue_date, created_by=None) -> Custody:
     """صرف عهدة: مدين 1160 / دائن حساب الخزينة — عبر حركة صرف خزينة.
 
     يُرفض صرف عهدة ثانية للموظف نفسه ما دامت له عهدة مفتوحة أو مسددة جزئيًا.
@@ -70,12 +72,9 @@ def issue_custody(*, company, employee, amount, purpose, treasury_account,
         raise ValidationError("الموظف غير موجود في هذه الشركة.")
     _validate_treasury_account(company, treasury_account)
     if Custody.objects.filter(
-            company=company, employee=employee,
-            status__in=[Custody.Status.OPEN,
-                        Custody.Status.PARTIALLY_SETTLED]).exists():
-        raise ValidationError(
-            f"للموظف {employee.full_name_ar} عهدة مفتوحة بالفعل — "
-            "سوِّها أو أغلقها قبل صرف عهدة جديدة.")
+        company=company, employee=employee, status__in=[Custody.Status.OPEN, Custody.Status.PARTIALLY_SETTLED]
+    ).exists():
+        raise ValidationError(f"للموظف {employee.full_name_ar} عهدة مفتوحة بالفعل — سوِّها أو أغلقها قبل صرف عهدة جديدة.")
 
     custody_account = get_or_create_account(company, "1160")
     txn = post_treasury_transaction(
@@ -89,19 +88,32 @@ def issue_custody(*, company, employee, amount, purpose, treasury_account,
         created_by=created_by,
     )
     custody = Custody.objects.create(
-        company=company, employee=employee, amount=amount,
-        purpose=str(purpose).strip(), issue_date=issue_date,
+        company=company,
+        employee=employee,
+        amount=amount,
+        purpose=str(purpose).strip(),
+        issue_date=issue_date,
         treasury_account=treasury_account,
-        issue_transaction=txn, issue_journal=txn.journal_entry,
+        issue_transaction=txn,
+        issue_journal=txn.journal_entry,
         created_by=created_by,
+    )
+    log_action(
+        user=created_by,
+        company=company,
+        action="create",
+        resource_type="custody",
+        object_id=custody.pk,
+        label=f"عهدة {employee.full_name_ar}",
+        details={"amount": str(amount), "purpose": str(purpose).strip()},
     )
     return custody
 
 
 @transaction.atomic
-def settle_custody(custody, *, lines, returned_amount=ZERO,
-                   treasury_account=None, settlement_date=None,
-                   created_by=None) -> CustodySettlement:
+def settle_custody(
+    custody, *, lines, returned_amount=ZERO, treasury_account=None, settlement_date=None, created_by=None
+) -> CustodySettlement:
     """تسوية عهدة بسطور مصروفات موثقة و/أو مرتجع نقدي.
 
     lines: قائمة dicts فيها expense_account (كائن) وamount وreceipt_ref.
@@ -126,8 +138,7 @@ def settle_custody(custody, *, lines, returned_amount=ZERO,
             raise ValidationError("مبلغ سطر المصروف يجب أن يكون أكبر من صفر.")
         receipt_ref = (raw.get("receipt_ref") or "").strip()
         if not receipt_ref:
-            raise ValidationError(
-                "مرجع الإيصال / البيان مطلوب لكل سطر مصروف — به يُوثَّق الصرف.")
+            raise ValidationError("مرجع الإيصال / البيان مطلوب لكل سطر مصروف — به يُوثَّق الصرف.")
         parsed_lines.append((account, amount, receipt_ref))
         total_expenses += amount
     if total_expenses == 0 and returned == 0:
@@ -135,31 +146,34 @@ def settle_custody(custody, *, lines, returned_amount=ZERO,
 
     remaining = locked.remaining_balance
     if returned > remaining:
-        raise ValidationError(
-            f"المبلغ المرتجع ({returned}) يتجاوز المتبقي من العهدة ({remaining}).")
+        raise ValidationError(f"المبلغ المرتجع ({returned}) يتجاوز المتبقي من العهدة ({remaining}).")
     covered = min(total_expenses, remaining - returned)
     payable = total_expenses - covered
 
     expense_journal = None
     if total_expenses > 0:
         journal_lines = [
-            {"account": account, "debit": amount, "credit": ZERO,
-             "description": receipt_ref}
+            {"account": account, "debit": amount, "credit": ZERO, "description": receipt_ref}
             for account, amount, receipt_ref in parsed_lines
         ]
         if covered > 0:
-            journal_lines.append({
-                "account": get_or_create_account(locked.company, "1160"),
-                "debit": ZERO, "credit": covered,
-                "description": f"تسوية عهدة {locked.employee.full_name_ar}",
-            })
+            journal_lines.append(
+                {
+                    "account": get_or_create_account(locked.company, "1160"),
+                    "debit": ZERO,
+                    "credit": covered,
+                    "description": f"تسوية عهدة {locked.employee.full_name_ar}",
+                }
+            )
         if payable > 0:
-            journal_lines.append({
-                "account": get_or_create_account(locked.company, "2200"),
-                "debit": ZERO, "credit": payable,
-                "description": f"مستحق للموظف {locked.employee.full_name_ar} — "
-                               "مصروفات موثقة زادت عن العهدة",
-            })
+            journal_lines.append(
+                {
+                    "account": get_or_create_account(locked.company, "2200"),
+                    "debit": ZERO,
+                    "credit": payable,
+                    "description": f"مستحق للموظف {locked.employee.full_name_ar} — مصروفات موثقة زادت عن العهدة",
+                }
+            )
         expense_journal = post_journal(
             company=locked.company,
             entry_date=settlement_date,
@@ -184,26 +198,38 @@ def settle_custody(custody, *, lines, returned_amount=ZERO,
         )
 
     settlement = CustodySettlement.objects.create(
-        custody=locked, company=locked.company,
+        custody=locked,
+        company=locked.company,
         settlement_date=settlement_date,
-        covered_expense=covered, payable_amount=payable,
+        covered_expense=covered,
+        payable_amount=payable,
         returned_amount=returned,
         treasury_account=treasury_account if returned > 0 else None,
         expense_journal=expense_journal,
         return_transaction=return_txn,
         created_by=created_by,
     )
-    CustodySettlementLine.objects.bulk_create([
-        CustodySettlementLine(
-            settlement=settlement, expense_account=account, amount=amount,
-            receipt_ref=receipt_ref)
-        for account, amount, receipt_ref in parsed_lines
-    ])
+    CustodySettlementLine.objects.bulk_create(
+        [
+            CustodySettlementLine(
+                settlement=settlement, expense_account=account, amount=amount, receipt_ref=receipt_ref
+            )
+            for account, amount, receipt_ref in parsed_lines
+        ]
+    )
 
     new_remaining = remaining - covered - returned
-    locked.status = (Custody.Status.CLOSED if new_remaining == 0
-                     else Custody.Status.PARTIALLY_SETTLED)
+    locked.status = Custody.Status.CLOSED if new_remaining == 0 else Custody.Status.PARTIALLY_SETTLED
     locked.save(update_fields=["status"])
+    log_action(
+        user=created_by,
+        company=locked.company,
+        action="post",
+        resource_type="custody_settlement",
+        object_id=settlement.pk,
+        label=f"تسوية عهدة {locked.employee.full_name_ar}",
+        details={"covered": str(covered), "returned": str(returned)},
+    )
     return settlement
 
 
@@ -211,11 +237,17 @@ def settle_custody(custody, *, lines, returned_amount=ZERO,
 def reverse_settlement(settlement_id, *, actor=None) -> CustodySettlement:
     """عكس تسوية عهدة بقيد عكسي (لا حذف): قيد المصروفات يُعكس، والمرتجع
     يُعكس بحركة خزينة مقابلة (صرف). تُستعاد حالة العهدة كما كانت."""
-    settlement = CustodySettlement.objects.select_for_update(
-        of=("self",)).select_related(
-        "custody", "company", "expense_journal",
-        "return_transaction", "return_transaction__journal_entry",
-    ).get(pk=settlement_id)
+    settlement = (
+        CustodySettlement.objects.select_for_update(of=("self",))
+        .select_related(
+            "custody",
+            "company",
+            "expense_journal",
+            "return_transaction",
+            "return_transaction__journal_entry",
+        )
+        .get(pk=settlement_id)
+    )
     if settlement.status != CustodySettlement.Status.POSTED:
         raise ValidationError("هذه التسوية معكوسة بالفعل.")
     custody = Custody.objects.select_for_update().get(pk=settlement.custody_id)
@@ -248,12 +280,19 @@ def reverse_settlement(settlement_id, *, actor=None) -> CustodySettlement:
     # إعادة حساب حالة العهدة من التسويات المرحّلة المتبقية.
     if custody.covered_amount >= custody.amount:
         custody.status = Custody.Status.CLOSED
-    elif custody.settlements.filter(
-            status=CustodySettlement.Status.POSTED).exists():
+    elif custody.settlements.filter(status=CustodySettlement.Status.POSTED).exists():
         custody.status = Custody.Status.PARTIALLY_SETTLED
     else:
         custody.status = Custody.Status.OPEN
     custody.save(update_fields=["status"])
+    log_action(
+        user=actor,
+        company=custody.company,
+        action="reverse",
+        resource_type="custody_settlement",
+        object_id=settlement.pk,
+        label=f"تسوية عهدة {custody.employee.full_name_ar}",
+    )
     return settlement
 
 
@@ -282,4 +321,12 @@ def reverse_issue(custody_id, *, actor=None):
         created_by=actor,
     )
     custody.delete()
+    log_action(
+        user=actor,
+        company=custody.company,
+        action="reverse",
+        resource_type="custody",
+        object_id=custody_id,
+        label=f"عهدة {custody.employee.full_name_ar}",
+    )
     return True

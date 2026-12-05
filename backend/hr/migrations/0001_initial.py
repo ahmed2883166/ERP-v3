@@ -6,484 +6,1142 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
-        ('accounting', '0002_initial'),
-        ('core', '0003_company_country_alter_user_role'),
-        ('treasury', '0001_initial'),
+        ("accounting", "0002_initial"),
+        ("core", "0003_company_country_alter_user_role"),
+        ("treasury", "0001_initial"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='TaxTable',
+            name="TaxTable",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('code', models.CharField(max_length=32, unique=True, verbose_name='الكود')),
-                ('country', models.CharField(choices=[('EG', 'مصر'), ('SA', 'السعودية')], max_length=2, verbose_name='البلد')),
-                ('name_ar', models.CharField(max_length=160, verbose_name='الاسم')),
-                ('law_reference', models.CharField(blank=True, max_length=160, verbose_name='مرجع القانون')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("code", models.CharField(max_length=32, unique=True, verbose_name="الكود")),
+                (
+                    "country",
+                    models.CharField(choices=[("EG", "مصر"), ("SA", "السعودية")], max_length=2, verbose_name="البلد"),
+                ),
+                ("name_ar", models.CharField(max_length=160, verbose_name="الاسم")),
+                ("law_reference", models.CharField(blank=True, max_length=160, verbose_name="مرجع القانون")),
             ],
             options={
-                'ordering': ('country', 'code'),
+                "ordering": ("country", "code"),
             },
         ),
         migrations.CreateModel(
-            name='Department',
+            name="Department",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('code', models.CharField(max_length=30, verbose_name='الكود')),
-                ('name_ar', models.CharField(max_length=160, verbose_name='الاسم')),
-                ('is_active', models.BooleanField(default=True, verbose_name='نشطة')),
-                ('branch', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, to='core.branch')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='core.company')),
-                ('parent', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='children', to='hr.department')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("code", models.CharField(max_length=30, verbose_name="الكود")),
+                ("name_ar", models.CharField(max_length=160, verbose_name="الاسم")),
+                ("is_active", models.BooleanField(default=True, verbose_name="نشطة")),
+                (
+                    "branch",
+                    models.ForeignKey(
+                        blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, to="core.branch"
+                    ),
+                ),
+                ("company", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to="core.company")),
+                (
+                    "parent",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="children",
+                        to="hr.department",
+                    ),
+                ),
             ],
             options={
-                'ordering': ('code',),
+                "ordering": ("code",),
             },
         ),
         migrations.CreateModel(
-            name='Employee',
+            name="Employee",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('code', models.CharField(max_length=30, verbose_name='الكود')),
-                ('full_name_ar', models.CharField(max_length=180, verbose_name='الاسم بالعربية')),
-                ('full_name_en', models.CharField(blank=True, max_length=180, verbose_name='الاسم بالإنجليزية')),
-                ('birth_date', models.DateField(blank=True, null=True, verbose_name='تاريخ الميلاد')),
-                ('national_id', models.CharField(blank=True, max_length=40, verbose_name='الرقم القومي / الهوية')),
-                ('is_insured', models.BooleanField(default=False, verbose_name='خاضع للتأمينات')),
-                ('insurance_wage', models.DecimalField(decimal_places=4, default=0, max_digits=18, verbose_name='الأجر التأميني')),
-                ('is_saudi_national', models.BooleanField(default=False, help_text='يؤثر في اشتراكات GOSI للشركات السعودية فقط.', verbose_name='سعودي الجنسية')),
-                ('employment_status', models.CharField(choices=[('permanent', 'دائم'), ('temporary', 'مؤقت'), ('probation', 'تحت الاختبار'), ('resigned', 'مستقيل'), ('retired', 'معاش'), ('unpaid_leave', 'إجازة بدون راتب')], default='permanent', max_length=24, verbose_name='الموقف الوظيفي')),
-                ('pension_date', models.DateField(blank=True, null=True, verbose_name='تاريخ الإحالة للمعاش')),
-                ('email', models.EmailField(blank=True, max_length=254, verbose_name='البريد الإلكتروني')),
-                ('phone', models.CharField(blank=True, max_length=40, verbose_name='الهاتف')),
-                ('address', models.TextField(blank=True, verbose_name='العنوان')),
-                ('contract_type', models.CharField(choices=[('permanent', 'دائم'), ('fixed', 'محدد المدة'), ('temporary', 'مؤقت'), ('part_time', 'دوام جزئي')], default='permanent', max_length=16, verbose_name='نوع العقد')),
-                ('hire_date', models.DateField(verbose_name='تاريخ التعيين')),
-                ('contract_end_date', models.DateField(blank=True, null=True, verbose_name='نهاية العقد')),
-                ('termination_date', models.DateField(blank=True, null=True, verbose_name='تاريخ انتهاء الخدمة')),
-                ('status', models.CharField(choices=[('active', 'نشط'), ('leave', 'في إجازة'), ('unpaid_leave', 'إجازة بدون راتب'), ('suspended', 'موقوف'), ('resigned', 'مستقيل'), ('retired', 'معاش')], default='active', max_length=16, verbose_name='الحالة')),
-                ('basic_salary', models.DecimalField(decimal_places=4, default=0, max_digits=18, verbose_name='الراتب الأساسي')),
-                ('payment_method', models.CharField(choices=[('bank', 'تحويل بنكي'), ('cash', 'نقدي')], default='bank', max_length=12, verbose_name='طريقة الصرف')),
-                ('bank_name', models.CharField(blank=True, max_length=120, verbose_name='البنك')),
-                ('bank_account', models.CharField(blank=True, max_length=40, verbose_name='رقم الحساب البنكي')),
-                ('notes', models.TextField(blank=True, verbose_name='ملاحظات')),
-                ('created_at', models.DateTimeField(auto_now_add=True)),
-                ('updated_at', models.DateTimeField(auto_now=True)),
-                ('branch', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='employees', to='core.branch')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='core.company')),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='hr_employees_created', to=settings.AUTH_USER_MODEL)),
-                ('currency', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='core.currency')),
-                ('department', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, to='hr.department')),
-                ('manager', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='direct_reports', to='hr.employee')),
-                ('user', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='hr_employee_profiles', to=settings.AUTH_USER_MODEL)),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("code", models.CharField(max_length=30, verbose_name="الكود")),
+                ("full_name_ar", models.CharField(max_length=180, verbose_name="الاسم بالعربية")),
+                ("full_name_en", models.CharField(blank=True, max_length=180, verbose_name="الاسم بالإنجليزية")),
+                ("birth_date", models.DateField(blank=True, null=True, verbose_name="تاريخ الميلاد")),
+                ("national_id", models.CharField(blank=True, max_length=40, verbose_name="الرقم القومي / الهوية")),
+                ("is_insured", models.BooleanField(default=False, verbose_name="خاضع للتأمينات")),
+                (
+                    "insurance_wage",
+                    models.DecimalField(decimal_places=4, default=0, max_digits=18, verbose_name="الأجر التأميني"),
+                ),
+                (
+                    "is_saudi_national",
+                    models.BooleanField(
+                        default=False,
+                        help_text="يؤثر في اشتراكات GOSI للشركات السعودية فقط.",
+                        verbose_name="سعودي الجنسية",
+                    ),
+                ),
+                (
+                    "employment_status",
+                    models.CharField(
+                        choices=[
+                            ("permanent", "دائم"),
+                            ("temporary", "مؤقت"),
+                            ("probation", "تحت الاختبار"),
+                            ("resigned", "مستقيل"),
+                            ("retired", "معاش"),
+                            ("unpaid_leave", "إجازة بدون راتب"),
+                        ],
+                        default="permanent",
+                        max_length=24,
+                        verbose_name="الموقف الوظيفي",
+                    ),
+                ),
+                ("pension_date", models.DateField(blank=True, null=True, verbose_name="تاريخ الإحالة للمعاش")),
+                ("email", models.EmailField(blank=True, max_length=254, verbose_name="البريد الإلكتروني")),
+                ("phone", models.CharField(blank=True, max_length=40, verbose_name="الهاتف")),
+                ("address", models.TextField(blank=True, verbose_name="العنوان")),
+                (
+                    "contract_type",
+                    models.CharField(
+                        choices=[
+                            ("permanent", "دائم"),
+                            ("fixed", "محدد المدة"),
+                            ("temporary", "مؤقت"),
+                            ("part_time", "دوام جزئي"),
+                        ],
+                        default="permanent",
+                        max_length=16,
+                        verbose_name="نوع العقد",
+                    ),
+                ),
+                ("hire_date", models.DateField(verbose_name="تاريخ التعيين")),
+                ("contract_end_date", models.DateField(blank=True, null=True, verbose_name="نهاية العقد")),
+                ("termination_date", models.DateField(blank=True, null=True, verbose_name="تاريخ انتهاء الخدمة")),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[
+                            ("active", "نشط"),
+                            ("leave", "في إجازة"),
+                            ("unpaid_leave", "إجازة بدون راتب"),
+                            ("suspended", "موقوف"),
+                            ("resigned", "مستقيل"),
+                            ("retired", "معاش"),
+                        ],
+                        default="active",
+                        max_length=16,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                (
+                    "basic_salary",
+                    models.DecimalField(decimal_places=4, default=0, max_digits=18, verbose_name="الراتب الأساسي"),
+                ),
+                (
+                    "payment_method",
+                    models.CharField(
+                        choices=[("bank", "تحويل بنكي"), ("cash", "نقدي")],
+                        default="bank",
+                        max_length=12,
+                        verbose_name="طريقة الصرف",
+                    ),
+                ),
+                ("bank_name", models.CharField(blank=True, max_length=120, verbose_name="البنك")),
+                ("bank_account", models.CharField(blank=True, max_length=40, verbose_name="رقم الحساب البنكي")),
+                ("notes", models.TextField(blank=True, verbose_name="ملاحظات")),
+                ("created_at", models.DateTimeField(auto_now_add=True)),
+                ("updated_at", models.DateTimeField(auto_now=True)),
+                (
+                    "branch",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT, related_name="employees", to="core.branch"
+                    ),
+                ),
+                ("company", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to="core.company")),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="hr_employees_created",
+                        to=settings.AUTH_USER_MODEL,
+                    ),
+                ),
+                ("currency", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to="core.currency")),
+                (
+                    "department",
+                    models.ForeignKey(
+                        blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, to="hr.department"
+                    ),
+                ),
+                (
+                    "manager",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="direct_reports",
+                        to="hr.employee",
+                    ),
+                ),
+                (
+                    "user",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="hr_employee_profiles",
+                        to=settings.AUTH_USER_MODEL,
+                    ),
+                ),
             ],
             options={
-                'ordering': ('code',),
+                "ordering": ("code",),
             },
         ),
         migrations.CreateModel(
-            name='AttendanceRecord',
+            name="AttendanceRecord",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('work_date', models.DateField(verbose_name='التاريخ')),
-                ('status', models.CharField(choices=[('present', 'حضور'), ('absent', 'غياب'), ('leave', 'إجازة'), ('unpaid_leave', 'إجازة بدون راتب'), ('holiday', 'عطلة')], default='present', max_length=16, verbose_name='الحالة')),
-                ('worked_hours', models.DecimalField(decimal_places=2, default=0, max_digits=8, verbose_name='ساعات العمل')),
-                ('overtime_hours', models.DecimalField(decimal_places=2, default=0, max_digits=8, verbose_name='ساعات إضافية')),
-                ('friday_worked', models.BooleanField(default=False, verbose_name='عمل يوم الجمعة')),
-                ('late_minutes', models.PositiveIntegerField(default=0, verbose_name='دقائق التأخير')),
-                ('notes', models.CharField(blank=True, max_length=300, verbose_name='ملاحظات')),
-                ('entered_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, to=settings.AUTH_USER_MODEL)),
-                ('employee', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='attendance', to='hr.employee')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("work_date", models.DateField(verbose_name="التاريخ")),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[
+                            ("present", "حضور"),
+                            ("absent", "غياب"),
+                            ("leave", "إجازة"),
+                            ("unpaid_leave", "إجازة بدون راتب"),
+                            ("holiday", "عطلة"),
+                        ],
+                        default="present",
+                        max_length=16,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                (
+                    "worked_hours",
+                    models.DecimalField(decimal_places=2, default=0, max_digits=8, verbose_name="ساعات العمل"),
+                ),
+                (
+                    "overtime_hours",
+                    models.DecimalField(decimal_places=2, default=0, max_digits=8, verbose_name="ساعات إضافية"),
+                ),
+                ("friday_worked", models.BooleanField(default=False, verbose_name="عمل يوم الجمعة")),
+                ("late_minutes", models.PositiveIntegerField(default=0, verbose_name="دقائق التأخير")),
+                ("notes", models.CharField(blank=True, max_length=300, verbose_name="ملاحظات")),
+                (
+                    "entered_by",
+                    models.ForeignKey(
+                        blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, to=settings.AUTH_USER_MODEL
+                    ),
+                ),
+                (
+                    "employee",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT, related_name="attendance", to="hr.employee"
+                    ),
+                ),
             ],
             options={
-                'ordering': ('work_date', 'employee__code'),
+                "ordering": ("work_date", "employee__code"),
             },
         ),
         migrations.CreateModel(
-            name='EmployeeContract',
+            name="EmployeeContract",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('contract_type', models.CharField(choices=[('permanent', 'دائم'), ('fixed', 'محدد المدة'), ('temporary', 'مؤقت'), ('part_time', 'دوام جزئي')], default='permanent', max_length=16, verbose_name='نوع العقد')),
-                ('start_date', models.DateField(verbose_name='بداية العقد')),
-                ('end_date', models.DateField(blank=True, null=True, verbose_name='نهاية العقد')),
-                ('salary', models.DecimalField(decimal_places=4, max_digits=18, verbose_name='الراتب المتعاقد عليه')),
-                ('notes', models.TextField(blank=True, verbose_name='ملاحظات')),
-                ('created_at', models.DateTimeField(auto_now_add=True)),
-                ('employee', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='contracts', to='hr.employee')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                (
+                    "contract_type",
+                    models.CharField(
+                        choices=[
+                            ("permanent", "دائم"),
+                            ("fixed", "محدد المدة"),
+                            ("temporary", "مؤقت"),
+                            ("part_time", "دوام جزئي"),
+                        ],
+                        default="permanent",
+                        max_length=16,
+                        verbose_name="نوع العقد",
+                    ),
+                ),
+                ("start_date", models.DateField(verbose_name="بداية العقد")),
+                ("end_date", models.DateField(blank=True, null=True, verbose_name="نهاية العقد")),
+                ("salary", models.DecimalField(decimal_places=4, max_digits=18, verbose_name="الراتب المتعاقد عليه")),
+                ("notes", models.TextField(blank=True, verbose_name="ملاحظات")),
+                ("created_at", models.DateTimeField(auto_now_add=True)),
+                (
+                    "employee",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT, related_name="contracts", to="hr.employee"
+                    ),
+                ),
             ],
             options={
-                'ordering': ('-start_date',),
+                "ordering": ("-start_date",),
             },
         ),
         migrations.CreateModel(
-            name='EmployeeLoan',
+            name="EmployeeLoan",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('reference', models.CharField(max_length=40, verbose_name='المرجع')),
-                ('issue_date', models.DateField(verbose_name='تاريخ الصرف')),
-                ('principal', models.DecimalField(decimal_places=4, max_digits=18, verbose_name='أصل السلفة')),
-                ('installment_count', models.PositiveSmallIntegerField(verbose_name='عدد الأقساط')),
-                ('installment_amount', models.DecimalField(decimal_places=4, max_digits=18, verbose_name='قيمة القسط')),
-                ('disbursed_at', models.DateTimeField(blank=True, null=True)),
-                ('outstanding_balance', models.DecimalField(decimal_places=4, max_digits=18, verbose_name='الرصيد المستحق')),
-                ('status', models.CharField(choices=[('active', 'نشطة'), ('settled', 'مُسددة'), ('cancelled', 'ملغاة')], default='active', max_length=12, verbose_name='الحالة')),
-                ('notes', models.TextField(blank=True, verbose_name='ملاحظات')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='core.company')),
-                ('disbursed_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='disbursed_employee_loans', to=settings.AUTH_USER_MODEL)),
-                ('disbursement_transaction', models.OneToOneField(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='employee_loan', to='treasury.treasurytransaction')),
-                ('employee', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='loans', to='hr.employee')),
-                ('receivable_account', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, to='accounting.chartofaccount')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("reference", models.CharField(max_length=40, verbose_name="المرجع")),
+                ("issue_date", models.DateField(verbose_name="تاريخ الصرف")),
+                ("principal", models.DecimalField(decimal_places=4, max_digits=18, verbose_name="أصل السلفة")),
+                ("installment_count", models.PositiveSmallIntegerField(verbose_name="عدد الأقساط")),
+                ("installment_amount", models.DecimalField(decimal_places=4, max_digits=18, verbose_name="قيمة القسط")),
+                ("disbursed_at", models.DateTimeField(blank=True, null=True)),
+                (
+                    "outstanding_balance",
+                    models.DecimalField(decimal_places=4, max_digits=18, verbose_name="الرصيد المستحق"),
+                ),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[("active", "نشطة"), ("settled", "مُسددة"), ("cancelled", "ملغاة")],
+                        default="active",
+                        max_length=12,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                ("notes", models.TextField(blank=True, verbose_name="ملاحظات")),
+                ("company", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to="core.company")),
+                (
+                    "disbursed_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="disbursed_employee_loans",
+                        to=settings.AUTH_USER_MODEL,
+                    ),
+                ),
+                (
+                    "disbursement_transaction",
+                    models.OneToOneField(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="employee_loan",
+                        to="treasury.treasurytransaction",
+                    ),
+                ),
+                (
+                    "employee",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT, related_name="loans", to="hr.employee"
+                    ),
+                ),
+                (
+                    "receivable_account",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        to="accounting.chartofaccount",
+                    ),
+                ),
             ],
             options={
-                'ordering': ('-issue_date',),
+                "ordering": ("-issue_date",),
             },
         ),
         migrations.CreateModel(
-            name='EmployeeSalaryHistory',
+            name="EmployeeSalaryHistory",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('effective_date', models.DateField(verbose_name='تاريخ السريان')),
-                ('previous_salary', models.DecimalField(decimal_places=4, max_digits=18, verbose_name='الراتب السابق')),
-                ('new_salary', models.DecimalField(decimal_places=4, max_digits=18, verbose_name='الراتب الجديد')),
-                ('change_type', models.CharField(choices=[('adjustment', 'تعديل'), ('promotion', 'ترقية'), ('annual', 'زيادة سنوية'), ('correction', 'تصحيح')], default='adjustment', max_length=16, verbose_name='نوع التغيير')),
-                ('reason', models.TextField(blank=True, verbose_name='السبب')),
-                ('created_at', models.DateTimeField(auto_now_add=True)),
-                ('changed_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, to=settings.AUTH_USER_MODEL)),
-                ('employee', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='salary_history', to='hr.employee')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("effective_date", models.DateField(verbose_name="تاريخ السريان")),
+                ("previous_salary", models.DecimalField(decimal_places=4, max_digits=18, verbose_name="الراتب السابق")),
+                ("new_salary", models.DecimalField(decimal_places=4, max_digits=18, verbose_name="الراتب الجديد")),
+                (
+                    "change_type",
+                    models.CharField(
+                        choices=[
+                            ("adjustment", "تعديل"),
+                            ("promotion", "ترقية"),
+                            ("annual", "زيادة سنوية"),
+                            ("correction", "تصحيح"),
+                        ],
+                        default="adjustment",
+                        max_length=16,
+                        verbose_name="نوع التغيير",
+                    ),
+                ),
+                ("reason", models.TextField(blank=True, verbose_name="السبب")),
+                ("created_at", models.DateTimeField(auto_now_add=True)),
+                (
+                    "changed_by",
+                    models.ForeignKey(
+                        blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, to=settings.AUTH_USER_MODEL
+                    ),
+                ),
+                (
+                    "employee",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT, related_name="salary_history", to="hr.employee"
+                    ),
+                ),
             ],
             options={
-                'ordering': ('effective_date', 'id'),
+                "ordering": ("effective_date", "id"),
             },
         ),
         migrations.CreateModel(
-            name='JobGrade',
+            name="JobGrade",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('code', models.CharField(max_length=30, verbose_name='الكود')),
-                ('name_ar', models.CharField(max_length=120, verbose_name='الاسم')),
-                ('min_salary', models.DecimalField(blank=True, decimal_places=4, max_digits=18, null=True, verbose_name='الحد الأدنى للراتب')),
-                ('max_salary', models.DecimalField(blank=True, decimal_places=4, max_digits=18, null=True, verbose_name='الحد الأقصى للراتب')),
-                ('description', models.TextField(blank=True, verbose_name='الوصف')),
-                ('is_active', models.BooleanField(default=True, verbose_name='نشطة')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='core.company')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("code", models.CharField(max_length=30, verbose_name="الكود")),
+                ("name_ar", models.CharField(max_length=120, verbose_name="الاسم")),
+                (
+                    "min_salary",
+                    models.DecimalField(
+                        blank=True, decimal_places=4, max_digits=18, null=True, verbose_name="الحد الأدنى للراتب"
+                    ),
+                ),
+                (
+                    "max_salary",
+                    models.DecimalField(
+                        blank=True, decimal_places=4, max_digits=18, null=True, verbose_name="الحد الأقصى للراتب"
+                    ),
+                ),
+                ("description", models.TextField(blank=True, verbose_name="الوصف")),
+                ("is_active", models.BooleanField(default=True, verbose_name="نشطة")),
+                ("company", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to="core.company")),
             ],
             options={
-                'ordering': ('code',),
+                "ordering": ("code",),
             },
         ),
         migrations.CreateModel(
-            name='JobPosition',
+            name="JobPosition",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('code', models.CharField(max_length=30, verbose_name='الكود')),
-                ('name_ar', models.CharField(max_length=160, verbose_name='الاسم')),
-                ('job_level', models.CharField(blank=True, max_length=80, verbose_name='المستوى الوظيفي')),
-                ('description', models.TextField(blank=True, verbose_name='الوصف الوظيفي')),
-                ('approved_headcount', models.PositiveIntegerField(default=0, verbose_name='العدد المعتمد')),
-                ('is_active', models.BooleanField(default=True, verbose_name='نشطة')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='core.company')),
-                ('department', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, to='hr.department')),
-                ('grade', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='positions', to='hr.jobgrade')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("code", models.CharField(max_length=30, verbose_name="الكود")),
+                ("name_ar", models.CharField(max_length=160, verbose_name="الاسم")),
+                ("job_level", models.CharField(blank=True, max_length=80, verbose_name="المستوى الوظيفي")),
+                ("description", models.TextField(blank=True, verbose_name="الوصف الوظيفي")),
+                ("approved_headcount", models.PositiveIntegerField(default=0, verbose_name="العدد المعتمد")),
+                ("is_active", models.BooleanField(default=True, verbose_name="نشطة")),
+                ("company", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to="core.company")),
+                (
+                    "department",
+                    models.ForeignKey(
+                        blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, to="hr.department"
+                    ),
+                ),
+                (
+                    "grade",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="positions",
+                        to="hr.jobgrade",
+                    ),
+                ),
             ],
             options={
-                'ordering': ('code',),
+                "ordering": ("code",),
             },
         ),
         migrations.AddField(
-            model_name='employee',
-            name='position',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, to='hr.jobposition'),
+            model_name="employee",
+            name="position",
+            field=models.ForeignKey(
+                blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, to="hr.jobposition"
+            ),
         ),
         migrations.CreateModel(
-            name='LeaveRequest',
+            name="LeaveRequest",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('kind', models.CharField(choices=[('annual', 'سنوية'), ('sick', 'مرضية'), ('emergency', 'عارضة'), ('unpaid', 'بدون راتب')], max_length=16, verbose_name='النوع')),
-                ('start_date', models.DateField(verbose_name='من')),
-                ('end_date', models.DateField(verbose_name='إلى')),
-                ('days', models.DecimalField(decimal_places=2, max_digits=8, verbose_name='عدد الأيام')),
-                ('reason', models.TextField(blank=True, verbose_name='السبب')),
-                ('status', models.CharField(choices=[('pending', 'قيد المراجعة'), ('approved', 'معتمدة'), ('rejected', 'مرفوضة')], default='pending', max_length=12, verbose_name='الحالة')),
-                ('approved_at', models.DateTimeField(blank=True, null=True)),
-                ('created_at', models.DateTimeField(auto_now_add=True)),
-                ('approved_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='approved_hr_leaves', to=settings.AUTH_USER_MODEL)),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='created_hr_leave_requests', to=settings.AUTH_USER_MODEL)),
-                ('employee', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='leave_requests', to='hr.employee')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                (
+                    "kind",
+                    models.CharField(
+                        choices=[
+                            ("annual", "سنوية"),
+                            ("sick", "مرضية"),
+                            ("emergency", "عارضة"),
+                            ("unpaid", "بدون راتب"),
+                        ],
+                        max_length=16,
+                        verbose_name="النوع",
+                    ),
+                ),
+                ("start_date", models.DateField(verbose_name="من")),
+                ("end_date", models.DateField(verbose_name="إلى")),
+                ("days", models.DecimalField(decimal_places=2, max_digits=8, verbose_name="عدد الأيام")),
+                ("reason", models.TextField(blank=True, verbose_name="السبب")),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[("pending", "قيد المراجعة"), ("approved", "معتمدة"), ("rejected", "مرفوضة")],
+                        default="pending",
+                        max_length=12,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                ("approved_at", models.DateTimeField(blank=True, null=True)),
+                ("created_at", models.DateTimeField(auto_now_add=True)),
+                (
+                    "approved_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="approved_hr_leaves",
+                        to=settings.AUTH_USER_MODEL,
+                    ),
+                ),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="created_hr_leave_requests",
+                        to=settings.AUTH_USER_MODEL,
+                    ),
+                ),
+                (
+                    "employee",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT, related_name="leave_requests", to="hr.employee"
+                    ),
+                ),
             ],
             options={
-                'ordering': ('-start_date',),
+                "ordering": ("-start_date",),
             },
         ),
         migrations.CreateModel(
-            name='PayrollComponent',
+            name="PayrollComponent",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('code', models.CharField(max_length=32, verbose_name='الكود')),
-                ('name_ar', models.CharField(max_length=160, verbose_name='الاسم')),
-                ('kind', models.CharField(choices=[('earning', 'استحقاق'), ('deduction', 'استقطاع موظف'), ('employer_share', 'حصة صاحب العمل')], max_length=20, verbose_name='النوع')),
-                ('method', models.CharField(choices=[('fixed', 'مبلغ ثابت'), ('percent_basic', 'نسبة من الأساسي'), ('per_day', 'حسب الأيام'), ('per_hour', 'حسب الساعات'), ('friday_double_day', 'عمل الجمعة بضعف اليومية'), ('employee_insurance', 'تأمينات الموظف حسب القواعد'), ('employer_insurance', 'تأمينات صاحب العمل حسب القواعد'), ('progressive_tax', 'ضريبة شرائح حسب القواعد'), ('manual', 'إدخال يدوي')], default='fixed', max_length=20, verbose_name='طريقة الاحتساب')),
-                ('default_value', models.DecimalField(decimal_places=4, default=0, max_digits=18, verbose_name='القيمة الافتراضية')),
-                ('affects_taxable_base', models.BooleanField(default=False, verbose_name='يؤثر في الوعاء الضريبي')),
-                ('affects_insurance_base', models.BooleanField(default=False, verbose_name='يؤثر في أجر التأمين')),
-                ('pay_during_unpaid_leave', models.BooleanField(default=False, verbose_name='يُصرف أثناء الإجازة بدون راتب')),
-                ('is_active', models.BooleanField(default=True, verbose_name='نشط')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='core.company')),
-                ('expense_account', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='payroll_components_expense', to='accounting.chartofaccount')),
-                ('payable_account', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='payroll_components_payable', to='accounting.chartofaccount')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("code", models.CharField(max_length=32, verbose_name="الكود")),
+                ("name_ar", models.CharField(max_length=160, verbose_name="الاسم")),
+                (
+                    "kind",
+                    models.CharField(
+                        choices=[
+                            ("earning", "استحقاق"),
+                            ("deduction", "استقطاع موظف"),
+                            ("employer_share", "حصة صاحب العمل"),
+                        ],
+                        max_length=20,
+                        verbose_name="النوع",
+                    ),
+                ),
+                (
+                    "method",
+                    models.CharField(
+                        choices=[
+                            ("fixed", "مبلغ ثابت"),
+                            ("percent_basic", "نسبة من الأساسي"),
+                            ("per_day", "حسب الأيام"),
+                            ("per_hour", "حسب الساعات"),
+                            ("friday_double_day", "عمل الجمعة بضعف اليومية"),
+                            ("employee_insurance", "تأمينات الموظف حسب القواعد"),
+                            ("employer_insurance", "تأمينات صاحب العمل حسب القواعد"),
+                            ("progressive_tax", "ضريبة شرائح حسب القواعد"),
+                            ("manual", "إدخال يدوي"),
+                        ],
+                        default="fixed",
+                        max_length=20,
+                        verbose_name="طريقة الاحتساب",
+                    ),
+                ),
+                (
+                    "default_value",
+                    models.DecimalField(decimal_places=4, default=0, max_digits=18, verbose_name="القيمة الافتراضية"),
+                ),
+                ("affects_taxable_base", models.BooleanField(default=False, verbose_name="يؤثر في الوعاء الضريبي")),
+                ("affects_insurance_base", models.BooleanField(default=False, verbose_name="يؤثر في أجر التأمين")),
+                (
+                    "pay_during_unpaid_leave",
+                    models.BooleanField(default=False, verbose_name="يُصرف أثناء الإجازة بدون راتب"),
+                ),
+                ("is_active", models.BooleanField(default=True, verbose_name="نشط")),
+                ("company", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to="core.company")),
+                (
+                    "expense_account",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="payroll_components_expense",
+                        to="accounting.chartofaccount",
+                    ),
+                ),
+                (
+                    "payable_account",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="payroll_components_payable",
+                        to="accounting.chartofaccount",
+                    ),
+                ),
             ],
             options={
-                'ordering': ('kind', 'code'),
+                "ordering": ("kind", "code"),
             },
         ),
         migrations.CreateModel(
-            name='EmployeeComponent',
+            name="EmployeeComponent",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('value', models.DecimalField(blank=True, decimal_places=4, max_digits=18, null=True, verbose_name='القيمة')),
-                ('effective_from', models.DateField(verbose_name='سارٍ من')),
-                ('effective_to', models.DateField(blank=True, null=True, verbose_name='سارٍ حتى')),
-                ('is_active', models.BooleanField(default=True, verbose_name='نشط')),
-                ('created_at', models.DateTimeField(auto_now_add=True)),
-                ('employee', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='compensation_items', to='hr.employee')),
-                ('component', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='employee_assignments', to='hr.payrollcomponent')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                (
+                    "value",
+                    models.DecimalField(blank=True, decimal_places=4, max_digits=18, null=True, verbose_name="القيمة"),
+                ),
+                ("effective_from", models.DateField(verbose_name="سارٍ من")),
+                ("effective_to", models.DateField(blank=True, null=True, verbose_name="سارٍ حتى")),
+                ("is_active", models.BooleanField(default=True, verbose_name="نشط")),
+                ("created_at", models.DateTimeField(auto_now_add=True)),
+                (
+                    "employee",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT, related_name="compensation_items", to="hr.employee"
+                    ),
+                ),
+                (
+                    "component",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="employee_assignments",
+                        to="hr.payrollcomponent",
+                    ),
+                ),
             ],
             options={
-                'ordering': ('-effective_from',),
+                "ordering": ("-effective_from",),
             },
         ),
         migrations.CreateModel(
-            name='PayrollCycle',
+            name="PayrollCycle",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('period_start', models.DateField(verbose_name='بداية الفترة')),
-                ('period_end', models.DateField(verbose_name='نهاية الفترة')),
-                ('payment_date', models.DateField(verbose_name='تاريخ الصرف')),
-                ('status', models.CharField(choices=[('draft', 'مسودة'), ('calculated', 'تم الاحتساب'), ('review', 'تحت المراجعة'), ('approved', 'معتمدة'), ('posted', 'مرحّلة'), ('paid', 'تم الصرف')], default='draft', max_length=16, verbose_name='الحالة')),
-                ('calculated_at', models.DateTimeField(blank=True, null=True)),
-                ('reviewed_at', models.DateTimeField(blank=True, null=True)),
-                ('approved_at', models.DateTimeField(blank=True, null=True)),
-                ('posted_at', models.DateTimeField(blank=True, null=True)),
-                ('paid_at', models.DateTimeField(blank=True, null=True)),
-                ('created_at', models.DateTimeField(auto_now_add=True)),
-                ('updated_at', models.DateTimeField(auto_now=True)),
-                ('approved_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='approved_payroll_cycles', to=settings.AUTH_USER_MODEL)),
-                ('calculated_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='calculated_payroll_cycles', to=settings.AUTH_USER_MODEL)),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='core.company')),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='created_payroll_cycles', to=settings.AUTH_USER_MODEL)),
-                ('journal_entry', models.OneToOneField(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='payroll_cycle', to='accounting.journalentry')),
-                ('paid_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='paid_payroll_cycles', to=settings.AUTH_USER_MODEL)),
-                ('posted_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='posted_payroll_cycles', to=settings.AUTH_USER_MODEL)),
-                ('reviewed_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='reviewed_payroll_cycles', to=settings.AUTH_USER_MODEL)),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("period_start", models.DateField(verbose_name="بداية الفترة")),
+                ("period_end", models.DateField(verbose_name="نهاية الفترة")),
+                ("payment_date", models.DateField(verbose_name="تاريخ الصرف")),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[
+                            ("draft", "مسودة"),
+                            ("calculated", "تم الاحتساب"),
+                            ("review", "تحت المراجعة"),
+                            ("approved", "معتمدة"),
+                            ("posted", "مرحّلة"),
+                            ("paid", "تم الصرف"),
+                        ],
+                        default="draft",
+                        max_length=16,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                ("calculated_at", models.DateTimeField(blank=True, null=True)),
+                ("reviewed_at", models.DateTimeField(blank=True, null=True)),
+                ("approved_at", models.DateTimeField(blank=True, null=True)),
+                ("posted_at", models.DateTimeField(blank=True, null=True)),
+                ("paid_at", models.DateTimeField(blank=True, null=True)),
+                ("created_at", models.DateTimeField(auto_now_add=True)),
+                ("updated_at", models.DateTimeField(auto_now=True)),
+                (
+                    "approved_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="approved_payroll_cycles",
+                        to=settings.AUTH_USER_MODEL,
+                    ),
+                ),
+                (
+                    "calculated_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="calculated_payroll_cycles",
+                        to=settings.AUTH_USER_MODEL,
+                    ),
+                ),
+                ("company", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to="core.company")),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="created_payroll_cycles",
+                        to=settings.AUTH_USER_MODEL,
+                    ),
+                ),
+                (
+                    "journal_entry",
+                    models.OneToOneField(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="payroll_cycle",
+                        to="accounting.journalentry",
+                    ),
+                ),
+                (
+                    "paid_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="paid_payroll_cycles",
+                        to=settings.AUTH_USER_MODEL,
+                    ),
+                ),
+                (
+                    "posted_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="posted_payroll_cycles",
+                        to=settings.AUTH_USER_MODEL,
+                    ),
+                ),
+                (
+                    "reviewed_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="reviewed_payroll_cycles",
+                        to=settings.AUTH_USER_MODEL,
+                    ),
+                ),
             ],
             options={
-                'ordering': ('-period_start',),
+                "ordering": ("-period_start",),
             },
         ),
         migrations.CreateModel(
-            name='LoanInstallment',
+            name="LoanInstallment",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('due_date', models.DateField(verbose_name='تاريخ الاستحقاق')),
-                ('amount', models.DecimalField(decimal_places=4, max_digits=18, verbose_name='المبلغ')),
-                ('paid_amount', models.DecimalField(decimal_places=4, default=0, max_digits=18, verbose_name='المسدد')),
-                ('paid_date', models.DateField(blank=True, null=True)),
-                ('status', models.CharField(choices=[('due', 'مستحق'), ('partial', 'مسدد جزئيًا'), ('paid', 'مسدد')], default='due', max_length=12, verbose_name='الحالة')),
-                ('loan', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='installments', to='hr.employeeloan')),
-                ('payroll_cycle', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='loan_installments', to='hr.payrollcycle')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("due_date", models.DateField(verbose_name="تاريخ الاستحقاق")),
+                ("amount", models.DecimalField(decimal_places=4, max_digits=18, verbose_name="المبلغ")),
+                ("paid_amount", models.DecimalField(decimal_places=4, default=0, max_digits=18, verbose_name="المسدد")),
+                ("paid_date", models.DateField(blank=True, null=True)),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[("due", "مستحق"), ("partial", "مسدد جزئيًا"), ("paid", "مسدد")],
+                        default="due",
+                        max_length=12,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                (
+                    "loan",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT, related_name="installments", to="hr.employeeloan"
+                    ),
+                ),
+                (
+                    "payroll_cycle",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="loan_installments",
+                        to="hr.payrollcycle",
+                    ),
+                ),
             ],
             options={
-                'ordering': ('due_date',),
+                "ordering": ("due_date",),
             },
         ),
         migrations.CreateModel(
-            name='PayrollLiabilitySettlement',
+            name="PayrollLiabilitySettlement",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('amount', models.DecimalField(decimal_places=4, max_digits=18, verbose_name='المبلغ')),
-                ('settlement_date', models.DateField(verbose_name='تاريخ التسوية')),
-                ('description', models.CharField(blank=True, max_length=300, verbose_name='البيان')),
-                ('status', models.CharField(choices=[('posted', 'مرحّلة'), ('reversed', 'معكوسة')], default='posted', max_length=12, verbose_name='الحالة')),
-                ('created_at', models.DateTimeField(auto_now_add=True)),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='core.company')),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, to=settings.AUTH_USER_MODEL)),
-                ('cycle', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='liability_settlements', to='hr.payrollcycle')),
-                ('reversal_transaction', models.OneToOneField(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='payroll_liability_settlement_reversal', to='treasury.treasurytransaction')),
-                ('treasury_account', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='treasury.treasuryaccount')),
-                ('treasury_transaction', models.OneToOneField(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='payroll_liability_settlement', to='treasury.treasurytransaction')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("amount", models.DecimalField(decimal_places=4, max_digits=18, verbose_name="المبلغ")),
+                ("settlement_date", models.DateField(verbose_name="تاريخ التسوية")),
+                ("description", models.CharField(blank=True, max_length=300, verbose_name="البيان")),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[("posted", "مرحّلة"), ("reversed", "معكوسة")],
+                        default="posted",
+                        max_length=12,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                ("created_at", models.DateTimeField(auto_now_add=True)),
+                ("company", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to="core.company")),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, to=settings.AUTH_USER_MODEL
+                    ),
+                ),
+                (
+                    "cycle",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="liability_settlements",
+                        to="hr.payrollcycle",
+                    ),
+                ),
+                (
+                    "reversal_transaction",
+                    models.OneToOneField(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="payroll_liability_settlement_reversal",
+                        to="treasury.treasurytransaction",
+                    ),
+                ),
+                (
+                    "treasury_account",
+                    models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to="treasury.treasuryaccount"),
+                ),
+                (
+                    "treasury_transaction",
+                    models.OneToOneField(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="payroll_liability_settlement",
+                        to="treasury.treasurytransaction",
+                    ),
+                ),
             ],
             options={
-                'ordering': ('-settlement_date',),
+                "ordering": ("-settlement_date",),
             },
         ),
         migrations.CreateModel(
-            name='PayrollPosting',
+            name="PayrollPosting",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('created_at', models.DateTimeField(auto_now_add=True)),
-                ('branch', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='payroll_postings', to='core.branch')),
-                ('cycle', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='postings', to='hr.payrollcycle')),
-                ('journal_entry', models.OneToOneField(on_delete=django.db.models.deletion.PROTECT, related_name='payroll_posting', to='accounting.journalentry')),
-                ('payment_journal_entry', models.OneToOneField(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='payroll_payment_posting', to='accounting.journalentry')),
-                ('payment_reversal_transaction', models.OneToOneField(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='payroll_payment_reversal', to='treasury.treasurytransaction')),
-                ('payment_treasury_transaction', models.OneToOneField(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='payroll_posting', to='treasury.treasurytransaction')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("created_at", models.DateTimeField(auto_now_add=True)),
+                (
+                    "branch",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT, related_name="payroll_postings", to="core.branch"
+                    ),
+                ),
+                (
+                    "cycle",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT, related_name="postings", to="hr.payrollcycle"
+                    ),
+                ),
+                (
+                    "journal_entry",
+                    models.OneToOneField(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="payroll_posting",
+                        to="accounting.journalentry",
+                    ),
+                ),
+                (
+                    "payment_journal_entry",
+                    models.OneToOneField(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="payroll_payment_posting",
+                        to="accounting.journalentry",
+                    ),
+                ),
+                (
+                    "payment_reversal_transaction",
+                    models.OneToOneField(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="payroll_payment_reversal",
+                        to="treasury.treasurytransaction",
+                    ),
+                ),
+                (
+                    "payment_treasury_transaction",
+                    models.OneToOneField(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="payroll_posting",
+                        to="treasury.treasurytransaction",
+                    ),
+                ),
             ],
         ),
         migrations.CreateModel(
-            name='PayrollResult',
+            name="PayrollResult",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('basic_salary_snapshot', models.DecimalField(decimal_places=4, max_digits=18, verbose_name='الأساسي وقت الاحتساب')),
-                ('earnings_total', models.DecimalField(decimal_places=4, max_digits=18, verbose_name='إجمالي الاستحقاقات')),
-                ('employee_deductions_total', models.DecimalField(decimal_places=4, max_digits=18, verbose_name='إجمالي استقطاعات الموظف')),
-                ('employer_share_total', models.DecimalField(decimal_places=4, max_digits=18, verbose_name='إجمالي حصة صاحب العمل')),
-                ('net_pay', models.DecimalField(decimal_places=4, max_digits=18, verbose_name='صافي المستحق')),
-                ('company_cost', models.DecimalField(decimal_places=4, max_digits=18, verbose_name='تكلفة الشركة')),
-                ('calculation_snapshot', models.JSONField(blank=True, default=dict, verbose_name='لقطة الاحتساب')),
-                ('cycle', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='results', to='hr.payrollcycle')),
-                ('employee', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='payroll_results', to='hr.employee')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                (
+                    "basic_salary_snapshot",
+                    models.DecimalField(decimal_places=4, max_digits=18, verbose_name="الأساسي وقت الاحتساب"),
+                ),
+                (
+                    "earnings_total",
+                    models.DecimalField(decimal_places=4, max_digits=18, verbose_name="إجمالي الاستحقاقات"),
+                ),
+                (
+                    "employee_deductions_total",
+                    models.DecimalField(decimal_places=4, max_digits=18, verbose_name="إجمالي استقطاعات الموظف"),
+                ),
+                (
+                    "employer_share_total",
+                    models.DecimalField(decimal_places=4, max_digits=18, verbose_name="إجمالي حصة صاحب العمل"),
+                ),
+                ("net_pay", models.DecimalField(decimal_places=4, max_digits=18, verbose_name="صافي المستحق")),
+                ("company_cost", models.DecimalField(decimal_places=4, max_digits=18, verbose_name="تكلفة الشركة")),
+                ("calculation_snapshot", models.JSONField(blank=True, default=dict, verbose_name="لقطة الاحتساب")),
+                (
+                    "cycle",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT, related_name="results", to="hr.payrollcycle"
+                    ),
+                ),
+                (
+                    "employee",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT, related_name="payroll_results", to="hr.employee"
+                    ),
+                ),
             ],
             options={
-                'ordering': ('employee__code',),
+                "ordering": ("employee__code",),
             },
         ),
         migrations.CreateModel(
-            name='PayrollResultLine',
+            name="PayrollResultLine",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('code_snapshot', models.CharField(max_length=64, verbose_name='كود العنصر')),
-                ('name_snapshot', models.CharField(max_length=160, verbose_name='اسم العنصر')),
-                ('kind_snapshot', models.CharField(choices=[('earning', 'استحقاق'), ('deduction', 'استقطاع موظف'), ('employer_share', 'حصة صاحب العمل')], max_length=20, verbose_name='النوع')),
-                ('amount', models.DecimalField(decimal_places=4, max_digits=18, verbose_name='المبلغ')),
-                ('display_only', models.BooleanField(default=False, verbose_name='سطر عرض فقط')),
-                ('calculation_snapshot', models.JSONField(blank=True, default=dict, verbose_name='لقطة الاحتساب')),
-                ('component', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, to='hr.payrollcomponent')),
-                ('result', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='lines', to='hr.payrollresult')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("code_snapshot", models.CharField(max_length=64, verbose_name="كود العنصر")),
+                ("name_snapshot", models.CharField(max_length=160, verbose_name="اسم العنصر")),
+                (
+                    "kind_snapshot",
+                    models.CharField(
+                        choices=[
+                            ("earning", "استحقاق"),
+                            ("deduction", "استقطاع موظف"),
+                            ("employer_share", "حصة صاحب العمل"),
+                        ],
+                        max_length=20,
+                        verbose_name="النوع",
+                    ),
+                ),
+                ("amount", models.DecimalField(decimal_places=4, max_digits=18, verbose_name="المبلغ")),
+                ("display_only", models.BooleanField(default=False, verbose_name="سطر عرض فقط")),
+                ("calculation_snapshot", models.JSONField(blank=True, default=dict, verbose_name="لقطة الاحتساب")),
+                (
+                    "component",
+                    models.ForeignKey(
+                        blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, to="hr.payrollcomponent"
+                    ),
+                ),
+                (
+                    "result",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT, related_name="lines", to="hr.payrollresult"
+                    ),
+                ),
             ],
             options={
-                'ordering': ('id',),
+                "ordering": ("id",),
             },
         ),
         migrations.CreateModel(
-            name='PayrollRuleSet',
+            name="PayrollRuleSet",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('country', models.CharField(choices=[('EG', 'مصر'), ('SA', 'السعودية')], max_length=2, verbose_name='البلد')),
-                ('name', models.CharField(max_length=120, verbose_name='الاسم')),
-                ('effective_from', models.DateField(verbose_name='سارية من')),
-                ('effective_to', models.DateField(blank=True, null=True, verbose_name='سارية حتى')),
-                ('configuration', models.JSONField(blank=True, default=dict, verbose_name='الإعدادات')),
-                ('retirement_age', models.PositiveSmallIntegerField(choices=[(60, '60 سنة'), (61, '61 سنة')], default=60, verbose_name='سن التقاعد المعتمد')),
-                ('is_active', models.BooleanField(default=True, verbose_name='نشطة')),
-                ('created_at', models.DateTimeField(auto_now_add=True)),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='core.company')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                (
+                    "country",
+                    models.CharField(choices=[("EG", "مصر"), ("SA", "السعودية")], max_length=2, verbose_name="البلد"),
+                ),
+                ("name", models.CharField(max_length=120, verbose_name="الاسم")),
+                ("effective_from", models.DateField(verbose_name="سارية من")),
+                ("effective_to", models.DateField(blank=True, null=True, verbose_name="سارية حتى")),
+                ("configuration", models.JSONField(blank=True, default=dict, verbose_name="الإعدادات")),
+                (
+                    "retirement_age",
+                    models.PositiveSmallIntegerField(
+                        choices=[(60, "60 سنة"), (61, "61 سنة")], default=60, verbose_name="سن التقاعد المعتمد"
+                    ),
+                ),
+                ("is_active", models.BooleanField(default=True, verbose_name="نشطة")),
+                ("created_at", models.DateTimeField(auto_now_add=True)),
+                ("company", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to="core.company")),
             ],
             options={
-                'ordering': ('-effective_from',),
+                "ordering": ("-effective_from",),
             },
         ),
         migrations.AddField(
-            model_name='payrollcycle',
-            name='rule_set',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, to='hr.payrollruleset'),
+            model_name="payrollcycle",
+            name="rule_set",
+            field=models.ForeignKey(
+                blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, to="hr.payrollruleset"
+            ),
         ),
         migrations.CreateModel(
-            name='TaxTableVersion',
+            name="TaxTableVersion",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('valid_from', models.DateField(verbose_name='سارٍ من')),
-                ('valid_to', models.DateField(blank=True, null=True, verbose_name='سارٍ حتى')),
-                ('annual_personal_exemption', models.DecimalField(decimal_places=4, default=0, max_digits=18, verbose_name='الإعفاء الشخصي السنوي')),
-                ('bracket_groups', models.JSONField(blank=True, default=list, verbose_name='مجموعات الشرائح')),
-                ('created_at', models.DateTimeField(auto_now_add=True)),
-                ('tax_table', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='versions', to='hr.taxtable')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("valid_from", models.DateField(verbose_name="سارٍ من")),
+                ("valid_to", models.DateField(blank=True, null=True, verbose_name="سارٍ حتى")),
+                (
+                    "annual_personal_exemption",
+                    models.DecimalField(
+                        decimal_places=4, default=0, max_digits=18, verbose_name="الإعفاء الشخصي السنوي"
+                    ),
+                ),
+                ("bracket_groups", models.JSONField(blank=True, default=list, verbose_name="مجموعات الشرائح")),
+                ("created_at", models.DateTimeField(auto_now_add=True)),
+                (
+                    "tax_table",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT, related_name="versions", to="hr.taxtable"
+                    ),
+                ),
             ],
             options={
-                'ordering': ('-valid_from',),
+                "ordering": ("-valid_from",),
             },
         ),
         migrations.AddConstraint(
-            model_name='department',
-            constraint=models.UniqueConstraint(fields=('company', 'code'), name='uq_hr_department_code'),
+            model_name="department",
+            constraint=models.UniqueConstraint(fields=("company", "code"), name="uq_hr_department_code"),
         ),
         migrations.AddIndex(
-            model_name='attendancerecord',
-            index=models.Index(fields=['employee', 'work_date'], name='hr_attendance_period_idx'),
+            model_name="attendancerecord",
+            index=models.Index(fields=["employee", "work_date"], name="hr_attendance_period_idx"),
         ),
         migrations.AddConstraint(
-            model_name='attendancerecord',
-            constraint=models.UniqueConstraint(fields=('employee', 'work_date'), name='uq_hr_attendance_day'),
+            model_name="attendancerecord",
+            constraint=models.UniqueConstraint(fields=("employee", "work_date"), name="uq_hr_attendance_day"),
         ),
         migrations.AddConstraint(
-            model_name='employeecontract',
-            constraint=models.CheckConstraint(condition=models.Q(('end_date__isnull', True), ('end_date__gte', models.F('start_date')), _connector='OR'), name='ck_hr_contract_dates'),
+            model_name="employeecontract",
+            constraint=models.CheckConstraint(
+                condition=models.Q(
+                    ("end_date__isnull", True), ("end_date__gte", models.F("start_date")), _connector="OR"
+                ),
+                name="ck_hr_contract_dates",
+            ),
         ),
         migrations.AddConstraint(
-            model_name='employeeloan',
-            constraint=models.UniqueConstraint(fields=('company', 'reference'), name='uq_hr_loan_reference'),
+            model_name="employeeloan",
+            constraint=models.UniqueConstraint(fields=("company", "reference"), name="uq_hr_loan_reference"),
         ),
         migrations.AddConstraint(
-            model_name='jobgrade',
-            constraint=models.UniqueConstraint(fields=('company', 'code'), name='uq_hr_job_grade_code'),
+            model_name="jobgrade",
+            constraint=models.UniqueConstraint(fields=("company", "code"), name="uq_hr_job_grade_code"),
         ),
         migrations.AddConstraint(
-            model_name='jobgrade',
-            constraint=models.CheckConstraint(condition=models.Q(('min_salary__isnull', True), ('max_salary__isnull', True), ('max_salary__gte', models.F('min_salary')), _connector='OR'), name='ck_hr_job_grade_salary_range'),
+            model_name="jobgrade",
+            constraint=models.CheckConstraint(
+                condition=models.Q(
+                    ("min_salary__isnull", True),
+                    ("max_salary__isnull", True),
+                    ("max_salary__gte", models.F("min_salary")),
+                    _connector="OR",
+                ),
+                name="ck_hr_job_grade_salary_range",
+            ),
         ),
         migrations.AddConstraint(
-            model_name='jobposition',
-            constraint=models.UniqueConstraint(fields=('company', 'code'), name='uq_hr_position_code'),
+            model_name="jobposition",
+            constraint=models.UniqueConstraint(fields=("company", "code"), name="uq_hr_position_code"),
         ),
         migrations.AddIndex(
-            model_name='employee',
-            index=models.Index(fields=['company', 'status', 'branch'], name='hr_employee_scope_idx'),
+            model_name="employee",
+            index=models.Index(fields=["company", "status", "branch"], name="hr_employee_scope_idx"),
         ),
         migrations.AddConstraint(
-            model_name='employee',
-            constraint=models.UniqueConstraint(fields=('company', 'code'), name='uq_hr_employee_code'),
+            model_name="employee",
+            constraint=models.UniqueConstraint(fields=("company", "code"), name="uq_hr_employee_code"),
         ),
         migrations.AddConstraint(
-            model_name='employee',
-            constraint=models.UniqueConstraint(condition=models.Q(('user__isnull', False)), fields=('company', 'user'), name='uq_hr_employee_company_user'),
+            model_name="employee",
+            constraint=models.UniqueConstraint(
+                condition=models.Q(("user__isnull", False)),
+                fields=("company", "user"),
+                name="uq_hr_employee_company_user",
+            ),
         ),
         migrations.AddConstraint(
-            model_name='leaverequest',
-            constraint=models.CheckConstraint(condition=models.Q(('end_date__gte', models.F('start_date')), ('days__gt', 0)), name='ck_hr_leave_dates_days'),
+            model_name="leaverequest",
+            constraint=models.CheckConstraint(
+                condition=models.Q(("end_date__gte", models.F("start_date")), ("days__gt", 0)),
+                name="ck_hr_leave_dates_days",
+            ),
         ),
         migrations.AddConstraint(
-            model_name='payrollcomponent',
-            constraint=models.UniqueConstraint(fields=('company', 'code'), name='uq_hr_component_code'),
+            model_name="payrollcomponent",
+            constraint=models.UniqueConstraint(fields=("company", "code"), name="uq_hr_component_code"),
         ),
         migrations.AddConstraint(
-            model_name='employeecomponent',
-            constraint=models.CheckConstraint(condition=models.Q(('effective_to__isnull', True), ('effective_to__gte', models.F('effective_from')), _connector='OR'), name='ck_hr_component_dates'),
+            model_name="employeecomponent",
+            constraint=models.CheckConstraint(
+                condition=models.Q(
+                    ("effective_to__isnull", True), ("effective_to__gte", models.F("effective_from")), _connector="OR"
+                ),
+                name="ck_hr_component_dates",
+            ),
         ),
         migrations.AddConstraint(
-            model_name='payrollresult',
-            constraint=models.UniqueConstraint(fields=('cycle', 'employee'), name='uq_hr_result_cycle_employee'),
+            model_name="payrollresult",
+            constraint=models.UniqueConstraint(fields=("cycle", "employee"), name="uq_hr_result_cycle_employee"),
         ),
         migrations.AddConstraint(
-            model_name='payrollruleset',
-            constraint=models.CheckConstraint(condition=models.Q(('effective_to__isnull', True), ('effective_to__gte', models.F('effective_from')), _connector='OR'), name='ck_hr_ruleset_dates'),
+            model_name="payrollruleset",
+            constraint=models.CheckConstraint(
+                condition=models.Q(
+                    ("effective_to__isnull", True), ("effective_to__gte", models.F("effective_from")), _connector="OR"
+                ),
+                name="ck_hr_ruleset_dates",
+            ),
         ),
         migrations.AddConstraint(
-            model_name='payrollruleset',
-            constraint=models.CheckConstraint(condition=models.Q(('retirement_age__in', (60, 61))), name='ck_hr_ruleset_retirement_age'),
+            model_name="payrollruleset",
+            constraint=models.CheckConstraint(
+                condition=models.Q(("retirement_age__in", (60, 61))), name="ck_hr_ruleset_retirement_age"
+            ),
         ),
         migrations.AddConstraint(
-            model_name='payrollcycle',
-            constraint=models.CheckConstraint(condition=models.Q(('period_end__gte', models.F('period_start'))), name='ck_hr_cycle_period'),
+            model_name="payrollcycle",
+            constraint=models.CheckConstraint(
+                condition=models.Q(("period_end__gte", models.F("period_start"))), name="ck_hr_cycle_period"
+            ),
         ),
         migrations.AddConstraint(
-            model_name='payrollcycle',
-            constraint=models.CheckConstraint(condition=models.Q(('payment_date__gte', models.F('period_start'))), name='ck_hr_cycle_payment_date'),
+            model_name="payrollcycle",
+            constraint=models.CheckConstraint(
+                condition=models.Q(("payment_date__gte", models.F("period_start"))), name="ck_hr_cycle_payment_date"
+            ),
         ),
         migrations.AddConstraint(
-            model_name='taxtableversion',
-            constraint=models.CheckConstraint(condition=models.Q(('valid_to__isnull', True), ('valid_to__gte', models.F('valid_from')), _connector='OR'), name='ck_hr_tax_version_dates'),
+            model_name="taxtableversion",
+            constraint=models.CheckConstraint(
+                condition=models.Q(
+                    ("valid_to__isnull", True), ("valid_to__gte", models.F("valid_from")), _connector="OR"
+                ),
+                name="ck_hr_tax_version_dates",
+            ),
         ),
     ]

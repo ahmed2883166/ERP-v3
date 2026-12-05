@@ -12,28 +12,56 @@ EGYPT_LAW_7_2024_VALID_FROM = "2024-03-01"
 EGYPT_LAW_7_2024_EXEMPTION = "20000"
 
 EGYPT_LAW_7_2024_BRACKET_GROUPS = [
-    {"income_max": "600000", "brackets": [
-        {"up_to": "40000", "rate": "0"}, {"up_to": "55000", "rate": "10"},
-        {"up_to": "70000", "rate": "15"}, {"up_to": "200000", "rate": "20"},
-        {"up_to": "400000", "rate": "22.5"}, {"up_to": None, "rate": "25"},
-    ]},
-    {"income_max": "700000", "brackets": [
-        {"up_to": "55000", "rate": "10"}, {"up_to": "70000", "rate": "15"},
-        {"up_to": "200000", "rate": "20"}, {"up_to": "400000", "rate": "22.5"},
-        {"up_to": None, "rate": "25"},
-    ]},
-    {"income_max": "800000", "brackets": [
-        {"up_to": "70000", "rate": "15"}, {"up_to": "200000", "rate": "20"},
-        {"up_to": "400000", "rate": "22.5"}, {"up_to": None, "rate": "25"},
-    ]},
-    {"income_max": "900000", "brackets": [
-        {"up_to": "200000", "rate": "20"}, {"up_to": "400000", "rate": "22.5"},
-        {"up_to": None, "rate": "25"},
-    ]},
-    {"income_max": "1200000", "brackets": [
-        {"up_to": "400000", "rate": "22.5"}, {"up_to": None, "rate": "25"},
-    ]},
-    {"income_max": None, "brackets": [
-        {"up_to": "1200000", "rate": "25"}, {"up_to": None, "rate": "27.5"},
-    ]},
+    {
+        "income_max": "600000",
+        "brackets": [
+            {"up_to": "40000", "rate": "0"},
+            {"up_to": "55000", "rate": "10"},
+            {"up_to": "70000", "rate": "15"},
+            {"up_to": "200000", "rate": "20"},
+            {"up_to": "400000", "rate": "22.5"},
+            {"up_to": None, "rate": "25"},
+        ],
+    },
+    {
+        "income_max": "700000",
+        "brackets": [
+            {"up_to": "55000", "rate": "10"},
+            {"up_to": "70000", "rate": "15"},
+            {"up_to": "200000", "rate": "20"},
+            {"up_to": "400000", "rate": "22.5"},
+            {"up_to": None, "rate": "25"},
+        ],
+    },
+    {
+        "income_max": "800000",
+        "brackets": [
+            {"up_to": "70000", "rate": "15"},
+            {"up_to": "200000", "rate": "20"},
+            {"up_to": "400000", "rate": "22.5"},
+            {"up_to": None, "rate": "25"},
+        ],
+    },
+    {
+        "income_max": "900000",
+        "brackets": [
+            {"up_to": "200000", "rate": "20"},
+            {"up_to": "400000", "rate": "22.5"},
+            {"up_to": None, "rate": "25"},
+        ],
+    },
+    {
+        "income_max": "1200000",
+        "brackets": [
+            {"up_to": "400000", "rate": "22.5"},
+            {"up_to": None, "rate": "25"},
+        ],
+    },
+    {
+        "income_max": None,
+        "brackets": [
+            {"up_to": "1200000", "rate": "25"},
+            {"up_to": None, "rate": "27.5"},
+        ],
+    },
 ]

@@ -3,12 +3,13 @@
 
 الإعدادات من متغيرات البيئة:
   SECRET_KEY    المفتاح السري (إلزامي في الإنتاج)
-  DEBUG         true/false (الافتراضي true للتطوير)
+  DEBUG         true/false (الافتراضي false — التطوير يضبط true)
   DATABASE_URL  مثال: postgres://user:pass@localhost:5432/erp_v3
                 إلزامي — قاعدة البيانات PostgreSQL 19 فقط، بلا بديل.
   ALLOWED_HOSTS قائمة مفصولة بفواصل (الافتراضي: *)
   CORS_ALLOWED_ORIGINS قائمة مفصولة بفواصل (الافتراضي: السماح للكل في التطوير)
 """
+
 import os
 import sys
 from pathlib import Path
@@ -26,18 +27,33 @@ if str(BASE_DIR) not in sys.path:
 # إضافة موديول جديد = تطبيق + سطر في MODULE_APPS، بلا أي تعديل هنا.
 from modules.registry import MODULE_APPS  # noqa: E402
 
-SECRET_KEY = os.environ.get("SECRET_KEY", "dev-only-insecure-key-change-me")
-DEBUG = os.environ.get("DEBUG", "true").lower() in ("1", "true", "yes")
+_TESTING = "test" in sys.argv
+
+# DEBUG افتراضيًا false (الإنتاج آمن بالتقصير)؛ التطوير يضبط
+# DEBUG=true صراحة في .env. أثناء الاختبارات يُعامل كتطوير.
+DEBUG = os.environ.get("DEBUG", "false").lower() in ("1", "true", "yes")
 
 # مفتاح تشفير الحقول الحساسة عند التخزين (الرقم القومي / الحساب البنكي
 # للموظفين — Fernet). يُضبط من البيئة في الإنتاج؛ وإن لم يُضبط يُشتق
 # من SECRET_KEY كبديل للتطوير فقط (انظر core/fields.py).
 FIELD_ENCRYPTION_KEY = os.environ.get("FIELD_ENCRYPTION_KEY", "")
 
-# في الإنتاج (DEBUG=false) لا يُقبل المفتاح الافتراضي أبدًا.
-if not DEBUG and SECRET_KEY == "dev-only-insecure-key-change-me":
+# المفتاح السري: لا قيمة افتراضية في الإنتاج أبدًا. في التطوير
+# (DEBUG=true) أو أثناء الاختبارات يُستخدم مفتاح تطوير معروف؛ أما
+# في الإنتاج (DEBUG=false) فغيابه — أو بقاء قيمة نائبة معروفة — خطأ فوري.
+_KNOWN_PLACEHOLDER_KEYS = {
+    "dev-only-insecure-key-change-me",
+    "change-me-to-a-long-random-secret",
+}
+SECRET_KEY = os.environ.get("SECRET_KEY", "").strip()
+if not SECRET_KEY:
+    if DEBUG or _TESTING:
+        SECRET_KEY = "dev-only-insecure-key-change-me"
+    else:
+        raise ImproperlyConfigured("SECRET_KEY يجب ضبطه في البيئة عند DEBUG=false (انظر .env.example).")
+if not DEBUG and not _TESTING and SECRET_KEY in _KNOWN_PLACEHOLDER_KEYS:
     raise ImproperlyConfigured(
-        "SECRET_KEY يجب ضبطه في البيئة عند DEBUG=false (انظر .env.example)."
+        "SECRET_KEY يحمل قيمة افتراضية معروفة — غيّرها بقيمة عشوائية طويلة في الإنتاج (انظر .env.example)."
     )
 
 DOMAIN = os.environ.get("DOMAIN", "").strip()
@@ -45,14 +61,12 @@ DOMAIN = os.environ.get("DOMAIN", "").strip()
 _allowed = os.environ.get("ALLOWED_HOSTS", "").strip()
 if _allowed:
     ALLOWED_HOSTS = [h.strip() for h in _allowed.split(",") if h.strip()]
-elif DEBUG:
+elif DEBUG or _TESTING:
     ALLOWED_HOSTS = ["*"]
 elif DOMAIN:
     ALLOWED_HOSTS = [DOMAIN]
 else:
-    raise ImproperlyConfigured(
-        "ALLOWED_HOSTS أو DOMAIN يجب ضبط أحدهما عند DEBUG=false."
-    )
+    raise ImproperlyConfigured("ALLOWED_HOSTS أو DOMAIN يجب ضبط أحدهما عند DEBUG=false.")
 
 # CSRF من النطاق (لازم للوحة الإدارة عبر HTTPS خلف Caddy)
 _csrf = os.environ.get("CSRF_TRUSTED_ORIGINS", "").strip()
@@ -124,10 +138,7 @@ if not _database_url:
     )
 _database_config = dj_database_url.parse(_database_url, conn_max_age=600)
 if _database_config.get("ENGINE") != "django.db.backends.postgresql":
-    raise ImproperlyConfigured(
-        "DATABASE_URL يجب أن يشير إلى PostgreSQL — لا يُقبل أي محرك قواعد "
-        "بيانات آخر."
-    )
+    raise ImproperlyConfigured("DATABASE_URL يجب أن يشير إلى PostgreSQL — لا يُقبل أي محرك قواعد بيانات آخر.")
 DATABASES = {"default": _database_config}
 
 AUTH_USER_MODEL = "core.User"
@@ -193,3 +204,41 @@ DEFAULT_CURRENCY_CODE = os.environ.get("DEFAULT_CURRENCY_CODE", "EGP")
 # رفع الملفات — حد 12MB ليتسع لملفات Excel حتى 10MB (الافتراضي 2.5MB).
 DATA_UPLOAD_MAX_MEMORY_SIZE = 12 * 1024 * 1024
 FILE_UPLOAD_MAX_MEMORY_SIZE = 12 * 1024 * 1024
+
+# البريد الإلكتروني (SMTP) — كل القيم من البيئة؛ في التطوير تُطبع
+# الرسائل في وحدة التحكم، وفي الإنتاج تُرسل عبر SMTP.
+#   EMAIL_BACKEND=... (افتراضيًا: console في DEBUG، وsmtp في الإنتاج)
+#   EMAIL_HOST / EMAIL_PORT / EMAIL_HOST_USER / EMAIL_HOST_PASSWORD
+#   EMAIL_USE_TLS (افتراضيًا true) / DEFAULT_FROM_EMAIL
+if os.environ.get("EMAIL_BACKEND"):
+    EMAIL_BACKEND = os.environ["EMAIL_BACKEND"]
+elif DEBUG:
+    EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
+else:
+    EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "localhost")
+EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587"))
+EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
+EMAIL_USE_TLS = os.environ.get("EMAIL_USE_TLS", "true").lower() in ("1", "true", "yes")
+EMAIL_USE_SSL = os.environ.get("EMAIL_USE_SSL", "false").lower() in ("1", "true", "yes")
+DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "ERP-v3 <noreply@localhost>")
+
+# التخزين المؤقت — ذاكرة محلية في التطوير، وRedis في الإنتاج عند
+# ضبط REDIS_URL (يتطلب حزمة redis؛ انظر README). لا يُخزَّن أي
+# رصيد مرحّل؛ فقط قراءات لوحة المعلومات والتنبيهات بفترات قصيرة.
+_REDIS_URL = os.environ.get("REDIS_URL", "").strip()
+if _REDIS_URL:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": _REDIS_URL,
+        }
+    }
+else:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "erp-v3-cache",
+        }
+    }

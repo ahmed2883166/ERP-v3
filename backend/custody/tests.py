@@ -3,6 +3,7 @@
 
 كل الأرقام محسوبة يدويًا.
 """
+
 import datetime
 from decimal import Decimal
 
@@ -10,7 +11,9 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.services import (
-    effective_journal_lines, get_account, get_or_create_account,
+    effective_journal_lines,
+    get_account,
+    get_or_create_account,
     seed_default_chart,
 )
 from core.models import User
@@ -26,24 +29,21 @@ from custody.models import Custody
 
 
 def make_company(username="admin"):
-    company = create_company_with_setup(
-        name="شركة الاختبار", currency_code="EGP", country="EG")
+    company = create_company_with_setup(name="شركة الاختبار", currency_code="EGP", country="EG")
     seed_default_chart(company)
     activate_core_modules(company)
     roles = seed_default_roles(company)
     seed_company_hr_defaults(company)
     branch = company.branches.filter(is_main=True).first()
     admin = User.objects.create_user(
-        username=username, password="x", role=User.Role.ADMIN,
-        company=company, branch=branch)
+        username=username, password="x", role=User.Role.ADMIN, company=company, branch=branch
+    )
     assign_role(admin, roles["admin"], company, branch)
     return company, branch, admin, roles
 
 
 def make_user(company, branch, username, role_name, roles):
-    user = User.objects.create_user(
-        username=username, password="x", role=User.Role.HR,
-        company=company, branch=branch)
+    user = User.objects.create_user(username=username, password="x", role=User.Role.HR, company=company, branch=branch)
     assign_role(user, roles[role_name], company, branch)
     return user
 
@@ -64,27 +64,35 @@ class CustodyTestBase(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.cash = TreasuryAccount.objects.create(
-            company=self.company, name="الصندوق",
+            company=self.company,
+            name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"))
+            account=get_account(self.company, "1000"),
+        )
         self._fund("100000")
         self.emp = self._employee("E001")
         self.emp2 = self._employee("E002")
 
     def _fund(self, amount):
         return post_treasury_transaction(
-            company=self.company, treasury_account=self.cash,
+            company=self.company,
+            treasury_account=self.cash,
             kind=TreasuryTransaction.Kind.RECEIPT,
-            amount=Decimal(amount), transaction_date=datetime.date(2027, 1, 1),
+            amount=Decimal(amount),
+            transaction_date=datetime.date(2027, 1, 1),
             description="تمويل الصندوق",
         )
 
     def _employee(self, code):
         employee = Employee.objects.create(
-            company=self.company, code=code, full_name_ar=f"موظف {code}",
-            branch=self.branch, hire_date=datetime.date(2026, 1, 1),
+            company=self.company,
+            code=code,
+            full_name_ar=f"موظف {code}",
+            branch=self.branch,
+            hire_date=datetime.date(2026, 1, 1),
             basic_salary=Decimal("30000"),
-            currency=self.company.currency, is_insured=True,
+            currency=self.company.currency,
+            is_insured=True,
             insurance_wage=Decimal("30000"),
         )
         assign_default_components(employee)
@@ -93,22 +101,21 @@ class CustodyTestBase(TestCase):
     def _issue(self, employee=None, amount="5000", date="2027-01-05"):
         body = {
             "employee": (employee or self.emp).pk,
-            "amount": amount, "purpose": "مشتريات مكتبية",
-            "treasury_account": self.cash.pk, "issue_date": date,
+            "amount": amount,
+            "purpose": "مشتريات مكتبية",
+            "treasury_account": self.cash.pk,
+            "issue_date": date,
         }
         resp = self.client.post("/api/custody/custodies/", body, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
 
     def _settle(self, custody_id, lines, returned="0", date="2027-01-20"):
-        body = {"lines": lines, "returned_amount": returned,
-                "treasury_account": self.cash.pk, "settlement_date": date}
-        return self.client.post(
-            f"/api/custody/custodies/{custody_id}/settle/", body, format="json")
+        body = {"lines": lines, "returned_amount": returned, "treasury_account": self.cash.pk, "settlement_date": date}
+        return self.client.post(f"/api/custody/custodies/{custody_id}/settle/", body, format="json")
 
     def _line(self, code, amount, ref="إيصال 1"):
-        return {"expense_account": get_account(self.company, code).pk,
-                "amount": amount, "receipt_ref": ref}
+        return {"expense_account": get_account(self.company, code).pk, "amount": amount, "receipt_ref": ref}
 
 
 class CustodyIssueTests(CustodyTestBase):
@@ -122,62 +129,82 @@ class CustodyIssueTests(CustodyTestBase):
 
     def test_second_open_custody_refused(self):
         self._issue()
-        resp = self.client.post("/api/custody/custodies/", {
-            "employee": self.emp.pk, "amount": "1000", "purpose": "أخرى",
-            "treasury_account": self.cash.pk, "issue_date": "2027-01-06",
-        }, format="json")
+        resp = self.client.post(
+            "/api/custody/custodies/",
+            {
+                "employee": self.emp.pk,
+                "amount": "1000",
+                "purpose": "أخرى",
+                "treasury_account": self.cash.pk,
+                "issue_date": "2027-01-06",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
         # موظف آخر مسموح.
         self._issue(employee=self.emp2, amount="1000")
 
     def test_issue_insufficient_treasury_refused(self):
-        resp = self.client.post("/api/custody/custodies/", {
-            "employee": self.emp.pk, "amount": "200000", "purpose": "كبيرة",
-            "treasury_account": self.cash.pk, "issue_date": "2027-01-05",
-        }, format="json")
+        resp = self.client.post(
+            "/api/custody/custodies/",
+            {
+                "employee": self.emp.pk,
+                "amount": "200000",
+                "purpose": "كبيرة",
+                "treasury_account": self.cash.pk,
+                "issue_date": "2027-01-05",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_reverse_issue_restores(self):
         data = self._issue(amount="5000")
-        resp = self.client.post(
-            f"/api/custody/custodies/{data['id']}/reverse_issue/", {}, format="json")
+        resp = self.client.post(f"/api/custody/custodies/{data['id']}/reverse_issue/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(gl_balance(self.company, "1160"), Decimal("0"))
         self.assertEqual(gl_balance(self.company, "1000"), Decimal("100000"))
-        self.assertEqual(
-            self.client.get(f"/api/custody/custodies/{data['id']}/").status_code,
-            404)
+        self.assertEqual(self.client.get(f"/api/custody/custodies/{data['id']}/").status_code, 404)
 
     def test_chart_has_1160_and_backfill(self):
-        self.assertTrue(
-            get_account(self.company, "1160").name_ar == "عهد الموظفين")
+        self.assertTrue(get_account(self.company, "1160").name_ar == "عهد الموظفين")
         # شركة قديمة بلا الحساب: get_or_create_account يعيد إنشاءه.
         from accounting.models import ChartOfAccount
-        ChartOfAccount.objects.filter(
-            company=self.company, code="1160").delete()
+
+        ChartOfAccount.objects.filter(company=self.company, code="1160").delete()
         account = get_or_create_account(self.company, "1160")
         self.assertEqual(account.name_ar, "عهد الموظفين")
         self.assertEqual(account.kind, "asset")
 
     def test_viewer_cannot_issue(self):
-        viewer = make_user(self.company, self.branch, "viewer1",
-                           "viewer", self.roles)
+        viewer = make_user(self.company, self.branch, "viewer1", "viewer", self.roles)
         client = APIClient()
         client.force_authenticate(user=viewer)
-        resp = client.post("/api/custody/custodies/", {
-            "employee": self.emp.pk, "amount": "1000", "purpose": "x",
-            "treasury_account": self.cash.pk, "issue_date": "2027-01-05",
-        }, format="json")
+        resp = client.post(
+            "/api/custody/custodies/",
+            {
+                "employee": self.emp.pk,
+                "amount": "1000",
+                "purpose": "x",
+                "treasury_account": self.cash.pk,
+                "issue_date": "2027-01-05",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 403, resp.content)
 
 
 class CustodySettleTests(CustodyTestBase):
     def test_settle_full_with_return_closes(self):
         data = self._issue(amount="5000")
-        resp = self._settle(data["id"], [
-            self._line("6000", "3000", "إيصال أ"),
-            self._line("6100", "1000", "إيصال ب"),
-        ], returned="1000")
+        resp = self._settle(
+            data["id"],
+            [
+                self._line("6000", "3000", "إيصال أ"),
+                self._line("6100", "1000", "إيصال ب"),
+            ],
+            returned="1000",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(resp.data["covered_expense"], "4000.00")
         self.assertEqual(resp.data["payable_amount"], "0.00")
@@ -215,8 +242,7 @@ class CustodySettleTests(CustodyTestBase):
         # مصروف 600 + مرتجع 500 على عهدة 1000: المغطى 500 والباقي
         # من المصروف (100) مستحق للموظف — مسموح لأن المصروف موثق.
         data = self._issue(amount="1000")
-        resp = self._settle(data["id"], [self._line("6000", "600")],
-                            returned="500")
+        resp = self._settle(data["id"], [self._line("6000", "600")], returned="500")
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(resp.data["covered_expense"], "500.00")
         self.assertEqual(resp.data["payable_amount"], "100.00")
@@ -225,8 +251,7 @@ class CustodySettleTests(CustodyTestBase):
     def test_over_settlement_refused(self):
         # مرتجع أكبر من المتبقي مرفوض.
         data = self._issue(amount="1000")
-        resp = self._settle(data["id"], [self._line("6000", "600")],
-                            returned="1500")
+        resp = self._settle(data["id"], [self._line("6000", "600")], returned="1500")
         self.assertEqual(resp.status_code, 400, resp.content)
         # تسوية فارغة مرفوضة.
         resp2 = self._settle(data["id"], [], returned="0")
@@ -252,13 +277,10 @@ class CustodySettleTests(CustodyTestBase):
 
     def test_reverse_settlement_restores(self):
         data = self._issue(amount="5000")
-        settle = self._settle(data["id"], [self._line("6000", "2000")],
-                              returned="500")
+        settle = self._settle(data["id"], [self._line("6000", "2000")], returned="500")
         self.assertEqual(settle.status_code, 201, settle.content)
         settlement_id = settle.data["id"]
-        resp = self.client.post(
-            f"/api/custody/settlements/{settlement_id}/reverse/", {},
-            format="json")
+        resp = self.client.post(f"/api/custody/settlements/{settlement_id}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "REVERSED")
         # اتفاق الأرصدة بعد إصلاح العكس: قيد المصروف الأصلي يبقى داخلًا
@@ -272,7 +294,5 @@ class CustodySettleTests(CustodyTestBase):
         self.assertEqual(custody.status, Custody.Status.OPEN)
         self.assertEqual(custody.remaining_balance, Decimal("5000"))
         # عكس ثانٍ مرفوض.
-        resp2 = self.client.post(
-            f"/api/custody/settlements/{settlement_id}/reverse/", {},
-            format="json")
+        resp2 = self.client.post(f"/api/custody/settlements/{settlement_id}/reverse/", {}, format="json")
         self.assertEqual(resp2.status_code, 400, resp2.content)

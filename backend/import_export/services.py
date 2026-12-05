@@ -11,6 +11,7 @@
   ويُدرَج في تقرير الأخطاء برقمه وسببه — ولا يفشل الملف كله بسبب صف واحد.
 - لا يُستورَد صف ناقص أو مخالف أبدًا؛ الإنشاء فقط للصفوف النظيفة.
 """
+
 import io
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -94,10 +95,7 @@ def entity_def(entity_key):
 
 def entities_list():
     """قائمة الكيانات مع حقولها — للواجهة (شاشة المطابقة)."""
-    return [
-        {"key": key, "label_ar": defn["label_ar"], "fields": defn["fields"]}
-        for key, defn in ENTITY_DEFS.items()
-    ]
+    return [{"key": key, "label_ar": defn["label_ar"], "fields": defn["fields"]} for key, defn in ENTITY_DEFS.items()]
 
 
 # ---------------------------------------------------------------------------
@@ -138,10 +136,7 @@ def read_workbook(uploaded_file):
         header_row = next(rows_iter)
     except StopIteration as exc:
         raise ValidationError("الملف فارغ — لا توجد صفوف.") from exc
-    columns = [
-        {"index": i, "header": _cell_text(v) or f"عمود {i + 1}"}
-        for i, v in enumerate(header_row)
-    ]
+    columns = [{"index": i, "header": _cell_text(v) or f"عمود {i + 1}"} for i, v in enumerate(header_row)]
     rows = []
     for excel_row_no, values in enumerate(rows_iter, start=2):
         values = list(values)
@@ -149,8 +144,7 @@ def read_workbook(uploaded_file):
             continue
         rows.append({"row_no": excel_row_no, "values": values})
         if len(rows) > MAX_ROWS:
-            raise ValidationError(
-                f"عدد الصفوف يتجاوز الحد المسموح ({MAX_ROWS} صف).")
+            raise ValidationError(f"عدد الصفوف يتجاوز الحد المسموح ({MAX_ROWS} صف).")
     if not columns:
         raise ValidationError("الملف بلا أعمدة — صف العناوين فارغ.")
     if not rows:
@@ -163,13 +157,9 @@ def _validate_mapping(entity_key, mapping):
     defn = entity_def(entity_key)
     if not isinstance(mapping, dict):
         raise ValidationError("المطابقة غير صالحة.")
-    missing = [
-        f["label_ar"] for f in defn["fields"]
-        if f["required"] and mapping.get(f["key"]) is None
-    ]
+    missing = [f["label_ar"] for f in defn["fields"] if f["required"] and mapping.get(f["key"]) is None]
     if missing:
-        raise ValidationError(
-            "الحقول المطلوبة التالية بلا عمود مطابَق: " + "، ".join(missing) + ".")
+        raise ValidationError("الحقول المطلوبة التالية بلا عمود مطابَق: " + "، ".join(missing) + ".")
     known = {f["key"] for f in defn["fields"]}
     clean = {}
     for field_key, col in mapping.items():
@@ -224,8 +214,7 @@ def _parse_date(value, label):
             return datetime.strptime(text, fmt).date()
         except ValueError:
             continue
-    raise ValidationError(
-        f"تاريخ غير صالح في «{label}» — استخدم YYYY-MM-DD.")
+    raise ValidationError(f"تاريخ غير صالح في «{label}» — استخدم YYYY-MM-DD.")
 
 
 def _resolve_department(company, name, errors, row_no):
@@ -233,8 +222,7 @@ def _resolve_department(company, name, errors, row_no):
         return None
     dept = Department.objects.filter(company=company, name_ar=name).first()
     if dept is None:
-        errors.append({"row": row_no, "field": "department",
-                       "message": f"الإدارة «{name}» غير موجودة — أضفها أولًا."})
+        errors.append({"row": row_no, "field": "department", "message": f"الإدارة «{name}» غير موجودة — أضفها أولًا."})
     return dept
 
 
@@ -243,8 +231,9 @@ def _resolve_position(company, name, errors, row_no):
         return None
     pos = JobPosition.objects.filter(company=company, name_ar=name).first()
     if pos is None:
-        errors.append({"row": row_no, "field": "position",
-                       "message": f"المسمى الوظيفي «{name}» غير موجود — أضفه أولًا."})
+        errors.append(
+            {"row": row_no, "field": "position", "message": f"المسمى الوظيفي «{name}» غير موجود — أضفه أولًا."}
+        )
     return pos
 
 
@@ -278,8 +267,7 @@ def validate_rows(entity_key, company, mapping, rows):
                 else:
                     parsed[field_key] = _parse_str(raw)
             except ValidationError as exc:
-                row_errors.append({"row": row_no, "field": field_key,
-                                   "message": str(exc.messages[0])})
+                row_errors.append({"row": row_no, "field": field_key, "message": str(exc.messages[0])})
         if row_errors:
             errors.extend(row_errors)
             continue
@@ -289,8 +277,7 @@ def validate_rows(entity_key, company, mapping, rows):
                 continue
             value = parsed.get(field_key)
             if value is None or value == "":
-                row_errors.append({"row": row_no, "field": field_key,
-                                   "message": f"الحقل «{field['label_ar']}» مطلوب."})
+                row_errors.append({"row": row_no, "field": field_key, "message": f"الحقل «{field['label_ar']}» مطلوب."})
         if row_errors:
             errors.extend(row_errors)
             continue
@@ -298,20 +285,19 @@ def validate_rows(entity_key, company, mapping, rows):
         if unique_key:
             unique_val = parsed.get(unique_key)
             if unique_val in seen_unique:
-                errors.append({"row": row_no, "field": unique_key,
-                               "message": f"القيمة «{unique_val}» مكررة في الملف."})
+                errors.append({"row": row_no, "field": unique_key, "message": f"القيمة «{unique_val}» مكررة في الملف."})
                 continue
             seen_unique.add(unique_val)
         # التكرار مع الموجود في قاعدة البيانات
         if entity_key == "products":
             if Product.objects.filter(company=company, sku=parsed["sku"]).exists():
-                errors.append({"row": row_no, "field": "sku",
-                               "message": f"كود الصنف «{parsed['sku']}» موجود مسبقًا."})
+                errors.append({"row": row_no, "field": "sku", "message": f"كود الصنف «{parsed['sku']}» موجود مسبقًا."})
                 continue
         if entity_key == "employees":
             if Employee.objects.filter(company=company, code=parsed["code"]).exists():
-                errors.append({"row": row_no, "field": "code",
-                               "message": f"كود الموظف «{parsed['code']}» موجود مسبقًا."})
+                errors.append(
+                    {"row": row_no, "field": "code", "message": f"كود الموظف «{parsed['code']}» موجود مسبقًا."}
+                )
                 continue
         # حلّ الروابط بالاسم
         if entity_key == "employees":
@@ -333,11 +319,13 @@ def _create_row(entity_key, company, values):
     if entity_key == "products":
         category = None
         if values.get("category"):
-            category, _ = Category.objects.get_or_create(
-                company=company, name=values["category"])
+            category, _ = Category.objects.get_or_create(company=company, name=values["category"])
         return Product.objects.create(
-            company=company, name=values["name"], sku=values["sku"],
-            category=category, unit=values.get("unit") or "قطعة",
+            company=company,
+            name=values["name"],
+            sku=values["sku"],
+            category=category,
+            unit=values.get("unit") or "قطعة",
             purchase_price=values.get("purchase_price") or Decimal("0"),
             sale_price=values.get("sale_price") or Decimal("0"),
             tax_rate=values.get("tax_rate") or Decimal("0"),
@@ -346,27 +334,33 @@ def _create_row(entity_key, company, values):
         )
     if entity_key == "customers":
         return Customer.objects.create(
-            company=company, name=values["name"],
-            phone=values.get("phone") or "", email=values.get("email") or "",
+            company=company,
+            name=values["name"],
+            phone=values.get("phone") or "",
+            email=values.get("email") or "",
             tax_number=values.get("tax_number") or "",
             credit_limit=values.get("credit_limit") or Decimal("0"),
             opening_balance=values.get("opening_balance") or Decimal("0"),
         )
     if entity_key == "suppliers":
         return Supplier.objects.create(
-            company=company, name=values["name"],
-            phone=values.get("phone") or "", email=values.get("email") or "",
+            company=company,
+            name=values["name"],
+            phone=values.get("phone") or "",
+            email=values.get("email") or "",
             tax_number=values.get("tax_number") or "",
             opening_balance=values.get("opening_balance") or Decimal("0"),
         )
     if entity_key == "employees":
         branch = company.branches.filter(is_main=True).first()
         return Employee.objects.create(
-            company=company, code=values["code"],
+            company=company,
+            code=values["code"],
             full_name_ar=values["full_name_ar"],
             department=values.get("department_obj"),
             position=values.get("position_obj"),
-            phone=values.get("phone") or "", email=values.get("email") or "",
+            phone=values.get("phone") or "",
+            email=values.get("email") or "",
             hire_date=values["hire_date"],
             basic_salary=values.get("basic_salary") or Decimal("0"),
             branch=branch,
@@ -387,8 +381,7 @@ def run_import(entity_key, company, mapping, rows):
         with transaction.atomic():
             _create_row(entity_key, company, row["values"])
         created += 1
-    return {"created": created, "skipped": len(rows) - created,
-            "errors": errors}
+    return {"created": created, "skipped": len(rows) - created, "errors": errors}
 
 
 def preview_import(entity_key, company, mapping, rows):
@@ -402,14 +395,12 @@ def preview_import(entity_key, company, mapping, rows):
     labels = {f["key"]: f["label_ar"] for f in defn["fields"]}
     preview = []
     for row in clean_rows[:10]:
-        preview.append({
-            "row_no": row["row_no"],
-            "values": {
-                labels[k]: _display_value(v)
-                for k, v in row["values"].items()
-                if not k.endswith("_obj")
-            },
-        })
+        preview.append(
+            {
+                "row_no": row["row_no"],
+                "values": {labels[k]: _display_value(v) for k, v in row["values"].items() if not k.endswith("_obj")},
+            }
+        )
     return {
         "total_rows": len(rows),
         "valid_rows": len(clean_rows),
@@ -440,24 +431,40 @@ def _export_rows(entity_key, company):
     if entity_key == "products":
         qs = Product.objects.filter(company=company).select_related("category")
         for p in qs:
-            rows.append([p.name, p.sku, p.category.name if p.category else "",
-                         p.unit, p.purchase_price, p.sale_price, p.tax_rate,
-                         p.barcode or "", p.reorder_level])
+            rows.append(
+                [
+                    p.name,
+                    p.sku,
+                    p.category.name if p.category else "",
+                    p.unit,
+                    p.purchase_price,
+                    p.sale_price,
+                    p.tax_rate,
+                    p.barcode or "",
+                    p.reorder_level,
+                ]
+            )
     elif entity_key == "customers":
         for c in Customer.objects.filter(company=company):
-            rows.append([c.name, c.phone, c.email, c.tax_number,
-                         c.credit_limit, c.opening_balance])
+            rows.append([c.name, c.phone, c.email, c.tax_number, c.credit_limit, c.opening_balance])
     elif entity_key == "suppliers":
         for s in Supplier.objects.filter(company=company):
             rows.append([s.name, s.phone, s.email, s.tax_number, s.opening_balance])
     elif entity_key == "employees":
-        qs = Employee.objects.filter(company=company).select_related(
-            "department", "position")
+        qs = Employee.objects.filter(company=company).select_related("department", "position")
         for e in qs:
-            rows.append([e.code, e.full_name_ar,
-                         e.department.name_ar if e.department else "",
-                         e.position.name_ar if e.position else "",
-                         e.phone, e.email, e.hire_date, e.basic_salary])
+            rows.append(
+                [
+                    e.code,
+                    e.full_name_ar,
+                    e.department.name_ar if e.department else "",
+                    e.position.name_ar if e.position else "",
+                    e.phone,
+                    e.email,
+                    e.hire_date,
+                    e.basic_salary,
+                ]
+            )
     return headers, rows
 
 

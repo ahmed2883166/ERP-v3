@@ -4,65 +4,73 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('core', '0001_initial'),
+        ("core", "0001_initial"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='company',
-            name='adjustment_counter',
-            field=models.PositiveIntegerField(default=0, verbose_name='عدّاد تسويات المخزون'),
+            model_name="company",
+            name="adjustment_counter",
+            field=models.PositiveIntegerField(default=0, verbose_name="عدّاد تسويات المخزون"),
         ),
         migrations.AddField(
-            model_name='company',
-            name='default_cost_method',
-            field=models.CharField(choices=[('FIFO', 'الوارد أولًا يُصرف أولًا (FIFO)'), ('AVG', 'المتوسط المرجح المتحرك'), ('STD', 'التكلفة المعيارية')], default='FIFO', max_length=8, verbose_name='طريقة تقييم المخزون الافتراضية'),
+            model_name="company",
+            name="default_cost_method",
+            field=models.CharField(
+                choices=[
+                    ("FIFO", "الوارد أولًا يُصرف أولًا (FIFO)"),
+                    ("AVG", "المتوسط المرجح المتحرك"),
+                    ("STD", "التكلفة المعيارية"),
+                ],
+                default="FIFO",
+                max_length=8,
+                verbose_name="طريقة تقييم المخزون الافتراضية",
+            ),
         ),
         migrations.AddField(
-            model_name='company',
-            name='purchase_invoice_counter',
-            field=models.PositiveIntegerField(default=0, verbose_name='عدّاد فواتير الشراء'),
+            model_name="company",
+            name="purchase_invoice_counter",
+            field=models.PositiveIntegerField(default=0, verbose_name="عدّاد فواتير الشراء"),
         ),
         migrations.AddField(
-            model_name='company',
-            name='purchase_order_counter',
-            field=models.PositiveIntegerField(default=0, verbose_name='عدّاد أوامر الشراء'),
+            model_name="company",
+            name="purchase_order_counter",
+            field=models.PositiveIntegerField(default=0, verbose_name="عدّاد أوامر الشراء"),
         ),
         migrations.AddField(
-            model_name='company',
-            name='purchase_return_counter',
-            field=models.PositiveIntegerField(default=0, verbose_name='عدّاد مرتجعات الموردين'),
+            model_name="company",
+            name="purchase_return_counter",
+            field=models.PositiveIntegerField(default=0, verbose_name="عدّاد مرتجعات الموردين"),
         ),
         migrations.AddField(
-            model_name='company',
-            name='quotation_counter',
-            field=models.PositiveIntegerField(default=0, verbose_name='عدّاد عروض الأسعار'),
+            model_name="company",
+            name="quotation_counter",
+            field=models.PositiveIntegerField(default=0, verbose_name="عدّاد عروض الأسعار"),
         ),
         migrations.AddField(
-            model_name='company',
-            name='receipt_counter',
-            field=models.PositiveIntegerField(default=0, verbose_name='عدّاد إيصالات العملاء'),
+            model_name="company",
+            name="receipt_counter",
+            field=models.PositiveIntegerField(default=0, verbose_name="عدّاد إيصالات العملاء"),
         ),
         migrations.AddField(
-            model_name='company',
-            name='sales_order_counter',
-            field=models.PositiveIntegerField(default=0, verbose_name='عدّاد أوامر البيع'),
+            model_name="company",
+            name="sales_order_counter",
+            field=models.PositiveIntegerField(default=0, verbose_name="عدّاد أوامر البيع"),
         ),
         migrations.AddField(
-            model_name='company',
-            name='sales_return_counter',
-            field=models.PositiveIntegerField(default=0, verbose_name='عدّاد مرتجعات المبيعات'),
+            model_name="company",
+            name="sales_return_counter",
+            field=models.PositiveIntegerField(default=0, verbose_name="عدّاد مرتجعات المبيعات"),
         ),
         migrations.AddField(
-            model_name='company',
-            name='supplier_payment_counter',
-            field=models.PositiveIntegerField(default=0, verbose_name='عدّاد مدفوعات الموردين'),
+            model_name="company",
+            name="supplier_payment_counter",
+            field=models.PositiveIntegerField(default=0, verbose_name="عدّاد مدفوعات الموردين"),
         ),
         migrations.AddField(
-            model_name='company',
-            name='transfer_counter',
-            field=models.PositiveIntegerField(default=0, verbose_name='عدّاد تحويلات المخزون'),
+            model_name="company",
+            name="transfer_counter",
+            field=models.PositiveIntegerField(default=0, verbose_name="عدّاد تحويلات المخزون"),
         ),
     ]

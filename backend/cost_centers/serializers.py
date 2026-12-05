@@ -23,6 +23,5 @@ class CostCenterSerializer(serializers.ModelSerializer):
             if self.instance is not None:
                 qs = qs.exclude(pk=self.instance.pk)
             if qs.exists():
-                raise serializers.ValidationError(
-                    {"code": "يوجد مركز تكلفة بهذا الكود في الشركة."})
+                raise serializers.ValidationError({"code": "يوجد مركز تكلفة بهذا الكود في الشركة."})
         return attrs

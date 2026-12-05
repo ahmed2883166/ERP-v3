@@ -2,14 +2,25 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from .views import (
-    AttendanceViewSet, DepartmentViewSet, EmployeeBonusViewSet,
-    EmployeeComponentViewSet, EmployeeContractViewSet,
-    EmployeeDisciplinaryViewSet, EmployeeLoanViewSet,
-    EmployeeSalaryHistoryViewSet, EmployeeViewSet, JobGradeViewSet,
-    JobPositionViewSet, LeavePolicyView, LeaveRequestViewSet,
-    PayrollComponentViewSet, PayrollCycleViewSet,
-    PayrollLiabilitySettlementViewSet, PayrollRuleSetViewSet,
-    TaxTableVersionViewSet, TaxTableViewSet,
+    AttendanceViewSet,
+    DepartmentViewSet,
+    EmployeeBonusViewSet,
+    EmployeeComponentViewSet,
+    EmployeeContractViewSet,
+    EmployeeDisciplinaryViewSet,
+    EmployeeLoanViewSet,
+    EmployeeSalaryHistoryViewSet,
+    EmployeeViewSet,
+    JobGradeViewSet,
+    JobPositionViewSet,
+    LeavePolicyView,
+    LeaveRequestViewSet,
+    PayrollComponentViewSet,
+    PayrollCycleViewSet,
+    PayrollLiabilitySettlementViewSet,
+    PayrollRuleSetViewSet,
+    TaxTableVersionViewSet,
+    TaxTableViewSet,
 )
 
 router = DefaultRouter()

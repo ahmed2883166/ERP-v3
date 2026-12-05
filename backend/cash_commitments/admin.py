@@ -12,6 +12,5 @@ class CashCommitmentAdmin(admin.ModelAdmin):
 
 @admin.register(CashCommitmentPayment)
 class CashCommitmentPaymentAdmin(admin.ModelAdmin):
-    list_display = ("commitment", "payment_date", "amount", "amount_base",
-                    "status")
+    list_display = ("commitment", "payment_date", "amount", "amount_base", "status")
     list_filter = ("status", "commitment__company")

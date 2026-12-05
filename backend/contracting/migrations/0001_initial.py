@@ -5,92 +5,141 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
-    dependencies = [
-    ]
+    dependencies = []
 
     operations = [
         migrations.CreateModel(
-            name='BOQItem',
+            name="BOQItem",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('code', models.CharField(max_length=32, verbose_name='كود البند')),
-                ('description', models.CharField(max_length=500, verbose_name='البيان')),
-                ('unit', models.CharField(default='م', max_length=32, verbose_name='الوحدة')),
-                ('quantity', models.DecimalField(decimal_places=3, default=Decimal('0'), max_digits=12, verbose_name='الكمية')),
-                ('unit_price', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='سعر الوحدة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("code", models.CharField(max_length=32, verbose_name="كود البند")),
+                ("description", models.CharField(max_length=500, verbose_name="البيان")),
+                ("unit", models.CharField(default="م", max_length=32, verbose_name="الوحدة")),
+                (
+                    "quantity",
+                    models.DecimalField(decimal_places=3, default=Decimal("0"), max_digits=12, verbose_name="الكمية"),
+                ),
+                (
+                    "unit_price",
+                    models.DecimalField(
+                        decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="سعر الوحدة"
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'بند مقايسة',
-                'verbose_name_plural': 'بنود المقايسات',
-                'ordering': ['project', 'code'],
+                "verbose_name": "بند مقايسة",
+                "verbose_name_plural": "بنود المقايسات",
+                "ordering": ["project", "code"],
             },
         ),
         migrations.CreateModel(
-            name='Contract',
+            name="Contract",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('number', models.CharField(max_length=64, verbose_name='رقم العقد')),
-                ('title', models.CharField(max_length=255, verbose_name='عنوان العقد')),
-                ('amount', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='قيمة العقد')),
-                ('start_date', models.DateField(blank=True, null=True, verbose_name='تاريخ البداية')),
-                ('end_date', models.DateField(blank=True, null=True, verbose_name='تاريخ النهاية')),
-                ('status', models.CharField(choices=[('DRAFT', 'مسودة'), ('ACTIVE', 'ساري'), ('COMPLETED', 'منتهي'), ('CANCELLED', 'ملغى')], default='DRAFT', max_length=16, verbose_name='الحالة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("number", models.CharField(max_length=64, verbose_name="رقم العقد")),
+                ("title", models.CharField(max_length=255, verbose_name="عنوان العقد")),
+                (
+                    "amount",
+                    models.DecimalField(
+                        decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="قيمة العقد"
+                    ),
+                ),
+                ("start_date", models.DateField(blank=True, null=True, verbose_name="تاريخ البداية")),
+                ("end_date", models.DateField(blank=True, null=True, verbose_name="تاريخ النهاية")),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[("DRAFT", "مسودة"), ("ACTIVE", "ساري"), ("COMPLETED", "منتهي"), ("CANCELLED", "ملغى")],
+                        default="DRAFT",
+                        max_length=16,
+                        verbose_name="الحالة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'عقد مقاولات',
-                'verbose_name_plural': 'عقود المقاولات',
-                'ordering': ['-id'],
+                "verbose_name": "عقد مقاولات",
+                "verbose_name_plural": "عقود المقاولات",
+                "ordering": ["-id"],
             },
         ),
         migrations.CreateModel(
-            name='ProgressBilling',
+            name="ProgressBilling",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('number', models.CharField(max_length=64, verbose_name='رقم المستخلص')),
-                ('billing_date', models.DateField(verbose_name='التاريخ')),
-                ('amount', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='المبلغ')),
-                ('status', models.CharField(choices=[('DRAFT', 'مسودة'), ('SUBMITTED', 'مقدَّم'), ('APPROVED', 'معتمَد'), ('PAID', 'مدفوع')], default='DRAFT', max_length=16, verbose_name='الحالة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("number", models.CharField(max_length=64, verbose_name="رقم المستخلص")),
+                ("billing_date", models.DateField(verbose_name="التاريخ")),
+                (
+                    "amount",
+                    models.DecimalField(decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="المبلغ"),
+                ),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[("DRAFT", "مسودة"), ("SUBMITTED", "مقدَّم"), ("APPROVED", "معتمَد"), ("PAID", "مدفوع")],
+                        default="DRAFT",
+                        max_length=16,
+                        verbose_name="الحالة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'مستخلص',
-                'verbose_name_plural': 'المستخلصات',
-                'ordering': ['-billing_date', '-id'],
+                "verbose_name": "مستخلص",
+                "verbose_name_plural": "المستخلصات",
+                "ordering": ["-billing_date", "-id"],
             },
         ),
         migrations.CreateModel(
-            name='Project',
+            name="Project",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('name', models.CharField(max_length=255, verbose_name='اسم المشروع')),
-                ('location', models.CharField(blank=True, max_length=255, verbose_name='الموقع')),
-                ('start_date', models.DateField(blank=True, null=True, verbose_name='تاريخ البداية')),
-                ('end_date', models.DateField(blank=True, null=True, verbose_name='تاريخ النهاية')),
-                ('budget', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='الميزانية')),
-                ('status', models.CharField(choices=[('PLANNING', 'تخطيط'), ('ACTIVE', 'جاري'), ('ON_HOLD', 'متوقف مؤقتًا'), ('COMPLETED', 'مكتمل'), ('CANCELLED', 'ملغى')], default='PLANNING', max_length=16, verbose_name='الحالة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("name", models.CharField(max_length=255, verbose_name="اسم المشروع")),
+                ("location", models.CharField(blank=True, max_length=255, verbose_name="الموقع")),
+                ("start_date", models.DateField(blank=True, null=True, verbose_name="تاريخ البداية")),
+                ("end_date", models.DateField(blank=True, null=True, verbose_name="تاريخ النهاية")),
+                (
+                    "budget",
+                    models.DecimalField(
+                        decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="الميزانية"
+                    ),
+                ),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[
+                            ("PLANNING", "تخطيط"),
+                            ("ACTIVE", "جاري"),
+                            ("ON_HOLD", "متوقف مؤقتًا"),
+                            ("COMPLETED", "مكتمل"),
+                            ("CANCELLED", "ملغى"),
+                        ],
+                        default="PLANNING",
+                        max_length=16,
+                        verbose_name="الحالة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'مشروع',
-                'verbose_name_plural': 'المشاريع',
-                'ordering': ['-id'],
+                "verbose_name": "مشروع",
+                "verbose_name_plural": "المشاريع",
+                "ordering": ["-id"],
             },
         ),
         migrations.CreateModel(
-            name='Subcontractor',
+            name="Subcontractor",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('name', models.CharField(max_length=255, verbose_name='الاسم')),
-                ('phone', models.CharField(blank=True, max_length=32, verbose_name='الهاتف')),
-                ('specialty', models.CharField(blank=True, max_length=255, verbose_name='التخصص')),
-                ('tax_number', models.CharField(blank=True, max_length=64, verbose_name='الرقم الضريبي')),
-                ('is_active', models.BooleanField(default=True, verbose_name='نشط')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("name", models.CharField(max_length=255, verbose_name="الاسم")),
+                ("phone", models.CharField(blank=True, max_length=32, verbose_name="الهاتف")),
+                ("specialty", models.CharField(blank=True, max_length=255, verbose_name="التخصص")),
+                ("tax_number", models.CharField(blank=True, max_length=64, verbose_name="الرقم الضريبي")),
+                ("is_active", models.BooleanField(default=True, verbose_name="نشط")),
             ],
             options={
-                'verbose_name': 'مقاول باطن',
-                'verbose_name_plural': 'مقاولو الباطن',
-                'ordering': ['name'],
+                "verbose_name": "مقاول باطن",
+                "verbose_name_plural": "مقاولو الباطن",
+                "ordering": ["name"],
             },
         ),
     ]

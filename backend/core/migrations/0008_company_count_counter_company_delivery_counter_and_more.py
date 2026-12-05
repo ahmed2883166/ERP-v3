@@ -4,25 +4,24 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('core', '0007_fiscalyear_closing_entry'),
+        ("core", "0007_fiscalyear_closing_entry"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='company',
-            name='count_counter',
-            field=models.PositiveIntegerField(default=0, verbose_name='عدّاد جلسات الجرد'),
+            model_name="company",
+            name="count_counter",
+            field=models.PositiveIntegerField(default=0, verbose_name="عدّاد جلسات الجرد"),
         ),
         migrations.AddField(
-            model_name='company',
-            name='delivery_counter',
-            field=models.PositiveIntegerField(default=0, verbose_name='عدّاد أذونات التسليم'),
+            model_name="company",
+            name="delivery_counter",
+            field=models.PositiveIntegerField(default=0, verbose_name="عدّاد أذونات التسليم"),
         ),
         migrations.AddField(
-            model_name='company',
-            name='rfq_counter',
-            field=models.PositiveIntegerField(default=0, verbose_name='عدّاد طلبات عروض الأسعار'),
+            model_name="company",
+            name="rfq_counter",
+            field=models.PositiveIntegerField(default=0, verbose_name="عدّاد طلبات عروض الأسعار"),
         ),
     ]

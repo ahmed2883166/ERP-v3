@@ -7,8 +7,14 @@ class VehicleSerializer(serializers.ModelSerializer):
     class Meta:
         model = Vehicle
         fields = [
-            "id", "company", "plate_number", "model", "driver_name",
-            "vehicle_type", "capacity_kg", "status",
+            "id",
+            "company",
+            "plate_number",
+            "model",
+            "driver_name",
+            "vehicle_type",
+            "capacity_kg",
+            "status",
         ]
         read_only_fields = ["company"]
 
@@ -26,8 +32,17 @@ class ShipmentSerializer(serializers.ModelSerializer):
     class Meta:
         model = Shipment
         fields = [
-            "id", "company", "customer", "customer_name", "origin", "destination",
-            "weight", "price", "shipment_date", "status", "created_at",
+            "id",
+            "company",
+            "customer",
+            "customer_name",
+            "origin",
+            "destination",
+            "weight",
+            "price",
+            "shipment_date",
+            "status",
+            "created_at",
         ]
         read_only_fields = ["company", "created_at"]
 
@@ -36,7 +51,15 @@ class TripSerializer(serializers.ModelSerializer):
     class Meta:
         model = Trip
         fields = [
-            "id", "company", "vehicle", "driver", "driver_name", "origin",
-            "destination", "trip_date", "status", "created_at",
+            "id",
+            "company",
+            "vehicle",
+            "driver",
+            "driver_name",
+            "origin",
+            "destination",
+            "trip_date",
+            "status",
+            "created_at",
         ]
         read_only_fields = ["company", "created_at"]

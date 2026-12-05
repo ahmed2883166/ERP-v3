@@ -15,8 +15,18 @@ class CompanySerializer(serializers.ModelSerializer):
     class Meta:
         model = Company
         fields = [
-            "id", "name", "name_en", "tax_number", "phone", "email",
-            "address", "currency", "currency_code", "country", "activities", "created_at",
+            "id",
+            "name",
+            "name_en",
+            "tax_number",
+            "phone",
+            "email",
+            "address",
+            "currency",
+            "currency_code",
+            "country",
+            "activities",
+            "created_at",
         ]
         read_only_fields = ["id", "created_at"]
 
@@ -34,8 +44,17 @@ class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = [
-            "id", "username", "first_name", "last_name", "email", "phone",
-            "role", "company", "company_name", "branch", "is_active",
+            "id",
+            "username",
+            "first_name",
+            "last_name",
+            "email",
+            "phone",
+            "role",
+            "company",
+            "company_name",
+            "branch",
+            "is_active",
         ]
         read_only_fields = ["id", "company"]
 
@@ -46,8 +65,16 @@ class UserCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = [
-            "id", "username", "first_name", "last_name", "email", "phone",
-            "role", "company", "branch", "password",
+            "id",
+            "username",
+            "first_name",
+            "last_name",
+            "email",
+            "phone",
+            "role",
+            "company",
+            "branch",
+            "password",
         ]
         read_only_fields = ["company"]
 
@@ -60,13 +87,20 @@ class UserCreateSerializer(serializers.ModelSerializer):
 
 
 class FiscalYearSerializer(serializers.ModelSerializer):
-    closing_entry_number = serializers.CharField(
-        source="closing_entry.number", read_only=True)
+    closing_entry_number = serializers.CharField(source="closing_entry.number", read_only=True)
 
     class Meta:
         model = FiscalYear
-        fields = ["id", "company", "name", "start_date", "end_date", "is_closed",
-                  "closing_entry", "closing_entry_number"]
+        fields = [
+            "id",
+            "company",
+            "name",
+            "start_date",
+            "end_date",
+            "is_closed",
+            "closing_entry",
+            "closing_entry_number",
+        ]
         read_only_fields = ["company", "closing_entry", "closing_entry_number"]
 
 

@@ -12,9 +12,11 @@ from .serializers import (
 
 READ = ("logistics", "view")
 EDIT = {
-    "list": READ, "retrieve": READ,
+    "list": READ,
+    "retrieve": READ,
     "create": ("logistics", "create"),
-    "update": ("logistics", "edit"), "partial_update": ("logistics", "edit"),
+    "update": ("logistics", "edit"),
+    "partial_update": ("logistics", "edit"),
     "destroy": ("logistics", "delete"),
 }
 

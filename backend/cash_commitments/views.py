@@ -1,4 +1,5 @@
 """واجهات الالتزامات النقدية المجدولة — permission_map لموديول cash_commitments."""
+
 import functools
 
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -31,29 +32,30 @@ READ = ("cash_commitments", "view")
 
 def _service_error(func):
     """غلاف يحول ValidationError من الخدمات إلى 400 بدل 500."""
+
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
         try:
             return func(*args, **kwargs)
         except DjangoValidationError as exc:
-            raise DRFValidationError(
-                exc.message_dict if hasattr(exc, "message_dict") else str(exc)
-            ) from exc
+            raise DRFValidationError(exc.message_dict if hasattr(exc, "message_dict") else str(exc)) from exc
         except ValueError as exc:
             raise DRFValidationError(str(exc)) from exc
+
     return wrapper
 
 
 class CashCommitmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = CashCommitment.objects.select_related(
-        "currency", "payable_account", "company").prefetch_related("payments")
+    queryset = CashCommitment.objects.select_related("currency", "payable_account", "company").prefetch_related(
+        "payments"
+    )
     serializer_class = CashCommitmentSerializer
     filter_backends = [SearchFilter]
-    search_fields = ["title", "description", "payable_account__code",
-                     "payable_account__name_ar"]
+    search_fields = ["title", "description", "payable_account__code", "payable_account__name_ar"]
     http_method_names = ["get", "post", "head", "options"]
     permission_map = {
-        "list": READ, "retrieve": READ,
+        "list": READ,
+        "retrieve": READ,
         "create": ("cash_commitments", "create"),
         "pay": ("cash_commitments", "post"),
         "planning": READ,
@@ -79,14 +81,11 @@ class CashCommitmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         try:
             currency = Currency.objects.get(pk=request.data.get("currency"))
         except (Currency.DoesNotExist, TypeError, ValueError):
-            return Response({"detail": "العملة غير موجودة."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "العملة غير موجودة."}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            payable_account = ChartOfAccount.objects.get(
-                pk=request.data.get("payable_account"), company=company)
+            payable_account = ChartOfAccount.objects.get(pk=request.data.get("payable_account"), company=company)
         except (ChartOfAccount.DoesNotExist, TypeError, ValueError):
-            return Response({"detail": "الحساب المستحق غير موجود."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "الحساب المستحق غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         commitment = create_commitment(
             company=company,
             type=request.data.get("type") or CashCommitment.Type.OTHER,
@@ -99,8 +98,7 @@ class CashCommitmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             payable_account=payable_account,
             created_by=request.user,
         )
-        return Response(self.get_serializer(commitment).data,
-                        status=status.HTTP_201_CREATED)
+        return Response(self.get_serializer(commitment).data, status=status.HTTP_201_CREATED)
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -113,11 +111,9 @@ class CashCommitmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         commitment = self.get_object()
         company = self.get_company()
         try:
-            treasury_account = TreasuryAccount.objects.get(
-                pk=request.data.get("treasury_account"), company=company)
+            treasury_account = TreasuryAccount.objects.get(pk=request.data.get("treasury_account"), company=company)
         except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
-            return Response({"detail": "حساب الخزينة غير موجود."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         payment = pay_commitment(
             commitment,
             amount=request.data.get("amount"),
@@ -126,24 +122,21 @@ class CashCommitmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             exchange_rate=request.data.get("exchange_rate"),
             created_by=request.user,
         )
-        return Response(CashCommitmentPaymentSerializer(payment).data,
-                        status=status.HTTP_201_CREATED)
+        return Response(CashCommitmentPaymentSerializer(payment).data, status=status.HTTP_201_CREATED)
 
     @action(detail=False, methods=["get"])
     def planning(self, request):
         """تقرير التخطيط النقدي الشهري — ?year=2027 (افتراضيًا السنة الحالية)."""
         company = self.get_company()
-        return Response(monthly_planning(
-            company, year=request.query_params.get("year")))
+        return Response(monthly_planning(company, year=request.query_params.get("year")))
 
 
-class CashCommitmentPaymentViewSet(CompanyScopedMixin,
-                                   viewsets.ReadOnlyModelViewSet):
-    queryset = CashCommitmentPayment.objects.select_related(
-        "commitment", "treasury_account", "company")
+class CashCommitmentPaymentViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = CashCommitmentPayment.objects.select_related("commitment", "treasury_account", "company")
     serializer_class = CashCommitmentPaymentSerializer
     permission_map = {
-        "list": READ, "retrieve": READ,
+        "list": READ,
+        "retrieve": READ,
         "reverse": ("cash_commitments", "reverse"),
     }
 

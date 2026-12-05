@@ -2,6 +2,7 @@
 
 كل مستند مرحّل لا يُحذف — العكس فقط. أخطاء الخدمات تتحول إلى 400.
 """
+
 import functools
 
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -13,47 +14,76 @@ from rest_framework.response import Response
 from core.permissions import CompanyScopedMixin
 
 from .models import (
-    BillingCollection, BillingLine, BOQItem, Contract, DirectExpense,
-    MaterialIssue, ProgressBilling, Project, RetentionRelease,
-    Subcontractor, SubcontractorContract, SubcontractorContractLine,
+    BillingCollection,
+    BillingLine,
+    BOQItem,
+    Contract,
+    DirectExpense,
+    MaterialIssue,
+    ProgressBilling,
+    Project,
+    RetentionRelease,
+    Subcontractor,
+    SubcontractorContract,
+    SubcontractorContractLine,
     SubcontractorPayment,
 )
 from .serializers import (
-    BillingCollectionSerializer, BillingLineSerializer, BOQItemSerializer,
-    ContractSerializer, DirectExpenseSerializer, MaterialIssueSerializer,
-    ProgressBillingSerializer, ProjectSerializer, RetentionReleaseSerializer,
-    SubcontractorContractLineSerializer, SubcontractorContractSerializer,
-    SubcontractorPaymentSerializer, SubcontractorSerializer,
+    BillingCollectionSerializer,
+    BillingLineSerializer,
+    BOQItemSerializer,
+    ContractSerializer,
+    DirectExpenseSerializer,
+    MaterialIssueSerializer,
+    ProgressBillingSerializer,
+    ProjectSerializer,
+    RetentionReleaseSerializer,
+    SubcontractorContractLineSerializer,
+    SubcontractorContractSerializer,
+    SubcontractorPaymentSerializer,
+    SubcontractorSerializer,
 )
 from .services import (
-    _next_number, approve_billing, collect_billing, create_direct_expense,
-    create_subcontractor_payment, post_material_issue, project_cost_report,
-    release_retention, reverse_billing, reverse_collection,
-    reverse_direct_expense, reverse_material_issue, reverse_retention_release,
-    reverse_subcontractor_payment, submit_billing,
+    _next_number,
+    approve_billing,
+    collect_billing,
+    create_direct_expense,
+    create_subcontractor_payment,
+    post_material_issue,
+    project_cost_report,
+    release_retention,
+    reverse_billing,
+    reverse_collection,
+    reverse_direct_expense,
+    reverse_material_issue,
+    reverse_retention_release,
+    reverse_subcontractor_payment,
+    submit_billing,
 )
 
 C_READ = ("contracting", "view")
 C_EDIT = {
-    "list": C_READ, "retrieve": C_READ,
+    "list": C_READ,
+    "retrieve": C_READ,
     "create": ("contracting", "create"),
-    "update": ("contracting", "edit"), "partial_update": ("contracting", "edit"),
+    "update": ("contracting", "edit"),
+    "partial_update": ("contracting", "edit"),
     "destroy": ("contracting", "delete"),
 }
 
 
 def _service_error(func):
     """غلاف يحول ValidationError من الخدمات إلى 400 بدل 500."""
+
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
         try:
             return func(*args, **kwargs)
         except DjangoValidationError as exc:
-            raise DRFValidationError(
-                exc.message_dict if hasattr(exc, "message_dict") else str(exc)
-            ) from exc
+            raise DRFValidationError(exc.message_dict if hasattr(exc, "message_dict") else str(exc)) from exc
         except ValueError as exc:
             raise DRFValidationError(str(exc)) from exc
+
     return wrapper
 
 
@@ -90,14 +120,16 @@ class SubcontractorViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 
 class SubcontractorContractViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = SubcontractorContract.objects.select_related(
-        "subcontractor", "project", "company").prefetch_related("lines")
+    queryset = SubcontractorContract.objects.select_related("subcontractor", "project", "company").prefetch_related(
+        "lines"
+    )
     serializer_class = SubcontractorContractSerializer
     permission_map = C_EDIT
 
     def perform_create(self, serializer):
         number = serializer.validated_data.get("number") or _next_number(
-            self.get_company(), "subcontractor_contract_counter", "SC")
+            self.get_company(), "subcontractor_contract_counter", "SC"
+        )
         serializer.save(company=self.get_company(), number=number)
 
     def perform_destroy(self, instance):
@@ -107,8 +139,7 @@ class SubcontractorContractViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 
 class SubcontractorContractLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = SubcontractorContractLine.objects.select_related(
-        "contract", "boq_item")
+    queryset = SubcontractorContractLine.objects.select_related("contract", "boq_item")
     serializer_class = SubcontractorContractLineSerializer
     permission_map = C_EDIT
     company_field = "contract__company"
@@ -131,13 +162,14 @@ class SubcontractorContractLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet
 
 
 class SubcontractorPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = SubcontractorPayment.objects.select_related(
-        "contract", "branch", "treasury_account").all()
+    queryset = SubcontractorPayment.objects.select_related("contract", "branch", "treasury_account").all()
     serializer_class = SubcontractorPaymentSerializer
     permission_map = {
-        "list": C_READ, "retrieve": C_READ,
+        "list": C_READ,
+        "retrieve": C_READ,
         "create": ("contracting", "post"),
-        "update": ("contracting", "edit"), "partial_update": ("contracting", "edit"),
+        "update": ("contracting", "edit"),
+        "partial_update": ("contracting", "edit"),
         "destroy": ("contracting", "delete"),
         "reverse": ("contracting", "reverse"),
     }
@@ -149,11 +181,9 @@ class SubcontractorPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         try:
             self.perform_create(serializer)
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         headers = self.get_success_headers(serializer.data)
-        return Response(serializer.data, status=status.HTTP_201_CREATED,
-                        headers=headers)
+        return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
 
     def perform_create(self, serializer):
         payment = create_subcontractor_payment(
@@ -181,12 +211,15 @@ class SubcontractorPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 class ProgressBillingViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = ProgressBilling.objects.select_related(
-        "project", "contract", "company", "journal_entry").prefetch_related("lines")
+        "project", "contract", "company", "journal_entry"
+    ).prefetch_related("lines")
     serializer_class = ProgressBillingSerializer
     permission_map = {
-        "list": C_READ, "retrieve": C_READ,
+        "list": C_READ,
+        "retrieve": C_READ,
         "create": ("contracting", "create"),
-        "update": ("contracting", "edit"), "partial_update": ("contracting", "edit"),
+        "update": ("contracting", "edit"),
+        "partial_update": ("contracting", "edit"),
         "destroy": ("contracting", "delete"),
         "submit": ("contracting", "post"),
         "approve": ("contracting", "approve"),
@@ -196,8 +229,7 @@ class ProgressBillingViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     }
 
     def perform_create(self, serializer):
-        number = serializer.validated_data.get("number") or _next_number(
-            self.get_company(), "billing_counter", "BILL")
+        number = serializer.validated_data.get("number") or _next_number(self.get_company(), "billing_counter", "BILL")
         serializer.save(company=self.get_company(), number=number)
 
     def perform_destroy(self, instance):
@@ -227,8 +259,7 @@ class ProgressBillingViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=["post"])
     def collect(self, request, pk=None):
         billing = self.get_object()
-        serializer = BillingCollectionSerializer(
-            data={**request.data, "billing": billing.pk})
+        serializer = BillingCollectionSerializer(data={**request.data, "billing": billing.pk})
         serializer.is_valid(raise_exception=True)
         collection = collect_billing(
             company=self.get_company(),
@@ -249,11 +280,11 @@ class ProgressBillingViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=["post"])
     def release(self, request, pk=None):
         billing = self.get_object()
-        serializer = RetentionReleaseSerializer(
-            data={**request.data, "billing": billing.pk})
+        serializer = RetentionReleaseSerializer(data={**request.data, "billing": billing.pk})
         serializer.is_valid(raise_exception=True)
         release = release_retention(
-            billing.pk, serializer.validated_data["amount"],
+            billing.pk,
+            serializer.validated_data["amount"],
             release_date=serializer.validated_data["release_date"],
             actor=request.user,
         )
@@ -287,13 +318,14 @@ class BillingLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 
 class BillingCollectionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = BillingCollection.objects.select_related(
-        "billing", "branch", "treasury_account").all()
+    queryset = BillingCollection.objects.select_related("billing", "branch", "treasury_account").all()
     serializer_class = BillingCollectionSerializer
     permission_map = {
-        "list": C_READ, "retrieve": C_READ,
+        "list": C_READ,
+        "retrieve": C_READ,
         "create": ("contracting", "post"),
-        "update": ("contracting", "edit"), "partial_update": ("contracting", "edit"),
+        "update": ("contracting", "edit"),
+        "partial_update": ("contracting", "edit"),
         "destroy": ("contracting", "delete"),
         "reverse": ("contracting", "reverse"),
     }
@@ -305,11 +337,9 @@ class BillingCollectionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         try:
             self.perform_create(serializer)
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         headers = self.get_success_headers(serializer.data)
-        return Response(serializer.data, status=status.HTTP_201_CREATED,
-                        headers=headers)
+        return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
 
     def perform_create(self, serializer):
         collection = collect_billing(
@@ -335,13 +365,14 @@ class BillingCollectionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 
 class RetentionReleaseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = RetentionRelease.objects.select_related(
-        "billing", "company", "journal_entry").all()
+    queryset = RetentionRelease.objects.select_related("billing", "company", "journal_entry").all()
     serializer_class = RetentionReleaseSerializer
     permission_map = {
-        "list": C_READ, "retrieve": C_READ,
+        "list": C_READ,
+        "retrieve": C_READ,
         "create": ("contracting", "post"),
-        "update": ("contracting", "edit"), "partial_update": ("contracting", "edit"),
+        "update": ("contracting", "edit"),
+        "partial_update": ("contracting", "edit"),
         "destroy": ("contracting", "delete"),
         "reverse": ("contracting", "reverse"),
     }
@@ -364,13 +395,14 @@ class RetentionReleaseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 
 class MaterialIssueViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = MaterialIssue.objects.select_related(
-        "project", "branch", "product", "company", "journal_entry").all()
+    queryset = MaterialIssue.objects.select_related("project", "branch", "product", "company", "journal_entry").all()
     serializer_class = MaterialIssueSerializer
     permission_map = {
-        "list": C_READ, "retrieve": C_READ,
+        "list": C_READ,
+        "retrieve": C_READ,
         "create": ("contracting", "create"),
-        "update": ("contracting", "edit"), "partial_update": ("contracting", "edit"),
+        "update": ("contracting", "edit"),
+        "partial_update": ("contracting", "edit"),
         "destroy": ("contracting", "delete"),
         "post": ("contracting", "post"),
         "reverse": ("contracting", "reverse"),
@@ -378,7 +410,8 @@ class MaterialIssueViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         number = serializer.validated_data.get("number") or _next_number(
-            self.get_company(), "material_issue_counter", "MI")
+            self.get_company(), "material_issue_counter", "MI"
+        )
         serializer.save(company=self.get_company(), number=number)
 
     def perform_destroy(self, instance):
@@ -400,13 +433,14 @@ class MaterialIssueViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 
 class DirectExpenseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = DirectExpense.objects.select_related(
-        "project", "branch", "treasury_account").all()
+    queryset = DirectExpense.objects.select_related("project", "branch", "treasury_account").all()
     serializer_class = DirectExpenseSerializer
     permission_map = {
-        "list": C_READ, "retrieve": C_READ,
+        "list": C_READ,
+        "retrieve": C_READ,
         "create": ("contracting", "post"),
-        "update": ("contracting", "edit"), "partial_update": ("contracting", "edit"),
+        "update": ("contracting", "edit"),
+        "partial_update": ("contracting", "edit"),
         "destroy": ("contracting", "delete"),
         "reverse": ("contracting", "reverse"),
     }
@@ -418,11 +452,9 @@ class DirectExpenseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         try:
             self.perform_create(serializer)
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         headers = self.get_success_headers(serializer.data)
-        return Response(serializer.data, status=status.HTTP_201_CREATED,
-                        headers=headers)
+        return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
 
     def perform_create(self, serializer):
         expense = create_direct_expense(

@@ -13,8 +13,8 @@ base64 — يُولَّد بـ `Fernet.generate_key()`). وإن لم يُضبط�
 القيم القديمة غير المشفرة (بلا بادئة) تُقرأ كما هي وتُشفَّر عند أول
 حفظ تالٍ — فلا حاجة لهجرة بيانات، والبيانات القديمة لا تنكسر.
 """
+
 import base64
-import hashlib
 import logging
 
 from django.conf import settings
@@ -36,15 +36,15 @@ def _fernet():
         return Fernet(raw.encode())
     # بديل التطوير فقط: اشتقاق حتمي من SECRET_KEY.
     logger.warning(
-        "FIELD_ENCRYPTION_KEY غير مضبوط — يُستخدم مفتاح مشتق من "
-        "SECRET_KEY (للتطوير فقط؛ اضبط المتغير في الإنتاج)."
+        "FIELD_ENCRYPTION_KEY غير مضبوط — يُستخدم مفتاح مشتق من SECRET_KEY (للتطوير فقط؛ اضبط المتغير في الإنتاج)."
     )
     kdf = PBKDF2HMAC(
-        algorithm=hashes.SHA256(), length=32,
-        salt=b"erp-v3-field-encryption", iterations=200_000,
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=b"erp-v3-field-encryption",
+        iterations=200_000,
     )
-    key = base64.urlsafe_b64encode(
-        kdf.derive(settings.SECRET_KEY.encode()))
+    key = base64.urlsafe_b64encode(kdf.derive(settings.SECRET_KEY.encode()))
     return Fernet(key)
 
 
@@ -62,7 +62,7 @@ def decrypt_value(stored: str) -> str:
     if not stored.startswith(_PREFIX):
         return stored  # قيمة قديمة قبل التشفير.
     try:
-        return _fernet().decrypt(stored[len(_PREFIX):].encode()).decode()
+        return _fernet().decrypt(stored[len(_PREFIX) :].encode()).decode()
     except Exception:
         # مفتاح مختلف أو قيمة تالفة: لا نكسر القراءة، نرجع المخزّن.
         logger.exception("تعذّر فك تشفير قيمة مخزنة")

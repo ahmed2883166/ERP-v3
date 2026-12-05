@@ -1,4 +1,5 @@
 """واجهات النواة: المصادقة، الإعداد الأولي، وCRUD الشركات والفروع."""
+
 from django.db import transaction
 from rest_framework import status, viewsets
 from rest_framework.authtoken.models import Token
@@ -70,10 +71,7 @@ class SetupView(APIView):
                     {"detail": "لديك شركة بالفعل — لا يمكن إنشاء شركة ثانية من هنا."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            if not (
-                existing_admin.is_superuser
-                or existing_admin.role == User.Role.ADMIN
-            ):
+            if not (existing_admin.is_superuser or existing_admin.role == User.Role.ADMIN):
                 return Response(
                     {"detail": "حسابك الحالي ليس مدير شركة."},
                     status=status.HTTP_400_BAD_REQUEST,
@@ -173,9 +171,11 @@ class CompanyViewSet(viewsets.ModelViewSet):
     queryset = Company.objects.all()
     serializer_class = CompanySerializer
     permission_map = {
-        "list": ("core", "view"), "retrieve": ("core", "view"),
+        "list": ("core", "view"),
+        "retrieve": ("core", "view"),
         "create": ("core", "manage"),
-        "update": ("core", "manage"), "partial_update": ("core", "manage"),
+        "update": ("core", "manage"),
+        "partial_update": ("core", "manage"),
         "destroy": ("core", "manage"),
     }
 
@@ -192,9 +192,11 @@ class BranchViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Branch.objects.select_related("company")
     serializer_class = BranchSerializer
     permission_map = {
-        "list": ("core", "view"), "retrieve": ("core", "view"),
+        "list": ("core", "view"),
+        "retrieve": ("core", "view"),
         "create": ("core", "create"),
-        "update": ("core", "edit"), "partial_update": ("core", "edit"),
+        "update": ("core", "edit"),
+        "partial_update": ("core", "edit"),
         "destroy": ("core", "delete"),
     }
 
@@ -202,16 +204,53 @@ class BranchViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 class UserViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = User.objects.select_related("company", "branch")
     permission_map = {
-        "list": ("core", "view"), "retrieve": ("core", "view"),
+        "list": ("core", "view"),
+        "retrieve": ("core", "view"),
         "create": ("core", "manage"),
-        "update": ("core", "manage"), "partial_update": ("core", "manage"),
+        "update": ("core", "manage"),
+        "partial_update": ("core", "manage"),
         "destroy": ("core", "manage"),
+        "set_branch": ("core", "view"),
+        "reset_password": ("core", "manage"),
     }
 
     def get_serializer_class(self):
         if self.action == "create":
             return UserCreateSerializer
         return UserSerializer
+
+    @action(detail=False, methods=["post"], url_path="set-branch")
+    def set_branch(self, request):
+        """تعيين الفرع الافتراضي للمستخدم الحالي (يستخدمه مبدّل الفروع)."""
+        branch_id = request.data.get("branch")
+        if branch_id in (None, "", "all", 0, "0"):
+            request.user.branch = None
+            request.user.save(update_fields=["branch"])
+            return Response({"branch": None})
+        company = request.user.company
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        branch = company.branches.filter(pk=branch_id).first()
+        if branch is None:
+            return Response({"detail": "الفرع غير موجود في شركتك."}, status=status.HTTP_400_BAD_REQUEST)
+        request.user.branch = branch
+        request.user.save(update_fields=["branch"])
+        return Response({"branch": branch.pk, "branch_name": branch.name})
+
+    @action(detail=True, methods=["post"], url_path="reset-password")
+    def reset_password(self, request, pk=None):
+        """إعادة تعيين كلمة مرور مستخدم (المدير فقط): يضع كلمة مرور
+        مؤقتة يرسلها المدير للمستخدم خارج النظام."""
+        user = self.get_object()
+        password = (request.data.get("password") or "").strip()
+        if len(password) < 6:
+            return Response(
+                {"detail": "كلمة المرور المؤقتة 6 أحرف فأكثر."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        user.set_password(password)
+        user.save(update_fields=["password"])
+        return Response({"detail": f"تم تعيين كلمة مرور مؤقتة للمستخدم {user.username}."})
 
 
 class CurrencyViewSet(viewsets.ReadOnlyModelViewSet):
@@ -224,9 +263,11 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = FiscalYear.objects.select_related("company", "closing_entry")
     serializer_class = FiscalYearSerializer
     permission_map = {
-        "list": ("accounting", "view"), "retrieve": ("accounting", "view"),
+        "list": ("accounting", "view"),
+        "retrieve": ("accounting", "view"),
         "create": ("accounting", "create"),
-        "update": ("accounting", "edit"), "partial_update": ("accounting", "edit"),
+        "update": ("accounting", "edit"),
+        "partial_update": ("accounting", "edit"),
         "destroy": ("accounting", "delete"),
         # الإقفال وإعادة الفتح من صلاحية الإدارة (ترحيل محاسبي) — ليس
         # المدير المالي وحده، وليس المحاسب العادي بلا صلاحية ترحيل.
@@ -258,17 +299,18 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
         fy = self.get_object()
         try:
-            fy, entry = close_fiscal_year(
-                self.get_company(), fy, user=request.user)
+            fy, entry = close_fiscal_year(self.get_company(), fy, user=request.user)
         except ValueError as exc:
             return Response(
-                {"detail": str(exc),
-                 "blockers": pre_close_check(self.get_company(), fy)},
-                status=status.HTTP_400_BAD_REQUEST)
-        return Response({
-            **FiscalYearSerializer(fy).data,
-            "closing_entry_number": entry.number if entry else None,
-        })
+                {"detail": str(exc), "blockers": pre_close_check(self.get_company(), fy)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(
+            {
+                **FiscalYearSerializer(fy).data,
+                "closing_entry_number": entry.number if entry else None,
+            }
+        )
 
     @action(detail=True, methods=["post"])
     def reopen(self, request, pk=None):
@@ -277,8 +319,7 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
         fy = self.get_object()
         try:
-            fy = reopen_fiscal_year(
-                self.get_company(), fy, user=request.user)
+            fy = reopen_fiscal_year(self.get_company(), fy, user=request.user)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(FiscalYearSerializer(fy).data)

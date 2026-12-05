@@ -4,15 +4,14 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('contracting', '0003_contract_retention_rate_progressbilling_created_at_and_more'),
+        ("contracting", "0003_contract_retention_rate_progressbilling_created_at_and_more"),
     ]
 
     operations = [
         migrations.AlterField(
-            model_name='progressbilling',
-            name='created_at',
-            field=models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء'),
+            model_name="progressbilling",
+            name="created_at",
+            field=models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء"),
         ),
     ]

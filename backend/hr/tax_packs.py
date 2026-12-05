@@ -12,6 +12,9 @@
 غير سعودي: صاحب العمل 2% أخطار مهنية فقط، والموظف صفر).
 الزكاة شأن تجاري وليست من المرتبات.
 """
+
+from decimal import Decimal
+
 from django.core.exceptions import ValidationError
 
 COUNTRY_PACKS = {
@@ -23,8 +26,10 @@ COUNTRY_PACKS = {
         "tax_table_name_ar": "ضريبة الدخل — قانون 7 لسنة 2024",
         "tax_law_reference": "قانون 7 لسنة 2024",
         "insurance": {
-            "min_base": "2700", "max_base": "16700",
-            "employee_rate": "11", "employer_rate": "18.75",
+            "min_base": "2700",
+            "max_base": "16700",
+            "employee_rate": "11",
+            "employer_rate": "18.75",
         },
     },
     "SA": {
@@ -36,32 +41,81 @@ COUNTRY_PACKS = {
         "tax_law_reference": "لا ضريبة دخل على الرواتب — GOSI",
         # سعودي (النظام القائم): معاش 9% + أخطار 2% (صاحب عمل) + ساند 0.75%.
         "insurance": {
-            "min_base": "1500", "max_base": "45000",
-            "employee_rate": "9.75", "employer_rate": "11.75",
+            "min_base": "1500",
+            "max_base": "45000",
+            "employee_rate": "9.75",
+            "employer_rate": "11.75",
         },
         # غير سعودي: أخطار مهنية 2% من صاحب العمل فقط.
         "insurance_expat": {
-            "min_base": "400", "max_base": "45000",
-            "employee_rate": "0", "employer_rate": "2",
+            "min_base": "400",
+            "max_base": "45000",
+            "employee_rate": "0",
+            "employer_rate": "2",
         },
     },
 }
+
+
+# شريحة المعاش المتصاعدة (النظام الجديد لـ GOSI — أول تسجيل في 3 يوليو
+# 2024 أو بعده، مرسوم ملكي م/273): ترتفع 0.5% لكل طرف في كل يوليو من
+# 9% حتى 11% في 2028. النظام القديم (تسجيل قبل 3 يوليو 2024) ثابت 9%.
+# الموظف: معاش + ساند 0.75%. صاحب العمل: معاش + أخطار 2% + ساند 0.75%.
+GOSI_PENSION_STEPS = [
+    ("2024-07-03", "9"),  # أول سنة: 18% إجمالي.
+    ("2025-07-01", "9.5"),  # 19% إجمالي.
+    ("2026-07-01", "10"),  # 20% إجمالي.
+    ("2027-07-01", "10.5"),  # 21% إجمالي.
+    ("2028-07-01", "11"),  # 22% إجمالي — النهاية.
+]
+
+GOSI_OLD_PENSION_RATE = "9"
 
 
 def get_tax_pack(country):
     """حزمة البلد — ترفض بصوت عالٍ إن لم توجد حزمة لهذا البلد."""
     pack = COUNTRY_PACKS.get(country)
     if pack is None:
-        raise ValidationError(
-            f"لا توجد حزمة ضرائب وتأمينات للبلد ({country})؛ "
-            "أضف حزمة البلد قبل احتساب أي مرتبات."
-        )
+        raise ValidationError(f"لا توجد حزمة ضرائب وتأمينات للبلد ({country})؛ أضف حزمة البلد قبل احتساب أي مرتبات.")
     return pack
 
 
-def pack_insurance_config(country, is_saudi_national=True):
-    """إعدادات التأمينات الافتراضية للبلد (من الحزمة)."""
+def gosi_pension_rate(on_date, is_new_law: bool) -> str:
+    """نسبة معاش GOSI السارية في تاريخ ما.
+
+    النظام القديم: 9% ثابتة. النظام الجديد: الشريحة السارية في التاريخ
+    (9.5% من يوليو 2025، 10% من يوليو 2026، 10.5% من يوليو 2027،
+    11% من يوليو 2028). قبل يوليو 2024: 9%.
+    """
+    import datetime
+
+    if not is_new_law:
+        return GOSI_OLD_PENSION_RATE
+    if isinstance(on_date, str):
+        on_date = datetime.date.fromisoformat(on_date)
+    rate = GOSI_OLD_PENSION_RATE
+    for valid_from, step_rate in GOSI_PENSION_STEPS:
+        if on_date >= datetime.date.fromisoformat(valid_from):
+            rate = step_rate
+    return rate
+
+
+def pack_insurance_config(country, is_saudi_national=True, on_date=None, is_new_law=False):
+    """إعدادات التأمينات الافتراضية للبلد (من الحزمة).
+
+    للسعودية: يراعي تاريخ الدورة (on_date) ونظام الموظف (قديم/جديد)
+    في شريحة المعاش المتصاعدة؛ بلا تاريخ يُحسب على اليوم.
+    """
+    import datetime
+
     pack = get_tax_pack(country)
     if country == "SA" and not is_saudi_national:
         return dict(pack["insurance_expat"])
+    if country == "SA" and is_saudi_national:
+        on_date = on_date or datetime.date.today()
+        pension = gosi_pension_rate(on_date, is_new_law)
+        config = dict(pack["insurance"])
+        config["employee_rate"] = str(Decimal(pension) + Decimal("0.75"))  # معاش + ساند
+        config["employer_rate"] = str(Decimal(pension) + Decimal("2") + Decimal("0.75"))  # معاش + أخطار + ساند
+        return config
     return dict(pack["insurance"])

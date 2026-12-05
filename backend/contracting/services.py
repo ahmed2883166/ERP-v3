@@ -4,6 +4,7 @@
 كل صرف يُرفض عند عدم كفاية الرصيد؛ كل مستند يتحقق من الفترة المفتوحة
 عبر post_journal نفسه.
 """
+
 from decimal import Decimal
 
 from django.db import transaction
@@ -16,8 +17,14 @@ from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
 from .models import (
-    BillingCollection, BillingLine, Contract, DirectExpense, MaterialIssue,
-    ProgressBilling, RetentionRelease, SubcontractorContract,
+    BillingCollection,
+    BillingLine,
+    Contract,
+    DirectExpense,
+    MaterialIssue,
+    ProgressBilling,
+    RetentionRelease,
+    SubcontractorContract,
     SubcontractorPayment,
 )
 
@@ -61,22 +68,33 @@ def _money(value) -> Decimal:
 # عقود مقاولي الباطن ومدفوعاتهم
 # ---------------------------------------------------------------------------
 
+
 def subcontractor_outstanding(company, contract: SubcontractorContract) -> Decimal:
     """المستحق لعقد مقاول باطن = قيمة العقد − المعتمَد في المدفوعات المرحّلة."""
     paid = SubcontractorPayment.objects.filter(
-        contract=contract, status=SubcontractorPayment.Status.POSTED,
+        contract=contract,
+        status=SubcontractorPayment.Status.POSTED,
     ).aggregate(
-        cash=Sum("amount"), held=Sum("retention_held"),
+        cash=Sum("amount"),
+        held=Sum("retention_held"),
     )
     certified = (paid["cash"] or Decimal("0")) + (paid["held"] or Decimal("0"))
     return _money(contract.amount - certified)
 
 
 @transaction.atomic
-def create_subcontractor_payment(*, company, branch, contract,
-                                 treasury_account, payment_date, amount,
-                                 retention_held=Decimal("0"), notes="",
-                                 user=None) -> SubcontractorPayment:
+def create_subcontractor_payment(
+    *,
+    company,
+    branch,
+    contract,
+    treasury_account,
+    payment_date,
+    amount,
+    retention_held=Decimal("0"),
+    notes="",
+    user=None,
+) -> SubcontractorPayment:
     """دفعة لمقاول باطن عبر الخزينة — مرفوضة عند تجاوز المستحق أو عدم كفاية
     الرصيد. القيد: مدين تكاليف المشاريع (6300) بالمعتمَد / دائن الخزينة
     بالنقدي + دائن محجوز ضمان مقاولي الباطن (2300) بالمحجوز. لا يُستخدم
@@ -93,12 +111,13 @@ def create_subcontractor_payment(*, company, branch, contract,
     certified = amount + retention_held
     outstanding = subcontractor_outstanding(company, contract)
     if certified > outstanding:
-        raise ValueError(
-            f"المبلغ المعتمَد ({certified}) يتجاوز المستحق للعقد ({outstanding})."
-        )
+        raise ValueError(f"المبلغ المعتمَد ({certified}) يتجاوز المستحق للعقد ({outstanding}).")
     txn = post_treasury_transaction(
-        company=company, treasury_account=treasury_account,
-        kind="PAYMENT", amount=amount, transaction_date=payment_date,
+        company=company,
+        treasury_account=treasury_account,
+        kind="PAYMENT",
+        amount=amount,
+        transaction_date=payment_date,
         counterpart_account=get_or_create_account(company, "6300"),
         description=f"دفعة لمقاول الباطن {contract.subcontractor.name} — عقد {contract.number}",
         created_by=user,
@@ -106,23 +125,28 @@ def create_subcontractor_payment(*, company, branch, contract,
     if retention_held > 0:
         accounts = _accounts(company)
         post_journal(
-            company=company, entry_date=payment_date,
+            company=company,
+            entry_date=payment_date,
             description=f"محجوز ضمان من دفعة مقاول الباطن — عقد {contract.number}",
             lines=[
-                {"account": accounts["project_cost"], "debit": retention_held,
-                 "credit": Decimal("0")},
-                {"account": accounts["retention_payable"], "debit": Decimal("0"),
-                 "credit": retention_held},
+                {"account": accounts["project_cost"], "debit": retention_held, "credit": Decimal("0")},
+                {"account": accounts["retention_payable"], "debit": Decimal("0"), "credit": retention_held},
             ],
             source_type="subcontractor_payment_retention",
             created_by=user,
         )
     payment = SubcontractorPayment.objects.create(
-        company=company, branch=branch, contract=contract,
-        treasury_account=treasury_account, treasury_transaction=txn,
+        company=company,
+        branch=branch,
+        contract=contract,
+        treasury_account=treasury_account,
+        treasury_transaction=txn,
         number=_next_number(company, "subcontractor_payment_counter", "SCP"),
-        payment_date=payment_date, amount=amount,
-        retention_held=retention_held, notes=notes, created_by=user,
+        payment_date=payment_date,
+        amount=amount,
+        retention_held=retention_held,
+        notes=notes,
+        created_by=user,
     )
     return payment
 
@@ -131,9 +155,15 @@ def create_subcontractor_payment(*, company, branch, contract,
 def reverse_subcontractor_payment(payment_id, actor=None) -> SubcontractorPayment:
     """عكس دفعة مقاول باطن: حركة خزينة عكسية (قبض) + عكس قيد المحجوز
     إن وُجد — بلا حذف."""
-    payment = SubcontractorPayment.objects.select_for_update().select_related(
-        "company", "contract", "treasury_account",
-    ).get(pk=payment_id)
+    payment = (
+        SubcontractorPayment.objects.select_for_update()
+        .select_related(
+            "company",
+            "contract",
+            "treasury_account",
+        )
+        .get(pk=payment_id)
+    )
     if payment.status != SubcontractorPayment.Status.POSTED:
         raise ValueError("لا يوجد دفعة مرحّلة لعكسها.")
     txn = payment.treasury_transaction
@@ -152,13 +182,12 @@ def reverse_subcontractor_payment(payment_id, actor=None) -> SubcontractorPaymen
     if payment.retention_held > 0:
         accounts = _accounts(payment.company)
         post_journal(
-            company=payment.company, entry_date=timezone.now().date(),
+            company=payment.company,
+            entry_date=timezone.now().date(),
             description=f"عكس محجوز ضمان دفعة مقاول الباطن {payment.number}",
             lines=[
-                {"account": accounts["retention_payable"],
-                 "debit": payment.retention_held, "credit": Decimal("0")},
-                {"account": accounts["project_cost"], "debit": Decimal("0"),
-                 "credit": payment.retention_held},
+                {"account": accounts["retention_payable"], "debit": payment.retention_held, "credit": Decimal("0")},
+                {"account": accounts["project_cost"], "debit": Decimal("0"), "credit": payment.retention_held},
             ],
             source_type="subcontractor_payment_retention_reversal",
             created_by=actor,
@@ -173,24 +202,25 @@ def reverse_subcontractor_payment(payment_id, actor=None) -> SubcontractorPaymen
 # المستخلصات
 # ---------------------------------------------------------------------------
 
+
 def billing_gross(billing: ProgressBilling) -> Decimal:
     """إجمالي المستخلص من سطوره."""
-    total = sum(
-        (line.amount for line in billing.lines.all()), Decimal("0")
-    )
+    total = sum((line.amount for line in billing.lines.all()), Decimal("0"))
     return _money(total)
 
 
 def billing_collected(billing: ProgressBilling) -> Decimal:
     total = BillingCollection.objects.filter(
-        billing=billing, status=BillingCollection.Status.POSTED,
+        billing=billing,
+        status=BillingCollection.Status.POSTED,
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
     return _money(total)
 
 
 def retention_released(billing: ProgressBilling) -> Decimal:
     total = RetentionRelease.objects.filter(
-        billing=billing, status=RetentionRelease.Status.POSTED,
+        billing=billing,
+        status=RetentionRelease.Status.POSTED,
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
     return _money(total)
 
@@ -214,9 +244,7 @@ def _executed_qty_other(billing: ProgressBilling, boq_item) -> Decimal:
         boq_item=boq_item,
         billing__project=billing.project,
         billing__status__in=BILLING_FINAL_STATUSES,
-    ).exclude(billing=billing).aggregate(
-        total=Sum("executed_quantity")
-    )["total"] or Decimal("0")
+    ).exclude(billing=billing).aggregate(total=Sum("executed_quantity"))["total"] or Decimal("0")
     return total
 
 
@@ -236,12 +264,18 @@ def submit_billing(billing_id, actor=None) -> ProgressBilling:
 def approve_billing(billing_id, actor=None) -> ProgressBilling:
     """اعتماد مستخلص وترحيل قيده: مدين 1100 بالصافي + مدين 1310 بالمحجوز /
     دائن 4300 بالإجمالي. يرفض تجاوز كمية المقايسة في أي بند."""
-    billing = ProgressBilling.objects.select_for_update(
-        of=("self",)).select_related(
-        "company", "project", "contract",
-    ).get(pk=billing_id)
+    billing = (
+        ProgressBilling.objects.select_for_update(of=("self",))
+        .select_related(
+            "company",
+            "project",
+            "contract",
+        )
+        .get(pk=billing_id)
+    )
     if billing.status not in (
-        ProgressBilling.Status.DRAFT, ProgressBilling.Status.SUBMITTED,
+        ProgressBilling.Status.DRAFT,
+        ProgressBilling.Status.SUBMITTED,
     ):
         raise ValueError("لا يمكن اعتماد مستخلص في هذه الحالة.")
     lines = list(billing.lines.select_related("boq_item"))
@@ -271,11 +305,11 @@ def approve_billing(billing_id, actor=None) -> ProgressBilling:
         description=f"مستخلص {billing.number} — مشروع {billing.project.name}",
         lines=[
             {"account": accounts["receivable"], "debit": net, "credit": Decimal("0")},
-            {"account": accounts["retention_receivable"], "debit": retention,
-             "credit": Decimal("0")},
+            {"account": accounts["retention_receivable"], "debit": retention, "credit": Decimal("0")},
             {"account": accounts["revenue"], "debit": Decimal("0"), "credit": gross},
         ],
-        source_type="progress_billing", source_id=billing.pk,
+        source_type="progress_billing",
+        source_id=billing.pk,
         created_by=actor,
     )
     billing.amount = gross
@@ -283,9 +317,15 @@ def approve_billing(billing_id, actor=None) -> ProgressBilling:
     billing.net_amount = net
     billing.journal_entry = entry
     billing.status = ProgressBilling.Status.APPROVED
-    billing.save(update_fields=(
-        "amount", "retention_amount", "net_amount", "journal_entry", "status",
-    ))
+    billing.save(
+        update_fields=(
+            "amount",
+            "retention_amount",
+            "net_amount",
+            "journal_entry",
+            "status",
+        )
+    )
     return billing
 
 
@@ -308,33 +348,41 @@ def reverse_billing(billing_id, actor=None) -> ProgressBilling:
 
 
 @transaction.atomic
-def collect_billing(*, company, branch, billing, treasury_account,
-                    collection_date, amount, notes="", user=None) -> BillingCollection:
+def collect_billing(
+    *, company, branch, billing, treasury_account, collection_date, amount, notes="", user=None
+) -> BillingCollection:
     """تحصيل من مستخلص عبر الخزينة — مرفوض عند تجاوز المستحق."""
     amount = _money(amount)
     if billing.status not in (
-        ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID,
+        ProgressBilling.Status.APPROVED,
+        ProgressBilling.Status.PAID,
     ):
         raise ValueError("لا يمكن التحصيل من مستخلص غير معتمَد.")
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
     outstanding = billing_outstanding(billing)
     if amount > outstanding:
-        raise ValueError(
-            f"المبلغ ({amount}) يتجاوز المستحق على المستخلص ({outstanding})."
-        )
+        raise ValueError(f"المبلغ ({amount}) يتجاوز المستحق على المستخلص ({outstanding}).")
     txn = post_treasury_transaction(
-        company=company, treasury_account=treasury_account,
-        kind="RECEIPT", amount=amount, transaction_date=collection_date,
+        company=company,
+        treasury_account=treasury_account,
+        kind="RECEIPT",
+        amount=amount,
+        transaction_date=collection_date,
         description=f"تحصيل مستخلص {billing.number}",
         counterpart_account=get_or_create_account(company, "1100"),
         created_by=user,
     )
     collection = BillingCollection.objects.create(
-        company=company, branch=branch, billing=billing,
-        treasury_account=treasury_account, treasury_transaction=txn,
+        company=company,
+        branch=branch,
+        billing=billing,
+        treasury_account=treasury_account,
+        treasury_transaction=txn,
         number=_next_number(company, "billing_collection_counter", "BCOLL"),
-        collection_date=collection_date, amount=amount, notes=notes,
+        collection_date=collection_date,
+        amount=amount,
+        notes=notes,
         created_by=user,
     )
     if billing_outstanding(billing) <= 0:
@@ -347,9 +395,15 @@ def collect_billing(*, company, branch, billing, treasury_account,
 def reverse_collection(collection_id, actor=None) -> BillingCollection:
     """عكس تحصيل مستخلص: حركة خزينة عكسية (صرف) — مرفوضة عند عدم كفاية
     رصيد الخزينة."""
-    collection = BillingCollection.objects.select_for_update().select_related(
-        "company", "billing", "treasury_account",
-    ).get(pk=collection_id)
+    collection = (
+        BillingCollection.objects.select_for_update()
+        .select_related(
+            "company",
+            "billing",
+            "treasury_account",
+        )
+        .get(pk=collection_id)
+    )
     if collection.status != BillingCollection.Status.POSTED:
         raise ValueError("لا يوجد تحصيل مرحّل لعكسه.")
     txn = collection.treasury_transaction
@@ -369,8 +423,7 @@ def reverse_collection(collection_id, actor=None) -> BillingCollection:
     collection.status = BillingCollection.Status.REVERSED
     collection.save(update_fields=("reversal_transaction", "status"))
     billing = collection.billing
-    if billing.status == ProgressBilling.Status.PAID and \
-            billing_outstanding(billing) > 0:
+    if billing.status == ProgressBilling.Status.PAID and billing_outstanding(billing) > 0:
         billing.status = ProgressBilling.Status.APPROVED
         billing.save(update_fields=("status",))
     return collection
@@ -380,41 +433,45 @@ def reverse_collection(collection_id, actor=None) -> BillingCollection:
 def release_retention(billing_id, amount, release_date=None, actor=None) -> RetentionRelease:
     """إفراج عن محجوز ضمان مستخلص عند التسليم: مدين 1100 / دائن 1310."""
     amount = _money(amount)
-    billing = ProgressBilling.objects.select_for_update().select_related(
-        "company",
-    ).get(pk=billing_id)
+    billing = (
+        ProgressBilling.objects.select_for_update()
+        .select_related(
+            "company",
+        )
+        .get(pk=billing_id)
+    )
     if billing.status not in (
-        ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID,
+        ProgressBilling.Status.APPROVED,
+        ProgressBilling.Status.PAID,
     ):
         raise ValueError("لا يمكن الإفراج عن محجوز مستخلص غير معتمَد.")
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
     remaining = retention_remaining(billing)
     if amount > remaining:
-        raise ValueError(
-            f"المبلغ ({amount}) يتجاوز المحجوز المتبقي ({remaining})."
-        )
+        raise ValueError(f"المبلغ ({amount}) يتجاوز المحجوز المتبقي ({remaining}).")
     accounts = _accounts(billing.company)
     entry = post_journal(
         company=billing.company,
         entry_date=release_date or timezone.now().date(),
         description=f"إفراج عن محجوز ضمان مستخلص {billing.number}",
         lines=[
-            {"account": accounts["receivable"], "debit": amount,
-             "credit": Decimal("0")},
-            {"account": accounts["retention_receivable"], "debit": Decimal("0"),
-             "credit": amount},
+            {"account": accounts["receivable"], "debit": amount, "credit": Decimal("0")},
+            {"account": accounts["retention_receivable"], "debit": Decimal("0"), "credit": amount},
         ],
-        source_type="retention_release", source_id=billing.pk,
+        source_type="retention_release",
+        source_id=billing.pk,
         created_by=actor,
     )
     release = RetentionRelease.objects.create(
-        company=billing.company, billing=billing,
+        company=billing.company,
+        billing=billing,
         release_date=release_date or timezone.now().date(),
-        amount=amount, journal_entry=entry, created_by=actor,
+        amount=amount,
+        journal_entry=entry,
+        created_by=actor,
     )
-    if billing.status == ProgressBilling.Status.PAID and \
-            billing_outstanding(billing) > 0:
+    if billing.status == ProgressBilling.Status.PAID and billing_outstanding(billing) > 0:
         billing.status = ProgressBilling.Status.APPROVED
         billing.save(update_fields=("status",))
     return release
@@ -423,19 +480,20 @@ def release_retention(billing_id, amount, release_date=None, actor=None) -> Rete
 @transaction.atomic
 def reverse_retention_release(release_id, actor=None) -> RetentionRelease:
     """عكس إفراج محجوز — مرفوض إن كان المبلغ المُفرَج عنه قد حُصِّل بالفعل."""
-    release = RetentionRelease.objects.select_for_update().select_related(
-        "company", "billing",
-    ).get(pk=release_id)
+    release = (
+        RetentionRelease.objects.select_for_update()
+        .select_related(
+            "company",
+            "billing",
+        )
+        .get(pk=release_id)
+    )
     if release.status != RetentionRelease.Status.POSTED:
         raise ValueError("لا يوجد إفراج مرحّل لعكسه.")
     billing = release.billing
-    new_collectible = _money(
-        billing.net_amount + retention_released(billing) - release.amount
-    )
+    new_collectible = _money(billing.net_amount + retention_released(billing) - release.amount)
     if billing_collected(billing) > new_collectible:
-        raise ValueError(
-            "المبلغ المُفرَج عنه حُصِّل بالفعل — اعكس التحصيل أولًا."
-        )
+        raise ValueError("المبلغ المُفرَج عنه حُصِّل بالفعل — اعكس التحصيل أولًا.")
     if release.journal_entry is None:
         raise ValueError("الإفراج بلا قيد مرحّل.")
     reverse_journal(release.journal_entry, created_by=actor)
@@ -448,37 +506,49 @@ def reverse_retention_release(release_id, actor=None) -> RetentionRelease:
 # صرف مواد ومصروفات مباشرة
 # ---------------------------------------------------------------------------
 
+
 @transaction.atomic
 def post_material_issue(issue_id, actor=None) -> MaterialIssue:
     """ترحيل صرفية مواد: صرف من المخزون بتكلفة محرك الجرد + قيد
     مدين 6300 / دائن 1200."""
-    issue = MaterialIssue.objects.select_for_update().select_related(
-        "company", "branch", "project", "product",
-    ).get(pk=issue_id)
+    issue = (
+        MaterialIssue.objects.select_for_update()
+        .select_related(
+            "company",
+            "branch",
+            "project",
+            "product",
+        )
+        .get(pk=issue_id)
+    )
     if issue.status != MaterialIssue.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل صرفية ليست مسودة.")
     if issue.quantity <= 0:
         raise ValueError("الكمية يجب أن تكون أكبر من صفر.")
     total_cost = consume_stock(
-        company=issue.company, branch=issue.branch, product=issue.product,
-        quantity=issue.quantity, kind="PROJECT_ISSUE",
-        source_type="material_issue", source_id=issue.pk, created_by=actor,
+        company=issue.company,
+        branch=issue.branch,
+        product=issue.product,
+        quantity=issue.quantity,
+        kind="PROJECT_ISSUE",
+        source_type="material_issue",
+        source_id=issue.pk,
+        created_by=actor,
     )
     accounts = _accounts(issue.company)
     entry = post_journal(
-        company=issue.company, entry_date=issue.issue_date,
+        company=issue.company,
+        entry_date=issue.issue_date,
         description=f"صرف مواد لمشروع {issue.project.name} — {issue.product.name}",
         lines=[
-            {"account": accounts["project_cost"], "debit": total_cost,
-             "credit": Decimal("0")},
-            {"account": accounts["inventory"], "debit": Decimal("0"),
-             "credit": total_cost},
+            {"account": accounts["project_cost"], "debit": total_cost, "credit": Decimal("0")},
+            {"account": accounts["inventory"], "debit": Decimal("0"), "credit": total_cost},
         ],
-        source_type="material_issue", source_id=issue.pk, created_by=actor,
+        source_type="material_issue",
+        source_id=issue.pk,
+        created_by=actor,
     )
-    unit_cost = _money(
-        total_cost / issue.quantity if issue.quantity else Decimal("0")
-    )
+    unit_cost = _money(total_cost / issue.quantity if issue.quantity else Decimal("0"))
     issue.unit_cost = unit_cost
     issue.total_cost = total_cost
     issue.journal_entry = entry
@@ -490,18 +560,30 @@ def post_material_issue(issue_id, actor=None) -> MaterialIssue:
 @transaction.atomic
 def reverse_material_issue(issue_id, actor=None) -> MaterialIssue:
     """عكس صرفية مواد: إعادة الكمية للمخزون بنفس التكلفة + عكس القيد."""
-    issue = MaterialIssue.objects.select_for_update().select_related(
-        "company", "branch", "project", "product",
-    ).get(pk=issue_id)
+    issue = (
+        MaterialIssue.objects.select_for_update()
+        .select_related(
+            "company",
+            "branch",
+            "project",
+            "product",
+        )
+        .get(pk=issue_id)
+    )
     if issue.status != MaterialIssue.Status.POSTED:
         raise ValueError("لا يوجد صرفية مرحّلة لعكسها.")
     if issue.journal_entry is None:
         raise ValueError("الصرفية بلا قيد مرحّل.")
     restore_stock(
-        company=issue.company, branch=issue.branch, product=issue.product,
-        quantity=issue.quantity, unit_cost=issue.unit_cost,
-        kind="PROJECT_ISSUE", source_type="material_issue",
-        source_id=issue.pk, created_by=actor,
+        company=issue.company,
+        branch=issue.branch,
+        product=issue.product,
+        quantity=issue.quantity,
+        unit_cost=issue.unit_cost,
+        kind="PROJECT_ISSUE",
+        source_type="material_issue",
+        source_id=issue.pk,
+        created_by=actor,
     )
     reverse_journal(issue.journal_entry, created_by=actor)
     issue.status = MaterialIssue.Status.REVERSED
@@ -510,27 +592,36 @@ def reverse_material_issue(issue_id, actor=None) -> MaterialIssue:
 
 
 @transaction.atomic
-def create_direct_expense(*, company, branch, project, treasury_account,
-                          description, amount, expense_date, notes="",
-                          user=None) -> DirectExpense:
+def create_direct_expense(
+    *, company, branch, project, treasury_account, description, amount, expense_date, notes="", user=None
+) -> DirectExpense:
     """مصروف مباشر على مشروع: صرف خزينة مقابل تكاليف المشاريع (6300) —
     مرفوض عند عدم كفاية الرصيد."""
     amount = _money(amount)
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
     txn = post_treasury_transaction(
-        company=company, treasury_account=treasury_account,
-        kind="PAYMENT", amount=amount, transaction_date=expense_date,
+        company=company,
+        treasury_account=treasury_account,
+        kind="PAYMENT",
+        amount=amount,
+        transaction_date=expense_date,
         description=f"مصروف مباشر — مشروع {project.name}: {description}",
         counterpart_account=get_or_create_account(company, "6300"),
         created_by=user,
     )
     expense = DirectExpense.objects.create(
-        company=company, branch=branch, project=project,
-        treasury_account=treasury_account, treasury_transaction=txn,
+        company=company,
+        branch=branch,
+        project=project,
+        treasury_account=treasury_account,
+        treasury_transaction=txn,
         number=_next_number(company, "direct_expense_counter", "DEXP"),
-        description=description, amount=amount, expense_date=expense_date,
-        notes=notes, created_by=user,
+        description=description,
+        amount=amount,
+        expense_date=expense_date,
+        notes=notes,
+        created_by=user,
     )
     return expense
 
@@ -538,9 +629,14 @@ def create_direct_expense(*, company, branch, project, treasury_account,
 @transaction.atomic
 def reverse_direct_expense(expense_id, actor=None) -> DirectExpense:
     """عكس مصروف مباشر: حركة خزينة عكسية (قبض) مقابل 6300."""
-    expense = DirectExpense.objects.select_for_update().select_related(
-        "company", "treasury_account",
-    ).get(pk=expense_id)
+    expense = (
+        DirectExpense.objects.select_for_update()
+        .select_related(
+            "company",
+            "treasury_account",
+        )
+        .get(pk=expense_id)
+    )
     if expense.status != DirectExpense.Status.POSTED:
         raise ValueError("لا يوجد مصروف مرحّل لعكسه.")
     txn = expense.treasury_transaction
@@ -566,44 +662,38 @@ def reverse_direct_expense(expense_id, actor=None) -> DirectExpense:
 # تقرير تكلفة المشروع
 # ---------------------------------------------------------------------------
 
+
 def project_cost_report(project) -> dict:
     """تقرير تكلفة مشروع + قائمة دخل المشروع (إيراد المستخلصات مقابل التكاليف)."""
-    company = project.company
     billings = ProgressBilling.objects.filter(
         project=project,
         status__in=(ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID),
     )
     revenue = sum((b.amount for b in billings), Decimal("0"))
     retention_held = sum((b.retention_amount for b in billings), Decimal("0"))
-    retention_rel = sum(
-        (retention_released(b) for b in billings), Decimal("0")
-    )
+    retention_rel = sum((retention_released(b) for b in billings), Decimal("0"))
     collectible = sum((billing_collectible(b) for b in billings), Decimal("0"))
     collected = sum((billing_collected(b) for b in billings), Decimal("0"))
     materials = MaterialIssue.objects.filter(
-        project=project, status=MaterialIssue.Status.POSTED,
+        project=project,
+        status=MaterialIssue.Status.POSTED,
     ).aggregate(total=Sum("total_cost"))["total"] or Decimal("0")
     direct = DirectExpense.objects.filter(
-        project=project, status=DirectExpense.Status.POSTED,
+        project=project,
+        status=DirectExpense.Status.POSTED,
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
     sub_payments = SubcontractorPayment.objects.filter(
-        contract__project=project, status=SubcontractorPayment.Status.POSTED,
+        contract__project=project,
+        status=SubcontractorPayment.Status.POSTED,
     ).aggregate(cash=Sum("amount"), held=Sum("retention_held"))
-    subcontractor = (sub_payments["cash"] or Decimal("0")) + (
-        sub_payments["held"] or Decimal("0")
-    )
+    subcontractor = (sub_payments["cash"] or Decimal("0")) + (sub_payments["held"] or Decimal("0"))
     total_cost = _money(materials + direct + subcontractor)
     gross_profit = _money(revenue - total_cost)
-    margin = _money(
-        gross_profit * Decimal("100") / revenue if revenue > 0 else Decimal("0")
-    )
-    contract_value = project.contracts.filter(
-        status__in=(Contract.Status.ACTIVE, Contract.Status.COMPLETED)
-    ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
-    billed_pct = _money(
-        revenue * Decimal("100") / contract_value if contract_value > 0
-        else Decimal("0")
-    )
+    margin = _money(gross_profit * Decimal("100") / revenue if revenue > 0 else Decimal("0"))
+    contract_value = project.contracts.filter(status__in=(Contract.Status.ACTIVE, Contract.Status.COMPLETED)).aggregate(
+        total=Sum("amount")
+    )["total"] or Decimal("0")
+    billed_pct = _money(revenue * Decimal("100") / contract_value if contract_value > 0 else Decimal("0"))
     return {
         "project_id": project.pk,
         "project_name": project.name,

@@ -1,4 +1,5 @@
 """نماذج النواة: الشركة والفرع والمستخدم والسنة المالية والفترات."""
+
 from django.contrib.auth.models import AbstractUser
 from django.db import models
 
@@ -38,19 +39,22 @@ class Company(models.Model):
     phone = models.CharField("الهاتف", max_length=32, blank=True)
     email = models.EmailField("البريد الإلكتروني", blank=True)
     address = models.TextField("العنوان", blank=True)
-    currency = models.ForeignKey(
-        Currency, on_delete=models.PROTECT, verbose_name="العملة", related_name="companies"
-    )
+    currency = models.ForeignKey(Currency, on_delete=models.PROTECT, verbose_name="العملة", related_name="companies")
     # بلد الشركة — يحدد حزمة الضرائب والتأمينات التي يستخدمها محرك المرتبات.
     country = models.CharField(
-        "البلد", max_length=2, choices=Country.choices, default=Country.EGYPT,
+        "البلد",
+        max_length=2,
+        choices=Country.choices,
+        default=Country.EGYPT,
     )
     # رموز الأنشطة المختارة: ["retail", "services", ...]
     activities = models.JSONField("الأنشطة", default=list, blank=True)
     # طريقة تقييم المخزون الافتراضية (جرد مستمر) — يمكن تجاوزها لكل منتج.
     default_cost_method = models.CharField(
-        "طريقة تقييم المخزون الافتراضية", max_length=8,
-        choices=CostMethod.choices, default=CostMethod.FIFO,
+        "طريقة تقييم المخزون الافتراضية",
+        max_length=8,
+        choices=CostMethod.choices,
+        default=CostMethod.FIFO,
     )
     # عدّادات الترقيم التلقائي (تُزاد داخل معاملة ذرية)
     journal_counter = models.PositiveIntegerField("عدّاد القيود", default=0)
@@ -66,30 +70,18 @@ class Company(models.Model):
     adjustment_counter = models.PositiveIntegerField("عدّاد تسويات المخزون", default=0)
     receipt_counter = models.PositiveIntegerField("عدّاد إيصالات العملاء", default=0)
     billing_counter = models.PositiveIntegerField("عدّاد المستخلصات", default=0)
-    subcontractor_contract_counter = models.PositiveIntegerField(
-        "عدّاد عقود مقاولي الباطن", default=0)
-    subcontractor_payment_counter = models.PositiveIntegerField(
-        "عدّاد مدفوعات مقاولي الباطن", default=0)
-    material_issue_counter = models.PositiveIntegerField(
-        "عدّاد صرفيات مواد المشاريع", default=0)
-    direct_expense_counter = models.PositiveIntegerField(
-        "عدّاد مصروفات المشاريع المباشرة", default=0)
-    billing_collection_counter = models.PositiveIntegerField(
-        "عدّاد تحصيلات المستخلصات", default=0)
-    asset_counter = models.PositiveIntegerField(
-        "عدّاد الأصول الثابتة", default=0)
-    visit_counter = models.PositiveIntegerField(
-        "عدّاد الزيارات الطبية", default=0)
-    medical_invoice_counter = models.PositiveIntegerField(
-        "عدّاد فواتير الزيارات الطبية", default=0)
-    insurance_claim_counter = models.PositiveIntegerField(
-        "عدّاد مطالبات التأمين", default=0)
-    delivery_counter = models.PositiveIntegerField(
-        "عدّاد أذونات التسليم", default=0)
-    count_counter = models.PositiveIntegerField(
-        "عدّاد جلسات الجرد", default=0)
-    rfq_counter = models.PositiveIntegerField(
-        "عدّاد طلبات عروض الأسعار", default=0)
+    subcontractor_contract_counter = models.PositiveIntegerField("عدّاد عقود مقاولي الباطن", default=0)
+    subcontractor_payment_counter = models.PositiveIntegerField("عدّاد مدفوعات مقاولي الباطن", default=0)
+    material_issue_counter = models.PositiveIntegerField("عدّاد صرفيات مواد المشاريع", default=0)
+    direct_expense_counter = models.PositiveIntegerField("عدّاد مصروفات المشاريع المباشرة", default=0)
+    billing_collection_counter = models.PositiveIntegerField("عدّاد تحصيلات المستخلصات", default=0)
+    asset_counter = models.PositiveIntegerField("عدّاد الأصول الثابتة", default=0)
+    visit_counter = models.PositiveIntegerField("عدّاد الزيارات الطبية", default=0)
+    medical_invoice_counter = models.PositiveIntegerField("عدّاد فواتير الزيارات الطبية", default=0)
+    insurance_claim_counter = models.PositiveIntegerField("عدّاد مطالبات التأمين", default=0)
+    delivery_counter = models.PositiveIntegerField("عدّاد أذونات التسليم", default=0)
+    count_counter = models.PositiveIntegerField("عدّاد جلسات الجرد", default=0)
+    rfq_counter = models.PositiveIntegerField("عدّاد طلبات عروض الأسعار", default=0)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
     class Meta:
@@ -104,9 +96,7 @@ class Company(models.Model):
 class Branch(models.Model):
     """فرع تابع لشركة."""
 
-    company = models.ForeignKey(
-        Company, on_delete=models.CASCADE, verbose_name="الشركة", related_name="branches"
-    )
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, verbose_name="الشركة", related_name="branches")
     name = models.CharField("اسم الفرع", max_length=255)
     address = models.TextField("العنوان", blank=True)
     phone = models.CharField("الهاتف", max_length=32, blank=True)
@@ -131,9 +121,7 @@ class User(AbstractUser):
         SALES = "sales", "مبيعات"
         VIEWER = "viewer", "مشاهدة فقط"
 
-    role = models.CharField(
-        "الدور", max_length=20, choices=Role.choices, default=Role.VIEWER
-    )
+    role = models.CharField("الدور", max_length=20, choices=Role.choices, default=Role.VIEWER)
     company = models.ForeignKey(
         Company,
         on_delete=models.SET_NULL,
@@ -163,17 +151,19 @@ class User(AbstractUser):
 class FiscalYear(models.Model):
     """سنة مالية لشركة."""
 
-    company = models.ForeignKey(
-        Company, on_delete=models.CASCADE, verbose_name="الشركة", related_name="fiscal_years"
-    )
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, verbose_name="الشركة", related_name="fiscal_years")
     name = models.CharField("اسم السنة", max_length=32)
     start_date = models.DateField("تاريخ البداية")
     end_date = models.DateField("تاريخ النهاية")
     is_closed = models.BooleanField("مقفلة", default=False)
     # قيد الإقفال السنوي (يُرحَّل عند الإقفال؛ بلا قيد إن أُغلقت بلا نشاط).
     closing_entry = models.OneToOneField(
-        "accounting.JournalEntry", on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="قيد الإقفال", related_name="closes_fiscal_year",
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="قيد الإقفال",
+        related_name="closes_fiscal_year",
     )
 
     class Meta:

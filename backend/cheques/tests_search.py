@@ -1,4 +1,5 @@
 """اختبارات بحث وفلترة قوائم الشيكات (?search= و ?status= و ?date_from/?date_to=)."""
+
 import datetime
 from decimal import Decimal
 
@@ -21,43 +22,54 @@ class ChequeSearchTests(TestCase):
         self.client.force_authenticate(user=self.user)
         self.qs = f"?company={self.company.pk}"
         self.bank = TreasuryAccount.objects.create(
-            company=self.company, name="بنك الاختبار",
+            company=self.company,
+            name="بنك الاختبار",
             kind=TreasuryAccount.Kind.BANK,
             account=get_account(self.company, "1010"),
             opening_balance=Decimal("10000"),
             current_balance=Decimal("10000"),
         )
-        self.customer = Customer.objects.create(
-            company=self.company, name="عميل أ",
-            opening_balance=Decimal("5000"))
-        self.supplier = Supplier.objects.create(
-            company=self.company, name="مورّد ب",
-            opening_balance=Decimal("0"))
+        self.customer = Customer.objects.create(company=self.company, name="عميل أ", opening_balance=Decimal("5000"))
+        self.supplier = Supplier.objects.create(company=self.company, name="مورّد ب", opening_balance=Decimal("0"))
         self.today = datetime.date.today()
         self.ch1 = create_cheque(
-            company=self.company, kind=Cheque.Kind.RECEIVED,
-            cheque_number="CH-101", bank_name="بنك مصر",
-            amount=Decimal("1000"), issue_date=self.today,
+            company=self.company,
+            kind=Cheque.Kind.RECEIVED,
+            cheque_number="CH-101",
+            bank_name="بنك مصر",
+            amount=Decimal("1000"),
+            issue_date=self.today,
             due_date=self.today + datetime.timedelta(days=10),
-            customer=self.customer, treasury_account=self.bank,
-            created_by=self.user)
+            customer=self.customer,
+            treasury_account=self.bank,
+            created_by=self.user,
+        )
         self.ch2 = create_cheque(
-            company=self.company, kind=Cheque.Kind.ISSUED,
-            cheque_number="CH-202", bank_name="البنك الأهلي",
-            amount=Decimal("2000"), issue_date=self.today,
+            company=self.company,
+            kind=Cheque.Kind.ISSUED,
+            cheque_number="CH-202",
+            bank_name="البنك الأهلي",
+            amount=Decimal("2000"),
+            issue_date=self.today,
             due_date=self.today + datetime.timedelta(days=40),
-            supplier=self.supplier, treasury_account=self.bank,
-            created_by=self.user)
+            supplier=self.supplier,
+            treasury_account=self.bank,
+            created_by=self.user,
+        )
         self.ch3 = create_cheque(
-            company=self.company, kind=Cheque.Kind.RECEIVED,
-            cheque_number="CH-303", bank_name="بنك مصر",
-            amount=Decimal("3000"), issue_date=self.today,
+            company=self.company,
+            kind=Cheque.Kind.RECEIVED,
+            cheque_number="CH-303",
+            bank_name="بنك مصر",
+            amount=Decimal("3000"),
+            issue_date=self.today,
             due_date=self.today + datetime.timedelta(days=70),
-            customer=self.customer, treasury_account=self.bank,
-            created_by=self.user)
+            customer=self.customer,
+            treasury_account=self.bank,
+            created_by=self.user,
+        )
         # حالة مختلفة لاختبار فلتر الحالة (تجهيز بيانات فقط).
-        Cheque.objects.filter(pk=self.ch3.pk).update(
-            status=Cheque.Status.CLEARED)
+        Cheque.objects.filter(pk=self.ch3.pk).update(status=Cheque.Status.CLEARED)
 
     def _list(self, path):
         resp = self.client.get(path)
@@ -90,20 +102,17 @@ class ChequeSearchTests(TestCase):
     def test_due_date_range(self):
         date_from = self.today + datetime.timedelta(days=30)
         date_to = self.today + datetime.timedelta(days=50)
-        rows = self._list(
-            f"/api/cheques/cheques/{self.qs}&date_from={date_from}&date_to={date_to}")
+        rows = self._list(f"/api/cheques/cheques/{self.qs}&date_from={date_from}&date_to={date_to}")
         self.assertEqual(self._numbers(rows), {"CH-202"})
-        rows = self._list(
-            f"/api/cheques/cheques/{self.qs}"
-            f"&date_from={self.today + datetime.timedelta(days=60)}")
+        rows = self._list(f"/api/cheques/cheques/{self.qs}&date_from={self.today + datetime.timedelta(days=60)}")
         self.assertEqual(self._numbers(rows), {"CH-303"})
 
     def test_combined_search_status_dates(self):
         date_from = self.today + datetime.timedelta(days=1)
         date_to = self.today + datetime.timedelta(days=20)
         rows = self._list(
-            f"/api/cheques/cheques/{self.qs}&search=بنك مصر&status=PENDING"
-            f"&date_from={date_from}&date_to={date_to}")
+            f"/api/cheques/cheques/{self.qs}&search=بنك مصر&status=PENDING&date_from={date_from}&date_to={date_to}"
+        )
         self.assertEqual(self._numbers(rows), {"CH-101"})
 
     def test_search_empty(self):

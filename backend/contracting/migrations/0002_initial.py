@@ -5,76 +5,129 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
-        ('contracting', '0001_initial'),
-        ('core', '0001_initial'),
-        ('partners', '0001_initial'),
+        ("contracting", "0001_initial"),
+        ("core", "0001_initial"),
+        ("partners", "0001_initial"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='boqitem',
-            name='company',
-            field=models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='boq_items', to='core.company', verbose_name='الشركة'),
+            model_name="boqitem",
+            name="company",
+            field=models.ForeignKey(
+                on_delete=django.db.models.deletion.CASCADE,
+                related_name="boq_items",
+                to="core.company",
+                verbose_name="الشركة",
+            ),
         ),
         migrations.AddField(
-            model_name='contract',
-            name='company',
-            field=models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='contracts', to='core.company', verbose_name='الشركة'),
+            model_name="contract",
+            name="company",
+            field=models.ForeignKey(
+                on_delete=django.db.models.deletion.CASCADE,
+                related_name="contracts",
+                to="core.company",
+                verbose_name="الشركة",
+            ),
         ),
         migrations.AddField(
-            model_name='progressbilling',
-            name='company',
-            field=models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='progress_billings', to='core.company', verbose_name='الشركة'),
+            model_name="progressbilling",
+            name="company",
+            field=models.ForeignKey(
+                on_delete=django.db.models.deletion.CASCADE,
+                related_name="progress_billings",
+                to="core.company",
+                verbose_name="الشركة",
+            ),
         ),
         migrations.AddField(
-            model_name='progressbilling',
-            name='contract',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='billings', to='contracting.contract', verbose_name='العقد'),
+            model_name="progressbilling",
+            name="contract",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.SET_NULL,
+                related_name="billings",
+                to="contracting.contract",
+                verbose_name="العقد",
+            ),
         ),
         migrations.AddField(
-            model_name='project',
-            name='client',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='projects', to='partners.customer', verbose_name='العميل'),
+            model_name="project",
+            name="client",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.SET_NULL,
+                related_name="projects",
+                to="partners.customer",
+                verbose_name="العميل",
+            ),
         ),
         migrations.AddField(
-            model_name='project',
-            name='company',
-            field=models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='projects', to='core.company', verbose_name='الشركة'),
+            model_name="project",
+            name="company",
+            field=models.ForeignKey(
+                on_delete=django.db.models.deletion.CASCADE,
+                related_name="projects",
+                to="core.company",
+                verbose_name="الشركة",
+            ),
         ),
         migrations.AddField(
-            model_name='progressbilling',
-            name='project',
-            field=models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='billings', to='contracting.project', verbose_name='المشروع'),
+            model_name="progressbilling",
+            name="project",
+            field=models.ForeignKey(
+                on_delete=django.db.models.deletion.CASCADE,
+                related_name="billings",
+                to="contracting.project",
+                verbose_name="المشروع",
+            ),
         ),
         migrations.AddField(
-            model_name='contract',
-            name='project',
-            field=models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='contracts', to='contracting.project', verbose_name='المشروع'),
+            model_name="contract",
+            name="project",
+            field=models.ForeignKey(
+                on_delete=django.db.models.deletion.CASCADE,
+                related_name="contracts",
+                to="contracting.project",
+                verbose_name="المشروع",
+            ),
         ),
         migrations.AddField(
-            model_name='boqitem',
-            name='project',
-            field=models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='boq_items', to='contracting.project', verbose_name='المشروع'),
+            model_name="boqitem",
+            name="project",
+            field=models.ForeignKey(
+                on_delete=django.db.models.deletion.CASCADE,
+                related_name="boq_items",
+                to="contracting.project",
+                verbose_name="المشروع",
+            ),
         ),
         migrations.AddField(
-            model_name='subcontractor',
-            name='company',
-            field=models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='subcontractors', to='core.company', verbose_name='الشركة'),
+            model_name="subcontractor",
+            name="company",
+            field=models.ForeignKey(
+                on_delete=django.db.models.deletion.CASCADE,
+                related_name="subcontractors",
+                to="core.company",
+                verbose_name="الشركة",
+            ),
         ),
         migrations.AlterUniqueTogether(
-            name='progressbilling',
-            unique_together={('company', 'number')},
+            name="progressbilling",
+            unique_together={("company", "number")},
         ),
         migrations.AlterUniqueTogether(
-            name='contract',
-            unique_together={('company', 'number')},
+            name="contract",
+            unique_together={("company", "number")},
         ),
         migrations.AlterUniqueTogether(
-            name='boqitem',
-            unique_together={('project', 'code')},
+            name="boqitem",
+            unique_together={("project", "code")},
         ),
     ]

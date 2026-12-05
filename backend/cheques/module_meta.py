@@ -11,7 +11,6 @@ MODULE_META = {
     "description_ar": "سجل شيكات واردة وصادرة: بلا قيد عند التسجيل، "
     "والتحصيل/الصرف قيد صريح عند الاستحقاق، والارتداد يعكس القيد.",
     "menus": [
-        {"key": "cheques", "label_ar": "الشيكات", "path": "/cheques",
-         "icon": "receipt"},
+        {"key": "cheques", "label_ar": "الشيكات", "path": "/cheques", "icon": "receipt"},
     ],
 }

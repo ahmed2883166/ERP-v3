@@ -7,6 +7,7 @@
   4. GET  export/?entity=…   — ملف Excel بالبيانات الحالية.
   5. GET  template/?entity=… — قالب فارغ (عناوين فقط).
 """
+
 import json
 
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -18,7 +19,6 @@ from rest_framework.views import APIView
 from core.permissions import company_from_request
 
 from .services import (
-    MAX_FILE_SIZE,
     entities_list,
     entity_def,
     export_workbook,
@@ -28,22 +28,22 @@ from .services import (
     template_workbook,
 )
 
-XLSX_CONTENT_TYPE = (
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 def _service_error(func):
     """غلاف يحول ValidationError من الخدمات إلى 400 بدل 500."""
+
     def wrapper(*args, **kwargs):
         try:
             return func(*args, **kwargs)
         except DjangoValidationError as exc:
             return Response(
-                {"detail": exc.messages[0] if exc.messages else str(exc)},
-                status=status.HTTP_400_BAD_REQUEST)
+                {"detail": exc.messages[0] if exc.messages else str(exc)}, status=status.HTTP_400_BAD_REQUEST
+            )
         except (ValueError, KeyError, json.JSONDecodeError) as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
     wrapper.__name__ = func.__name__
     return wrapper
 
@@ -78,10 +78,12 @@ def _jsonable_rows(rows):
     """صفوف خام بصيغة JSON آمنة للعرض في الواجهة."""
     out = []
     for row in rows[:3]:
-        out.append({
-            "row_no": row["row_no"],
-            "values": [_json_value(v) for v in row["values"]],
-        })
+        out.append(
+            {
+                "row_no": row["row_no"],
+                "values": [_json_value(v) for v in row["values"]],
+            }
+        )
     return out
 
 
@@ -95,6 +97,7 @@ def _json_value(value):
 
 class EntitiesView(APIView):
     """قائمة الكيانات وحقولها — لبناء شاشة المطابقة."""
+
     required_permission = ("import_export", "view")
 
     def get(self, request):
@@ -103,22 +106,26 @@ class EntitiesView(APIView):
 
 class UploadView(APIView):
     """رفع ملف واكتشاف أعمدته — لا يستورد شيئًا."""
+
     required_permission = ("import_export", "create")
 
     @_service_error
     def post(self, request):
         company, entity_key, uploaded = _parse_upload(request)
         columns, rows = read_workbook(uploaded)
-        return Response({
-            "entity": entity_key,
-            "columns": columns,
-            "total_rows": len(rows),
-            "sample_rows": _jsonable_rows(rows),
-        })
+        return Response(
+            {
+                "entity": entity_key,
+                "columns": columns,
+                "total_rows": len(rows),
+                "sample_rows": _jsonable_rows(rows),
+            }
+        )
 
 
 class PreviewView(APIView):
     """معاينة الاستيراد — تحقق كامل بلا إنشاء أي سجل."""
+
     required_permission = ("import_export", "create")
 
     @_service_error
@@ -131,6 +138,7 @@ class PreviewView(APIView):
 
 class ImportRunView(APIView):
     """الاستيراد الفعلي — الصفوف الصالحة تُنشَأ، والفاسدة تُدرَج في التقرير."""
+
     required_permission = ("import_export", "create")
 
     @_service_error
@@ -149,6 +157,7 @@ def _xlsx_response(buf, filename):
 
 class ExportView(APIView):
     """تصدير بيانات الكيان الحالية كملف Excel."""
+
     required_permission = ("import_export", "view")
 
     @_service_error
@@ -162,6 +171,7 @@ class ExportView(APIView):
 
 class TemplateView(APIView):
     """قالب فارغ للكيان — عناوين فقط، يُملأ ويُستورَد كما هو."""
+
     required_permission = ("import_export", "view")
 
     @_service_error

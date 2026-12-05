@@ -5,6 +5,7 @@
 قائمة مسطحة بلا هرمية في v1؛ كل شركة تعرّف مراكزها بنفسها
 (لا بذرة افتراضية).
 """
+
 from django.db import models
 
 
@@ -12,7 +13,9 @@ class CostCenter(models.Model):
     """مركز تكلفة."""
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="cost_centers",
     )
     code = models.CharField("الكود", max_length=32)

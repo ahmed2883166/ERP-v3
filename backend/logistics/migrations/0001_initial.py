@@ -6,88 +6,194 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
-        ('core', '0001_initial'),
-        ('partners', '0001_initial'),
+        ("core", "0001_initial"),
+        ("partners", "0001_initial"),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='Driver',
+            name="Driver",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('name', models.CharField(max_length=128, verbose_name='الاسم')),
-                ('phone', models.CharField(blank=True, max_length=32, verbose_name='الهاتف')),
-                ('license_number', models.CharField(blank=True, max_length=64, verbose_name='رقم الرخصة')),
-                ('is_active', models.BooleanField(default=True, verbose_name='نشط')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='drivers', to='core.company', verbose_name='الشركة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("name", models.CharField(max_length=128, verbose_name="الاسم")),
+                ("phone", models.CharField(blank=True, max_length=32, verbose_name="الهاتف")),
+                ("license_number", models.CharField(blank=True, max_length=64, verbose_name="رقم الرخصة")),
+                ("is_active", models.BooleanField(default=True, verbose_name="نشط")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="drivers",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'سائق',
-                'verbose_name_plural': 'السائقون',
-                'ordering': ['name'],
+                "verbose_name": "سائق",
+                "verbose_name_plural": "السائقون",
+                "ordering": ["name"],
             },
         ),
         migrations.CreateModel(
-            name='Shipment',
+            name="Shipment",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('origin', models.CharField(max_length=128, verbose_name='من')),
-                ('destination', models.CharField(max_length=128, verbose_name='إلى')),
-                ('weight', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=10, verbose_name='الوزن (كجم)')),
-                ('price', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=14, verbose_name='السعر')),
-                ('shipment_date', models.DateField(blank=True, null=True, verbose_name='تاريخ الشحنة')),
-                ('status', models.CharField(choices=[('PENDING', 'قيد الانتظار'), ('IN_TRANSIT', 'في الطريق'), ('DELIVERED', 'تم التسليم'), ('CANCELLED', 'ملغاة')], default='PENDING', max_length=12, verbose_name='الحالة')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='shipments', to='core.company', verbose_name='الشركة')),
-                ('customer', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='shipments', to='partners.customer', verbose_name='العميل')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("origin", models.CharField(max_length=128, verbose_name="من")),
+                ("destination", models.CharField(max_length=128, verbose_name="إلى")),
+                (
+                    "weight",
+                    models.DecimalField(
+                        decimal_places=2, default=Decimal("0"), max_digits=10, verbose_name="الوزن (كجم)"
+                    ),
+                ),
+                (
+                    "price",
+                    models.DecimalField(decimal_places=2, default=Decimal("0"), max_digits=14, verbose_name="السعر"),
+                ),
+                ("shipment_date", models.DateField(blank=True, null=True, verbose_name="تاريخ الشحنة")),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[
+                            ("PENDING", "قيد الانتظار"),
+                            ("IN_TRANSIT", "في الطريق"),
+                            ("DELIVERED", "تم التسليم"),
+                            ("CANCELLED", "ملغاة"),
+                        ],
+                        default="PENDING",
+                        max_length=12,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="shipments",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "customer",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        related_name="shipments",
+                        to="partners.customer",
+                        verbose_name="العميل",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'شحنة',
-                'verbose_name_plural': 'الشحنات',
-                'ordering': ['-id'],
+                "verbose_name": "شحنة",
+                "verbose_name_plural": "الشحنات",
+                "ordering": ["-id"],
             },
         ),
         migrations.CreateModel(
-            name='Vehicle',
+            name="Vehicle",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('plate_number', models.CharField(max_length=32, verbose_name='رقم اللوحة')),
-                ('model', models.CharField(blank=True, max_length=128, verbose_name='الموديل')),
-                ('driver_name', models.CharField(blank=True, max_length=128, verbose_name='اسم السائق')),
-                ('vehicle_type', models.CharField(blank=True, max_length=64, verbose_name='النوع')),
-                ('capacity_kg', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=10, verbose_name='الحمولة (كجم)')),
-                ('status', models.CharField(choices=[('ACTIVE', 'نشطة'), ('MAINTENANCE', 'في الصيانة'), ('INACTIVE', 'متوقفة')], default='ACTIVE', max_length=12, verbose_name='الحالة')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='vehicles', to='core.company', verbose_name='الشركة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("plate_number", models.CharField(max_length=32, verbose_name="رقم اللوحة")),
+                ("model", models.CharField(blank=True, max_length=128, verbose_name="الموديل")),
+                ("driver_name", models.CharField(blank=True, max_length=128, verbose_name="اسم السائق")),
+                ("vehicle_type", models.CharField(blank=True, max_length=64, verbose_name="النوع")),
+                (
+                    "capacity_kg",
+                    models.DecimalField(
+                        decimal_places=2, default=Decimal("0"), max_digits=10, verbose_name="الحمولة (كجم)"
+                    ),
+                ),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[("ACTIVE", "نشطة"), ("MAINTENANCE", "في الصيانة"), ("INACTIVE", "متوقفة")],
+                        default="ACTIVE",
+                        max_length=12,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="vehicles",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'مركبة',
-                'verbose_name_plural': 'المركبات',
-                'ordering': ['plate_number'],
-                'unique_together': {('company', 'plate_number')},
+                "verbose_name": "مركبة",
+                "verbose_name_plural": "المركبات",
+                "ordering": ["plate_number"],
+                "unique_together": {("company", "plate_number")},
             },
         ),
         migrations.CreateModel(
-            name='Trip',
+            name="Trip",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('driver_name', models.CharField(blank=True, max_length=128, verbose_name='اسم السائق')),
-                ('origin', models.CharField(max_length=128, verbose_name='من')),
-                ('destination', models.CharField(max_length=128, verbose_name='إلى')),
-                ('trip_date', models.DateField(blank=True, null=True, verbose_name='تاريخ الرحلة')),
-                ('status', models.CharField(choices=[('PLANNED', 'مخططة'), ('IN_PROGRESS', 'جارية'), ('COMPLETED', 'مكتملة'), ('CANCELLED', 'ملغاة')], default='PLANNED', max_length=12, verbose_name='الحالة')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='trips', to='core.company', verbose_name='الشركة')),
-                ('driver', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='trips', to='logistics.driver', verbose_name='السائق')),
-                ('vehicle', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='trips', to='logistics.vehicle', verbose_name='المركبة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("driver_name", models.CharField(blank=True, max_length=128, verbose_name="اسم السائق")),
+                ("origin", models.CharField(max_length=128, verbose_name="من")),
+                ("destination", models.CharField(max_length=128, verbose_name="إلى")),
+                ("trip_date", models.DateField(blank=True, null=True, verbose_name="تاريخ الرحلة")),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[
+                            ("PLANNED", "مخططة"),
+                            ("IN_PROGRESS", "جارية"),
+                            ("COMPLETED", "مكتملة"),
+                            ("CANCELLED", "ملغاة"),
+                        ],
+                        default="PLANNED",
+                        max_length=12,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="trips",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "driver",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        related_name="trips",
+                        to="logistics.driver",
+                        verbose_name="السائق",
+                    ),
+                ),
+                (
+                    "vehicle",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="trips",
+                        to="logistics.vehicle",
+                        verbose_name="المركبة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'رحلة',
-                'verbose_name_plural': 'الرحلات',
-                'ordering': ['-id'],
+                "verbose_name": "رحلة",
+                "verbose_name_plural": "الرحلات",
+                "ordering": ["-id"],
             },
         ),
     ]

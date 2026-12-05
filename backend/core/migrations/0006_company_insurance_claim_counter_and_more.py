@@ -4,25 +4,24 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('core', '0005_company_asset_counter'),
+        ("core", "0005_company_asset_counter"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='company',
-            name='insurance_claim_counter',
-            field=models.PositiveIntegerField(default=0, verbose_name='عدّاد مطالبات التأمين'),
+            model_name="company",
+            name="insurance_claim_counter",
+            field=models.PositiveIntegerField(default=0, verbose_name="عدّاد مطالبات التأمين"),
         ),
         migrations.AddField(
-            model_name='company',
-            name='medical_invoice_counter',
-            field=models.PositiveIntegerField(default=0, verbose_name='عدّاد فواتير الزيارات الطبية'),
+            model_name="company",
+            name="medical_invoice_counter",
+            field=models.PositiveIntegerField(default=0, verbose_name="عدّاد فواتير الزيارات الطبية"),
         ),
         migrations.AddField(
-            model_name='company',
-            name='visit_counter',
-            field=models.PositiveIntegerField(default=0, verbose_name='عدّاد الزيارات الطبية'),
+            model_name="company",
+            name="visit_counter",
+            field=models.PositiveIntegerField(default=0, verbose_name="عدّاد الزيارات الطبية"),
         ),
     ]

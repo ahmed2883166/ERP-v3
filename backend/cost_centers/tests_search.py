@@ -3,6 +3,7 @@
 مركز التكلفة بلا حالة ولا تاريخ ذي معنى (created_at تلقائي فقط)،
 فالفلترة هنا: بحث بالكود/الاسم + فلتر is_active القائم.
 """
+
 from django.test import TestCase
 from rest_framework.test import APIClient
 
@@ -15,23 +16,17 @@ class CostCenterSearchTests(TestCase):
         self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        CostCenter.objects.create(
-            company=self.company, code="CC-1", name="إدارة عامة")
-        CostCenter.objects.create(
-            company=self.company, code="CC-2", name="مخازن",
-            is_active=False)
-        CostCenter.objects.create(
-            company=self.company, code="CC-3", name="إدارة المبيعات")
+        CostCenter.objects.create(company=self.company, code="CC-1", name="إدارة عامة")
+        CostCenter.objects.create(company=self.company, code="CC-2", name="مخازن", is_active=False)
+        CostCenter.objects.create(company=self.company, code="CC-3", name="إدارة المبيعات")
 
     def _list(self, query=""):
-        return self.client.get(
-            f"/api/cost_centers/cost-centers/?company={self.company.id}{query}")
+        return self.client.get(f"/api/cost_centers/cost-centers/?company={self.company.id}{query}")
 
     def test_search_by_name_finds(self):
         resp = self._list("&search=إدارة")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(
-            {c["code"] for c in resp.data}, {"CC-1", "CC-3"})
+        self.assertEqual({c["code"] for c in resp.data}, {"CC-1", "CC-3"})
 
     def test_search_by_code_finds(self):
         resp = self._list("&search=CC-2")

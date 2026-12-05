@@ -5,7 +5,6 @@ from .views import CustodySettlementViewSet, CustodyViewSet
 
 router = DefaultRouter()
 router.register("custodies", CustodyViewSet, basename="custody")
-router.register("settlements", CustodySettlementViewSet,
-                basename="custody-settlement")
+router.register("settlements", CustodySettlementViewSet, basename="custody-settlement")
 
 urlpatterns = [path("", include(router.urls))]

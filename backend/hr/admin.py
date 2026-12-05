@@ -1,11 +1,25 @@
 from django.contrib import admin
 
 from .models import (
-    AttendanceRecord, Department, Employee, EmployeeComponent,
-    EmployeeContract, EmployeeLoan, EmployeeSalaryHistory, JobGrade,
-    JobPosition, LeaveRequest, LoanInstallment, PayrollComponent,
-    PayrollCycle, PayrollLiabilitySettlement, PayrollResult,
-    PayrollResultLine, PayrollRuleSet, TaxTable, TaxTableVersion,
+    AttendanceRecord,
+    Department,
+    Employee,
+    EmployeeComponent,
+    EmployeeContract,
+    EmployeeLoan,
+    EmployeeSalaryHistory,
+    JobGrade,
+    JobPosition,
+    LeaveRequest,
+    LoanInstallment,
+    PayrollComponent,
+    PayrollCycle,
+    PayrollLiabilitySettlement,
+    PayrollResult,
+    PayrollResultLine,
+    PayrollRuleSet,
+    TaxTable,
+    TaxTableVersion,
 )
 
 admin.site.register(Department)

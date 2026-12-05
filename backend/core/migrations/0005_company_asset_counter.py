@@ -4,15 +4,14 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('core', '0004_company_billing_collection_counter_and_more'),
+        ("core", "0004_company_billing_collection_counter_and_more"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='company',
-            name='asset_counter',
-            field=models.PositiveIntegerField(default=0, verbose_name='عدّاد الأصول الثابتة'),
+            model_name="company",
+            name="asset_counter",
+            field=models.PositiveIntegerField(default=0, verbose_name="عدّاد الأصول الثابتة"),
         ),
     ]

@@ -7,77 +7,156 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('core', '0007_fiscalyear_closing_entry'),
-        ('hr', '0002_seed_egypt_tax_table'),
+        ("core", "0007_fiscalyear_closing_entry"),
+        ("hr", "0002_seed_egypt_tax_table"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='employee',
-            name='is_gosi_new_law',
-            field=models.BooleanField(default=False, help_text='يحدد شريحة المعاش المتصاعدة (9.5% ← 11%) بدل الثابتة 9% للشركات السعودية.', verbose_name='مشمول بالنظام الجديد لـ GOSI (أول تسجيل في 3 يوليو 2024 أو بعده)'),
+            model_name="employee",
+            name="is_gosi_new_law",
+            field=models.BooleanField(
+                default=False,
+                help_text="يحدد شريحة المعاش المتصاعدة (9.5% ← 11%) بدل الثابتة 9% للشركات السعودية.",
+                verbose_name="مشمول بالنظام الجديد لـ GOSI (أول تسجيل في 3 يوليو 2024 أو بعده)",
+            ),
         ),
         migrations.AlterField(
-            model_name='employee',
-            name='bank_account',
-            field=core.fields.EncryptedCharField(blank=True, verbose_name='رقم الحساب البنكي'),
+            model_name="employee",
+            name="bank_account",
+            field=core.fields.EncryptedCharField(blank=True, verbose_name="رقم الحساب البنكي"),
         ),
         migrations.AlterField(
-            model_name='employee',
-            name='national_id',
-            field=core.fields.EncryptedCharField(blank=True, verbose_name='الرقم القومي / الهوية'),
+            model_name="employee",
+            name="national_id",
+            field=core.fields.EncryptedCharField(blank=True, verbose_name="الرقم القومي / الهوية"),
         ),
         migrations.CreateModel(
-            name='EmployeeDisciplinary',
+            name="EmployeeDisciplinary",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('action', models.CharField(choices=[('warning', 'إنذار'), ('deduction', 'خصم من الراتب'), ('suspension', 'إيقاف عن العمل'), ('termination', 'فصل')], max_length=16, verbose_name='الإجراء')),
-                ('action_date', models.DateField(verbose_name='التاريخ')),
-                ('description', models.TextField(verbose_name='الوصف')),
-                ('deduction_amount', models.DecimalField(blank=True, decimal_places=2, max_digits=18, null=True, verbose_name='مبلغ الخصم (إن وُجد)')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to=settings.AUTH_USER_MODEL, verbose_name='سجّلها')),
-                ('employee', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='disciplinary_actions', to='hr.employee', verbose_name='الموظف')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                (
+                    "action",
+                    models.CharField(
+                        choices=[
+                            ("warning", "إنذار"),
+                            ("deduction", "خصم من الراتب"),
+                            ("suspension", "إيقاف عن العمل"),
+                            ("termination", "فصل"),
+                        ],
+                        max_length=16,
+                        verbose_name="الإجراء",
+                    ),
+                ),
+                ("action_date", models.DateField(verbose_name="التاريخ")),
+                ("description", models.TextField(verbose_name="الوصف")),
+                (
+                    "deduction_amount",
+                    models.DecimalField(
+                        blank=True, decimal_places=2, max_digits=18, null=True, verbose_name="مبلغ الخصم (إن وُجد)"
+                    ),
+                ),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        to=settings.AUTH_USER_MODEL,
+                        verbose_name="سجّلها",
+                    ),
+                ),
+                (
+                    "employee",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="disciplinary_actions",
+                        to="hr.employee",
+                        verbose_name="الموظف",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'إجراء تأديبي',
-                'verbose_name_plural': 'الإجراءات التأديبية',
-                'ordering': ['-action_date', '-id'],
+                "verbose_name": "إجراء تأديبي",
+                "verbose_name_plural": "الإجراءات التأديبية",
+                "ordering": ["-action_date", "-id"],
             },
         ),
         migrations.CreateModel(
-            name='LeavePolicy',
+            name="LeavePolicy",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('annual_days', models.DecimalField(decimal_places=2, default=21, max_digits=8, verbose_name='الاستحقاق السنوي (سنوية)')),
-                ('sick_days', models.DecimalField(decimal_places=2, default=7, max_digits=8, verbose_name='الاستحقاق السنوي (مرضية)')),
-                ('emergency_days', models.DecimalField(decimal_places=2, default=6, max_digits=8, verbose_name='الاستحقاق السنوي (عارضة)')),
-                ('company', models.OneToOneField(on_delete=django.db.models.deletion.CASCADE, related_name='leave_policy', to='core.company', verbose_name='الشركة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                (
+                    "annual_days",
+                    models.DecimalField(
+                        decimal_places=2, default=21, max_digits=8, verbose_name="الاستحقاق السنوي (سنوية)"
+                    ),
+                ),
+                (
+                    "sick_days",
+                    models.DecimalField(
+                        decimal_places=2, default=7, max_digits=8, verbose_name="الاستحقاق السنوي (مرضية)"
+                    ),
+                ),
+                (
+                    "emergency_days",
+                    models.DecimalField(
+                        decimal_places=2, default=6, max_digits=8, verbose_name="الاستحقاق السنوي (عارضة)"
+                    ),
+                ),
+                (
+                    "company",
+                    models.OneToOneField(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="leave_policy",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'سياسة إجازات',
-                'verbose_name_plural': 'سياسات الإجازات',
+                "verbose_name": "سياسة إجازات",
+                "verbose_name_plural": "سياسات الإجازات",
             },
         ),
         migrations.CreateModel(
-            name='EmployeeBonus',
+            name="EmployeeBonus",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('amount', models.DecimalField(decimal_places=2, max_digits=18, verbose_name='المبلغ')),
-                ('bonus_date', models.DateField(verbose_name='التاريخ')),
-                ('reason', models.CharField(max_length=300, verbose_name='السبب')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to=settings.AUTH_USER_MODEL, verbose_name='سجّلها')),
-                ('employee', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='bonuses', to='hr.employee', verbose_name='الموظف')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("amount", models.DecimalField(decimal_places=2, max_digits=18, verbose_name="المبلغ")),
+                ("bonus_date", models.DateField(verbose_name="التاريخ")),
+                ("reason", models.CharField(max_length=300, verbose_name="السبب")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        to=settings.AUTH_USER_MODEL,
+                        verbose_name="سجّلها",
+                    ),
+                ),
+                (
+                    "employee",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="bonuses",
+                        to="hr.employee",
+                        verbose_name="الموظف",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'مكافأة موظف',
-                'verbose_name_plural': 'مكافآت الموظفين',
-                'ordering': ['-bonus_date', '-id'],
-                'constraints': [models.CheckConstraint(condition=models.Q(('amount__gt', 0)), name='ck_hr_bonus_amount_positive')],
+                "verbose_name": "مكافأة موظف",
+                "verbose_name_plural": "مكافآت الموظفين",
+                "ordering": ["-bonus_date", "-id"],
+                "constraints": [
+                    models.CheckConstraint(condition=models.Q(("amount__gt", 0)), name="ck_hr_bonus_amount_positive")
+                ],
             },
         ),
     ]

@@ -1,8 +1,15 @@
 from django.contrib import admin
 
 from .models import (
-    Appointment, InsuranceClaim, LabOrder, Patient, Prescription,
-    PrescriptionLine, Visit, VisitInvoice, VisitPayment,
+    Appointment,
+    InsuranceClaim,
+    LabOrder,
+    Patient,
+    Prescription,
+    PrescriptionLine,
+    Visit,
+    VisitInvoice,
+    VisitPayment,
 )
 
 

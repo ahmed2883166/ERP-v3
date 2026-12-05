@@ -1,4 +1,5 @@
 """اختبارات المقاولات: مستخلصات ومحجوز ضمان وتحصيل ومقاولو باطن ومصروفات."""
+
 import datetime
 from decimal import Decimal
 
@@ -11,7 +12,8 @@ from core.models import User
 from core.services import create_company_with_setup
 from modules.services import activate_activity, activate_core_modules
 from partners.services import (
-    create_customer_with_opening, create_supplier_with_opening,
+    create_customer_with_opening,
+    create_supplier_with_opening,
 )
 from permissions.services import assign_role, seed_default_roles
 from treasury.models import TreasuryAccount
@@ -26,8 +28,11 @@ def make_company():
     roles = seed_default_roles(company)
     branch = company.branches.filter(is_main=True).first()
     user = User.objects.create_user(
-        username="admin", password="admin123",
-        role=User.Role.ADMIN, company=company, branch=branch,
+        username="admin",
+        password="admin123",
+        role=User.Role.ADMIN,
+        company=company,
+        branch=branch,
     )
     assign_role(user, roles["admin"], company, branch)
     return company, branch, user, roles
@@ -46,49 +51,74 @@ class ContractingBillingTests(TestCase):
         self.company, self.branch, self.user, self.roles = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.customer = create_customer_with_opening(
-            company=self.company, name="عميل المشروع", opening_balance=0)
-        self.supplier = create_supplier_with_opening(
-            company=self.company, name="مورّد", opening_balance=0)
+        self.customer = create_customer_with_opening(company=self.company, name="عميل المشروع", opening_balance=0)
+        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
         self.cash = TreasuryAccount.objects.create(
-            company=self.company, name="الصندوق",
+            company=self.company,
+            name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
             account=get_account(self.company, "1000"),
             current_balance=Decimal("100000"),
         )
         self.today = str(datetime.date.today())
-        project = self.client.post("/api/contracting/projects/", {
-            "name": "برج سكني", "client": self.customer.pk,
-            "budget": "500000", "status": "ACTIVE",
-        }, format="json")
+        project = self.client.post(
+            "/api/contracting/projects/",
+            {
+                "name": "برج سكني",
+                "client": self.customer.pk,
+                "budget": "500000",
+                "status": "ACTIVE",
+            },
+            format="json",
+        )
         self.assertEqual(project.status_code, 201, project.content)
         self.project_id = project.data["id"]
-        contract = self.client.post("/api/contracting/contracts/", {
-            "project": self.project_id, "number": "C-1", "title": "عقد البرج",
-            "amount": "100000", "retention_rate": "10", "status": "ACTIVE",
-        }, format="json")
+        contract = self.client.post(
+            "/api/contracting/contracts/",
+            {
+                "project": self.project_id,
+                "number": "C-1",
+                "title": "عقد البرج",
+                "amount": "100000",
+                "retention_rate": "10",
+                "status": "ACTIVE",
+            },
+            format="json",
+        )
         self.assertEqual(contract.status_code, 201, contract.content)
         self.contract_id = contract.data["id"]
-        boq = self.client.post("/api/contracting/boq-items/", {
-            "project": self.project_id, "code": "B1", "description": "خرسانة",
-            "unit": "م3", "quantity": "100", "unit_price": "1000",
-        }, format="json")
+        boq = self.client.post(
+            "/api/contracting/boq-items/",
+            {
+                "project": self.project_id,
+                "code": "B1",
+                "description": "خرسانة",
+                "unit": "م3",
+                "quantity": "100",
+                "unit_price": "1000",
+            },
+            format="json",
+        )
         self.assertEqual(boq.status_code, 201, boq.content)
         self.boq_id = boq.data["id"]
 
     def _make_billing(self, qty="40", retention="10"):
-        resp = self.client.post("/api/contracting/billings/", {
-            "project": self.project_id, "contract": self.contract_id,
-            "billing_date": self.today, "retention_rate": retention,
-            "lines": [{"boq_item": self.boq_id, "executed_quantity": qty,
-                       "unit_price": "1000"}],
-        }, format="json")
+        resp = self.client.post(
+            "/api/contracting/billings/",
+            {
+                "project": self.project_id,
+                "contract": self.contract_id,
+                "billing_date": self.today,
+                "retention_rate": retention,
+                "lines": [{"boq_item": self.boq_id, "executed_quantity": qty, "unit_price": "1000"}],
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
 
     def _approve(self, billing_id):
-        resp = self.client.post(
-            f"/api/contracting/billings/{billing_id}/approve/", {}, format="json")
+        resp = self.client.post(f"/api/contracting/billings/{billing_id}/approve/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         return resp.data
 
@@ -108,25 +138,28 @@ class ContractingBillingTests(TestCase):
 
     def test_over_boq_quantity_refused(self):
         billing = self._make_billing(qty="120")
-        resp = self.client.post(
-            f"/api/contracting/billings/{billing['id']}/approve/", {}, format="json")
+        resp = self.client.post(f"/api/contracting/billings/{billing['id']}/approve/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_cumulative_executed_quantity_enforced(self):
         first = self._approve(self._make_billing(qty="70")["id"])
         self.assertEqual(first["status"], "APPROVED")
         second = self._make_billing(qty="40")
-        resp = self.client.post(
-            f"/api/contracting/billings/{second['id']}/approve/", {}, format="json")
+        resp = self.client.post(f"/api/contracting/billings/{second['id']}/approve/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_collect_full_marks_paid(self):
         billing = self._approve(self._make_billing()["id"])
         resp = self.client.post(
-            f"/api/contracting/billings/{billing['id']}/collect/", {
-                "branch": self.branch.pk, "treasury_account": self.cash.pk,
-                "collection_date": self.today, "amount": "36000",
-            }, format="json")
+            f"/api/contracting/billings/{billing['id']}/collect/",
+            {
+                "branch": self.branch.pk,
+                "treasury_account": self.cash.pk,
+                "collection_date": self.today,
+                "amount": "36000",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         self.cash.refresh_from_db()
         self.assertEqual(self.cash.current_balance, Decimal("136000"))
@@ -138,27 +171,35 @@ class ContractingBillingTests(TestCase):
     def test_over_collect_refused(self):
         billing = self._approve(self._make_billing()["id"])
         resp = self.client.post(
-            f"/api/contracting/billings/{billing['id']}/collect/", {
-                "branch": self.branch.pk, "treasury_account": self.cash.pk,
-                "collection_date": self.today, "amount": "36001",
-            }, format="json")
+            f"/api/contracting/billings/{billing['id']}/collect/",
+            {
+                "branch": self.branch.pk,
+                "treasury_account": self.cash.pk,
+                "collection_date": self.today,
+                "amount": "36001",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_reverse_blocked_with_collection(self):
         billing = self._approve(self._make_billing()["id"])
         self.client.post(
-            f"/api/contracting/billings/{billing['id']}/collect/", {
-                "branch": self.branch.pk, "treasury_account": self.cash.pk,
-                "collection_date": self.today, "amount": "10000",
-            }, format="json")
-        resp = self.client.post(
-            f"/api/contracting/billings/{billing['id']}/reverse/", {}, format="json")
+            f"/api/contracting/billings/{billing['id']}/collect/",
+            {
+                "branch": self.branch.pk,
+                "treasury_account": self.cash.pk,
+                "collection_date": self.today,
+                "amount": "10000",
+            },
+            format="json",
+        )
+        resp = self.client.post(f"/api/contracting/billings/{billing['id']}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_reverse_restores_journal(self):
         billing = self._approve(self._make_billing()["id"])
-        resp = self.client.post(
-            f"/api/contracting/billings/{billing['id']}/reverse/", {}, format="json")
+        resp = self.client.post(f"/api/contracting/billings/{billing['id']}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "REVERSED")
         entry = JournalEntry.objects.get(pk=billing["journal_entry"])
@@ -167,14 +208,23 @@ class ContractingBillingTests(TestCase):
     def test_retention_release_then_collect(self):
         billing = self._approve(self._make_billing()["id"])
         self.client.post(
-            f"/api/contracting/billings/{billing['id']}/collect/", {
-                "branch": self.branch.pk, "treasury_account": self.cash.pk,
-                "collection_date": self.today, "amount": "36000",
-            }, format="json")
+            f"/api/contracting/billings/{billing['id']}/collect/",
+            {
+                "branch": self.branch.pk,
+                "treasury_account": self.cash.pk,
+                "collection_date": self.today,
+                "amount": "36000",
+            },
+            format="json",
+        )
         release = self.client.post(
-            f"/api/contracting/billings/{billing['id']}/release/", {
-                "amount": "4000", "release_date": self.today,
-            }, format="json")
+            f"/api/contracting/billings/{billing['id']}/release/",
+            {
+                "amount": "4000",
+                "release_date": self.today,
+            },
+            format="json",
+        )
         self.assertEqual(release.status_code, 201, release.content)
         detail = self.client.get(f"/api/contracting/billings/{billing['id']}/")
         # بعد الإفراج يعود المستخلص قابلًا للتحصيل (غير مدفوع بالكامل).
@@ -182,10 +232,15 @@ class ContractingBillingTests(TestCase):
         self.assertEqual(detail.data["retention_remaining"], "0.00")
         self.assertEqual(detail.data["outstanding"], "4000.00")
         resp = self.client.post(
-            f"/api/contracting/billings/{billing['id']}/collect/", {
-                "branch": self.branch.pk, "treasury_account": self.cash.pk,
-                "collection_date": self.today, "amount": "4000",
-            }, format="json")
+            f"/api/contracting/billings/{billing['id']}/collect/",
+            {
+                "branch": self.branch.pk,
+                "treasury_account": self.cash.pk,
+                "collection_date": self.today,
+                "amount": "4000",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         detail = self.client.get(f"/api/contracting/billings/{billing['id']}/")
         self.assertEqual(detail.data["status"], "PAID")
@@ -201,9 +256,13 @@ class ContractingBillingTests(TestCase):
     def test_release_over_retention_refused(self):
         billing = self._approve(self._make_billing()["id"])
         resp = self.client.post(
-            f"/api/contracting/billings/{billing['id']}/release/", {
-                "amount": "4001", "release_date": self.today,
-            }, format="json")
+            f"/api/contracting/billings/{billing['id']}/release/",
+            {
+                "amount": "4001",
+                "release_date": self.today,
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_delete_approved_billing_refused(self):
@@ -213,8 +272,7 @@ class ContractingBillingTests(TestCase):
 
     def test_submit_then_approve(self):
         billing = self._make_billing()
-        resp = self.client.post(
-            f"/api/contracting/billings/{billing['id']}/submit/", {}, format="json")
+        resp = self.client.post(f"/api/contracting/billings/{billing['id']}/submit/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "SUBMITTED")
         approved = self._approve(billing["id"])
@@ -223,13 +281,15 @@ class ContractingBillingTests(TestCase):
     def test_viewer_cannot_approve(self):
         billing = self._make_billing()
         viewer = User.objects.create_user(
-            username="viewer", password="viewer123",
-            role=User.Role.VIEWER, company=self.company, branch=self.branch,
+            username="viewer",
+            password="viewer123",
+            role=User.Role.VIEWER,
+            company=self.company,
+            branch=self.branch,
         )
         assign_role(viewer, self.roles["viewer"], self.company, self.branch)
         self.client.force_authenticate(user=viewer)
-        resp = self.client.post(
-            f"/api/contracting/billings/{billing['id']}/approve/", {}, format="json")
+        resp = self.client.post(f"/api/contracting/billings/{billing['id']}/approve/", {}, format="json")
         self.assertEqual(resp.status_code, 403, resp.content)
 
 
@@ -238,44 +298,69 @@ class SubcontractorFlowTests(TestCase):
         self.company, self.branch, self.user, self.roles = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.customer = create_customer_with_opening(
-            company=self.company, name="عميل", opening_balance=0)
-        self.supplier = create_supplier_with_opening(
-            company=self.company, name="مقاول توريد", opening_balance=0)
+        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
+        self.supplier = create_supplier_with_opening(company=self.company, name="مقاول توريد", opening_balance=0)
         self.cash = TreasuryAccount.objects.create(
-            company=self.company, name="الصندوق",
+            company=self.company,
+            name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
             account=get_account(self.company, "1000"),
             current_balance=Decimal("100000"),
         )
         self.today = str(datetime.date.today())
-        project = self.client.post("/api/contracting/projects/", {
-            "name": "فيلا", "client": self.customer.pk, "status": "ACTIVE",
-        }, format="json")
+        project = self.client.post(
+            "/api/contracting/projects/",
+            {
+                "name": "فيلا",
+                "client": self.customer.pk,
+                "status": "ACTIVE",
+            },
+            format="json",
+        )
         self.project_id = project.data["id"]
-        sub = self.client.post("/api/contracting/subcontractors/", {
-            "name": "مقاول حدادة", "supplier": self.supplier.pk,
-            "specialty": "حدادة", "is_active": True,
-        }, format="json")
+        sub = self.client.post(
+            "/api/contracting/subcontractors/",
+            {
+                "name": "مقاول حدادة",
+                "supplier": self.supplier.pk,
+                "specialty": "حدادة",
+                "is_active": True,
+            },
+            format="json",
+        )
         self.assertEqual(sub.status_code, 201, sub.content)
         self.sub_id = sub.data["id"]
-        contract = self.client.post("/api/contracting/subcontractor-contracts/", {
-            "subcontractor": self.sub_id, "project": self.project_id,
-            "number": "SC-1", "title": "أعمال حدادة",
-            "amount": "50000", "retention_rate": "10", "status": "ACTIVE",
-            "lines": [{"description": "أبواب حديد", "unit": "باب",
-                       "quantity": "10", "unit_price": "5000"}],
-        }, format="json")
+        contract = self.client.post(
+            "/api/contracting/subcontractor-contracts/",
+            {
+                "subcontractor": self.sub_id,
+                "project": self.project_id,
+                "number": "SC-1",
+                "title": "أعمال حدادة",
+                "amount": "50000",
+                "retention_rate": "10",
+                "status": "ACTIVE",
+                "lines": [{"description": "أبواب حديد", "unit": "باب", "quantity": "10", "unit_price": "5000"}],
+            },
+            format="json",
+        )
         self.assertEqual(contract.status_code, 201, contract.content)
         self.contract_id = contract.data["id"]
         self.assertEqual(contract.data["outstanding"], "50000.00")
 
     def _pay(self, amount, retention="0"):
-        return self.client.post("/api/contracting/subcontractor-payments/", {
-            "branch": self.branch.pk, "contract": self.contract_id,
-            "treasury_account": self.cash.pk, "payment_date": self.today,
-            "amount": amount, "retention_held": retention,
-        }, format="json")
+        return self.client.post(
+            "/api/contracting/subcontractor-payments/",
+            {
+                "branch": self.branch.pk,
+                "contract": self.contract_id,
+                "treasury_account": self.cash.pk,
+                "payment_date": self.today,
+                "amount": amount,
+                "retention_held": retention,
+            },
+            format="json",
+        )
 
     def test_payment_with_retention_posts_two_journals(self):
         resp = self._pay("20000", "2000")
@@ -290,8 +375,7 @@ class SubcontractorFlowTests(TestCase):
         by_code = {row["code"]: row["balance"] for row in tb["rows"]}
         self.assertEqual(by_code.get("2300", Decimal("0")), Decimal("-2000"))
         self.assertEqual(by_code.get("6300", Decimal("0")), Decimal("22000"))
-        detail = self.client.get(
-            f"/api/contracting/subcontractor-contracts/{self.contract_id}/")
+        detail = self.client.get(f"/api/contracting/subcontractor-contracts/{self.contract_id}/")
         self.assertEqual(detail.data["outstanding"], "28000.00")
 
     def test_payment_over_outstanding_refused(self):
@@ -307,9 +391,7 @@ class SubcontractorFlowTests(TestCase):
     def test_reverse_payment_restores_balance(self):
         resp = self._pay("20000", "2000")
         payment_id = resp.data["id"]
-        rev = self.client.post(
-            f"/api/contracting/subcontractor-payments/{payment_id}/reverse/",
-            {}, format="json")
+        rev = self.client.post(f"/api/contracting/subcontractor-payments/{payment_id}/reverse/", {}, format="json")
         self.assertEqual(rev.status_code, 200, rev.content)
         self.assertEqual(rev.data["status"], "REVERSED")
         self.cash.refresh_from_db()
@@ -323,8 +405,7 @@ class SubcontractorFlowTests(TestCase):
 
     def test_delete_payment_refused(self):
         resp = self._pay("10000")
-        deleted = self.client.delete(
-            f"/api/contracting/subcontractor-payments/{resp.data['id']}/")
+        deleted = self.client.delete(f"/api/contracting/subcontractor-payments/{resp.data['id']}/")
         self.assertEqual(deleted.status_code, 400, deleted.content)
 
 
@@ -333,26 +414,39 @@ class DirectExpenseTests(TestCase):
         self.company, self.branch, self.user, self.roles = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.customer = create_customer_with_opening(
-            company=self.company, name="عميل", opening_balance=0)
+        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
         self.cash = TreasuryAccount.objects.create(
-            company=self.company, name="الصندوق",
+            company=self.company,
+            name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
             account=get_account(self.company, "1000"),
             current_balance=Decimal("50000"),
         )
         self.today = str(datetime.date.today())
-        project = self.client.post("/api/contracting/projects/", {
-            "name": "موقع أ", "client": self.customer.pk, "status": "ACTIVE",
-        }, format="json")
+        project = self.client.post(
+            "/api/contracting/projects/",
+            {
+                "name": "موقع أ",
+                "client": self.customer.pk,
+                "status": "ACTIVE",
+            },
+            format="json",
+        )
         self.project_id = project.data["id"]
 
     def test_expense_and_reverse(self):
-        resp = self.client.post("/api/contracting/direct-expenses/", {
-            "branch": self.branch.pk, "project": self.project_id,
-            "treasury_account": self.cash.pk, "description": "نقل معدات",
-            "amount": "3000", "expense_date": self.today,
-        }, format="json")
+        resp = self.client.post(
+            "/api/contracting/direct-expenses/",
+            {
+                "branch": self.branch.pk,
+                "project": self.project_id,
+                "treasury_account": self.cash.pk,
+                "description": "نقل معدات",
+                "amount": "3000",
+                "expense_date": self.today,
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         self.cash.refresh_from_db()
         self.assertEqual(self.cash.current_balance, Decimal("47000"))
@@ -361,17 +455,22 @@ class DirectExpenseTests(TestCase):
         tb = trial_balance(self.company)
         by_code = {row["code"]: row["balance"] for row in tb["rows"]}
         self.assertEqual(by_code.get("6300", Decimal("0")), Decimal("3000"))
-        rev = self.client.post(
-            f"/api/contracting/direct-expenses/{resp.data['id']}/reverse/",
-            {}, format="json")
+        rev = self.client.post(f"/api/contracting/direct-expenses/{resp.data['id']}/reverse/", {}, format="json")
         self.assertEqual(rev.status_code, 200, rev.content)
         self.cash.refresh_from_db()
         self.assertEqual(self.cash.current_balance, Decimal("50000"))
 
     def test_expense_insufficient_balance_refused(self):
-        resp = self.client.post("/api/contracting/direct-expenses/", {
-            "branch": self.branch.pk, "project": self.project_id,
-            "treasury_account": self.cash.pk, "description": "معدات",
-            "amount": "60000", "expense_date": self.today,
-        }, format="json")
+        resp = self.client.post(
+            "/api/contracting/direct-expenses/",
+            {
+                "branch": self.branch.pk,
+                "project": self.project_id,
+                "treasury_account": self.cash.pk,
+                "description": "معدات",
+                "amount": "60000",
+                "expense_date": self.today,
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 400, resp.content)

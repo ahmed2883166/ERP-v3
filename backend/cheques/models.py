@@ -5,7 +5,6 @@
 إيصال التحصيل/دفعة المورّد المرتبطة به (والشيك نفسه + سجل التدقيق
 يحفظان الأثر — لا شطب صامت أبدًا).
 """
-from decimal import Decimal
 
 from django.conf import settings
 from django.db import models
@@ -26,7 +25,9 @@ class Cheque(models.Model):
         CANCELLED = "CANCELLED", "ملغى"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="cheques",
     )
     kind = models.CharField("النوع", max_length=16, choices=Kind.choices)
@@ -36,54 +37,88 @@ class Cheque(models.Model):
     issue_date = models.DateField("تاريخ الإصدار")
     due_date = models.DateField("تاريخ الاستحقاق")
     customer = models.ForeignKey(
-        "partners.Customer", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="العميل", related_name="cheques",
+        "partners.Customer",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="العميل",
+        related_name="cheques",
     )
     supplier = models.ForeignKey(
-        "partners.Supplier", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="المورّد", related_name="cheques",
+        "partners.Supplier",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="المورّد",
+        related_name="cheques",
     )
     # ربط اختياري بفاتورة (مرجع بشري + معرّف؛ بلا قيد خارجي حتى لا
     # يرتبط موديول النواة هذا بموديولات النشاط).
     related_invoice_id = models.PositiveIntegerField(
-        "معرّف الفاتورة المرتبطة", null=True, blank=True,
+        "معرّف الفاتورة المرتبطة",
+        null=True,
+        blank=True,
     )
     related_invoice_number = models.CharField(
-        "رقم الفاتورة المرتبطة", max_length=64, blank=True,
+        "رقم الفاتورة المرتبطة",
+        max_length=64,
+        blank=True,
     )
     status = models.CharField(
-        "الحالة", max_length=16, choices=Status.choices,
+        "الحالة",
+        max_length=16,
+        choices=Status.choices,
         default=Status.PENDING,
     )
     # حساب البنك المستخدم عند التحصيل/الصرف (يُحدَّد عند التسجيل أو عند
     # التحصيل) — يجب أن يكون من نوع بنك.
     treasury_account = models.ForeignKey(
-        "treasury.TreasuryAccount", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="حساب البنك", related_name="cheques",
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب البنك",
+        related_name="cheques",
     )
     # قيد التحصيل/الصرف + قيد عكسه عند الارتداد (بعد التحصيل).
     journal_entry = models.ForeignKey(
-        "accounting.JournalEntry", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="قيد التحصيل/الصرف", related_name="cleared_cheques",
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد التحصيل/الصرف",
+        related_name="cleared_cheques",
     )
     reversal_entry = models.ForeignKey(
-        "accounting.JournalEntry", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="قيد عكس الارتداد", related_name="bounced_cheques",
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد عكس الارتداد",
+        related_name="bounced_cheques",
     )
     # معرّفات إيصال التحصيل / دفعة المورّد الناتجة عن التحصيل
     # (أرقام فقط بلا قيد خارجي؛ تُحذف عند الارتداد بعد عكس القيد).
     clearance_receipt_id = models.PositiveIntegerField(
-        "إيصال التحصيل", null=True, blank=True,
+        "إيصال التحصيل",
+        null=True,
+        blank=True,
     )
     clearance_payment_id = models.PositiveIntegerField(
-        "دفعة المورّد", null=True, blank=True,
+        "دفعة المورّد",
+        null=True,
+        blank=True,
     )
     notes = models.TextField("ملاحظات", blank=True)
     cleared_at = models.DateTimeField("وقت التحصيل/الصرف", null=True, blank=True)
     bounced_at = models.DateTimeField("وقت الارتداد", null=True, blank=True)
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="أنشأه", related_name="created_cheques",
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+        related_name="created_cheques",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
@@ -94,10 +129,7 @@ class Cheque(models.Model):
         ordering = ["due_date", "id"]
 
     def __str__(self):
-        return (
-            f"شيك {self.get_kind_display()} {self.cheque_number} — "
-            f"{self.amount} ({self.get_status_display()})"
-        )
+        return f"شيك {self.get_kind_display()} {self.cheque_number} — {self.amount} ({self.get_status_display()})"
 
     @property
     def partner_name(self):
@@ -109,7 +141,4 @@ class Cheque(models.Model):
     def is_overdue(self):
         import datetime
 
-        return (
-            self.status in (self.Status.PENDING, self.Status.DUE)
-            and self.due_date < datetime.date.today()
-        )
+        return self.status in (self.Status.PENDING, self.Status.DUE) and self.due_date < datetime.date.today()

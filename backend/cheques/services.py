@@ -17,6 +17,7 @@
 لا يمسّ current_balance (لا يمسّه إلا post_treasury_transaction).
 الشيك نفسه + سجل التدقيق يحفظان الأثر كاملًا — لا شطب صامت.
 """
+
 import datetime
 from decimal import Decimal
 
@@ -48,10 +49,23 @@ def _require_bank_account(account):
 
 
 @transaction.atomic
-def create_cheque(*, company, kind, cheque_number, bank_name, amount,
-                  issue_date, due_date, customer=None, supplier=None,
-                  related_invoice_id=None, related_invoice_number="",
-                  treasury_account=None, notes="", created_by=None):
+def create_cheque(
+    *,
+    company,
+    kind,
+    cheque_number,
+    bank_name,
+    amount,
+    issue_date,
+    due_date,
+    customer=None,
+    supplier=None,
+    related_invoice_id=None,
+    related_invoice_number="",
+    treasury_account=None,
+    notes="",
+    created_by=None,
+):
     """تسجيل شيك جديد — بلا أي قيد محاسبي (وعد فقط)."""
     amount = Decimal(str(amount))
     if amount <= 0:
@@ -93,29 +107,42 @@ def create_cheque(*, company, kind, cheque_number, bank_name, amount,
         if treasury_account.company_id != company.pk:
             raise ValueError("حساب البنك لا ينتمي إلى هذه الشركة.")
     if Cheque.objects.filter(
-        company=company, kind=kind, cheque_number=cheque_number,
+        company=company,
+        kind=kind,
+        cheque_number=cheque_number,
     ).exists():
         raise ValueError("رقم الشيك مكرر لنفس النوع في هذه الشركة.")
     if related_invoice_id is not None:
         _validate_invoice_link(kind, related_invoice_id)
     cheque = Cheque.objects.create(
-        company=company, kind=kind, cheque_number=cheque_number,
-        bank_name=bank_name, amount=amount,
-        issue_date=issue_date, due_date=due_date,
-        customer=customer, supplier=supplier,
+        company=company,
+        kind=kind,
+        cheque_number=cheque_number,
+        bank_name=bank_name,
+        amount=amount,
+        issue_date=issue_date,
+        due_date=due_date,
+        customer=customer,
+        supplier=supplier,
         related_invoice_id=related_invoice_id,
         related_invoice_number=related_invoice_number or "",
-        treasury_account=treasury_account, notes=notes or "",
+        treasury_account=treasury_account,
+        notes=notes or "",
         created_by=created_by,
     )
-    log_action(user=created_by, company=company, action="create",
-               resource_type="cheque", object_id=cheque.pk,
-               label=f"شيك {cheque_number} — {amount}",
-               details={
-                   "kind": kind,
-                   "partner": cheque.partner_name,
-                   "due_date": str(due_date),
-               })
+    log_action(
+        user=created_by,
+        company=company,
+        action="create",
+        resource_type="cheque",
+        object_id=cheque.pk,
+        label=f"شيك {cheque_number} — {amount}",
+        details={
+            "kind": kind,
+            "partner": cheque.partner_name,
+            "due_date": str(due_date),
+        },
+    )
     return cheque
 
 
@@ -139,14 +166,14 @@ def refresh_due_cheques(company):
     حالة «مستحق». يُستدعى عند عرض القوائم — لا تحصيل تلقائي أبدًا."""
     today = datetime.date.today()
     return Cheque.objects.filter(
-        company=company, status=Cheque.Status.PENDING,
+        company=company,
+        status=Cheque.Status.PENDING,
         due_date__lte=today,
     ).update(status=Cheque.Status.DUE)
 
 
 @transaction.atomic
-def clear_cheque(cheque, *, user=None, treasury_account=None,
-                 clear_date=None, allocations=None):
+def clear_cheque(cheque, *, user=None, treasury_account=None, clear_date=None, allocations=None):
     """تحصيل شيك وارد / صرف شيك صادر — الإجراء الوحيد الذي يرحّل قيدًا.
 
     وارد: إيصال تحصيل (مدين البنك / دائن 1100).
@@ -157,8 +184,7 @@ def clear_cheque(cheque, *, user=None, treasury_account=None,
     related_invoice_id على أول فاتورة للعرض.
     """
     if cheque.status not in (Cheque.Status.PENDING, Cheque.Status.DUE):
-        raise ValueError(
-            f"لا يمكن تحصيل/صرف شيك حالته {cheque.get_status_display()}.")
+        raise ValueError(f"لا يمكن تحصيل/صرف شيك حالته {cheque.get_status_display()}.")
     account = treasury_account or cheque.treasury_account
     _require_bank_account(account)
     if account.company_id != cheque.company_id:
@@ -175,8 +201,11 @@ def clear_cheque(cheque, *, user=None, treasury_account=None,
         from retail.services import create_customer_receipt
 
         receipt = create_customer_receipt(
-            company=cheque.company, branch=branch, customer=cheque.customer,
-            treasury_account=account, amount=cheque.amount,
+            company=cheque.company,
+            branch=branch,
+            customer=cheque.customer,
+            treasury_account=account,
+            amount=cheque.amount,
             receipt_date=clear_date,
             notes=f"تحصيل شيك رقم {cheque.cheque_number} — {cheque.bank_name}",
             allocations=allocations,
@@ -188,11 +217,15 @@ def clear_cheque(cheque, *, user=None, treasury_account=None,
         from purchasing.services import create_supplier_payment
 
         payment = create_supplier_payment(
-            company=cheque.company, branch=branch, supplier=cheque.supplier,
-            treasury_account=account, payment_date=clear_date,
+            company=cheque.company,
+            branch=branch,
+            supplier=cheque.supplier,
+            treasury_account=account,
+            payment_date=clear_date,
             amount=cheque.amount,
             notes=f"صرف شيك رقم {cheque.cheque_number} — {cheque.bank_name}",
-            user=user, allocations=allocations,
+            user=user,
+            allocations=allocations,
         )
         cheque.clearance_payment_id = payment.pk
         cheque.journal_entry = payment.treasury_transaction.journal_entry
@@ -213,19 +246,29 @@ def clear_cheque(cheque, *, user=None, treasury_account=None,
     cheque.treasury_account = account
     cheque.status = Cheque.Status.CLEARED
     cheque.cleared_at = timezone.now()
-    cheque.save(update_fields=[
-        "treasury_account", "status", "cleared_at", "journal_entry",
-        "clearance_receipt_id", "clearance_payment_id",
-    ])
-    log_action(user=user, company=cheque.company, action="post",
-               resource_type="cheque", object_id=cheque.pk,
-               label=f"شيك {cheque.cheque_number} — {cheque.amount}",
-               details={
-                   "kind": cheque.kind,
-                   "partner": cheque.partner_name,
-                   "journal_entry": cheque.journal_entry.number
-                   if cheque.journal_entry else None,
-               })
+    cheque.save(
+        update_fields=[
+            "treasury_account",
+            "status",
+            "cleared_at",
+            "journal_entry",
+            "clearance_receipt_id",
+            "clearance_payment_id",
+        ]
+    )
+    log_action(
+        user=user,
+        company=cheque.company,
+        action="post",
+        resource_type="cheque",
+        object_id=cheque.pk,
+        label=f"شيك {cheque.cheque_number} — {cheque.amount}",
+        details={
+            "kind": cheque.kind,
+            "partner": cheque.partner_name,
+            "journal_entry": cheque.journal_entry.number if cheque.journal_entry else None,
+        },
+    )
     return cheque
 
 
@@ -243,14 +286,18 @@ def bounce_cheque(cheque, *, user=None):
         cheque.status = Cheque.Status.BOUNCED
         cheque.bounced_at = timezone.now()
         cheque.save(update_fields=["status", "bounced_at"])
-        log_action(user=user, company=cheque.company, action="reverse",
-                   resource_type="cheque", object_id=cheque.pk,
-                   label=f"شيك {cheque.cheque_number} — {cheque.amount}",
-                   details={"kind": cheque.kind, "cleared": False})
+        log_action(
+            user=user,
+            company=cheque.company,
+            action="reverse",
+            resource_type="cheque",
+            object_id=cheque.pk,
+            label=f"شيك {cheque.cheque_number} — {cheque.amount}",
+            details={"kind": cheque.kind, "cleared": False},
+        )
         return cheque
     if cheque.status != Cheque.Status.CLEARED:
-        raise ValueError(
-            f"لا يمكن ارتداد شيك حالته {cheque.get_status_display()}.")
+        raise ValueError(f"لا يمكن ارتداد شيك حالته {cheque.get_status_display()}.")
     entry = cheque.journal_entry
     if entry is None:
         raise ValueError("الشيك المحصَّل بلا قيد تحصيل — راجع سجل التدقيق.")
@@ -258,8 +305,7 @@ def bounce_cheque(cheque, *, user=None):
     # عكس أثر الرصيد الحالي لحساب الخزينة يدويًا (reverse_journal
     # لا يمسّ current_balance): وارد محصَّل كان زاد البنك فينقص،
     # وصادر مصروف كان نقص البنك فيزيد.
-    locked = TreasuryAccount.objects.select_for_update().get(
-        pk=cheque.treasury_account_id)
+    locked = TreasuryAccount.objects.select_for_update().get(pk=cheque.treasury_account_id)
     if cheque.kind == Cheque.Kind.RECEIVED:
         locked.current_balance -= cheque.amount
     else:
@@ -270,31 +316,44 @@ def bounce_cheque(cheque, *, user=None):
         from retail.models import CustomerReceipt
 
         CustomerReceipt.objects.filter(
-            pk=cheque.clearance_receipt_id, company=cheque.company,
+            pk=cheque.clearance_receipt_id,
+            company=cheque.company,
         ).delete()
     if cheque.kind == Cheque.Kind.ISSUED and cheque.clearance_payment_id:
         from purchasing.models import SupplierPayment
 
         SupplierPayment.objects.filter(
-            pk=cheque.clearance_payment_id, company=cheque.company,
+            pk=cheque.clearance_payment_id,
+            company=cheque.company,
         ).delete()
     cheque.status = Cheque.Status.BOUNCED
     cheque.bounced_at = timezone.now()
     cheque.reversal_entry = reversal
     cheque.clearance_receipt_id = None
     cheque.clearance_payment_id = None
-    cheque.save(update_fields=[
-        "status", "bounced_at", "reversal_entry",
-        "clearance_receipt_id", "clearance_payment_id",
-    ])
-    log_action(user=user, company=cheque.company, action="reverse",
-               resource_type="cheque", object_id=cheque.pk,
-               label=f"شيك {cheque.cheque_number} — {cheque.amount}",
-               details={
-                   "kind": cheque.kind, "cleared": True,
-                   "reversed_entry": entry.number,
-                   "reversal_entry": reversal.number,
-               })
+    cheque.save(
+        update_fields=[
+            "status",
+            "bounced_at",
+            "reversal_entry",
+            "clearance_receipt_id",
+            "clearance_payment_id",
+        ]
+    )
+    log_action(
+        user=user,
+        company=cheque.company,
+        action="reverse",
+        resource_type="cheque",
+        object_id=cheque.pk,
+        label=f"شيك {cheque.cheque_number} — {cheque.amount}",
+        details={
+            "kind": cheque.kind,
+            "cleared": True,
+            "reversed_entry": entry.number,
+            "reversal_entry": reversal.number,
+        },
+    )
     return cheque
 
 
@@ -302,14 +361,18 @@ def bounce_cheque(cheque, *, user=None):
 def cancel_cheque(cheque, *, user=None):
     """إلغاء شيك بانتظار الاستحقاق أو مستحق — بلا أي قيد."""
     if cheque.status not in (Cheque.Status.PENDING, Cheque.Status.DUE):
-        raise ValueError(
-            f"لا يمكن إلغاء شيك حالته {cheque.get_status_display()}.")
+        raise ValueError(f"لا يمكن إلغاء شيك حالته {cheque.get_status_display()}.")
     cheque.status = Cheque.Status.CANCELLED
     cheque.save(update_fields=["status"])
-    log_action(user=user, company=cheque.company, action="reject",
-               resource_type="cheque", object_id=cheque.pk,
-               label=f"شيك {cheque.cheque_number} — {cheque.amount}",
-               details={"kind": cheque.kind, "partner": cheque.partner_name})
+    log_action(
+        user=user,
+        company=cheque.company,
+        action="reject",
+        resource_type="cheque",
+        object_id=cheque.pk,
+        label=f"شيك {cheque.cheque_number} — {cheque.amount}",
+        details={"kind": cheque.kind, "partner": cheque.partner_name},
+    )
     return cheque
 
 
@@ -318,7 +381,8 @@ def due_cheques(company):
     refresh_due_cheques(company)
     today = datetime.date.today()
     qs = Cheque.objects.filter(
-        company=company, status=Cheque.Status.DUE,
+        company=company,
+        status=Cheque.Status.DUE,
     ).select_related("customer", "supplier", "treasury_account")
     return {
         "due_today": qs.filter(due_date=today),

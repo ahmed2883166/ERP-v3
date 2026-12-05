@@ -16,7 +16,6 @@ MODULE_META = {
     "تريده فقط والباقي يُتجاهل)، مع معاينة وتقرير أخطاء لكل صف قبل "
     "الاستيراد، وتصدير البيانات وقوالب فارغة.",
     "menus": [
-        {"key": "import_export", "label_ar": "استيراد وتصدير Excel",
-         "path": "/import-export", "icon": "import_export"},
+        {"key": "import_export", "label_ar": "استيراد وتصدير Excel", "path": "/import-export", "icon": "import_export"},
     ],
 }

@@ -15,5 +15,17 @@ MODULE_META = {
         {"key": "supplier-payments", "label_ar": "مدفوعات الموردين", "path": "/purchasing/payments", "icon": "payment"},
         # الحزمة (ب): طلبات عروض أسعار الموردين ومقارنتها.
         {"key": "supplier-rfqs", "label_ar": "طلبات عروض الأسعار", "path": "/purchasing/rfqs", "icon": "quote"},
+        {
+            "key": "goods-receipts",
+            "label_ar": "أذونات استلام البضاعة",
+            "path": "/purchasing/goods-receipts",
+            "icon": "clipboard",
+        },
+        {
+            "key": "branch-policies",
+            "label_ar": "سياسات شراء الفروع",
+            "path": "/purchasing/branch-policies",
+            "icon": "rules",
+        },
     ],
 }

@@ -34,9 +34,16 @@ from treasury.services import post_treasury_transaction
 
 from .models import (
     AttendanceRecord,
+    BonusLine,
+    BonusRun,
+    BusinessTrip,
     Employee,
+    EmployeeBonus,
     EmployeeComponent,
+    EmployeeDisciplinary,
     EmployeeLoan,
+    EmployeeSalaryHistory,
+    EndOfServiceSettlement,
     LeaveRequest,
     LoanInstallment,
     PayrollComponent,
@@ -46,6 +53,12 @@ from .models import (
     PayrollResult,
     PayrollResultLine,
     PayrollRuleSet,
+    RecruitmentCandidate,
+    RecruitmentInterview,
+    RecruitmentOffer,
+    RecruitmentRequest,
+    SalaryIncreaseDecision,
+    SalaryIncreaseLine,
     TaxTable,
     TaxTableVersion,
 )
@@ -499,6 +512,52 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                     },
                 )
             )
+        # دورات المكافآت المعتمدة: تُسحب في أول احتساب يشمل الموظف،
+        # وكل سطر مرة واحدة — يُقفل على هذه الدورة الآن، ويُؤكَّد
+        # إدراجه عند اعتمادها، فلا تسحبه دورة أخرى أبدًا.
+        bonus_lines = (
+            BonusLine.objects.select_for_update(of=("self",))
+            .filter(
+                run__company=cycle.company,
+                run__status=BonusRun.Status.APPROVED,
+                employee=employee,
+                included_at__isnull=True,
+            )
+            .filter(Q(included_cycle__isnull=True) | Q(included_cycle=cycle))
+            .select_related("run__component")
+            .order_by("id")
+        )
+        for bonus_line in bonus_lines:
+            component = bonus_line.run.component
+            if unpaid_leave_employee and not component.pay_during_unpaid_leave:
+                continue
+            amount = money(bonus_line.amount)
+            earnings += amount
+            if component.affects_taxable_base:
+                taxable_base += amount
+            if component.affects_insurance_base:
+                insurance_base += amount
+            lines.append(
+                (
+                    component,
+                    component.code,
+                    f"{component.name_ar} — {bonus_line.run.title}",
+                    component.kind,
+                    amount,
+                    False,
+                    {
+                        "method": "bonus_run",
+                        "bonus_run_id": bonus_line.run_id,
+                        "bonus_line_id": bonus_line.pk,
+                    },
+                )
+            )
+            if bonus_line.included_cycle_id is None:
+                bonus_line.included_cycle = cycle
+                bonus_line.save(update_fields=("included_cycle",))
+            if bonus_line.run.payroll_cycle_id is None:
+                bonus_line.run.payroll_cycle = cycle
+                bonus_line.run.save(update_fields=("payroll_cycle",))
         # تأمينات الموظف أولًا: تخفض الوعاء الضريبي (مصر) قبل الضريبة.
         taxable_base_before_employee_insurance = taxable_base
         for assignment in statutory_assignments:
@@ -712,6 +771,15 @@ def approve_cycle(cycle_id, actor=None):
     cycle.approved_by = actor
     cycle.approved_at = timezone.now()
     cycle.save(update_fields=("status", "approved_by", "approved_at", "updated_at"))
+    # تأكيد إدراج سطور دورات المكافآت التي سحبها احتساب هذه الدورة —
+    # بعد الاعتماد لا إعادة احتساب، فالإدراج نهائي ومرة واحدة.
+    claimed = BonusLine.objects.filter(included_cycle=cycle, included_at__isnull=True)
+    run_ids = list(claimed.values_list("run_id", flat=True).distinct())
+    claimed.update(included_at=timezone.now())
+    for run in BonusRun.objects.filter(pk__in=run_ids):
+        if not run.lines.filter(included_at__isnull=True).exists():
+            run.status = BonusRun.Status.INCLUDED
+            run.save(update_fields=("status",))
     log_action(
         user=actor,
         company=cycle.company,
@@ -1458,7 +1526,7 @@ def leave_balance(employee, year=None):
     return {"employee": employee.pk, "year": year, "balances": result}
 
 
-def end_of_service_amount(employee, end_date=None) -> dict:
+def end_of_service_amount(employee, end_date=None, salary=None) -> dict:
     """مكافأة نهاية الخدمة — نصف شهر عن كل سنة من أول 5 سنوات، ثم شهر
     كامل عن كل سنة بعدها، على آخر راتب أساسي.
 
@@ -1485,7 +1553,7 @@ def end_of_service_amount(employee, end_date=None) -> dict:
         first_five = min(years, Decimal("5"))
         beyond = max(years - Decimal("5"), Decimal("0"))
         months = first_five * Decimal("0.5") + beyond * Decimal("1")
-    salary = Decimal(str(employee.basic_salary or "0"))
+    salary = Decimal(str(salary if salary is not None else (employee.basic_salary or "0")))
     amount = (salary * months).quantize(Decimal("0.01"))
     return {
         "employee": employee.pk,
@@ -1495,4 +1563,1092 @@ def end_of_service_amount(employee, end_date=None) -> dict:
         "months_due": str(months.quantize(Decimal("0.01"))),
         "basic_salary": str(salary),
         "amount": str(amount),
+    }
+
+
+# ---------------------------------------------------------------------------
+# فجوات HR (5–11) — خدمات صريحة الخطوات، بلا أي ترحيل/صرف تلقائي.
+# ---------------------------------------------------------------------------
+
+
+def _active_employees(company):
+    return Employee.objects.filter(
+        company=company,
+        status__in=(Employee.Status.ACTIVE, Employee.Status.LEAVE, Employee.Status.UNPAID_LEAVE),
+    ).exclude(employment_status__in=(Employee.EmploymentStatus.RESIGNED, Employee.EmploymentStatus.RETIRED))
+
+
+def _scope_employees(company, scope, department, listed):
+    """موظفو نطاق (الكل/إدارة/قائمة) — النشطون فقط."""
+    qs = _active_employees(company)
+    if scope == "department":
+        if department is None:
+            raise ValidationError("اختر الإدارة لنطاق «إدارة محددة».")
+        qs = qs.filter(department=department)
+    elif scope == "list":
+        ids = [emp.pk if hasattr(emp, "pk") else emp for emp in listed]
+        if not ids:
+            raise ValidationError("نطاق «قائمة موظفين» يحتاج موظفًا واحدًا على الأقل.")
+        qs = qs.filter(pk__in=ids)
+        if qs.count() != len(set(ids)):
+            raise ValidationError("بعض موظفي القائمة غير نشطين أو لا يتبعون الشركة؛ راجع القائمة.")
+    return qs.order_by("code")
+
+
+# --- 5) التوظيف -------------------------------------------------------------
+
+
+@transaction.atomic
+def transition_recruitment_request(request_id, action, actor=None):
+    """اعتماد/فتح/إلغاء طلب توظيف حسب خريطة الحالات الصريحة."""
+    req = RecruitmentRequest.objects.select_for_update().get(pk=request_id)
+    transitions = {
+        "approve": (RecruitmentRequest.Status.DRAFT, RecruitmentRequest.Status.APPROVED),
+        "open": (RecruitmentRequest.Status.APPROVED, RecruitmentRequest.Status.OPEN),
+        "cancel": (None, RecruitmentRequest.Status.CANCELLED),
+    }
+    if action not in transitions:
+        raise ValidationError("إجراء غير معروف لطلب التوظيف.")
+    expected, target = transitions[action]
+    if action == "cancel":
+        if req.status in (RecruitmentRequest.Status.FILLED, RecruitmentRequest.Status.CANCELLED):
+            raise ValidationError("لا يمكن إلغاء طلب تم شغله أو أُلغي من قبل.")
+    elif req.status != expected:
+        raise ValidationError(f"لا يمكن تنفيذ «{action}» والطلب في حالة {req.get_status_display()}.")
+    req.status = target
+    fields = ["status", "updated_at"]
+    if action == "approve":
+        req.approved_by = actor
+        req.approved_at = timezone.now()
+        fields += ["approved_by", "approved_at"]
+    req.save(update_fields=fields)
+    log_action(
+        user=actor,
+        company=req.company,
+        action=action,
+        resource_type="recruitment_request",
+        object_id=req.pk,
+        label=req.title,
+    )
+    return req
+
+
+@transaction.atomic
+def schedule_interview(candidate_id, *, scheduled_at, interviewer_name="", location="", actor=None):
+    candidate = RecruitmentCandidate.objects.select_for_update().select_related("request").get(pk=candidate_id)
+    if candidate.status not in (RecruitmentCandidate.Status.APPLIED, RecruitmentCandidate.Status.INTERVIEW):
+        raise ValidationError("لا يمكن جدولة مقابلة لمرشح في حالته الحالية.")
+    if candidate.request.status not in (RecruitmentRequest.Status.APPROVED, RecruitmentRequest.Status.OPEN):
+        raise ValidationError("طلب التوظيف غير معتمد/مفتوح؛ اعتمده وافتحه قبل المقابلات.")
+    interview = RecruitmentInterview.objects.create(
+        candidate=candidate, scheduled_at=scheduled_at, interviewer_name=interviewer_name, location=location
+    )
+    if candidate.status == RecruitmentCandidate.Status.APPLIED:
+        candidate.status = RecruitmentCandidate.Status.INTERVIEW
+        candidate.save(update_fields=("status", "updated_at"))
+    return interview
+
+
+@transaction.atomic
+def evaluate_interview(interview_id, *, evaluation, score=None, result=None, actor=None):
+    interview = RecruitmentInterview.objects.select_for_update().select_related("candidate").get(pk=interview_id)
+    if interview.candidate.status in (RecruitmentCandidate.Status.HIRED, RecruitmentCandidate.Status.REJECTED):
+        raise ValidationError("المرشح حُسم أمره؛ لا تقييم بعد التعيين أو الرفض.")
+    interview.evaluation = evaluation
+    if score is not None:
+        interview.score = Decimal(str(score))
+    if result:
+        if result not in RecruitmentInterview.Result.values:
+            raise ValidationError("نتيجة مقابلة غير صحيحة.")
+        interview.result = result
+    interview.full_clean()
+    interview.save(update_fields=("evaluation", "score", "result"))
+    return interview
+
+
+@transaction.atomic
+def create_recruitment_offer(
+    candidate_id, *, salary, start_date, branch, contract_type=None, expires_on=None, actor=None
+):
+    candidate = RecruitmentCandidate.objects.select_for_update().select_related("request").get(pk=candidate_id)
+    if candidate.status not in (RecruitmentCandidate.Status.INTERVIEW, RecruitmentCandidate.Status.OFFER):
+        raise ValidationError("العرض يصدر بعد المقابلات فقط؛ المرشح ليس في مرحلة المقابلة.")
+    if branch.company_id != candidate.request.company_id:
+        raise ValidationError("الفرع يجب أن يتبع نفس الشركة.")
+    offer = RecruitmentOffer(
+        candidate=candidate,
+        salary=Decimal(str(salary)),
+        start_date=start_date,
+        branch=branch,
+        contract_type=contract_type or Employee.ContractType.PERMANENT,
+        expires_on=expires_on,
+        status=RecruitmentOffer.Status.SENT,
+    )
+    offer.full_clean()
+    offer.save()
+    candidate.status = RecruitmentCandidate.Status.OFFER
+    candidate.save(update_fields=("status", "updated_at"))
+    return offer
+
+
+@transaction.atomic
+def decide_recruitment_offer(offer_id, *, accept, employee_code=None, actor=None):
+    """قبول العرض يحوّل المرشح إلى موظف؛ الرفض يبقيه مرشحًا قابلًا لعرض جديد."""
+    offer = (
+        RecruitmentOffer.objects.select_for_update(of=("self",))
+        .select_related("candidate__request", "branch")
+        .get(pk=offer_id)
+    )
+    if offer.status != RecruitmentOffer.Status.SENT:
+        raise ValidationError("هذا العرض حُسم من قبل.")
+    candidate = offer.candidate
+    offer.decided_at = timezone.now()
+    if not accept:
+        offer.status = RecruitmentOffer.Status.DECLINED
+        offer.save(update_fields=("status", "decided_at"))
+        candidate.status = RecruitmentCandidate.Status.INTERVIEW
+        candidate.save(update_fields=("status", "updated_at"))
+        return offer
+    request = candidate.request
+    if request.status == RecruitmentRequest.Status.CANCELLED:
+        raise ValidationError("طلب التوظيف ملغي؛ لا يمكن قبول العرض.")
+    code = (employee_code or f"REC-{candidate.pk}").strip()
+    if Employee.objects.filter(company=request.company, code=code).exists():
+        raise ValidationError(f"كود الموظف {code} مستخدم من قبل؛ أدخل كودًا آخر عند قبول العرض.")
+    employee = Employee.objects.create(
+        company=request.company,
+        code=code,
+        full_name_ar=candidate.full_name,
+        email=candidate.email,
+        phone=candidate.phone,
+        branch=offer.branch,
+        department=request.department,
+        position=request.position,
+        contract_type=offer.contract_type,
+        hire_date=offer.start_date,
+        basic_salary=offer.salary,
+        currency=request.company.currency,
+        created_by=actor,
+    )
+    assign_default_components(employee)
+    offer.status = RecruitmentOffer.Status.ACCEPTED
+    offer.employee = employee
+    offer.save(update_fields=("status", "employee", "decided_at"))
+    candidate.status = RecruitmentCandidate.Status.HIRED
+    candidate.employee = employee
+    candidate.save(update_fields=("status", "employee", "updated_at"))
+    hired = request.candidates.filter(status=RecruitmentCandidate.Status.HIRED).count()
+    if hired >= request.headcount and request.status != RecruitmentRequest.Status.FILLED:
+        request.status = RecruitmentRequest.Status.FILLED
+        request.save(update_fields=("status", "updated_at"))
+    log_action(
+        user=actor,
+        company=request.company,
+        action="create",
+        resource_type="employee",
+        object_id=employee.pk,
+        label=f"تعيين {employee.full_name_ar} من التوظيف",
+    )
+    return offer
+
+
+@transaction.atomic
+def reject_candidate(candidate_id, actor=None):
+    candidate = RecruitmentCandidate.objects.select_for_update().get(pk=candidate_id)
+    if candidate.status == RecruitmentCandidate.Status.HIRED:
+        raise ValidationError("المرشح تم تعيينه بالفعل؛ لا يمكن رفضه.")
+    candidate.status = RecruitmentCandidate.Status.REJECTED
+    candidate.save(update_fields=("status", "updated_at"))
+    return candidate
+
+
+# --- 6) قرارات زيادة الراتب الجماعية ----------------------------------------
+
+
+@transaction.atomic
+def approve_salary_increase(decision_id, actor=None):
+    decision = SalaryIncreaseDecision.objects.select_for_update().get(pk=decision_id)
+    if decision.status != SalaryIncreaseDecision.Status.DRAFT:
+        raise ValidationError("قرار الزيادة ليس مسودة؛ لا يمكن اعتماده الآن.")
+    decision.status = SalaryIncreaseDecision.Status.APPROVED
+    decision.approved_by = actor
+    decision.approved_at = timezone.now()
+    decision.save(update_fields=("status", "approved_by", "approved_at"))
+    return decision
+
+
+@transaction.atomic
+def apply_salary_increase(decision_id, actor=None):
+    """تطبيق قرار معتمد مرة واحدة: سجل راتب مؤرخ بأول شهر السريان لكل موظف.
+
+    الراتب السابق = الساري في اليوم قبل السريان (salary_for_date)، فمرتبات
+    الشهور السابقة لشهر السريان تبقى بالراتب القديم، وشهر السريان بالجديد.
+    """
+    decision = (
+        SalaryIncreaseDecision.objects.select_for_update(of=("self",))
+        .select_related("company", "department")
+        .get(pk=decision_id)
+    )
+    if decision.status == SalaryIncreaseDecision.Status.APPLIED:
+        raise ValidationError("قرار الزيادة طُبّق من قبل؛ لا يُطبَّق مرتين.")
+    if decision.status != SalaryIncreaseDecision.Status.APPROVED:
+        raise ValidationError("يجب اعتماد قرار الزيادة قبل تطبيقه.")
+    employees = list(
+        _scope_employees(decision.company, decision.scope, decision.department, list(decision.employees.all()))
+    )
+    excluded_ids = set(decision.excluded_employees.values_list("pk", flat=True))
+    employees = [emp for emp in employees if emp.pk not in excluded_ids]
+    if not employees:
+        raise ValidationError("لا موظفين في نطاق القرار بعد الاستبعادات؛ لم يُطبَّق شيء.")
+    effective = decision.effective_date
+    day_before = effective - timedelta(days=1)
+    for employee in employees:
+        if employee.salary_history.filter(effective_date__gt=effective).exists():
+            raise ValidationError(
+                f"للموظف {employee.code} تغيير راتب بسريان لاحق لشهر القرار؛ طبّق القرار قبل أي تغيير لاحق أو راجع السجل."
+            )
+        previous = money(salary_for_date(employee, day_before))
+        if decision.increase_type == SalaryIncreaseDecision.IncreaseType.PERCENT:
+            new_salary = money(previous * (Decimal("1") + decision.value / Decimal("100")))
+        else:
+            new_salary = money(previous + decision.value)
+        history = EmployeeSalaryHistory.objects.create(
+            employee=employee,
+            effective_date=effective,
+            previous_salary=previous,
+            new_salary=new_salary,
+            change_type=EmployeeSalaryHistory.ChangeType.ANNUAL,
+            reason=f"قرار زيادة جماعية: {decision.title}",
+            changed_by=actor,
+        )
+        employee._salary_history_update = True
+        employee.basic_salary = new_salary
+        employee.save(update_fields=("basic_salary", "updated_at"))
+        SalaryIncreaseLine.objects.create(
+            decision=decision, employee=employee, previous_salary=previous, new_salary=new_salary, history=history
+        )
+    decision.status = SalaryIncreaseDecision.Status.APPLIED
+    decision.applied_by = actor
+    decision.applied_at = timezone.now()
+    decision.save(update_fields=("status", "applied_by", "applied_at"))
+    log_action(
+        user=actor,
+        company=decision.company,
+        action="post",
+        resource_type="salary_increase_decision",
+        object_id=decision.pk,
+        label=decision.title,
+        details={"employees": len(employees)},
+    )
+    return decision
+
+
+# --- 7) تسوية نهاية الخدمة المسجلة ------------------------------------------
+
+
+@transaction.atomic
+def create_eos_settlement(
+    employee,
+    *,
+    termination_date,
+    reason="resignation",
+    unused_leave_days=None,
+    expense_account=None,
+    notes="",
+    actor=None,
+):
+    """إنشاء تسوية مسودة بلقطات كاملة — بلا ترحيل ولا صرف ولا إنهاء خدمة بعد."""
+    if (
+        EndOfServiceSettlement.objects.filter(employee=employee)
+        .exclude(status=EndOfServiceSettlement.Status.REVERSED)
+        .exists()
+    ):
+        raise ValidationError("توجد تسوية نهاية خدمة مسجلة لهذا الموظف من قبل.")
+    salary = money(salary_for_date(employee, termination_date))
+    calc = end_of_service_amount(employee, end_date=termination_date, salary=salary)
+    if unused_leave_days is None:
+        balance = leave_balance(employee, year=termination_date.year)
+        unused_leave_days = Decimal(balance["balances"]["annual"]["remaining"])
+    unused_leave_days = Decimal(str(unused_leave_days))
+    if unused_leave_days < 0:
+        raise ValidationError("أيام الإجازة غير المستخدمة لا يمكن أن تكون سالبة.")
+    unused_leave_amount = money(salary / Decimal("30") * unused_leave_days)
+    loan_deduction = money(
+        EmployeeLoan.objects.filter(employee=employee, status=EmployeeLoan.Status.ACTIVE).aggregate(
+            total=Sum("outstanding_balance")
+        )["total"]
+        or Decimal("0")
+    )
+    eos_amount = money(calc["amount"])
+    net = money(eos_amount + unused_leave_amount - loan_deduction)
+    settlement = EndOfServiceSettlement(
+        company=employee.company,
+        employee=employee,
+        termination_date=termination_date,
+        reason=reason,
+        years_of_service=Decimal(calc["years_of_service"]),
+        months_due=Decimal(calc["months_due"]),
+        salary_snapshot=salary,
+        eos_amount=eos_amount,
+        unused_leave_days=unused_leave_days,
+        unused_leave_amount=unused_leave_amount,
+        loan_deduction=loan_deduction,
+        net_amount=net,
+        expense_account=expense_account,
+        notes=notes,
+        created_by=actor,
+    )
+    settlement.full_clean()
+    settlement.save()
+    return settlement
+
+
+@transaction.atomic
+def post_eos_settlement(settlement_id, actor=None):
+    """ترحيل صريح: مدين مصروف نهاية الخدمة / دائن سلف + دائن 2200 بالصافي،
+    وإنهاء خدمة الموظف وتصفية سلفه بمقدار الخصم. لا يحدث تلقائيًا أبدًا."""
+    settlement = (
+        EndOfServiceSettlement.objects.select_for_update(of=("self",))
+        .select_related("company", "employee", "expense_account")
+        .get(pk=settlement_id)
+    )
+    if settlement.status != EndOfServiceSettlement.Status.DRAFT:
+        raise ValidationError("التسوية ليست مسودة؛ لا يمكن ترحيلها الآن.")
+    if settlement.net_amount < 0:
+        raise ValidationError(
+            f"الصافي سالب ({settlement.net_amount}) لأن السلف تتجاوز المستحقات؛ سوِّ الفرق مع الموظف أولًا — لا ترحيل يخفي فرقًا حقيقيًا."
+        )
+    employee = Employee.objects.select_for_update().get(pk=settlement.employee_id)
+    gross = money(settlement.eos_amount + settlement.unused_leave_amount)
+    if gross <= 0 and settlement.loan_deduction <= 0:
+        raise ValidationError("لا مستحقات ولا سلف في هذه التسوية؛ لا شيء يُرحَّل.")
+    accounts = _payroll_accounts(settlement.company)
+    expense = settlement.expense_account or accounts["expense"]
+    lines = []
+    if gross > 0:
+        lines.append(
+            {
+                "account": expense,
+                "debit": gross,
+                "credit": Decimal("0"),
+                "description": f"مكافأة نهاية خدمة وبدل إجازات — {employee.full_name_ar}",
+            }
+        )
+    if settlement.loan_deduction > 0:
+        lines.append(
+            {
+                "account": accounts["loan_receivable"],
+                "debit": Decimal("0"),
+                "credit": settlement.loan_deduction,
+                "description": f"تصفية سلف {employee.full_name_ar} من نهاية الخدمة",
+            }
+        )
+    if settlement.net_amount > 0:
+        lines.append(
+            {
+                "account": accounts["payable"],
+                "debit": Decimal("0"),
+                "credit": settlement.net_amount,
+                "description": f"صافي نهاية خدمة {employee.full_name_ar}",
+            }
+        )
+    if len(lines) < 2:
+        raise ValidationError("بنود قيد التسوية غير كافية للترحيل.")
+    entry = post_journal(
+        company=settlement.company,
+        entry_date=settlement.termination_date,
+        description=f"تسوية نهاية خدمة {employee.full_name_ar} ({employee.code})",
+        lines=lines,
+        source_type="eos_settlement",
+        source_id=str(settlement.pk),
+        created_by=actor,
+    )
+    # تصفية السلف بمقدار الخصم: أقدم الأقساط أولًا، مع لقطة للعكس.
+    allocation = []
+    remaining = settlement.loan_deduction
+    loans = (
+        EmployeeLoan.objects.select_for_update()
+        .filter(employee=employee, status=EmployeeLoan.Status.ACTIVE)
+        .order_by("issue_date", "id")
+    )
+    for loan in loans:
+        if remaining <= 0:
+            break
+        take = min(money(loan.outstanding_balance), remaining)
+        if take <= 0:
+            continue
+        installment_takes = []
+        inst_remaining = take
+        for installment in (
+            loan.installments.select_for_update()
+            .filter(status__in=(LoanInstallment.Status.DUE, LoanInstallment.Status.PARTIAL))
+            .order_by("due_date", "id")
+        ):
+            if inst_remaining <= 0:
+                break
+            due = money(installment.amount - installment.paid_amount)
+            paid_now = min(due, inst_remaining)
+            installment.paid_amount = money(installment.paid_amount + paid_now)
+            installment.status = (
+                LoanInstallment.Status.PAID
+                if installment.paid_amount >= installment.amount
+                else LoanInstallment.Status.PARTIAL
+            )
+            installment.paid_date = (
+                settlement.termination_date
+                if installment.status == LoanInstallment.Status.PAID
+                else installment.paid_date
+            )
+            installment.save(update_fields=("paid_amount", "paid_date", "status"))
+            installment_takes.append({"installment_id": installment.pk, "amount": str(paid_now)})
+            inst_remaining = money(inst_remaining - paid_now)
+        loan.outstanding_balance = money(loan.outstanding_balance - take)
+        if loan.outstanding_balance == 0:
+            loan.status = EmployeeLoan.Status.SETTLED
+        loan.save(update_fields=("outstanding_balance", "status"))
+        allocation.append({"loan_id": loan.pk, "amount": str(take), "installments": installment_takes})
+        remaining = money(remaining - take)
+    if remaining != 0:
+        raise ValidationError("خصم السلف في التسوية لا يطابق أرصدة السلف الحالية؛ أعد إنشاء التسوية.")
+    settlement.previous_employee_status = employee.status
+    settlement.previous_employment_status = employee.employment_status
+    settlement.loan_allocation = allocation
+    settlement.journal_entry = entry
+    settlement.status = EndOfServiceSettlement.Status.POSTED
+    settlement.posted_by = actor
+    settlement.posted_at = timezone.now()
+    settlement.save(
+        update_fields=(
+            "previous_employee_status",
+            "previous_employment_status",
+            "loan_allocation",
+            "journal_entry",
+            "status",
+            "posted_by",
+            "posted_at",
+        )
+    )
+    if settlement.reason == EndOfServiceSettlement.Reason.RETIREMENT:
+        employee.status = Employee.Status.RETIRED
+        employee.employment_status = Employee.EmploymentStatus.RETIRED
+        employee.pension_date = settlement.termination_date
+    else:
+        employee.status = Employee.Status.RESIGNED
+        employee.employment_status = Employee.EmploymentStatus.RESIGNED
+    employee.termination_date = settlement.termination_date
+    employee.save(update_fields=("status", "employment_status", "pension_date", "termination_date", "updated_at"))
+    log_action(
+        user=actor,
+        company=settlement.company,
+        action="post",
+        resource_type="eos_settlement",
+        object_id=settlement.pk,
+        label=f"نهاية خدمة {employee.full_name_ar}",
+    )
+    return settlement
+
+
+@transaction.atomic
+def pay_eos_settlement(settlement_id, treasury_account=None, actor=None):
+    """صرف صافي التسوية المرحّلة من الخزينة (مدين 2200) — خطوة صريحة لاحقة."""
+    settlement = (
+        EndOfServiceSettlement.objects.select_for_update(of=("self",))
+        .select_related("company", "employee")
+        .get(pk=settlement_id)
+    )
+    if settlement.status != EndOfServiceSettlement.Status.POSTED:
+        raise ValidationError("يجب ترحيل التسوية قبل صرفها.")
+    if settlement.net_amount > 0:
+        if treasury_account is None:
+            raise ValidationError("حساب الخزينة مطلوب لصرف صافي التسوية.")
+        if treasury_account.company_id != settlement.company_id or not treasury_account.is_active:
+            raise ValidationError("حساب الخزينة غير نشط أو لا يتبع الشركة.")
+        accounts = _payroll_accounts(settlement.company)
+        txn = post_treasury_transaction(
+            company=settlement.company,
+            treasury_account=treasury_account,
+            kind=TreasuryTransaction.Kind.PAYMENT,
+            amount=settlement.net_amount,
+            transaction_date=timezone.now().date(),
+            description=f"صرف صافي نهاية خدمة {settlement.employee.full_name_ar}",
+            counterpart_account=accounts["payable"],
+            created_by=actor,
+        )
+        settlement.payment_transaction = txn
+        settlement.payment_reversal_transaction = None
+    settlement.status = EndOfServiceSettlement.Status.PAID
+    settlement.paid_at = timezone.now()
+    settlement.save(update_fields=("payment_transaction", "payment_reversal_transaction", "status", "paid_at"))
+    return settlement
+
+
+@transaction.atomic
+def reverse_eos_settlement(settlement_id, actor=None):
+    """عكس صريح: الصرف أولًا (قبض يعيد الصافي لـ2200)، ثم الترحيل بقيد عكسي
+    مع إعادة حالة الموظف وسلفه من اللقطات — بلا حذف أي أثر."""
+    settlement = (
+        EndOfServiceSettlement.objects.select_for_update(of=("self",))
+        .select_related("company", "employee", "journal_entry", "payment_transaction")
+        .get(pk=settlement_id)
+    )
+    accounts = _payroll_accounts(settlement.company)
+    if settlement.status == EndOfServiceSettlement.Status.PAID:
+        txn = settlement.payment_transaction
+        if txn is not None:
+            counter = post_treasury_transaction(
+                company=settlement.company,
+                treasury_account=txn.treasury_account,
+                kind=TreasuryTransaction.Kind.RECEIPT,
+                amount=txn.amount,
+                transaction_date=timezone.now().date(),
+                description=f"عكس صرف نهاية خدمة {settlement.employee.full_name_ar}",
+                counterpart_account=accounts["payable"],
+                created_by=actor,
+            )
+            settlement.payment_reversal_transaction = counter
+        settlement.status = EndOfServiceSettlement.Status.POSTED
+        settlement.paid_at = None
+        settlement.save(update_fields=("payment_reversal_transaction", "status", "paid_at"))
+        return settlement
+    if settlement.status != EndOfServiceSettlement.Status.POSTED:
+        raise ValidationError("لا يوجد ترحيل أو صرف لعكسه في هذه التسوية.")
+    reversal = reverse_journal(settlement.journal_entry, created_by=actor)
+    for alloc in settlement.loan_allocation or []:
+        loan = EmployeeLoan.objects.select_for_update().get(pk=alloc["loan_id"])
+        for inst in alloc.get("installments", []):
+            installment = LoanInstallment.objects.select_for_update().get(pk=inst["installment_id"])
+            installment.paid_amount = money(installment.paid_amount - Decimal(inst["amount"]))
+            installment.status = (
+                LoanInstallment.Status.PAID
+                if installment.paid_amount >= installment.amount
+                else (LoanInstallment.Status.PARTIAL if installment.paid_amount > 0 else LoanInstallment.Status.DUE)
+            )
+            if installment.status != LoanInstallment.Status.PAID:
+                installment.paid_date = None
+            installment.save(update_fields=("paid_amount", "paid_date", "status"))
+        loan.outstanding_balance = money(loan.outstanding_balance + Decimal(alloc["amount"]))
+        loan.status = EmployeeLoan.Status.ACTIVE
+        loan.save(update_fields=("outstanding_balance", "status"))
+    employee = Employee.objects.select_for_update().get(pk=settlement.employee_id)
+    employee.status = settlement.previous_employee_status or Employee.Status.ACTIVE
+    employee.employment_status = settlement.previous_employment_status or Employee.EmploymentStatus.PERMANENT
+    employee.termination_date = None
+    if settlement.reason == EndOfServiceSettlement.Reason.RETIREMENT:
+        employee.pension_date = None
+    employee.save(update_fields=("status", "employment_status", "termination_date", "pension_date", "updated_at"))
+    settlement.reversal_journal_entry = reversal
+    settlement.status = EndOfServiceSettlement.Status.REVERSED
+    settlement.save(update_fields=("reversal_journal_entry", "status"))
+    log_action(
+        user=actor,
+        company=settlement.company,
+        action="reverse",
+        resource_type="eos_settlement",
+        object_id=settlement.pk,
+        label=f"عكس نهاية خدمة {employee.full_name_ar}",
+    )
+    return settlement
+
+
+# --- 8) دورات المكافآت --------------------------------------------------------
+
+
+@transaction.atomic
+def approve_bonus_run(run_id, actor=None):
+    """اعتماد دورة مكافآت: توليد السطور من النطاق إن لم تُدخل يدويًا،
+    ثم تصبح جاهزة للسحب في أول احتساب مرتبات يشمل كل موظف."""
+    run = (
+        BonusRun.objects.select_for_update(of=("self",))
+        .select_related("company", "component", "department")
+        .get(pk=run_id)
+    )
+    if run.status != BonusRun.Status.DRAFT:
+        raise ValidationError("دورة المكافآت ليست مسودة؛ لا يمكن اعتمادها الآن.")
+    if not run.lines.exists():
+        if run.value <= 0:
+            raise ValidationError("أدخل سطور المكافآت يدويًا أو قيمة موجبة لتوليدها من النطاق.")
+        employees = _scope_employees(run.company, run.scope, run.department, list(run.employees.all()))
+        if not employees.exists():
+            raise ValidationError("لا موظفين نشطين في نطاق دورة المكافآت.")
+        for employee in employees:
+            amount = (
+                money(employee.basic_salary * run.value / Decimal("100"))
+                if run.calculation == BonusRun.Calculation.PERCENT_BASIC
+                else money(run.value)
+            )
+            if amount <= 0:
+                raise ValidationError(f"مكافأة الموظف {employee.code} صفر؛ راجع القيمة أو الراتب.")
+            BonusLine.objects.create(run=run, employee=employee, amount=amount)
+    if run.lines.filter(amount__lte=0).exists():
+        raise ValidationError("يوجد سطر مكافأة بمبلغ غير موجب.")
+    run.status = BonusRun.Status.APPROVED
+    run.approved_by = actor
+    run.approved_at = timezone.now()
+    run.save(update_fields=("status", "approved_by", "approved_at"))
+    return run
+
+
+@transaction.atomic
+def release_bonus_run(run_id, actor=None):
+    """فك قفل سطور سحبتها دورة مرتبات لم تُعتمد بعد (تُدرج في دورة لاحقة)."""
+    run = BonusRun.objects.select_for_update().get(pk=run_id)
+    if run.status != BonusRun.Status.APPROVED:
+        raise ValidationError("فك القفل لدورة مكافآت معتمدة لم تُدرج بعد فقط.")
+    released = run.lines.filter(included_at__isnull=True, included_cycle__isnull=False).update(included_cycle=None)
+    if not run.lines.filter(included_cycle__isnull=False).exists():
+        run.payroll_cycle = None
+        run.save(update_fields=("payroll_cycle",))
+    log_action(
+        user=actor,
+        company=run.company,
+        action="reverse",
+        resource_type="bonus_run",
+        object_id=run.pk,
+        label=run.title,
+        details={"released_lines": released},
+    )
+    return run
+
+
+# --- 9) مهمات العمل -----------------------------------------------------------
+
+
+def trip_allowance_total(trip):
+    """إجمالي البدل المستحق: أيام × بدل يومي (بعملة المهمة) وبالأساسي."""
+    total = money(Decimal(trip.days) * trip.daily_allowance)
+    return total, money(total * trip.exchange_rate)
+
+
+@transaction.atomic
+def pay_trip_advance(trip_id, treasury_account, actor=None):
+    """صرف سلفة المهمة من الخزينة: مدين عهد الموظفين 1160."""
+    trip = BusinessTrip.objects.select_for_update(of=("self",)).select_related("company", "employee").get(pk=trip_id)
+    if trip.status != BusinessTrip.Status.DRAFT:
+        raise ValidationError("سلفة المهمة تُصرف من حالة المسودة فقط.")
+    if trip.advance_amount <= 0:
+        raise ValidationError("لا سلفة مسجلة لهذه المهمة؛ سوِّها مباشرة بعد التنفيذ.")
+    if treasury_account.company_id != trip.company_id or not treasury_account.is_active:
+        raise ValidationError("حساب الخزينة غير نشط أو لا يتبع الشركة.")
+    custody = get_or_create_account(trip.company, "1160")
+    txn = post_treasury_transaction(
+        company=trip.company,
+        treasury_account=treasury_account,
+        kind=TreasuryTransaction.Kind.PAYMENT,
+        amount=trip.advance_amount,
+        transaction_date=trip.start_date,
+        description=f"سلفة مهمة عمل {trip.destination} — {trip.employee.full_name_ar}",
+        counterpart_account=custody,
+        created_by=actor,
+    )
+    trip.advance_transaction = txn
+    trip.status = BusinessTrip.Status.ADVANCE_PAID
+    trip.save(update_fields=("advance_transaction", "status"))
+    return trip
+
+
+@transaction.atomic
+def settle_business_trip(trip_id, actual_amount=None, actor=None):
+    """تسوية المهمة: مدين مصروف المهمة بالفعلي / دائن العهدة بالسلفة،
+    والفرق: مستحق للموظف (دائن حساب المستحقات) أو باقٍ بالعهدة للرد."""
+    trip = (
+        BusinessTrip.objects.select_for_update(of=("self",))
+        .select_related("company", "employee", "payable_account", "expense_account")
+        .get(pk=trip_id)
+    )
+    if trip.status not in (BusinessTrip.Status.DRAFT, BusinessTrip.Status.ADVANCE_PAID):
+        raise ValidationError("المهمة سُوّيت أو أُقفلت من قبل.")
+    if trip.advance_amount > 0 and trip.status == BusinessTrip.Status.DRAFT:
+        raise ValidationError("اصرف السلفة أولًا أو صفِّرها قبل التسوية — لا تسوية تخفي سلفة غير مصروفة.")
+    allowance_total, _ = trip_allowance_total(trip)
+    actual = money(actual_amount) if actual_amount is not None else allowance_total
+    if actual < 0:
+        raise ValidationError("المبلغ الفعلي لا يمكن أن يكون سالبًا.")
+    actual_base = money(actual * trip.exchange_rate)
+    advance = money(trip.advance_amount)
+    difference = money(actual_base - advance)
+    expense = trip.expense_account or get_or_create_account(trip.company, "6000")
+    custody = get_or_create_account(trip.company, "1160")
+    payable = trip.payable_account or get_or_create_account(trip.company, "2120")
+    lines = []
+    if actual_base > 0:
+        lines.append(
+            {
+                "account": expense,
+                "debit": actual_base,
+                "credit": Decimal("0"),
+                "description": f"مصروف مهمة {trip.destination} — {trip.employee.full_name_ar}",
+            }
+        )
+    if difference > 0:
+        if advance > 0:
+            lines.append(
+                {"account": custody, "debit": Decimal("0"), "credit": advance, "description": "تصفية سلفة المهمة"}
+            )
+        lines.append(
+            {
+                "account": payable,
+                "debit": Decimal("0"),
+                "credit": difference,
+                "description": f"مستحق {trip.employee.full_name_ar} عن مهمة {trip.destination}",
+            }
+        )
+    elif difference < 0:
+        # يُصفّى من العهدة بقدر الفعلي فقط؛ الباقي مدين بالعهدة حتى يرده الموظف.
+        if actual_base > 0:
+            lines.append(
+                {
+                    "account": custody,
+                    "debit": Decimal("0"),
+                    "credit": actual_base,
+                    "description": "تصفية جزئية لسلفة المهمة — الباقي يُرد",
+                }
+            )
+    else:
+        if advance > 0:
+            lines.append(
+                {
+                    "account": custody,
+                    "debit": Decimal("0"),
+                    "credit": advance,
+                    "description": "تصفية سلفة المهمة بالكامل",
+                }
+            )
+    if lines:
+        if len(lines) < 2:
+            raise ValidationError("بنود قيد تسوية المهمة غير كافية.")
+        entry = post_journal(
+            company=trip.company,
+            entry_date=trip.end_date,
+            description=f"تسوية مهمة عمل {trip.destination} — {trip.employee.full_name_ar}",
+            lines=lines,
+            source_type="business_trip",
+            source_id=str(trip.pk),
+            created_by=actor,
+        )
+        trip.settlement_journal_entry = entry
+    trip.actual_amount = actual
+    trip.actual_amount_base = actual_base
+    trip.difference_amount = difference
+    trip.settled_by = actor
+    trip.settled_at = timezone.now()
+    trip.status = BusinessTrip.Status.CLOSED if difference == 0 else BusinessTrip.Status.SETTLED
+    trip.save(
+        update_fields=(
+            "settlement_journal_entry",
+            "actual_amount",
+            "actual_amount_base",
+            "difference_amount",
+            "settled_by",
+            "settled_at",
+            "status",
+        )
+    )
+    log_action(
+        user=actor,
+        company=trip.company,
+        action="post",
+        resource_type="business_trip",
+        object_id=trip.pk,
+        label=f"مهمة {trip.destination}",
+        details={"difference": str(difference)},
+    )
+    return trip
+
+
+@transaction.atomic
+def settle_trip_difference(trip_id, treasury_account, actor=None):
+    """رد الفرق من الموظف (قبض على العهدة) أو صرفه له (صرف على المستحقات)."""
+    trip = (
+        BusinessTrip.objects.select_for_update(of=("self",))
+        .select_related("company", "employee", "payable_account")
+        .get(pk=trip_id)
+    )
+    if trip.status != BusinessTrip.Status.SETTLED or not trip.difference_amount:
+        raise ValidationError("لا فرق بانتظار الرد/الصرف في هذه المهمة.")
+    if treasury_account.company_id != trip.company_id or not treasury_account.is_active:
+        raise ValidationError("حساب الخزينة غير نشط أو لا يتبع الشركة.")
+    difference = money(trip.difference_amount)
+    if difference > 0:
+        payable = trip.payable_account or get_or_create_account(trip.company, "2120")
+        txn = post_treasury_transaction(
+            company=trip.company,
+            treasury_account=treasury_account,
+            kind=TreasuryTransaction.Kind.PAYMENT,
+            amount=difference,
+            transaction_date=timezone.now().date(),
+            description=f"صرف فرق مهمة {trip.destination} — {trip.employee.full_name_ar}",
+            counterpart_account=payable,
+            created_by=actor,
+        )
+    else:
+        custody = get_or_create_account(trip.company, "1160")
+        txn = post_treasury_transaction(
+            company=trip.company,
+            treasury_account=treasury_account,
+            kind=TreasuryTransaction.Kind.RECEIPT,
+            amount=-difference,
+            transaction_date=timezone.now().date(),
+            description=f"رد باقي سلفة مهمة {trip.destination} — {trip.employee.full_name_ar}",
+            counterpart_account=custody,
+            created_by=actor,
+        )
+    trip.difference_transaction = txn
+    trip.status = BusinessTrip.Status.CLOSED
+    trip.save(update_fields=("difference_transaction", "status"))
+    return trip
+
+
+@transaction.atomic
+def reverse_business_trip(trip_id, actor=None):
+    """عكس مرحلي: التسوية بقيد عكسي (قبل رد/صرف الفرق)، أو السلفة بقبض عكسي."""
+    trip = (
+        BusinessTrip.objects.select_for_update(of=("self",))
+        .select_related("company", "employee", "advance_transaction", "settlement_journal_entry")
+        .get(pk=trip_id)
+    )
+    if trip.status == BusinessTrip.Status.SETTLED or (
+        trip.status == BusinessTrip.Status.CLOSED
+        and trip.settlement_journal_entry_id
+        and not trip.difference_transaction_id
+    ):
+        if trip.settlement_journal_entry_id:
+            reverse_journal(trip.settlement_journal_entry, created_by=actor)
+            trip.settlement_journal_entry = None
+        trip.actual_amount = None
+        trip.actual_amount_base = None
+        trip.difference_amount = None
+        trip.settled_by = None
+        trip.settled_at = None
+        trip.status = BusinessTrip.Status.ADVANCE_PAID if trip.advance_transaction_id else BusinessTrip.Status.DRAFT
+        trip.save(
+            update_fields=(
+                "settlement_journal_entry",
+                "actual_amount",
+                "actual_amount_base",
+                "difference_amount",
+                "settled_by",
+                "settled_at",
+                "status",
+            )
+        )
+        return trip
+    if trip.status == BusinessTrip.Status.ADVANCE_PAID and trip.advance_transaction_id:
+        custody = get_or_create_account(trip.company, "1160")
+        post_treasury_transaction(
+            company=trip.company,
+            treasury_account=trip.advance_transaction.treasury_account,
+            kind=TreasuryTransaction.Kind.RECEIPT,
+            amount=trip.advance_transaction.amount,
+            transaction_date=timezone.now().date(),
+            description=f"عكس سلفة مهمة {trip.destination} — {trip.employee.full_name_ar}",
+            counterpart_account=custody,
+            created_by=actor,
+        )
+        trip.status = BusinessTrip.Status.DRAFT
+        trip.save(update_fields=("status",))
+        return trip
+    if (
+        trip.status == BusinessTrip.Status.CLOSED
+        and not trip.difference_transaction_id
+        and not trip.settlement_journal_entry_id
+    ):
+        # تسوية صفرية بلا قيد: إعادة للمسودة بلا أثر مالي.
+        trip.actual_amount = None
+        trip.actual_amount_base = None
+        trip.difference_amount = None
+        trip.settled_by = None
+        trip.settled_at = None
+        trip.status = BusinessTrip.Status.DRAFT
+        trip.save(
+            update_fields=(
+                "actual_amount",
+                "actual_amount_base",
+                "difference_amount",
+                "settled_by",
+                "settled_at",
+                "status",
+            )
+        )
+        return trip
+    raise ValidationError("لا مرحلة قابلة للعكس في هذه المهمة (المقفلة بعد رد/صرف الفرق لا تُعكس).")
+
+
+# --- 10) أحداث التأمين (أثرها على ملف الموظف صريح) ----------------------------
+
+
+@transaction.atomic
+def record_insurance_event(employee, *, action, event_date, insurance_wage=None, notes="", actor=None):
+    """تسجيل حدث تأميني بلقطة أجر، وتحديث ملف الموظف حسب الإجراء."""
+    from .models import EmployeeInsuranceEvent
+
+    wage = money(insurance_wage) if insurance_wage is not None else money(employee.insurance_wage)
+    event = EmployeeInsuranceEvent(
+        employee=employee,
+        action=action,
+        event_date=event_date,
+        insurance_wage_snapshot=wage,
+        notes=notes,
+        created_by=actor,
+    )
+    event.full_clean()
+    event.save()
+    if action in (EmployeeInsuranceEvent.Action.ENROLL, EmployeeInsuranceEvent.Action.RESUME):
+        employee.is_insured = True
+        employee.insurance_wage = wage
+    elif action == EmployeeInsuranceEvent.Action.WAGE_CHANGE:
+        employee.is_insured = True
+        employee.insurance_wage = wage
+    elif action in (EmployeeInsuranceEvent.Action.SUSPEND, EmployeeInsuranceEvent.Action.TERMINATE):
+        employee.is_insured = False
+    employee.save(update_fields=("is_insured", "insurance_wage", "updated_at"))
+    return event
+
+
+# --- 11) الكشف السنوي المجمّع للموظف ------------------------------------------
+
+
+def employee_annual_ledger(employee, year=None):
+    """كشف سنوي واحد: رواتب وإجازات وسلف ومكافآت وجزاءات واستحقاق نهاية خدمة."""
+    year = int(year or date.today().year)
+    year_start, year_end = date(year, 1, 1), date(year, 12, 31)
+    history = [
+        {
+            "effective_date": str(row.effective_date),
+            "previous_salary": str(row.previous_salary),
+            "new_salary": str(row.new_salary),
+            "change_type": row.change_type,
+            "reason": row.reason,
+        }
+        for row in employee.salary_history.filter(effective_date__range=(year_start, year_end))
+    ]
+    monthly = []
+    payroll_totals = {
+        "earnings": Decimal("0"),
+        "deductions": Decimal("0"),
+        "net": Decimal("0"),
+        "company_cost": Decimal("0"),
+    }
+    results = (
+        employee.payroll_results.filter(cycle__period_start__range=(year_start, year_end))
+        .select_related("cycle")
+        .order_by("cycle__period_start")
+    )
+    for result in results:
+        row = {
+            "month": result.cycle.period_start.month,
+            "period_start": str(result.cycle.period_start),
+            "period_end": str(result.cycle.period_end),
+            "cycle_status": result.cycle.status,
+            "basic_salary": str(result.basic_salary_snapshot),
+            "earnings": str(result.earnings_total),
+            "deductions": str(result.employee_deductions_total),
+            "net": str(result.net_pay),
+            "company_cost": str(result.company_cost),
+        }
+        monthly.append(row)
+        payroll_totals["earnings"] += result.earnings_total
+        payroll_totals["deductions"] += result.employee_deductions_total
+        payroll_totals["net"] += result.net_pay
+        payroll_totals["company_cost"] += result.company_cost
+    leave_taken = {
+        row["kind"]: str(row["total"] or Decimal("0"))
+        for row in LeaveRequest.objects.filter(
+            employee=employee, status=LeaveRequest.Status.APPROVED, start_date__range=(year_start, year_end)
+        )
+        .values("kind")
+        .annotate(total=Sum("days"))
+    }
+    loans = [
+        {
+            "reference": loan.reference,
+            "issue_date": str(loan.issue_date),
+            "principal": str(loan.principal),
+            "outstanding_balance": str(loan.outstanding_balance),
+            "status": loan.status,
+        }
+        for loan in employee.loans.filter(issue_date__range=(year_start, year_end))
+    ]
+    repayments = LoanInstallment.objects.filter(
+        loan__employee=employee, paid_date__range=(year_start, year_end)
+    ).aggregate(total=Sum("paid_amount"))["total"] or Decimal("0")
+    bonuses = [
+        {"date": str(b.bonus_date), "amount": str(b.amount), "reason": b.reason, "source": "record"}
+        for b in EmployeeBonus.objects.filter(employee=employee, bonus_date__range=(year_start, year_end))
+    ]
+    bonuses += [
+        {
+            "date": str(line.included_at.date()),
+            "amount": str(line.amount),
+            "reason": line.run.title,
+            "source": "bonus_run",
+        }
+        for line in BonusLine.objects.filter(
+            employee=employee, included_at__date__range=(year_start, year_end)
+        ).select_related("run")
+    ]
+    disciplinary = [
+        {
+            "date": str(d.action_date),
+            "action": d.action,
+            "description": d.description,
+            "deduction_amount": str(d.deduction_amount) if d.deduction_amount is not None else None,
+        }
+        for d in EmployeeDisciplinary.objects.filter(employee=employee, action_date__range=(year_start, year_end))
+    ]
+    eos_end_date = min(year_end, employee.termination_date) if employee.termination_date else year_end
+    if eos_end_date >= employee.hire_date:
+        eos_at_year_end = end_of_service_amount(
+            employee, end_date=eos_end_date, salary=salary_for_date(employee, eos_end_date)
+        )
+        day_before_year = year_start - timedelta(days=1)
+        eos_before = (
+            end_of_service_amount(employee, end_date=day_before_year, salary=salary_for_date(employee, day_before_year))
+            if day_before_year >= employee.hire_date
+            else {"amount": "0"}
+        )
+        eos_accrual = {
+            "as_of": str(eos_end_date),
+            "years_of_service": eos_at_year_end["years_of_service"],
+            "months_due": eos_at_year_end["months_due"],
+            "accrued_total": eos_at_year_end["amount"],
+            "accrued_during_year": str(money(Decimal(eos_at_year_end["amount"]) - Decimal(eos_before["amount"]))),
+        }
+    else:
+        eos_accrual = {
+            "as_of": str(year_end),
+            "years_of_service": "0",
+            "months_due": "0",
+            "accrued_total": "0.00",
+            "accrued_during_year": "0.00",
+        }
+    return {
+        "employee": {
+            "id": employee.pk,
+            "code": employee.code,
+            "full_name_ar": employee.full_name_ar,
+            "hire_date": str(employee.hire_date),
+            "status": employee.status,
+        },
+        "year": year,
+        "salary_at_year_start": str(salary_for_date(employee, year_start)),
+        "salary_at_year_end": str(salary_for_date(employee, year_end)),
+        "salary_history": history,
+        "monthly_payroll": monthly,
+        "payroll_totals": {key: str(money(value)) for key, value in payroll_totals.items()},
+        "leave_taken": leave_taken,
+        "leave_balance": leave_balance(employee, year=year)["balances"],
+        "loans": loans,
+        "loan_repayments_total": str(money(repayments)),
+        "loans_outstanding_total": str(
+            money(
+                employee.loans.filter(status=EmployeeLoan.Status.ACTIVE).aggregate(total=Sum("outstanding_balance"))[
+                    "total"
+                ]
+                or Decimal("0")
+            )
+        ),
+        "bonuses": bonuses,
+        "bonuses_total": str(money(sum((Decimal(b["amount"]) for b in bonuses), Decimal("0")))),
+        "disciplinary": disciplinary,
+        "eos_accrual": eos_accrual,
     }

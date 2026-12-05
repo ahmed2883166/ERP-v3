@@ -12,6 +12,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
+import { AccrualInstallmentsPanel } from "./AccrualInstallmentsPanel";
 
 const STATUS_LABELS: Record<string, string> = {
   OPEN: "مفتوح",
@@ -52,6 +53,7 @@ export default function AccrualsPage() {
   const [payTreasury, setPayTreasury] = useState("");
   const [payDate, setPayDate] = useState(today());
   const [paying, setPaying] = useState(false);
+  const [scheduleId, setScheduleId] = useState<number | null>(null);
 
   const treasuryAccounts = useLoad<TreasuryAccount[]>(
     () => apiGet<TreasuryAccount[]>(`/treasury/accounts/?company=${companyId}`),
@@ -258,6 +260,9 @@ export default function AccrualsPage() {
                       دفع
                     </button>
                   )}{" "}
+                  <button className="btn-small" onClick={() => setScheduleId(a.id)}>
+                    الأقساط
+                  </button>{" "}
                   {canReverse && a.status === "OPEN" && (
                     <button className="btn-small btn-danger" onClick={() => reverseAccrual(a.id)}>
                       عكس
@@ -270,6 +275,15 @@ export default function AccrualsPage() {
         </table>
         {(accruals.data ?? []).length === 0 && <p className="muted">لا توجد استحقاقات بعد.</p>}
       </Card>
+
+      {scheduleId !== null && accruals.data?.find((a) => a.id === scheduleId) && (
+        <AccrualInstallmentsPanel
+          accrualId={scheduleId}
+          totalAmount={String(accruals.data.find((a) => a.id === scheduleId)!.amount)}
+          canEdit={canCreate}
+          onDone={refresh}
+        />
+      )}
 
       {payTarget && (
         <Card title={`دفع من استحقاق «${payTarget.description}» — المتبقي ${fmtMoney(payTarget.remaining_balance)}`}>

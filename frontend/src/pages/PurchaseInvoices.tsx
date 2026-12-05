@@ -24,6 +24,28 @@ import {
   type PricedLineDraft,
 } from "./commercial";
 
+// إذن استلام مرحّل يمكن ربط الفاتورة به (بلا استلام مخزون ثانٍ).
+interface GoodsReceiptOption {
+  id: number;
+  number?: string;
+  branch: number;
+  supplier: number;
+  purchase_order: number;
+  purchase_order_number?: string;
+  supplier_name?: string;
+  status: string;
+  lines: {
+    id: number;
+    purchase_order_line: number;
+    product: number;
+    product_name?: string;
+    received_quantity: string;
+    invoiced_quantity: string;
+    uninvoiced_quantity: string;
+    unit_cost: string;
+  }[];
+}
+
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
   { value: "POSTED", label: "مرحّلة" },
@@ -48,6 +70,8 @@ export default function PurchaseInvoicesPage() {
   const [branch, setBranch] = useState("");
   const [invoiceDate, setInvoiceDate] = useState(today());
   const [purchaseOrder, setPurchaseOrder] = useState("");
+  const [goodsReceipt, setGoodsReceipt] = useState("");
+  const [grnLineToPoLine, setGrnLineToPoLine] = useState<Record<number, number>>({});
   const [currency, setCurrency] = useState("");
   const [whtRate, setWhtRate] = useState("");
   // قائمة أسعار شراء (الحزمة ب).
@@ -87,6 +111,13 @@ export default function PurchaseInvoicesPage() {
     () => apiGet<PurchaseOrder[]>(`/purchasing/orders/?company=${companyId}`),
     [companyId],
   );
+  const goodsReceipts = useLoad<GoodsReceiptOption[]>(
+    () =>
+      apiGet<GoodsReceiptOption[]>(
+        `/purchasing/goods-receipts/?company=${companyId}&status=POSTED`,
+      ),
+    [companyId],
+  );
   const reload = async () => {
     invoices.setData(await apiGet<PurchaseInvoice[]>(listUrl()));
   };
@@ -94,6 +125,8 @@ export default function PurchaseInvoicesPage() {
 
   const pickOrder = (orderId: string) => {
     setPurchaseOrder(orderId);
+    setGoodsReceipt("");
+    setGrnLineToPoLine({});
     if (!orderId) return;
     const po = (orders.data ?? []).find((o) => String(o.id) === orderId);
     if (!po) return;
@@ -112,6 +145,35 @@ export default function PurchaseInvoicesPage() {
     );
   };
 
+  const pickGoodsReceipt = (grnId: string) => {
+    setGoodsReceipt(grnId);
+    if (!grnId) {
+      setGrnLineToPoLine({});
+      return;
+    }
+    const grn = (goodsReceipts.data ?? []).find((g) => String(g.id) === grnId);
+    if (!grn) return;
+    setPurchaseOrder(String(grn.purchase_order));
+    setSupplier(String(grn.supplier));
+    setBranch(String(grn.branch));
+    const map: Record<number, number> = {};
+    for (const l of grn.lines ?? []) map[l.id] = l.purchase_order_line;
+    setGrnLineToPoLine(map);
+    setLines(
+      (grn.lines ?? [])
+        .filter((l) => Number(l.uninvoiced_quantity) > 0)
+        .map((l) => ({
+          product: String(l.product),
+          quantity: Number(l.uninvoiced_quantity),
+          unit_price: Number(l.unit_cost),
+          tax_rate: 0,
+          discount_amount: 0,
+          link: l.id,
+          linkLabel: `مستلم ${l.received_quantity}، مفوتر ${l.invoiced_quantity}`,
+        })),
+    );
+  };
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
@@ -127,13 +189,17 @@ export default function PurchaseInvoicesPage() {
         branch: Number(branch),
         supplier: Number(supplier),
         purchase_order: purchaseOrder ? Number(purchaseOrder) : null,
+        goods_receipt: goodsReceipt ? Number(goodsReceipt) : null,
         invoice_date: invoiceDate,
         currency: currency ? Number(currency) : null,
         wht_rate: whtRate ? Number(whtRate) : 0,
         price_list: priceList ? Number(priceList) : null,
         lines: valid.map((l) => ({
           product: Number(l.product),
-          purchase_order_line: l.link ?? null,
+          purchase_order_line: goodsReceipt
+            ? (l.link != null ? (grnLineToPoLine[l.link] ?? null) : null)
+            : (l.link ?? null),
+          goods_receipt_line: goodsReceipt ? (l.link ?? null) : null,
           quantity: l.quantity,
           unit_cost: l.unit_price,
           tax_rate: l.tax_rate,
@@ -147,6 +213,8 @@ export default function PurchaseInvoicesPage() {
       });
       setLines([emptyPricedLine()]);
       setPurchaseOrder("");
+      setGoodsReceipt("");
+      setGrnLineToPoLine({});
       setCurrency("");
       setWhtRate("");
       setPriceList("");
@@ -176,6 +244,17 @@ export default function PurchaseInvoicesPage() {
                         {o.number ?? o.id} — {o.supplier_name ?? ""}
                       </option>
                     ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>إذن استلام بضاعة (اختياري — بلا استلام مخزون ثانٍ)</span>
+                <select value={goodsReceipt} onChange={(e) => pickGoodsReceipt(e.target.value)}>
+                  <option value="">— فاتورة مباشرة (تستلم المخزون) —</option>
+                  {(goodsReceipts.data ?? []).map((g) => (
+                    <option key={g.id} value={String(g.id)}>
+                      {g.number ?? g.id} — أمر {g.purchase_order_number ?? ""} — {g.supplier_name ?? ""}
+                    </option>
+                  ))}
                 </select>
               </label>
               <label className="field">
@@ -237,6 +316,14 @@ export default function PurchaseInvoicesPage() {
                 />
               </label>
             </div>
+            {goodsReceipt && (
+              <p className="muted small">
+                فاتورة مرتبطة بإذن استلام: البضاعة في المخزون أصلًا، فالترحيل
+                يُقفل حساب 2020 «بضاعة مستلمة لم تُفوتر» مقابل المورّد ولا
+                يستلم مخزونًا ثانيةً، ويُرفض فوترة أكثر من المستلم غير
+                المفوتر بالإذن. وبلا إذن تبقى الفاتورة مباشرة تستلم عند ترحيلها.
+              </p>
+            )}
             {currency && (
               <p className="muted small">
                 التكاليف تُدخل بعملة الفاتورة؛ سعر الصرف يُؤخذ تلقائيًا من أسعار

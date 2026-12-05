@@ -18,7 +18,19 @@ from permissions.permissions import ModulePermission
 
 from .models import (
     AttendanceRecord,
+    BonusLine,
+    BonusRun,
+    BusinessTrip,
     Department,
+    EmployeeBenefit,
+    EmployeeFamilyMember,
+    EmployeeInsuranceEvent,
+    EndOfServiceSettlement,
+    RecruitmentCandidate,
+    RecruitmentInterview,
+    RecruitmentOffer,
+    RecruitmentRequest,
+    SalaryIncreaseDecision,
     Employee,
     EmployeeBonus,
     EmployeeComponent,
@@ -38,7 +50,19 @@ from .models import (
 )
 from .serializers import (
     AttendanceSerializer,
+    BonusLineSerializer,
+    BonusRunSerializer,
+    BusinessTripSerializer,
     DepartmentSerializer,
+    EmployeeBenefitSerializer,
+    EmployeeFamilyMemberSerializer,
+    EmployeeInsuranceEventSerializer,
+    EndOfServiceSettlementSerializer,
+    RecruitmentCandidateSerializer,
+    RecruitmentInterviewSerializer,
+    RecruitmentOfferSerializer,
+    RecruitmentRequestSerializer,
+    SalaryIncreaseDecisionSerializer,
     EmployeeBonusSerializer,
     EmployeeComponentSerializer,
     EmployeeContractSerializer,
@@ -58,7 +82,27 @@ from .serializers import (
     TaxTableVersionSerializer,
 )
 from .services import (
+    approve_bonus_run,
     approve_cycle,
+    approve_salary_increase,
+    apply_salary_increase,
+    create_eos_settlement,
+    create_recruitment_offer,
+    decide_recruitment_offer,
+    employee_annual_ledger,
+    evaluate_interview,
+    pay_eos_settlement,
+    pay_trip_advance,
+    post_eos_settlement,
+    record_insurance_event,
+    reject_candidate,
+    release_bonus_run,
+    reverse_business_trip,
+    reverse_eos_settlement,
+    schedule_interview,
+    settle_business_trip,
+    settle_trip_difference,
+    transition_recruitment_request,
     assign_default_components,
     available_liability_balance,
     calculate_payroll_cycle,
@@ -146,6 +190,7 @@ class EmployeeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "change_salary": ("hr", "edit"),
         "leave_balance": HR_READ,
         "end_of_service": HR_READ,
+        "annual_ledger": HR_READ,
     }
 
     def get_queryset(self):
@@ -226,6 +271,14 @@ class EmployeeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                     {"detail": "صيغة تاريخ نهاية الخدمة غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST
                 )
         return Response(end_of_service_amount(employee, end_date=end_date))
+
+    @_service_error
+    @action(detail=True, methods=["get"], url_path="annual-ledger")
+    def annual_ledger(self, request, pk=None):
+        """الكشف السنوي المجمّع للموظف (?year=)."""
+        employee = self.get_object()
+        year = request.query_params.get("year")
+        return Response(employee_annual_ledger(employee, year=int(year) if year else None))
 
 
 class EmployeeContractViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
@@ -725,3 +778,419 @@ class EmployeeDisciplinaryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         if employee:
             qs = qs.filter(employee_id=employee)
         return qs
+
+
+# --- فجوات HR (5–11) ---------------------------------------------------------
+
+_HR_CRUD_PERMISSIONS = {
+    "list": HR_READ,
+    "retrieve": HR_READ,
+    "create": ("hr", "create"),
+    "update": ("hr", "edit"),
+    "partial_update": ("hr", "edit"),
+    "destroy": ("hr", "delete"),
+}
+
+
+def _treasury_account_from(request, required=True):
+    account_id = request.data.get("treasury_account")
+    if not account_id:
+        if required:
+            raise DRFValidationError("treasury_account مطلوب.")
+        return None
+    from treasury.models import TreasuryAccount
+
+    try:
+        return TreasuryAccount.objects.get(pk=account_id)
+    except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
+        raise DRFValidationError("حساب الخزينة غير موجود.") from None
+
+
+class RecruitmentRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = RecruitmentRequest.objects.select_related("position", "department").all()
+    serializer_class = RecruitmentRequestSerializer
+    permission_map = {
+        **_HR_CRUD_PERMISSIONS,
+        "approve": ("hr", "approve"),
+        "open": ("hr", "edit"),
+        "cancel": ("hr", "edit"),
+    }
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company(), requested_by=self.request.user)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def approve(self, request, pk=None):
+        return Response(
+            self.get_serializer(
+                transition_recruitment_request(self.get_object().pk, "approve", actor=request.user)
+            ).data
+        )
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def open(self, request, pk=None):
+        return Response(
+            self.get_serializer(transition_recruitment_request(self.get_object().pk, "open", actor=request.user)).data
+        )
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        return Response(
+            self.get_serializer(transition_recruitment_request(self.get_object().pk, "cancel", actor=request.user)).data
+        )
+
+
+class RecruitmentCandidateViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = RecruitmentCandidate.objects.select_related("request").all()
+    serializer_class = RecruitmentCandidateSerializer
+    company_field = "request__company"
+    permission_map = {
+        **_HR_CRUD_PERMISSIONS,
+        "reject": ("hr", "edit"),
+        "schedule_interview": ("hr", "create"),
+        "create_offer": ("hr", "create"),
+    }
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context["company"] = self.get_company()
+        return context
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if self.request.query_params.get("request"):
+            qs = qs.filter(request_id=self.request.query_params["request"])
+        if self.request.query_params.get("status"):
+            qs = qs.filter(status=self.request.query_params["status"])
+        return qs
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reject(self, request, pk=None):
+        return Response(self.get_serializer(reject_candidate(self.get_object().pk, actor=request.user)).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="schedule-interview")
+    def schedule_interview(self, request, pk=None):
+        if not request.data.get("scheduled_at"):
+            raise DRFValidationError("scheduled_at مطلوب.")
+        interview = schedule_interview(
+            self.get_object().pk,
+            scheduled_at=request.data["scheduled_at"],
+            interviewer_name=request.data.get("interviewer_name") or "",
+            location=request.data.get("location") or "",
+            actor=request.user,
+        )
+        return Response(RecruitmentInterviewSerializer(interview).data, status=status.HTTP_201_CREATED)
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="create-offer")
+    def create_offer(self, request, pk=None):
+        from core.models import Branch
+
+        for field in ("salary", "start_date", "branch"):
+            if request.data.get(field) in (None, ""):
+                raise DRFValidationError(f"{field} مطلوب.")
+        try:
+            branch = Branch.objects.get(pk=request.data["branch"])
+        except (Branch.DoesNotExist, TypeError, ValueError):
+            raise DRFValidationError("الفرع غير موجود.") from None
+        offer = create_recruitment_offer(
+            self.get_object().pk,
+            salary=request.data["salary"],
+            start_date=request.data["start_date"],
+            branch=branch,
+            contract_type=request.data.get("contract_type"),
+            expires_on=request.data.get("expires_on") or None,
+            actor=request.user,
+        )
+        return Response(RecruitmentOfferSerializer(offer).data, status=status.HTTP_201_CREATED)
+
+
+class RecruitmentInterviewViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = RecruitmentInterview.objects.select_related("candidate").all()
+    serializer_class = RecruitmentInterviewSerializer
+    company_field = "candidate__request__company"
+    permission_map = {**_HR_CRUD_PERMISSIONS, "evaluate": ("hr", "edit")}
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if self.request.query_params.get("candidate"):
+            qs = qs.filter(candidate_id=self.request.query_params["candidate"])
+        return qs
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def evaluate(self, request, pk=None):
+        interview = evaluate_interview(
+            self.get_object().pk,
+            evaluation=request.data.get("evaluation") or "",
+            score=request.data.get("score"),
+            result=request.data.get("result"),
+            actor=request.user,
+        )
+        return Response(self.get_serializer(interview).data)
+
+
+class RecruitmentOfferViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = RecruitmentOffer.objects.select_related("candidate", "branch").all()
+    serializer_class = RecruitmentOfferSerializer
+    company_field = "candidate__request__company"
+    permission_map = {"list": HR_READ, "retrieve": HR_READ, "accept": ("hr", "approve"), "decline": ("hr", "edit")}
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if self.request.query_params.get("candidate"):
+            qs = qs.filter(candidate_id=self.request.query_params["candidate"])
+        return qs
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def accept(self, request, pk=None):
+        offer = decide_recruitment_offer(
+            self.get_object().pk, accept=True, employee_code=request.data.get("employee_code"), actor=request.user
+        )
+        return Response(self.get_serializer(offer).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def decline(self, request, pk=None):
+        offer = decide_recruitment_offer(self.get_object().pk, accept=False, actor=request.user)
+        return Response(self.get_serializer(offer).data)
+
+
+class SalaryIncreaseDecisionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = SalaryIncreaseDecision.objects.prefetch_related(
+        "lines__employee", "employees", "excluded_employees"
+    ).all()
+    serializer_class = SalaryIncreaseDecisionSerializer
+    permission_map = {**_HR_CRUD_PERMISSIONS, "approve": ("hr", "approve"), "apply": ("hr", "post")}
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context["company"] = self.get_company()
+        return context
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def approve(self, request, pk=None):
+        return Response(self.get_serializer(approve_salary_increase(self.get_object().pk, actor=request.user)).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def apply(self, request, pk=None):
+        return Response(self.get_serializer(apply_salary_increase(self.get_object().pk, actor=request.user)).data)
+
+
+class EndOfServiceSettlementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """تسوية نهاية خدمة: إنشاء مسودة، ترحيل صريح، صرف صريح، عكس صريح."""
+
+    queryset = EndOfServiceSettlement.objects.select_related("employee").all()
+    serializer_class = EndOfServiceSettlementSerializer
+    permission_map = {
+        **_HR_CRUD_PERMISSIONS,
+        "create": ("hr", "create"),
+        "post": ("hr", "post"),
+        "pay": ("hr", "post"),
+        "reverse": ("hr", "reverse"),
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if self.request.query_params.get("employee"):
+            qs = qs.filter(employee_id=self.request.query_params["employee"])
+        return qs
+
+    @_service_error
+    def create(self, request, *args, **kwargs):
+        company = self.get_company()
+        if company is None:
+            raise DRFValidationError("لا توجد شركة نشطة لهذا المستخدم.")
+        employee_id = request.data.get("employee")
+        termination_date = request.data.get("termination_date")
+        if not employee_id or not termination_date:
+            raise DRFValidationError("employee و termination_date مطلوبان.")
+        try:
+            employee = Employee.objects.get(pk=employee_id, company=company)
+        except (Employee.DoesNotExist, TypeError, ValueError):
+            raise DRFValidationError("الموظف غير موجود في هذه الشركة.") from None
+        expense_account = None
+        if request.data.get("expense_account"):
+            from accounting.models import ChartOfAccount
+
+            try:
+                expense_account = ChartOfAccount.objects.get(pk=request.data["expense_account"], company=company)
+            except (ChartOfAccount.DoesNotExist, TypeError, ValueError):
+                raise DRFValidationError("حساب المصروف غير موجود.") from None
+        settlement = create_eos_settlement(
+            employee,
+            termination_date=date.fromisoformat(str(termination_date)),
+            reason=request.data.get("reason") or "resignation",
+            unused_leave_days=request.data.get("unused_leave_days"),
+            expense_account=expense_account,
+            notes=request.data.get("notes") or "",
+            actor=request.user,
+        )
+        return Response(self.get_serializer(settlement).data, status=status.HTTP_201_CREATED)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        return Response(self.get_serializer(post_eos_settlement(self.get_object().pk, actor=request.user)).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def pay(self, request, pk=None):
+        settlement = self.get_object()
+        treasury_account = _treasury_account_from(request, required=settlement.net_amount > 0)
+        return Response(
+            self.get_serializer(
+                pay_eos_settlement(settlement.pk, treasury_account=treasury_account, actor=request.user)
+            ).data
+        )
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        return Response(self.get_serializer(reverse_eos_settlement(self.get_object().pk, actor=request.user)).data)
+
+
+class BonusRunViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = BonusRun.objects.select_related("component").prefetch_related("lines__employee", "employees").all()
+    serializer_class = BonusRunSerializer
+    permission_map = {**_HR_CRUD_PERMISSIONS, "approve": ("hr", "approve"), "release": ("hr", "edit")}
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context["company"] = self.get_company()
+        return context
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def approve(self, request, pk=None):
+        return Response(self.get_serializer(approve_bonus_run(self.get_object().pk, actor=request.user)).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def release(self, request, pk=None):
+        return Response(self.get_serializer(release_bonus_run(self.get_object().pk, actor=request.user)).data)
+
+
+class BonusLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = BonusLine.objects.select_related("run", "employee").all()
+    serializer_class = BonusLineSerializer
+    company_field = "run__company"
+    permission_map = dict(_HR_CRUD_PERMISSIONS)
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if self.request.query_params.get("run"):
+            qs = qs.filter(run_id=self.request.query_params["run"])
+        return qs
+
+
+class BusinessTripViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = BusinessTrip.objects.select_related("employee", "currency").all()
+    serializer_class = BusinessTripSerializer
+    permission_map = {
+        **_HR_CRUD_PERMISSIONS,
+        "pay_advance": ("hr", "post"),
+        "settle": ("hr", "post"),
+        "settle_difference": ("hr", "post"),
+        "reverse": ("hr", "reverse"),
+        "cancel": ("hr", "edit"),
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if self.request.query_params.get("employee"):
+            qs = qs.filter(employee_id=self.request.query_params["employee"])
+        return qs
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="pay-advance")
+    def pay_advance(self, request, pk=None):
+        trip = pay_trip_advance(self.get_object().pk, _treasury_account_from(request), actor=request.user)
+        return Response(self.get_serializer(trip).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def settle(self, request, pk=None):
+        trip = settle_business_trip(
+            self.get_object().pk, actual_amount=request.data.get("actual_amount"), actor=request.user
+        )
+        return Response(self.get_serializer(trip).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="settle-difference")
+    def settle_difference(self, request, pk=None):
+        trip = settle_trip_difference(self.get_object().pk, _treasury_account_from(request), actor=request.user)
+        return Response(self.get_serializer(trip).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        return Response(self.get_serializer(reverse_business_trip(self.get_object().pk, actor=request.user)).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        trip = self.get_object()
+        if trip.status != BusinessTrip.Status.DRAFT or trip.advance_transaction_id:
+            raise DRFValidationError("لا تُلغى مهمة صُرفت سلفتها أو سُوّيت؛ اعكس المرحلة أولًا.")
+        trip.status = BusinessTrip.Status.CANCELLED
+        trip.save(update_fields=("status",))
+        return Response(self.get_serializer(trip).data)
+
+
+class _EmployeeChildViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    company_field = "employee__company"
+    permission_map = dict(_HR_CRUD_PERMISSIONS)
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context["company"] = self.get_company()
+        return context
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if self.request.query_params.get("employee"):
+            qs = qs.filter(employee_id=self.request.query_params["employee"])
+        return qs
+
+
+class EmployeeFamilyMemberViewSet(_EmployeeChildViewSet):
+    queryset = EmployeeFamilyMember.objects.select_related("employee").all()
+    serializer_class = EmployeeFamilyMemberSerializer
+
+
+class EmployeeInsuranceEventViewSet(_EmployeeChildViewSet):
+    queryset = EmployeeInsuranceEvent.objects.select_related("employee").all()
+    serializer_class = EmployeeInsuranceEventSerializer
+
+    @_service_error
+    def create(self, request, *args, **kwargs):
+        company = self.get_company()
+        try:
+            employee = Employee.objects.get(pk=request.data.get("employee"), company=company)
+        except (Employee.DoesNotExist, TypeError, ValueError):
+            raise DRFValidationError("الموظف غير موجود في هذه الشركة.") from None
+        if not request.data.get("action") or not request.data.get("event_date"):
+            raise DRFValidationError("action و event_date مطلوبان.")
+        event = record_insurance_event(
+            employee,
+            action=request.data["action"],
+            event_date=date.fromisoformat(str(request.data["event_date"])),
+            insurance_wage=request.data.get("insurance_wage_snapshot"),
+            notes=request.data.get("notes") or "",
+            actor=request.user,
+        )
+        return Response(self.get_serializer(event).data, status=status.HTTP_201_CREATED)
+
+
+class EmployeeBenefitViewSet(_EmployeeChildViewSet):
+    queryset = EmployeeBenefit.objects.select_related("employee").all()
+    serializer_class = EmployeeBenefitSerializer

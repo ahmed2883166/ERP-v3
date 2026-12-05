@@ -172,10 +172,11 @@ def collect_alerts(company, today=None):
     soon = today + datetime.timedelta(days=DUE_SOON_DAYS)
     alerts = []
 
-    # 1) مصروفات مستحقة متأخرة أو قريبة الاستحقاق.
+    # 1) مصروفات مستحقة متأخرة أو قريبة الاستحقاق. ذات جدول الأقساط
+    # تُنبَّه على مستوى القسط (1ب) لا على مستوى الاستحقاق كله.
     overdue_accruals = Accrual.objects.filter(
         company=company, status__in=(Accrual.Status.OPEN, Accrual.Status.PARTIALLY_PAID), due_date__lt=today
-    )
+    ).filter(installments__isnull=True)
     for acc in overdue_accruals:
         alerts.append(
             _alert(
@@ -192,7 +193,7 @@ def collect_alerts(company, today=None):
         status__in=(Accrual.Status.OPEN, Accrual.Status.PARTIALLY_PAID),
         due_date__gte=today,
         due_date__lte=soon,
-    )
+    ).filter(installments__isnull=True)
     for acc in due_accruals:
         alerts.append(
             _alert(
@@ -204,6 +205,44 @@ def collect_alerts(company, today=None):
                 acc.remaining_balance,
             )
         )
+
+    # 1ب) أقساط استحقاق متأخرة أو قريبة (المتبقي من القسط فقط).
+    from accruals.models import AccrualInstallment
+
+    for inst in (
+        AccrualInstallment.objects.filter(
+            company=company,
+            accrual__status__in=(Accrual.Status.OPEN, Accrual.Status.PARTIALLY_PAID),
+            due_date__lte=soon,
+        )
+        .select_related("accrual")
+        .order_by("due_date", "id")
+    ):
+        remaining = inst.remaining_balance
+        if remaining <= 0:
+            continue
+        if inst.due_date < today:
+            alerts.append(
+                _alert(
+                    "accrual_installment_overdue",
+                    "danger",
+                    f"قسط استحقاق متأخر: {inst.accrual.description} (قسط {inst.sequence})",
+                    f"مستحق منذ {inst.due_date} — المتبقي من القسط {remaining}",
+                    "/accruals",
+                    remaining,
+                )
+            )
+        else:
+            alerts.append(
+                _alert(
+                    "accrual_installment_due_soon",
+                    "warning",
+                    f"قسط استحقاق قريب: {inst.accrual.description} (قسط {inst.sequence})",
+                    f"يستحق في {inst.due_date} — المتبقي من القسط {remaining}",
+                    "/accruals",
+                    remaining,
+                )
+            )
 
     # 2) عهد مفتوحة (تحذير إن تجاوزت 30 يومًا).
     for cust in Custody.objects.filter(

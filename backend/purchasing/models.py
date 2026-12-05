@@ -143,6 +143,19 @@ class PurchaseInvoice(models.Model):
         verbose_name="أمر الشراء",
         related_name="invoices",
     )
+    # إذن استلام بضاعة مرتبط (GRN): إن وُجد فالبضاعة استُلمت فعلًا
+    # بإذن الاستلام — ترحيل الفاتورة عندها لا يستلم مخزونًا ثانيةً،
+    # بل يُقفل حساب «بضاعة مستلمة لم تُفوتر» (2020) مقابل المورّد،
+    # ويُرفض فوترة كمية أكبر من المستلمة بالإذن. وبلا إذن استلام
+    # تبقى الفاتورة المباشرة كما هي: تستلم المخزون عند ترحيلها.
+    goods_receipt = models.ForeignKey(
+        "GoodsReceiptNote",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="إذن استلام البضاعة",
+        related_name="invoices",
+    )
     number = models.CharField("رقم الفاتورة", max_length=32)
     invoice_date = models.DateField("التاريخ")
     price_list = models.ForeignKey(
@@ -242,6 +255,17 @@ class PurchaseInvoiceLine(models.Model):
         null=True,
         blank=True,
         verbose_name="بند أمر الشراء",
+        related_name="invoice_lines",
+    )
+    # بند إذن الاستلام الذي يفوتره هذا البند (إلزامي عند ربط
+    # الفاتورة بإذن استلام) — الكمية المفوترة تراكميًا على بند
+    # الإذن لا تتجاوز كميته المستلمة أبدًا.
+    goods_receipt_line = models.ForeignKey(
+        "GoodsReceiptLine",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="بند إذن الاستلام",
         related_name="invoice_lines",
     )
     quantity = models.DecimalField("الكمية المستلمة", max_digits=14, decimal_places=3)
@@ -635,3 +659,178 @@ class PaymentAllocation(models.Model):
 
     def __str__(self):
         return f"{self.payment.number} ← {self.invoice.number}: {self.amount}"
+
+
+# ---------------------------------------------------------------------------
+# إذن استلام بضاعة (GRN) + سياسة شراء لكل فرع
+# ---------------------------------------------------------------------------
+
+
+class GoodsReceiptNote(models.Model):
+    """إذن استلام بضاعة مرتبط بأمر شراء — استلام فعلي قبل الفاتورة.
+
+    الترحيل يستلم البضاعة في المخزون عبر محرك التكلفة ويُثبت قيمتها
+    مدين 1200 / دائن 2020 «بضاعة مستلمة لم تُفوتر» — بلا ذمم مورّد
+    (2000) حتى تصل الفاتورة. فاتورة مرتبطة بالإذن تُقفل 2020 مقابل
+    المورّد ولا تستلم مخزونًا ثانيةً، ولا تفوتر أكثر من المستلم.
+    الفاتورة المباشرة بلا إذن تبقى كما هي (تستلم عند ترحيلها) ولا
+    تستطيع تجاوز المتبقي غير المستلم من أمر الشراء — فلا استلام
+    مزدوج في أي مسار.
+    """
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="goods_receipts",
+    )
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.CASCADE,
+        verbose_name="الفرع",
+        related_name="goods_receipts",
+    )
+    supplier = models.ForeignKey(
+        "partners.Supplier",
+        on_delete=models.PROTECT,
+        verbose_name="المورّد",
+        related_name="goods_receipts",
+    )
+    purchase_order = models.ForeignKey(
+        PurchaseOrder,
+        on_delete=models.PROTECT,
+        verbose_name="أمر الشراء",
+        related_name="goods_receipts",
+    )
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="مخزن الاستلام",
+        related_name="goods_receipts",
+    )
+    number = models.CharField("رقم إذن الاستلام", max_length=32)
+    receipt_date = models.DateField("تاريخ الاستلام")
+    received_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="المستلِم",
+        related_name="goods_receipts_received",
+    )
+    received_by_name = models.CharField("اسم المستلِم", max_length=128, blank=True)
+    status = models.CharField("الحالة", max_length=10, choices=Status.choices, default=Status.DRAFT)
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="القيد",
+        related_name="goods_receipt",
+    )
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "إذن استلام بضاعة"
+        verbose_name_plural = "أذونات استلام البضاعة"
+        unique_together = [("company", "number")]
+        ordering = ["-receipt_date", "-id"]
+
+    def __str__(self):
+        return f"{self.number} — أمر {self.purchase_order.number}"
+
+
+class GoodsReceiptLine(models.Model):
+    goods_receipt = models.ForeignKey(
+        GoodsReceiptNote,
+        on_delete=models.CASCADE,
+        verbose_name="إذن الاستلام",
+        related_name="lines",
+    )
+    purchase_order_line = models.ForeignKey(
+        PurchaseOrderLine,
+        on_delete=models.PROTECT,
+        verbose_name="بند أمر الشراء",
+        related_name="goods_receipt_lines",
+    )
+    product = models.ForeignKey(
+        "retail.Product",
+        on_delete=models.PROTECT,
+        verbose_name="المنتج",
+        related_name="goods_receipt_lines",
+    )
+    received_quantity = models.DecimalField("الكمية المستلمة", max_digits=14, decimal_places=3)
+    # تكلفة الاستلام (افتراضيًا تكلفة بند أمر الشراء) — بها دخل
+    # المخزون وحساب 2020، وعليها تُقفل الفاتورة لاحقًا.
+    unit_cost = models.DecimalField("تكلفة الوحدة عند الاستلام", **MONEY)
+    # المفوتر تراكميًا على هذا البند بفواتير مرحّلة مرتبطة بالإذن.
+    invoiced_quantity = models.DecimalField(
+        "الكمية المفوترة (تراكمي)", max_digits=14, decimal_places=3, default=Decimal("0")
+    )
+    batch_number = models.CharField("رقم التشغيلة المستلمة", max_length=64, blank=True)
+    expiry_date = models.DateField("تاريخ صلاحية التشغيلة", null=True, blank=True)
+    serial_numbers = models.JSONField("أرقام السيريال المستلمة", default=list, blank=True)
+
+    class Meta:
+        verbose_name = "بند إذن استلام بضاعة"
+        verbose_name_plural = "بنود أذونات استلام البضاعة"
+
+    @property
+    def uninvoiced_quantity(self) -> Decimal:
+        return self.received_quantity - self.invoiced_quantity
+
+
+class BranchPurchasePolicy(models.Model):
+    """سياسة شراء فرع: تفعيل/تعطيل الشراء + حصر الموردين المسموحين.
+
+    لا سياسة للفرع = شراء غير مقيد (السلوك القديم). سياسة معطّلة
+    ترفض إنشاء أوامر شراء وفواتير شراء للفرع؛ وقائمة موردين مسموحين
+    غير فارغة ترفض أي مورّد خارجها. القائمة الفارغة = كل الموردين.
+    """
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="branch_purchase_policies",
+    )
+    branch = models.OneToOneField(
+        "core.Branch",
+        on_delete=models.CASCADE,
+        verbose_name="الفرع",
+        related_name="purchase_policy",
+    )
+    purchasing_enabled = models.BooleanField("الشراء مفعّل في هذا الفرع", default=True)
+    allowed_suppliers = models.ManyToManyField(
+        "partners.Supplier",
+        blank=True,
+        verbose_name="الموردون المسموحون (فارغ = الكل)",
+        related_name="allowed_branch_policies",
+    )
+    notes = models.TextField("ملاحظات", blank=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+    updated_at = models.DateTimeField("آخر تعديل", auto_now=True)
+
+    class Meta:
+        verbose_name = "سياسة شراء فرع"
+        verbose_name_plural = "سياسات شراء الفروع"
+        ordering = ["branch__name"]
+
+    def __str__(self):
+        state = "مفعّل" if self.purchasing_enabled else "معطّل"
+        return f"سياسة شراء {self.branch.name}: {state}"

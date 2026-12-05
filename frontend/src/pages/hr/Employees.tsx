@@ -26,6 +26,7 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import EmployeeFamilyBenefits from "./EmployeeFamilyBenefits";
 
 const EMP_STATUS_LABELS: Record<string, string> = {
   active: "نشط",
@@ -847,6 +848,7 @@ export default function EmployeesPage() {
             </form>
           )}
           <EmployeeExtras employee={selected} canEdit={canEdit} />
+          <EmployeeFamilyBenefits employee={selected} canEdit={canEdit} />
         </Card>
       )}
 

@@ -53,3 +53,112 @@ class ExchangeRate(models.Model):
 
     def __str__(self):
         return f"{self.currency.code} = {self.rate} في {self.rate_date}"
+
+
+class FxInvoiceRevaluation(models.Model):
+    """إعادة تقييم عملة لكل فاتورة مفتوحة (ذمم مدينة/دائنة).
+
+    كل صف = تشغيل واحد لفاتورة واحدة بقيدها الخاص القابل للعكس.
+    difference موقَّعة في الاتجاه الطبيعي للحساب: زيادة قيمة الذمة
+    المدينة (1100) أو زيادة الالتزام (2000) كلاهما موجب؛ أثر الربح/
+    الخسارة يُشتق من نوع الفاتورة (بيع: موجب ربح 4710، شراء: موجب
+    خسارة 5710). cumulative_difference = مجموع الفروق المرحّلة غير
+    المعكوسة للفاتورة حتى هذا الصف — به يُمنع احتساب الفرق مرتين
+    عند إعادة التشغيل بالسعر نفسه (الفرق يصبح صفرًا فلا صف ولا قيد).
+    """
+
+    class InvoiceKind(models.TextChoices):
+        SALES = "SALES", "فاتورة بيع (ذمم مدينة 1100)"
+        PURCHASE = "PURCHASE", "فاتورة شراء (ذمم دائنة 2000)"
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّلة"
+        REVERSED = "REVERSED", "معكوسة"
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="fx_invoice_revaluations",
+    )
+    currency = models.ForeignKey(
+        "core.Currency",
+        on_delete=models.PROTECT,
+        verbose_name="العملة",
+        related_name="fx_invoice_revaluations",
+    )
+    invoice_kind = models.CharField("نوع الفاتورة", max_length=8, choices=InvoiceKind.choices)
+    sales_invoice = models.ForeignKey(
+        "retail.SalesInvoice",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="فاتورة البيع",
+        related_name="fx_revaluations",
+    )
+    purchase_invoice = models.ForeignKey(
+        "purchasing.PurchaseInvoice",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="فاتورة الشراء",
+        related_name="fx_revaluations",
+    )
+    as_of_date = models.DateField("تاريخ إعادة التقييم")
+    rate = models.DecimalField("سعر الصرف الحالي", max_digits=14, decimal_places=6)
+    remaining_fc = models.DecimalField("المتبقي بالعملة الأجنبية", max_digits=15, decimal_places=2)
+    carrying_base_before = models.DecimalField("القيمة الدفترية قبل (أساسي)", max_digits=15, decimal_places=2)
+    target_base = models.DecimalField("القيمة المستهدفة (أساسي)", max_digits=15, decimal_places=2)
+    difference = models.DecimalField("الفرق المرحّل", max_digits=15, decimal_places=2)
+    cumulative_difference = models.DecimalField("الفرق التراكمي بعد هذا التشغيل", max_digits=15, decimal_places=2)
+    journal_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد الفرق",
+        related_name="fx_invoice_revaluations",
+    )
+    reversal_journal = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد العكس",
+        related_name="fx_invoice_revaluation_reversals",
+    )
+    status = models.CharField("الحالة", max_length=8, choices=Status.choices, default=Status.POSTED)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="رحّلها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "إعادة تقييم عملة لفاتورة"
+        verbose_name_plural = "إعادة تقييم عملة للفواتير"
+        ordering = ["-as_of_date", "-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(invoice_kind="SALES", sales_invoice__isnull=False, purchase_invoice__isnull=True)
+                    | models.Q(
+                        invoice_kind="PURCHASE",
+                        purchase_invoice__isnull=False,
+                        sales_invoice__isnull=True,
+                    )
+                ),
+                name="ck_fx_invoice_reval_one_invoice",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(difference=0),
+                name="ck_fx_invoice_reval_nonzero",
+            ),
+        ]
+
+    def __str__(self):
+        inv = self.sales_invoice or self.purchase_invoice
+        return f"إعادة تقييم {inv.number if inv else '?'}: {self.difference} في {self.as_of_date}"

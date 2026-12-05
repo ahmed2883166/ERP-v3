@@ -1,0 +1,163 @@
+import { useState, type FormEvent } from "react";
+import { apiGet, apiPost, companyIdOf, fmtMoney, type Currency, type Employee, type TreasuryAccount } from "../../api";
+import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+
+// مهمات العمل: بدل يومي بعملة وسعر صرف، سلفة، تسوية ورد/صرف الفرق (فجوة HR 9).
+
+interface Trip {
+  id: number; employee_name: string; destination: string; start_date: string; end_date: string;
+  days: number; daily_allowance: string; currency_code: string; exchange_rate: string;
+  allowance_total: string; allowance_total_base: string; advance_amount: string; status: string;
+  actual_amount: string | null; actual_amount_base: string | null; difference_amount: string | null;
+}
+
+const STATUS: Record<string, string> = {
+  draft: "مسودة", advance_paid: "صُرفت السلفة", settled: "سُوّيت — الفرق بانتظار الرد/الصرف",
+  closed: "مقفلة", cancelled: "ملغاة",
+};
+
+export default function BusinessTripsPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const companyId = companyIdOf(user);
+  const canCreate = hasPerm("hr:create");
+  const canPost = hasPerm("hr:post");
+  const canReverse = hasPerm("hr:reverse");
+  const [reloadKey, setReloadKey] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const trips = useLoad<Trip[]>(() => apiGet(`/hr/business-trips/?company=${companyId}`), [companyId, reloadKey]);
+  const employees = useLoad<Employee[]>(() => apiGet(`/hr/employees/?company=${companyId}`), [companyId]);
+  const currencies = useLoad<Currency[]>(() => apiGet("/core/currencies/"));
+  const treasury = useLoad<TreasuryAccount[]>(() => apiGet(`/treasury/accounts/?company=${companyId}`), [companyId]);
+
+  const [employee, setEmployee] = useState("");
+  const [destination, setDestination] = useState("");
+  const [purpose, setPurpose] = useState("");
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
+  const [dailyAllowance, setDailyAllowance] = useState("");
+  const [currency, setCurrency] = useState("");
+  const [exchangeRate, setExchangeRate] = useState("1");
+  const [advance, setAdvance] = useState("0");
+  const [treasuryAccount, setTreasuryAccount] = useState("");
+  const [actualByTrip, setActualByTrip] = useState<Record<number, string>>({});
+
+  const run = async (fn: () => Promise<unknown>) => {
+    setError(null); setBusy(true);
+    try { await fn(); setReloadKey((k) => k + 1); }
+    catch (err) { setError(err instanceof Error ? err.message : "تعذّر تنفيذ الإجراء"); }
+    finally { setBusy(false); }
+  };
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void run(async () => {
+      await apiPost("/hr/business-trips/", {
+        employee: Number(employee), destination, purpose, start_date: startDate, end_date: endDate,
+        daily_allowance: Number(dailyAllowance), currency: Number(currency),
+        exchange_rate: Number(exchangeRate), advance_amount: Number(advance),
+      });
+      setDestination(""); setPurpose(""); setDailyAllowance(""); setAdvance("0");
+    });
+  };
+
+  return (
+    <div>
+      <PageHeader title="مهمات العمل" subtitle="بدل يومي بعملة المهمة وسعر صرفها، سلفة من الخزينة على عهدة الموظف، ثم تسوية الفعلي ورد/صرف الفرق" />
+      <ErrorBox message={error} />
+      {canCreate && (
+        <Card title="مهمة جديدة">
+          <form className="form-grid" onSubmit={submit}>
+            <label className="field"><span>الموظف *</span>
+              <select value={employee} onChange={(e) => setEmployee(e.target.value)} required>
+                <option value="">— اختر الموظف —</option>
+                {(employees.data ?? []).map((emp) => <option key={emp.id} value={String(emp.id)}>{emp.full_name_ar} ({emp.code})</option>)}
+              </select></label>
+            <label className="field"><span>الوجهة *</span><input value={destination} onChange={(e) => setDestination(e.target.value)} required /></label>
+            <label className="field"><span>الغرض</span><input value={purpose} onChange={(e) => setPurpose(e.target.value)} /></label>
+            <label className="field"><span>من *</span><input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} required /></label>
+            <label className="field"><span>إلى *</span><input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} required /></label>
+            <label className="field"><span>البدل اليومي (بعملة المهمة) *</span><input type="number" step="0.01" min="0" value={dailyAllowance} onChange={(e) => setDailyAllowance(e.target.value)} required /></label>
+            <label className="field"><span>عملة المهمة *</span>
+              <select value={currency} onChange={(e) => setCurrency(e.target.value)} required>
+                <option value="">— اختر العملة —</option>
+                {(currencies.data ?? []).map((c) => <option key={c.id} value={String(c.id)}>{c.code} — {c.name_ar ?? c.name ?? ""}</option>)}
+              </select></label>
+            <label className="field"><span>سعر الصرف (أساسي لكل وحدة) *</span><input type="number" step="0.000001" min="0" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} required /></label>
+            <label className="field"><span>السلفة (بالعملة الأساسية)</span><input type="number" step="0.01" min="0" value={advance} onChange={(e) => setAdvance(e.target.value)} /></label>
+            <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إنشاء المهمة</button></div>
+          </form>
+        </Card>
+      )}
+      <Card title="المهمات">
+        <label className="field">
+          <span>حساب الخزينة (للسلفة ورد/صرف الفرق)</span>
+          <select value={treasuryAccount} onChange={(e) => setTreasuryAccount(e.target.value)}>
+            <option value="">— اختر حساب الخزينة —</option>
+            {(treasury.data ?? []).map((t) => <option key={t.id} value={String(t.id)}>{t.name}</option>)}
+          </select>
+        </label>
+        {trips.loading ? <Loading /> : trips.error ? <ErrorBox message={trips.error} /> : (
+          <div className="table-wrap"><table className="table">
+            <thead><tr><th>الموظف</th><th>الوجهة</th><th>الفترة</th><th>البدل المستحق</th><th>السلفة</th><th>الفعلي</th><th>الفرق</th><th>الحالة</th><th>إجراءات</th></tr></thead>
+            <tbody>
+              {(trips.data ?? []).map((t) => (
+                <tr key={t.id}>
+                  <td>{t.employee_name}</td><td>{t.destination}</td>
+                  <td>{t.start_date} — {t.end_date} ({t.days} يوم)</td>
+                  <td>{fmtMoney(t.allowance_total)} {t.currency_code} = {fmtMoney(t.allowance_total_base)}</td>
+                  <td>{fmtMoney(t.advance_amount)}</td>
+                  <td>{t.actual_amount_base ? fmtMoney(t.actual_amount_base) : "—"}</td>
+                  <td>{t.difference_amount ? fmtMoney(t.difference_amount) : "—"}</td>
+                  <td>{STATUS[t.status] ?? t.status}</td>
+                  <td>
+                    {t.status === "draft" && Number(t.advance_amount) > 0 && canPost && (
+                      <button className="btn btn-sm" disabled={busy || !treasuryAccount}
+                        onClick={() => void run(() => apiPost(`/hr/business-trips/${t.id}/pay-advance/`, { treasury_account: Number(treasuryAccount) }))}>
+                        صرف السلفة
+                      </button>
+                    )}{" "}
+                    {(t.status === "draft" || t.status === "advance_paid") && canPost && (
+                      <>
+                        <input type="number" step="0.01" min="0" placeholder={`الفعلي (${t.currency_code})`}
+                          value={actualByTrip[t.id] ?? ""} style={{ width: 130 }}
+                          onChange={(e) => setActualByTrip({ ...actualByTrip, [t.id]: e.target.value })} />{" "}
+                        <button className="btn btn-sm btn-primary" disabled={busy}
+                          onClick={() => void run(() => apiPost(`/hr/business-trips/${t.id}/settle/`, {
+                            actual_amount: actualByTrip[t.id] === undefined || actualByTrip[t.id] === "" ? null : Number(actualByTrip[t.id]),
+                          }))}>
+                          تسوية
+                        </button>
+                      </>
+                    )}{" "}
+                    {t.status === "settled" && canPost && (
+                      <button className="btn btn-sm btn-primary" disabled={busy || !treasuryAccount}
+                        onClick={() => void run(() => apiPost(`/hr/business-trips/${t.id}/settle-difference/`, { treasury_account: Number(treasuryAccount) }))}>
+                        {Number(t.difference_amount) > 0 ? "صرف الفرق للموظف" : "استلام رد الفرق"}
+                      </button>
+                    )}{" "}
+                    {(t.status === "settled" || t.status === "advance_paid") && canReverse && (
+                      <button className="btn btn-sm" disabled={busy}
+                        onClick={() => { if (window.confirm("عكس آخر مرحلة من المهمة؟")) void run(() => apiPost(`/hr/business-trips/${t.id}/reverse/`, {})); }}>
+                        عكس
+                      </button>
+                    )}{" "}
+                    {t.status === "draft" && canCreate && (
+                      <button className="btn btn-sm" disabled={busy}
+                        onClick={() => void run(() => apiPost(`/hr/business-trips/${t.id}/cancel/`, {}))}>إلغاء</button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table></div>
+        )}
+        <p className="muted small">التسوية بلا مبلغ فعلي تعتمد إجمالي البدل المستحق. الفرق الموجب مستحق للموظف على حساب المستحقات، والسالب يبقى بعهدته حتى يرده.</p>
+      </Card>
+    </div>
+  );
+}

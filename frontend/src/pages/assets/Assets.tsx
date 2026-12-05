@@ -14,6 +14,10 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
+import {
+  IMPAIRMENT_REVERSAL_STATUS_LABELS,
+  impairmentReversalsApi,
+} from "./api";
 
 function today(): string {
   return new Date().toISOString().slice(0, 10);
@@ -35,6 +39,7 @@ export default function RegisterPage() {
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("assets:create");
   const canPost = hasPerm("assets:post");
+  const canReverse = hasPerm("assets:reverse");
   const companyId = companyIdOf(user);
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -71,6 +76,10 @@ export default function RegisterPage() {
   // انخفاض قيمة / إعادة تقييم / إنتاج
   const [impairAmount, setImpairAmount] = useState("");
   const [impairDate, setImpairDate] = useState(today());
+  const [recoverableValue, setRecoverableValue] = useState("");
+  const [reversalDate, setReversalDate] = useState(today());
+  const [reversalComponent, setReversalComponent] = useState("");
+  const [reversalsReloadKey, setReversalsReloadKey] = useState(0);
   const [revalueAmount, setRevalueAmount] = useState("");
   const [revalueDate, setRevalueDate] = useState(today());
   const [prodUnits, setProdUnits] = useState("");
@@ -125,6 +134,13 @@ export default function RegisterPage() {
         : Promise.resolve(null),
     [selectedId],
   );
+  const impairmentReversals = useLoad(
+    () =>
+      selectedId != null && companyId
+        ? impairmentReversalsApi.list(companyId, selectedId)
+        : Promise.resolve([]),
+    [selectedId, companyId, reversalsReloadKey],
+  );
 
   const refresh = async () => {
     assets.setData(await apiGet<Asset[]>(assetsQuery()));
@@ -178,6 +194,7 @@ export default function RegisterPage() {
     try {
       await fn();
       setSuccess(okMsg);
+      setReversalsReloadKey((k) => k + 1);
       await refresh();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "تعذّر تنفيذ الإجراء");
@@ -662,6 +679,120 @@ export default function RegisterPage() {
               >
                 تسجيل الانخفاض
               </button>
+
+              <h3>عكس الاضمحلال</h3>
+              <p className="muted">
+                أنشئ مسودة بالقيمة القابلة للاسترداد، فيحسب النظام القيمة
+                الدفترية الافتراضية لو لم يحدث الاضمحلال أصلًا ويقصّ العكس
+                عندها — لا تتجاوز القيمة بعد العكس تلك الافتراضية أبدًا.
+                الترحيل يرحّل إهلاك الوحدة حتى التاريخ أولًا ثم قيد الدخل:
+                مدين مجمع الإهلاك / دائن إيرادات أخرى (4200).
+              </p>
+              <label>
+                الوحدة
+                <select value={reversalComponent} onChange={(e) => setReversalComponent(e.target.value)}>
+                  <option value="">الجزء الأساسي</option>
+                  {(selected.components ?? [])
+                    .filter((c) => c.status === "ACTIVE")
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.code} — {c.name_ar}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <label>
+                القيمة القابلة للاسترداد
+                <input type="number" min="0" step="0.01" value={recoverableValue} onChange={(e) => setRecoverableValue(e.target.value)} />
+              </label>
+              <label>
+                تاريخ العكس
+                <input type="date" value={reversalDate} onChange={(e) => setReversalDate(e.target.value)} />
+              </label>
+              <button
+                className="btn btn-outline-primary"
+                disabled={!recoverableValue}
+                onClick={() =>
+                  runAction(
+                    () =>
+                      impairmentReversalsApi.create({
+                        asset: selected.id,
+                        component: reversalComponent ? Number(reversalComponent) : null,
+                        recoverable_value: Number(recoverableValue),
+                        event_date: reversalDate,
+                      }),
+                    "أُنشئت مسودة عكس الاضمحلال — راجع مبلغها المسقوف ثم رحّلها من الجدول.",
+                  )
+                }
+              >
+                إنشاء مسودة عكس
+              </button>
+              {(impairmentReversals.data ?? []).length > 0 && (
+                <div className="table-wrap" style={{ gridColumn: "1 / -1" }}>
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>التاريخ</th>
+                        <th>الوحدة</th>
+                        <th>القابلة للاسترداد</th>
+                        <th>قبل العكس</th>
+                        <th>الافتراضية بلا اضمحلال</th>
+                        <th>مبلغ العكس</th>
+                        <th>بعد العكس</th>
+                        <th>الحالة</th>
+                        <th>القيد</th>
+                        <th></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(impairmentReversals.data ?? []).map((r) => (
+                        <tr key={r.id}>
+                          <td>{r.event_date}</td>
+                          <td>{r.component_code ?? "الجزء الأساسي"}</td>
+                          <td>{fmtMoney(r.recoverable_value)}</td>
+                          <td>{fmtMoney(r.carrying_amount_before)}</td>
+                          <td>
+                            {fmtMoney(r.hypothetical_book_value)}
+                            {r.is_capped ? " (سقف)" : ""}
+                          </td>
+                          <td>{fmtMoney(r.reversal_amount)}</td>
+                          <td>{fmtMoney(r.carrying_amount_after)}</td>
+                          <td>{r.status_label ?? IMPAIRMENT_REVERSAL_STATUS_LABELS[r.status] ?? r.status}</td>
+                          <td>{r.reversal_journal_number ?? r.journal_number ?? "—"}</td>
+                          <td>
+                            {r.status === "DRAFT" && canPost && (
+                              <button
+                                className="btn btn-sm btn-primary"
+                                onClick={() =>
+                                  runAction(
+                                    () => impairmentReversalsApi.post(r.id),
+                                    "تم ترحيل عكس الاضمحلال وقيد دخله.",
+                                  )
+                                }
+                              >
+                                ترحيل
+                              </button>
+                            )}
+                            {r.status === "POSTED" && canReverse && (
+                              <button
+                                className="btn btn-sm btn-outline-danger"
+                                onClick={() =>
+                                  runAction(
+                                    () => impairmentReversalsApi.reverse(r.id),
+                                    "أُلغي عكس الاضمحلال بقيد عكسي.",
+                                  )
+                                }
+                              >
+                                إلغاء العكس
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
 
               <h3>إعادة تقييم</h3>
               <p className="muted">

@@ -41,3 +41,36 @@ admin.site.register(PayrollCycle)
 admin.site.register(PayrollResult)
 admin.site.register(PayrollResultLine)
 admin.site.register(PayrollLiabilitySettlement)
+
+from .models import (  # noqa: E402
+    BonusLine,
+    BonusRun,
+    BusinessTrip,
+    EmployeeBenefit,
+    EmployeeFamilyMember,
+    EmployeeInsuranceEvent,
+    EndOfServiceSettlement,
+    RecruitmentCandidate,
+    RecruitmentInterview,
+    RecruitmentOffer,
+    RecruitmentRequest,
+    SalaryIncreaseDecision,
+    SalaryIncreaseLine,
+)
+
+for _model in (
+    RecruitmentRequest,
+    RecruitmentCandidate,
+    RecruitmentInterview,
+    RecruitmentOffer,
+    SalaryIncreaseDecision,
+    SalaryIncreaseLine,
+    EndOfServiceSettlement,
+    BonusRun,
+    BonusLine,
+    BusinessTrip,
+    EmployeeFamilyMember,
+    EmployeeInsuranceEvent,
+    EmployeeBenefit,
+):
+    admin.site.register(_model)

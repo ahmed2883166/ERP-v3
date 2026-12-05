@@ -330,3 +330,93 @@ class Amortization(models.Model):
 
     def __str__(self):
         return f"استهلاك {self.prepayment_id} {self.year}-{self.month:02d}: {self.amount}"
+
+
+class AccrualInstallment(models.Model):
+    """قسط مجدول من مصروف مستحق: تاريخ استحقاق + مبلغ.
+
+    مجموع الأقساط يساوي مبلغ الاستحقاق تمامًا (يُتحقق في الخدمة).
+    المدفوع/المتبقي يُشتقان من توزيعات الدفعات المرحّلة
+    (AccrualPaymentAllocation) — عكس دفعة يعيد فتح الأقساط تلقائيًا
+    بلا تعديل يدوي، ولا شطب صامت لأي مبلغ.
+    """
+
+    accrual = models.ForeignKey(
+        Accrual,
+        on_delete=models.CASCADE,
+        verbose_name="الاستحقاق",
+        related_name="installments",
+    )
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="accrual_installments",
+    )
+    sequence = models.PositiveIntegerField("الترتيب")
+    due_date = models.DateField("تاريخ الاستحقاق")
+    amount = models.DecimalField("مبلغ القسط", **MONEY)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "قسط استحقاق"
+        verbose_name_plural = "أقساط الاستحقاقات"
+        ordering = ["accrual", "due_date", "sequence", "id"]
+        constraints = [
+            models.CheckConstraint(condition=Q(amount__gt=0), name="ck_accrual_installment_positive"),
+            models.UniqueConstraint(fields=["accrual", "sequence"], name="uq_accrual_installment_sequence"),
+        ]
+
+    def __str__(self):
+        return f"قسط {self.sequence} لاستحقاق {self.accrual_id}: {self.amount} في {self.due_date}"
+
+    @property
+    def paid_amount(self) -> Decimal:
+        total = self.payment_allocations.filter(payment__status=AccrualPayment.Status.POSTED).aggregate(
+            total=Sum("amount")
+        )["total"] or Decimal("0")
+        return total.quantize(CENT)
+
+    @property
+    def remaining_balance(self) -> Decimal:
+        return self.amount - self.paid_amount
+
+    @property
+    def status(self) -> str:
+        paid = self.paid_amount
+        if paid <= 0:
+            return "OPEN"
+        if paid >= self.amount:
+            return "PAID"
+        return "PARTIALLY_PAID"
+
+
+class AccrualPaymentAllocation(models.Model):
+    """توزيع دفعة استحقاق على قسط — الأقدم استحقاقًا أولًا دائمًا."""
+
+    payment = models.ForeignKey(
+        AccrualPayment,
+        on_delete=models.CASCADE,
+        verbose_name="الدفعة",
+        related_name="installment_allocations",
+    )
+    installment = models.ForeignKey(
+        AccrualInstallment,
+        on_delete=models.CASCADE,
+        verbose_name="القسط",
+        related_name="payment_allocations",
+    )
+    amount = models.DecimalField("المبلغ المخصَّص", **MONEY)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "توزيع دفعة على قسط"
+        verbose_name_plural = "توزيعات الدفعات على الأقساط"
+        ordering = ["payment", "installment__due_date", "id"]
+        constraints = [
+            models.CheckConstraint(condition=Q(amount__gt=0), name="ck_accrual_alloc_positive"),
+            models.UniqueConstraint(fields=["payment", "installment"], name="uq_accrual_payment_installment"),
+        ]
+
+    def __str__(self):
+        return f"دفعة {self.payment_id} ← قسط {self.installment_id}: {self.amount}"

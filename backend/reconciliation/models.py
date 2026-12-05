@@ -135,6 +135,16 @@ class StatementLine(models.Model):
         verbose_name="القيد الدفتري المطابَق",
         related_name="statement_matches",
     )
+    # مرجع البنك (رقم شيك/تحويل) — جزء من مفتاح كشف التكرار عند
+    # الاستيراد: (التاريخ + المبلغ + المرجع).
+    reference = models.CharField("مرجع البنك", max_length=128, blank=True, db_index=True)
+    source = models.CharField(
+        "المصدر",
+        max_length=8,
+        choices=[("MANUAL", "إدخال يدوي"), ("CSV", "استيراد CSV")],
+        default="MANUAL",
+    )
+    import_batch = models.CharField("دفعة الاستيراد", max_length=64, blank=True, db_index=True)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
     class Meta:
@@ -189,3 +199,106 @@ class CarriedOutstanding(models.Model):
 
     def __str__(self):
         return f"{self.get_kind_display()} {self.amount} — {self.journal_entry.number}"
+
+
+class StatementMatchAllocation(models.Model):
+    """توزيع مطابقة: جزء (موقَّع) من بند كشف واحد على قيد دفتري واحد.
+
+    يسمح بأن يُطابَق بند كشف واحد بعدة بنود دفترية (مثلًا إيداع مجمّع
+    يقابل عدة إيصالات)، وأن يُطابَق القيد الدفتري جزئيًا. المبلغ
+    موقَّع بنفس إشارة بند الكشف والقيد، ولا يتجاوز المتبقي من أيٍّ
+    منهما (يُتحقق في الخدمة). المطابقة لا ترحّل أي قيد أبدًا.
+    البنود القديمة ذات matched_entry تبقى مطابقة كاملة كما كانت.
+    """
+
+    statement_line = models.ForeignKey(
+        StatementLine,
+        on_delete=models.CASCADE,
+        verbose_name="بند الكشف",
+        related_name="match_allocations",
+    )
+    journal_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        verbose_name="القيد الدفتري",
+        related_name="statement_match_allocations",
+    )
+    amount = models.DecimalField(
+        "المبلغ المخصَّص (موقَّع)",
+        max_digits=15,
+        decimal_places=2,
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أكّدها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "توزيع مطابقة بند كشف"
+        verbose_name_plural = "توزيعات مطابقة بنود الكشف"
+        ordering = ["statement_line", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["statement_line", "journal_entry"],
+                name="recon_unique_allocation_line_entry",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(amount=0),
+                name="ck_recon_allocation_nonzero",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.statement_line_id} ← {self.journal_entry.number}: {self.amount}"
+
+
+class StatementImportMapping(models.Model):
+    """ملف تعيين أعمدة كشف بنكي CSV محفوظ (قابل لإعادة الاستخدام).
+
+    mapping: {"date": "التاريخ"|0, "description": ..., "amount": ...,
+    "debit": ..., "credit": ..., "reference": ...} — اسم عمود في
+    الترويسة أو رقم عمود (0-based). إما amount موقَّع، أو debit/credit.
+    """
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="statement_import_mappings",
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        verbose_name="حساب البنك",
+        related_name="statement_import_mappings",
+    )
+    name = models.CharField("الاسم", max_length=128)
+    mapping = models.JSONField("تعيين الأعمدة", default=dict)
+    delimiter = models.CharField("الفاصل", max_length=4, default=",")
+    date_format = models.CharField("صيغة التاريخ", max_length=32, blank=True)
+    has_header = models.BooleanField("يوجد سطر ترويسة", default=True)
+    # debit_is_negative: عمود السحب/المدين في كشف البنك يُخزَّن سالبًا.
+    debit_is_negative = models.BooleanField("السحب سالب", default=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تعيين أعمدة استيراد كشف"
+        verbose_name_plural = "تعيينات أعمدة استيراد الكشوف"
+        ordering = ["name", "id"]
+        unique_together = [("company", "treasury_account", "name")]
+
+    def __str__(self):
+        return self.name

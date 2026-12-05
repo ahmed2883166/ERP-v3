@@ -153,3 +153,72 @@ class RevaluationView(APIView):
         from permissions.services import user_has_permission
 
         return user_has_permission(request.user, company, "currency", "manage")
+
+
+class InvoiceRevaluationView(RevaluationView):
+    """إعادة تقييم لكل فاتورة مفتوحة: GET معاينة، POST ترحيل.
+
+    نفس معاملات إعادة تقييم الحساب (?currency=USD&date=...). هذه
+    تحل محل جزء الذمم (1100/2000)؛ إعادة تقييم الحساب للخزينة فقط.
+    """
+
+    def get(self, request):
+        from .services import invoice_revaluation_preview
+
+        company, currency, as_of, err = self._params(request)
+        if err is not None:
+            return err
+        try:
+            return Response(invoice_revaluation_preview(company, currency, as_of))
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+    def post(self, request):
+        from .serializers import FxInvoiceRevaluationSerializer
+        from .services import revalue_open_invoices
+
+        company, currency, as_of, err = self._params(request)
+        if err is not None:
+            return err
+        if not self._can_manage(request, company):
+            return Response({"detail": "الصلاحية غير كافية."}, status=status.HTTP_403_FORBIDDEN)
+        try:
+            rows, preview = revalue_open_invoices(company, currency, as_of, user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            {
+                "preview": preview,
+                "posted": len(rows),
+                "revaluations": FxInvoiceRevaluationSerializer(rows, many=True).data,
+            },
+            status=status.HTTP_201_CREATED if rows else status.HTTP_200_OK,
+        )
+
+
+class InvoiceRevaluationViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    """سجل إعادة تقييم الفواتير + عكس صف واحد."""
+
+    from .models import FxInvoiceRevaluation as _Model
+    from .serializers import FxInvoiceRevaluationSerializer as _Serializer
+
+    queryset = _Model.objects.select_related(
+        "currency", "sales_invoice", "purchase_invoice", "journal_entry", "reversal_journal"
+    ).all()
+    serializer_class = _Serializer
+    permission_map = {
+        "list": READ,
+        "retrieve": READ,
+        "reverse": MANAGE,
+    }
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        from .services import reverse_invoice_revaluation
+
+        row = self.get_object()
+        try:
+            row = reverse_invoice_revaluation(row.pk, user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(row).data)

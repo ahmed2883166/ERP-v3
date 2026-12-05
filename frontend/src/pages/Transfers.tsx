@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { Fragment, useState, type FormEvent } from "react";
 import {
   apiGet,
   apiPost,
@@ -9,14 +9,43 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import {
-  linesSummary,
   QtyLinesEditor,
-  statusAr,
   today,
   useDocAction,
   useLookups,
   type QtyLineDraft,
 } from "./commercial";
+
+// تحويل مخزون: خطوة واحدة (ترحيل مباشر) أو خطوتان — شحن إلى مخزن
+// عابر «في الطريق» ثم تأكيد استلام الوجهة كليًا أو جزئيًا؛ النقص
+// عند الإغلاق يُسجَّل فرقًا مُعلَّمًا ويبقى في المخزن العابر.
+interface TransferLineExt {
+  id?: number;
+  product: number;
+  product_name?: string;
+  quantity: number;
+  shipped_quantity?: string;
+  received_quantity?: string;
+  in_transit_quantity?: string;
+}
+
+type TransferExt = Omit<StockTransfer, "lines"> & {
+  lines: TransferLineExt[];
+  has_discrepancy?: boolean;
+  transit_warehouse_name?: string | null;
+  shipped_date?: string | null;
+};
+
+const TRANSFER_STATUS_AR: Record<string, string> = {
+  DRAFT: "مسودة",
+  POSTED: "مرحّل (خطوة واحدة)",
+  IN_TRANSIT: "مشحون — في الطريق",
+  PARTIALLY_RECEIVED: "مستلم جزئيًا",
+  RECEIVED: "مستلم بالكامل",
+  RECEIVED_WITH_DISCREPANCY: "مستلم مع فرق (نقص مُسجَّل)",
+};
+
+const RECEIVABLE = ["IN_TRANSIT", "PARTIALLY_RECEIVED", "RECEIVED_WITH_DISCREPANCY"];
 
 export default function TransfersPage() {
   const { user } = useAuth();
@@ -33,12 +62,20 @@ export default function TransfersPage() {
   const [transferDate, setTransferDate] = useState(today());
   const [lines, setLines] = useState<QtyLineDraft[]>([{ product: "", quantity: 1 }]);
 
-  const transfers = useLoad<StockTransfer[]>(
-    () => apiGet<StockTransfer[]>(`/retail/transfers/?company=${companyId}`),
+  // تأكيد الاستلام لتحويل مشحون واحد في كل مرة.
+  const [receivingId, setReceivingId] = useState<number | null>(null);
+  const [receiveQty, setReceiveQty] = useState<Record<number, number>>({});
+  const [closeTransfer, setCloseTransfer] = useState(false);
+  const [receiverName, setReceiverName] = useState("");
+  const [receiveError, setReceiveError] = useState<string | null>(null);
+  const [receiving, setReceiving] = useState(false);
+
+  const transfers = useLoad<TransferExt[]>(
+    () => apiGet<TransferExt[]>(`/retail/transfers/?company=${companyId}`),
     [companyId],
   );
   const reload = async () => {
-    transfers.setData(await apiGet<StockTransfer[]>(`/retail/transfers/?company=${companyId}`));
+    transfers.setData(await apiGet<TransferExt[]>(`/retail/transfers/?company=${companyId}`));
   };
   const actions = useDocAction("/retail/transfers", reload);
 
@@ -68,6 +105,45 @@ export default function TransfersPage() {
     }
   };
 
+  const startReceive = (t: TransferExt) => {
+    setReceivingId(t.id);
+    setCloseTransfer(false);
+    setReceiveError(null);
+    const initial: Record<number, number> = {};
+    for (const l of t.lines ?? []) {
+      if (l.id != null) initial[l.id] = Number(l.in_transit_quantity ?? 0);
+    }
+    setReceiveQty(initial);
+  };
+
+  const submitReceive = async (t: TransferExt) => {
+    const payloadLines = (t.lines ?? [])
+      .filter((l) => l.id != null && (receiveQty[l.id] ?? 0) > 0)
+      .map((l) => ({
+        transfer_line: l.id,
+        quantity_received: receiveQty[l.id as number],
+      }));
+    if (payloadLines.length === 0)
+      return setReceiveError("أدخل كمية مستلمة أكبر من صفر في بند واحد على الأقل.");
+    setReceiveError(null);
+    setReceiving(true);
+    try {
+      await apiPost(`/retail/transfers/${t.id}/receive/`, {
+        receipt_date: today(),
+        received_by_name: receiverName,
+        close_transfer: closeTransfer,
+        lines: payloadLines,
+      });
+      setReceivingId(null);
+      setReceiverName("");
+      await reload();
+    } catch (err) {
+      setReceiveError(err instanceof Error ? err.message : "تعذّر تأكيد الاستلام");
+    } finally {
+      setReceiving(false);
+    }
+  };
+
   const branchOptions = (value: string, onChange: (v: string) => void) => (
     <select value={value} onChange={(e) => onChange(e.target.value)} required>
       <option value="">— اختر الفرع —</option>
@@ -77,9 +153,21 @@ export default function TransfersPage() {
     </select>
   );
 
+  const linesSummary = (t: TransferExt) =>
+    (t.lines ?? [])
+      .map((l) => {
+        const base = `${l.product_name ?? "?"} × ${l.quantity}`;
+        if (t.status === "DRAFT" || t.status === "POSTED") return base;
+        return `${base} (مشحون ${l.shipped_quantity ?? 0}، مستلم ${l.received_quantity ?? 0}، في الطريق ${l.in_transit_quantity ?? 0})`;
+      })
+      .join("، ") || "—";
+
   return (
     <div>
-      <PageHeader title="تحويلات المخزون" subtitle="نقل بضاعة بين الفروع" />
+      <PageHeader
+        title="تحويلات المخزون"
+        subtitle="نقل بضاعة بين الفروع — خطوة واحدة أو شحن ثم تأكيد استلام"
+      />
       {canCreate && (
         <Card title="تحويل جديد">
           <form className="form-col" onSubmit={submit}>
@@ -132,23 +220,114 @@ export default function TransfersPage() {
               </thead>
               <tbody>
                 {(transfers.data ?? []).map((t) => (
-                  <tr key={t.id}>
-                    <td>{t.number ?? t.id}</td>
-                    <td>{t.transfer_date}</td>
-                    <td>{t.from_branch_name ?? "—"}</td>
-                    <td>{t.to_branch_name ?? "—"}</td>
-                    <td>{statusAr(t.status)}</td>
-                    <td>{linesSummary(t.lines ?? [])}</td>
-                    {canPost && (
-                      <td className="row-actions">
-                        {t.status === "DRAFT" && (
-                          <button className="btn btn-sm btn-outline-secondary" disabled={actions.busy(t.id)} onClick={() => void actions.act(t.id, "post")}>
-                            ترحيل
-                          </button>
-                        )}
+                  <Fragment key={t.id}>
+                    <tr>
+                      <td>{t.number ?? t.id}</td>
+                      <td>{t.transfer_date}</td>
+                      <td>{t.from_branch_name ?? "—"}</td>
+                      <td>{t.to_branch_name ?? "—"}</td>
+                      <td>
+                        {TRANSFER_STATUS_AR[t.status ?? ""] ?? t.status}
+                        {t.has_discrepancy ? " ⚠ فرق" : ""}
                       </td>
+                      <td>{linesSummary(t)}</td>
+                      {canPost && (
+                        <td className="row-actions">
+                          {t.status === "DRAFT" && (
+                            <>
+                              <button
+                                className="btn btn-sm btn-outline-secondary"
+                                disabled={actions.busy(t.id)}
+                                onClick={() => void actions.act(t.id, "post")}
+                              >
+                                ترحيل (خطوة واحدة)
+                              </button>
+                              <button
+                                className="btn btn-sm btn-outline-secondary"
+                                disabled={actions.busy(t.id)}
+                                onClick={() => void actions.act(t.id, "ship")}
+                              >
+                                شحن (خطوتان)
+                              </button>
+                            </>
+                          )}
+                          {RECEIVABLE.includes(t.status ?? "") && (
+                            <button
+                              className="btn btn-sm btn-outline-secondary"
+                              onClick={() => startReceive(t)}
+                            >
+                              تأكيد الاستلام
+                            </button>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                    {receivingId === t.id && (
+                      <tr key={`${t.id}-receive`}>
+                        <td colSpan={canPost ? 7 : 6}>
+                          <div className="form-col">
+                            <h3 className="sub-title">
+                              تأكيد استلام التحويل {t.number ?? t.id} — الكميات الواصلة فعلًا
+                            </h3>
+                            {(t.lines ?? []).map((l) => (
+                              <label className="field" key={l.id}>
+                                <span>
+                                  {l.product_name ?? "?"} — مشحون {l.shipped_quantity ?? 0}،
+                                  مستلم سابقًا {l.received_quantity ?? 0}،
+                                  في الطريق {l.in_transit_quantity ?? 0}
+                                </span>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.001"
+                                  value={l.id != null ? (receiveQty[l.id] ?? 0) : 0}
+                                  onChange={(e) => {
+                                    if (l.id == null) return;
+                                    setReceiveQty({ ...receiveQty, [l.id]: Number(e.target.value) });
+                                  }}
+                                />
+                              </label>
+                            ))}
+                            <label className="field">
+                              <span>اسم المستلِم</span>
+                              <input
+                                value={receiverName}
+                                onChange={(e) => setReceiverName(e.target.value)}
+                              />
+                            </label>
+                            <label className="field">
+                              <span>
+                                إغلاق التحويل بهذا الاستلام (أي نقص يُسجَّل فرقًا
+                                ويبقى في المخزن العابر — لا يُمتص بصمت)
+                              </span>
+                              <input
+                                type="checkbox"
+                                checked={closeTransfer}
+                                onChange={(e) => setCloseTransfer(e.target.checked)}
+                              />
+                            </label>
+                            <ErrorBox message={receiveError} />
+                            <div className="form-actions">
+                              <button
+                                className="btn btn-primary"
+                                disabled={receiving}
+                                onClick={() => void submitReceive(t)}
+                              >
+                                {receiving ? "جارٍ التأكيد…" : "تأكيد الاستلام"}
+                              </button>
+                              <button
+                                className="btn btn-outline-secondary"
+                                disabled={receiving}
+                                onClick={() => setReceivingId(null)}
+                              >
+                                إلغاء
+                              </button>
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
                     )}
-                  </tr>
+                  </Fragment>
                 ))}
               </tbody>
             </table>

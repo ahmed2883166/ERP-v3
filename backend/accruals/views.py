@@ -24,6 +24,7 @@ from .serializers import (
     PrepaymentSerializer,
 )
 from .services import (
+    accrual_installment_rows,
     amortize_prepayment,
     pay_accrual,
     record_accrual,
@@ -33,6 +34,7 @@ from .services import (
     reverse_amortization,
     reverse_prepayment,
     run_amortization,
+    set_accrual_installments,
 )
 
 READ = ("accruals", "view")
@@ -68,7 +70,9 @@ def _treasury_account(request, company, key="treasury_account"):
 
 
 class AccrualViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = Accrual.objects.select_related("expense_account", "company").prefetch_related("payments")
+    queryset = Accrual.objects.select_related("expense_account", "company").prefetch_related(
+        "payments", "installments__payment_allocations__payment"
+    )
     serializer_class = AccrualSerializer
     filter_backends = [SearchFilter]
     search_fields = ["description", "expense_account__name_ar", "expense_account__code"]
@@ -79,6 +83,7 @@ class AccrualViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "create": ("accruals", "create"),
         "pay": ("accruals", "post"),
         "reverse": ("accruals", "reverse"),
+        "installments": READ,  # POST يُفحص داخل الإجراء (create)
     }
 
     def get_queryset(self):
@@ -130,6 +135,29 @@ class AccrualViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         accrual = self.get_object()
         accrual = reverse_accrual(accrual.pk, actor=request.user)
         return Response(self.get_serializer(accrual).data)
+
+    @_service_error
+    @action(detail=True, methods=["get", "post"], url_path="installments")
+    def installments(self, request, pk=None):
+        """جدول الأقساط: GET عرض، POST ضبط/استبدال (مجموعه = الإجمالي)."""
+        accrual = self.get_object()
+        if request.method == "POST":
+            from permissions.services import user_has_permission
+
+            if not user_has_permission(request.user, accrual.company, "accruals", "create"):
+                return Response({"detail": "الصلاحية غير كافية."}, status=status.HTTP_403_FORBIDDEN)
+            set_accrual_installments(accrual, request.data.get("installments"), actor=request.user)
+            accrual.refresh_from_db()
+        return Response(
+            {
+                "accrual": accrual.pk,
+                "amount": str(accrual.amount),
+                "paid_amount": str(accrual.paid_amount),
+                "remaining_balance": str(accrual.remaining_balance),
+                "installments": accrual_installment_rows(accrual),
+            },
+            status=status.HTTP_201_CREATED if request.method == "POST" else status.HTTP_200_OK,
+        )
 
 
 class AccrualPaymentViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):

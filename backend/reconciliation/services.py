@@ -29,7 +29,12 @@ from accounting.services import effective_journal_lines
 from audit.services import log_action
 from treasury.models import TreasuryAccount
 
-from .models import BankReconciliation, CarriedOutstanding, StatementLine
+from .models import (
+    BankReconciliation,
+    CarriedOutstanding,
+    StatementLine,
+    StatementMatchAllocation,
+)
 
 CENT = Decimal("0.01")
 ZERO = Decimal("0")
@@ -188,23 +193,46 @@ def compute_summary(recon):
     start, end = recon.period_start, recon.period_end
     book = book_balance(recon.company, account, end)
     items = book_items(recon.company, account, start, end)
-    lines = list(recon.statement_lines.select_related("matched_entry").all())
+    lines = list(
+        recon.statement_lines.select_related("matched_entry").prefetch_related("match_allocations__journal_entry")
+    )
     matched_entry_ids = {l.matched_entry_id for l in lines if l.matched_entry_id}
+    # توزيعات المطابقة: مجموع موقَّع لكل قيد دفتري ولكل بند كشف.
+    allocated_by_entry = {}
+    allocated_by_line = {}
+    for line in lines:
+        total = ZERO
+        for alloc in line.match_allocations.all():
+            allocated_by_entry[alloc.journal_entry_id] = (
+                allocated_by_entry.get(alloc.journal_entry_id, ZERO) + alloc.amount
+            )
+            total += alloc.amount
+        allocated_by_line[line.pk] = total
     for item in items:
-        item["matched"] = item["entry_id"] in matched_entry_ids
-        item["matched"] = bool(item["matched"])
+        legacy = item["entry_id"] in matched_entry_ids
+        allocated = item["amount"] if legacy else allocated_by_entry.get(item["entry_id"], ZERO)
+        item["allocated_amount"] = allocated.quantize(CENT)
+        item["unmatched_amount"] = (item["amount"] - allocated).quantize(CENT)
+        item["matched"] = item["unmatched_amount"] == 0
+    # المعلّق هو الجزء غير المطابَق فقط (مطابقة جزئية تُحتسب بقدرها).
     deposits_in_transit = sum(
-        (i["amount"] for i in items if not i["matched"] and i["amount"] > 0),
+        (i["unmatched_amount"] for i in items if i["unmatched_amount"] > 0),
         ZERO,
     ).quantize(CENT)
     outstanding_cheques = sum(
-        (-i["amount"] for i in items if not i["matched"] and i["amount"] < 0),
+        (-i["unmatched_amount"] for i in items if i["unmatched_amount"] < 0),
         ZERO,
     ).quantize(CENT)
     adjusted = (book - deposits_in_transit + outstanding_cheques).quantize(CENT)
     statement = (recon.statement_balance or ZERO).quantize(CENT)
     difference = (statement - adjusted).quantize(CENT)
-    unmatched_lines = [l for l in lines if not l.matched_entry_id]
+
+    def _line_unmatched(line):
+        if line.matched_entry_id:
+            return ZERO
+        return (line.amount - allocated_by_line.get(line.pk, ZERO)).quantize(CENT)
+
+    unmatched_lines = [l for l in lines if _line_unmatched(l) != 0]
     statement_lines_total = sum(
         (l.amount for l in lines),
         ZERO,
@@ -225,8 +253,21 @@ def compute_summary(recon):
                 "line_date": str(l.line_date),
                 "description": l.description,
                 "amount": l.amount,
+                "reference": l.reference,
+                "source": l.source,
                 "matched_entry": l.matched_entry_id,
                 "matched_entry_number": (l.matched_entry.number if l.matched_entry else None),
+                "allocated_amount": (l.amount if l.matched_entry_id else allocated_by_line.get(l.pk, ZERO)),
+                "unmatched_amount": _line_unmatched(l),
+                "allocations": [
+                    {
+                        "id": a.pk,
+                        "journal_entry": a.journal_entry_id,
+                        "entry_number": a.journal_entry.number,
+                        "amount": a.amount,
+                    }
+                    for a in l.match_allocations.all()
+                ],
             }
             for l in lines
         ],
@@ -236,6 +277,8 @@ def compute_summary(recon):
                 "line_date": str(l.line_date),
                 "description": l.description,
                 "amount": l.amount,
+                "reference": l.reference,
+                "unmatched_amount": _line_unmatched(l),
             }
             for l in unmatched_lines
         ],
@@ -292,7 +335,7 @@ def create_reconciliation(*, company, treasury_account, year, month, statement_b
 
 
 @transaction.atomic
-def add_statement_line(*, recon, line_date, description, amount, user=None):
+def add_statement_line(*, recon, line_date, description, amount, user=None, reference=""):
     """إضافة بند كشف بنك يدويًا (مطابقة مسودة فقط)."""
     _require_draft(recon)
     amount = Decimal(str(amount))
@@ -310,6 +353,7 @@ def add_statement_line(*, recon, line_date, description, amount, user=None):
         line_date=line_date,
         description=description or "",
         amount=amount,
+        reference=(reference or "").strip(),
     )
     return line
 
@@ -343,6 +387,12 @@ def match_statement_line(*, recon, line, journal_entry, user=None):
     }
     if journal_entry.pk not in valid_ids:
         raise ValueError("القيد الدفتري ليس من بنود هذه المطابقة.")
+    if line.match_allocations.exists():
+        raise ValueError("لهذا البند توزيعات مطابقة — فكّها أولًا قبل المطابقة المفردة.")
+    if StatementMatchAllocation.objects.filter(
+        statement_line__reconciliation=recon, journal_entry=journal_entry
+    ).exists():
+        raise ValueError("هذا القيد له توزيع مطابقة بالفعل — استخدم تأكيد التوزيعات.")
     if (
         StatementLine.objects.filter(
             reconciliation=recon,
@@ -363,6 +413,7 @@ def unmatch_statement_line(*, recon, line):
     _require_draft(recon)
     if line.reconciliation_id != recon.pk:
         raise ValueError("بند الكشف لا ينتمي إلى هذه المطابقة.")
+    line.match_allocations.all().delete()
     line.matched_entry = None
     line.save(update_fields=["matched_entry"])
     return line
@@ -406,16 +457,19 @@ def complete_reconciliation(recon, *, user=None):
     for item in summary["book_items"]:
         if item["matched"]:
             continue
+        # المطابَق جزئيًا يُرحَّل بجزئه غير المطابَق فقط — لا يُسقَط
+        # ولا يُرحَّل بكامله فيُحسب مرتين في الفترة التالية.
+        outstanding = item.get("unmatched_amount", item["amount"])
         kind = (
             CarriedOutstanding.Kind.DEPOSIT_IN_TRANSIT
-            if item["amount"] > 0
+            if outstanding > 0
             else CarriedOutstanding.Kind.OUTSTANDING_CHEQUE
         )
         carried.append(
             CarriedOutstanding(
                 reconciliation=recon,
                 journal_entry_id=item["entry_id"],
-                amount=item["amount"],
+                amount=outstanding,
                 kind=kind,
             )
         )
@@ -510,13 +564,413 @@ def summary_for_api(summary):
     ):
         out[key] = str(summary[key])
     out["book_items"] = [
-        {**i, "amount": str(i["amount"]), "debit": str(i["debit"]), "credit": str(i["credit"])}
+        {
+            **i,
+            "amount": str(i["amount"]),
+            "debit": str(i["debit"]),
+            "credit": str(i["credit"]),
+            "allocated_amount": str(i.get("allocated_amount", ZERO)),
+            "unmatched_amount": str(i.get("unmatched_amount", i["amount"])),
+        }
         for i in summary["book_items"]
     ]
-    out["statement_lines"] = [{**l, "amount": str(l["amount"])} for l in summary["statement_lines"]]
-    out["unmatched_statement_lines"] = [{**l, "amount": str(l["amount"])} for l in summary["unmatched_statement_lines"]]
+    out["statement_lines"] = [
+        {
+            **l,
+            "amount": str(l["amount"]),
+            "allocated_amount": str(l.get("allocated_amount", ZERO)),
+            "unmatched_amount": str(l.get("unmatched_amount", l["amount"])),
+            "allocations": [{**a, "amount": str(a["amount"])} for a in l.get("allocations", [])],
+        }
+        for l in summary["statement_lines"]
+    ]
+    out["unmatched_statement_lines"] = [
+        {**l, "amount": str(l["amount"]), "unmatched_amount": str(l.get("unmatched_amount", l["amount"]))}
+        for l in summary["unmatched_statement_lines"]
+    ]
     return out
 
 
 # اسم قديم مختصر يُستخدم في الواجهات.
 _summary_for_api = summary_for_api
+
+
+# ------------------------------------------------- استيراد كشف CSV ومطابقة تلقائية
+# المعاينة لا تحفظ شيئًا. الاستيراد يحفظ بنود كشف فقط (لا قيود).
+# التكرار = نفس (التاريخ + المبلغ + المرجع) داخل المطابقة أو داخل
+# الملف نفسه؛ يُعلَّم في المعاينة ويُتخطّى عند الاستيراد افتراضيًا.
+
+
+def _parse_csv_amount(raw):
+    """مبلغ من CSV: يزيل فواصل الآلاف والعملة والأقواس السالبة."""
+    if raw is None:
+        return None
+    text = str(raw).strip().replace("\u00a0", " ")
+    if not text or text in ("-", "--"):
+        return None
+    negative = False
+    if text.startswith("(") and text.endswith(")"):
+        negative, text = True, text[1:-1]
+    text = text.replace(",", "").replace(" ", "")
+    # إزالة أي رمز عملة/حروف متبقية مع إبقاء الأرقام والإشارة والنقطة.
+    cleaned = "".join(ch for ch in text if ch.isdigit() or ch in "+-.")
+    if cleaned in ("", "+", "-", "."):
+        raise ValueError(f"مبلغ غير صحيح: {raw!r}")
+    value = Decimal(cleaned).quantize(CENT)
+    return -abs(value) if negative else value
+
+
+def _parse_csv_date(raw, date_format=""):
+    text = str(raw or "").strip()
+    if not text:
+        raise ValueError("التاريخ فارغ.")
+    if date_format:
+        return datetime.datetime.strptime(text, date_format).date()
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%m/%d/%Y", "%Y/%m/%d", "%d.%m.%Y"):
+        try:
+            return datetime.datetime.strptime(text[:10], fmt).date()
+        except ValueError:
+            continue
+    raise ValueError(f"تاريخ غير مفهوم: {raw!r} — حدّد صيغة التاريخ في التعيين.")
+
+
+def parse_statement_csv(csv_text, *, mapping, delimiter=",", date_format="", has_header=True, debit_is_negative=True):
+    """تحليل CSV كشف بنكي حسب تعيين أعمدة قابل للضبط. بلا حفظ.
+
+    mapping: {date, description, amount|debit+credit, reference} وكل
+    قيمة اسم عمود (مع ترويسة) أو رقم عمود 0-based. يعيد
+    {headers, rows:[{row_number,line_date,description,amount,reference}],
+     errors:[{row_number,error}]} — الصف الخاطئ لا يوقف الباقي.
+    """
+    import csv
+    import io
+
+    if csv_text is None:
+        raise ValueError("ملف CSV فارغ.")
+    if isinstance(csv_text, bytes):
+        csv_text = csv_text.decode("utf-8-sig", errors="strict")
+    text = str(csv_text).lstrip("\ufeff")
+    if not text.strip():
+        raise ValueError("ملف CSV فارغ.")
+    mapping = dict(mapping or {})
+    if "date" not in mapping:
+        raise ValueError("تعيين الأعمدة يحتاج عمود التاريخ (date).")
+    if "amount" not in mapping and not ("debit" in mapping or "credit" in mapping):
+        raise ValueError("تعيين الأعمدة يحتاج عمود مبلغ (amount) أو مدين/دائن (debit/credit).")
+    delim = delimiter or ","
+    if delim == r"\t":
+        delim = "\t"
+    reader = list(csv.reader(io.StringIO(text), delimiter=delim))
+    headers = []
+    start = 0
+    if has_header:
+        if not reader:
+            raise ValueError("ملف CSV فارغ.")
+        headers = [h.strip() for h in reader[0]]
+        start = 1
+
+    def col_index(key):
+        if key not in mapping or mapping[key] in (None, ""):
+            return None
+        spec = mapping[key]
+        if isinstance(spec, int) or (isinstance(spec, str) and spec.strip().isdigit() and not has_header):
+            return int(spec)
+        if isinstance(spec, str) and spec.strip().isdigit() and spec.strip() not in headers:
+            return int(spec)
+        if spec not in headers:
+            raise ValueError(f"العمود «{spec}» غير موجود في ترويسة الملف: {headers}")
+        return headers.index(spec)
+
+    idx = {k: col_index(k) for k in ("date", "description", "amount", "debit", "credit", "reference")}
+    rows, errors = [], []
+    for pos in range(start, len(reader)):
+        cells = reader[pos]
+        row_number = pos + 1
+        if not any(str(c).strip() for c in cells):
+            continue
+
+        def cell(key):
+            i = idx.get(key)
+            return cells[i].strip() if i is not None and i < len(cells) else ""
+
+        try:
+            line_date = _parse_csv_date(cell("date"), date_format)
+            if idx.get("amount") is not None:
+                amount = _parse_csv_amount(cell("amount"))
+            else:
+                debit = _parse_csv_amount(cell("debit")) if idx.get("debit") is not None else None
+                credit = _parse_csv_amount(cell("credit")) if idx.get("credit") is not None else None
+                debit = abs(debit) if debit is not None else ZERO
+                credit = abs(credit) if credit is not None else ZERO
+                # في كشف البنك: الدائن إيداع (+) والمدين سحب (−) افتراضيًا.
+                amount = (credit - debit) if debit_is_negative else (debit - credit)
+                amount = amount.quantize(CENT)
+            if amount is None or amount == 0:
+                raise ValueError("المبلغ صفر أو فارغ.")
+            rows.append(
+                {
+                    "row_number": row_number,
+                    "line_date": line_date,
+                    "description": cell("description")[:500],
+                    "amount": amount,
+                    "reference": cell("reference")[:128],
+                }
+            )
+        except (ValueError, ArithmeticError) as exc:
+            errors.append({"row_number": row_number, "error": str(exc)})
+    return {"headers": headers, "rows": rows, "errors": errors}
+
+
+def _duplicate_keys(recon):
+    return {
+        (line.line_date, line.amount.quantize(CENT), (line.reference or "").strip())
+        for line in recon.statement_lines.all()
+    }
+
+
+def preview_statement_import(recon, csv_text, **parse_kwargs):
+    """معاينة استيراد بلا أي حفظ: صفوف + أخطاء + علامات تكرار."""
+    _require_draft(recon)
+    parsed = parse_statement_csv(csv_text, **parse_kwargs)
+    existing = _duplicate_keys(recon)
+    seen = set()
+    out_rows = []
+    for row in parsed["rows"]:
+        key = (row["line_date"], row["amount"], row["reference"].strip())
+        duplicate = key in existing or key in seen
+        seen.add(key)
+        out_rows.append(
+            {
+                "row_number": row["row_number"],
+                "line_date": str(row["line_date"]),
+                "description": row["description"],
+                "amount": str(row["amount"]),
+                "reference": row["reference"],
+                "duplicate": duplicate,
+            }
+        )
+    return {
+        "headers": parsed["headers"],
+        "rows": out_rows,
+        "errors": parsed["errors"],
+        "total_rows": len(out_rows),
+        "duplicate_rows": sum(1 for r in out_rows if r["duplicate"]),
+        "error_rows": len(parsed["errors"]),
+        "persisted": False,
+    }
+
+
+@transaction.atomic
+def import_statement_csv(recon, csv_text, *, skip_duplicates=True, user=None, **parse_kwargs):
+    """استيراد فعلي: حفظ بنود كشف (source=CSV) — لا قيود أبدًا."""
+    _require_draft(recon)
+    import uuid
+
+    parsed = parse_statement_csv(csv_text, **parse_kwargs)
+    if parsed["errors"]:
+        first = parsed["errors"][0]
+        raise ValueError(
+            f"الملف فيه {len(parsed['errors'])} صف خاطئ (أولها صف {first['row_number']}: "
+            f"{first['error']}) — صحّح الملف أو التعيين ثم أعد الاستيراد؛ لم يُحفظ شيء."
+        )
+    existing = _duplicate_keys(recon)
+    seen = set()
+    batch = uuid.uuid4().hex[:16]
+    created, skipped = [], 0
+    for row in parsed["rows"]:
+        key = (row["line_date"], row["amount"], row["reference"].strip())
+        if skip_duplicates and (key in existing or key in seen):
+            skipped += 1
+            continue
+        seen.add(key)
+        created.append(
+            StatementLine(
+                reconciliation=recon,
+                line_date=row["line_date"],
+                description=row["description"],
+                amount=row["amount"],
+                reference=row["reference"].strip(),
+                source="CSV",
+                import_batch=batch,
+            )
+        )
+    StatementLine.objects.bulk_create(created)
+    log_action(
+        user=user,
+        company=recon.company,
+        action="create",
+        resource_type="bank_statement_import",
+        object_id=recon.pk,
+        label=f"{recon.treasury_account.name} {recon.year}/{recon.month:02d}",
+        details={"imported": len(created), "skipped_duplicates": skipped, "batch": batch},
+    )
+    return {
+        "imported": len(created),
+        "skipped_duplicates": skipped,
+        "import_batch": batch,
+        "statement_line_ids": [line.pk for line in created],
+    }
+
+
+def match_proposals(recon, *, window_days=10, limit_per_line=5):
+    """اقتراحات مطابقة تلقائية (بلا حفظ): لكل بند كشف غير مكتمل
+    المطابقة، بنود دفترية غير مطابَقة بنفس الإشارة مرتّبة بالمبلغ
+    ثم قرب التاريخ، واقتراح مجمّع إن وُجدت مجموعة (2–4 بنود) مجموع
+    متبقيها يساوي متبقي بند الكشف تمامًا داخل النافذة الزمنية.
+    التأكيد دائمًا بيد المستخدم (confirm_match_allocations)."""
+    from itertools import combinations
+
+    window_days = max(0, min(int(window_days or 10), 92))
+    summary = compute_summary(recon)
+    book = [i for i in summary["book_items"] if i["unmatched_amount"] != 0]
+    proposals = []
+    for line in summary["statement_lines"]:
+        remaining = line["unmatched_amount"]
+        if remaining == 0:
+            continue
+        line_date = datetime.date.fromisoformat(line["line_date"])
+        candidates = []
+        for item in book:
+            unmatched = item["unmatched_amount"]
+            if (unmatched > 0) != (remaining > 0):
+                continue
+            item_date = datetime.date.fromisoformat(item["entry_date"])
+            days = abs((item_date - line_date).days)
+            if days > window_days:
+                continue
+            exact = abs(unmatched) == abs(remaining)
+            ref_hit = bool(
+                line.get("reference")
+                and line["reference"].strip()
+                and line["reference"].strip() in f"{item['number']} {item['description']}"
+            )
+            score = (0 if exact else 1, 0 if ref_hit else 1, days, abs(abs(unmatched) - abs(remaining)))
+            candidates.append((score, item, days, exact, ref_hit))
+        candidates.sort(key=lambda c: c[0])
+        singles = [
+            {
+                "journal_entry": item["entry_id"],
+                "entry_number": item["number"],
+                "entry_date": item["entry_date"],
+                "description": item["description"],
+                "book_amount": str(item["amount"]),
+                "unmatched_amount": str(item["unmatched_amount"]),
+                # المخصَّص المقترح: الأصغر قدرًا من متبقي الطرفين.
+                "proposed_amount": str(
+                    remaining if abs(remaining) <= abs(item["unmatched_amount"]) else item["unmatched_amount"]
+                ),
+                "date_distance_days": days,
+                "exact_amount": exact,
+                "reference_match": ref_hit,
+            }
+            for _score, item, days, exact, ref_hit in candidates[:limit_per_line]
+        ]
+        group = None
+        pool = [c[1] for c in candidates[:12]]
+        for size in (2, 3, 4):
+            for combo in combinations(pool, size):
+                if sum((i["unmatched_amount"] for i in combo), ZERO).quantize(CENT) == remaining:
+                    group = [
+                        {
+                            "journal_entry": i["entry_id"],
+                            "entry_number": i["number"],
+                            "entry_date": i["entry_date"],
+                            "amount": str(i["unmatched_amount"]),
+                        }
+                        for i in combo
+                    ]
+                    break
+            if group:
+                break
+        proposals.append(
+            {
+                "statement_line": line["id"],
+                "line_date": line["line_date"],
+                "description": line["description"],
+                "reference": line.get("reference", ""),
+                "amount": str(line["amount"]),
+                "unmatched_amount": str(remaining),
+                "candidates": singles,
+                "group_proposal": group,
+            }
+        )
+    return {"window_days": window_days, "proposals": proposals, "persisted": False}
+
+
+@transaction.atomic
+def confirm_match_allocations(*, recon, line, allocations, user=None):
+    """تأكيد المستخدم لتوزيعات مطابقة بند كشف على قيد/عدة قيود دفترية.
+
+    allocations: [{journal_entry, amount}] بمبالغ موقَّعة بنفس إشارة
+    البند. يُرفض تجاوز متبقي بند الكشف أو متبقي أي قيد دفتري،
+    ويُرفض خلطها بالمطابقة المفردة القديمة على نفس البند/القيد.
+    لا يُرحَّل أي قيد.
+    """
+    _require_draft(recon)
+    if line.reconciliation_id != recon.pk:
+        raise ValueError("بند الكشف لا ينتمي إلى هذه المطابقة.")
+    if line.matched_entry_id:
+        raise ValueError("هذا البند مطابَق مفردًا بالفعل — فكّ المطابقة أولًا.")
+    allocations = list(allocations or [])
+    if not allocations:
+        raise ValueError("أدخل توزيعًا واحدًا على الأقل.")
+    summary = compute_summary(recon)
+    book = {i["entry_id"]: i for i in summary["book_items"]}
+    line_row = next((l for l in summary["statement_lines"] if l["id"] == line.pk), None)
+    line_remaining = line_row["unmatched_amount"] if line_row else line.amount
+    seen = set()
+    checked = []
+    total = ZERO
+    for alloc in allocations:
+        entry_id = alloc.get("journal_entry") or alloc.get("entry_id")
+        try:
+            entry_id = int(entry_id)
+            amount = Decimal(str(alloc.get("amount"))).quantize(CENT)
+        except (TypeError, ValueError, ArithmeticError) as exc:
+            raise ValueError("توزيع غير صحيح (قيد/مبلغ).") from exc
+        if entry_id in seen:
+            raise ValueError("قيد دفتري مكرر في التوزيعات.")
+        seen.add(entry_id)
+        if amount == 0 or (amount > 0) != (line.amount > 0):
+            raise ValueError("مبلغ التوزيع يجب أن يكون بنفس إشارة بند الكشف وغير صفر.")
+        item = book.get(entry_id)
+        if item is None:
+            raise ValueError("القيد الدفتري ليس من بنود هذه المطابقة.")
+        if (item["amount"] > 0) != (line.amount > 0):
+            raise ValueError(f"القيد {item['number']} بإشارة مخالفة لبند الكشف.")
+        if abs(amount) > abs(item["unmatched_amount"]):
+            raise ValueError(
+                f"التوزيع {amount} يتجاوز المتبقي غير المطابَق من القيد {item['number']} ({item['unmatched_amount']})."
+            )
+        if StatementLine.objects.filter(reconciliation=recon, matched_entry_id=entry_id).exists():
+            raise ValueError(f"القيد {item['number']} مطابَق مفردًا ببند آخر بالفعل.")
+        total += amount
+        checked.append((entry_id, amount))
+    if abs(total) > abs(line_remaining):
+        raise ValueError(f"مجموع التوزيعات ({total}) يتجاوز المتبقي من بند الكشف ({line_remaining}).")
+    created = []
+    for entry_id, amount in checked:
+        existing = StatementMatchAllocation.objects.filter(statement_line=line, journal_entry_id=entry_id).first()
+        if existing is not None:
+            existing.amount = (existing.amount + amount).quantize(CENT)
+            existing.save(update_fields=["amount"])
+            created.append(existing)
+        else:
+            created.append(
+                StatementMatchAllocation.objects.create(
+                    statement_line=line,
+                    journal_entry_id=entry_id,
+                    amount=amount,
+                    created_by=user,
+                )
+            )
+    log_action(
+        user=user,
+        company=recon.company,
+        action="match",
+        resource_type="bank_statement_match",
+        object_id=line.pk,
+        label=f"{line.line_date} {line.amount}",
+        details={"allocations": len(created), "total": str(total)},
+    )
+    return created

@@ -3,6 +3,7 @@ from django.contrib import admin
 from .models import (
     Category,
     CustomerReceipt,
+    InventoryValuationAssessment,
     PosSession,
     Product,
     SalesInvoice,
@@ -15,6 +16,7 @@ from .models import (
     StockCostLayer,
     StockMovement,
     StockTransfer,
+    StockTransferReceipt,
 )
 
 
@@ -101,3 +103,15 @@ class StockAdjustmentAdmin(admin.ModelAdmin):
 class PosSessionAdmin(admin.ModelAdmin):
     list_display = ["id", "company", "branch", "status", "opened_at", "closed_at"]
     list_filter = ["company", "status"]
+
+
+@admin.register(InventoryValuationAssessment)
+class InventoryValuationAssessmentAdmin(admin.ModelAdmin):
+    list_display = ["number", "company", "branch", "product", "nrv_per_unit", "adjustment_amount", "status"]
+    list_filter = ["company", "status"]
+
+
+@admin.register(StockTransferReceipt)
+class StockTransferReceiptAdmin(admin.ModelAdmin):
+    list_display = ["number", "company", "transfer", "receipt_date", "close_transfer"]
+    list_filter = ["company"]

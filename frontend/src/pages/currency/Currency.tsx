@@ -15,6 +15,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { today } from "../commercial";
+import { InvoiceFxRevaluationPanel } from "./InvoiceFxRevaluationPanel";
 
 interface CurrencyInfo {
   id: number;
@@ -325,7 +326,8 @@ export function CurrencyPage() {
           <>
             <p className="muted">
               السعر الفعّال في {preview.as_of_date}: {preview.rate} — الحسابات
-              المعاد تقييمها: بنك (1010)، عملاء (1100)، مورّدون (2000).
+              المعاد تقييمها على مستوى الحساب: نقدية (1000) وبنك (1010) فقط؛
+              ذمم العملاء والموردين تُعاد تقييمها لكل فاتورة في القسم التالي.
             </p>
             {preview.details.length === 0 ? (
               <p className="muted">لا يوجد فرق صرف بهذا السعر.</p>
@@ -371,6 +373,10 @@ export function CurrencyPage() {
           </>
         )}
       </Card>
+      <InvoiceFxRevaluationPanel
+        currencies={foreign.map((c) => ({ code: c.code, name_ar: c.name_ar }))}
+        canManage={canManage}
+      />
     </div>
   );
 }

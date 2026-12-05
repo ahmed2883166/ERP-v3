@@ -12,6 +12,8 @@ from retail.costing import consume_stock, receive_stock, remove_receipt_layers
 from treasury.services import post_treasury_transaction
 
 from .models import (
+    BranchPurchasePolicy,
+    GoodsReceiptNote,
     PaymentAllocation,
     PurchaseInvoice,
     PurchaseOrder,
@@ -126,6 +128,8 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoic
     """
     if invoice.status != PurchaseInvoice.Status.DRAFT:
         raise ValueError("فاتورة الشراء هذه ليست في حالة مسودة.")
+    if invoice.asset_id and invoice.goods_receipt_id:
+        raise ValueError("فاتورة اقتناء أصل لا تُربط بإذن استلام بضاعة — افصل أحدهما عن الفاتورة.")
     if invoice.asset_id:
         # فاتورة اقتناء أصل: بلا بنود مخزون — القيد مدين حساب الأصل
         # (1400 أو حساب الأصل نفسه) / دائن الموردين (2000) بإجمالي الفاتورة.
@@ -162,21 +166,81 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoic
     lines = list(invoice.lines.select_related("product").all())
     if not lines:
         raise ValueError("فاتورة الشراء بلا بنود.")
+    # إذن استلام مرتبط: البضاعة في المخزون أصلًا — الفاتورة تُقفل
+    # حساب 2020 مقابل المورّد ولا تستلم مخزونًا ثانيةً. وبلا إذن:
+    # فاتورة مباشرة تستلم عند ترحيلها كما كانت، ولا تتجاوز المتبقي
+    # غير المستلم من أمر الشراء (فلا استلام مزدوج لكمية استلمها إذن).
+    grn = invoice.goods_receipt if invoice.goods_receipt_id else None
+    if grn is None and any(line.goods_receipt_line_id for line in lines):
+        raise ValueError("بنود الفاتورة مرتبطة ببنود إذن استلام دون ربط الفاتورة نفسها بالإذن.")
+    if grn is not None:
+        if invoice.currency_id is not None:
+            raise ValueError(
+                "فاتورة مرتبطة بإذن استلام بعملة أجنبية غير مدعومة بعد — "
+                "أدخلها بعملة الشركة الأساسية حتى يُقفل حساب البضاعة المستلمة بدقة."
+            )
+        if grn.status != GoodsReceiptNote.Status.POSTED:
+            raise ValueError("إذن الاستلام المرتبط غير مرحّل — رحّله أولًا أو افصل الفاتورة عنه.")
+        if (
+            grn.company_id != invoice.company_id
+            or grn.branch_id != invoice.branch_id
+            or grn.supplier_id != invoice.supplier_id
+        ):
+            raise ValueError("إذن الاستلام لا يطابق شركة الفاتورة وفرعها ومورّدها.")
+        if invoice.purchase_order_id and invoice.purchase_order_id != grn.purchase_order_id:
+            raise ValueError("أمر شراء الفاتورة يختلف عن أمر شراء إذن الاستلام المرتبط.")
+        # التجميع على بند الإذن نفسه: تكرار البند في الفاتورة لا
+        # يسمح بتجاوز المستلم غير المفوتر بمجموع الكميات.
+        invoiced_by_grl = {}
+        for line in lines:
+            if not line.goods_receipt_line_id:
+                raise ValueError(
+                    f"بند {line.product.name} في فاتورة مرتبطة بإذن استلام يحتاج ربطه ببند إذن الاستلام الذي يفوتره."
+                )
+            grl = line.goods_receipt_line
+            if grl.goods_receipt_id != grn.pk:
+                raise ValueError(f"بند إذن الاستلام المرتبط بـ {line.product.name} لا ينتمي إلى إذن هذه الفاتورة.")
+            if grl.product_id != line.product_id:
+                raise ValueError(f"بند إذن الاستلام لا يخص المنتج {line.product.name}.")
+            total_for_grl = invoiced_by_grl.get(grl.pk, Decimal("0")) + line.quantity
+            invoiced_by_grl[grl.pk] = total_for_grl
+            uninvoiced = grl.received_quantity - grl.invoiced_quantity
+            if total_for_grl > uninvoiced:
+                raise ValueError(
+                    f"الكمية المفوترة من {line.product.name} ({total_for_grl}) تتجاوز "
+                    f"المستلم غير المفوتر بإذن الاستلام ({uninvoiced} من {grl.received_quantity}) — "
+                    "لا فوترة لما لم يُستلم."
+                )
     if invoice.purchase_order_id:
         po = invoice.purchase_order
-        if po.status not in (
-            PurchaseOrder.Status.APPROVED,
-            PurchaseOrder.Status.PARTIAL,
-        ):
+        allowed_statuses = (
+            (
+                PurchaseOrder.Status.APPROVED,
+                PurchaseOrder.Status.PARTIAL,
+                # بإذن استلام: الأمر قد يكون مستلمًا بالكامل بالإذن
+                # والفاتورة تأتي بعده — هذا هو المسار الطبيعي.
+                PurchaseOrder.Status.RECEIVED,
+            )
+            if grn is not None
+            else (
+                PurchaseOrder.Status.APPROVED,
+                PurchaseOrder.Status.PARTIAL,
+            )
+        )
+        if po.status not in allowed_statuses:
             raise ValueError("أمر الشراء المرتبط غير معتمد أو مكتمل الاستلام.")
-        for line in lines:
-            if line.purchase_order_line_id:
-                pol = line.purchase_order_line
-                remaining = pol.quantity - pol.received_quantity
-                if line.quantity > remaining:
-                    raise ValueError(
-                        f"الكمية المستلمة من {line.product.name} تتجاوز المتبقي من أمر الشراء ({remaining})."
-                    )
+        if grn is None:
+            received_by_pol = {}
+            for line in lines:
+                if line.purchase_order_line_id:
+                    pol = line.purchase_order_line
+                    total_for_pol = received_by_pol.get(pol.pk, Decimal("0")) + line.quantity
+                    received_by_pol[pol.pk] = total_for_pol
+                    remaining = pol.quantity - pol.received_quantity
+                    if total_for_pol > remaining:
+                        raise ValueError(
+                            f"الكمية المستلمة من {line.product.name} تتجاوز المتبقي من أمر الشراء ({remaining})."
+                        )
         # بوابة استلام الخدمة (حزمة النواقص — البند 10): إن وُجد استلام
         # خدمة على أمر الشراء فيلزم استلام معتمد يغطي كميات الفاتورة؛
         # وأمر بلا أي استلام يُرحَّل عاديًا (بضاعة).
@@ -189,7 +253,13 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoic
 
     inventory_value = Decimal("0")
     variance_total = Decimal("0")
+    grni_clearing = Decimal("0")
     for line in lines:
+        if grn is not None:
+            # لا استلام مخزون هنا: القيمة التي دخلت 2020 عند إذن
+            # الاستلام (تكلفة الإذن × الكمية المفوترة) هي ما يُقفل.
+            grni_clearing += (line.quantity * line.goods_receipt_line.unit_cost).quantize(CENT)
+            continue
         # تكلفة المخزون بالعملة الأساسية دائمًا: سعر الوحدة في البند
         # بعملة الفاتورة، فيُحوَّل قبل الاستلام.
         from currency.services import convert_to_base
@@ -231,9 +301,25 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoic
                 )
             create_serials(company=invoice.company, branch=invoice.branch, product=line.product, serial_numbers=serials)
 
-    entry_lines = [
-        {"account": get_account(invoice.company, "1200"), "debit": inventory_value, "credit": Decimal("0")},
-    ]
+    if grn is not None:
+        # إقفال 2020 بقيمة الاستلام؛ وفرق سعر الفاتورة عن تكلفة
+        # الاستلام فرق سعر شراء على 5100 (مدين إن زاد سعر الفاتورة).
+        entry_lines = [
+            {"account": grni_account(invoice.company), "debit": grni_clearing, "credit": Decimal("0")},
+        ]
+        price_variance = (totals["subtotal"] - grni_clearing).quantize(CENT)
+        if price_variance > 0:
+            entry_lines.append(
+                {"account": get_account(invoice.company, "5100"), "debit": price_variance, "credit": Decimal("0")}
+            )
+        elif price_variance < 0:
+            entry_lines.append(
+                {"account": get_account(invoice.company, "5100"), "debit": Decimal("0"), "credit": -price_variance}
+            )
+    else:
+        entry_lines = [
+            {"account": get_account(invoice.company, "1200"), "debit": inventory_value, "credit": Decimal("0")},
+        ]
     if totals["tax_total"] > 0:
         entry_lines.append(
             {
@@ -310,7 +396,12 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoic
         details={"total": str(invoice.total)},
     )
 
-    if invoice.purchase_order_id:
+    if grn is not None:
+        for line in lines:
+            grl = line.goods_receipt_line
+            grl.invoiced_quantity += line.quantity
+            grl.save(update_fields=["invoiced_quantity"])
+    elif invoice.purchase_order_id:
         for line in lines:
             if line.purchase_order_line_id:
                 pol = line.purchase_order_line
@@ -338,6 +429,28 @@ def reverse_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInv
         invoice.save(update_fields=["status"])
         return invoice
     lines = list(invoice.lines.select_related("product").all())
+    if invoice.goods_receipt_id:
+        # فاتورة إذن استلام: لم تستلم مخزونًا فلا سحب مخزون عند
+        # عكسها — عكس القيد (يُعيد رصيد 2020) وإنقاص المفوتر على
+        # بنود الإذن حتى يمكن فوترة الكمية من جديد.
+        for line in lines:
+            if line.goods_receipt_line_id:
+                grl = line.goods_receipt_line
+                grl.invoiced_quantity -= line.quantity
+                grl.save(update_fields=["invoiced_quantity"])
+        reverse_journal(invoice.journal_entry, created_by=user)
+        invoice.status = PurchaseInvoice.Status.REVERSED
+        invoice.save(update_fields=["status"])
+        log_action(
+            user=user,
+            company=invoice.company,
+            action="reverse",
+            resource_type="purchase_invoice",
+            object_id=invoice.pk,
+            label=invoice.number,
+            details={"total": str(invoice.total)},
+        )
+        return invoice
     for line in lines:
         remove_receipt_layers(
             company=invoice.company,
@@ -916,6 +1029,7 @@ def award_rfq(rfq: SupplierRFQ, *, quote_id, user=None) -> PurchaseOrder:
     quote_lines = {l.rfq_line_id: l for l in quote.lines.all()}
     if len(quote_lines) != len(rfq_lines):
         raise ValueError("العرض لا يغطي كل بنود الطلب — أكمل أسعاره أولًا.")
+    check_branch_purchase_policy(rfq.company, rfq.branch, quote.supplier)
     order = PurchaseOrder.objects.create(
         company=rfq.company,
         branch=rfq.branch,
@@ -960,3 +1074,243 @@ def award_rfq(rfq: SupplierRFQ, *, quote_id, user=None) -> PurchaseOrder:
         details={"quote": quote.pk, "supplier": quote.supplier.name, "order": order.number, "total": str(order.total)},
     )
     return order
+
+
+# ---------------------------------------------------------------------------
+# سياسة شراء الفرع + إذن استلام البضاعة (GRN)
+# ---------------------------------------------------------------------------
+
+GRNI_ACCOUNT_CODE = "2020"
+GRNI_ACCOUNT_NAME = "بضاعة مستلمة لم تُفوتر"
+
+
+def grni_account(company):
+    """حساب 2020 «بضاعة مستلمة لم تُفوتر» — يُنشأ بالاسم الافتراضي
+    إن لم يوجد (نفس نمط حساب صندوق النثريات 1020)."""
+    from accounting.models import ChartOfAccount
+
+    account, _ = ChartOfAccount.objects.get_or_create(
+        company=company,
+        code=GRNI_ACCOUNT_CODE,
+        defaults={"name_ar": GRNI_ACCOUNT_NAME, "kind": ChartOfAccount.Kind.LIABILITY},
+    )
+    return account
+
+
+def check_branch_purchase_policy(company, branch, supplier) -> None:
+    """بوابة سياسة شراء الفرع عند إنشاء أمر/فاتورة شراء.
+
+    لا سياسة للفرع = غير مقيد. سياسة معطّلة ترفض الشراء كله في
+    الفرع؛ وقائمة موردين مسموحين غير فارغة ترفض من خارجها —
+    برسالة عربية واضحة في الحالتين.
+    """
+    if branch is None or supplier is None:
+        return
+    policy = (
+        BranchPurchasePolicy.objects.filter(company=company, branch=branch)
+        .prefetch_related("allowed_suppliers")
+        .first()
+    )
+    if policy is None:
+        return
+    if not policy.purchasing_enabled:
+        raise ValueError(f"الشراء معطّل في فرع {branch.name} بسياسة شراء الفرع — لا يمكن إنشاء مستند شراء له.")
+    allowed_ids = {s.pk for s in policy.allowed_suppliers.all()}
+    if allowed_ids and supplier.pk not in allowed_ids:
+        raise ValueError(
+            f"المورّد {supplier.name} غير مسموح به في فرع {branch.name} "
+            "بسياسة شراء الفرع — اختر مورّدًا من المسموحين أو عدّل السياسة."
+        )
+
+
+@transaction.atomic
+def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
+    """ترحيل إذن استلام: بضاعة إلى المخزون مقابل 2020 — بلا ذمم مورّد.
+
+    الاستلام عبر محرك التكلفة (طبقات/متوسط + تشغيلة/سيريال كفاتورة
+    الشراء تمامًا)، ولا يتجاوز المتبقي غير المستلم من أمر الشراء،
+    ويُحدِّث كمية بنود الأمر المستلمة وحالته.
+    """
+    if grn.status != GoodsReceiptNote.Status.DRAFT:
+        raise ValueError("إذن الاستلام هذا ليس في حالة مسودة.")
+    order = grn.purchase_order
+    if order.company_id != grn.company_id or order.branch_id != grn.branch_id or order.supplier_id != grn.supplier_id:
+        raise ValueError("إذن الاستلام لا يطابق شركة أمر الشراء وفرعه ومورّده.")
+    if order.status not in (PurchaseOrder.Status.APPROVED, PurchaseOrder.Status.PARTIAL):
+        raise ValueError("أمر الشراء المرتبط غير معتمد أو مكتمل الاستلام — لا يمكن استلام بضاعة عليه.")
+    if grn.warehouse_id and grn.warehouse.branch_id != grn.branch_id:
+        raise ValueError("مخزن الاستلام لا ينتمي إلى فرع إذن الاستلام.")
+    lines = list(grn.lines.select_related("product", "purchase_order_line").all())
+    if not lines:
+        raise ValueError("إذن الاستلام بلا بنود.")
+    received_by_pol = {}
+    for line in lines:
+        pol = line.purchase_order_line
+        if pol.order_id != order.pk:
+            raise ValueError(f"بند أمر الشراء المرتبط بـ {line.product.name} لا ينتمي إلى أمر هذا الإذن.")
+        if pol.product_id != line.product_id:
+            raise ValueError(f"بند أمر الشراء لا يخص المنتج {line.product.name}.")
+        if line.received_quantity <= 0:
+            raise ValueError(f"الكمية المستلمة من {line.product.name} يجب أن تكون أكبر من صفر.")
+        total_for_pol = received_by_pol.get(pol.pk, Decimal("0")) + line.received_quantity
+        received_by_pol[pol.pk] = total_for_pol
+        remaining = pol.quantity - pol.received_quantity
+        if total_for_pol > remaining:
+            raise ValueError(
+                f"الكمية المستلمة من {line.product.name} ({total_for_pol}) تتجاوز المتبقي من أمر الشراء ({remaining})."
+            )
+
+    inventory_value = Decimal("0")
+    variance_total = Decimal("0")
+    for line in lines:
+        result = receive_stock(
+            company=grn.company,
+            branch=grn.branch,
+            product=line.product,
+            quantity=line.received_quantity,
+            unit_cost=line.unit_cost,
+            source_type="goods_receipt_line",
+            source_id=str(line.pk),
+            created_by=user,
+            warehouse=grn.warehouse,
+        )
+        inventory_value += result["inventory_value"]
+        variance_total += result["variance"]
+        from retail.tracking import create_serials, receive_batch
+
+        tracking = line.product.tracking_mode
+        if tracking == "BATCH":
+            if not (line.batch_number or "").strip():
+                raise ValueError(f"المنتج {line.product.name} متتبع بالتشغيلة — أدخل رقم التشغيلة في بند إذن الاستلام.")
+            receive_batch(
+                company=grn.company,
+                branch=grn.branch,
+                product=line.product,
+                batch_number=line.batch_number.strip(),
+                expiry_date=line.expiry_date,
+                quantity=line.received_quantity,
+            )
+        elif tracking == "SERIAL":
+            serials = list(line.serial_numbers or [])
+            if len(serials) != int(line.received_quantity):
+                raise ValueError(
+                    f"عدد السيريالات للمنتج {line.product.name} "
+                    f"({len(serials)}) لا يساوي الكمية المستلمة ({line.received_quantity})."
+                )
+            create_serials(company=grn.company, branch=grn.branch, product=line.product, serial_numbers=serials)
+
+    entry_lines = [
+        {"account": get_account(grn.company, "1200"), "debit": inventory_value, "credit": Decimal("0")},
+    ]
+    if variance_total > 0:
+        entry_lines.append(
+            {"account": get_account(grn.company, "5100"), "debit": variance_total, "credit": Decimal("0")}
+        )
+    elif variance_total < 0:
+        entry_lines.append(
+            {"account": get_account(grn.company, "5100"), "debit": Decimal("0"), "credit": -variance_total}
+        )
+    # الدائن 2020 لا 2000: لا ذمم مورّد قبل الفاتورة.
+    grni_value = (inventory_value + variance_total).quantize(CENT)
+    entry_lines.append({"account": grni_account(grn.company), "debit": Decimal("0"), "credit": grni_value})
+    entry = post_journal(
+        company=grn.company,
+        entry_date=grn.receipt_date,
+        description=f"إذن استلام بضاعة {grn.number} — أمر شراء {order.number}",
+        lines=entry_lines,
+        source_type="goods_receipt",
+        source_id=str(grn.pk),
+        created_by=user,
+    )
+    grn.journal_entry = entry
+    grn.status = GoodsReceiptNote.Status.POSTED
+    grn.save(update_fields=["journal_entry", "status"])
+    for line in lines:
+        pol = line.purchase_order_line
+        pol.received_quantity += line.received_quantity
+        pol.save(update_fields=["received_quantity"])
+    refresh_order_receipt_status(order)
+    log_action(
+        user=user,
+        company=grn.company,
+        action="post",
+        resource_type="goods_receipt",
+        object_id=grn.pk,
+        label=grn.number,
+        details={"value": str(grni_value), "purchase_order": order.number},
+    )
+    return grn
+
+
+@transaction.atomic
+def reverse_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
+    """عكس إذن استلام: سحب البضاعة وعكس قيد 1200/2020.
+
+    يُرفض إن فُوتر أي جزء منه بفاتورة مرحّلة — اعكس الفاتورة أولًا.
+    """
+    if grn.status != GoodsReceiptNote.Status.POSTED:
+        raise ValueError("لا يمكن عكس إذن استلام غير مرحّل.")
+    if not grn.journal_entry_id:
+        raise ValueError("إذن الاستلام بلا قيد.")
+    lines = list(grn.lines.select_related("product", "purchase_order_line").all())
+    for line in lines:
+        if line.invoiced_quantity > 0:
+            raise ValueError(f"فُوتر جزء من {line.product.name} المستلم بهذا الإذن — اعكس الفاتورة المرتبطة أولًا.")
+    for line in lines:
+        remove_receipt_layers(
+            company=grn.company,
+            branch=grn.branch,
+            product=line.product,
+            quantity=line.received_quantity,
+            unit_cost=line.unit_cost,
+            source_type="goods_receipt_line",
+            source_id=str(line.pk),
+            created_by=user,
+            warehouse=grn.warehouse,
+        )
+        from retail.models import ProductBatch, ProductSerial
+
+        tracking = line.product.tracking_mode
+        if tracking == "BATCH" and (line.batch_number or "").strip():
+            batch = ProductBatch.objects.filter(
+                company=grn.company,
+                branch=grn.branch,
+                product=line.product,
+                batch_number=line.batch_number.strip(),
+            ).first()
+            if batch is not None:
+                if batch.quantity < line.received_quantity:
+                    raise ValueError(f"تم صرف جزء من تشغيلة {batch.batch_number} — لا يمكن عكس إذن الاستلام.")
+                batch.quantity -= line.received_quantity
+                batch.save(update_fields=["quantity"])
+        elif tracking == "SERIAL":
+            serials = list(line.serial_numbers or [])
+            if serials:
+                rows = list(ProductSerial.objects.filter(company=grn.company, serial_number__in=serials))
+                not_available = [r.serial_number for r in rows if r.status != ProductSerial.Status.AVAILABLE]
+                if not_available:
+                    raise ValueError(f"السيريال {not_available[0]} غير متاح — لا يمكن عكس إذن الاستلام.")
+                ProductSerial.objects.filter(company=grn.company, serial_number__in=serials).delete()
+    reverse_journal(grn.journal_entry, created_by=user)
+    grn.status = GoodsReceiptNote.Status.REVERSED
+    grn.save(update_fields=["status"])
+    order = grn.purchase_order
+    for line in lines:
+        pol = line.purchase_order_line
+        pol.received_quantity -= line.received_quantity
+        pol.save(update_fields=["received_quantity"])
+    if sum((l.received_quantity for l in order.lines.all()), Decimal("0")) == 0:
+        order.status = PurchaseOrder.Status.APPROVED
+        order.save(update_fields=["status"])
+    else:
+        refresh_order_receipt_status(order)
+    log_action(
+        user=user,
+        company=grn.company,
+        action="reverse",
+        resource_type="goods_receipt",
+        object_id=grn.pk,
+        label=grn.number,
+        details={"purchase_order": order.number},
+    )
+    return grn

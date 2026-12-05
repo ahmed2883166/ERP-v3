@@ -565,3 +565,218 @@ def remove_receipt_layers(
         warehouse=resolved,
     )
     return total
+
+
+# ---------------------------------------------------------------------------
+# تخفيض قيمة المخزون لصافي القيمة البيعية (NRV)
+# ---------------------------------------------------------------------------
+
+
+@transaction.atomic
+def apply_nrv_write_down(
+    *,
+    company,
+    branch,
+    product,
+    nrv_per_unit,
+    warehouse=None,
+    source_type="nrv_assessment",
+    source_id="",
+    created_by=None,
+) -> dict:
+    """تخفيض تكلفة مخزون منتج إلى صافي القيمة البيعية للوحدة.
+
+    النطاق: مخزن محدد، أو كل مخازن الفرع عند warehouse=None.
+    - FIFO: كل طبقة متبقية تكلفتها أعلى من NRV تُخفَّض إلى NRV؛
+      وكمية بلا طبقات (رصيد قديم) تُنشأ لها طبقة بسعر الشراء أولًا
+      ثم تُخفَّض — فتُحسب تكلفتها لاحقًا من الطبقة لا من البديل.
+    - AVG: متوسط كل رصيد أعلى من NRV يُخفَّض إلى NRV (ومتوسط صفر
+      قديم يُضبط على NRV إن كان سعر الشراء أعلى منها).
+    - STD: يُرفض — التكلفة المعيارية على مستوى المنتج لا الفرع.
+    يُرفض بلا مخزون، وبقيمة بيعية سالبة، وإن لم يوجد ما يُخفَّض.
+    يعيد الكمية والقيمة قبل/بعد ومبلغ التخفيض ولقطة ما قبل
+    التخفيض (snapshot) لعكس دقيق عبر restore_nrv_write_down.
+    """
+    nrv = Decimal(str(nrv_per_unit))
+    if nrv < 0:
+        raise ValueError("صافي القيمة البيعية للوحدة لا يمكن أن يكون سالبًا.")
+    method = resolve_cost_method(company, product)
+    if method == "STD":
+        raise ValueError(
+            f"المنتج {product.name} بالتكلفة المعيارية — تخفيض NRV غير مدعوم له "
+            "لأن تكلفته المعيارية ثابتة على مستوى المنتج في كل الفروع؛ "
+            "عدّل التكلفة المعيارية للمنتج بدلًا من ذلك."
+        )
+    resolved = _resolve_warehouse(company, branch, warehouse) if warehouse is not None else None
+    stocks_qs = Stock.objects.select_for_update().filter(company=company, branch=branch, product=product)
+    if warehouse is not None:
+        stocks_qs = stocks_qs.filter(warehouse=resolved)
+    stocks = [s for s in stocks_qs if s.quantity > 0]
+    total_qty = sum((s.quantity for s in stocks), Decimal("0"))
+    if total_qty <= 0:
+        raise ValueError(f"لا يوجد مخزون من {product.name} في هذا النطاق — لا شيء لتقييمه أو تخفيضه.")
+
+    snapshot = {"method": method, "nrv_per_unit": str(nrv), "layers": [], "stocks": []}
+    book_before = Decimal("0")
+    book_after = Decimal("0")
+
+    if method == "FIFO":
+        layers_qs = StockCostLayer.objects.select_for_update().filter(
+            company=company, branch=branch, product=product, quantity__gt=0
+        )
+        if warehouse is not None:
+            layers_qs = layers_qs.filter(warehouse=resolved)
+        layers = list(layers_qs.order_by("created_at", "id"))
+        layer_qty = sum((layer.quantity for layer in layers), Decimal("0"))
+        if layer_qty < total_qty:
+            # رصيد قديم بلا طبقات كافية: طبقة بسعر الشراء للجزء غير
+            # المغطى (في مخزن الرصيد نفسه) حتى يشمله التخفيض وتُحسب
+            # تكلفته لاحقًا من طبقة حقيقية. تُسجَّل في اللقطة لحذفها
+            # عند العكس فتعود الحالة كما كانت بالضبط.
+            uncovered = total_qty - layer_qty
+            for stock in stocks:
+                if uncovered <= 0:
+                    break
+                in_warehouse = sum(
+                    (layer.quantity for layer in layers if layer.warehouse_id == stock.warehouse_id),
+                    Decimal("0"),
+                )
+                missing_here = stock.quantity - in_warehouse
+                if missing_here <= 0:
+                    continue
+                take = min(missing_here, uncovered)
+                created = StockCostLayer.objects.create(
+                    company=company,
+                    branch=branch,
+                    warehouse_id=stock.warehouse_id,
+                    product=product,
+                    quantity=take,
+                    unit_cost=product.purchase_price,
+                    source_type=source_type,
+                    source_id=str(source_id),
+                )
+                layers.append(created)
+                uncovered -= take
+                snapshot["layers"].append(
+                    {
+                        "layer_id": created.pk,
+                        "quantity": str(created.quantity),
+                        "old_unit_cost": str(product.purchase_price),
+                        "created_by_assessment": True,
+                    }
+                )
+        for layer in layers:
+            book_before += layer.quantity * layer.unit_cost
+            if layer.unit_cost > nrv:
+                if not any(entry["layer_id"] == layer.pk for entry in snapshot["layers"]):
+                    snapshot["layers"].append(
+                        {
+                            "layer_id": layer.pk,
+                            "quantity": str(layer.quantity),
+                            "old_unit_cost": str(layer.unit_cost),
+                            "created_by_assessment": False,
+                        }
+                    )
+                layer.unit_cost = nrv
+                layer.save(update_fields=["unit_cost"])
+            book_after += layer.quantity * layer.unit_cost
+    else:  # AVG
+        for stock in stocks:
+            effective_avg = stock.average_cost if stock.average_cost > 0 else product.purchase_price
+            book_before += stock.quantity * effective_avg
+            if effective_avg > nrv:
+                snapshot["stocks"].append(
+                    {
+                        "stock_id": stock.pk,
+                        "quantity": str(stock.quantity),
+                        "old_average_cost": str(stock.average_cost),
+                    }
+                )
+                stock.average_cost = nrv
+                stock.save(update_fields=["average_cost"])
+                book_after += stock.quantity * nrv
+            else:
+                book_after += stock.quantity * effective_avg
+
+    book_before = book_before.quantize(CENT)
+    book_after = book_after.quantize(CENT)
+    adjustment = (book_before - book_after).quantize(CENT)
+    if adjustment <= 0:
+        # داخل معاملة ذرية: الرفض يلغي أي طبقة أُنشئت للرصيد القديم.
+        raise ValueError(
+            f"صافي القيمة البيعية ({nrv}) لا يقل عن تكلفة مخزون {product.name} الحالية — لا يوجد تخفيض لتسجيله."
+        )
+    _log_movement(
+        company=company,
+        branch=branch,
+        product=product,
+        kind=StockMovement.Kind.NRV_WRITE_DOWN,
+        quantity=Decimal("0"),
+        unit_cost=nrv,
+        source_type=source_type,
+        source_id=source_id,
+        created_by=created_by,
+        warehouse=resolved,
+    )
+    return {
+        "quantity": total_qty,
+        "book_value_before": book_before,
+        "book_value_after": book_after,
+        "adjustment_amount": adjustment,
+        "snapshot": snapshot,
+    }
+
+
+@transaction.atomic
+def restore_nrv_write_down(*, company, branch, product, snapshot, nrv_per_unit) -> None:
+    """عكس تخفيض NRV: إعادة تكلفة الطبقات/المتوسطات كما كانت بالضبط.
+
+    يُرفض العكس إن تغيّر شيء منذ التخفيض — صُرف جزء من كمية
+    مخفَّضة، أو تغيّرت تكلفة طبقة/متوسط بتقييم أو استلام لاحق —
+    لأن العكس عندها لن يعيد القيمة الأصلية بدقة (الجزء المباع
+    حُسبت تكلفته بالقيمة المخفَّضة أصلًا).
+    """
+    nrv = Decimal(str(nrv_per_unit))
+    snapshot = snapshot or {}
+    method = snapshot.get("method")
+    if method == "FIFO":
+        for entry in snapshot.get("layers", []):
+            layer = (
+                StockCostLayer.objects.select_for_update()
+                .filter(pk=entry["layer_id"], company=company, branch=branch, product=product)
+                .first()
+            )
+            if layer is None:
+                raise ValueError("طبقة تكلفة من لقطة التقييم لم تعد موجودة — لا يمكن عكس التخفيض بدقة.")
+            if layer.quantity != Decimal(str(entry["quantity"])):
+                raise ValueError(
+                    f"صُرف جزء من كمية {product.name} المخفَّضة بعد التقييم — "
+                    "لا يمكن عكس التخفيض بدقة؛ سجّل تقييمًا جديدًا بدلًا من العكس."
+                )
+            if layer.unit_cost != nrv:
+                raise ValueError(f"تغيّرت تكلفة طبقة من {product.name} بعد التقييم — لا يمكن عكس التخفيض بدقة.")
+            if entry.get("created_by_assessment"):
+                # طبقة أنشأها التقييم لرصيد قديم بلا طبقات: حذفها
+                # يعيد الحالة الأصلية (رصيد بلا طبقة) بالضبط.
+                layer.delete()
+            else:
+                layer.unit_cost = Decimal(str(entry["old_unit_cost"]))
+                layer.save(update_fields=["unit_cost"])
+    elif method == "AVG":
+        for entry in snapshot.get("stocks", []):
+            stock = (
+                Stock.objects.select_for_update()
+                .filter(pk=entry["stock_id"], company=company, branch=branch, product=product)
+                .first()
+            )
+            if stock is None:
+                raise ValueError("رصيد مخزون من لقطة التقييم لم يعد موجودًا — لا يمكن عكس التخفيض بدقة.")
+            if stock.quantity != Decimal(str(entry["quantity"])) or stock.average_cost != nrv:
+                raise ValueError(
+                    f"تغيّرت كمية أو متوسط تكلفة {product.name} بعد التقييم — "
+                    "لا يمكن عكس التخفيض بدقة؛ سجّل تقييمًا جديدًا بدلًا من العكس."
+                )
+            stock.average_cost = Decimal(str(entry["old_average_cost"]))
+            stock.save(update_fields=["average_cost"])
+    else:
+        raise ValueError("لقطة التقييم غير صالحة — لا يمكن عكس التخفيض.")

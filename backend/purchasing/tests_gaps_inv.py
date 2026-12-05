@@ -1,0 +1,336 @@
+"""اختبارات فجوات المشتريات: إذن استلام GRN + سياسة شراء الفرع."""
+
+import datetime
+from decimal import Decimal
+
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from accounting.models import JournalLine
+from partners.services import create_supplier_with_opening
+from purchasing.models import (
+    BranchPurchasePolicy,
+    GoodsReceiptNote,
+    PurchaseInvoice,
+    PurchaseOrder,
+)
+from purchasing.services import post_goods_receipt, post_purchase_invoice, reverse_goods_receipt
+from purchasing.tests import make_company
+from retail.models import Product, Stock
+
+
+def _journal_amounts(entry):
+    rows = {}
+    for line in JournalLine.objects.filter(entry=entry).select_related("account"):
+        rows[line.account.code] = (line.debit, line.credit)
+    return rows
+
+
+class GoodsReceiptTests(TestCase):
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد اختبار", opening_balance=0)
+        self.product = Product.objects.create(
+            company=self.company,
+            name="صنف أ",
+            sku="A1",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
+            cost_method="FIFO",
+        )
+        self.today = str(datetime.date.today())
+
+    def _approved_order(self, qty="10", unit_cost="50"):
+        resp = self.client.post(
+            "/api/purchasing/orders/",
+            {
+                "branch": self.branch.pk,
+                "supplier": self.supplier.pk,
+                "order_date": self.today,
+                "lines": [{"product": self.product.pk, "quantity": qty, "unit_cost": unit_cost, "tax_rate": "0"}],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        order_id = resp.data["id"]
+        resp = self.client.post(f"/api/purchasing/orders/{order_id}/approve/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        return PurchaseOrder.objects.get(pk=order_id)
+
+    def _create_grn(self, order, qty="10"):
+        pol = order.lines.get()
+        resp = self.client.post(
+            "/api/purchasing/goods-receipts/",
+            {
+                "branch": self.branch.pk,
+                "supplier": self.supplier.pk,
+                "purchase_order": order.pk,
+                "receipt_date": self.today,
+                "received_by_name": "أمين المخزن",
+                "lines": [{"purchase_order_line": pol.pk, "received_quantity": qty}],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        return GoodsReceiptNote.objects.get(pk=resp.data["id"])
+
+    def _stock_qty(self):
+        rows = Stock.objects.filter(branch=self.branch, product=self.product)
+        return sum((r.quantity for r in rows), Decimal("0"))
+
+    def test_grn_post_receives_stock_without_supplier_payable(self):
+        order = self._approved_order()
+        grn = post_goods_receipt(self._create_grn(order, "10"), user=self.user)
+        self.assertEqual(self._stock_qty(), Decimal("10"))
+        rows = _journal_amounts(grn.journal_entry)
+        self.assertEqual(rows["1200"], (Decimal("500.00"), Decimal("0")))
+        self.assertEqual(rows["2020"], (Decimal("0"), Decimal("500.00")))
+        self.assertNotIn("2000", rows)
+        order.refresh_from_db()
+        self.assertEqual(order.status, PurchaseOrder.Status.RECEIVED)
+        self.assertEqual(order.lines.get().received_quantity, Decimal("10"))
+
+    def test_invoice_linked_to_grn_no_double_stock_and_clears_grni(self):
+        order = self._approved_order()
+        grn = post_goods_receipt(self._create_grn(order, "10"), user=self.user)
+        grl = grn.lines.get()
+        resp = self.client.post(
+            "/api/purchasing/invoices/",
+            {
+                "branch": self.branch.pk,
+                "supplier": self.supplier.pk,
+                "purchase_order": order.pk,
+                "goods_receipt": grn.pk,
+                "invoice_date": self.today,
+                "lines": [
+                    {
+                        "product": self.product.pk,
+                        "purchase_order_line": order.lines.get().pk,
+                        "goods_receipt_line": grl.pk,
+                        "quantity": "10",
+                        "unit_cost": "50",
+                        "tax_rate": "0",
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        invoice = PurchaseInvoice.objects.get(pk=resp.data["id"])
+        post_purchase_invoice(invoice, user=self.user)
+        # لا استلام ثانٍ: المخزون كما هو.
+        self.assertEqual(self._stock_qty(), Decimal("10"))
+        rows = _journal_amounts(invoice.journal_entry)
+        self.assertEqual(rows["2020"], (Decimal("500.00"), Decimal("0")))
+        self.assertEqual(rows["2000"], (Decimal("0"), Decimal("500.00")))
+        self.assertNotIn("1200", rows)
+        grl.refresh_from_db()
+        self.assertEqual(grl.invoiced_quantity, Decimal("10"))
+
+    def test_invoicing_more_than_received_refused(self):
+        order = self._approved_order(qty="10")
+        grn = post_goods_receipt(self._create_grn(order, "6"), user=self.user)
+        grl = grn.lines.get()
+        invoice = PurchaseInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            purchase_order=order,
+            goods_receipt=grn,
+            number="PI-T-OVER",
+            invoice_date=datetime.date.today(),
+        )
+        invoice.lines.create(
+            product=self.product,
+            purchase_order_line=order.lines.get(),
+            goods_receipt_line=grl,
+            quantity=Decimal("7"),
+            unit_cost=Decimal("50"),
+            tax_rate=Decimal("0"),
+        )
+        with self.assertRaises(ValueError):
+            post_purchase_invoice(invoice, user=self.user)
+
+    def test_duplicate_grn_lines_cannot_over_invoice_in_aggregate(self):
+        order = self._approved_order(qty="10")
+        grn = post_goods_receipt(self._create_grn(order, "10"), user=self.user)
+        grl = grn.lines.get()
+        invoice = PurchaseInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            purchase_order=order,
+            goods_receipt=grn,
+            number="PI-T-DUP",
+            invoice_date=datetime.date.today(),
+        )
+        for _ in range(2):
+            invoice.lines.create(
+                product=self.product,
+                purchase_order_line=order.lines.get(),
+                goods_receipt_line=grl,
+                quantity=Decimal("7"),
+                unit_cost=Decimal("50"),
+                tax_rate=Decimal("0"),
+            )
+        with self.assertRaises(ValueError):
+            post_purchase_invoice(invoice, user=self.user)
+
+    def test_partial_grn_then_direct_invoice_cannot_double_receive(self):
+        order = self._approved_order(qty="10")
+        post_goods_receipt(self._create_grn(order, "6"), user=self.user)
+        # فاتورة مباشرة بـ 10 تتجاوز المتبقي غير المستلم (4) — تُرفض.
+        invoice = PurchaseInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            purchase_order=order,
+            number="PI-T-DIRECT",
+            invoice_date=datetime.date.today(),
+        )
+        invoice.lines.create(
+            product=self.product,
+            purchase_order_line=order.lines.get(),
+            quantity=Decimal("10"),
+            unit_cost=Decimal("50"),
+            tax_rate=Decimal("0"),
+        )
+        with self.assertRaises(ValueError):
+            post_purchase_invoice(invoice, user=self.user)
+        # والمباشرة بالمتبقي 4 تعمل وتستلم.
+        invoice.lines.all().delete()
+        invoice.lines.create(
+            product=self.product,
+            purchase_order_line=order.lines.get(),
+            quantity=Decimal("4"),
+            unit_cost=Decimal("50"),
+            tax_rate=Decimal("0"),
+        )
+        post_purchase_invoice(invoice, user=self.user)
+        self.assertEqual(self._stock_qty(), Decimal("10"))
+
+    def test_direct_invoice_without_grn_still_works(self):
+        resp = self.client.post(
+            "/api/purchasing/invoices/",
+            {
+                "branch": self.branch.pk,
+                "supplier": self.supplier.pk,
+                "invoice_date": self.today,
+                "lines": [{"product": self.product.pk, "quantity": "3", "unit_cost": "50", "tax_rate": "0"}],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        resp = self.client.post(f"/api/purchasing/invoices/{resp.data['id']}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(self._stock_qty(), Decimal("3"))
+
+    def test_grn_over_receipt_refused_and_reverse(self):
+        order = self._approved_order(qty="10")
+        with self.assertRaises(ValueError):
+            post_goods_receipt(self._create_grn(order, "11"), user=self.user)
+        grn = post_goods_receipt(self._create_grn(order, "10"), user=self.user)
+        reverse_goods_receipt(grn, user=self.user)
+        self.assertEqual(self._stock_qty(), Decimal("0"))
+        order.refresh_from_db()
+        self.assertEqual(order.status, PurchaseOrder.Status.APPROVED)
+        self.assertEqual(order.lines.get().received_quantity, Decimal("0"))
+
+    def test_grn_reverse_refused_after_invoicing(self):
+        order = self._approved_order()
+        grn = post_goods_receipt(self._create_grn(order, "10"), user=self.user)
+        grl = grn.lines.get()
+        invoice = PurchaseInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            purchase_order=order,
+            goods_receipt=grn,
+            number="PI-T-REV",
+            invoice_date=datetime.date.today(),
+        )
+        invoice.lines.create(
+            product=self.product,
+            purchase_order_line=order.lines.get(),
+            goods_receipt_line=grl,
+            quantity=Decimal("10"),
+            unit_cost=Decimal("50"),
+            tax_rate=Decimal("0"),
+        )
+        post_purchase_invoice(invoice, user=self.user)
+        with self.assertRaises(ValueError):
+            reverse_goods_receipt(grn, user=self.user)
+
+
+class BranchPurchasePolicyTests(TestCase):
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد مسموح", opening_balance=0)
+        self.other_supplier = create_supplier_with_opening(company=self.company, name="مورّد آخر", opening_balance=0)
+        self.product = Product.objects.create(
+            company=self.company,
+            name="صنف أ",
+            sku="A1",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
+            cost_method="FIFO",
+        )
+        self.today = str(datetime.date.today())
+
+    def _order_body(self, supplier):
+        return {
+            "branch": self.branch.pk,
+            "supplier": supplier.pk,
+            "order_date": self.today,
+            "lines": [{"product": self.product.pk, "quantity": "1", "unit_cost": "50", "tax_rate": "0"}],
+        }
+
+    def _invoice_body(self, supplier):
+        return {
+            "branch": self.branch.pk,
+            "supplier": supplier.pk,
+            "invoice_date": self.today,
+            "lines": [{"product": self.product.pk, "quantity": "1", "unit_cost": "50", "tax_rate": "0"}],
+        }
+
+    def test_no_policy_unrestricted(self):
+        resp = self.client.post("/api/purchasing/orders/", self._order_body(self.other_supplier), format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        resp = self.client.post("/api/purchasing/invoices/", self._invoice_body(self.other_supplier), format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+
+    def test_disabled_policy_refuses_order_and_invoice(self):
+        BranchPurchasePolicy.objects.create(company=self.company, branch=self.branch, purchasing_enabled=False)
+        resp = self.client.post("/api/purchasing/orders/", self._order_body(self.supplier), format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("معطّل", str(resp.content, "utf-8"))
+        resp = self.client.post("/api/purchasing/invoices/", self._invoice_body(self.supplier), format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_allowed_suppliers_restriction(self):
+        policy = BranchPurchasePolicy.objects.create(company=self.company, branch=self.branch, purchasing_enabled=True)
+        policy.allowed_suppliers.add(self.supplier)
+        resp = self.client.post("/api/purchasing/orders/", self._order_body(self.other_supplier), format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("غير مسموح", str(resp.content, "utf-8"))
+        resp = self.client.post("/api/purchasing/orders/", self._order_body(self.supplier), format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        resp = self.client.post("/api/purchasing/invoices/", self._invoice_body(self.other_supplier), format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_policy_api_crud(self):
+        resp = self.client.post(
+            "/api/purchasing/branch-purchase-policies/",
+            {
+                "branch": self.branch.pk,
+                "purchasing_enabled": True,
+                "allowed_suppliers": [self.supplier.pk],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data["allowed_supplier_names"], ["مورّد مسموح"])

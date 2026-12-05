@@ -17,6 +17,7 @@ from .models import (
     Category,
     CustomerReceipt,
     DeliveryNote,
+    InventoryValuationAssessment,
     PosSession,
     Product,
     ProductBatch,
@@ -31,11 +32,13 @@ from .models import (
     StockCostLayer,
     StockMovement,
     StockTransfer,
+    StockTransferReceipt,
 )
 from .serializers import (
     CategorySerializer,
     CustomerReceiptSerializer,
     DeliveryNoteSerializer,
+    InventoryValuationAssessmentSerializer,
     PosSessionSerializer,
     ProductBatchSerializer,
     ProductSerializer,
@@ -49,6 +52,7 @@ from .serializers import (
     StockCostLayerSerializer,
     StockMovementSerializer,
     StockSerializer,
+    StockTransferReceiptSerializer,
     StockTransferSerializer,
 )
 from .services import (
@@ -64,8 +68,12 @@ from .services import (
     post_delivery_note,
     post_sales_invoice,
     post_sales_return,
+    post_nrv_assessment,
     post_stock_adjustment,
     post_stock_transfer,
+    receive_stock_transfer,
+    reverse_nrv_assessment,
+    ship_stock_transfer,
     pos_sale,
     reject_sales_invoice,
     reverse_sales_invoice,
@@ -143,6 +151,11 @@ class StockViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet)
         warehouse = self.request.query_params.get("warehouse")
         if warehouse:
             qs = qs.filter(warehouse_id=warehouse)
+        in_transit = self.request.query_params.get("in_transit")
+        if in_transit in ("0", "1"):
+            # مخزون في الطريق: أرصدة المخازن العابرة (تحويلات مشحونة
+            # لم تُستلم) ظاهرة هنا ولا تُحتسب متاحة للبيع.
+            qs = qs.filter(warehouse__is_transit=(in_transit == "1"))
         return qs
 
 
@@ -743,7 +756,13 @@ class CustomerReceiptViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 
 class StockTransferViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = StockTransfer.objects.select_related("from_branch", "to_branch").prefetch_related("lines__product").all()
+    queryset = (
+        StockTransfer.objects.select_related(
+            "from_branch", "to_branch", "from_warehouse", "to_warehouse", "transit_warehouse"
+        )
+        .prefetch_related("lines__product")
+        .all()
+    )
     serializer_class = StockTransferSerializer
     permission_map = {
         "list": RETAIL_READ,
@@ -753,7 +772,65 @@ class StockTransferViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
         "post": ("retail", "post"),
+        "ship": ("retail", "post"),
+        "receive": ("retail", "post"),
+        "receipts": RETAIL_READ,
     }
+
+    def perform_destroy(self, instance):
+        if instance.status != StockTransfer.Status.DRAFT:
+            raise ValueError("لا يمكن حذف تحويل بعد ترحيله أو شحنه.")
+        return super().perform_destroy(instance)
+
+    @action(detail=True, methods=["post"])
+    def ship(self, request, pk=None):
+        """شحن التحويل (خطوة أولى): إلى المخزن العابر «في الطريق»."""
+        transfer = self.get_object()
+        try:
+            ship_stock_transfer(
+                transfer,
+                created_by=request.user,
+                shipped_date=request.data.get("shipped_date") or None,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["post"])
+    def receive(self, request, pk=None):
+        """استلام التحويل المشحون (خطوة ثانية): تأكيد كميات الوجهة.
+
+        الجسم: {receipt_date?, received_by_name?, close_transfer?,
+        notes?, lines: [{transfer_line, quantity_received,
+        serial_numbers?}]}
+        """
+        transfer = self.get_object()
+        try:
+            receipt = receive_stock_transfer(
+                transfer,
+                lines_data=request.data.get("lines") or [],
+                receipt_date=request.data.get("receipt_date") or None,
+                received_by=request.user,
+                received_by_name=request.data.get("received_by_name") or "",
+                close_transfer=bool(request.data.get("close_transfer")),
+                notes=request.data.get("notes") or "",
+                created_by=request.user,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        data = self.get_serializer(self.get_object()).data
+        data["receipt"] = StockTransferReceiptSerializer(receipt).data
+        return Response(data)
+
+    @action(detail=True, methods=["get"])
+    def receipts(self, request, pk=None):
+        transfer = self.get_object()
+        qs = (
+            StockTransferReceipt.objects.filter(transfer=transfer)
+            .prefetch_related("lines__transfer_line__product")
+            .order_by("receipt_date", "id")
+        )
+        return Response(StockTransferReceiptSerializer(qs, many=True).data)
 
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
@@ -1059,3 +1136,56 @@ class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(session).data)
+
+
+class InventoryValuationAssessmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    """تقييمات مخزون NRV: إنشاء مسودة ثم ترحيل (تخفيض + قيد) أو عكس دقيق."""
+
+    queryset = InventoryValuationAssessment.objects.select_related(
+        "branch", "warehouse", "product", "journal_entry"
+    ).all()
+    serializer_class = InventoryValuationAssessmentSerializer
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+        "post": ("retail", "post"),
+        "reverse": ("retail", "reverse"),
+    }
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        qs = filter_by_status(qs, self.request)
+        product = self.request.query_params.get("product")
+        if product:
+            qs = qs.filter(product_id=product)
+        return qs
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company(), created_by=self.request.user)
+
+    def perform_destroy(self, instance):
+        if instance.status != InventoryValuationAssessment.Status.DRAFT:
+            raise ValueError("لا يمكن حذف تقييم NRV بعد ترحيله — اعكسه بدلًا من ذلك.")
+        return super().perform_destroy(instance)
+
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        assessment = self.get_object()
+        try:
+            post_nrv_assessment(assessment, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(assessment).data)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        assessment = self.get_object()
+        try:
+            reverse_nrv_assessment(assessment, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(assessment).data)

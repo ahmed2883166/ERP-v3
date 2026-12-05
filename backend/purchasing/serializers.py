@@ -8,6 +8,9 @@ from core.permissions import default_branch_for_create
 from core.services import next_number
 
 from .models import (
+    BranchPurchasePolicy,
+    GoodsReceiptLine,
+    GoodsReceiptNote,
     PaymentAllocation,
     PurchaseInvoice,
     PurchaseInvoiceLine,
@@ -33,6 +36,16 @@ def _purchase_price_from_list(company, supplier, price_list, product, on_date):
         company=company, kind="PURCHASE", product=product, price_list=price_list, partner=supplier, on_date=on_date
     )
     return price if price is not None else product.purchase_price
+
+
+def _check_purchase_policy(company, branch, supplier):
+    """سياسة شراء الفرع عند إنشاء/تعديل مستند شراء — رفض عربي واضح."""
+    from .services import check_branch_purchase_policy
+
+    try:
+        check_branch_purchase_policy(company, branch, supplier)
+    except ValueError as exc:
+        raise serializers.ValidationError(str(exc)) from exc
 
 
 class PurchaseOrderLineSerializer(serializers.ModelSerializer):
@@ -86,6 +99,7 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         from .services import compute_totals
 
+        _check_purchase_policy(validated_data["company"], validated_data.get("branch"), validated_data.get("supplier"))
         lines_data = validated_data.pop("lines")
         validated_data["number"] = next_number(validated_data["company"], "purchase_order_counter", "PO")
         order = PurchaseOrder.objects.create(**validated_data)
@@ -109,6 +123,11 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         if instance.status != PurchaseOrder.Status.DRAFT:
             raise serializers.ValidationError("لا يمكن تعديل أمر شراء بعد اعتماده.")
+        _check_purchase_policy(
+            instance.company,
+            validated_data.get("branch", instance.branch),
+            validated_data.get("supplier", instance.supplier),
+        )
         lines_data = validated_data.pop("lines", None)
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
@@ -145,6 +164,7 @@ class PurchaseInvoiceLineSerializer(serializers.ModelSerializer):
             "product",
             "product_name",
             "purchase_order_line",
+            "goods_receipt_line",
             "quantity",
             "unit_cost",
             "tax_rate",
@@ -181,6 +201,7 @@ class PurchaseInvoiceSerializer(serializers.ModelSerializer):
     journal_number = serializers.CharField(source="journal_entry.number", read_only=True)
     # حالة السداد — محسوبة للعرض فقط (تخصيص مدفوعات المورّد FIFO)؛
     # انظر purchasing/services.py::purchase_invoice_payment_map.
+    goods_receipt_number = serializers.CharField(source="goods_receipt.number", read_only=True)
     payment_status = serializers.SerializerMethodField()
     paid_amount = serializers.SerializerMethodField()
     remaining_amount = serializers.SerializerMethodField()
@@ -195,6 +216,8 @@ class PurchaseInvoiceSerializer(serializers.ModelSerializer):
             "supplier",
             "supplier_name",
             "purchase_order",
+            "goods_receipt",
+            "goods_receipt_number",
             "number",
             "invoice_date",
             "due_date",
@@ -257,6 +280,7 @@ class PurchaseInvoiceSerializer(serializers.ModelSerializer):
         return default_branch_for_create(self, attrs)
 
     def create(self, validated_data):
+        _check_purchase_policy(validated_data["company"], validated_data.get("branch"), validated_data.get("supplier"))
         lines_data = validated_data.pop("lines")
         validated_data["number"] = next_number(validated_data["company"], "purchase_invoice_counter", "PI")
         # تاريخ الاستحقاق من شرط سداد المورّد إن لم يُرسل صراحةً.
@@ -310,6 +334,11 @@ class PurchaseInvoiceSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         if instance.status != PurchaseInvoice.Status.DRAFT:
             raise serializers.ValidationError("لا يمكن تعديل فاتورة شراء بعد ترحيلها.")
+        _check_purchase_policy(
+            instance.company,
+            validated_data.get("branch", instance.branch),
+            validated_data.get("supplier", instance.supplier),
+        )
         lines_data = validated_data.pop("lines", None)
         # تغيير العملة أو التاريخ بلا سعر صريح: سعر الصرف الفعّال،
         # وإن لم يوجد يُرفض التعديل.
@@ -606,3 +635,132 @@ class SupplierQuoteSerializer(serializers.ModelSerializer):
                 SupplierQuoteLine.objects.create(quote=instance, **d)
         instance.save()
         return instance
+
+
+# ---------------------------------------------------------------------------
+# إذن استلام بضاعة (GRN) + سياسة شراء الفرع
+# ---------------------------------------------------------------------------
+
+
+class GoodsReceiptLineSerializer(serializers.ModelSerializer):
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    uninvoiced_quantity = serializers.DecimalField(max_digits=14, decimal_places=3, read_only=True)
+
+    class Meta:
+        model = GoodsReceiptLine
+        fields = [
+            "id",
+            "purchase_order_line",
+            "product",
+            "product_name",
+            "received_quantity",
+            "unit_cost",
+            "invoiced_quantity",
+            "uninvoiced_quantity",
+            "batch_number",
+            "expiry_date",
+            "serial_numbers",
+        ]
+        read_only_fields = ["invoiced_quantity", "uninvoiced_quantity"]
+        # المنتج والتكلفة يُشتقان من بند أمر الشراء إن لم يُرسلا.
+        extra_kwargs = {"product": {"required": False}, "unit_cost": {"required": False}}
+
+
+class GoodsReceiptNoteSerializer(serializers.ModelSerializer):
+    lines = GoodsReceiptLineSerializer(many=True)
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    purchase_order_number = serializers.CharField(source="purchase_order.number", read_only=True)
+    warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
+    journal_number = serializers.CharField(source="journal_entry.number", read_only=True)
+
+    class Meta:
+        model = GoodsReceiptNote
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "branch_name",
+            "supplier",
+            "supplier_name",
+            "purchase_order",
+            "purchase_order_number",
+            "warehouse",
+            "warehouse_name",
+            "number",
+            "receipt_date",
+            "received_by",
+            "received_by_name",
+            "status",
+            "journal_entry",
+            "journal_number",
+            "notes",
+            "lines",
+            "created_at",
+        ]
+        read_only_fields = ["company", "number", "status", "journal_entry", "created_at"]
+
+    def validate(self, attrs):
+        order = attrs.get("purchase_order", getattr(self.instance, "purchase_order", None))
+        branch = attrs.get("branch", getattr(self.instance, "branch", None))
+        supplier = attrs.get("supplier", getattr(self.instance, "supplier", None))
+        if order is not None:
+            if branch is not None and order.branch_id != branch.pk:
+                raise serializers.ValidationError("فرع إذن الاستلام يختلف عن فرع أمر الشراء.")
+            if supplier is not None and order.supplier_id != supplier.pk:
+                raise serializers.ValidationError("مورّد إذن الاستلام يختلف عن مورّد أمر الشراء.")
+        return attrs
+
+    def _create_lines(self, grn, lines_data):
+        for line_data in lines_data:
+            pol = line_data["purchase_order_line"]
+            line_data.setdefault("product", pol.product)
+            if line_data.get("unit_cost") is None:
+                line_data["unit_cost"] = pol.unit_cost
+            GoodsReceiptLine.objects.create(goods_receipt=grn, **line_data)
+
+    def create(self, validated_data):
+        lines_data = validated_data.pop("lines")
+        if not lines_data:
+            raise serializers.ValidationError("إذن الاستلام يحتاج بندًا واحدًا على الأقل.")
+        grn = GoodsReceiptNote.objects.create(number="", **validated_data)
+        grn.number = f"GRN-{grn.pk:05d}"
+        grn.save(update_fields=["number"])
+        self._create_lines(grn, lines_data)
+        return grn
+
+    def update(self, instance, validated_data):
+        if instance.status != GoodsReceiptNote.Status.DRAFT:
+            raise serializers.ValidationError("لا يمكن تعديل إذن استلام بعد ترحيله.")
+        lines_data = validated_data.pop("lines", None)
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+        instance.save()
+        if lines_data is not None:
+            instance.lines.all().delete()
+            self._create_lines(instance, lines_data)
+        return instance
+
+
+class BranchPurchasePolicySerializer(serializers.ModelSerializer):
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    allowed_supplier_names = serializers.SerializerMethodField()
+
+    class Meta:
+        model = BranchPurchasePolicy
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "branch_name",
+            "purchasing_enabled",
+            "allowed_suppliers",
+            "allowed_supplier_names",
+            "notes",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["company", "created_at", "updated_at"]
+
+    def get_allowed_supplier_names(self, obj):
+        return [supplier.name for supplier in obj.allowed_suppliers.all()]

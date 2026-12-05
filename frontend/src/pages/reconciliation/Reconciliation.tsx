@@ -19,6 +19,7 @@ import {
   PageHeader,
   useLoad,
 } from "../../components/ui";
+import { StatementImportPanel } from "./StatementImportPanel";
 
 /**
  * مطابقة البنك:
@@ -470,6 +471,14 @@ export default function ReconciliationPage() {
               <p className="muted">تعذّر تحميل الملخص.</p>
             )}
           </Card>
+
+          {selected.status === "DRAFT" && (
+            <StatementImportPanel
+              reconciliationId={selected.id}
+              canEdit={canEdit}
+              onDone={reload}
+            />
+          )}
 
           {selected.status === "DRAFT" && (
             <Card title="إضافة بند كشف">

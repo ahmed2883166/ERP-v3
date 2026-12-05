@@ -211,6 +211,9 @@ class StockMovement(models.Model):
         ADJUSTMENT_LOSS = "ADJUSTMENT_LOSS", "تسوية (عجز)"
         PROJECT_ISSUE = "PROJECT_ISSUE", "صرف لمشروع مقاولات"
         OPENING = "OPENING", "رصيد افتتاحي"
+        # تخفيض قيمة مخزون لصافي القيمة البيعية (NRV) — حركة بكمية صفر
+        # توثّق إعادة التقييم؛ الكمية لا تتغير، التكلفة فقط.
+        NRV_WRITE_DOWN = "NRV_WRITE_DOWN", "تخفيض قيمة مخزون (NRV)"
 
     company = models.ForeignKey(
         "core.Company",
@@ -934,11 +937,26 @@ class CustomerReceipt(models.Model):
 
 
 class StockTransfer(models.Model):
-    """تحويل مخزون بين فرعين — ينقل الكمية والتكلفة معًا، بلا قيد (نفس الشركة)."""
+    """تحويل مخزون بين فرعين — ينقل الكمية والتكلفة معًا، بلا قيد (نفس الشركة).
+
+    مساران:
+    - خطوة واحدة (القديم): ترحيل مباشر DRAFT ← POSTED، الكمية تصل
+      فرع الوجهة فورًا. يبقى كما هو (ومناسب داخل الفرع بين مخزنين).
+    - خطوتان: شحن DRAFT ← IN_TRANSIT (الكمية تخرج من المصدر إلى
+      مخزن عابر «في الطريق» تابع لفرع الوجهة، ظاهرة في تقارير
+      المخزون كمخزون عابر لا متاح للبيع) ثم استلام مؤكد من الوجهة
+      (StockTransferReceipt) كليًا أو جزئيًا؛ النقص عند الإغلاق
+      يُسجَّل فرقًا مُعلَّمًا (has_discrepancy) ويبقى في المخزن
+      العابر — لا يُمتص بصمت أبدًا.
+    """
 
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "مسودة"
-        POSTED = "POSTED", "مرحّل"
+        POSTED = "POSTED", "مرحّل (خطوة واحدة)"
+        IN_TRANSIT = "IN_TRANSIT", "مشحون — في الطريق"
+        PARTIALLY_RECEIVED = "PARTIALLY_RECEIVED", "مستلم جزئيًا"
+        RECEIVED = "RECEIVED", "مستلم بالكامل"
+        RECEIVED_WITH_DISCREPANCY = "RECEIVED_WITH_DISCREPANCY", "مستلم مع فرق (نقص مُسجَّل)"
 
     company = models.ForeignKey(
         "core.Company",
@@ -962,10 +980,43 @@ class StockTransfer(models.Model):
     transfer_date = models.DateField("التاريخ")
     status = models.CharField(
         "الحالة",
-        max_length=10,
+        max_length=32,
         choices=Status.choices,
         default=Status.DRAFT,
     )
+    # مخزنا المصدر والوجهة (اختياريان — المفقود يُحلّ إلى الافتراضي
+    # لكل فرع عند الترحيل/الشحن كما كان). يُحفظان على المستند حتى
+    # يعرف الاستلام (الخطوة الثانية) وجهته دون إعادة إدخال.
+    from_warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="من مخزن",
+        related_name="stock_transfers_out",
+    )
+    to_warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="إلى مخزن",
+        related_name="stock_transfers_in",
+    )
+    # المخزن العابر الذي استقرت فيه الكمية المشحونة (مسار الخطوتين)
+    # — يُضبط عند الشحن، ويبقى مرجعًا لما لم يُستلم بعد.
+    transit_warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="المخزن العابر (في الطريق)",
+        related_name="stock_transfers_in_transit",
+    )
+    shipped_date = models.DateField("تاريخ الشحن", null=True, blank=True)
+    # علم فرق: أُغلق الاستلام بنقص عن المشحون — النقص باقٍ في
+    # المخزن العابر ومُسجَّل على بنود الاستلام، لا يُمتص بصمت.
+    has_discrepancy = models.BooleanField("يوجد فرق استلام (نقص)", default=False)
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -1016,10 +1067,27 @@ class StockTransferLine(models.Model):
         default=list,
         blank=True,
     )
+    # مسار الخطوتين: المشحون فعليًا والمستلم تراكميًا حتى الآن —
+    # الفرق بينهما هو ما زال في الطريق (أو النقص المُسجَّل عند الإغلاق).
+    shipped_quantity = models.DecimalField("الكمية المشحونة", max_digits=14, decimal_places=3, default=Decimal("0"))
+    received_quantity = models.DecimalField(
+        "الكمية المستلمة (تراكمي)", max_digits=14, decimal_places=3, default=Decimal("0")
+    )
+    # التشغيلات المشحونة فعليًا [{batch_number, expiry_date, quantity,
+    # received_quantity}] — تُخصم من المصدر عند الشحن ولا تُضاف
+    # للوجهة إلا عند تأكيد الاستلام، فلا تُباع قبل وصولها.
+    shipped_batches = models.JSONField("التشغيلات المشحونة", default=list, blank=True)
+    # السيريالات التي أكدت الوجهة استلامها حتى الآن (تراكمي).
+    received_serial_numbers = models.JSONField("أرقام السيريال المستلمة", default=list, blank=True)
 
     class Meta:
         verbose_name = "بند تحويل مخزون"
         verbose_name_plural = "بنود تحويلات المخزون"
+
+    @property
+    def in_transit_quantity(self) -> Decimal:
+        """المشحون ولم يُستلم بعد (في الطريق أو نقص مُسجَّل)."""
+        return self.shipped_quantity - self.received_quantity
 
 
 class StockAdjustment(models.Model):
@@ -1244,6 +1312,9 @@ class ProductSerial(models.Model):
         AVAILABLE = "AVAILABLE", "متاح"
         SOLD = "SOLD", "مباع"
         RETURNED = "RETURNED", "مرتجع للمورّد"
+        # مشحون في تحويل مخزون بخطوتين ولم يُستلم بعد — غير متاح للبيع
+        # في أي فرع حتى يؤكد فرع الوجهة الاستلام.
+        IN_TRANSIT = "IN_TRANSIT", "في الطريق (تحويل لم يُستلم)"
 
     company = models.ForeignKey(
         "core.Company",
@@ -1556,3 +1627,190 @@ class ReceiptAllocation(models.Model):
 
     def __str__(self):
         return f"{self.receipt.number} ← {self.invoice.number}: {self.amount}"
+
+
+# ---------------------------------------------------------------------------
+# تقييم المخزون بصافي القيمة البيعية (NRV) + استلام تحويل المخزون
+# ---------------------------------------------------------------------------
+
+
+class InventoryValuationAssessment(models.Model):
+    """تقييم مخزون منتج بصافي القيمة البيعية (NRV) مع تخفيض دفتري بقيد.
+
+    الترحيل: طبقات التكلفة (FIFO) أو متوسط التكلفة (AVG) الأعلى من
+    NRV تُخفَّض إلى NRV فتُحسب تكلفة البضاعة المباعة لاحقًا بالقيمة
+    المخفَّضة، والقيد مدين 5200 «فروقات جرد المخزون» / دائن 1200
+    «المخزون» بمبلغ التخفيض. المخزن فارغ = كل مخازن الفرع.
+    لقطة ما قبل التخفيض (snapshot) تحفظ تكلفة كل طبقة/متوسط وكميته
+    حتى يعيد العكس القيم بالضبط — ويُرفض العكس إن صُرف جزء من
+    الكمية المخفَّضة أو تغيّرت التكلفة بعدها (لا عكس تقريبي).
+    منتج بالتكلفة المعيارية (STD) يُرفض: تكلفته ثابتة على مستوى
+    المنتج لا الفرع، وتخفيضها هنا يمس كل الفروع.
+    """
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="nrv_assessments",
+    )
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.CASCADE,
+        verbose_name="الفرع",
+        related_name="nrv_assessments",
+    )
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="المخزن (فارغ = كل مخازن الفرع)",
+        related_name="nrv_assessments",
+    )
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        verbose_name="المنتج",
+        related_name="nrv_assessments",
+    )
+    number = models.CharField("رقم التقييم", max_length=32)
+    assessment_date = models.DateField("تاريخ التقييم")
+    nrv_per_unit = models.DecimalField("صافي القيمة البيعية للوحدة", max_digits=14, decimal_places=4)
+    # لقطة الترحيل: الكمية والقيمة الدفترية قبل/بعد ومبلغ التخفيض.
+    quantity = models.DecimalField("الكمية المقيَّمة", max_digits=14, decimal_places=3, default=Decimal("0"))
+    book_value_before = models.DecimalField("القيمة الدفترية قبل التخفيض", **MONEY, default=Decimal("0"))
+    book_value_after = models.DecimalField("القيمة الدفترية بعد التخفيض", **MONEY, default=Decimal("0"))
+    adjustment_amount = models.DecimalField("مبلغ التخفيض", **MONEY, default=Decimal("0"))
+    # لقطة الطبقات/المتوسطات قبل التخفيض لعكس دقيق (انظر costing).
+    snapshot = models.JSONField("لقطة ما قبل التخفيض", default=dict, blank=True)
+    status = models.CharField("الحالة", max_length=10, choices=Status.choices, default=Status.DRAFT)
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="قيد التخفيض",
+        related_name="nrv_assessment",
+    )
+    reversal_journal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="قيد العكس",
+        related_name="nrv_assessment_reversal",
+    )
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تقييم مخزون (NRV)"
+        verbose_name_plural = "تقييمات المخزون (NRV)"
+        unique_together = [("company", "number")]
+        ordering = ["-assessment_date", "-id"]
+
+    def __str__(self):
+        return f"{self.number} — {self.product.name}: NRV {self.nrv_per_unit}"
+
+
+class StockTransferReceipt(models.Model):
+    """استلام تحويل مخزون — تأكيد فرع الوجهة لما وصله فعلًا (خطوة ثانية).
+
+    كل استلام ينقل الكمية المؤكدة من المخزن العابر إلى مخزن الوجهة
+    بتكلفتها المشحونة. الاستلام الجزئي مسموح ويُبقي الباقي في
+    الطريق؛ وإغلاق التحويل (close_transfer) بنقص يُسجّل الفرق على
+    البنود ويعلّم التحويل has_discrepancy — والنقص نفسه يبقى في
+    المخزن العابر ظاهرًا في التقارير، لا يُشطب ولا يُمتص بصمت.
+    الاستلام الزائد عن المشحون يُرفض صراحة.
+    """
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="stock_transfer_receipts",
+    )
+    transfer = models.ForeignKey(
+        StockTransfer,
+        on_delete=models.PROTECT,
+        verbose_name="التحويل",
+        related_name="receipts",
+    )
+    number = models.CharField("رقم الاستلام", max_length=32)
+    receipt_date = models.DateField("تاريخ الاستلام")
+    received_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="المستلِم",
+        related_name="stock_transfer_receipts_received",
+    )
+    received_by_name = models.CharField("اسم المستلِم", max_length=128, blank=True)
+    close_transfer = models.BooleanField("إغلاق التحويل بهذا الاستلام (تسجيل أي نقص فرقًا)", default=False)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "استلام تحويل مخزون"
+        verbose_name_plural = "استلامات تحويلات المخزون"
+        unique_together = [("company", "number")]
+        ordering = ["-receipt_date", "-id"]
+
+    def __str__(self):
+        return f"{self.number} — تحويل {self.transfer.number}"
+
+
+class StockTransferReceiptLine(models.Model):
+    receipt = models.ForeignKey(
+        StockTransferReceipt,
+        on_delete=models.CASCADE,
+        verbose_name="الاستلام",
+        related_name="lines",
+    )
+    transfer_line = models.ForeignKey(
+        StockTransferLine,
+        on_delete=models.PROTECT,
+        verbose_name="بند التحويل",
+        related_name="receipt_lines",
+    )
+    quantity_received = models.DecimalField("الكمية المستلمة في هذا الاستلام", max_digits=14, decimal_places=3)
+    # لقطة بعد هذا الاستلام: التراكمي المستلم والنقص المتبقي عن
+    # المشحون — الفرق موثّق على المستند نفسه لا مشتق فقط.
+    cumulative_received = models.DecimalField(
+        "المستلم تراكميًا بعد هذا الاستلام",
+        max_digits=14,
+        decimal_places=3,
+        default=Decimal("0"),
+    )
+    shortage_quantity = models.DecimalField(
+        "النقص المتبقي عن المشحون",
+        max_digits=14,
+        decimal_places=3,
+        default=Decimal("0"),
+    )
+    serial_numbers = models.JSONField("أرقام السيريال المستلمة", default=list, blank=True)
+
+    class Meta:
+        verbose_name = "بند استلام تحويل مخزون"
+        verbose_name_plural = "بنود استلامات تحويلات المخزون"

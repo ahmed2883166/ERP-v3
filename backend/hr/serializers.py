@@ -26,7 +26,20 @@ from .models import (
     PayrollPosting,
     PayrollResult,
     PayrollResultLine,
+    BonusLine,
+    BonusRun,
+    BusinessTrip,
+    EmployeeBenefit,
+    EmployeeFamilyMember,
+    EmployeeInsuranceEvent,
+    EndOfServiceSettlement,
     PayrollRuleSet,
+    RecruitmentCandidate,
+    RecruitmentInterview,
+    RecruitmentOffer,
+    RecruitmentRequest,
+    SalaryIncreaseDecision,
+    SalaryIncreaseLine,
     TaxTable,
     TaxTableVersion,
 )
@@ -37,13 +50,16 @@ class ValidatedModelSerializer(serializers.ModelSerializer):
     (بما فيه القيود الفريدة) يصل للعميل كـ 400."""
 
     def create(self, validated_data):
-        instance = self.Meta.model(**validated_data)
+        m2m_names = {field.name for field in self.Meta.model._meta.many_to_many}
+        instance = self.Meta.model(**{k: v for k, v in validated_data.items() if k not in m2m_names})
         instance.full_clean()
         return super().create(validated_data)
 
     def update(self, instance, validated_data):
+        m2m_names = {field.name for field in self.Meta.model._meta.many_to_many}
         for attr, value in validated_data.items():
-            setattr(instance, attr, value)
+            if attr not in m2m_names:
+                setattr(instance, attr, value)
         instance.full_clean()
         return super().update(instance, validated_data)
 
@@ -674,3 +690,406 @@ class EmployeeDisciplinarySerializer(serializers.ModelSerializer):
         if company and employee and employee.company_id != company.id:
             raise serializers.ValidationError("الموظف يجب أن يتبع نفس الشركة.")
         return attrs
+
+
+# --- فجوات HR (5–11) ---------------------------------------------------------
+
+
+class _CompanyEmployeeValidatedSerializer(ValidatedModelSerializer):
+    """يتحقق أن موظف السجل يتبع شركة الطلب (للنماذج بلا حقل company)."""
+
+    def validate(self, attrs):
+        company = self.context.get("company")
+        employee = attrs.get("employee", getattr(self.instance, "employee", None))
+        if company and employee and employee.company_id != company.id:
+            raise serializers.ValidationError("الموظف يجب أن يتبع نفس الشركة.")
+        return attrs
+
+
+class RecruitmentRequestSerializer(ValidatedModelSerializer):
+    position_name = serializers.CharField(source="position.name_ar", read_only=True)
+    department_name = serializers.CharField(source="department.name_ar", read_only=True)
+    hired_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = RecruitmentRequest
+        fields = [
+            "id",
+            "company",
+            "title",
+            "position",
+            "position_name",
+            "department",
+            "department_name",
+            "headcount",
+            "hired_count",
+            "justification",
+            "status",
+            "requested_by",
+            "approved_by",
+            "approved_at",
+            "created_at",
+        ]
+        read_only_fields = ["company", "status", "requested_by", "approved_by", "approved_at", "created_at"]
+
+    def get_hired_count(self, obj):
+        return obj.candidates.filter(status="hired").count()
+
+
+class RecruitmentCandidateSerializer(ValidatedModelSerializer):
+    request_title = serializers.CharField(source="request.title", read_only=True)
+
+    class Meta:
+        model = RecruitmentCandidate
+        fields = [
+            "id",
+            "request",
+            "request_title",
+            "full_name",
+            "email",
+            "phone",
+            "status",
+            "notes",
+            "employee",
+            "created_at",
+        ]
+        read_only_fields = ["status", "employee", "created_at"]
+
+    def validate(self, attrs):
+        company = self.context.get("company")
+        request = attrs.get("request", getattr(self.instance, "request", None))
+        if company and request and request.company_id != company.id:
+            raise serializers.ValidationError("طلب التوظيف يجب أن يتبع نفس الشركة.")
+        if request and self.instance is None and request.status in ("filled", "cancelled"):
+            raise serializers.ValidationError("طلب التوظيف تم شغله أو أُلغي؛ لا مرشحين جدد.")
+        return attrs
+
+
+class RecruitmentInterviewSerializer(ValidatedModelSerializer):
+    candidate_name = serializers.CharField(source="candidate.full_name", read_only=True)
+
+    class Meta:
+        model = RecruitmentInterview
+        fields = [
+            "id",
+            "candidate",
+            "candidate_name",
+            "scheduled_at",
+            "interviewer_name",
+            "location",
+            "evaluation",
+            "score",
+            "result",
+            "created_at",
+        ]
+        read_only_fields = ["created_at"]
+
+
+class RecruitmentOfferSerializer(ValidatedModelSerializer):
+    candidate_name = serializers.CharField(source="candidate.full_name", read_only=True)
+
+    class Meta:
+        model = RecruitmentOffer
+        fields = [
+            "id",
+            "candidate",
+            "candidate_name",
+            "salary",
+            "start_date",
+            "branch",
+            "contract_type",
+            "expires_on",
+            "status",
+            "employee",
+            "created_at",
+            "decided_at",
+        ]
+        read_only_fields = ["status", "employee", "created_at", "decided_at"]
+
+
+class SalaryIncreaseLineSerializer(serializers.ModelSerializer):
+    employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True)
+    employee_code = serializers.CharField(source="employee.code", read_only=True)
+
+    class Meta:
+        model = SalaryIncreaseLine
+        fields = [
+            "id",
+            "decision",
+            "employee",
+            "employee_name",
+            "employee_code",
+            "previous_salary",
+            "new_salary",
+            "history",
+        ]
+        read_only_fields = fields
+
+
+class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
+    lines = SalaryIncreaseLineSerializer(many=True, read_only=True)
+    effective_date = serializers.DateField(read_only=True)
+
+    class Meta:
+        model = SalaryIncreaseDecision
+        fields = [
+            "id",
+            "company",
+            "title",
+            "increase_type",
+            "value",
+            "scope",
+            "department",
+            "employees",
+            "excluded_employees",
+            "effective_year",
+            "effective_month",
+            "effective_date",
+            "status",
+            "approved_by",
+            "approved_at",
+            "applied_by",
+            "applied_at",
+            "lines",
+            "created_at",
+        ]
+        read_only_fields = ["company", "status", "approved_by", "approved_at", "applied_by", "applied_at", "created_at"]
+
+    def validate(self, attrs):
+        company = self.context.get("company") or getattr(self.instance, "company", None)
+        if company:
+            for field in ("employees", "excluded_employees"):
+                for employee in attrs.get(field, []) or []:
+                    if employee.company_id != company.id:
+                        raise serializers.ValidationError({field: "كل الموظفين يجب أن يتبعوا نفس الشركة."})
+        if self.instance and self.instance.status != "draft":
+            raise serializers.ValidationError("قرار الزيادة لا يُعدَّل بعد اعتماده.")
+        return attrs
+
+
+class EndOfServiceSettlementSerializer(ValidatedModelSerializer):
+    employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True)
+    employee_code = serializers.CharField(source="employee.code", read_only=True)
+
+    class Meta:
+        model = EndOfServiceSettlement
+        fields = [
+            "id",
+            "company",
+            "employee",
+            "employee_name",
+            "employee_code",
+            "termination_date",
+            "reason",
+            "status",
+            "years_of_service",
+            "months_due",
+            "salary_snapshot",
+            "eos_amount",
+            "unused_leave_days",
+            "unused_leave_amount",
+            "loan_deduction",
+            "net_amount",
+            "expense_account",
+            "journal_entry",
+            "reversal_journal_entry",
+            "payment_transaction",
+            "notes",
+            "created_by",
+            "posted_by",
+            "posted_at",
+            "paid_at",
+            "created_at",
+        ]
+        read_only_fields = [
+            "company",
+            "status",
+            "years_of_service",
+            "months_due",
+            "salary_snapshot",
+            "eos_amount",
+            "unused_leave_amount",
+            "loan_deduction",
+            "net_amount",
+            "journal_entry",
+            "reversal_journal_entry",
+            "payment_transaction",
+            "created_by",
+            "posted_by",
+            "posted_at",
+            "paid_at",
+            "created_at",
+        ]
+
+
+class BonusLineSerializer(ValidatedModelSerializer):
+    employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True)
+    employee_code = serializers.CharField(source="employee.code", read_only=True)
+
+    class Meta:
+        model = BonusLine
+        fields = ["id", "run", "employee", "employee_name", "employee_code", "amount", "included_cycle", "included_at"]
+        read_only_fields = ["included_cycle", "included_at"]
+
+    def validate(self, attrs):
+        run = attrs.get("run", getattr(self.instance, "run", None))
+        if run and run.status != "draft":
+            raise serializers.ValidationError("سطور المكافآت تُعدَّل في المسودة فقط.")
+        return attrs
+
+
+class BonusRunSerializer(ValidatedModelSerializer):
+    lines = BonusLineSerializer(many=True, read_only=True)
+    component_name = serializers.CharField(source="component.name_ar", read_only=True)
+    total_amount = serializers.SerializerMethodField()
+
+    class Meta:
+        model = BonusRun
+        fields = [
+            "id",
+            "company",
+            "title",
+            "component",
+            "component_name",
+            "scope",
+            "department",
+            "employees",
+            "calculation",
+            "value",
+            "status",
+            "payroll_cycle",
+            "approved_by",
+            "approved_at",
+            "total_amount",
+            "lines",
+            "created_at",
+        ]
+        read_only_fields = ["company", "status", "payroll_cycle", "approved_by", "approved_at", "created_at"]
+
+    def get_total_amount(self, obj):
+        return str(sum((line.amount for line in obj.lines.all()), Decimal("0")))
+
+    def validate(self, attrs):
+        company = self.context.get("company") or getattr(self.instance, "company", None)
+        if company:
+            for employee in attrs.get("employees", []) or []:
+                if employee.company_id != company.id:
+                    raise serializers.ValidationError({"employees": "كل الموظفين يجب أن يتبعوا نفس الشركة."})
+        if self.instance and self.instance.status != "draft":
+            raise serializers.ValidationError("دورة المكافآت لا تُعدَّل بعد اعتمادها.")
+        return attrs
+
+
+class BusinessTripSerializer(ValidatedModelSerializer):
+    employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True)
+    currency_code = serializers.CharField(source="currency.code", read_only=True)
+    days = serializers.IntegerField(read_only=True)
+    allowance_total = serializers.SerializerMethodField()
+    allowance_total_base = serializers.SerializerMethodField()
+
+    class Meta:
+        model = BusinessTrip
+        fields = [
+            "id",
+            "company",
+            "employee",
+            "employee_name",
+            "destination",
+            "purpose",
+            "start_date",
+            "end_date",
+            "days",
+            "daily_allowance",
+            "currency",
+            "currency_code",
+            "exchange_rate",
+            "allowance_total",
+            "allowance_total_base",
+            "advance_amount",
+            "status",
+            "payable_account",
+            "expense_account",
+            "advance_transaction",
+            "settlement_journal_entry",
+            "difference_transaction",
+            "actual_amount",
+            "actual_amount_base",
+            "difference_amount",
+            "settled_at",
+            "created_at",
+        ]
+        read_only_fields = [
+            "company",
+            "status",
+            "advance_transaction",
+            "settlement_journal_entry",
+            "difference_transaction",
+            "actual_amount",
+            "actual_amount_base",
+            "difference_amount",
+            "settled_at",
+            "created_at",
+        ]
+
+    def get_allowance_total(self, obj):
+        return str((Decimal(obj.days) * obj.daily_allowance).quantize(Decimal("0.01")))
+
+    def get_allowance_total_base(self, obj):
+        return str((Decimal(obj.days) * obj.daily_allowance * obj.exchange_rate).quantize(Decimal("0.01")))
+
+    def validate(self, attrs):
+        if self.instance and self.instance.status not in ("draft",):
+            raise serializers.ValidationError("المهمة لا تُعدَّل بعد صرف السلفة أو التسوية.")
+        return attrs
+
+
+class EmployeeFamilyMemberSerializer(_CompanyEmployeeValidatedSerializer):
+    class Meta:
+        model = EmployeeFamilyMember
+        fields = [
+            "id",
+            "employee",
+            "full_name",
+            "relationship",
+            "birth_date",
+            "is_dependent",
+            "national_id",
+            "notes",
+            "created_at",
+        ]
+        read_only_fields = ["created_at"]
+
+
+class EmployeeInsuranceEventSerializer(_CompanyEmployeeValidatedSerializer):
+    class Meta:
+        model = EmployeeInsuranceEvent
+        fields = [
+            "id",
+            "employee",
+            "action",
+            "event_date",
+            "insurance_wage_snapshot",
+            "notes",
+            "created_by",
+            "created_at",
+        ]
+        read_only_fields = ["created_by", "created_at"]
+
+
+class EmployeeBenefitSerializer(_CompanyEmployeeValidatedSerializer):
+    class Meta:
+        model = EmployeeBenefit
+        fields = [
+            "id",
+            "employee",
+            "benefit_type",
+            "provider",
+            "monthly_cost",
+            "employee_share",
+            "start_date",
+            "end_date",
+            "is_active",
+            "notes",
+            "created_at",
+        ]
+        read_only_fields = ["created_at"]

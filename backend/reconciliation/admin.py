@@ -1,6 +1,12 @@
 from django.contrib import admin
 
-from .models import BankReconciliation, CarriedOutstanding, StatementLine
+from .models import (
+    BankReconciliation,
+    CarriedOutstanding,
+    StatementImportMapping,
+    StatementLine,
+    StatementMatchAllocation,
+)
 
 
 @admin.register(BankReconciliation)
@@ -28,3 +34,13 @@ class StatementLineAdmin(admin.ModelAdmin):
 class CarriedOutstandingAdmin(admin.ModelAdmin):
     list_display = ("reconciliation", "journal_entry", "amount", "kind")
     list_filter = ("kind",)
+
+
+@admin.register(StatementMatchAllocation)
+class StatementMatchAllocationAdmin(admin.ModelAdmin):
+    list_display = ("statement_line", "journal_entry", "amount")
+
+
+@admin.register(StatementImportMapping)
+class StatementImportMappingAdmin(admin.ModelAdmin):
+    list_display = ("company", "treasury_account", "name")

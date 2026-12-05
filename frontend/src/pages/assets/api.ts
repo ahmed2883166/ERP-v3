@@ -167,3 +167,58 @@ export const COUNT_RESULT_LABELS: Record<string, string> = {
   MISSING: "مفقود",
   MOVED: "منقول",
 };
+
+export interface AssetImpairmentReversal {
+  id: number;
+  asset: number;
+  asset_code?: string;
+  asset_name?: string;
+  component?: number | null;
+  component_code?: string | null;
+  status: string;
+  status_label?: string;
+  event_date: string;
+  recoverable_value: string;
+  hypothetical_book_value: string;
+  carrying_amount_before: string;
+  reversal_amount: string;
+  carrying_amount_after: string;
+  is_capped: boolean;
+  notes?: string;
+  journal_number?: string | null;
+  reversal_journal_number?: string | null;
+}
+
+export const impairmentReversalsApi = {
+  list: (company: number, asset: number) => {
+    const q = new URLSearchParams({
+      company: String(company),
+      asset: String(asset),
+    });
+    return apiGet<AssetImpairmentReversal[]>(
+      `/assets/impairment-reversals/?${q.toString()}`,
+    );
+  },
+  create: (body: {
+    asset: number;
+    component?: number | null;
+    recoverable_value: number;
+    event_date: string;
+    notes?: string;
+  }) => apiPost<AssetImpairmentReversal>("/assets/impairment-reversals/", body),
+  post: (id: number) =>
+    apiPostNoBody<AssetImpairmentReversal>(
+      `/assets/impairment-reversals/${id}/post/`,
+    ),
+  reverse: (id: number) =>
+    apiPost<AssetImpairmentReversal>(
+      `/assets/impairment-reversals/${id}/reverse/`,
+      {},
+    ),
+};
+
+export const IMPAIRMENT_REVERSAL_STATUS_LABELS: Record<string, string> = {
+  DRAFT: "مسودة",
+  POSTED: "مرحّل",
+  REVERSED: "معكوس",
+};

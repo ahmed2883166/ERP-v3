@@ -5,6 +5,7 @@ from .views import (
     CategoryViewSet,
     CustomerReceiptViewSet,
     DeliveryNoteViewSet,
+    InventoryValuationAssessmentViewSet,
     PosSaleView,
     PosSessionViewSet,
     ProductBatchViewSet,
@@ -41,6 +42,7 @@ router.register("batches", ProductBatchViewSet)
 router.register("serials", ProductSerialViewSet)
 router.register("delivery-notes", DeliveryNoteViewSet)
 router.register("stock-counts", StockCountSessionViewSet)
+router.register("nrv-assessments", InventoryValuationAssessmentViewSet)
 
 urlpatterns = [
     path("", include(router.urls)),

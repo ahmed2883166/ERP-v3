@@ -29,5 +29,11 @@ MODULE_META = {
             "icon": "history",
         },
         {"key": "batches", "label_ar": "التشغيلات والسيريالات", "path": "/retail/batches", "icon": "barcode"},
+        {
+            "key": "nrv-assessments",
+            "label_ar": "تقييم المخزون NRV",
+            "path": "/retail/nrv-assessments",
+            "icon": "adjust",
+        },
     ],
 }

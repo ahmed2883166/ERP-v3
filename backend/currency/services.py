@@ -20,8 +20,11 @@ from core.models import Company, Currency
 
 CENT = Decimal("0.01")
 
-# الحسابات التي تُعاد تقييم أرصدتها الأجنبية: بنك وعملاء ومورّدون.
-REVALUABLE_ACCOUNTS = ("1010", "1100", "2000")
+# إعادة التقييم على مستوى الحساب للخزينة/البنك فقط (1000/1010).
+# الذمم المدينة/الدائنة (1100/2000) تُعاد تقييمها لكل فاتورة مفتوحة
+# عبر FxInvoiceRevaluation أدناه — إبقاؤها هنا كان سيحسب فرق
+# الفواتير مرتين (مرة لكل فاتورة ومرة على رصيد الحساب).
+REVALUABLE_ACCOUNTS = ("1000", "1010")
 
 
 def _to_cents(value: Decimal) -> Decimal:
@@ -274,3 +277,263 @@ def revalue_currency(company: Company, currency: Currency, as_of_date, user=None
         },
     )
     return entry, preview
+
+
+# ------------------------------------------------- إعادة تقييم لكل فاتورة مفتوحة
+# التفاعل مع إعادة التقييم على مستوى الحساب (أعلاه): تلك للخزينة/
+# البنك فقط (1000/1010)، وهذه تحل محل جزء الذمم (1100/2000) فلا
+# يُحسب فرق فاتورة مرتين. المتبقي بالأساسي من خرائط سداد الفواتير
+# القائمة (تخصيص FIFO/مخزَّن + مرتجعات + خصم منبع)، والمتبقي
+# بالأجنبي بنسبة غير المسدد من مستحق الفاتورة الأصلي — لأن
+# التحصيلات/الدفعات مسجلة بالأساسي بلا مبلغ أجنبي لكل دفعة.
+
+
+def _cumulative_invoice_difference(kind, invoice_id):
+    """مجموع فروق إعادة تقييم مرحّلة غير معكوسة لفاتورة واحدة.
+
+    يُستبعد الصف إن عُكس قيده من شاشة القيود مباشرة (حالة القيد
+    REVERSED) حتى لو بقيت حالة الصف POSTED — الأرصدة الفعّالة هي
+    الحكم (اتفاق effective lines)."""
+    from accounting.models import JournalEntry
+
+    from .models import FxInvoiceRevaluation
+
+    field = "sales_invoice_id" if kind == "SALES" else "purchase_invoice_id"
+    rows = FxInvoiceRevaluation.objects.filter(
+        **{field: invoice_id},
+        status=FxInvoiceRevaluation.Status.POSTED,
+        journal_entry__status=JournalEntry.Status.POSTED,
+    )
+    return _to_cents(sum((r.difference for r in rows), Decimal("0")))
+
+
+def invoice_revaluation_preview(company: Company, currency: Currency, as_of_date):
+    """معاينة إعادة تقييم كل فاتورة مفتوحة بعملة أجنبية — بلا ترحيل."""
+    if currency.pk == company.currency_id:
+        raise ValueError("عملة الشركة الأساسية لا تُعاد تقييمها.")
+    rate = get_rate_for_date(company, currency, as_of_date)
+    if rate is None:
+        raise ValueError(f"لا يوجد سعر صرف لـ {currency.code} في {as_of_date} — أدخل سعر الصرف أولًا.")
+    from purchasing.models import PurchaseInvoice
+    from purchasing.services import purchase_invoice_payment_map
+    from retail.models import SalesInvoice
+    from retail.services import sales_invoice_payment_map
+
+    from .models import FxInvoiceRevaluation
+
+    later = FxInvoiceRevaluation.objects.filter(
+        company=company,
+        currency=currency,
+        status=FxInvoiceRevaluation.Status.POSTED,
+        as_of_date__gt=as_of_date,
+    ).exists()
+    if later:
+        raise ValueError("توجد إعادة تقييم فواتير مرحّلة بتاريخ أحدث — لا يمكن التشغيل بتاريخ أقدم منها.")
+
+    sales = list(
+        SalesInvoice.objects.filter(
+            company=company,
+            currency=currency,
+            status=SalesInvoice.Status.POSTED,
+            invoice_date__lte=as_of_date,
+        )
+        .select_related("customer")
+        .order_by("invoice_date", "id")
+    )
+    purchases = list(
+        PurchaseInvoice.objects.filter(
+            company=company,
+            currency=currency,
+            status=PurchaseInvoice.Status.POSTED,
+            invoice_date__lte=as_of_date,
+        )
+        .select_related("supplier")
+        .order_by("invoice_date", "id")
+    )
+    sales_map = sales_invoice_payment_map(company, sales) if sales else {}
+    purchase_map = purchase_invoice_payment_map(company, purchases) if purchases else {}
+
+    details = []
+    for kind, invoices, pay_map, partner_attr in (
+        ("SALES", sales, sales_map, "customer"),
+        ("PURCHASE", purchases, purchase_map, "supplier"),
+    ):
+        for inv in invoices:
+            remaining_base = pay_map.get(inv.pk, {}).get("remaining_amount", Decimal("0"))
+            if remaining_base <= 0:
+                continue
+            owed_base_original = _to_cents(inv.total - (inv.wht_amount or Decimal("0")))
+            owed_fc = _to_cents(inv.total_fc - (inv.wht_amount_fc or Decimal("0")))
+            if owed_base_original <= 0 or owed_fc <= 0:
+                continue
+            remaining_fc = _to_cents(owed_fc * remaining_base / owed_base_original)
+            if remaining_fc <= 0:
+                continue
+            cumulative = _cumulative_invoice_difference(kind, inv.pk)
+            carrying = _to_cents(remaining_base + cumulative)
+            target = _to_cents(remaining_fc * rate)
+            diff = _to_cents(target - carrying)
+            partner = getattr(inv, partner_attr, None)
+            details.append(
+                {
+                    "invoice_kind": kind,
+                    "invoice_id": inv.pk,
+                    "invoice_number": inv.number,
+                    "partner_name": partner.name if partner else "",
+                    "invoice_date": str(inv.invoice_date),
+                    "account_code": "1100" if kind == "SALES" else "2000",
+                    "original_rate": str(inv.exchange_rate),
+                    "remaining_fc": str(remaining_fc),
+                    "remaining_base_original": str(_to_cents(remaining_base)),
+                    "cumulative_difference": str(cumulative),
+                    "carrying_base": str(carrying),
+                    "target_base": str(target),
+                    "difference": str(diff),
+                }
+            )
+    return {
+        "currency": currency.code,
+        "currency_name": currency.name_ar,
+        "rate": str(rate),
+        "as_of_date": str(as_of_date),
+        "scope": "open_fc_invoices",
+        "account_level_scope": list(REVALUABLE_ACCOUNTS),
+        "details": details,
+        "total_difference": str(_to_cents(sum((Decimal(d["difference"]) for d in details), Decimal("0")))),
+        "invoices_with_difference": sum(1 for d in details if Decimal(d["difference"]) != 0),
+    }
+
+
+def revalue_open_invoices(company: Company, currency: Currency, as_of_date, user=None):
+    """ترحيل فروق إعادة تقييم الفواتير المفتوحة: قيد لكل فاتورة.
+
+    بيع (ذمة مدينة): فرق موجب مدين 1100/دائن 4710، وسالب مدين
+    5710/دائن 1100. شراء (التزام): فرق موجب (الالتزام زاد) مدين
+    5710/دائن 2000، وسالب مدين 2000/دائن 4710. فرق صفر (نفس السعر)
+    لا قيد ولا صف. يعيد (rows, preview)."""
+    from django.db import transaction
+
+    from .models import FxInvoiceRevaluation
+
+    preview = invoice_revaluation_preview(company, currency, as_of_date)
+    rows = []
+    with transaction.atomic():
+        # إعادة المعاينة داخل المعاملة حتى لا يتسابق تشغيلان.
+        preview = invoice_revaluation_preview(company, currency, as_of_date)
+        for d in preview["details"]:
+            diff = Decimal(d["difference"])
+            if diff == 0:
+                continue
+            kind = d["invoice_kind"]
+            account = get_or_create_account(company, d["account_code"])
+            gain = get_or_create_account(company, "4710")
+            loss = get_or_create_account(company, "5710")
+            amount = abs(diff)
+            if kind == "SALES":
+                lines = (
+                    [
+                        {"account": account, "debit": amount, "credit": Decimal("0")},
+                        {"account": gain, "debit": Decimal("0"), "credit": amount},
+                    ]
+                    if diff > 0
+                    else [
+                        {"account": loss, "debit": amount, "credit": Decimal("0")},
+                        {"account": account, "debit": Decimal("0"), "credit": amount},
+                    ]
+                )
+            else:
+                lines = (
+                    [
+                        {"account": loss, "debit": amount, "credit": Decimal("0")},
+                        {"account": account, "debit": Decimal("0"), "credit": amount},
+                    ]
+                    if diff > 0
+                    else [
+                        {"account": account, "debit": amount, "credit": Decimal("0")},
+                        {"account": gain, "debit": Decimal("0"), "credit": amount},
+                    ]
+                )
+            entry = post_journal(
+                company=company,
+                entry_date=as_of_date,
+                description=(
+                    f"إعادة تقييم فاتورة {'بيع' if kind == 'SALES' else 'شراء'} "
+                    f"{d['invoice_number']} ({currency.code} بسعر {preview['rate']})"
+                ),
+                lines=lines,
+                source_type="fx_invoice_revaluation",
+                source_id=f"{kind}:{d['invoice_id']}:{as_of_date}",
+                created_by=user,
+            )
+            row = FxInvoiceRevaluation.objects.create(
+                company=company,
+                currency=currency,
+                invoice_kind=kind,
+                sales_invoice_id=d["invoice_id"] if kind == "SALES" else None,
+                purchase_invoice_id=d["invoice_id"] if kind == "PURCHASE" else None,
+                as_of_date=as_of_date,
+                rate=Decimal(preview["rate"]),
+                remaining_fc=Decimal(d["remaining_fc"]),
+                carrying_base_before=Decimal(d["carrying_base"]),
+                target_base=Decimal(d["target_base"]),
+                difference=diff,
+                cumulative_difference=_to_cents(Decimal(d["cumulative_difference"]) + diff),
+                journal_entry=entry,
+                created_by=user,
+            )
+            rows.append(row)
+        if rows:
+            log_action(
+                user=user,
+                company=company,
+                action="post",
+                resource_type="fx_invoice_revaluation",
+                object_id=rows[0].pk,
+                label=f"{currency.code} {as_of_date}",
+                details={
+                    "currency": currency.code,
+                    "rate": preview["rate"],
+                    "as_of_date": str(as_of_date),
+                    "invoices": len(rows),
+                    "total_difference": preview["total_difference"],
+                },
+            )
+    return rows, preview
+
+
+def reverse_invoice_revaluation(row_id, *, user=None):
+    """عكس إعادة تقييم فاتورة واحدة بعكس قيدها (اتفاق effective lines).
+
+    بعد العكس يخرج فرقها من التراكمي، فإعادة التشغيل بالسعر نفسه
+    ترحّل الفرق من جديد — بلا شطب صامت."""
+    from django.db import transaction
+
+    from accounting.models import JournalEntry
+    from accounting.services import reverse_journal
+
+    from .models import FxInvoiceRevaluation
+
+    with transaction.atomic():
+        row = (
+            FxInvoiceRevaluation.objects.select_for_update(of=("self",))
+            .select_related("journal_entry", "company")
+            .get(pk=row_id)
+        )
+        if row.status != FxInvoiceRevaluation.Status.POSTED:
+            raise ValueError("إعادة التقييم هذه معكوسة بالفعل.")
+        if row.journal_entry is None or row.journal_entry.status != JournalEntry.Status.POSTED:
+            raise ValueError("قيد إعادة التقييم ليس مرحّلًا (ربما عُكس من القيود) — راجع المستندات.")
+        reversal = reverse_journal(row.journal_entry, created_by=user)
+        row.status = FxInvoiceRevaluation.Status.REVERSED
+        row.reversal_journal = reversal
+        row.save(update_fields=["status", "reversal_journal"])
+        log_action(
+            user=user,
+            company=row.company,
+            action="reverse",
+            resource_type="fx_invoice_revaluation",
+            object_id=row.pk,
+            label=str(row),
+            details={"difference": str(row.difference)},
+        )
+        return row

@@ -1,0 +1,150 @@
+import { useState, type FormEvent } from "react";
+import { apiGet, apiPost, companyIdOf, fmtMoney, type Department, type Employee, type PayrollComponent } from "../../api";
+import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+
+// دورات المكافآت المربوطة بالمرتبات (فجوة HR 8).
+
+interface BonusLineRow {
+  id: number; employee_name: string; amount: string; included_cycle: number | null; included_at: string | null;
+}
+interface BonusRun {
+  id: number; title: string; component_name: string; scope: string; calculation: string;
+  value: string; status: string; total_amount: string; lines: BonusLineRow[];
+}
+
+const STATUS: Record<string, string> = {
+  draft: "مسودة", approved: "معتمدة — بانتظار دورة مرتبات", included: "أُدرجت في المرتبات", cancelled: "ملغاة",
+};
+const SCOPE: Record<string, string> = { all: "الكل", department: "إدارة", list: "قائمة" };
+
+export default function BonusRunsPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const companyId = companyIdOf(user);
+  const canCreate = hasPerm("hr:create");
+  const canApprove = hasPerm("hr:approve");
+  const [reloadKey, setReloadKey] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const runs = useLoad<BonusRun[]>(() => apiGet(`/hr/bonus-runs/?company=${companyId}`), [companyId, reloadKey]);
+  const components = useLoad<PayrollComponent[]>(() => apiGet(`/hr/payroll-components/?company=${companyId}`), [companyId]);
+  const employees = useLoad<Employee[]>(() => apiGet(`/hr/employees/?company=${companyId}`), [companyId]);
+  const departments = useLoad<Department[]>(() => apiGet(`/hr/departments/?company=${companyId}`), [companyId]);
+
+  const [title, setTitle] = useState("");
+  const [component, setComponent] = useState("");
+  const [scope, setScope] = useState("list");
+  const [department, setDepartment] = useState("");
+  const [selected, setSelected] = useState<number[]>([]);
+  const [calculation, setCalculation] = useState("fixed");
+  const [value, setValue] = useState("");
+
+  const run = async (fn: () => Promise<unknown>) => {
+    setError(null); setBusy(true);
+    try { await fn(); setReloadKey((k) => k + 1); }
+    catch (err) { setError(err instanceof Error ? err.message : "تعذّر تنفيذ الإجراء"); }
+    finally { setBusy(false); }
+  };
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void run(async () => {
+      await apiPost("/hr/bonus-runs/", {
+        title, component: Number(component), scope,
+        department: scope === "department" ? Number(department) : null,
+        employees: scope === "list" ? selected : [],
+        calculation, value: Number(value),
+      });
+      setTitle(""); setValue(""); setSelected([]);
+    });
+  };
+
+  return (
+    <div>
+      <PageHeader title="دورات المكافآت" subtitle="المعتمدة تُسحب في أول احتساب مرتبات يشمل الموظف — مرة واحدة فقط" />
+      <ErrorBox message={error} />
+      {canCreate && (
+        <Card title="دورة مكافآت جديدة">
+          <form className="form-grid" onSubmit={submit}>
+            <label className="field"><span>العنوان *</span><input value={title} onChange={(e) => setTitle(e.target.value)} required /></label>
+            <label className="field"><span>عنصر المرتب (استحقاق) *</span>
+              <select value={component} onChange={(e) => setComponent(e.target.value)} required>
+                <option value="">— اختر العنصر —</option>
+                {(components.data ?? []).filter((c) => c.kind === "earning").map((c) => (
+                  <option key={c.id} value={String(c.id)}>{c.name_ar} ({c.code})</option>
+                ))}
+              </select></label>
+            <label className="field"><span>النطاق</span>
+              <select value={scope} onChange={(e) => setScope(e.target.value)}>
+                <option value="all">كل الموظفين</option>
+                <option value="department">إدارة محددة</option>
+                <option value="list">قائمة موظفين</option>
+              </select></label>
+            {scope === "department" && (
+              <label className="field"><span>الإدارة *</span>
+                <select value={department} onChange={(e) => setDepartment(e.target.value)} required>
+                  <option value="">— اختر الإدارة —</option>
+                  {(departments.data ?? []).map((d) => <option key={d.id} value={String(d.id)}>{d.name_ar}</option>)}
+                </select></label>
+            )}
+            <label className="field"><span>طريقة الاحتساب</span>
+              <select value={calculation} onChange={(e) => setCalculation(e.target.value)}>
+                <option value="fixed">مبلغ ثابت لكل موظف</option>
+                <option value="percent_basic">نسبة من الراتب الأساسي</option>
+              </select></label>
+            <label className="field"><span>القيمة *</span><input type="number" step="0.01" min="0" value={value} onChange={(e) => setValue(e.target.value)} required /></label>
+            {scope === "list" && (
+              <div className="field"><span>الموظفون</span>
+                <div>
+                  {(employees.data ?? []).filter((emp) => emp.status === "active").map((emp) => (
+                    <label key={emp.id} style={{ display: "inline-block", marginInlineEnd: 12 }}>
+                      <input type="checkbox" checked={selected.includes(emp.id)}
+                        onChange={() => setSelected(selected.includes(emp.id) ? selected.filter((x) => x !== emp.id) : [...selected, emp.id])} />{" "}
+                      {emp.full_name_ar} ({emp.code})
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إنشاء مسودة</button></div>
+          </form>
+        </Card>
+      )}
+      <Card title="الدورات">
+        {runs.loading ? <Loading /> : runs.error ? <ErrorBox message={runs.error} /> : (
+          <div className="table-wrap"><table className="table">
+            <thead><tr><th>العنوان</th><th>العنصر</th><th>النطاق</th><th>الإجمالي</th><th>الحالة</th><th>إجراءات</th></tr></thead>
+            <tbody>
+              {(runs.data ?? []).map((r) => (
+                <tr key={r.id}>
+                  <td>{r.title}</td><td>{r.component_name}</td><td>{SCOPE[r.scope] ?? r.scope}</td>
+                  <td>{fmtMoney(r.total_amount)}</td><td>{STATUS[r.status] ?? r.status}</td>
+                  <td>
+                    {r.status === "draft" && canApprove && (
+                      <button className="btn btn-sm btn-primary" disabled={busy}
+                        onClick={() => void run(() => apiPost(`/hr/bonus-runs/${r.id}/approve/`, {}))}>اعتماد</button>
+                    )}{" "}
+                    {r.status === "approved" && canCreate && r.lines.some((l) => l.included_cycle && !l.included_at) && (
+                      <button className="btn btn-sm" disabled={busy}
+                        onClick={() => { if (window.confirm("فك قفل السطور المسحوبة في دورة مرتبات لم تُعتمد بعد؟")) void run(() => apiPost(`/hr/bonus-runs/${r.id}/release/`, {})); }}>
+                        فك القفل
+                      </button>
+                    )}
+                    {r.lines.length > 0 && (
+                      <div className="small muted">
+                        {r.lines.map((l) => `${l.employee_name}: ${fmtMoney(l.amount)}${l.included_at ? " (أُدرجت)" : l.included_cycle ? " (مسحوبة بانتظار الاعتماد)" : ""}`).join("؛ ")}
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table></div>
+        )}
+      </Card>
+    </div>
+  );
+}

@@ -9,6 +9,7 @@ from rest_framework.test import APIClient
 from accounting.models import AccountPeriodBalance, JournalEntry
 from accounting.services import (
     _stored_trial_balance,
+    effective_journal_lines,
     get_account,
     post_journal,
     recompute_all_balances,
@@ -345,6 +346,67 @@ class StoredBalanceTests(TestCase):
             ),
             live,
         )
+
+    def test_stored_trial_balance_equals_independent_live_ledger(self):
+        """Stored rows match direct effective-lines aggregation.
+
+        Unlike comparing _stored_trial_balance() with trial_balance() (which
+        itself prefers stored rows), this recomputes opening/debit/credit
+        directly from POSTED + REVERSED journal lines.
+        """
+        from django.db.models import Sum
+
+        self._post(datetime.date(2026, 2, 10), self.cash, self.revenue, 700)
+        self._post(datetime.date(2026, 3, 10), self.cash, self.revenue, 500)
+        reversed_entry = self._post(datetime.date(2026, 3, 20), self.expense, self.cash, 200)
+        reverse_journal(reversed_entry, entry_date=datetime.date(2026, 4, 5))
+        self._post(datetime.date(2026, 4, 12), self.expense, self.cash, 125)
+
+        date_from = datetime.date(2026, 3, 1)
+        date_to = datetime.date(2026, 4, 30)
+        lines = effective_journal_lines(self.company)
+        opening_rows = (
+            lines.filter(entry__entry_date__lt=date_from)
+            .values("account__code")
+            .annotate(debit=Sum("debit"), credit=Sum("credit"))
+        )
+        opening = {
+            row["account__code"]: (row["debit"] or Decimal("0")) - (row["credit"] or Decimal("0"))
+            for row in opening_rows
+        }
+        period_rows = (
+            lines.filter(entry__entry_date__gte=date_from, entry__entry_date__lte=date_to)
+            .values("account__code", "account__name_ar", "account__kind")
+            .annotate(debit=Sum("debit"), credit=Sum("credit"))
+            .order_by("account__code")
+        )
+        expected_rows = []
+        for row in period_rows:
+            debit = row["debit"] or Decimal("0")
+            credit = row["credit"] or Decimal("0")
+            account_opening = opening.get(row["account__code"], Decimal("0"))
+            if debit == 0 and credit == 0 and account_opening == 0:
+                continue
+            expected_rows.append(
+                {
+                    "account": row["account__name_ar"],
+                    "code": row["account__code"],
+                    "kind": row["account__kind"],
+                    "debit": debit,
+                    "credit": credit,
+                    "balance": account_opening + debit - credit,
+                }
+            )
+        expected = {
+            "rows": expected_rows,
+            "totals": {
+                "debit": sum((row["debit"] for row in expected_rows), Decimal("0")),
+                "credit": sum((row["credit"] for row in expected_rows), Decimal("0")),
+            },
+        }
+        stored = _stored_trial_balance(self.company, date_from=date_from, date_to=date_to)
+        self.assertIsNotNone(stored)
+        self.assertEqual(stored, expected)
 
     def test_opening_carries_from_prior_month(self):
         """رصيد الافتتاح لشهر أبريل = صافي مارس."""

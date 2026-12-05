@@ -2,7 +2,13 @@
 
 from rest_framework import serializers
 
-from .models import BankReconciliation, CarriedOutstanding, StatementLine
+from .models import (
+    BankReconciliation,
+    CarriedOutstanding,
+    StatementImportMapping,
+    StatementLine,
+    StatementMatchAllocation,
+)
 from .services import _summary_for_api, compute_summary
 
 
@@ -49,9 +55,12 @@ class StatementLineSerializer(serializers.ModelSerializer):
             "amount",
             "matched_entry",
             "matched_entry_number",
+            "reference",
+            "source",
+            "import_batch",
             "created_at",
         ]
-        read_only_fields = ["id", "created_at"]
+        read_only_fields = ["id", "source", "import_batch", "created_at"]
 
 
 class CarriedOutstandingSerializer(serializers.ModelSerializer):
@@ -85,3 +94,30 @@ class BankReconciliationDetailSerializer(BankReconciliationSerializer):
 
     def get_summary(self, obj):
         return _summary_for_api(compute_summary(obj))
+
+
+class StatementMatchAllocationSerializer(serializers.ModelSerializer):
+    entry_number = serializers.CharField(source="journal_entry.number", read_only=True)
+
+    class Meta:
+        model = StatementMatchAllocation
+        fields = ["id", "statement_line", "journal_entry", "entry_number", "amount", "created_at"]
+        read_only_fields = fields
+
+
+class StatementImportMappingSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = StatementImportMapping
+        fields = [
+            "id",
+            "company",
+            "treasury_account",
+            "name",
+            "mapping",
+            "delimiter",
+            "date_format",
+            "has_header",
+            "debit_is_negative",
+            "created_at",
+        ]
+        read_only_fields = ["company", "created_at"]

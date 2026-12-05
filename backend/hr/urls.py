@@ -3,6 +3,18 @@ from rest_framework.routers import DefaultRouter
 
 from .views import (
     AttendanceViewSet,
+    BonusLineViewSet,
+    BonusRunViewSet,
+    BusinessTripViewSet,
+    EmployeeBenefitViewSet,
+    EmployeeFamilyMemberViewSet,
+    EmployeeInsuranceEventViewSet,
+    EndOfServiceSettlementViewSet,
+    RecruitmentCandidateViewSet,
+    RecruitmentInterviewViewSet,
+    RecruitmentOfferViewSet,
+    RecruitmentRequestViewSet,
+    SalaryIncreaseDecisionViewSet,
     DepartmentViewSet,
     EmployeeBonusViewSet,
     EmployeeComponentViewSet,
@@ -42,6 +54,18 @@ router.register("tax-table-versions", TaxTableVersionViewSet)
 router.register("payroll-rule-sets", PayrollRuleSetViewSet)
 router.register("payroll-cycles", PayrollCycleViewSet)
 router.register("payroll-liability-settlements", PayrollLiabilitySettlementViewSet)
+router.register("recruitment-requests", RecruitmentRequestViewSet)
+router.register("recruitment-candidates", RecruitmentCandidateViewSet)
+router.register("recruitment-interviews", RecruitmentInterviewViewSet)
+router.register("recruitment-offers", RecruitmentOfferViewSet)
+router.register("salary-increase-decisions", SalaryIncreaseDecisionViewSet)
+router.register("eos-settlements", EndOfServiceSettlementViewSet)
+router.register("bonus-runs", BonusRunViewSet)
+router.register("bonus-lines", BonusLineViewSet)
+router.register("business-trips", BusinessTripViewSet)
+router.register("employee-family-members", EmployeeFamilyMemberViewSet)
+router.register("employee-insurance-events", EmployeeInsuranceEventViewSet)
+router.register("employee-benefits", EmployeeBenefitViewSet)
 
 urlpatterns = [
     path("", include(router.urls)),

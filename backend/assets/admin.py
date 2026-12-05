@@ -6,6 +6,7 @@ from .models import (
     AssetComponent,
     AssetDepreciation,
     AssetDisposal,
+    AssetImpairmentReversal,
     AssetMovement,
     AssetPhysicalInventory,
     AssetPhysicalInventoryLine,
@@ -17,6 +18,7 @@ admin.site.register(Asset)
 admin.site.register(AssetComponent)
 admin.site.register(AssetDepreciation)
 admin.site.register(AssetDisposal)
+admin.site.register(AssetImpairmentReversal)
 admin.site.register(AssetReplacement)
 admin.site.register(AssetMovement)
 admin.site.register(AssetPhysicalInventory)

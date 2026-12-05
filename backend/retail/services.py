@@ -15,18 +15,22 @@ from audit.services import log_action
 from core.models import Company
 
 from .costing import (
+    apply_nrv_write_down,
     consume_stock,
     current_unit_cost,
     receive_stock,
+    restore_nrv_write_down,
     restore_stock,
     transfer_stock,
 )
 from .models import (
     CustomerReceipt,
     DeliveryNote,
+    InventoryValuationAssessment,
     PosSession,
     Product,
     ProductBatch,
+    ProductSerial,
     ReceiptAllocation,
     SalesInvoice,
     SalesInvoiceLine,
@@ -41,6 +45,9 @@ from .models import (
     StockCountSession,
     StockMovement,
     StockTransfer,
+    StockTransferLine,
+    StockTransferReceipt,
+    StockTransferReceiptLine,
 )
 
 CENT = Decimal("0.01")
@@ -1435,6 +1442,11 @@ def post_stock_transfer(
     """
     if transfer.status != StockTransfer.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل تحويل ليس مسودة.")
+    # مخزنا المستند المحفوظان إن لم يُمرَّرا صراحةً.
+    if from_warehouse is None:
+        from_warehouse = transfer.from_warehouse
+    if to_warehouse is None:
+        to_warehouse = transfer.to_warehouse
     if transfer.from_branch_id == transfer.to_branch_id:
         from warehouses.services import resolve_warehouse
 
@@ -1501,7 +1513,10 @@ def post_stock_transfer(
                 product=line.product,
             )
         line.unit_cost = (total / line.quantity).quantize(Decimal("0.0001")) if line.quantity else Decimal("0")
-        line.save(update_fields=["unit_cost"])
+        # خطوة واحدة: المشحون هو المستلم فورًا.
+        line.shipped_quantity = line.quantity
+        line.received_quantity = line.quantity
+        line.save(update_fields=["unit_cost", "shipped_quantity", "received_quantity"])
     transfer.status = StockTransfer.Status.POSTED
     transfer.save(update_fields=["status"])
     return transfer
@@ -2196,3 +2211,455 @@ def stock_movement_ledger(
         "count": len(rows),
         "rows": rows,
     }
+
+
+# ---------------------------------------------------------------------------
+# تحويل مخزون بخطوتين: شحن إلى مخزن عابر ثم استلام مؤكد من الوجهة
+# ---------------------------------------------------------------------------
+
+
+def ensure_transit_warehouse(company, branch):
+    """مخزن عابر «في الطريق» لفرع الوجهة — يُنشأ عند أول شحن.
+
+    رصيده ظاهر في تقارير المخزون كمخزون عابر (is_transit) لا متاح
+    للبيع: البيع يصرف من مخزن الفرع الافتراضي/المحدد لا منه.
+    """
+    from warehouses.models import Warehouse
+
+    existing = (
+        Warehouse.objects.filter(company=company, branch=branch, is_transit=True, is_active=True).order_by("id").first()
+    )
+    if existing is not None:
+        return existing
+    code = "TRANSIT"
+    if Warehouse.objects.filter(company=company, code=code).exists():
+        code = f"TRANSIT-{branch.pk}"
+    warehouse, _ = Warehouse.objects.get_or_create(
+        company=company,
+        code=code,
+        defaults={
+            "branch": branch,
+            "name": "مخزن عابر — في الطريق",
+            "is_transit": True,
+            "is_default": False,
+            "is_active": True,
+        },
+    )
+    if warehouse.branch_id != branch.pk or not warehouse.is_transit:
+        raise ValueError("تعذّر تجهيز المخزن العابر لفرع الوجهة — راجع أكواد المخازن.")
+    return warehouse
+
+
+@transaction.atomic
+def ship_stock_transfer(transfer: StockTransfer, *, created_by=None, shipped_date=None) -> StockTransfer:
+    """شحن تحويل (الخطوة الأولى): خروج الكمية من المصدر إلى مخزن عابر.
+
+    الكمية والتكلفة تنتقلان عبر محرك التكلفة إلى المخزن العابر
+    التابع لفرع الوجهة فتظهر «في الطريق» في تقارير المخزون، ولا
+    تصل مخزن الوجهة ولا تشغيلاتها/سيريالاتها إلا بتأكيد الاستلام.
+    التشغيلة تُخصم من المصدر عند الشحن وتُسجَّل على البند؛
+    والسيريالات تصبح «في الطريق» فلا تُباع من أي فرع.
+    """
+    if transfer.status != StockTransfer.Status.DRAFT:
+        raise ValueError("لا يمكن شحن تحويل ليس مسودة.")
+    lines = list(transfer.lines.select_related("product").all())
+    if not lines:
+        raise ValueError("التحويل بلا بنود.")
+    from warehouses.services import resolve_warehouse
+
+    from_warehouse = resolve_warehouse(transfer.company, transfer.from_branch, transfer.from_warehouse)
+    to_warehouse = resolve_warehouse(transfer.company, transfer.to_branch, transfer.to_warehouse)
+    transit = ensure_transit_warehouse(transfer.company, transfer.to_branch)
+    if from_warehouse is not None and from_warehouse.pk == transit.pk:
+        raise ValueError("مخزن المصدر هو المخزن العابر نفسه — لا شحن منه.")
+    if to_warehouse is not None and to_warehouse.pk == transit.pk:
+        raise ValueError("مخزن الوجهة لا يمكن أن يكون المخزن العابر — حدّد مخزن الوجهة الفعلي.")
+    if transfer.from_branch_id == transfer.to_branch_id:
+        if (from_warehouse is None and to_warehouse is None) or (
+            from_warehouse is not None and to_warehouse is not None and from_warehouse.pk == to_warehouse.pk
+        ):
+            raise ValueError("تحويل داخل الفرع نفسه يحتاج مخزنين مختلفين للمصدر والوجهة.")
+
+    for line in lines:
+        if line.quantity <= 0:
+            raise ValueError(f"كمية بند {line.product.name} يجب أن تكون أكبر من صفر.")
+        total = transfer_stock(
+            company=transfer.company,
+            from_branch=transfer.from_branch,
+            to_branch=transfer.to_branch,
+            product=line.product,
+            quantity=line.quantity,
+            source_type="stock_transfer",
+            source_id=transfer.number,
+            created_by=created_by,
+            from_warehouse=from_warehouse,
+            to_warehouse=transit,
+        )
+        tracking = line.product.tracking_mode
+        if tracking == Product.TrackingMode.BATCH:
+            from .tracking import consume_batch, consume_batch_fifo
+
+            if line.batch_id:
+                consume_batch(line.batch, line.quantity)
+                consumed = [(line.batch, line.quantity)]
+            else:
+                consumed = consume_batch_fifo(
+                    company=transfer.company,
+                    branch=transfer.from_branch,
+                    product=line.product,
+                    quantity=line.quantity,
+                )
+            line.shipped_batches = [
+                {
+                    "batch_number": batch.batch_number,
+                    "expiry_date": batch.expiry_date.isoformat() if batch.expiry_date else None,
+                    "quantity": str(qty),
+                    "received_quantity": "0",
+                }
+                for batch, qty in consumed
+            ]
+        elif tracking == Product.TrackingMode.SERIAL:
+            serials = [str(s).strip() for s in (line.serial_numbers or []) if str(s).strip()]
+            if len(serials) != int(line.quantity) or Decimal(len(serials)) != line.quantity:
+                raise ValueError(
+                    f"عدد السيريالات للمنتج {line.product.name} ({len(serials)}) "
+                    f"لا يساوي الكمية المشحونة ({line.quantity})."
+                )
+            rows = list(
+                ProductSerial.objects.select_for_update().filter(company=transfer.company, serial_number__in=serials)
+            )
+            by_number = {row.serial_number: row for row in rows}
+            for number in serials:
+                row = by_number.get(number)
+                if row is None:
+                    raise ValueError(f"السيريال {number} غير موجود.")
+                if row.product_id != line.product_id:
+                    raise ValueError(f"السيريال {number} لا يخص المنتج {line.product.name}.")
+                if row.branch_id != transfer.from_branch_id:
+                    raise ValueError(f"السيريال {number} ليس في فرع المصدر.")
+                if row.status != ProductSerial.Status.AVAILABLE:
+                    raise ValueError(f"السيريال {number} ليس متاحًا للشحن (حالته: {row.get_status_display()}).")
+            for row in rows:
+                row.status = ProductSerial.Status.IN_TRANSIT
+                row.save(update_fields=["status"])
+        line.unit_cost = (total / line.quantity).quantize(Decimal("0.0001"))
+        line.shipped_quantity = line.quantity
+        line.received_quantity = Decimal("0")
+        line.received_serial_numbers = []
+        line.save(
+            update_fields=[
+                "unit_cost",
+                "shipped_quantity",
+                "received_quantity",
+                "shipped_batches",
+                "received_serial_numbers",
+            ]
+        )
+    transfer.transit_warehouse = transit
+    transfer.shipped_date = shipped_date or transfer.transfer_date
+    transfer.status = StockTransfer.Status.IN_TRANSIT
+    transfer.has_discrepancy = False
+    transfer.save(update_fields=["transit_warehouse", "shipped_date", "status", "has_discrepancy"])
+    log_action(
+        user=created_by,
+        company=transfer.company,
+        action="ship",
+        resource_type="stock_transfer",
+        object_id=transfer.pk,
+        label=transfer.number,
+        details={"to_branch": transfer.to_branch.name},
+    )
+    return transfer
+
+
+@transaction.atomic
+def receive_stock_transfer(
+    transfer: StockTransfer,
+    *,
+    lines_data,
+    receipt_date=None,
+    received_by=None,
+    received_by_name="",
+    close_transfer=False,
+    notes="",
+    created_by=None,
+) -> StockTransferReceipt:
+    """استلام تحويل مشحون (الخطوة الثانية): تأكيد الوجهة لما وصلها.
+
+    lines_data: [{transfer_line: id, quantity_received: كمية,
+    serial_numbers: [...] (اختياري للمتتبع بالسيريال)}]
+    الاستلام الجزئي مسموح والباقي يبقى في المخزن العابر؛ الزائد
+    عن المشحون يُرفض؛ وإغلاق التحويل بنقص يُسجّل الفرق على بنود
+    الاستلام ويعلّم التحويل — والنقص يبقى في المخزن العابر ظاهرًا
+    (لا شطب صامت)، ويجوز استلامه لاحقًا إن وصل فعلًا.
+    """
+    receivable = (
+        StockTransfer.Status.IN_TRANSIT,
+        StockTransfer.Status.PARTIALLY_RECEIVED,
+        StockTransfer.Status.RECEIVED_WITH_DISCREPANCY,
+    )
+    if transfer.status not in receivable:
+        raise ValueError("هذا التحويل ليس مشحونًا بانتظار الاستلام.")
+    if not lines_data:
+        raise ValueError("الاستلام يحتاج بندًا واحدًا على الأقل بكمية مستلمة.")
+    if transfer.transit_warehouse_id is None:
+        raise ValueError("التحويل المشحون بلا مخزن عابر — لا يمكن تأكيد الاستلام.")
+    from warehouses.services import resolve_warehouse
+
+    to_warehouse = resolve_warehouse(transfer.company, transfer.to_branch, transfer.to_warehouse)
+    if to_warehouse is not None and to_warehouse.pk == transfer.transit_warehouse_id:
+        raise ValueError("مخزن الوجهة هو المخزن العابر نفسه — حدّد مخزن الوجهة الفعلي على التحويل.")
+
+    transfer_lines = {line.pk: line for line in transfer.lines.select_related("product").all()}
+    seen = set()
+    prepared = []
+    for entry in lines_data:
+        line_id = entry.get("transfer_line") or entry.get("transfer_line_id")
+        line = transfer_lines.get(line_id)
+        if line is None:
+            raise ValueError("بند استلام لا ينتمي إلى هذا التحويل.")
+        if line.pk in seen:
+            raise ValueError(f"بند {line.product.name} مكرر في الاستلام نفسه.")
+        seen.add(line.pk)
+        qty = Decimal(str(entry.get("quantity_received", "0")))
+        if qty <= 0:
+            raise ValueError(f"الكمية المستلمة من {line.product.name} يجب أن تكون أكبر من صفر.")
+        remaining = line.shipped_quantity - line.received_quantity
+        if qty > remaining:
+            raise ValueError(
+                f"الكمية المستلمة من {line.product.name} ({qty}) تتجاوز المتبقي في الطريق "
+                f"({remaining} من المشحون {line.shipped_quantity}) — الزيادة لا تُقبل بصمت."
+            )
+        prepared.append((line, qty, entry))
+
+    receipt = StockTransferReceipt.objects.create(
+        company=transfer.company,
+        transfer=transfer,
+        number="",
+        receipt_date=receipt_date or datetime.date.today(),
+        received_by=received_by,
+        received_by_name=received_by_name or "",
+        close_transfer=bool(close_transfer),
+        notes=notes or "",
+        created_by=created_by,
+    )
+    receipt.number = f"TRR-{receipt.pk:05d}"
+    receipt.save(update_fields=["number"])
+
+    for line, qty, entry in prepared:
+        transfer_stock(
+            company=transfer.company,
+            from_branch=transfer.to_branch,
+            to_branch=transfer.to_branch,
+            product=line.product,
+            quantity=qty,
+            source_type="stock_transfer_receipt",
+            source_id=receipt.number,
+            created_by=created_by,
+            from_warehouse=transfer.transit_warehouse,
+            to_warehouse=to_warehouse,
+        )
+        tracking = line.product.tracking_mode
+        received_serials = []
+        if tracking == Product.TrackingMode.BATCH:
+            from .tracking import get_or_create_batch
+
+            shipped_batches = [dict(item) for item in (line.shipped_batches or [])]
+            remaining_qty = qty
+            for item in shipped_batches:
+                if remaining_qty <= 0:
+                    break
+                item_remaining = Decimal(str(item["quantity"])) - Decimal(str(item.get("received_quantity", "0")))
+                if item_remaining <= 0:
+                    continue
+                take = min(item_remaining, remaining_qty)
+                expiry = item.get("expiry_date")
+                dest = get_or_create_batch(
+                    company=transfer.company,
+                    branch=transfer.to_branch,
+                    product=line.product,
+                    batch_number=item["batch_number"],
+                    expiry_date=datetime.date.fromisoformat(expiry) if expiry else None,
+                )
+                dest.quantity += take
+                dest.save(update_fields=["quantity"])
+                item["received_quantity"] = str(Decimal(str(item.get("received_quantity", "0"))) + take)
+                remaining_qty -= take
+            if remaining_qty > 0:
+                raise ValueError(f"تشغيلات {line.product.name} المشحونة لا تغطي الكمية المستلمة.")
+            line.shipped_batches = shipped_batches
+        elif tracking == Product.TrackingMode.SERIAL:
+            shipped_serials = [str(s).strip() for s in (line.serial_numbers or []) if str(s).strip()]
+            already = [str(s) for s in (line.received_serial_numbers or [])]
+            chosen = [str(s).strip() for s in (entry.get("serial_numbers") or []) if str(s).strip()]
+            if not chosen:
+                chosen = [s for s in shipped_serials if s not in already][: int(qty)]
+            if len(chosen) != int(qty) or Decimal(len(chosen)) != qty:
+                raise ValueError(
+                    f"عدد السيريالات المستلمة للمنتج {line.product.name} ({len(chosen)}) "
+                    f"لا يساوي الكمية المستلمة ({qty})."
+                )
+            for number in chosen:
+                if number not in shipped_serials:
+                    raise ValueError(f"السيريال {number} لم يُشحن في هذا التحويل.")
+                if number in already:
+                    raise ValueError(f"السيريال {number} استُلم بالفعل في استلام سابق.")
+            rows = list(
+                ProductSerial.objects.select_for_update().filter(company=transfer.company, serial_number__in=chosen)
+            )
+            by_number = {row.serial_number: row for row in rows}
+            for number in chosen:
+                row = by_number.get(number)
+                if row is None or row.status != ProductSerial.Status.IN_TRANSIT:
+                    raise ValueError(f"السيريال {number} ليس في الطريق — لا يمكن تأكيد استلامه.")
+                row.branch = transfer.to_branch
+                row.status = ProductSerial.Status.AVAILABLE
+                row.save(update_fields=["branch", "status"])
+            received_serials = chosen
+            line.received_serial_numbers = already + chosen
+        line.received_quantity += qty
+        line.save(update_fields=["received_quantity", "shipped_batches", "received_serial_numbers"])
+        StockTransferReceiptLine.objects.create(
+            receipt=receipt,
+            transfer_line=line,
+            quantity_received=qty,
+            cumulative_received=line.received_quantity,
+            shortage_quantity=line.shipped_quantity - line.received_quantity,
+            serial_numbers=received_serials,
+        )
+
+    # استعلام جديد لا ذاكرة prefetch: بنود الواجهة قد تكون مخزنة
+    # مؤقتًا قبل تحديث الكميات المستلمة في هذا الاستلام.
+    all_lines = list(StockTransferLine.objects.filter(transfer=transfer))
+    fully_received = all(line.received_quantity >= line.shipped_quantity for line in all_lines)
+    if fully_received:
+        transfer.status = StockTransfer.Status.RECEIVED
+        transfer.has_discrepancy = False
+    elif close_transfer:
+        # إغلاق بنقص: الفرق مُسجَّل على بنود الاستلام والتحويل
+        # مُعلَّم، والنقص باقٍ في المخزن العابر — لا يُمتص بصمت.
+        transfer.status = StockTransfer.Status.RECEIVED_WITH_DISCREPANCY
+        transfer.has_discrepancy = True
+    else:
+        transfer.status = StockTransfer.Status.PARTIALLY_RECEIVED
+    transfer.save(update_fields=["status", "has_discrepancy"])
+    log_action(
+        user=created_by,
+        company=transfer.company,
+        action="receive",
+        resource_type="stock_transfer",
+        object_id=transfer.pk,
+        label=transfer.number,
+        details={"receipt": receipt.number, "status": transfer.status},
+    )
+    return receipt
+
+
+# ---------------------------------------------------------------------------
+# تقييم المخزون بصافي القيمة البيعية (NRV)
+# ---------------------------------------------------------------------------
+
+
+@transaction.atomic
+def post_nrv_assessment(assessment: InventoryValuationAssessment, *, created_by=None) -> InventoryValuationAssessment:
+    """ترحيل تقييم NRV: تخفيض الطبقات/المتوسط + قيد Dr 5200 / Cr 1200."""
+    if assessment.status != InventoryValuationAssessment.Status.DRAFT:
+        raise ValueError("لا يمكن ترحيل تقييم NRV ليس مسودة.")
+    if assessment.product.company_id != assessment.company_id:
+        raise ValueError("المنتج لا ينتمي إلى شركة التقييم.")
+    if assessment.warehouse_id and assessment.warehouse.branch_id != assessment.branch_id:
+        raise ValueError("مخزن التقييم لا ينتمي إلى فرع التقييم.")
+    result = apply_nrv_write_down(
+        company=assessment.company,
+        branch=assessment.branch,
+        product=assessment.product,
+        nrv_per_unit=assessment.nrv_per_unit,
+        warehouse=assessment.warehouse,
+        source_type="nrv_assessment",
+        source_id=str(assessment.pk),
+        created_by=created_by,
+    )
+    entry = post_journal(
+        company=assessment.company,
+        entry_date=assessment.assessment_date,
+        description=f"تخفيض مخزون {assessment.product.name} لصافي القيمة البيعية {assessment.number}",
+        lines=[
+            {
+                "account": get_or_create_account(assessment.company, "5200"),
+                "debit": result["adjustment_amount"],
+                "credit": Decimal("0"),
+            },
+            {
+                "account": get_account(assessment.company, "1200"),
+                "debit": Decimal("0"),
+                "credit": result["adjustment_amount"],
+            },
+        ],
+        source_type="nrv_assessment",
+        source_id=str(assessment.pk),
+        created_by=created_by,
+    )
+    assessment.quantity = result["quantity"]
+    assessment.book_value_before = result["book_value_before"]
+    assessment.book_value_after = result["book_value_after"]
+    assessment.adjustment_amount = result["adjustment_amount"]
+    assessment.snapshot = result["snapshot"]
+    assessment.journal_entry = entry
+    assessment.status = InventoryValuationAssessment.Status.POSTED
+    assessment.save(
+        update_fields=[
+            "quantity",
+            "book_value_before",
+            "book_value_after",
+            "adjustment_amount",
+            "snapshot",
+            "journal_entry",
+            "status",
+        ]
+    )
+    log_action(
+        user=created_by,
+        company=assessment.company,
+        action="post",
+        resource_type="nrv_assessment",
+        object_id=assessment.pk,
+        label=assessment.number,
+        details={"adjustment": str(assessment.adjustment_amount)},
+    )
+    return assessment
+
+
+@transaction.atomic
+def reverse_nrv_assessment(
+    assessment: InventoryValuationAssessment, *, created_by=None
+) -> InventoryValuationAssessment:
+    """عكس تقييم NRV: إعادة الطبقات/المتوسط بالضبط + عكس القيد.
+
+    يُرفض إن صُرف جزء من الكمية المخفَّضة أو تغيّرت التكلفة بعد
+    التقييم (انظر restore_nrv_write_down) — لا عكس تقريبي.
+    """
+    if assessment.status != InventoryValuationAssessment.Status.POSTED:
+        raise ValueError("لا يمكن عكس تقييم NRV غير مرحّل.")
+    if not assessment.journal_entry_id:
+        raise ValueError("تقييم NRV بلا قيد — لا يمكن عكسه.")
+    restore_nrv_write_down(
+        company=assessment.company,
+        branch=assessment.branch,
+        product=assessment.product,
+        snapshot=assessment.snapshot,
+        nrv_per_unit=assessment.nrv_per_unit,
+    )
+    reversal = reverse_journal(assessment.journal_entry, created_by=created_by)
+    assessment.reversal_journal_entry = reversal
+    assessment.status = InventoryValuationAssessment.Status.REVERSED
+    assessment.save(update_fields=["reversal_journal_entry", "status"])
+    log_action(
+        user=created_by,
+        company=assessment.company,
+        action="reverse",
+        resource_type="nrv_assessment",
+        object_id=assessment.pk,
+        label=assessment.number,
+        details={"adjustment": str(assessment.adjustment_amount)},
+    )
+    return assessment

@@ -3,11 +3,14 @@ import { apiGet, companyIdOf, type Branch, type Product, type StockRow } from ".
 import { useAuth } from "../auth";
 import { Card, ErrorBox, Loading, PageHeader, StockStatusBadge, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
+import { InventoryNrvPanel } from "./InventoryNrv";
 
 // صف المخزون مع المخزن (الحقول تأتي من retail/serializers — بلا تعديل على api.ts المركزي).
 type StockRowWithWarehouse = StockRow & {
   warehouse?: number | null;
   warehouse_name?: string | null;
+  warehouse_is_transit?: boolean;
+  in_transit?: boolean;
 };
 
 export default function StockPage() {
@@ -16,6 +19,7 @@ export default function StockPage() {
   const [branch, setBranch] = useState("");
   const [warehouse, setWarehouse] = useState("");
   const [lowOnly, setLowOnly] = useState(false);
+  const [inTransitOnly, setInTransitOnly] = useState(false);
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
 
@@ -35,10 +39,11 @@ export default function StockPage() {
       if (branch) q.set("branch", branch);
       if (warehouse) q.set("warehouse", warehouse);
       if (lowOnly) q.set("low_stock", "1");
+      if (inTransitOnly) q.set("in_transit", "1");
       if (debouncedSearch) q.set("search", debouncedSearch);
       return apiGet<StockRowWithWarehouse[]>(`/retail/stock/?${q.toString()}`);
     },
-    [companyId, branch, warehouse, lowOnly, debouncedSearch],
+    [companyId, branch, warehouse, lowOnly, inTransitOnly, debouncedSearch],
   );
   // reorder_level lives on the product, not on the stock row — join client-side.
   const products = useLoad<Product[]>(
@@ -85,6 +90,14 @@ export default function StockPage() {
             </select>
           </label>
           <label className="field">
+            <span>في الطريق فقط (تحويلات مشحونة لم تُستلم)</span>
+            <input
+              type="checkbox"
+              checked={inTransitOnly}
+              onChange={(e) => setInTransitOnly(e.target.checked)}
+            />
+          </label>
+          <label className="field">
             <span>منخفض فقط</span>
             <input
               type="checkbox"
@@ -128,7 +141,10 @@ export default function StockPage() {
                     <tr key={`${r.product ?? r.product_name}-${r.warehouse ?? "na"}-${i}`}>
                       <td>{r.product_name}</td>
                       <td>{r.branch_name ?? "—"}</td>
-                      <td>{r.warehouse_name ?? "—"}</td>
+                      <td>
+                        {r.warehouse_name ?? "—"}
+                        {r.in_transit ? " (في الطريق)" : ""}
+                      </td>
                       <td>{r.quantity}</td>
                       <td>{rl != null ? rl : "—"}</td>
                       <td>
@@ -142,6 +158,7 @@ export default function StockPage() {
           </div>
         )}
       </Card>
+      <InventoryNrvPanel />
     </div>
   );
 }

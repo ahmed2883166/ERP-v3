@@ -2,6 +2,8 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from .views import (
+    BranchPurchasePolicyViewSet,
+    GoodsReceiptNoteViewSet,
     PurchaseInvoiceViewSet,
     PurchaseOrderViewSet,
     PurchaseReturnViewSet,
@@ -17,6 +19,8 @@ router.register("returns", PurchaseReturnViewSet)
 router.register("payments", SupplierPaymentViewSet)
 router.register("rfqs", SupplierRFQViewSet)
 router.register("quotes", SupplierQuoteViewSet)
+router.register("goods-receipts", GoodsReceiptNoteViewSet)
+router.register("branch-purchase-policies", BranchPurchasePolicyViewSet)
 
 urlpatterns = [
     path("", include(router.urls)),

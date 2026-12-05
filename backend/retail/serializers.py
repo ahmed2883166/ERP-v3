@@ -12,6 +12,7 @@ from .models import (
     CustomerReceipt,
     DeliveryNote,
     DeliveryNoteLine,
+    InventoryValuationAssessment,
     InvoiceLineSerial,
     PosSession,
     Product,
@@ -36,6 +37,7 @@ from .models import (
     StockMovement,
     StockTransfer,
     StockTransferLine,
+    StockTransferReceipt,
 )
 from .services import compute_invoice_totals, sales_invoice_payment_for
 
@@ -88,6 +90,10 @@ class StockSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
+    # مخزون في الطريق: رصيد مخزن عابر (تحويل مشحون لم يُستلم بعد) —
+    # ظاهر في تقارير المخزون لكنه غير متاح للبيع.
+    warehouse_is_transit = serializers.BooleanField(source="warehouse.is_transit", read_only=True, default=False)
+    in_transit = serializers.SerializerMethodField()
 
     class Meta:
         model = Stock
@@ -98,12 +104,17 @@ class StockSerializer(serializers.ModelSerializer):
             "branch_name",
             "warehouse",
             "warehouse_name",
+            "warehouse_is_transit",
+            "in_transit",
             "product",
             "product_name",
             "quantity",
             "average_cost",
         ]
         read_only_fields = ["company", "average_cost"]
+
+    def get_in_transit(self, obj):
+        return bool(obj.warehouse_id and obj.warehouse.is_transit)
 
 
 class StockCostLayerSerializer(serializers.ModelSerializer):
@@ -937,17 +948,41 @@ class CustomerReceiptSerializer(serializers.ModelSerializer):
 
 class StockTransferLineSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
+    in_transit_quantity = serializers.DecimalField(max_digits=14, decimal_places=3, read_only=True)
 
     class Meta:
         model = StockTransferLine
-        fields = ["id", "product", "product_name", "quantity", "unit_cost", "batch", "serial_numbers"]
-        read_only_fields = ["unit_cost"]
+        fields = [
+            "id",
+            "product",
+            "product_name",
+            "quantity",
+            "unit_cost",
+            "batch",
+            "serial_numbers",
+            "shipped_quantity",
+            "received_quantity",
+            "in_transit_quantity",
+            "shipped_batches",
+            "received_serial_numbers",
+        ]
+        read_only_fields = [
+            "unit_cost",
+            "shipped_quantity",
+            "received_quantity",
+            "in_transit_quantity",
+            "shipped_batches",
+            "received_serial_numbers",
+        ]
 
 
 class StockTransferSerializer(serializers.ModelSerializer):
     lines = StockTransferLineSerializer(many=True)
     from_branch_name = serializers.CharField(source="from_branch.name", read_only=True)
     to_branch_name = serializers.CharField(source="to_branch.name", read_only=True)
+    from_warehouse_name = serializers.CharField(source="from_warehouse.name", read_only=True)
+    to_warehouse_name = serializers.CharField(source="to_warehouse.name", read_only=True)
+    transit_warehouse_name = serializers.CharField(source="transit_warehouse.name", read_only=True)
 
     class Meta:
         model = StockTransfer
@@ -958,19 +993,59 @@ class StockTransferSerializer(serializers.ModelSerializer):
             "from_branch_name",
             "to_branch",
             "to_branch_name",
+            "from_warehouse",
+            "from_warehouse_name",
+            "to_warehouse",
+            "to_warehouse_name",
+            "transit_warehouse",
+            "transit_warehouse_name",
             "number",
             "transfer_date",
+            "shipped_date",
             "status",
+            "has_discrepancy",
             "notes",
             "lines",
             "created_at",
         ]
-        read_only_fields = ["company", "number", "status", "created_at"]
+        read_only_fields = [
+            "company",
+            "number",
+            "status",
+            "transit_warehouse",
+            "shipped_date",
+            "has_discrepancy",
+            "created_at",
+        ]
 
     def validate(self, attrs):
-        if attrs.get("from_branch") == attrs.get("to_branch"):
-            raise serializers.ValidationError("فرع المصدر والوجهة هما نفس الفرع.")
+        from_branch = attrs.get("from_branch", getattr(self.instance, "from_branch", None))
+        to_branch = attrs.get("to_branch", getattr(self.instance, "to_branch", None))
+        from_warehouse = attrs.get("from_warehouse", getattr(self.instance, "from_warehouse", None))
+        to_warehouse = attrs.get("to_warehouse", getattr(self.instance, "to_warehouse", None))
+        if from_branch is not None and from_branch == to_branch:
+            # داخل الفرع نفسه: مسموح فقط بمخزنين مختلفين صراحةً
+            # (نقل بين مخزني الفرع — خطوة واحدة أو خطوتان).
+            if from_warehouse is None or to_warehouse is None or from_warehouse.pk == to_warehouse.pk:
+                raise serializers.ValidationError("تحويل داخل الفرع نفسه يحتاج مخزنين مختلفين للمصدر والوجهة.")
+        if from_warehouse is not None and from_branch is not None and from_warehouse.branch_id != from_branch.pk:
+            raise serializers.ValidationError("مخزن المصدر لا ينتمي إلى فرع المصدر.")
+        if to_warehouse is not None and to_branch is not None and to_warehouse.branch_id != to_branch.pk:
+            raise serializers.ValidationError("مخزن الوجهة لا ينتمي إلى فرع الوجهة.")
         return attrs
+
+    def update(self, instance, validated_data):
+        if instance.status != StockTransfer.Status.DRAFT:
+            raise serializers.ValidationError("لا يمكن تعديل تحويل بعد ترحيله أو شحنه.")
+        lines_data = validated_data.pop("lines", None)
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+        instance.save()
+        if lines_data is not None:
+            instance.lines.all().delete()
+            for line_data in lines_data:
+                StockTransferLine.objects.create(transfer=instance, **line_data)
+        return instance
 
     def create(self, validated_data):
         from .services import _next_number
@@ -1284,3 +1359,108 @@ class StockCountSessionSerializer(serializers.ModelSerializer):
                     batch = ProductBatch.objects.get(pk=item["batch"], company=company)
                 StockCountLine.objects.create(session=session, product=product, batch=batch)
         return session
+
+
+# ---------------------------------------------------------------------------
+# تقييم NRV + استلامات تحويل المخزون
+# ---------------------------------------------------------------------------
+
+
+class InventoryValuationAssessmentSerializer(serializers.ModelSerializer):
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
+    journal_number = serializers.CharField(source="journal_entry.number", read_only=True)
+
+    class Meta:
+        model = InventoryValuationAssessment
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "branch_name",
+            "warehouse",
+            "warehouse_name",
+            "product",
+            "product_name",
+            "number",
+            "assessment_date",
+            "nrv_per_unit",
+            "quantity",
+            "book_value_before",
+            "book_value_after",
+            "adjustment_amount",
+            "status",
+            "journal_entry",
+            "journal_number",
+            "reversal_journal_entry",
+            "notes",
+            "created_at",
+        ]
+        read_only_fields = [
+            "company",
+            "number",
+            "quantity",
+            "book_value_before",
+            "book_value_after",
+            "adjustment_amount",
+            "status",
+            "journal_entry",
+            "reversal_journal_entry",
+            "created_at",
+        ]
+
+    def validate(self, attrs):
+        warehouse = attrs.get("warehouse", getattr(self.instance, "warehouse", None))
+        branch = attrs.get("branch", getattr(self.instance, "branch", None))
+        if warehouse is not None and branch is not None and warehouse.branch_id != branch.pk:
+            raise serializers.ValidationError("مخزن التقييم لا ينتمي إلى فرع التقييم.")
+        nrv = attrs.get("nrv_per_unit")
+        if nrv is not None and nrv < 0:
+            raise serializers.ValidationError("صافي القيمة البيعية للوحدة لا يمكن أن يكون سالبًا.")
+        return attrs
+
+    def create(self, validated_data):
+        validated_data.setdefault("assessment_date", datetime.date.today())
+        assessment = InventoryValuationAssessment.objects.create(number="", **validated_data)
+        assessment.number = f"NRV-{assessment.pk:05d}"
+        assessment.save(update_fields=["number"])
+        return assessment
+
+    def update(self, instance, validated_data):
+        if instance.status != InventoryValuationAssessment.Status.DRAFT:
+            raise serializers.ValidationError("لا يمكن تعديل تقييم NRV بعد ترحيله.")
+        return super().update(instance, validated_data)
+
+
+class StockTransferReceiptLineSerializer(serializers.Serializer):
+    id = serializers.IntegerField(read_only=True)
+    transfer_line = serializers.IntegerField(source="transfer_line_id", read_only=True)
+    product_name = serializers.CharField(source="transfer_line.product.name", read_only=True)
+    quantity_received = serializers.DecimalField(max_digits=14, decimal_places=3, read_only=True)
+    cumulative_received = serializers.DecimalField(max_digits=14, decimal_places=3, read_only=True)
+    shortage_quantity = serializers.DecimalField(max_digits=14, decimal_places=3, read_only=True)
+    serial_numbers = serializers.JSONField(read_only=True)
+
+
+class StockTransferReceiptSerializer(serializers.ModelSerializer):
+    lines = StockTransferReceiptLineSerializer(many=True, read_only=True)
+    transfer_number = serializers.CharField(source="transfer.number", read_only=True)
+
+    class Meta:
+        model = StockTransferReceipt
+        fields = [
+            "id",
+            "company",
+            "transfer",
+            "transfer_number",
+            "number",
+            "receipt_date",
+            "received_by",
+            "received_by_name",
+            "close_transfer",
+            "notes",
+            "lines",
+            "created_at",
+        ]
+        read_only_fields = fields

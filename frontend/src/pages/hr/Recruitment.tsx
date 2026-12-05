@@ -1,0 +1,245 @@
+import { useState, type FormEvent } from "react";
+import { apiGet, apiPost, companyIdOf, fmtMoney, type Branch } from "../../api";
+import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+
+// التوظيف: طلب ← مرشح ← مقابلة ← عرض ← تعيين (فجوة HR 5).
+
+interface RecruitRequest {
+  id: number; title: string; headcount: number; hired_count: number;
+  justification: string; status: string; department_name: string | null; position_name: string | null;
+}
+interface Candidate {
+  id: number; request: number; full_name: string; email: string; phone: string; status: string; employee: number | null;
+}
+interface Interview {
+  id: number; candidate: number; scheduled_at: string; interviewer_name: string;
+  evaluation: string; score: string | null; result: string;
+}
+interface Offer {
+  id: number; candidate: number; salary: string; start_date: string; status: string; employee: number | null;
+}
+
+const REQUEST_STATUS: Record<string, string> = {
+  draft: "مسودة", approved: "معتمد", open: "مفتوح للترشيح", filled: "تم شغل الوظيفة", cancelled: "ملغي",
+};
+const CANDIDATE_STATUS: Record<string, string> = {
+  applied: "تقدّم", interview: "في المقابلات", offer: "صدر له عرض", hired: "تم تعيينه", rejected: "مرفوض",
+};
+const OFFER_STATUS: Record<string, string> = {
+  draft: "مسودة", sent: "أُرسل للمرشح", accepted: "قبله المرشح", declined: "رفضه المرشح",
+};
+
+export default function RecruitmentPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const companyId = companyIdOf(user);
+  const canCreate = hasPerm("hr:create");
+  const canApprove = hasPerm("hr:approve");
+  const [reloadKey, setReloadKey] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [selectedRequest, setSelectedRequest] = useState<number | null>(null);
+  const [selectedCandidate, setSelectedCandidate] = useState<number | null>(null);
+
+  const requests = useLoad<RecruitRequest[]>(() => apiGet(`/hr/recruitment-requests/?company=${companyId}`), [companyId, reloadKey]);
+  const candidates = useLoad<Candidate[]>(
+    () => (selectedRequest ? apiGet(`/hr/recruitment-candidates/?request=${selectedRequest}`) : Promise.resolve([])),
+    [selectedRequest, reloadKey],
+  );
+  const interviews = useLoad<Interview[]>(
+    () => (selectedCandidate ? apiGet(`/hr/recruitment-interviews/?candidate=${selectedCandidate}`) : Promise.resolve([])),
+    [selectedCandidate, reloadKey],
+  );
+  const offers = useLoad<Offer[]>(
+    () => (selectedCandidate ? apiGet(`/hr/recruitment-offers/?candidate=${selectedCandidate}`) : Promise.resolve([])),
+    [selectedCandidate, reloadKey],
+  );
+  const branches = useLoad<Branch[]>(() => apiGet(`/core/branches/?company=${companyId}`), [companyId]);
+
+  const [title, setTitle] = useState("");
+  const [headcount, setHeadcount] = useState("1");
+  const [justification, setJustification] = useState("");
+  const [candName, setCandName] = useState("");
+  const [candPhone, setCandPhone] = useState("");
+  const [candEmail, setCandEmail] = useState("");
+  const [interviewAt, setInterviewAt] = useState("");
+  const [interviewer, setInterviewer] = useState("");
+  const [offerSalary, setOfferSalary] = useState("");
+  const [offerStart, setOfferStart] = useState("");
+  const [offerBranch, setOfferBranch] = useState("");
+
+  const run = async (fn: () => Promise<unknown>) => {
+    setError(null); setBusy(true);
+    try { await fn(); setReloadKey((k) => k + 1); }
+    catch (err) { setError(err instanceof Error ? err.message : "تعذّر تنفيذ الإجراء"); }
+    finally { setBusy(false); }
+  };
+
+  const submitRequest = (e: FormEvent) => {
+    e.preventDefault();
+    void run(async () => {
+      await apiPost("/hr/recruitment-requests/", { title, headcount: Number(headcount), justification });
+      setTitle(""); setJustification(""); setHeadcount("1");
+    });
+  };
+  const submitCandidate = (e: FormEvent) => {
+    e.preventDefault();
+    if (!selectedRequest) return;
+    void run(async () => {
+      await apiPost("/hr/recruitment-candidates/", { request: selectedRequest, full_name: candName, phone: candPhone, email: candEmail });
+      setCandName(""); setCandPhone(""); setCandEmail("");
+    });
+  };
+
+  return (
+    <div>
+      <PageHeader title="التوظيف" subtitle="طلبات التوظيف والمرشحون والمقابلات والعروض — قبول العرض يحوّل المرشح إلى موظف" />
+      <ErrorBox message={error} />
+      {canCreate && (
+        <Card title="طلب توظيف جديد">
+          <form className="form-grid" onSubmit={submitRequest}>
+            <label className="field"><span>العنوان *</span><input value={title} onChange={(e) => setTitle(e.target.value)} required /></label>
+            <label className="field"><span>العدد المطلوب *</span><input type="number" min="1" value={headcount} onChange={(e) => setHeadcount(e.target.value)} required /></label>
+            <label className="field"><span>المبرر</span><input value={justification} onChange={(e) => setJustification(e.target.value)} /></label>
+            <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إنشاء مسودة</button></div>
+          </form>
+        </Card>
+      )}
+      <Card title="طلبات التوظيف">
+        {requests.loading ? <Loading /> : requests.error ? <ErrorBox message={requests.error} /> : (
+          <div className="table-wrap"><table className="table">
+            <thead><tr><th>العنوان</th><th>العدد</th><th>تم تعيينه</th><th>الحالة</th><th>إجراءات</th></tr></thead>
+            <tbody>
+              {(requests.data ?? []).map((r) => (
+                <tr key={r.id} className={selectedRequest === r.id ? "row-selected" : undefined}>
+                  <td>{r.title}</td><td>{r.headcount}</td><td>{r.hired_count}</td>
+                  <td>{REQUEST_STATUS[r.status] ?? r.status}</td>
+                  <td>
+                    <button className="btn btn-sm" onClick={() => { setSelectedRequest(r.id); setSelectedCandidate(null); }}>المرشحون</button>{" "}
+                    {r.status === "draft" && canApprove && <button className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-requests/${r.id}/approve/`, {}))}>اعتماد</button>}{" "}
+                    {r.status === "approved" && canCreate && <button className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-requests/${r.id}/open/`, {}))}>فتح للترشيح</button>}{" "}
+                    {(r.status === "draft" || r.status === "approved" || r.status === "open") && canCreate && (
+                      <button className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-requests/${r.id}/cancel/`, {}))}>إلغاء</button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table></div>
+        )}
+      </Card>
+
+      {selectedRequest && (
+        <Card title="المرشحون">
+          {canCreate && (
+            <form className="form-grid" onSubmit={submitCandidate}>
+              <label className="field"><span>اسم المرشح *</span><input value={candName} onChange={(e) => setCandName(e.target.value)} required /></label>
+              <label className="field"><span>الهاتف</span><input value={candPhone} onChange={(e) => setCandPhone(e.target.value)} /></label>
+              <label className="field"><span>البريد</span><input type="email" value={candEmail} onChange={(e) => setCandEmail(e.target.value)} /></label>
+              <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إضافة مرشح</button></div>
+            </form>
+          )}
+          {candidates.loading ? <Loading /> : (
+            <div className="table-wrap"><table className="table">
+              <thead><tr><th>الاسم</th><th>الهاتف</th><th>الحالة</th><th>إجراءات</th></tr></thead>
+              <tbody>
+                {(candidates.data ?? []).map((c) => (
+                  <tr key={c.id} className={selectedCandidate === c.id ? "row-selected" : undefined}>
+                    <td>{c.full_name}</td><td>{c.phone || "—"}</td><td>{CANDIDATE_STATUS[c.status] ?? c.status}</td>
+                    <td>
+                      <button className="btn btn-sm" onClick={() => setSelectedCandidate(c.id)}>المقابلات والعروض</button>{" "}
+                      {c.status !== "hired" && c.status !== "rejected" && canCreate && (
+                        <button className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-candidates/${c.id}/reject/`, {}))}>رفض</button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table></div>
+          )}
+        </Card>
+      )}
+
+      {selectedCandidate && (
+        <Card title="مقابلات وعروض المرشح">
+          <h3 className="card-subtitle">المقابلات</h3>
+          {interviews.loading ? <Loading /> : (
+            <div className="table-wrap"><table className="table">
+              <thead><tr><th>الموعد</th><th>المقابِل</th><th>التقييم</th><th>الدرجة</th><th>النتيجة</th></tr></thead>
+              <tbody>
+                {(interviews.data ?? []).map((i) => (
+                  <tr key={i.id}>
+                    <td>{new Date(i.scheduled_at).toLocaleString("ar-EG")}</td><td>{i.interviewer_name || "—"}</td>
+                    <td>{i.evaluation || "—"}</td><td>{i.score ?? "—"}</td>
+                    <td>{i.result === "passed" ? "اجتاز" : i.result === "failed" ? "لم يجتز" : "لم تُقيَّم بعد"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table></div>
+          )}
+          {canCreate && (
+            <form className="form-grid" onSubmit={(e) => {
+              e.preventDefault();
+              void run(async () => {
+                await apiPost(`/hr/recruitment-candidates/${selectedCandidate}/schedule-interview/`, {
+                  scheduled_at: new Date(interviewAt).toISOString(), interviewer_name: interviewer,
+                });
+                setInterviewAt(""); setInterviewer("");
+              });
+            }}>
+              <label className="field"><span>موعد المقابلة *</span><input type="datetime-local" value={interviewAt} onChange={(e) => setInterviewAt(e.target.value)} required /></label>
+              <label className="field"><span>المقابِل</span><input value={interviewer} onChange={(e) => setInterviewer(e.target.value)} /></label>
+              <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>جدولة مقابلة</button></div>
+            </form>
+          )}
+          <h3 className="card-subtitle">العروض</h3>
+          {offers.loading ? <Loading /> : (
+            <div className="table-wrap"><table className="table">
+              <thead><tr><th>الراتب</th><th>بدء العمل</th><th>الحالة</th><th>إجراءات</th></tr></thead>
+              <tbody>
+                {(offers.data ?? []).map((o) => (
+                  <tr key={o.id}>
+                    <td>{fmtMoney(o.salary)}</td><td>{o.start_date}</td><td>{OFFER_STATUS[o.status] ?? o.status}</td>
+                    <td>
+                      {o.status === "sent" && canApprove && (
+                        <button className="btn btn-sm btn-primary" disabled={busy}
+                          onClick={() => { if (window.confirm("قبول العرض سيُنشئ ملف موظف للمرشح. متابعة؟")) void run(() => apiPost(`/hr/recruitment-offers/${o.id}/accept/`, {})); }}>
+                          قبول وتحويل لموظف
+                        </button>
+                      )}{" "}
+                      {o.status === "sent" && canCreate && (
+                        <button className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-offers/${o.id}/decline/`, {}))}>رفض المرشح</button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table></div>
+          )}
+          {canCreate && (
+            <form className="form-grid" onSubmit={(e) => {
+              e.preventDefault();
+              void run(async () => {
+                await apiPost(`/hr/recruitment-candidates/${selectedCandidate}/create-offer/`, {
+                  salary: Number(offerSalary), start_date: offerStart, branch: Number(offerBranch),
+                });
+                setOfferSalary(""); setOfferStart("");
+              });
+            }}>
+              <label className="field"><span>الراتب المعروض *</span><input type="number" step="0.01" min="0" value={offerSalary} onChange={(e) => setOfferSalary(e.target.value)} required /></label>
+              <label className="field"><span>تاريخ بدء العمل *</span><input type="date" value={offerStart} onChange={(e) => setOfferStart(e.target.value)} required /></label>
+              <label className="field"><span>الفرع *</span>
+                <select value={offerBranch} onChange={(e) => setOfferBranch(e.target.value)} required>
+                  <option value="">— اختر الفرع —</option>
+                  {(branches.data ?? []).map((b) => <option key={b.id} value={String(b.id)}>{b.name}</option>)}
+                </select></label>
+              <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إصدار عرض</button></div>
+            </form>
+          )}
+        </Card>
+      )}
+    </div>
+  );
+}

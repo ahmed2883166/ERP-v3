@@ -3,7 +3,7 @@
 import functools
 
 from django.core.exceptions import ValidationError as DjangoValidationError
-from rest_framework import status, viewsets
+from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.filters import SearchFilter
@@ -22,6 +22,7 @@ from .models import (
     AssetCount,
     AssetDepreciation,
     AssetDisposal,
+    AssetImpairmentReversal,
     AssetMovement,
     AssetPhysicalInventory,
     AssetProduction,
@@ -35,6 +36,7 @@ from .serializers import (
     AssetCountSerializer,
     AssetDepreciationSerializer,
     AssetDisposalSerializer,
+    AssetImpairmentReversalSerializer,
     AssetMovementSerializer,
     AssetPhysicalInventoryLineSerializer,
     AssetPhysicalInventorySerializer,
@@ -47,6 +49,7 @@ from .services import (
     acquire_asset_via_invoice,
     cancel_asset_movement,
     complete_asset_count,
+    create_impairment_reversal,
     complete_asset_movement,
     complete_physical_inventory,
     count_summary,
@@ -58,11 +61,13 @@ from .services import (
     dispose_component,
     movement_history,
     physical_inventory_summary,
+    post_impairment_reversal,
     record_impairment,
     record_production,
     record_revaluation,
     register_report,
     replace_component,
+    reverse_impairment_reversal,
     resolve_physical_line,
     run_monthly_depreciation,
     seed_asset_categories,
@@ -396,6 +401,80 @@ class AssetAdjustmentViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         if asset_id:
             qs = qs.filter(asset_id=asset_id)
         return qs
+
+
+class AssetImpairmentReversalViewSet(
+    CompanyScopedMixin,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.CreateModelMixin,
+    viewsets.GenericViewSet,
+):
+    """عكس اضمحلال: إنشاء مسودة بلقطة محسوبة، ثم ترحيل صريح (`post`)
+    بقيد دخل، وإلغاء صريح (`reverse`) بقيد عكسي. لا تعديل ولا حذف —
+    المسودة الخاطئة تُترك ولا تُرحَّل، والمرحّل يُلغى بقيد لا بحذف."""
+
+    queryset = AssetImpairmentReversal.objects.select_related(
+        "asset", "component", "impairment", "journal_entry", "reversal_journal"
+    )
+    serializer_class = AssetImpairmentReversalSerializer
+    permission_map = {
+        "list": READ,
+        "retrieve": READ,
+        "create": ("assets", "create"),
+        "post": ("assets", "post"),
+        "reverse": ("assets", "reverse"),
+    }
+    company_field = "asset__company"
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        asset_id = self.request.query_params.get("asset")
+        if asset_id:
+            qs = qs.filter(asset_id=asset_id)
+        return filter_by_status(qs, self.request)
+
+    @_service_error
+    def create(self, request, *args, **kwargs):
+        company = self.get_company()
+        try:
+            asset = Asset.objects.get(pk=request.data.get("asset"), company=company)
+        except (Asset.DoesNotExist, TypeError, ValueError):
+            return Response({"detail": "الأصل غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        component = None
+        component_id = request.data.get("component")
+        if component_id:
+            try:
+                component = AssetComponent.objects.get(pk=component_id, asset=asset)
+            except (AssetComponent.DoesNotExist, TypeError, ValueError):
+                return Response({"detail": "المكوّن غير موجود لهذا الأصل."}, status=status.HTTP_400_BAD_REQUEST)
+        reversal = create_impairment_reversal(
+            asset,
+            recoverable_value=request.data.get("recoverable_value"),
+            event_date=request.data.get("event_date"),
+            user=request.user,
+            component=component,
+            notes=request.data.get("notes") or "",
+        )
+        return Response(AssetImpairmentReversalSerializer(reversal).data, status=status.HTTP_201_CREATED)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        """ترحيل المسودة: إهلاك حتى التاريخ + إعادة حساب + قيد دخل."""
+        reversal = post_impairment_reversal(self.get_object(), user=request.user)
+        return Response(AssetImpairmentReversalSerializer(reversal).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """إلغاء عكس مرحّل بقيد عكسي (تاريخ الإلغاء اختياري)."""
+        reversal = reverse_impairment_reversal(
+            self.get_object(),
+            user=request.user,
+            reversal_date=request.data.get("reversal_date") or None,
+        )
+        return Response(AssetImpairmentReversalSerializer(reversal).data)
 
 
 class AssetProductionViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):

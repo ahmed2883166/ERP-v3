@@ -1183,3 +1183,641 @@ class EmployeeDisciplinary(models.Model):
 
     def __str__(self):
         return f"{self.get_action_display()} — {self.employee.full_name_ar}"
+
+
+# ---------------------------------------------------------------------------
+# فجوات HR (5–11): التوظيف، الزيادات الجماعية، تسوية نهاية الخدمة المسجلة،
+# دورات المكافآت، مهمات العمل، أفراد الأسرة/التأمين/المزايا.
+# كل حركة مالية هنا صريحة بخطوة مستقلة — لا ترحيل ولا صرف تلقائي أبدًا.
+# ---------------------------------------------------------------------------
+
+
+class RecruitmentRequest(CompanyScopedModel):
+    """طلب توظيف: مسودة ← معتمد ← مفتوح ← تم الشغل / ملغي."""
+
+    class Status(models.TextChoices):
+        DRAFT = "draft", "مسودة"
+        APPROVED = "approved", "معتمد"
+        OPEN = "open", "مفتوح للترشيح"
+        FILLED = "filled", "تم شغل الوظيفة"
+        CANCELLED = "cancelled", "ملغي"
+
+    title = models.CharField("عنوان الطلب", max_length=200)
+    position = models.ForeignKey(
+        JobPosition, null=True, blank=True, on_delete=models.PROTECT, related_name="recruitment_requests"
+    )
+    department = models.ForeignKey(
+        Department, null=True, blank=True, on_delete=models.PROTECT, related_name="recruitment_requests"
+    )
+    headcount = models.PositiveIntegerField("العدد المطلوب", default=1)
+    justification = models.TextField("المبرر", blank=True)
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="recruitment_requests_made",
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="recruitment_requests_approved",
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+        constraints = [models.CheckConstraint(condition=Q(headcount__gt=0), name="ck_hr_recruit_headcount")]
+
+    def clean(self):
+        super().clean()
+        for field in ("position", "department"):
+            value = getattr(self, field, None)
+            if value and value.company_id != self.company_id:
+                raise ValidationError({field: "يجب أن يتبع نفس الشركة."})
+        if self.headcount <= 0:
+            raise ValidationError({"headcount": "العدد المطلوب يجب أن يكون أكبر من صفر."})
+
+    def __str__(self):
+        return f"{self.title} ({self.get_status_display()})"
+
+
+class RecruitmentCandidate(models.Model):
+    """مرشح لوظيفة: تقدّم ← مقابلة ← عرض ← تم التعيين / مرفوض."""
+
+    class Status(models.TextChoices):
+        APPLIED = "applied", "تقدّم"
+        INTERVIEW = "interview", "في المقابلات"
+        OFFER = "offer", "صدر له عرض"
+        HIRED = "hired", "تم تعيينه"
+        REJECTED = "rejected", "مرفوض"
+
+    request = models.ForeignKey(RecruitmentRequest, on_delete=models.PROTECT, related_name="candidates")
+    full_name = models.CharField("الاسم", max_length=180)
+    email = models.EmailField("البريد الإلكتروني", blank=True)
+    phone = models.CharField("الهاتف", max_length=40, blank=True)
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.APPLIED)
+    notes = models.TextField("ملاحظات", blank=True)
+    employee = models.ForeignKey(
+        Employee, null=True, blank=True, on_delete=models.PROTECT, related_name="recruitment_candidates"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+
+    def __str__(self):
+        return f"{self.full_name} ({self.get_status_display()})"
+
+
+class RecruitmentInterview(models.Model):
+    """مقابلة مرشح: موعد + تقييم + نتيجة."""
+
+    class Result(models.TextChoices):
+        PENDING = "pending", "لم تُقيَّم بعد"
+        PASSED = "passed", "اجتاز"
+        FAILED = "failed", "لم يجتز"
+
+    candidate = models.ForeignKey(RecruitmentCandidate, on_delete=models.PROTECT, related_name="interviews")
+    scheduled_at = models.DateTimeField("موعد المقابلة")
+    interviewer_name = models.CharField("المقابِل", max_length=160, blank=True)
+    location = models.CharField("المكان", max_length=200, blank=True)
+    evaluation = models.TextField("التقييم", blank=True)
+    score = models.DecimalField("الدرجة (من 100)", max_digits=6, decimal_places=2, null=True, blank=True)
+    result = models.CharField("النتيجة", max_length=12, choices=Result.choices, default=Result.PENDING)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("scheduled_at",)
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(score__isnull=True) | (Q(score__gte=0) & Q(score__lte=100)),
+                name="ck_hr_interview_score",
+            )
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.score is not None and not (0 <= self.score <= 100):
+            raise ValidationError({"score": "الدرجة يجب أن تكون بين صفر و100."})
+
+
+class RecruitmentOffer(models.Model):
+    """عرض عمل لمرشح — قبوله يحوّل المرشح إلى موظف فعلي."""
+
+    class Status(models.TextChoices):
+        DRAFT = "draft", "مسودة"
+        SENT = "sent", "أُرسل للمرشح"
+        ACCEPTED = "accepted", "قبله المرشح"
+        DECLINED = "declined", "رفضه المرشح"
+
+    candidate = models.ForeignKey(RecruitmentCandidate, on_delete=models.PROTECT, related_name="offers")
+    salary = models.DecimalField("الراتب الأساسي المعروض", max_digits=18, decimal_places=4)
+    start_date = models.DateField("تاريخ بدء العمل")
+    branch = models.ForeignKey("core.Branch", on_delete=models.PROTECT, related_name="recruitment_offers")
+    contract_type = models.CharField(
+        "نوع العقد", max_length=16, choices=Employee.ContractType.choices, default=Employee.ContractType.PERMANENT
+    )
+    expires_on = models.DateField("صالح حتى", null=True, blank=True)
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
+    employee = models.ForeignKey(
+        Employee, null=True, blank=True, on_delete=models.PROTECT, related_name="recruitment_offers"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+        constraints = [models.CheckConstraint(condition=Q(salary__gte=0), name="ck_hr_offer_salary")]
+
+    def clean(self):
+        super().clean()
+        if self.salary < 0:
+            raise ValidationError({"salary": "الراتب المعروض لا يمكن أن يكون سالبًا."})
+        if self.candidate_id and self.branch_id and self.branch.company_id != self.candidate.request.company_id:
+            raise ValidationError({"branch": "الفرع يجب أن يتبع نفس الشركة."})
+        if self.expires_on and self.expires_on < self.start_date:
+            raise ValidationError({"expires_on": "انتهاء صلاحية العرض يسبق تاريخ بدء العمل."})
+
+
+class SalaryIncreaseDecision(CompanyScopedModel):
+    """قرار زيادة راتب جماعية: نسبة أو مبلغ ثابت، بنطاق ومستبعدين وشهر سريان.
+
+    مسودة ← معتمد ← مُطبَّق (مرة واحدة فقط). التطبيق يكتب سجل راتب مؤرخ
+    بسريان أول شهر السريان — فلا يظهر في مرتبات الشهور السابقة.
+    """
+
+    class IncreaseType(models.TextChoices):
+        PERCENT = "percent", "نسبة مئوية من الأساسي"
+        FIXED = "fixed", "مبلغ ثابت"
+
+    class Scope(models.TextChoices):
+        ALL = "all", "كل الموظفين"
+        DEPARTMENT = "department", "إدارة محددة"
+        LIST = "list", "قائمة موظفين"
+
+    class Status(models.TextChoices):
+        DRAFT = "draft", "مسودة"
+        APPROVED = "approved", "معتمد"
+        APPLIED = "applied", "مُطبَّق"
+        CANCELLED = "cancelled", "ملغي"
+
+    title = models.CharField("عنوان القرار", max_length=200)
+    increase_type = models.CharField("نوع الزيادة", max_length=10, choices=IncreaseType.choices)
+    value = models.DecimalField("القيمة (نسبة % أو مبلغ)", max_digits=18, decimal_places=4)
+    scope = models.CharField("النطاق", max_length=12, choices=Scope.choices, default=Scope.ALL)
+    department = models.ForeignKey(
+        Department, null=True, blank=True, on_delete=models.PROTECT, related_name="salary_increase_decisions"
+    )
+    employees = models.ManyToManyField(Employee, blank=True, related_name="salary_increase_decisions")
+    excluded_employees = models.ManyToManyField(Employee, blank=True, related_name="salary_increase_exclusions")
+    effective_year = models.PositiveIntegerField("سنة السريان")
+    effective_month = models.PositiveSmallIntegerField("شهر السريان")
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="salary_increases_approved",
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
+    applied_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="salary_increases_applied",
+    )
+    applied_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+        constraints = [
+            models.CheckConstraint(condition=Q(value__gt=0), name="ck_hr_increase_value"),
+            models.CheckConstraint(
+                condition=Q(effective_month__gte=1) & Q(effective_month__lte=12), name="ck_hr_increase_month"
+            ),
+        ]
+
+    @property
+    def effective_date(self):
+        return date(self.effective_year, self.effective_month, 1)
+
+    def clean(self):
+        super().clean()
+        if self.value <= 0:
+            raise ValidationError({"value": "قيمة الزيادة يجب أن تكون أكبر من صفر."})
+        if not (1 <= self.effective_month <= 12):
+            raise ValidationError({"effective_month": "شهر السريان يجب أن يكون بين 1 و12."})
+        if self.scope == self.Scope.DEPARTMENT and not self.department_id:
+            raise ValidationError({"department": "اختر الإدارة لنطاق «إدارة محددة»."})
+        if self.department_id and self.department.company_id != self.company_id:
+            raise ValidationError({"department": "الإدارة يجب أن تتبع نفس الشركة."})
+
+
+class SalaryIncreaseLine(models.Model):
+    """سطر تطبيق قرار زيادة: لقطة الراتب قبل/بعد لكل موظف — أثر تدقيق."""
+
+    decision = models.ForeignKey(SalaryIncreaseDecision, on_delete=models.PROTECT, related_name="lines")
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="salary_increase_lines")
+    previous_salary = models.DecimalField("الراتب قبل الزيادة", max_digits=18, decimal_places=4)
+    new_salary = models.DecimalField("الراتب بعد الزيادة", max_digits=18, decimal_places=4)
+    history = models.ForeignKey(
+        EmployeeSalaryHistory, null=True, blank=True, on_delete=models.PROTECT, related_name="increase_lines"
+    )
+
+    class Meta:
+        ordering = ("employee__code",)
+        constraints = [models.UniqueConstraint(fields=("decision", "employee"), name="uq_hr_increase_line")]
+
+
+class EndOfServiceSettlement(CompanyScopedModel):
+    """تسوية نهاية خدمة مسجلة: لقطات كاملة، ترحيل صريح، ثم صرف صريح.
+
+    الإنشاء مسودة فقط — لا ترحيل ولا صرف تلقائي أبدًا. الترحيل:
+    مدين مصروف نهاية الخدمة (الإجمالي) / دائن سلف الموظفين (خصم السلف)
+    / دائن 2200 مستحقات المرتبات (الصافي). الصرف من الخزينة خطوة لاحقة.
+    """
+
+    class Reason(models.TextChoices):
+        RESIGNATION = "resignation", "استقالة"
+        RETIREMENT = "retirement", "إحالة للمعاش"
+        TERMINATION = "termination", "إنهاء خدمة"
+        CONTRACT_END = "contract_end", "انتهاء عقد"
+
+    class Status(models.TextChoices):
+        DRAFT = "draft", "مسودة"
+        POSTED = "posted", "مرحّلة"
+        PAID = "paid", "تم الصرف"
+        REVERSED = "reversed", "معكوسة"
+
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="eos_settlements")
+    termination_date = models.DateField("تاريخ انتهاء الخدمة")
+    reason = models.CharField("سبب الانتهاء", max_length=16, choices=Reason.choices, default=Reason.RESIGNATION)
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
+    years_of_service = models.DecimalField("سنوات الخدمة", max_digits=10, decimal_places=2)
+    months_due = models.DecimalField("الأشهر المستحقة", max_digits=10, decimal_places=2)
+    salary_snapshot = models.DecimalField("الراتب الأساسي وقت التسوية", max_digits=18, decimal_places=4)
+    eos_amount = models.DecimalField("مكافأة نهاية الخدمة", max_digits=18, decimal_places=4)
+    unused_leave_days = models.DecimalField("أيام إجازة غير مستخدمة", max_digits=8, decimal_places=2, default=0)
+    unused_leave_amount = models.DecimalField("بدل الإجازات النقدي", max_digits=18, decimal_places=4, default=0)
+    loan_deduction = models.DecimalField("خصم السلف المستحقة", max_digits=18, decimal_places=4, default=0)
+    net_amount = models.DecimalField("الصافي المستحق للموظف", max_digits=18, decimal_places=4)
+    expense_account = models.ForeignKey(
+        "accounting.ChartOfAccount", null=True, blank=True, on_delete=models.PROTECT, related_name="eos_settlements"
+    )
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry", null=True, blank=True, on_delete=models.PROTECT, related_name="eos_settlement"
+    )
+    reversal_journal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="eos_settlement_reversal",
+    )
+    payment_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="eos_settlement_payment",
+    )
+    payment_reversal_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="eos_settlement_payment_reversal",
+    )
+    # لقطات لعكس الترحيل بأمانة (إعادة حالة الموظف والسلف كما كانت).
+    previous_employee_status = models.CharField(max_length=16, blank=True)
+    previous_employment_status = models.CharField(max_length=24, blank=True)
+    loan_allocation = models.JSONField("توزيع خصم السلف", default=list, blank=True)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="eos_settlements_created",
+    )
+    posted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="eos_settlements_posted"
+    )
+    posted_at = models.DateTimeField(null=True, blank=True)
+    paid_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-termination_date",)
+        constraints = [
+            models.UniqueConstraint(
+                fields=("employee",),
+                condition=~Q(status="reversed"),
+                name="uq_hr_eos_employee_active",
+            )
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.employee_id and self.employee.company_id != self.company_id:
+            raise ValidationError({"employee": "الموظف يجب أن يتبع نفس الشركة."})
+        if self.expense_account_id and self.expense_account.company_id != self.company_id:
+            raise ValidationError({"expense_account": "الحساب يجب أن يتبع نفس الشركة."})
+        if self.termination_date and self.employee_id and self.termination_date < self.employee.hire_date:
+            raise ValidationError({"termination_date": "تاريخ انتهاء الخدمة يسبق تاريخ التعيين."})
+
+
+class BonusRun(CompanyScopedModel):
+    """دورة مكافآت مربوطة بالمرتبات: مسودة ← معتمدة ← مُدرجة في دورة مرتب.
+
+    المعتمدة تُسحب تلقائيًا في أول احتساب دورة مرتبات يشمل الموظف،
+    وكل سطر يُدرج مرة واحدة فقط (قفل على الدورة عند الاحتساب،
+    وتأكيد الإدراج عند اعتماد الدورة).
+    """
+
+    class Scope(models.TextChoices):
+        ALL = "all", "كل الموظفين"
+        DEPARTMENT = "department", "إدارة محددة"
+        LIST = "list", "قائمة موظفين"
+
+    class Calculation(models.TextChoices):
+        FIXED = "fixed", "مبلغ ثابت لكل موظف"
+        PERCENT_BASIC = "percent_basic", "نسبة من الراتب الأساسي"
+
+    class Status(models.TextChoices):
+        DRAFT = "draft", "مسودة"
+        APPROVED = "approved", "معتمدة — بانتظار دورة مرتبات"
+        INCLUDED = "included", "أُدرجت في المرتبات"
+        CANCELLED = "cancelled", "ملغاة"
+
+    title = models.CharField("عنوان الدورة", max_length=200)
+    component = models.ForeignKey(PayrollComponent, on_delete=models.PROTECT, related_name="bonus_runs")
+    scope = models.CharField("النطاق", max_length=12, choices=Scope.choices, default=Scope.LIST)
+    department = models.ForeignKey(
+        Department, null=True, blank=True, on_delete=models.PROTECT, related_name="bonus_runs"
+    )
+    employees = models.ManyToManyField(Employee, blank=True, related_name="bonus_runs")
+    calculation = models.CharField(
+        "طريقة الاحتساب", max_length=14, choices=Calculation.choices, default=Calculation.FIXED
+    )
+    value = models.DecimalField("القيمة (مبلغ أو نسبة %)", max_digits=18, decimal_places=4, default=0)
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
+    payroll_cycle = models.ForeignKey(
+        PayrollCycle, null=True, blank=True, on_delete=models.PROTECT, related_name="bonus_runs"
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="bonus_runs_approved"
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+
+    def clean(self):
+        super().clean()
+        if self.component_id:
+            if self.component.company_id != self.company_id:
+                raise ValidationError({"component": "عنصر المرتب يجب أن يتبع نفس الشركة."})
+            if self.component.kind != PayrollComponent.Kind.EARNING:
+                raise ValidationError({"component": "عنصر دورة المكافآت يجب أن يكون عنصر استحقاق."})
+        if self.scope == self.Scope.DEPARTMENT and not self.department_id:
+            raise ValidationError({"department": "اختر الإدارة لنطاق «إدارة محددة»."})
+        if self.department_id and self.department.company_id != self.company_id:
+            raise ValidationError({"department": "الإدارة يجب أن تتبع نفس الشركة."})
+        if self.value < 0:
+            raise ValidationError({"value": "قيمة المكافأة لا يمكن أن تكون سالبة."})
+
+
+class BonusLine(models.Model):
+    """سطر مكافأة لموظف داخل دورة — يُدرج في المرتبات مرة واحدة فقط."""
+
+    run = models.ForeignKey(BonusRun, on_delete=models.PROTECT, related_name="lines")
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="bonus_lines")
+    amount = models.DecimalField("المبلغ", max_digits=18, decimal_places=4)
+    # قفل الاحتساب: الدورة التي سحبت السطر؛ included_at = تأكيد الاعتماد.
+    included_cycle = models.ForeignKey(
+        PayrollCycle, null=True, blank=True, on_delete=models.PROTECT, related_name="bonus_lines"
+    )
+    included_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("employee__code",)
+        constraints = [
+            models.UniqueConstraint(fields=("run", "employee"), name="uq_hr_bonus_line"),
+            models.CheckConstraint(condition=Q(amount__gt=0), name="ck_hr_bonus_line_amount"),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.amount <= 0:
+            raise ValidationError({"amount": "مبلغ المكافأة يجب أن يكون أكبر من صفر."})
+        if self.run_id and self.employee_id and self.employee.company_id != self.run.company_id:
+            raise ValidationError({"employee": "الموظف يجب أن يتبع نفس الشركة."})
+
+
+class BusinessTrip(CompanyScopedModel):
+    """مهمة عمل (سفرية): بدل يومي بعملة وسعر صرف، سلفة من الخزينة،
+    ثم تسوية الفعلي مقابل السلفة ورد/صرف الفرق — بلا فروق صامتة."""
+
+    class Status(models.TextChoices):
+        DRAFT = "draft", "مسودة"
+        ADVANCE_PAID = "advance_paid", "صُرفت السلفة"
+        SETTLED = "settled", "سُوّيت — الفرق بانتظار الرد/الصرف"
+        CLOSED = "closed", "مقفلة"
+        CANCELLED = "cancelled", "ملغاة"
+
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="business_trips")
+    destination = models.CharField("الوجهة", max_length=200)
+    purpose = models.CharField("الغرض", max_length=300, blank=True)
+    start_date = models.DateField("من")
+    end_date = models.DateField("إلى")
+    daily_allowance = models.DecimalField("البدل اليومي (بعملة المهمة)", max_digits=18, decimal_places=4)
+    currency = models.ForeignKey("core.Currency", on_delete=models.PROTECT, related_name="business_trips")
+    exchange_rate = models.DecimalField("سعر الصرف (أساسي لكل وحدة)", max_digits=18, decimal_places=6, default=1)
+    advance_amount = models.DecimalField("السلفة (بالعملة الأساسية)", max_digits=18, decimal_places=4, default=0)
+    status = models.CharField("الحالة", max_length=14, choices=Status.choices, default=Status.DRAFT)
+    payable_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="business_trips_payable",
+    )
+    expense_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="business_trips_expense",
+    )
+    advance_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="business_trip_advance",
+    )
+    settlement_journal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="business_trip_settlement",
+    )
+    difference_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="business_trip_difference",
+    )
+    actual_amount = models.DecimalField("الفعلي (بعملة المهمة)", max_digits=18, decimal_places=4, null=True, blank=True)
+    actual_amount_base = models.DecimalField(
+        "الفعلي (بالعملة الأساسية)", max_digits=18, decimal_places=4, null=True, blank=True
+    )
+    difference_amount = models.DecimalField(
+        "الفرق (فعلي − سلفة)", max_digits=18, decimal_places=4, null=True, blank=True
+    )
+    settled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="business_trips_settled"
+    )
+    settled_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-start_date",)
+        constraints = [
+            models.CheckConstraint(condition=Q(end_date__gte=models.F("start_date")), name="ck_hr_trip_dates"),
+            models.CheckConstraint(
+                condition=Q(daily_allowance__gte=0) & Q(advance_amount__gte=0) & Q(exchange_rate__gt=0),
+                name="ck_hr_trip_amounts",
+            ),
+        ]
+
+    @property
+    def days(self):
+        return (self.end_date - self.start_date).days + 1
+
+    def clean(self):
+        super().clean()
+        if self.employee_id and self.employee.company_id != self.company_id:
+            raise ValidationError({"employee": "الموظف يجب أن يتبع نفس الشركة."})
+        if self.end_date < self.start_date:
+            raise ValidationError({"end_date": "نهاية المهمة تسبق بدايتها."})
+        if self.daily_allowance < 0 or self.advance_amount < 0:
+            raise ValidationError("البدل اليومي والسلفة لا يمكن أن يكونا سالبين.")
+        if self.exchange_rate <= 0:
+            raise ValidationError({"exchange_rate": "سعر الصرف يجب أن يكون أكبر من صفر."})
+        for field in ("payable_account", "expense_account"):
+            account = getattr(self, field, None)
+            if account and account.company_id != self.company_id:
+                raise ValidationError({field: "الحساب يجب أن يتبع نفس الشركة."})
+
+
+class EmployeeFamilyMember(models.Model):
+    """فرد أسرة الموظف — الرقم القومي مشفّر عند التخزين (Fernet)."""
+
+    class Relationship(models.TextChoices):
+        SPOUSE = "spouse", "زوج/زوجة"
+        SON = "son", "ابن"
+        DAUGHTER = "daughter", "ابنة"
+        FATHER = "father", "أب"
+        MOTHER = "mother", "أم"
+        OTHER = "other", "أخرى"
+
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="family_members")
+    full_name = models.CharField("الاسم", max_length=180)
+    relationship = models.CharField("صلة القرابة", max_length=12, choices=Relationship.choices)
+    birth_date = models.DateField("تاريخ الميلاد", null=True, blank=True)
+    is_dependent = models.BooleanField("معال", default=False)
+    national_id = EncryptedCharField("الرقم القومي / الهوية", max_length=40, blank=True)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("relationship", "full_name")
+
+
+class EmployeeInsuranceEvent(models.Model):
+    """حدث تأميني على الموظف مع لقطة الأجر التأميني وقت الحدث."""
+
+    class Action(models.TextChoices):
+        ENROLL = "enroll", "اشتراك / تسجيل"
+        WAGE_CHANGE = "wage_change", "تعديل أجر تأميني"
+        SUSPEND = "suspend", "إيقاف مؤقت"
+        RESUME = "resume", "استئناف"
+        TERMINATE = "terminate", "إنهاء اشتراك"
+
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="insurance_events")
+    action = models.CharField("الإجراء", max_length=14, choices=Action.choices)
+    event_date = models.DateField("تاريخ الحدث")
+    insurance_wage_snapshot = models.DecimalField(
+        "الأجر التأميني وقت الحدث", max_digits=18, decimal_places=4, default=0
+    )
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-event_date", "-id")
+
+    def clean(self):
+        super().clean()
+        if self.insurance_wage_snapshot < 0:
+            raise ValidationError({"insurance_wage_snapshot": "الأجر التأميني لا يمكن أن يكون سالبًا."})
+
+
+class EmployeeBenefit(models.Model):
+    """ميزة للموظف (تأمين طبي/حياة/نقل...) بتكلفة شهرية وحصة موظف."""
+
+    class BenefitType(models.TextChoices):
+        MEDICAL = "medical", "تأمين طبي"
+        LIFE = "life", "تأمين حياة"
+        TRANSPORT = "transport", "بدل نقل"
+        MEAL = "meal", "بدل وجبات"
+        OTHER = "other", "أخرى"
+
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="benefits")
+    benefit_type = models.CharField("النوع", max_length=12, choices=BenefitType.choices)
+    provider = models.CharField("الشركة / المقدّم", max_length=160, blank=True)
+    monthly_cost = models.DecimalField("التكلفة الشهرية", max_digits=18, decimal_places=4, default=0)
+    employee_share = models.DecimalField("حصة الموظف الشهرية", max_digits=18, decimal_places=4, default=0)
+    start_date = models.DateField("سارية من", null=True, blank=True)
+    end_date = models.DateField("سارية حتى", null=True, blank=True)
+    is_active = models.BooleanField("نشطة", default=True)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("benefit_type",)
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(monthly_cost__gte=0) & Q(employee_share__gte=0), name="ck_hr_benefit_amounts"
+            ),
+            models.CheckConstraint(
+                condition=Q(end_date__isnull=True)
+                | Q(start_date__isnull=True)
+                | Q(end_date__gte=models.F("start_date")),
+                name="ck_hr_benefit_dates",
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.monthly_cost < 0 or self.employee_share < 0:
+            raise ValidationError("التكلفة وحصة الموظف لا يمكن أن تكونا سالبتين.")
+        if self.employee_share > self.monthly_cost:
+            raise ValidationError({"employee_share": "حصة الموظف تتجاوز التكلفة الشهرية الكاملة."})
+        if self.start_date and self.end_date and self.end_date < self.start_date:
+            raise ValidationError({"end_date": "نهاية الميزة تسبق بدايتها."})

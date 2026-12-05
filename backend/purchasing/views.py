@@ -10,6 +10,8 @@ from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import BranchScopedMixin, CompanyScopedMixin
 
 from .models import (
+    BranchPurchasePolicy,
+    GoodsReceiptNote,
     PurchaseInvoice,
     PurchaseOrder,
     PurchaseReturn,
@@ -18,6 +20,8 @@ from .models import (
     SupplierRFQ,
 )
 from .serializers import (
+    BranchPurchasePolicySerializer,
+    GoodsReceiptNoteSerializer,
     PurchaseInvoiceSerializer,
     PurchaseOrderSerializer,
     PurchaseReturnSerializer,
@@ -30,8 +34,10 @@ from .services import (
     award_rfq,
     cancel_purchase_order,
     create_supplier_payment,
+    post_goods_receipt,
     post_purchase_invoice,
     post_purchase_return,
+    reverse_goods_receipt,
     reverse_purchase_invoice,
     reverse_purchase_return,
     rfq_comparison,
@@ -407,3 +413,87 @@ class SupplierQuoteViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         quote.status = SupplierQuote.Status.DECLINED
         quote.save(update_fields=["status"])
         return Response(self.get_serializer(quote).data)
+
+
+class GoodsReceiptNoteViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    """أذونات استلام البضاعة (GRN) المرتبطة بأوامر الشراء."""
+
+    queryset = (
+        GoodsReceiptNote.objects.select_related("supplier", "branch", "purchase_order", "warehouse", "journal_entry")
+        .prefetch_related("lines__product")
+        .all()
+    )
+    serializer_class = GoodsReceiptNoteSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "supplier__name", "purchase_order__number"]
+    permission_map = {
+        "list": ("purchasing", "view"),
+        "retrieve": ("purchasing", "view"),
+        "create": ("purchasing", "create"),
+        "update": ("purchasing", "edit"),
+        "partial_update": ("purchasing", "edit"),
+        "destroy": ("purchasing", "delete"),
+        "post": ("purchasing", "post"),
+        "reverse": ("purchasing", "reverse"),
+    }
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "receipt_date")
+        order = self.request.query_params.get("purchase_order")
+        if order:
+            qs = qs.filter(purchase_order_id=order)
+        return qs
+
+    def perform_create(self, serializer):
+        company = self.get_company()
+        grn = serializer.save(company=company, created_by=self.request.user)
+        log_action(
+            user=self.request.user,
+            company=company,
+            action="create",
+            resource_type="goods_receipt",
+            object_id=grn.pk,
+            label=grn.number,
+            details={"purchase_order": grn.purchase_order.number},
+        )
+
+    def perform_destroy(self, instance):
+        if instance.status != GoodsReceiptNote.Status.DRAFT:
+            raise ValueError("لا يمكن حذف إذن استلام مرحّل — اعكسه بدلًا من ذلك.")
+        return super().perform_destroy(instance)
+
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        try:
+            post_goods_receipt(self.get_object(), user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        try:
+            reverse_goods_receipt(self.get_object(), user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
+
+
+class BranchPurchasePolicyViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """سياسات شراء الفروع: تفعيل/تعطيل + موردون مسموحون لكل فرع."""
+
+    queryset = BranchPurchasePolicy.objects.select_related("branch").prefetch_related("allowed_suppliers").all()
+    serializer_class = BranchPurchasePolicySerializer
+    permission_map = {
+        "list": ("purchasing", "view"),
+        "retrieve": ("purchasing", "view"),
+        "create": ("purchasing", "create"),
+        "update": ("purchasing", "edit"),
+        "partial_update": ("purchasing", "edit"),
+        "destroy": ("purchasing", "delete"),
+    }
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company())

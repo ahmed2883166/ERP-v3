@@ -13,6 +13,7 @@ from .models import (
     AssetCountLine,
     AssetDepreciation,
     AssetDisposal,
+    AssetImpairmentReversal,
     AssetMovement,
     AssetPhysicalInventory,
     AssetPhysicalInventoryLine,
@@ -398,6 +399,64 @@ class AssetAdjustmentSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = ["journal_entry", "journal_number", "created_at"]
+
+
+class AssetImpairmentReversalSerializer(serializers.ModelSerializer):
+    asset_code = serializers.CharField(source="asset.code", read_only=True)
+    asset_name = serializers.CharField(source="asset.name_ar", read_only=True)
+    component_code = serializers.CharField(source="component.code", read_only=True, default=None)
+    status_label = serializers.CharField(source="get_status_display", read_only=True)
+    carrying_amount_after = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    is_capped = serializers.BooleanField(read_only=True)
+    journal_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
+    reversal_journal_number = serializers.CharField(source="reversal_journal.number", read_only=True, default=None)
+
+    class Meta:
+        model = AssetImpairmentReversal
+        fields = [
+            "id",
+            "asset",
+            "asset_code",
+            "asset_name",
+            "component",
+            "component_code",
+            "impairment",
+            "status",
+            "status_label",
+            "event_date",
+            "recoverable_value",
+            "hypothetical_book_value",
+            "carrying_amount_before",
+            "reversal_amount",
+            "carrying_amount_after",
+            "is_capped",
+            "notes",
+            "journal_entry",
+            "journal_number",
+            "reversal_journal",
+            "reversal_journal_number",
+            "created_at",
+            "posted_at",
+            "reversed_at",
+        ]
+        # اللقطة والحالة والقيود من الخدمة فقط — لا تُكتب من API.
+        read_only_fields = [
+            "impairment",
+            "status",
+            "status_label",
+            "hypothetical_book_value",
+            "carrying_amount_before",
+            "reversal_amount",
+            "carrying_amount_after",
+            "is_capped",
+            "journal_entry",
+            "journal_number",
+            "reversal_journal",
+            "reversal_journal_number",
+            "created_at",
+            "posted_at",
+            "reversed_at",
+        ]
 
 
 class AssetCountLineSerializer(serializers.ModelSerializer):

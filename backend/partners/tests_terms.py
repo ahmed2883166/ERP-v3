@@ -94,6 +94,18 @@ class PaymentTermsTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(len(resp.data), 5)
 
+    def test_payment_terms_route_create_regression(self):
+        """Regression: route registration must support creating a term."""
+        resp = self.client.post(
+            f"/api/partners/payment-terms/{self.qs}",
+            {"name": "آجل 45", "days": 45, "is_default": False},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data["name"], "آجل 45")
+        self.assertEqual(resp.data["days"], 45)
+        self.assertTrue(PaymentTerm.objects.filter(company=self.company, name="آجل 45", days=45).exists())
+
     def test_customer_create_with_discount_and_term(self):
         term = PaymentTerm.objects.create(company=self.company, name="آجل 15", days=15)
         resp = self.client.post(

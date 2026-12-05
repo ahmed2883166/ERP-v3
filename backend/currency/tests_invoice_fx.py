@@ -1,0 +1,171 @@
+"""اختبارات إعادة تقييم العملة لكل فاتورة مفتوحة."""
+
+import datetime
+from decimal import Decimal
+
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from accounting.services import effective_journal_lines, get_account
+from core.services import get_or_create_currency
+from partners.services import create_customer_with_opening, create_supplier_with_opening
+from purchasing.models import PurchaseInvoice
+from retail.models import CustomerReceipt, SalesInvoice
+from treasury.models import TreasuryAccount
+
+from .models import ExchangeRate, FxInvoiceRevaluation
+from .services import (
+    invoice_revaluation_preview,
+    revaluation_preview,
+    reverse_invoice_revaluation,
+    revalue_open_invoices,
+)
+from .tests import make_company
+
+
+def gl(company, code):
+    lines = effective_journal_lines(company).filter(account__code=code)
+    return sum((l.debit - l.credit for l in lines), Decimal("0"))
+
+
+class InvoiceFxRevaluationTests(TestCase):
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.usd = get_or_create_currency("USD")
+        self.today = datetime.date.today()
+        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
+        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
+        self.cash = TreasuryAccount.objects.create(
+            company=self.company,
+            name="صندوق",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.company, "1000"),
+        )
+        ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=self.today, rate=Decimal("40"))
+        # فاتورة بيع 100$ بسعر 40 = 4000، حُصّل نصفها (2000) فيتبقى 50$.
+        self.sales = SalesInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            number="S-USD-1",
+            invoice_date=self.today,
+            payment_method=SalesInvoice.PaymentMethod.CREDIT,
+            status=SalesInvoice.Status.POSTED,
+            total=Decimal("4000"),
+            currency=self.usd,
+            exchange_rate=Decimal("40"),
+            total_fc=Decimal("100"),
+        )
+        CustomerReceipt.objects.create(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            treasury_account=self.cash,
+            number="R-1",
+            receipt_date=self.today,
+            amount=Decimal("2000"),
+        )
+        # فاتورة شراء 200$ بسعر 40 = 8000 بلا سداد.
+        self.purchase = PurchaseInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            number="P-USD-1",
+            invoice_date=self.today,
+            status=PurchaseInvoice.Status.POSTED,
+            total=Decimal("8000"),
+            currency=self.usd,
+            exchange_rate=Decimal("40"),
+            total_fc=Decimal("200"),
+        )
+        self.tomorrow = self.today + datetime.timedelta(days=1)
+        ExchangeRate.objects.create(
+            company=self.company, currency=self.usd, rate_date=self.tomorrow, rate=Decimal("50")
+        )
+
+    def test_preview_remaining_fc_and_differences(self):
+        preview = invoice_revaluation_preview(self.company, self.usd, self.tomorrow)
+        by_kind = {d["invoice_kind"]: d for d in preview["details"]}
+        # بيع: متبقٍ 50$ × 50 = 2500 مقابل دفتري 2000 → +500 ربح.
+        self.assertEqual(by_kind["SALES"]["remaining_fc"], "50.00")
+        self.assertEqual(by_kind["SALES"]["difference"], "500.00")
+        # شراء: 200$ × 50 = 10000 مقابل 8000 → +2000 زيادة التزام (خسارة).
+        self.assertEqual(by_kind["PURCHASE"]["remaining_fc"], "200.00")
+        self.assertEqual(by_kind["PURCHASE"]["difference"], "2000.00")
+        self.assertEqual(FxInvoiceRevaluation.objects.count(), 0)
+
+    def test_post_same_rate_noop_cumulative_and_reverse(self):
+        rows, _ = revalue_open_invoices(self.company, self.usd, self.tomorrow, user=self.user)
+        self.assertEqual(len(rows), 2)
+        # 1100 مدين 500، 2000 دائن 2000، 4710 دائن 500، 5710 مدين 2000.
+        self.assertEqual(gl(self.company, "1100"), Decimal("500"))
+        self.assertEqual(gl(self.company, "2000"), Decimal("-2000"))
+        self.assertEqual(gl(self.company, "4710"), Decimal("-500"))
+        self.assertEqual(gl(self.company, "5710"), Decimal("2000"))
+        sales_row = next(r for r in rows if r.invoice_kind == "SALES")
+        self.assertEqual(sales_row.cumulative_difference, Decimal("500"))
+        # إعادة التشغيل بالسعر نفسه: لا صفوف ولا قيود جديدة.
+        rows2, preview2 = revalue_open_invoices(self.company, self.usd, self.tomorrow, user=self.user)
+        self.assertEqual(rows2, [])
+        self.assertEqual(preview2["invoices_with_difference"], 0)
+        self.assertEqual(FxInvoiceRevaluation.objects.count(), 2)
+        # سعر أعلى لاحقًا: الفرق الإضافي فقط (تراكمي بلا ازدواج).
+        day3 = self.tomorrow + datetime.timedelta(days=1)
+        ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=day3, rate=Decimal("60"))
+        rows3, _ = revalue_open_invoices(self.company, self.usd, day3, user=self.user)
+        sales3 = next(r for r in rows3 if r.invoice_kind == "SALES")
+        self.assertEqual(sales3.difference, Decimal("500"))  # 50×60 − (2000+500)
+        self.assertEqual(sales3.cumulative_difference, Decimal("1000"))
+        # عكس آخر صف بيع يعيد أثره من الأرصدة الفعّالة والتراكمي.
+        reverse_invoice_revaluation(sales3.pk, user=self.user)
+        self.assertEqual(gl(self.company, "1100"), Decimal("500"))
+        preview4 = invoice_revaluation_preview(self.company, self.usd, day3)
+        sales_preview = next(d for d in preview4["details"] if d["invoice_kind"] == "SALES")
+        self.assertEqual(sales_preview["cumulative_difference"], "500.00")
+        self.assertEqual(sales_preview["difference"], "500.00")
+
+    def test_account_level_revaluation_excludes_ar_ap(self):
+        # حتى مع قيود أجنبية على 1100/2000، إعادة تقييم الحساب للخزينة
+        # فقط — الذمم لكل فاتورة، فلا ازدواج.
+        from accounting.services import post_journal
+
+        post_journal(
+            company=self.company,
+            entry_date=self.today,
+            description="ذمة دولارية",
+            currency=self.usd,
+            lines=[
+                {
+                    "account": get_account(self.company, "1100"),
+                    "debit_fc": Decimal("100"),
+                    "credit_fc": Decimal("0"),
+                },
+                {
+                    "account": get_account(self.company, "4000"),
+                    "debit_fc": Decimal("0"),
+                    "credit_fc": Decimal("100"),
+                },
+            ],
+        )
+        preview = revaluation_preview(self.company, self.usd, self.tomorrow)
+        codes = {d["account_code"] for d in preview["details"]}
+        self.assertNotIn("1100", codes)
+        self.assertNotIn("2000", codes)
+
+    def test_api_preview_post_list_reverse(self):
+        url = "/api/currency/invoice-revaluation/"
+        resp = self.client.get(url, {"currency": "USD", "date": str(self.tomorrow)})
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["invoices_with_difference"], 2)
+        resp = self.client.post(url, {"currency": "USD", "date": str(self.tomorrow)}, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data["posted"], 2)
+        resp = self.client.get("/api/currency/invoice-revaluations/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(len(resp.data), 2)
+        row_id = resp.data[0]["id"]
+        resp = self.client.post(f"/api/currency/invoice-revaluations/{row_id}/reverse/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["status"], "REVERSED")

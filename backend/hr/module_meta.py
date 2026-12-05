@@ -17,5 +17,11 @@ MODULE_META = {
         {"key": "payroll", "label_ar": "دورات المرتبات", "path": "/hr/payroll", "icon": "payroll"},
         {"key": "rules", "label_ar": "قواعد المرتبات والضرائب", "path": "/hr/rules", "icon": "rules"},
         {"key": "settlements", "label_ar": "تسويات الالتزامات", "path": "/hr/settlements", "icon": "settle"},
+        {"key": "recruitment", "label_ar": "التوظيف", "path": "/hr/recruitment", "icon": "users"},
+        {"key": "salary-increases", "label_ar": "زيادات الرواتب", "path": "/hr/salary-increases", "icon": "payroll"},
+        {"key": "end-of-service", "label_ar": "تسويات نهاية الخدمة", "path": "/hr/end-of-service", "icon": "settle"},
+        {"key": "bonus-runs", "label_ar": "دورات المكافآت", "path": "/hr/bonus-runs", "icon": "payroll"},
+        {"key": "business-trips", "label_ar": "مهمات العمل", "path": "/hr/business-trips", "icon": "truck"},
+        {"key": "annual-ledger", "label_ar": "الكشف السنوي للموظف", "path": "/hr/annual-ledger", "icon": "history"},
     ],
 }

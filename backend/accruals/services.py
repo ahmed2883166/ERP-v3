@@ -27,7 +27,14 @@ from audit.services import log_action
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
-from .models import Accrual, AccrualPayment, Amortization, Prepayment
+from .models import (
+    Accrual,
+    AccrualInstallment,
+    AccrualPayment,
+    AccrualPaymentAllocation,
+    Amortization,
+    Prepayment,
+)
 
 ZERO = Decimal("0")
 
@@ -132,6 +139,7 @@ def pay_accrual(accrual, *, treasury_account, amount, payment_date, created_by=N
         transaction=txn,
         created_by=created_by,
     )
+    _allocate_payment_to_installments(payment)
     locked.status = Accrual.Status.PAID if amount == remaining else Accrual.Status.PARTIALLY_PAID
     locked.save(update_fields=["status"])
     log_action(
@@ -459,3 +467,115 @@ def reverse_prepayment(prepayment_id, *, actor=None) -> Prepayment:
         label=prep.description,
     )
     return prep
+
+
+# ------------------------------------------------- جدولة الاستحقاق على أقساط
+def _allocate_payment_to_installments(payment):
+    """توزيع دفعة مرحّلة على الأقساط: الأقدم استحقاقًا أولًا.
+
+    بلا جدول أقساط لا شيء. المتبقي لكل قسط يُحسب من توزيعات
+    الدفعات المرحّلة فقط، فعكس دفعة يعيد فتح أقساطها تلقائيًا."""
+    remaining = payment.amount
+    installments = list(
+        AccrualInstallment.objects.filter(accrual_id=payment.accrual_id).order_by("due_date", "sequence", "id")
+    )
+    for installment in installments:
+        if remaining <= 0:
+            break
+        due = installment.remaining_balance
+        if due <= 0:
+            continue
+        take = min(due, remaining)
+        AccrualPaymentAllocation.objects.create(payment=payment, installment=installment, amount=take)
+        remaining -= take
+    return payment
+
+
+@transaction.atomic
+def set_accrual_installments(accrual, installments, *, actor=None):
+    """ضبط جدول أقساط استحقاق: [{due_date, amount}] مجموعها = الإجمالي.
+
+    - يُرفض إن كان الاستحقاق معكوسًا أو المجموع ≠ مبلغ الاستحقاق
+      أو أي قسط ≤ صفر (لا شطب/تقريب صامت).
+    - استبدال جدول قائم مسموح فقط بلا دفعات مرحّلة؛ إن وُجدت دفعات
+      مرحّلة ولا جدول بعد، يُنشأ الجدول وتُوزَّع الدفعات القائمة
+      عليه الأقدم أولًا (بترتيب تاريخ الدفع).
+    """
+    locked = Accrual.objects.select_for_update().get(pk=accrual.pk)
+    if locked.status == Accrual.Status.REVERSED:
+        raise ValidationError("لا يمكن جدولة أقساط لاستحقاق معكوس.")
+    rows = list(installments or [])
+    if not rows:
+        raise ValidationError("أدخل قسطًا واحدًا على الأقل.")
+    parsed = []
+    total = ZERO
+    for row in rows:
+        amount = _money(row.get("amount"))
+        if amount <= 0:
+            raise ValidationError("مبلغ كل قسط يجب أن يكون أكبر من صفر.")
+        due = row.get("due_date")
+        if isinstance(due, str):
+            try:
+                due = date.fromisoformat(due[:10])
+            except ValueError as exc:
+                raise ValidationError("تاريخ استحقاق قسط غير صحيح.") from exc
+        if due is None:
+            raise ValidationError("تاريخ استحقاق كل قسط مطلوب.")
+        parsed.append((due, amount))
+        total += amount
+    if total != locked.amount:
+        raise ValidationError(f"مجموع الأقساط ({total}) يجب أن يساوي مبلغ الاستحقاق ({locked.amount}) تمامًا.")
+    parsed.sort(key=lambda r: r[0])
+    has_schedule = locked.installments.exists()
+    posted_payments = list(locked.payments.filter(status=AccrualPayment.Status.POSTED).order_by("payment_date", "id"))
+    if has_schedule and posted_payments:
+        raise ValidationError(
+            "للاستحقاق جدول أقساط ودفعات مرحّلة — لا يمكن استبدال الجدول؛ اعكس الدفعات أولًا إن لزم التعديل."
+        )
+    if has_schedule:
+        locked.installments.all().delete()
+    created = [
+        AccrualInstallment.objects.create(
+            accrual=locked,
+            company=locked.company,
+            sequence=index + 1,
+            due_date=due,
+            amount=amount,
+        )
+        for index, (due, amount) in enumerate(parsed)
+    ]
+    # دفعات قائمة قبل الجدول: توزيعها الأقدم أولًا الآن.
+    for payment in posted_payments:
+        _allocate_payment_to_installments(payment)
+    log_action(
+        user=actor,
+        company=locked.company,
+        action="create",
+        resource_type="accrual_installments",
+        object_id=locked.pk,
+        label=locked.description,
+        details={"installments": len(created), "total": str(total)},
+    )
+    return created
+
+
+def accrual_installment_rows(accrual, *, today=None):
+    """صفوف الجدول للعرض: مبلغ/مدفوع/متبقٍ/حالة/متأخر لكل قسط."""
+    today = today or timezone.now().date()
+    rows = []
+    for inst in accrual.installments.all().order_by("due_date", "sequence", "id"):
+        paid = inst.paid_amount
+        remaining = inst.amount - paid
+        rows.append(
+            {
+                "id": inst.pk,
+                "sequence": inst.sequence,
+                "due_date": str(inst.due_date),
+                "amount": str(inst.amount),
+                "paid_amount": str(paid),
+                "remaining_balance": str(remaining),
+                "status": inst.status,
+                "overdue": bool(remaining > 0 and inst.due_date < today),
+            }
+        )
+    return rows

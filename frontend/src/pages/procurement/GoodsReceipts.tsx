@@ -1,0 +1,345 @@
+import { useState, type FormEvent } from "react";
+import { apiGet, apiPost, companyIdOf, fmtMoney, type PurchaseOrder } from "../../api";
+import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { statusAr, today, useDocAction } from "../commercial";
+
+// إذن استلام بضاعة (GRN) مرتبط بأمر شراء: الترحيل يستلم البضاعة في
+// المخزون مقابل حساب 2020 «بضاعة مستلمة لم تُفوتر» — بلا ذمم مورّد
+// حتى تصل الفاتورة المرتبطة بالإذن فتُقفل 2020 مقابل المورّد، ولا
+// تستلم مخزونًا ثانيةً ولا تفوتر أكثر من المستلم.
+export interface GoodsReceiptLine {
+  id: number;
+  purchase_order_line: number;
+  product: number;
+  product_name?: string;
+  received_quantity: string;
+  unit_cost: string;
+  invoiced_quantity: string;
+  uninvoiced_quantity: string;
+}
+
+export interface GoodsReceipt {
+  id: number;
+  branch: number;
+  branch_name?: string;
+  supplier: number;
+  supplier_name?: string;
+  purchase_order: number;
+  purchase_order_number?: string;
+  number?: string;
+  receipt_date: string;
+  received_by_name?: string;
+  status: string;
+  journal_number?: string | null;
+  lines: GoodsReceiptLine[];
+}
+
+type OrderWithBranch = PurchaseOrder & { branch: number };
+
+interface ReceiptDraftLine {
+  purchase_order_line: number;
+  product_name: string;
+  ordered: number;
+  already_received: number;
+  quantity: number;
+  batch_number: string;
+  expiry_date: string;
+  serial_numbers: string;
+}
+
+export default function GoodsReceiptsPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("purchasing:create");
+  const canPost = hasPerm("purchasing:post");
+  const canReverse = hasPerm("purchasing:reverse");
+  const companyId = companyIdOf(user);
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [orderId, setOrderId] = useState("");
+  const [receiptDate, setReceiptDate] = useState(today());
+  const [receiverName, setReceiverName] = useState("");
+  const [draftLines, setDraftLines] = useState<ReceiptDraftLine[]>([]);
+
+  const orders = useLoad<OrderWithBranch[]>(
+    () => apiGet<OrderWithBranch[]>(`/purchasing/orders/?company=${companyId}`),
+    [companyId],
+  );
+  const receipts = useLoad<GoodsReceipt[]>(
+    () => apiGet<GoodsReceipt[]>(`/purchasing/goods-receipts/?company=${companyId}`),
+    [companyId],
+  );
+  const reload = async () => {
+    receipts.setData(
+      await apiGet<GoodsReceipt[]>(`/purchasing/goods-receipts/?company=${companyId}`),
+    );
+    orders.setData(await apiGet<OrderWithBranch[]>(`/purchasing/orders/?company=${companyId}`));
+  };
+  const actions = useDocAction("/purchasing/goods-receipts", reload);
+
+  const pickOrder = (value: string) => {
+    setOrderId(value);
+    const order = (orders.data ?? []).find((o) => String(o.id) === value);
+    if (!order) {
+      setDraftLines([]);
+      return;
+    }
+    setDraftLines(
+      (order.lines ?? []).map((l) => ({
+        purchase_order_line: l.id ?? 0,
+        product_name: l.product_name ?? "",
+        ordered: Number(l.quantity),
+        already_received: Number(l.received_quantity ?? 0),
+        quantity: Math.max(0, Number(l.quantity) - Number(l.received_quantity ?? 0)),
+        batch_number: "",
+        expiry_date: "",
+        serial_numbers: "",
+      })),
+    );
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId) return;
+    const order = (orders.data ?? []).find((o) => String(o.id) === orderId);
+    if (!order) return setFormError("اختر أمر الشراء.");
+    const valid = draftLines.filter((l) => l.quantity > 0);
+    if (valid.length === 0)
+      return setFormError("أدخل كمية مستلمة أكبر من صفر في بند واحد على الأقل.");
+    setFormError(null);
+    setSaving(true);
+    try {
+      await apiPost<GoodsReceipt>("/purchasing/goods-receipts/", {
+        company: companyId,
+        branch: order.branch,
+        supplier: order.supplier,
+        purchase_order: order.id,
+        receipt_date: receiptDate,
+        received_by_name: receiverName,
+        lines: valid.map((l) => ({
+          purchase_order_line: l.purchase_order_line,
+          received_quantity: l.quantity,
+          batch_number: l.batch_number || undefined,
+          expiry_date: l.expiry_date || undefined,
+          serial_numbers: l.serial_numbers
+            .split(/[\s,]+/)
+            .map((s) => s.trim())
+            .filter(Boolean),
+        })),
+      });
+      setOrderId("");
+      setDraftLines([]);
+      setReceiverName("");
+      await reload();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر حفظ إذن الاستلام");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const linesSummary = (r: GoodsReceipt) =>
+    (r.lines ?? [])
+      .map(
+        (l) =>
+          `${l.product_name ?? "?"} × ${l.received_quantity}` +
+          (Number(l.invoiced_quantity) > 0 ? ` (مفوتر ${l.invoiced_quantity})` : ""),
+      )
+      .join("، ") || "—";
+
+  return (
+    <div>
+      <PageHeader
+        title="أذونات استلام البضاعة"
+        subtitle="استلام بضاعة أمر شراء قبل فاتورة المورّد — بلا ذمم حتى الفاتورة"
+      />
+      {canCreate && (
+        <Card title="إذن استلام جديد">
+          <form className="form-col" onSubmit={submit}>
+            <div className="form-grid">
+              <label className="field">
+                <span>أمر الشراء *</span>
+                <select value={orderId} onChange={(e) => pickOrder(e.target.value)} required>
+                  <option value="">— اختر أمر الشراء المعتمد —</option>
+                  {(orders.data ?? [])
+                    .filter((o) => o.status === "APPROVED" || o.status === "PARTIAL")
+                    .map((o) => (
+                      <option key={o.id} value={String(o.id)}>
+                        {o.number ?? o.id} — {o.supplier_name ?? ""}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>تاريخ الاستلام *</span>
+                <input
+                  type="date"
+                  value={receiptDate}
+                  onChange={(e) => setReceiptDate(e.target.value)}
+                  required
+                />
+              </label>
+              <label className="field">
+                <span>اسم المستلِم</span>
+                <input value={receiverName} onChange={(e) => setReceiverName(e.target.value)} />
+              </label>
+            </div>
+            {draftLines.length > 0 && (
+              <>
+                <h3 className="sub-title">الكميات المستلمة</h3>
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>المنتج</th><th>المطلوب</th><th>المستلم سابقًا</th>
+                        <th>المتبقي</th><th>المستلم الآن</th>
+                        <th>التشغيلة / الصلاحية</th><th>السيريالات</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {draftLines.map((l, i) => (
+                        <tr key={l.purchase_order_line}>
+                          <td>{l.product_name}</td>
+                          <td>{l.ordered}</td>
+                          <td>{l.already_received}</td>
+                          <td>{l.ordered - l.already_received}</td>
+                          <td>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.001"
+                              value={l.quantity}
+                              onChange={(e) => {
+                                const next = [...draftLines];
+                                next[i] = { ...l, quantity: Number(e.target.value) };
+                                setDraftLines(next);
+                              }}
+                            />
+                          </td>
+                          <td>
+                            <input
+                              placeholder="رقم التشغيلة"
+                              value={l.batch_number}
+                              onChange={(e) => {
+                                const next = [...draftLines];
+                                next[i] = { ...l, batch_number: e.target.value };
+                                setDraftLines(next);
+                              }}
+                            />
+                            <input
+                              type="date"
+                              value={l.expiry_date}
+                              onChange={(e) => {
+                                const next = [...draftLines];
+                                next[i] = { ...l, expiry_date: e.target.value };
+                                setDraftLines(next);
+                              }}
+                            />
+                          </td>
+                          <td>
+                            <input
+                              placeholder="سيريال لكل وحدة"
+                              value={l.serial_numbers}
+                              onChange={(e) => {
+                                const next = [...draftLines];
+                                next[i] = { ...l, serial_numbers: e.target.value };
+                                setDraftLines(next);
+                              }}
+                            />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+            <p className="muted small">
+              فرع الإذن ومورّده من أمر الشراء نفسه. الترحيل يدخل البضاعة
+              المخزون مقابل 2020
+              «بضاعة مستلمة لم تُفوتر» بلا ذمم مورّد.
+            </p>
+            <ErrorBox message={formError} />
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={saving}>
+                {saving ? "جارٍ الحفظ…" : "حفظ إذن الاستلام"}
+              </button>
+            </div>
+          </form>
+        </Card>
+      )}
+
+      <Card title="قائمة أذونات الاستلام">
+        <ErrorBox message={actions.error} />
+        {receipts.loading ? (
+          <Loading />
+        ) : receipts.error ? (
+          <ErrorBox message={receipts.error} />
+        ) : (receipts.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد أذونات استلام بعد.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الرقم</th><th>التاريخ</th><th>أمر الشراء</th><th>المورّد</th>
+                  <th>الفرع</th><th>المستلِم</th><th>البنود</th><th>القيمة</th>
+                  <th>الحالة</th><th>القيد</th>
+                  {(canPost || canReverse) && <th>إجراءات</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {(receipts.data ?? []).map((r) => (
+                  <tr key={r.id}>
+                    <td>{r.number ?? r.id}</td>
+                    <td>{r.receipt_date}</td>
+                    <td>{r.purchase_order_number ?? "—"}</td>
+                    <td>{r.supplier_name ?? "—"}</td>
+                    <td>{r.branch_name ?? "—"}</td>
+                    <td>{r.received_by_name || "—"}</td>
+                    <td>{linesSummary(r)}</td>
+                    <td>
+                      {fmtMoney(
+                        (r.lines ?? []).reduce(
+                          (sum, l) => sum + Number(l.received_quantity) * Number(l.unit_cost),
+                          0,
+                        ),
+                      )}
+                    </td>
+                    <td>{statusAr(r.status)}</td>
+                    <td>{r.journal_number ?? "—"}</td>
+                    {(canPost || canReverse) && (
+                      <td className="row-actions">
+                        {canPost && r.status === "DRAFT" && (
+                          <button
+                            className="btn btn-sm btn-outline-secondary"
+                            disabled={actions.busy(r.id)}
+                            onClick={() => void actions.act(r.id, "post")}
+                          >
+                            ترحيل الاستلام
+                          </button>
+                        )}
+                        {canReverse && r.status === "POSTED" && (
+                          <button
+                            className="btn btn-sm btn-outline-secondary"
+                            disabled={actions.busy(r.id)}
+                            onClick={() => void actions.act(r.id, "reverse")}
+                          >
+                            عكس
+                          </button>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

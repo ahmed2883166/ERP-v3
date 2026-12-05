@@ -67,6 +67,9 @@ const DeliveryNotesPage = lazy(() => import("./pages/DeliveryNotes"));
 const StockCountsPage = lazy(() => import("./pages/StockCounts"));
 const StockMovementsPage = lazy(() => import("./pages/StockMovements"));
 const BatchesPage = lazy(() => import("./pages/Batches"));
+const InventoryNrvPage = lazy(() => import("./pages/InventoryNrv"));
+const GoodsReceiptsPage = lazy(() => import("./pages/procurement/GoodsReceipts"));
+const BranchPurchasePoliciesPage = lazy(() => import("./pages/procurement/BranchPurchasePolicies"));
 const RFQsPage = lazy(() => import("./pages/RFQs"));
 const ContractsPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.ContractsPage })));
 const MenuItemsPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.MenuItemsPage })));
@@ -100,6 +103,12 @@ const LoansPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.Loan
 const PayrollPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.PayrollPage })));
 const RulesPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.RulesPage })));
 const SettlementsPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.SettlementsPage })));
+const RecruitmentPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.RecruitmentPage })));
+const SalaryIncreasesPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.SalaryIncreasesPage })));
+const EndOfServicePage = lazy(() => import("./pages/hr").then((m) => ({ default: m.EndOfServicePage })));
+const BonusRunsPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.BonusRunsPage })));
+const BusinessTripsPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.BusinessTripsPage })));
+const AnnualLedgerPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.AnnualLedgerPage })));
 const AssetsDepreciationPage = lazy(() => import("./pages/assets").then((m) => ({ default: m.DepreciationPage })));
 const AssetsRegisterPage = lazy(() => import("./pages/assets").then((m) => ({ default: m.RegisterPage })));
 const AssetsReportsPage = lazy(() => import("./pages/assets").then((m) => ({ default: m.ReportsPage })));
@@ -427,12 +436,15 @@ export default function App() {
                   <Route path="/retail/stock-counts" element={<StockCountsPage />} />
                   <Route path="/retail/stock-movements" element={<StockMovementsPage />} />
                   <Route path="/retail/batches" element={<BatchesPage />} />
+                  <Route path="/retail/nrv-assessments" element={<InventoryNrvPage />} />
                   <Route path="/price-lists" element={<PriceListsPage />} />
                   <Route path="/purchasing/orders" element={<PurchaseOrdersPage />} />
                   <Route path="/purchasing/invoices" element={<PurchaseInvoicesPage />} />
                   <Route path="/purchasing/returns" element={<PurchaseReturnsPage />} />
                   <Route path="/purchasing/payments" element={<SupplierPaymentsPage />} />
                   <Route path="/purchasing/rfqs" element={<RFQsPage />} />
+                  <Route path="/purchasing/goods-receipts" element={<GoodsReceiptsPage />} />
+                  <Route path="/purchasing/branch-policies" element={<BranchPurchasePoliciesPage />} />
                   <Route path="/reports/purchase-analytics" element={<PurchaseAnalyticsPage />} />
                   <Route path="/reports/income-statement" element={<IncomeStatementPage />} />
                   <Route path="/reports/balance-sheet" element={<BalanceSheetPage />} />
@@ -491,6 +503,12 @@ export default function App() {
                   <Route path="/hr/rules" element={<RulesPage />} />
                   <Route path="/hr/settlements" element={<SettlementsPage />} />
                   <Route path="/hr/loans" element={<LoansPage />} />
+                  <Route path="/hr/recruitment" element={<RecruitmentPage />} />
+                  <Route path="/hr/salary-increases" element={<SalaryIncreasesPage />} />
+                  <Route path="/hr/end-of-service" element={<EndOfServicePage />} />
+                  <Route path="/hr/bonus-runs" element={<BonusRunsPage />} />
+                  <Route path="/hr/business-trips" element={<BusinessTripsPage />} />
+                  <Route path="/hr/annual-ledger" element={<AnnualLedgerPage />} />
                   <Route path="/treasury" element={<TreasuryPage />} />
                   <Route path="/custody" element={<CustodyPage />} />
                   <Route path="/accruals" element={<AccrualsPage />} />

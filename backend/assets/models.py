@@ -295,14 +295,19 @@ class Asset(models.Model):
     def accumulated_for_unit(self, component):
         """مجمع إهلاك وحدة (مكوّن أو الجزء الأساسي) من سطور الإهلاك المرحّلة
         + انخفاضات القيمة المرحّلة (الاضمحلال يخفض القيمة الدفترية عبر
-        المجمع، مثل الإهلاك)."""
+        المجمع، مثل الإهلاك) − عكسات الاضمحلال المرحّلة (العكس مدين
+        المجمع فيعيد القيمة الدفترية). المسودة والمعكوس لا يؤثران."""
         rows = self.depreciations.filter(component=component)
         total = rows.aggregate(total=Sum("amount"))["total"] or Decimal("0")
         impair = self.adjustments.filter(
             component=component,
             kind=AssetAdjustment.Kind.IMPAIRMENT,
         ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
-        return total + impair
+        reversed_impairment = self.impairment_reversals.filter(
+            component=component,
+            status=AssetImpairmentReversal.Status.POSTED,
+        ).aggregate(total=Sum("reversal_amount"))["total"] or Decimal("0")
+        return total + impair - reversed_impairment
 
     @property
     def accumulated_depreciation(self):
@@ -702,6 +707,120 @@ class AssetAdjustment(models.Model):
 
     def __str__(self):
         return f"{self.asset.code} — {self.get_kind_display()} {self.amount}"
+
+
+class AssetImpairmentReversal(models.Model):
+    """عكس اضمحلال (انخفاض قيمة) سابق لوحدة أصل — مستند بمرحلتين.
+
+    يُنشأ مسودة بلقطة محسوبة من الخدمة: القيمة القابلة للاسترداد التي
+    أدخلها المحاسب، والقيمة الدفترية قبل العكس، والقيمة الدفترية
+    الافتراضية لو لم يحدث الاضمحلال أصلًا (التكلفة − الإهلاك الذي كان
+    سيُرحَّل حتى التاريخ)، ومبلغ العكس = الأقل من القابلة للاسترداد
+    والافتراضية ناقص القيمة قبل العكس، وبحد أقصى صافي الاضمحلال
+    القائم — فلا تتجاوز القيمة الدفترية بعد العكس قيمتها الافتراضية
+    بلا اضمحلال أبدًا (سقف IAS 36).
+
+    الترحيل (`post`) يعيد الحساب لحظتها ويرحّل القيد: مدين مجمع
+    الإهلاك / دائن إيرادات أخرى (4200) — دخل عكس الاضمحلال. والعكس
+    (`reverse`) يلغي المستند المرحّل بقيد عكسي عبر `reverse_journal`
+    فيبقى الأثران في التاريخ ولا يُحذف شيء.
+    """
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    asset = models.ForeignKey(
+        Asset,
+        on_delete=models.PROTECT,
+        verbose_name="الأصل",
+        related_name="impairment_reversals",
+    )
+    component = models.ForeignKey(
+        AssetComponent,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="المكوّن (فارغ = الجزء الأساسي)",
+        related_name="impairment_reversals",
+    )
+    # أحدث اضمحلال مرحّل للوحدة لحظة الإنشاء — رابط أثري؛ العكس يعالج
+    # صافي الاضمحلال القائم للوحدة لا قيدًا واحدًا بعينه.
+    impairment = models.ForeignKey(
+        AssetAdjustment,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="أحدث اضمحلال للوحدة",
+        related_name="impairment_reversals",
+    )
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
+    event_date = models.DateField("تاريخ العكس")
+    recoverable_value = models.DecimalField("القيمة القابلة للاسترداد", **MONEY)
+    hypothetical_book_value = models.DecimalField("القيمة الدفترية الافتراضية بلا اضمحلال", **MONEY)
+    carrying_amount_before = models.DecimalField("القيمة الدفترية قبل العكس", **MONEY)
+    reversal_amount = models.DecimalField("مبلغ عكس الاضمحلال", **MONEY)
+    notes = models.TextField("ملاحظات", blank=True)
+    journal_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد العكس (الدخل)",
+        related_name="asset_impairment_reversals",
+    )
+    reversal_journal = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد إلغاء العكس",
+        related_name="asset_impairment_reversal_undos",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+    posted_at = models.DateTimeField("تاريخ الترحيل", null=True, blank=True)
+    reversed_at = models.DateTimeField("تاريخ الإلغاء", null=True, blank=True)
+
+    class Meta:
+        verbose_name = "عكس اضمحلال أصل"
+        verbose_name_plural = "عكسات اضمحلال الأصول"
+        ordering = ["-event_date", "-id"]
+        constraints = [
+            models.CheckConstraint(condition=Q(recoverable_value__gte=0), name="ck_asset_imp_rev_recoverable_nonneg"),
+            models.CheckConstraint(
+                condition=Q(hypothetical_book_value__gte=0), name="ck_asset_imp_rev_hypothetical_nonneg"
+            ),
+            models.CheckConstraint(condition=Q(carrying_amount_before__gte=0), name="ck_asset_imp_rev_carrying_nonneg"),
+            models.CheckConstraint(condition=Q(reversal_amount__gt=0), name="ck_asset_imp_rev_amount_positive"),
+            # السقف نفسه قيدًا في القاعدة: بعد العكس لا تتجاوز القيمة
+            # الدفترية القيمة الافتراضية بلا اضمحلال.
+            models.CheckConstraint(
+                condition=Q(
+                    carrying_amount_before__lte=models.F("hypothetical_book_value") - models.F("reversal_amount")
+                ),
+                name="ck_asset_imp_rev_after_le_hypothetical",
+            ),
+        ]
+
+    def __str__(self):
+        return f"عكس اضمحلال {self.asset.code} {self.reversal_amount} ({self.get_status_display()})"
+
+    @property
+    def carrying_amount_after(self):
+        return self.carrying_amount_before + self.reversal_amount
+
+    @property
+    def is_capped(self):
+        """هل قصّ السقفُ الافتراضيُّ مبلغَ العكس دون القابلة للاسترداد؟"""
+        return self.recoverable_value > self.hypothetical_book_value
 
 
 class AssetCount(models.Model):

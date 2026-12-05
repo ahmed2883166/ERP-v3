@@ -1,0 +1,178 @@
+// إعادة تقييم عملة لكل فاتورة مفتوحة (ذمم 1100/2000) — تحل محل جزء
+// الذمم في إعادة تقييم الحساب، التي أصبحت للخزينة/البنك فقط، فلا
+// يُحسب الفرق مرتين. المنسّق يركّب هذا المكوّن في صفحة العملات.
+import { useState } from "react";
+import { apiGet, apiPost, fmtMoney } from "../../api";
+import { Card, ErrorBox } from "../../components/ui";
+
+interface Detail {
+  invoice_kind: string;
+  invoice_id: number;
+  invoice_number: string;
+  partner_name: string;
+  remaining_fc: string;
+  carrying_base: string;
+  target_base: string;
+  cumulative_difference: string;
+  difference: string;
+}
+interface Preview {
+  currency: string;
+  rate: string;
+  as_of_date: string;
+  details: Detail[];
+  total_difference: string;
+  invoices_with_difference: number;
+}
+interface Row {
+  id: number;
+  invoice_kind: string;
+  invoice_number: string;
+  as_of_date: string;
+  difference: string;
+  cumulative_difference: string;
+  journal_number: string | null;
+  status: string;
+}
+
+export function InvoiceFxRevaluationPanel({
+  currencies,
+  canManage,
+}: {
+  currencies: { code: string; name_ar: string }[];
+  canManage: boolean;
+}) {
+  const [currency, setCurrency] = useState("");
+  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [rows, setRows] = useState<Row[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    setNote(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "تعذّر التنفيذ.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const loadPreview = () =>
+    run(async () => {
+      setPreview(
+        await apiGet<Preview>(`/currency/invoice-revaluation/?currency=${currency}&date=${date}`),
+      );
+    });
+
+  const post = () =>
+    run(async () => {
+      const r = await apiPost<{ posted: number; preview: Preview }>("/currency/invoice-revaluation/", {
+        currency,
+        date,
+      });
+      setPreview(r.preview);
+      setNote(r.posted ? `رُحّلت فروق ${r.posted} فاتورة.` : "لا فرق بهذا السعر — لم يُرحَّل شيء.");
+      setRows(await apiGet<Row[]>("/currency/invoice-revaluations/"));
+    });
+
+  const loadRows = () =>
+    run(async () => setRows(await apiGet<Row[]>("/currency/invoice-revaluations/")));
+
+  const reverse = (id: number) =>
+    run(async () => {
+      await apiPost(`/currency/invoice-revaluations/${id}/reverse/`, {});
+      setNote("عُكس صف إعادة التقييم.");
+      setRows(await apiGet<Row[]>("/currency/invoice-revaluations/"));
+    });
+
+  return (
+    <Card title="إعادة تقييم عملة لكل فاتورة مفتوحة">
+      <p className="muted">
+        الذمم المدينة/الدائنة تُعاد تقييمها فاتورةً فاتورة (فرقها على 4710/5710)؛
+        إعادة تقييم الحساب أعلاه للخزينة/البنك فقط حتى لا يُحسب الفرق مرتين.
+        إعادة التشغيل بالسعر نفسه لا ترحّل شيئًا.
+      </p>
+      <div className="form-grid">
+        <label className="field">
+          <span>العملة</span>
+          <select value={currency} onChange={(e) => setCurrency(e.target.value)}>
+            <option value="">اختر عملة…</option>
+            {currencies.map((c) => (
+              <option key={c.code} value={c.code}>{c.code} — {c.name_ar}</option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span>بتاريخ</span>
+          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+        </label>
+        <div className="form-actions">
+          <button className="btn" type="button" disabled={!currency || busy} onClick={loadPreview}>معاينة</button>
+          <button className="btn btn-primary" type="button" disabled={!currency || !canManage || busy} onClick={post}>
+            ترحيل فروق الفواتير
+          </button>
+          <button className="btn" type="button" disabled={busy} onClick={loadRows}>السجل</button>
+        </div>
+      </div>
+      {error && <ErrorBox message={error} />}
+      {note && <div className="success-box">{note}</div>}
+      {preview && (
+        <>
+          <p className="muted">
+            السعر {preview.rate} في {preview.as_of_date} — {preview.invoices_with_difference} فاتورة بفرق.
+          </p>
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr><th>الفاتورة</th><th>الشريك</th><th>المتبقي أجنبي</th><th>الدفتري</th><th>المستهدف</th><th>التراكمي السابق</th><th>الفرق</th></tr>
+              </thead>
+              <tbody>
+                {preview.details.map((d) => (
+                  <tr key={`${d.invoice_kind}-${d.invoice_id}`}>
+                    <td>{d.invoice_kind === "SALES" ? "بيع" : "شراء"} {d.invoice_number}</td>
+                    <td>{d.partner_name}</td>
+                    <td>{fmtMoney(d.remaining_fc)} {preview.currency}</td>
+                    <td>{fmtMoney(d.carrying_base)}</td>
+                    <td>{fmtMoney(d.target_base)}</td>
+                    <td>{fmtMoney(d.cumulative_difference)}</td>
+                    <td>{fmtMoney(d.difference)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+      {rows.length > 0 && (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>الفاتورة</th><th>التاريخ</th><th>الفرق</th><th>التراكمي</th><th>القيد</th><th>الحالة</th><th /></tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.id}>
+                  <td>{r.invoice_kind === "SALES" ? "بيع" : "شراء"} {r.invoice_number}</td>
+                  <td>{r.as_of_date}</td><td>{fmtMoney(r.difference)}</td>
+                  <td>{fmtMoney(r.cumulative_difference)}</td><td>{r.journal_number ?? "—"}</td>
+                  <td>{r.status === "POSTED" ? "مرحّلة" : "معكوسة"}</td>
+                  <td>
+                    {r.status === "POSTED" && (
+                      <button className="btn btn-ghost" type="button" disabled={!canManage || busy} onClick={() => reverse(r.id)}>
+                        عكس
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
+  );
+}

@@ -144,6 +144,10 @@ export default function PurchaseOrdersPage() {
               priceLabel="تكلفة الوحدة"
               saleMode={false}
             />
+            <p className="muted small">
+              سياسة شراء الفرع (إن وُجدت) قد ترفض إنشاء الأمر: شراء معطّل في
+              الفرع أو مورّد خارج المسموحين — وتظهر رسالة الرفض هنا.
+            </p>
             <ErrorBox message={formError} />
             <div className="form-actions">
               <button className="btn btn-primary" type="submit" disabled={saving}>

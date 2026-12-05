@@ -25,9 +25,9 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
 from django.db.models import Sum
-from django.utils import dateparse
+from django.utils import dateparse, timezone
 
-from accounting.services import get_account, get_or_create_account, post_journal
+from accounting.services import get_account, get_or_create_account, post_journal, reverse_journal
 from audit.services import log_action
 from core.services import next_number
 from treasury.models import TreasuryAccount, TreasuryTransaction
@@ -41,6 +41,7 @@ from .models import (
     AssetCountLine,
     AssetDepreciation,
     AssetDisposal,
+    AssetImpairmentReversal,
     AssetMovement,
     AssetPhysicalInventory,
     AssetPhysicalInventoryLine,
@@ -1292,6 +1293,325 @@ def _revaluation_surplus(asset: Asset, component) -> Decimal:
 def _is_revaluation_up(adjustment: AssetAdjustment) -> bool:
     """هل كان تعديل إعادة التقييم زيادة؟ (يُستدل من القيد: دائن 3210)."""
     return adjustment.journal_entry.lines.filter(account__code=ACCT_REVALUATION_SURPLUS, credit__gt=0).exists()
+
+
+# ------------------------------------------------------- عكس الاضمحلال
+def _money_or_raise(value, field_name) -> Decimal:
+    try:
+        return _q(value)
+    except Exception:
+        raise ValueError(f"أدخل {field_name} صحيحًا.") from None
+
+
+def _unit_params(asset: Asset, component):
+    """(التكلفة، التخريدية، العمر بالشهور، بداية الإهلاك) لوحدة."""
+    if component is None:
+        return asset.base_cost, asset.salvage_value, asset.useful_life_months, asset.depreciation_start_date
+    return (
+        component.original_cost,
+        component.salvage_value,
+        component.useful_life_months,
+        component.depreciation_start_date or asset.depreciation_start_date,
+    )
+
+
+def _net_impairment_outstanding(asset: Asset, component) -> Decimal:
+    """صافي الاضمحلال القائم للوحدة = الاضمحلالات − عكساتها المرحّلة."""
+    impaired = (
+        asset.adjustments.filter(
+            component=component,
+            kind=AssetAdjustment.Kind.IMPAIRMENT,
+        ).aggregate(total=Sum("amount"))["total"]
+        or ZERO
+    )
+    reversed_amount = (
+        asset.impairment_reversals.filter(
+            component=component,
+            status=AssetImpairmentReversal.Status.POSTED,
+        ).aggregate(total=Sum("reversal_amount"))["total"]
+        or ZERO
+    )
+    return _q(Decimal(str(impaired)) - Decimal(str(reversed_amount)))
+
+
+def _hypothetical_book_value(asset: Asset, component, as_of) -> Decimal:
+    """القيمة الدفترية الافتراضية لو لم يحدث اضمحلال أصلًا حتى التاريخ.
+
+    التكلفة − الإهلاك الذي كان سيُرحَّل من بداية الإهلاك حتى `as_of`
+    بطريقة الأصل نفسها (قسط ثابت بتناسب الأيام، متناقص على قيمة
+    دفترية لم يمسّها الاضمحلال، وحدات إنتاج من الإنتاج الفعلي)،
+    بسقف القيمة القابلة للإهلاك. هذا هو سقف العكس: القيمة بعد العكس
+    لا تتجاوزه أبدًا مهما علت القيمة القابلة للاسترداد.
+    """
+    cost, salvage, life, start = _unit_params(asset, component)
+    cost, salvage = Decimal(str(cost)), Decimal(str(salvage))
+    if as_of < start:
+        return _q(cost)
+    method = asset.depreciation_method
+    if method == Asset.Method.UNITS_OF_PRODUCTION:
+        per_unit = _per_unit_rate(cost, salvage, _unit_total_units(asset, component))
+    elif method == Asset.Method.DECLINING_BALANCE:
+        rate = Decimal(str(asset.declining_rate or "0")) / Decimal("100")
+        if rate <= 0:
+            raise ValueError("معدل الإهلاك المتناقص يجب أن يكون أكبر من صفر.")
+    else:
+        monthly = monthly_amount(cost, salvage, life)
+    total = ZERO
+    book_value = cost
+    cursor = start
+    while cursor <= as_of:
+        days_in_month = calendar.monthrange(cursor.year, cursor.month)[1]
+        month_end = date(cursor.year, cursor.month, days_in_month)
+        seg_end = min(month_end, as_of)
+        days = (seg_end - cursor).days + 1
+        if method == Asset.Method.UNITS_OF_PRODUCTION:
+            units = (
+                AssetProduction.objects.filter(
+                    asset=asset,
+                    component=component,
+                    production_date__gte=cursor,
+                    production_date__lte=seg_end,
+                ).aggregate(total=Sum("units"))["total"]
+                or ZERO
+            )
+            charge = per_unit * Decimal(str(units))
+        elif method == Asset.Method.DECLINING_BALANCE:
+            charge = book_value * rate / Decimal(life) * Decimal(days) / Decimal(days_in_month)
+            book_value -= charge
+        else:
+            charge = monthly * Decimal(days) / Decimal(days_in_month)
+        total += charge
+        cursor = seg_end + timedelta(days=1)
+    hypothetical_depreciation = min(_q(total), max(ZERO, cost - salvage))
+    return _q(cost - hypothetical_depreciation)
+
+
+def _validate_impairment_reversal_unit(asset: Asset, component, event_date):
+    if asset.status != Asset.Status.ACTIVE or not asset.is_acquired:
+        raise ValueError("الأصل غير نشط أو لم يُقتنَ بعد.")
+    if component is not None:
+        if component.asset_id != asset.pk:
+            raise ValueError("المكوّن لا يتبع هذا الأصل.")
+        if component.status != AssetComponent.Status.ACTIVE:
+            raise ValueError("المكوّن غير نشط.")
+    if asset.adjustments.filter(component=component, kind=AssetAdjustment.Kind.REVALUATION).exists():
+        # أصل معاد تقييمه: عكس اضمحلاله يُعالج عبر احتياطي إعادة
+        # التقييم لا دخلًا — خارج نطاق هذا المستند، ولا يُرحَّل خطأً.
+        raise ValueError("هذه الوحدة أُعيد تقييمها؛ عكس اضمحلالها يُعالج عبر إعادة التقييم لا من هنا.")
+    latest_impairment = (
+        asset.adjustments.filter(component=component, kind=AssetAdjustment.Kind.IMPAIRMENT)
+        .order_by("-event_date", "-id")
+        .first()
+    )
+    if latest_impairment is None or _net_impairment_outstanding(asset, component) <= 0:
+        raise ValueError("لا يوجد اضمحلال قائم لهذه الوحدة لعكسه.")
+    if event_date < latest_impairment.event_date:
+        raise ValueError("تاريخ عكس الاضمحلال يسبق تاريخ الاضمحلال نفسه.")
+    _check_no_later_depreciation(asset, component, event_date)
+    if asset.adjustments.filter(component=component, event_date__gt=event_date).exists():
+        raise ValueError("توجد تعديلات قيمة بتاريخ لاحق؛ لا يمكن عكس الاضمحلال بتاريخ أسبق.")
+    if asset.impairment_reversals.filter(
+        component=component,
+        status=AssetImpairmentReversal.Status.POSTED,
+        event_date__gt=event_date,
+    ).exists():
+        raise ValueError("يوجد عكس اضمحلال مرحّل بتاريخ لاحق؛ لا يمكن العكس بتاريخ أسبق.")
+    return latest_impairment
+
+
+def _impairment_reversal_snapshot(asset, component, recoverable_value, event_date, *, depreciation_due=ZERO):
+    """لقطة الحساب: قبل العكس، الافتراضية، ومبلغ العكس المسقوف.
+
+    مبلغ العكس = الأقل من (القابلة للاسترداد، الافتراضية بلا اضمحلال)
+    − القيمة قبل العكس، وبحد أقصى صافي الاضمحلال القائم.
+    `depreciation_due` قسط مستحق حتى التاريخ لم يُرحَّل بعد (معاينة
+    المسودة) — يُخصم من القيمة قبل العكس حتى تطابق المعاينة الترحيل.
+    """
+    cost, _salvage, _life, _start = _unit_params(asset, component)
+    carrying_before = _q(Decimal(str(cost)) - asset.accumulated_for_unit(component) - Decimal(str(depreciation_due)))
+    hypothetical = _hypothetical_book_value(asset, component, event_date)
+    target = min(recoverable_value, hypothetical)
+    amount = _q(min(target - carrying_before, _net_impairment_outstanding(asset, component)))
+    if amount <= 0:
+        raise ValueError(
+            f"لا عكس مستحقًا: القيمة الدفترية قبل العكس ({carrying_before}) لا تقل عن "
+            f"الأقل من القابلة للاسترداد ({recoverable_value}) والافتراضية بلا اضمحلال ({hypothetical})."
+        )
+    return {
+        "carrying_amount_before": carrying_before,
+        "hypothetical_book_value": hypothetical,
+        "reversal_amount": amount,
+    }
+
+
+@transaction.atomic
+def create_impairment_reversal(
+    asset: Asset, recoverable_value, event_date, user=None, component=None, notes=""
+) -> AssetImpairmentReversal:
+    """إنشاء مسودة عكس اضمحلال بلقطة محسوبة — بلا قيد حتى الترحيل.
+
+    المعاينة تخصم قسط الإهلاك المستحق حتى تاريخ العكس (غير المرحّل
+    بعد) من القيمة قبل العكس، لأن الترحيل يرحّل ذلك القسط أولًا؛
+    فتطابق أرقام المسودة أرقام الترحيل ما لم تتغير الحركات بينهما.
+    """
+    asset = Asset.objects.select_for_update().get(pk=asset.pk)
+    recoverable_value = _money_or_raise(recoverable_value, "القيمة القابلة للاسترداد")
+    if recoverable_value < 0:
+        raise ValueError("القيمة القابلة للاسترداد لا يمكن أن تكون سالبة.")
+    event_date = _as_date(event_date, "تاريخ عكس الاضمحلال")
+    latest_impairment = _validate_impairment_reversal_unit(asset, component, event_date)
+    snapshot = _impairment_reversal_snapshot(
+        asset,
+        component,
+        recoverable_value,
+        event_date,
+        depreciation_due=_unit_due(asset, component, event_date),
+    )
+    return AssetImpairmentReversal.objects.create(
+        asset=asset,
+        component=component,
+        impairment=latest_impairment,
+        event_date=event_date,
+        recoverable_value=recoverable_value,
+        notes=notes or "",
+        created_by=user,
+        **snapshot,
+    )
+
+
+@transaction.atomic
+def post_impairment_reversal(reversal: AssetImpairmentReversal, user=None) -> AssetImpairmentReversal:
+    """ترحيل عكس الاضمحلال: قسط الإهلاك حتى التاريخ أولًا (كما في
+    الاستبعاد)، ثم إعادة حساب اللقطة، ثم قيد الدخل: مدين مجمع
+    الإهلاك / دائن إيرادات أخرى (4200). إعادة الحساب لحظة الترحيل
+    تعني أن مسودة قديمة لا تستطيع تجاوز السقف الافتراضي أبدًا."""
+    reversal = (
+        AssetImpairmentReversal.objects.select_for_update(of=("self",))
+        .select_related("asset", "component")
+        .get(pk=reversal.pk)
+    )
+    if reversal.status != AssetImpairmentReversal.Status.DRAFT:
+        raise ValueError("عكس الاضمحلال ليس مسودة — لا يُرحَّل مرتين.")
+    asset = Asset.objects.select_for_update().get(pk=reversal.asset_id)
+    component = reversal.component
+    if component is not None:
+        component = AssetComponent.objects.select_for_update().get(pk=component.pk)
+    _validate_impairment_reversal_unit(asset, component, reversal.event_date)
+    due = _unit_due(asset, component, reversal.event_date)
+    if due > 0:
+        _post_depreciation(
+            asset,
+            [(component, due, reversal.event_date)],
+            reversal.event_date,
+            f"إهلاك جزئي حتى {reversal.event_date} — {asset.name_ar} (قبل عكس الاضمحلال)",
+            user,
+            is_partial=True,
+        )
+    snapshot = _impairment_reversal_snapshot(
+        asset, component, Decimal(str(reversal.recoverable_value)), reversal.event_date
+    )
+    amount = snapshot["reversal_amount"]
+    entry = post_journal(
+        company=asset.company,
+        entry_date=reversal.event_date,
+        description=f"عكس اضمحلال الأصل {asset.name_ar}",
+        lines=[
+            {"account": asset.accumulated_depreciation_account, "debit": amount, "credit": ZERO},
+            {
+                "account": get_or_create_account(asset.company, ACCT_OTHER_REVENUE),
+                "debit": ZERO,
+                "credit": amount,
+            },
+        ],
+        source_type="asset_impairment_reversal",
+        source_id=str(reversal.pk),
+        created_by=user,
+    )
+    reversal.carrying_amount_before = snapshot["carrying_amount_before"]
+    reversal.hypothetical_book_value = snapshot["hypothetical_book_value"]
+    reversal.reversal_amount = amount
+    reversal.status = AssetImpairmentReversal.Status.POSTED
+    reversal.journal_entry = entry
+    reversal.posted_at = timezone.now()
+    reversal.save(
+        update_fields=[
+            "carrying_amount_before",
+            "hypothetical_book_value",
+            "reversal_amount",
+            "status",
+            "journal_entry",
+            "posted_at",
+        ]
+    )
+    log_action(
+        user=user,
+        company=asset.company,
+        action="post",
+        resource_type="asset",
+        object_id=asset.pk,
+        label=f"{asset.code} — {asset.name_ar} (عكس اضمحلال)",
+        details={
+            "impairment_reversal": reversal.pk,
+            "amount": str(amount),
+            "recoverable_value": str(reversal.recoverable_value),
+            "hypothetical_book_value": str(snapshot["hypothetical_book_value"]),
+            "capped": reversal.is_capped,
+        },
+    )
+    return reversal
+
+
+@transaction.atomic
+def reverse_impairment_reversal(
+    reversal: AssetImpairmentReversal, user=None, reversal_date=None
+) -> AssetImpairmentReversal:
+    """إلغاء عكس اضمحلال مرحّل بقيد عكسي (`reverse_journal`) — يبقى
+    القيدان في التاريخ وتعود القيمة الدفترية لما قبل العكس.
+
+    مرفوض بعد أي إهلاك/تعديل/عكس أحدث للوحدة: تلك الحركات بُنيت على
+    القيمة المستعادة، فإلغاء العكس تحتها يفسدها — تُعكس هي أولًا.
+    """
+    reversal = (
+        AssetImpairmentReversal.objects.select_for_update(of=("self",))
+        .select_related("asset", "component", "journal_entry")
+        .get(pk=reversal.pk)
+    )
+    if reversal.status != AssetImpairmentReversal.Status.POSTED:
+        raise ValueError("عكس الاضمحلال غير مرحّل — لا شيء لإلغائه.")
+    if reversal.journal_entry is None or reversal.journal_entry.status != "POSTED":
+        raise ValueError("قيد عكس الاضمحلال ليس مرحّلًا؛ راجع المستندات.")
+    asset = Asset.objects.select_for_update().get(pk=reversal.asset_id)
+    if asset.status != Asset.Status.ACTIVE:
+        raise ValueError("الأصل مستبعد — لا يمكن إلغاء عكس اضمحلاله.")
+    component = reversal.component
+    if AssetDepreciation.objects.filter(asset=asset, component=component, period_date__gt=reversal.event_date).exists():
+        raise ValueError("رُحّل إهلاك بعد عكس الاضمحلال؛ لا يمكن إلغاؤه الآن.")
+    if asset.adjustments.filter(component=component, event_date__gt=reversal.event_date).exists():
+        raise ValueError("سُجّلت تعديلات قيمة بعد عكس الاضمحلال؛ لا يمكن إلغاؤه الآن.")
+    if asset.impairment_reversals.filter(
+        component=component,
+        status=AssetImpairmentReversal.Status.POSTED,
+        id__gt=reversal.pk,
+    ).exists():
+        raise ValueError("يوجد عكس اضمحلال أحدث مرحّل — ألغه أولًا.")
+    reversal_date = _as_date(reversal_date, "تاريخ الإلغاء") if reversal_date else timezone.localdate()
+    if reversal_date < reversal.event_date:
+        raise ValueError("تاريخ إلغاء العكس يسبق تاريخ العكس نفسه.")
+    entry = reverse_journal(reversal.journal_entry, created_by=user, entry_date=reversal_date)
+    reversal.status = AssetImpairmentReversal.Status.REVERSED
+    reversal.reversal_journal = entry
+    reversal.reversed_at = timezone.now()
+    reversal.save(update_fields=["status", "reversal_journal", "reversed_at"])
+    log_action(
+        user=user,
+        company=asset.company,
+        action="reverse",
+        resource_type="asset",
+        object_id=asset.pk,
+        label=f"{asset.code} — {asset.name_ar} (إلغاء عكس اضمحلال)",
+        details={"impairment_reversal": reversal.pk, "amount": str(reversal.reversal_amount)},
+    )
+    return reversal
 
 
 # ------------------------------------------------------- الجرد الفعلي

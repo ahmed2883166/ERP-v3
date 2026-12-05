@@ -73,6 +73,7 @@ interface EmpForm {
   contract_type: string;
   email: string;
   phone: string;
+  device_code: string;
 }
 
 const EMPTY_FORM: EmpForm = {
@@ -93,6 +94,7 @@ const EMPTY_FORM: EmpForm = {
   contract_type: "permanent",
   email: "",
   phone: "",
+  device_code: "",
 };
 
 export default function EmployeesPage() {
@@ -250,6 +252,7 @@ export default function EmployeesPage() {
       contract_type: emp.contract_type ?? "permanent",
       email: emp.email ?? "",
       phone: emp.phone ?? "",
+      device_code: emp.device_code ?? "",
     });
     setFormError(null);
   };
@@ -279,6 +282,7 @@ export default function EmployeesPage() {
         contract_type: form.contract_type,
         email: form.email || "",
         phone: form.phone || "",
+        device_code: form.device_code || "",
       };
       if (editing) {
         await hrApi.employees.update(editing.id, body);
@@ -536,6 +540,10 @@ export default function EmployeesPage() {
             <label className="field">
               <span>الهاتف</span>
               <input value={form.phone} onChange={(e) => setF("phone", e.target.value)} />
+            </label>
+            <label className="field">
+              <span>كود جهاز البصمة (اختياري)</span>
+              <input value={form.device_code} onChange={(e) => setF("device_code", e.target.value)} />
             </label>
             <label className="field">
               <span>الأجر التأميني</span>

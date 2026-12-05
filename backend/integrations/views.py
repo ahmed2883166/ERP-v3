@@ -1,0 +1,292 @@
+"""واجهات جاهزية الربط — كلها اختيارية ولا تمس مسار الفوترة/الحضور."""
+
+from rest_framework import status, viewsets
+from rest_framework.decorators import action
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from core.permissions import CompanyScopedMixin, company_from_request
+
+from .models import EInvoiceRecord, EInvoiceSubmission, RawPunch, ZakatReturn
+from .serializers import (
+    AttendanceSettingsSerializer,
+    EInvoiceRecordSerializer,
+    EInvoiceSubmissionSerializer,
+    IntegrationSettingsSerializer,
+    RawPunchSerializer,
+    ZakatReturnSerializer,
+)
+from .services import (
+    IntegrationUnavailable,
+    approve_zakat,
+    commit_punches,
+    compute_zakat,
+    get_attendance_settings,
+    get_settings,
+    parse_punch_rows,
+    pay_zakat,
+    payload_preview,
+    preview_punches,
+    process_submission,
+    queue_submission,
+    zakat_components_from_books,
+)
+
+TAX_READ = ("tax", "view")
+TAX_MANAGE = ("tax", "manage")
+HR_READ = ("hr", "view")
+HR_EDIT = ("hr", "edit")
+
+
+def _company_or_400(request):
+    company = company_from_request(request)
+    if company is None:
+        return None, Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+    return company, None
+
+
+class IntegrationSettingsView(APIView):
+    permission_map = {"get": TAX_READ, "patch": TAX_MANAGE}
+
+    def get(self, request):
+        company, error = _company_or_400(request)
+        if error:
+            return error
+        return Response(IntegrationSettingsSerializer(get_settings(company)).data)
+
+    def patch(self, request):
+        company, error = _company_or_400(request)
+        if error:
+            return error
+        serializer = IntegrationSettingsSerializer(get_settings(company), data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
+
+
+class EInvoiceRecordViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = EInvoiceRecord.objects.select_related("sales_invoice").all()
+    serializer_class = EInvoiceRecordSerializer
+    permission_map = {
+        "list": TAX_READ,
+        "retrieve": TAX_READ,
+        "preview": TAX_READ,
+        "queue": TAX_MANAGE,
+        "submissions": TAX_READ,
+    }
+
+    def _invoice(self, request):
+        from retail.models import SalesInvoice
+
+        company, error = _company_or_400(request)
+        if error:
+            return None, error
+        invoice = SalesInvoice.objects.filter(company=company, pk=request.data.get("sales_invoice")).first()
+        if invoice is None:
+            return None, Response({"detail": "الفاتورة غير موجودة."}, status=status.HTTP_404_NOT_FOUND)
+        return invoice, None
+
+    @action(detail=False, methods=["post"])
+    def preview(self, request):
+        """معاينة/تصدير الحمولة الرسمية — تعمل والربط معطّل."""
+        invoice, error = self._invoice(request)
+        if error:
+            return error
+        record, payload = payload_preview(invoice, authority=request.data.get("authority") or None)
+        return Response(
+            {
+                "record": EInvoiceRecordSerializer(record).data,
+                "payload": payload,
+                "qr_payload": record.qr_payload,
+            }
+        )
+
+    @action(detail=False, methods=["post"])
+    def queue(self, request):
+        invoice, error = self._invoice(request)
+        if error:
+            return error
+        try:
+            submission = queue_submission(invoice)
+        except IntegrationUnavailable as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(EInvoiceSubmissionSerializer(submission).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["get"])
+    def submissions(self, request, pk=None):
+        record = self.get_object()
+        return Response(EInvoiceSubmissionSerializer(record.submissions.all(), many=True).data)
+
+
+class EInvoiceSubmissionViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = EInvoiceSubmission.objects.select_related("record").all()
+    serializer_class = EInvoiceSubmissionSerializer
+    company_field = "record__company"
+    permission_map = {"list": TAX_READ, "retrieve": TAX_READ, "process": TAX_MANAGE}
+
+    @action(detail=True, methods=["post"])
+    def process(self, request, pk=None):
+        submission = process_submission(self.get_object())
+        return Response(EInvoiceSubmissionSerializer(submission).data)
+
+
+class ZakatReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = ZakatReturn.objects.all()
+    serializer_class = ZakatReturnSerializer
+    permission_map = {
+        "list": TAX_READ,
+        "retrieve": TAX_READ,
+        "create": TAX_MANAGE,
+        "update": TAX_MANAGE,
+        "partial_update": TAX_MANAGE,
+        "destroy": TAX_MANAGE,
+        "approve": TAX_MANAGE,
+        "pay": TAX_MANAGE,
+        "report": TAX_READ,
+        "from_books": TAX_READ,
+    }
+
+    def perform_create(self, serializer):
+        obj = serializer.save(company=self.get_company(), created_by=self.request.user)
+        compute_zakat(obj)
+        obj.save(update_fields=["base", "amount"])
+
+    def perform_update(self, serializer):
+        if serializer.instance.status != ZakatReturn.Status.DRAFT:
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError("لا يمكن تعديل إقرار معتمد أو مسدد.")
+        obj = serializer.save()
+        compute_zakat(obj)
+        obj.save(update_fields=["base", "amount"])
+
+    @action(detail=True, methods=["post"])
+    def approve(self, request, pk=None):
+        try:
+            obj = approve_zakat(self.get_object(), user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(ZakatReturnSerializer(obj).data)
+
+    @action(detail=True, methods=["post"])
+    def pay(self, request, pk=None):
+        from treasury.models import TreasuryAccount
+
+        obj = self.get_object()
+        treasury = TreasuryAccount.objects.filter(company=obj.company, pk=request.data.get("treasury_account")).first()
+        if treasury is None:
+            return Response({"detail": "اختر حساب خزينة صالحًا."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            obj = pay_zakat(obj, treasury, user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(ZakatReturnSerializer(obj).data)
+
+    @action(detail=True, methods=["get"])
+    def report(self, request, pk=None):
+        obj = self.get_object()
+        return Response(
+            {
+                "company": obj.company.name,
+                "period_start": obj.period_start,
+                "period_end": obj.period_end,
+                "components": {
+                    "equity": str(obj.equity),
+                    "long_term_liabilities": str(obj.long_term_liabilities),
+                    "provisions": str(obj.provisions),
+                    "fixed_assets": str(obj.fixed_assets),
+                    "long_term_investments": str(obj.long_term_investments),
+                    "adjustments": str(obj.adjustments),
+                },
+                "base": str(obj.base),
+                "rate": str(obj.rate),
+                "amount": str(obj.amount),
+                "status": obj.status,
+            }
+        )
+
+    @action(detail=False, methods=["get"], url_path="from-books")
+    def from_books(self, request):
+        import datetime
+
+        company, error = _company_or_400(request)
+        if error:
+            return error
+        try:
+            as_of = datetime.date.fromisoformat(request.query_params.get("as_of", ""))
+        except ValueError:
+            return Response({"detail": "as_of بصيغة YYYY-MM-DD."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({k: str(v) for k, v in zakat_components_from_books(company, as_of).items()})
+
+
+class AttendanceSettingsView(APIView):
+    permission_map = {"get": HR_READ, "patch": HR_EDIT}
+
+    def get(self, request):
+        company, error = _company_or_400(request)
+        if error:
+            return error
+        return Response(AttendanceSettingsSerializer(get_attendance_settings(company)).data)
+
+    def patch(self, request):
+        company, error = _company_or_400(request)
+        if error:
+            return error
+        serializer = AttendanceSettingsSerializer(get_attendance_settings(company), data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
+
+
+class RawPunchViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = RawPunch.objects.select_related("employee").all()
+    serializer_class = RawPunchSerializer
+    permission_map = {
+        "list": HR_READ,
+        "retrieve": HR_READ,
+        "preview": HR_EDIT,
+        "commit": HR_EDIT,
+        "device_push": HR_EDIT,
+        "unmatched": HR_READ,
+    }
+
+    def _rows(self, request):
+        return parse_punch_rows(
+            rows=request.data.get("rows"),
+            csv_text=request.data.get("csv_text", ""),
+            xlsx_base64=request.data.get("xlsx_base64", ""),
+        )
+
+    @action(detail=False, methods=["post"])
+    def preview(self, request):
+        company, error = _company_or_400(request)
+        if error:
+            return error
+        result = preview_punches(company, self._rows(request))
+        result.pop("_parsed", None)
+        return Response(result)
+
+    @action(detail=False, methods=["post"])
+    def commit(self, request):
+        company, error = _company_or_400(request)
+        if error:
+            return error
+        return Response(commit_punches(company, self._rows(request), user=request.user))
+
+    @action(detail=False, methods=["post"], url_path="device-push")
+    def device_push(self, request):
+        """شكل واجهة جاهز لدفع جهاز بصمة مستقبلي (نفس مسار الاستيراد)."""
+        company, error = _company_or_400(request)
+        if error:
+            return error
+        return Response(commit_punches(company, self._rows(request), source=RawPunch.Source.DEVICE, user=request.user))
+
+    @action(detail=False, methods=["get"])
+    def unmatched(self, request):
+        company, error = _company_or_400(request)
+        if error:
+            return error
+        codes = sorted(
+            set(RawPunch.objects.filter(company=company, employee__isnull=True).values_list("device_code", flat=True))
+        )
+        return Response({"unmatched_codes": codes})

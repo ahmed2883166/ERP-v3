@@ -544,3 +544,70 @@ class WarehouseApiTests(TestCase):
         self.assertEqual(resp.data["full_path"], "A / Z1 / S1")
         resp = self.client.get(f"/api/warehouses/locations/?company={self.company.pk}&warehouse={wh.pk}&parent=null")
         self.assertEqual(len(resp.data), 1)
+
+
+class WarehouseTransferTrackingScenarioTests(TestCase):
+    """تحويل بين فرعين بتشغيلات وسيريالات — لا تحويل عادي فقط."""
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ", is_main=False)
+        self.wh_a = Warehouse.objects.create(
+            company=self.company, branch=self.branch, code="A", name="أ", is_default=True
+        )
+        self.wh_b = Warehouse.objects.create(
+            company=self.company, branch=self.branch2, code="B", name="ب", is_default=True
+        )
+
+    def _transfer(self, product, qty, number, **line_kw):
+        from warehouses.models import WarehouseTransferLine
+
+        transfer = WarehouseTransfer.objects.create(
+            company=self.company,
+            branch=self.branch,
+            number=number,
+            from_warehouse=self.wh_a,
+            to_warehouse=self.wh_b,
+            transfer_date=datetime.date.today(),
+        )
+        WarehouseTransferLine.objects.create(transfer=transfer, product=product, quantity=Decimal(str(qty)), **line_kw)
+        return post_warehouse_transfer(transfer, created_by=self.user)
+
+    def test_cross_branch_batch_transfer_preserves_batch_and_expiry(self):
+        from retail.models import ProductBatch
+
+        product = _product(self.company, "W-BATCH")
+        product.tracking_mode = Product.TrackingMode.BATCH
+        product.save(update_fields=["tracking_mode"])
+        _receive(self.company, self.branch, product, 10, 50, warehouse=self.wh_a)
+        expiry = datetime.date.today() + datetime.timedelta(days=90)
+        batch = ProductBatch.objects.create(
+            company=self.company,
+            branch=self.branch,
+            product=product,
+            batch_number="LOT-1",
+            expiry_date=expiry,
+            quantity=Decimal("10"),
+        )
+        self._transfer(product, 4, "WT-B1", batch=batch)
+        batch.refresh_from_db()
+        self.assertEqual(batch.quantity, Decimal("6"))
+        dest = ProductBatch.objects.get(branch=self.branch2, product=product, batch_number="LOT-1")
+        self.assertEqual(dest.quantity, Decimal("4"))
+        self.assertEqual(dest.expiry_date, expiry)
+        self.assertEqual(Stock.objects.get(branch=self.branch2, product=product).quantity, Decimal("4"))
+
+    def test_cross_branch_serial_transfer_moves_serials(self):
+        from retail.models import ProductSerial
+
+        product = _product(self.company, "W-SER")
+        product.tracking_mode = Product.TrackingMode.SERIAL
+        product.save(update_fields=["tracking_mode"])
+        _receive(self.company, self.branch, product, 3, 50, warehouse=self.wh_a)
+        for sn in ("SN-1", "SN-2", "SN-3"):
+            ProductSerial.objects.create(company=self.company, branch=self.branch, product=product, serial_number=sn)
+        self._transfer(product, 2, "WT-S1", serial_numbers=["SN-1", "SN-2"])
+        moved = ProductSerial.objects.filter(serial_number__in=["SN-1", "SN-2"])
+        self.assertTrue(all(s.branch_id == self.branch2.pk for s in moved))
+        self.assertEqual(ProductSerial.objects.get(serial_number="SN-3").branch_id, self.branch.pk)
+        self.assertEqual(Stock.objects.get(branch=self.branch2, product=product).quantity, Decimal("2"))

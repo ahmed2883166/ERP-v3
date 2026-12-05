@@ -263,6 +263,8 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
     payment_status = serializers.SerializerMethodField()
     paid_amount = serializers.SerializerMethodField()
     remaining_amount = serializers.SerializerMethodField()
+    # حالة الفاتورة الإلكترونية (اختيارية) — فارغة إن لا سجل ربط.
+    einvoice_status = serializers.SerializerMethodField()
 
     class Meta:
         model = SalesInvoice
@@ -307,6 +309,7 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
             "payment_status",
             "paid_amount",
             "remaining_amount",
+            "einvoice_status",
             "price_list",
         ]
         read_only_fields = [
@@ -346,6 +349,10 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
 
     def get_remaining_amount(self, obj):
         return str(self._payment(obj)["remaining_amount"])
+
+    def get_einvoice_status(self, obj):
+        record = getattr(obj, "einvoice_record", None)
+        return record.status if record is not None else None
 
     def get_approved_by_name(self, obj):
         if obj.approved_by_id is None:

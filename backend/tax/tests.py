@@ -18,6 +18,7 @@ from retail.models import Product
 from tax.models import TaxCode, VatReturn, WithholdingTaxRate
 from tax.services import (
     seed_tax_codes,
+    settle_vat_return,
     seed_wht_rates,
     vat_by_code,
     withholding_tax_report,
@@ -201,6 +202,30 @@ class VatReturnTests(TestCase):
             format="json",
         )
         self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_settle_uses_locked_balance_not_stale_object(self):
+        # RISK-001: كائن خزينة قديم (1000) بينما الرصيد الفعلي تغيّر
+        # بتسوية متزامنة إلى 5000 — التسوية يجب أن تخصم من 5000.
+        from core.confirmations import reset_negative_treasury_confirmed, set_negative_treasury_confirmed
+
+        vat = VatReturn.objects.create(
+            company=self.company,
+            period_key="2026-01",
+            period_start=self.month_start,
+            period_end=self.month_end,
+            status=VatReturn.Status.SUBMITTED,
+            net_payable=Decimal("100"),
+        )
+        stale = TreasuryAccount.objects.get(pk=self.cash.pk)
+        stale.current_balance = Decimal("1000")
+        TreasuryAccount.objects.filter(pk=self.cash.pk).update(current_balance=Decimal("5000"))
+        token = set_negative_treasury_confirmed(True)
+        try:
+            settle_vat_return(vat, treasury_account=stale, user=self.user)
+        finally:
+            reset_negative_treasury_confirmed(token)
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("4900"))
 
     def test_settle_before_submit_refused(self):
         self._post_purchase()

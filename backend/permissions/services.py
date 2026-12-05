@@ -42,6 +42,7 @@ PER_MODULE_ACTIONS = {
     "currency": ["view", "manage"],
     "budgets": ["view", "manage"],
     "tax": ["view", "manage"],
+    "integrations": ["view", "manage"],
     "price_lists": ["view", "create", "edit", "delete"],
     "attachments": ["view", "create", "delete"],
     "permissions": ["view", "create", "edit", "delete", "manage"],

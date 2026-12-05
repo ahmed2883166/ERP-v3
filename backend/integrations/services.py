@@ -1,0 +1,644 @@
+"""خدمات جاهزية الربط: حمولات رسمية، صندوق صادر، زكاة، وبصمات.
+
+حد الشبكة واضح: بناء الحمولة والمعاينة والتصدير يعمل دائمًا، أما
+الإرسال الفعلي فيتطلب تفعيل الربط + بيانات اعتماد/شهادة من الجهة،
+والمحوّل يرفع خطأ صريحًا عند غيابها بدل ادعاء نجاح وهمي.
+"""
+
+import base64
+import csv
+import hashlib
+import io
+import json
+from collections import defaultdict
+from datetime import datetime, time, timedelta
+from decimal import ROUND_HALF_UP, Decimal
+from xml.sax.saxutils import escape
+
+from django.db import transaction
+from django.utils import timezone
+
+from .models import (
+    AttendanceSettings,
+    EInvoiceRecord,
+    EInvoiceSubmission,
+    IntegrationSettings,
+    RawPunch,
+    ZakatReturn,
+)
+
+CENT = Decimal("0.01")
+
+
+def _money(value) -> Decimal:
+    return Decimal(value or 0).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def get_settings(company) -> IntegrationSettings:
+    obj, _ = IntegrationSettings.objects.get_or_create(company=company)
+    return obj
+
+
+def get_attendance_settings(company) -> AttendanceSettings:
+    obj, _ = AttendanceSettings.objects.get_or_create(company=company)
+    return obj
+
+
+# ---------------------------------------------------------------------------
+# الفاتورة الإلكترونية: بناء الحمولة الرسمية
+# ---------------------------------------------------------------------------
+
+
+def _invoice_snapshot(invoice):
+    company = invoice.company
+    customer = invoice.customer
+    lines = list(invoice.lines.select_related("product").all())
+    return company, customer, lines
+
+
+def ensure_record(invoice, authority=None) -> EInvoiceRecord:
+    """سجل البيانات الرسمية للفاتورة — يُنشأ عند الطلب فقط، لا عند الترحيل."""
+    settings_obj = get_settings(invoice.company)
+    authority = authority or (
+        settings_obj.authority
+        if settings_obj.authority != IntegrationSettings.Authority.NONE
+        else (
+            IntegrationSettings.Authority.ZATCA
+            if invoice.company.country == "SA"
+            else IntegrationSettings.Authority.ETA
+        )
+    )
+    record, _ = EInvoiceRecord.objects.get_or_create(
+        sales_invoice=invoice,
+        defaults={"company": invoice.company, "authority": authority},
+    )
+    record.authority = authority
+    record.seller_tax_number = settings_obj.tax_registration_number or invoice.company.tax_number or ""
+    record.buyer_tax_number = (invoice.customer.tax_number if invoice.customer_id else "") or ""
+    record.qr_payload = build_qr_payload(invoice, record)
+    record.save()
+    return record
+
+
+def build_qr_payload(invoice, record=None) -> str:
+    """حمولة QR بصيغة TLV (وسوم ZATCA 1-5) مشفرة base64."""
+    company = invoice.company
+    issued = datetime.combine(invoice.invoice_date, time.min).isoformat() + "Z"
+    fields = [
+        (1, company.name or ""),
+        (2, (record.seller_tax_number if record else company.tax_number) or ""),
+        (3, issued),
+        (4, f"{_money(invoice.total):.2f}"),
+        (5, f"{_money(invoice.tax_total):.2f}"),
+    ]
+    raw = b""
+    for tag, value in fields:
+        data = str(value).encode("utf-8")
+        raw += bytes([tag, len(data)]) + data
+    return base64.b64encode(raw).decode()
+
+
+def build_eta_payload(invoice, record) -> dict:
+    """وثيقة ETA JSON (فاتورة مبيعات) بالحقول الرسمية الأساسية."""
+    company, customer, lines = _invoice_snapshot(invoice)
+    invoice_lines = []
+    for line in lines:
+        net = _money(line.line_total)
+        tax = _money(net * Decimal(line.tax_rate or 0) / Decimal(100))
+        invoice_lines.append(
+            {
+                "description": line.description or line.product.name,
+                "itemType": "GS1",
+                "itemCode": line.product.sku or str(line.product_id),
+                "unitType": "EA",
+                "quantity": float(line.quantity),
+                "internalCode": line.product.sku or "",
+                "salesTotal": float(net),
+                "total": float(net + tax),
+                "valueDifference": 0,
+                "totalTaxableFees": 0,
+                "netTotal": float(net),
+                "itemsDiscount": float(_money(line.discount_amount)),
+                "unitValue": {
+                    "currencySold": (invoice.currency.code if invoice.currency_id else company.currency.code),
+                    "amountEGP": float(_money(line.unit_price)),
+                },
+                "discount": {"rate": 0, "amount": float(_money(line.discount_amount))},
+                "taxableItems": [
+                    {"taxType": "T1", "amount": float(tax), "subType": "V009", "rate": float(line.tax_rate or 0)}
+                ],
+            }
+        )
+    return {
+        "issuer": {
+            "address": {
+                "country": "EG",
+                "governate": "",
+                "regionCity": "",
+                "street": company.address or "",
+                "buildingNumber": "",
+            },
+            "type": "B",
+            "id": record.seller_tax_number,
+            "name": company.name,
+        },
+        "receiver": {
+            "address": {
+                "country": "EG",
+                "governate": "",
+                "regionCity": "",
+                "street": (customer.address if customer else "") or "",
+                "buildingNumber": "",
+            },
+            "type": "B" if record.buyer_tax_number else "P",
+            "id": record.buyer_tax_number,
+            "name": customer.name if customer else "عميل نقدي",
+        },
+        "documentType": "I",
+        "documentTypeVersion": "1.0",
+        "dateTimeIssued": datetime.combine(invoice.invoice_date, time.min).isoformat() + "Z",
+        "taxpayerActivityCode": "",
+        "internalID": invoice.number,
+        "purchaseOrderReference": "",
+        "purchaseOrderDescription": "",
+        "salesOrderReference": "",
+        "salesOrderDescription": "",
+        "proformaInvoiceNumber": "",
+        "payment": {
+            "bankName": "",
+            "bankAddress": "",
+            "bankAccountNo": "",
+            "bankAccountIBAN": "",
+            "swiftCode": "",
+            "terms": "",
+        },
+        "delivery": {
+            "approach": "",
+            "packaging": "",
+            "dateValidity": "",
+            "exportPort": "",
+            "countryOfOrigin": "",
+            "grossWeight": 0,
+            "netWeight": 0,
+            "terms": "",
+        },
+        "invoiceLines": invoice_lines,
+        "totalDiscountAmount": float(_money(invoice.discount_total)),
+        "totalSalesAmount": float(_money(invoice.subtotal)),
+        "netAmount": float(_money(invoice.subtotal - invoice.discount_total)),
+        "taxTotals": [{"taxType": "T1", "amount": float(_money(invoice.tax_total))}],
+        "totalAmount": float(_money(invoice.total)),
+        "extraDiscountAmount": 0,
+        "totalItemsDiscountAmount": float(_money(invoice.discount_total)),
+    }
+
+
+def build_zatca_payload(invoice, record) -> str:
+    """فاتورة ZATCA بصيغة UBL 2.1 XML بالحقول الرسمية الأساسية."""
+    company, customer, lines = _invoice_snapshot(invoice)
+    currency = invoice.currency.code if invoice.currency_id else company.currency.code
+    line_xml = []
+    for idx, line in enumerate(lines, start=1):
+        net = _money(line.line_total)
+        tax = _money(net * Decimal(line.tax_rate or 0) / Decimal(100))
+        line_xml.append(
+            f"""<cac:InvoiceLine><cbc:ID>{idx}</cbc:ID>
+<cbc:InvoicedQuantity unitCode="PCE">{line.quantity}</cbc:InvoicedQuantity>
+<cbc:LineExtensionAmount currencyID="{currency}">{net:.2f}</cbc:LineExtensionAmount>
+<cac:TaxTotal><cbc:TaxAmount currencyID="{currency}">{tax:.2f}</cbc:TaxAmount>
+<cbc:RoundingAmount currencyID="{currency}">{net + tax:.2f}</cbc:RoundingAmount></cac:TaxTotal>
+<cac:Item><cbc:Name>{escape(line.description or line.product.name)}</cbc:Name>
+<cac:ClassifiedTaxCategory><cbc:ID>S</cbc:ID><cbc:Percent>{line.tax_rate or 0}</cbc:Percent>
+<cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:ClassifiedTaxCategory></cac:Item>
+<cac:Price><cbc:PriceAmount currencyID="{currency}">{_money(line.unit_price):.2f}</cbc:PriceAmount></cac:Price>
+</cac:InvoiceLine>"""
+        )
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
+ xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+ xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
+<cbc:ProfileID>reporting:1.0</cbc:ProfileID>
+<cbc:ID>{escape(invoice.number)}</cbc:ID>
+<cbc:UUID>{record.uuid}</cbc:UUID>
+<cbc:IssueDate>{invoice.invoice_date.isoformat()}</cbc:IssueDate>
+<cbc:IssueTime>00:00:00</cbc:IssueTime>
+<cbc:InvoiceTypeCode name="0100000">388</cbc:InvoiceTypeCode>
+<cbc:DocumentCurrencyCode>{currency}</cbc:DocumentCurrencyCode>
+<cbc:TaxCurrencyCode>{currency}</cbc:TaxCurrencyCode>
+<cac:AccountingSupplierParty><cac:Party>
+<cac:PartyTaxScheme><cbc:CompanyID>{escape(record.seller_tax_number)}</cbc:CompanyID>
+<cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme>
+<cac:PartyLegalEntity><cbc:RegistrationName>{escape(company.name)}</cbc:RegistrationName></cac:PartyLegalEntity>
+</cac:Party></cac:AccountingSupplierParty>
+<cac:AccountingCustomerParty><cac:Party>
+<cac:PartyTaxScheme><cbc:CompanyID>{escape(record.buyer_tax_number)}</cbc:CompanyID>
+<cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme>
+<cac:PartyLegalEntity><cbc:RegistrationName>{escape(customer.name if customer else "عميل نقدي")}</cbc:RegistrationName></cac:PartyLegalEntity>
+</cac:Party></cac:AccountingCustomerParty>
+<cac:TaxTotal><cbc:TaxAmount currencyID="{currency}">{_money(invoice.tax_total):.2f}</cbc:TaxAmount></cac:TaxTotal>
+<cac:LegalMonetaryTotal>
+<cbc:LineExtensionAmount currencyID="{currency}">{_money(invoice.subtotal):.2f}</cbc:LineExtensionAmount>
+<cbc:TaxExclusiveAmount currencyID="{currency}">{_money(invoice.subtotal - invoice.discount_total):.2f}</cbc:TaxExclusiveAmount>
+<cbc:TaxInclusiveAmount currencyID="{currency}">{_money(invoice.total):.2f}</cbc:TaxInclusiveAmount>
+<cbc:AllowanceTotalAmount currencyID="{currency}">{_money(invoice.discount_total):.2f}</cbc:AllowanceTotalAmount>
+<cbc:PayableAmount currencyID="{currency}">{_money(invoice.total):.2f}</cbc:PayableAmount>
+</cac:LegalMonetaryTotal>
+{"".join(line_xml)}
+</Invoice>"""
+
+
+class IntegrationUnavailable(Exception):
+    """الربط غير مهيأ للإرسال الفعلي — خطأ صريح لا نجاح وهمي."""
+
+
+class EtaAdapter:
+    authority = IntegrationSettings.Authority.ETA
+
+    def build_payload(self, invoice, record):
+        return json.dumps(build_eta_payload(invoice, record), ensure_ascii=False)
+
+    def submit(self, settings_obj, payload):
+        raise IntegrationUnavailable(
+            "إرسال ETA الفعلي يحتاج بيانات اعتماد المنظومة وشهادة التوقيع الإلكتروني من مصلحة الضرائب."
+        )
+
+
+class ZatcaAdapter:
+    authority = IntegrationSettings.Authority.ZATCA
+
+    def build_payload(self, invoice, record):
+        return build_zatca_payload(invoice, record)
+
+    def submit(self, settings_obj, payload):
+        raise IntegrationUnavailable(
+            "إرسال ZATCA الفعلي يحتاج شهادة الربط (CSID) والمفتاح الخاص من هيئة الزكاة والضريبة والجمارك."
+        )
+
+
+ADAPTERS = {EtaAdapter.authority: EtaAdapter(), ZatcaAdapter.authority: ZatcaAdapter()}
+
+
+def payload_preview(invoice, authority=None):
+    """معاينة/تصدير الحمولة — تعمل دائمًا حتى والربط معطّل."""
+    record = ensure_record(invoice, authority=authority)
+    adapter = ADAPTERS[record.authority]
+    payload = adapter.build_payload(invoice, record)
+    record.payload_hash = hashlib.sha256(payload.encode()).hexdigest()
+    record.save(update_fields=["payload_hash", "updated_at"])
+    return record, payload
+
+
+def queue_submission(invoice):
+    """إضافة الفاتورة لصندوق الصادر — فقط عند التفعيل + بيانات الاعتماد."""
+    settings_obj = get_settings(invoice.company)
+    if not settings_obj.enabled:
+        raise IntegrationUnavailable(
+            "الربط غير مفعّل — فعّله من إعدادات الربط أولًا. الفاتورة نفسها سليمة ولا تحتاج الربط."
+        )
+    if not settings_obj.has_credentials:
+        raise IntegrationUnavailable("بيانات اعتماد الربط غير مكتملة — أدخل معرّف العميل والسر/الشهادة أولًا.")
+    record, payload = payload_preview(invoice, authority=settings_obj.authority)
+    submission = EInvoiceSubmission.objects.create(record=record, request_payload=payload)
+    record.status = EInvoiceRecord.Status.PENDING
+    record.save(update_fields=["status", "updated_at"])
+    return submission
+
+
+def process_submission(submission):
+    """محاولة إرسال واحدة؛ الفشل يُسجَّل مع موعد إعادة محاولة."""
+    settings_obj = get_settings(submission.record.company)
+    submission.attempts += 1
+    submission.status = EInvoiceSubmission.Status.SENDING
+    submission.save(update_fields=["attempts", "status", "updated_at"])
+    try:
+        if not settings_obj.ready_to_submit:
+            raise IntegrationUnavailable("الربط غير مفعّل أو بيانات الاعتماد ناقصة.")
+        adapter = ADAPTERS[submission.record.authority]
+        response = adapter.submit(settings_obj, submission.request_payload)
+    except IntegrationUnavailable as exc:
+        submission.status = EInvoiceSubmission.Status.FAILED
+        submission.error = str(exc)
+        submission.next_retry_at = timezone.now() + timedelta(minutes=min(60, 5 * submission.attempts))
+        submission.save(update_fields=["status", "error", "next_retry_at", "updated_at"])
+        submission.record.last_error = str(exc)
+        submission.record.save(update_fields=["last_error", "updated_at"])
+        return submission
+    submission.status = EInvoiceSubmission.Status.ACCEPTED
+    submission.response_payload = response or {}
+    submission.error = ""
+    submission.save(update_fields=["status", "response_payload", "error", "updated_at"])
+    record = submission.record
+    record.status = EInvoiceRecord.Status.ACCEPTED
+    record.submitted_at = timezone.now()
+    record.authority_reference = str((response or {}).get("reference", ""))
+    record.save(update_fields=["status", "submitted_at", "authority_reference", "updated_at"])
+    return submission
+
+
+# ---------------------------------------------------------------------------
+# الزكاة السعودية
+# ---------------------------------------------------------------------------
+
+
+def compute_zakat(obj: ZakatReturn) -> ZakatReturn:
+    base = (
+        Decimal(obj.equity)
+        + Decimal(obj.long_term_liabilities)
+        + Decimal(obj.provisions)
+        - Decimal(obj.fixed_assets)
+        - Decimal(obj.long_term_investments)
+        + Decimal(obj.adjustments)
+    )
+    obj.base = _money(max(base, Decimal("0")))
+    obj.amount = _money(obj.base * Decimal(obj.rate) / Decimal(100))
+    return obj
+
+
+def zakat_components_from_books(company, as_of):
+    """مكوّنات الوعاء من الدفاتر حتى تاريخ — نقطة بداية قابلة للتعديل."""
+    from accounting.models import ChartOfAccount
+    from accounting.services import effective_journal_lines
+    from django.db.models import Sum
+
+    rows = (
+        effective_journal_lines(company)
+        .filter(entry__entry_date__lte=as_of)
+        .values("account__code", "account__kind", "account__name_ar")
+        .annotate(debit=Sum("debit"), credit=Sum("credit"))
+    )
+    equity = lt_liab = provisions = fixed = lt_inv = Decimal("0")
+    for row in rows:
+        debit = Decimal(row["debit"] or 0)
+        credit = Decimal(row["credit"] or 0)
+        code, kind, name = row["account__code"], row["account__kind"], row["account__name_ar"] or ""
+        if kind == ChartOfAccount.Kind.EQUITY:
+            equity += credit - debit
+        elif code in {"2300", "2320"}:
+            lt_liab += credit - debit
+        elif "مخصص" in name:
+            provisions += credit - debit
+        elif code in {"1400", "1410"}:
+            fixed += debit - credit
+        elif code.startswith("15"):
+            lt_inv += debit - credit
+    return {
+        "equity": _money(equity),
+        "long_term_liabilities": _money(lt_liab),
+        "provisions": _money(provisions),
+        "fixed_assets": _money(fixed),
+        "long_term_investments": _money(lt_inv),
+    }
+
+
+@transaction.atomic
+def approve_zakat(obj: ZakatReturn, user=None):
+    if obj.company.country != "SA":
+        raise ValueError("ضريبة الزكاة للشركات السعودية فقط.")
+    if obj.status != ZakatReturn.Status.DRAFT:
+        raise ValueError("الإقرار ليس مسودة.")
+    compute_zakat(obj)
+    if obj.amount > 0:
+        from accounting.services import get_or_create_account, post_journal
+
+        obj.journal_entry = post_journal(
+            company=obj.company,
+            entry_date=obj.period_end,
+            description=f"استحقاق زكاة عن الفترة {obj.period_start} إلى {obj.period_end}",
+            lines=[
+                {"account": get_or_create_account(obj.company, "6220"), "debit": obj.amount, "credit": Decimal("0")},
+                {"account": get_or_create_account(obj.company, "2220"), "debit": Decimal("0"), "credit": obj.amount},
+            ],
+            source_type="zakat_return",
+            source_id=str(obj.pk),
+            created_by=user,
+        )
+    obj.status = ZakatReturn.Status.APPROVED
+    obj.save()
+    return obj
+
+
+@transaction.atomic
+def pay_zakat(obj: ZakatReturn, treasury_account, user=None):
+    if obj.status != ZakatReturn.Status.APPROVED:
+        raise ValueError("اعتمد الإقرار قبل السداد.")
+    if treasury_account.company_id != obj.company_id:
+        raise ValueError("حساب الخزينة لا يتبع نفس الشركة.")
+    if obj.amount > 0:
+        from accounting.services import get_or_create_account, post_journal
+
+        obj.payment_entry = post_journal(
+            company=obj.company,
+            entry_date=timezone.localdate(),
+            description=f"سداد زكاة عن الفترة {obj.period_start} إلى {obj.period_end}",
+            lines=[
+                {"account": get_or_create_account(obj.company, "2220"), "debit": obj.amount, "credit": Decimal("0")},
+                {"account": treasury_account.account, "debit": Decimal("0"), "credit": obj.amount},
+            ],
+            source_type="zakat_payment",
+            source_id=str(obj.pk),
+            created_by=user,
+        )
+        # الرصيد من الصف المقفل — الكائن الممرَّر قد يكون قديمًا (RISK-001).
+        locked = treasury_account.__class__.objects.select_for_update().get(pk=treasury_account.pk)
+        locked.current_balance = Decimal(locked.current_balance) - obj.amount
+        locked.save(update_fields=["current_balance"])
+    obj.status = ZakatReturn.Status.PAID
+    obj.save()
+    return obj
+
+
+# ---------------------------------------------------------------------------
+# بصمة الحضور: استيراد، معاينة، مطابقة، تجميع دخول/خروج
+# ---------------------------------------------------------------------------
+
+_TYPE_ALIASES = {
+    "in": RawPunch.PunchType.IN,
+    "checkin": RawPunch.PunchType.IN,
+    "دخول": RawPunch.PunchType.IN,
+    "حضور": RawPunch.PunchType.IN,
+    "out": RawPunch.PunchType.OUT,
+    "checkout": RawPunch.PunchType.OUT,
+    "خروج": RawPunch.PunchType.OUT,
+    "انصراف": RawPunch.PunchType.OUT,
+}
+
+
+def parse_punch_rows(*, rows=None, csv_text="", xlsx_base64=""):
+    """تحويل مدخلات الاستيراد (صفوف/CSV/Excel) لقائمة صفوف موحدة."""
+    if rows:
+        return [dict(r) for r in rows]
+    if csv_text:
+        reader = csv.DictReader(io.StringIO(csv_text))
+        return [dict(r) for r in reader]
+    if xlsx_base64:
+        from openpyxl import load_workbook
+
+        wb = load_workbook(io.BytesIO(base64.b64decode(xlsx_base64)), read_only=True, data_only=True)
+        ws = wb.active
+        values = list(ws.iter_rows(values_only=True))
+        if not values:
+            return []
+        headers = [str(h).strip() if h is not None else "" for h in values[0]]
+        return [dict(zip(headers, row)) for row in values[1:] if any(v is not None for v in row)]
+    return []
+
+
+def _row_value(row, *names):
+    lowered = {str(k).strip().lower(): v for k, v in row.items()}
+    for name in names:
+        if name.lower() in lowered and lowered[name.lower()] not in (None, ""):
+            return lowered[name.lower()]
+    return None
+
+
+def _parse_punch_row(company, row, index):
+    from hr.models import Employee
+
+    device_code = _row_value(row, "device_code", "code", "employee_code", "كود الجهاز", "الكود")
+    raw_time = _row_value(row, "punched_at", "timestamp", "datetime", "time", "الوقت", "التاريخ والوقت")
+    raw_type = _row_value(row, "punch_type", "type", "النوع") or ""
+    errors = []
+    if device_code in (None, ""):
+        errors.append("كود الجهاز مفقود")
+    punched_at = None
+    if isinstance(raw_time, datetime):
+        punched_at = raw_time
+    elif raw_time:
+        try:
+            punched_at = datetime.fromisoformat(str(raw_time).replace("Z", "+00:00"))
+        except ValueError:
+            errors.append(f"وقت غير صالح: {raw_time}")
+    else:
+        errors.append("الوقت مفقود")
+    if punched_at is not None and timezone.is_naive(punched_at):
+        punched_at = timezone.make_aware(punched_at)
+    punch_type = _TYPE_ALIASES.get(str(raw_type).strip().lower(), RawPunch.PunchType.UNKNOWN)
+    employee = None
+    if device_code not in (None, ""):
+        employee = Employee.objects.filter(company=company, device_code=str(device_code).strip()).first()
+    return {
+        "row": index,
+        "device_code": str(device_code).strip() if device_code not in (None, "") else "",
+        "punched_at": punched_at,
+        "punch_type": punch_type,
+        "employee": employee,
+        "errors": errors,
+    }
+
+
+def preview_punches(company, raw_rows):
+    parsed = [_parse_punch_row(company, row, i + 1) for i, row in enumerate(raw_rows)]
+    return {
+        "total": len(parsed),
+        "valid": sum(1 for p in parsed if not p["errors"]),
+        "matched": sum(1 for p in parsed if p["employee"] is not None),
+        "unmatched_codes": sorted({p["device_code"] for p in parsed if p["device_code"] and p["employee"] is None}),
+        "errors": [{"row": p["row"], "errors": p["errors"]} for p in parsed if p["errors"]],
+        "rows": [
+            {
+                "row": p["row"],
+                "device_code": p["device_code"],
+                "punched_at": p["punched_at"].isoformat() if p["punched_at"] else None,
+                "punch_type": p["punch_type"],
+                "employee_id": p["employee"].id if p["employee"] else None,
+                "employee_name": p["employee"].full_name_ar if p["employee"] else None,
+                "errors": p["errors"],
+            }
+            for p in parsed
+        ],
+        "_parsed": parsed,
+    }
+
+
+@transaction.atomic
+def commit_punches(company, raw_rows, source=RawPunch.Source.IMPORT, user=None):
+    """حفظ البصمات الصالحة (غير المطابقة أيضًا) ثم تجميع الحضور."""
+    preview = preview_punches(company, raw_rows)
+    created = duplicates = 0
+    for p in preview["_parsed"]:
+        if p["errors"]:
+            continue
+        _, was_created = RawPunch.objects.get_or_create(
+            company=company,
+            device_code=p["device_code"],
+            punched_at=p["punched_at"],
+            punch_type=p["punch_type"],
+            defaults={"employee": p["employee"], "source": source},
+        )
+        created += int(was_created)
+        duplicates += int(not was_created)
+    pairing = pair_punches(company, user=user)
+    result = {k: v for k, v in preview.items() if k != "_parsed"}
+    result.update({"created": created, "duplicates": duplicates, "pairing": pairing})
+    return result
+
+
+def pair_punches(company, user=None):
+    """تجميع بصمات كل موظف/يوم في سجل حضور مع تأخير وانصراف مبكر."""
+    from hr.models import AttendanceRecord
+
+    settings_obj = get_attendance_settings(company)
+    punches = (
+        RawPunch.objects.filter(company=company, employee__isnull=False)
+        .select_related("employee")
+        .order_by("punched_at")
+    )
+    groups = defaultdict(list)
+    for punch in punches:
+        groups[(punch.employee_id, timezone.localtime(punch.punched_at).date())].append(punch)
+    updated = 0
+    details = []
+    for (employee_id, work_date), day_punches in sorted(groups.items()):
+        ins = [p for p in day_punches if p.punch_type == RawPunch.PunchType.IN]
+        outs = [p for p in day_punches if p.punch_type == RawPunch.PunchType.OUT]
+        first_in = ins[0] if ins else day_punches[0]
+        last_out = outs[-1] if outs else (day_punches[-1] if len(day_punches) > 1 else None)
+        worked = Decimal("0")
+        if last_out is not None and last_out.punched_at > first_in.punched_at:
+            worked = Decimal(str((last_out.punched_at - first_in.punched_at).total_seconds() / 3600)).quantize(
+                CENT, rounding=ROUND_HALF_UP
+            )
+        shift_start = timezone.make_aware(datetime.combine(work_date, settings_obj.shift_start))
+        late = max(
+            0,
+            int((first_in.punched_at - shift_start).total_seconds() // 60) - settings_obj.grace_minutes,
+        )
+        early = 0
+        if last_out is not None:
+            shift_end = timezone.make_aware(datetime.combine(work_date, settings_obj.shift_end))
+            early = max(
+                0,
+                int((shift_end - last_out.punched_at).total_seconds() // 60) - settings_obj.early_grace_minutes,
+            )
+        notes = "بصمة: " + f"دخول {timezone.localtime(first_in.punched_at):%H:%M}"
+        if last_out is not None:
+            notes += f" — خروج {timezone.localtime(last_out.punched_at):%H:%M}"
+        if early:
+            notes += f" — انصراف مبكر {early} دقيقة"
+        record, _ = AttendanceRecord.objects.get_or_create(
+            employee_id=employee_id, work_date=work_date, defaults={"status": AttendanceRecord.Status.PRESENT}
+        )
+        # لا نطمس إجازة/عطلة يدوية؛ البصمة تحدّث الحضور فقط.
+        if record.status in (AttendanceRecord.Status.LEAVE, AttendanceRecord.Status.HOLIDAY):
+            continue
+        record.status = AttendanceRecord.Status.PRESENT
+        record.worked_hours = worked
+        record.late_minutes = late
+        record.notes = notes[:300]
+        if user is not None:
+            record.entered_by = user
+        record.save()
+        updated += 1
+        details.append(
+            {
+                "employee_id": employee_id,
+                "work_date": work_date.isoformat(),
+                "worked_hours": str(worked),
+                "late_minutes": late,
+                "early_minutes": early,
+            }
+        )
+    unmatched = sorted(
+        set(RawPunch.objects.filter(company=company, employee__isnull=True).values_list("device_code", flat=True))
+    )
+    return {"attendance_days": updated, "details": details, "unmatched_codes": unmatched}

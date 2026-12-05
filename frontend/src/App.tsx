@@ -153,6 +153,9 @@ const TrialBalancePage = lazy(() => import("./pages/TrialBalance"));
 const CurrencyPage = lazy(() => import("./pages/currency").then((m) => ({ default: m.CurrencyPage })));
 const BudgetsPage = lazy(() => import("./pages/budgets").then((m) => ({ default: m.BudgetsPage })));
 const VatReturnPage = lazy(() => import("./pages/tax").then((m) => ({ default: m.VatReturnPage })));
+const EInvoicePage = lazy(() => import("./pages/integrations").then((m) => ({ default: m.EInvoicePage })));
+const ZakatPage = lazy(() => import("./pages/integrations").then((m) => ({ default: m.ZakatPage })));
+const FingerprintPage = lazy(() => import("./pages/integrations").then((m) => ({ default: m.FingerprintPage })));
 const WithholdingPage = lazy(() => import("./pages/tax").then((m) => ({ default: m.WithholdingPage })));
 const TaxCodesPage = lazy(() => import("./pages/tax").then((m) => ({ default: m.TaxCodesPage })));
 const OpeningEntryPage = lazy(() => import("./pages/accounting/OpeningEntry").then((m) => ({ default: m.OpeningEntryPage })));
@@ -569,6 +572,9 @@ export default function App() {
                   <Route path="/tax/vat-return" element={<VatReturnPage />} />
                   <Route path="/tax/withholding" element={<WithholdingPage />} />
                   <Route path="/tax/tax-codes" element={<TaxCodesPage />} />
+                  <Route path="/integrations/e-invoice" element={<EInvoicePage />} />
+                  <Route path="/integrations/zakat" element={<ZakatPage />} />
+                  <Route path="/integrations/fingerprint" element={<FingerprintPage />} />
                   <Route path="/petty_cash" element={<PettyCashPage />} />
                   <Route path="/cash_commitments" element={<CashCommitmentsPage />} />
                   <Route path="/procurement/requisitions" element={<RequisitionsPage />} />

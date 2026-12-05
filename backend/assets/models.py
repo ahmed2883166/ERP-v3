@@ -274,23 +274,45 @@ class Asset(models.Model):
 
     # -- وحدات الإهلاك: الجزء غير الموزع + كل مكوّن نشط -------------------
     def units(self):
-        """قائمة وحدات الإهلاك: (component أو None، التكلفة، التخريدية، العمر، البداية)."""
+        """قائمة وحدات الإهلاك: (component أو None، التكلفة، التخريدية، العمر، البداية).
+
+        القيمة التخريدية على مستوى الأصل لا تضيع عند تقسيمه لمكونات:
+        إن كان مجموع تخريدية المكونات أقل من تخريدية الأصل، يُوزَّع
+        الفرق على الوحدات بنسبة التكلفة، فيكون إجمالي القابل للإهلاك
+        = التكلفة − تخريدية الأصل دائمًا. تخريدية المكونات الأكبر
+        تُحترم كما هي.
+        """
         result = []
         if self.base_cost > 0:
-            result.append(
-                (None, self.base_cost, self.salvage_value, self.useful_life_months, self.depreciation_start_date)
-            )
+            result.append([None, self.base_cost, Decimal("0"), self.useful_life_months, self.depreciation_start_date])
         for comp in self.components.filter(status=AssetComponent.Status.ACTIVE).order_by("code"):
             result.append(
-                (
+                [
                     comp,
                     comp.original_cost,
                     comp.salvage_value,
                     comp.useful_life_months,
                     comp.depreciation_start_date or self.depreciation_start_date,
-                )
+                ]
             )
-        return result
+        if not result:
+            return []
+        own = sum((u[2] for u in result), Decimal("0"))
+        shortfall = self.salvage_value - own
+        if shortfall > 0:
+            total_cost = sum((u[1] for u in result), Decimal("0"))
+            allocated = Decimal("0")
+            for i, unit in enumerate(result):
+                if i == len(result) - 1:
+                    share = shortfall - allocated
+                elif total_cost > 0:
+                    share = (shortfall * unit[1] / total_cost).quantize(Decimal("0.01"))
+                else:
+                    share = Decimal("0")
+                share = max(Decimal("0"), min(share, unit[1] - unit[2]))
+                unit[2] += share
+                allocated += share
+        return [tuple(u) for u in result]
 
     def accumulated_for_unit(self, component):
         """مجمع إهلاك وحدة (مكوّن أو الجزء الأساسي) من سطور الإهلاك المرحّلة

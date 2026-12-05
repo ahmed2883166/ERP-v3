@@ -140,10 +140,9 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoic
     if invoice.asset_id:
         # فاتورة اقتناء أصل: بلا بنود مخزون — القيد مدين حساب الأصل
         # (1400 أو حساب الأصل نفسه) / دائن الموردين (2000) بإجمالي الفاتورة.
-        # فواتير الأصول بعملة أجنبية غير مدعومة بعد (إجماليها يُدخل
-        # يدويًا بلا بنود تُحوَّل) — تُرفض برسالة واضحة بدل سعر خاطئ.
-        if invoice.currency is not None:
-            raise ValueError("فاتورة اقتناء الأصل بعملة أجنبية غير مدعومة بعد — أدخلها بعملة الشركة الأساسية.")
+        # فاتورة أصل بعملة أجنبية: الإجمالي المُدخل بعملة الفاتورة،
+        # وتكلفة الأصل والذمة بالأساسي بسعر صرف الفاتورة، والذمة
+        # تحمل مبلغها الأجنبي أيضًا لإعادة التقييم/السداد.
         from assets.services import mark_asset_acquired_by_invoice
 
         if invoice.total is None or Decimal(str(invoice.total)) <= 0:
@@ -153,21 +152,48 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoic
             raise ValueError("الأصل لا يتبع شركة الفاتورة وفرعها.")
         if asset.status != "ACTIVE":
             raise ValueError("الأصل مستبعد — لا يمكن ربط فاتورة شراء به.")
+        if invoice.currency_id is not None:
+            from currency.services import convert_to_base
+
+            total_fc = Decimal(str(invoice.total))
+            invoice.total_fc = total_fc
+            invoice.subtotal_fc = total_fc
+            invoice.total = convert_to_base(total_fc, invoice.exchange_rate)
+            invoice.subtotal = invoice.total
+            # تكلفة الأصل بالأساسي بسعر الفاتورة (قبل أي إهلاك).
+            if asset.acquisition_journal_id is None and not asset.depreciations.exists():
+                asset.original_cost = invoice.total
+                asset.base_cost = invoice.total
+                asset.save(update_fields=["original_cost", "base_cost"])
         entry = post_journal(
             company=invoice.company,
             entry_date=invoice.invoice_date,
             description=f"فاتورة شراء أصل {asset.code}: {invoice.number}",
             lines=[
-                {"account": asset.asset_account, "debit": invoice.total, "credit": Decimal("0")},
-                {"account": get_account(invoice.company, "2000"), "debit": Decimal("0"), "credit": invoice.total},
+                {
+                    "account": asset.asset_account,
+                    "debit": invoice.total,
+                    "credit": Decimal("0"),
+                    "debit_fc": invoice.total_fc,
+                    "credit_fc": Decimal("0"),
+                },
+                {
+                    "account": get_account(invoice.company, "2000"),
+                    "debit": Decimal("0"),
+                    "credit": invoice.total,
+                    "debit_fc": Decimal("0"),
+                    "credit_fc": invoice.total_fc,
+                },
             ],
             source_type="purchase_invoice",
             source_id=str(invoice.pk),
             created_by=user,
+            currency=invoice.currency,
+            exchange_rate=invoice.exchange_rate,
         )
         invoice.journal_entry = entry
         invoice.status = PurchaseInvoice.Status.POSTED
-        invoice.save(update_fields=["journal_entry", "status"])
+        invoice.save(update_fields=["journal_entry", "status", "total", "subtotal", "total_fc", "subtotal_fc"])
         mark_asset_acquired_by_invoice(asset, entry)
         return invoice
     lines = list(invoice.lines.select_related("product").all())
@@ -566,15 +592,17 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     """
     if pr.status != PurchaseReturn.Status.DRAFT:
         raise ValueError("المرتجع ليس في حالة مسودة.")
-    # مرتجع فاتورة بعملة أجنبية غير مدعوم بعد: أسعار بنود المرتجع
-    # منسوخة من الفاتورة بعملتها، وترحيلها كأنها بالأساسي يرحّل
-    # مبالغ خاطئة — يُرفض برسالة واضحة بدل قيد خاطئ.
-    if pr.purchase_invoice_id is not None and pr.purchase_invoice.currency_id is not None:
-        raise ValueError("مرتجع فاتورة بعملة أجنبية غير مدعوم بعد — سجّل المرتجع كقيد يدوي بعملة الشركة.")
     lines = list(pr.lines.select_related("product", "invoice_line").all())
     if not lines:
         raise ValueError("المرتجع بلا بنود.")
-    totals = compute_totals(lines)
+    # مرتجع فاتورة أجنبية: بنود المرتجع بعملة الفاتورة؛ الإجماليات
+    # بالأساسي بسعر صرف الفاتورة الأصلي، والذمة تُخفَّض بقيمتها
+    # الدفترية (الأصلي + إعادة التقييم التراكمية) والفرق عملة محقق.
+    invoice = pr.purchase_invoice if pr.purchase_invoice_id else None
+    is_fc = bool(invoice is not None and invoice.currency_id is not None)
+    rate = Decimal(str(invoice.exchange_rate)) if is_fc else Decimal("1")
+    totals_fc = compute_totals(lines)
+    totals = {k: (v * rate).quantize(CENT) for k, v in totals_fc.items()}
     pr.subtotal = totals["subtotal"]
     pr.tax_total = totals["tax_total"]
     pr.total = totals["total"]
@@ -593,7 +621,8 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 receipt_unit_cost = invoice_line.goods_receipt_line.unit_cost
             else:
                 source_type, source_id = "purchase_invoice_line", str(invoice_line.pk)
-                receipt_unit_cost = invoice_line.unit_cost
+                # طبقة الاستلام بالأساسي: سعر بند الفاتورة الأجنبي × سعرها.
+                receipt_unit_cost = invoice_line.unit_cost * rate
             unit_cost = standard_unit_cost(line.product) if method == "STD" else receipt_unit_cost
             removed = remove_receipt_layers(
                 company=pr.company,
@@ -623,10 +652,10 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         line.removed_cost = removed
         line.save(update_fields=["removed_cost"])
         removed_total += removed
-        line_subtotal = (line.quantity * line.unit_cost).quantize(CENT)
+        line_subtotal = (line.quantity * line.unit_cost * rate).quantize(CENT)
         if method == "STD":
             std_diff += line_subtotal - removed
-        else:
+        elif not is_fc:
             other_diff += line_subtotal - removed
         # تتبع التشغيلة/السيريال عند الارتجاع — التشغيلة إلزامية
         # لمنتج متتبع بها (حتى يُعاد إليها عند عكس المرتجع)،
@@ -652,14 +681,57 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 company=pr.company, branch=pr.branch, product=line.product, serial_numbers=serials
             )
 
+    # الذمة المدينة: بالأساسي العادي، أو بالقيمة الدفترية للأجنبي.
+    ap_debit = totals["total"]
+    wht_return_base = Decimal("0")
+    wht_return_fc = Decimal("0")
+    if is_fc:
+        from currency.services import _cumulative_invoice_difference
+
+        owed_fc = invoice.total_fc - (invoice.wht_amount_fc or Decimal("0"))
+        wht_return_fc = (totals_fc["subtotal"] * (invoice.wht_rate or Decimal("0")) / Decimal("100")).quantize(CENT)
+        wht_return_base = (wht_return_fc * rate).quantize(CENT)
+        return_owed_fc = totals_fc["total"] - wht_return_fc
+        carrying_owed = (
+            invoice.total
+            - (invoice.wht_amount or Decimal("0"))
+            + _cumulative_invoice_difference("PURCHASE", invoice.pk)
+        )
+        ap_debit = (carrying_owed * return_owed_fc / owed_fc).quantize(CENT) if owed_fc > 0 else totals["total"]
     entry_lines = [
-        {"account": get_account(pr.company, "2000"), "debit": totals["total"], "credit": Decimal("0")},
+        {
+            "account": get_account(pr.company, "2000"),
+            "debit": ap_debit,
+            "credit": Decimal("0"),
+            "debit_fc": totals_fc["total"] - wht_return_fc if is_fc else Decimal("0"),
+            "credit_fc": Decimal("0"),
+        },
     ]
+    if wht_return_base > 0:
+        entry_lines.append(
+            {
+                "account": get_account(pr.company, "2130"),
+                "debit": wht_return_base,
+                "credit": Decimal("0"),
+            }
+        )
     entry_lines.append({"account": get_account(pr.company, "1200"), "debit": Decimal("0"), "credit": removed_total})
     if totals["tax_total"] > 0:
         entry_lines.append(
-            {"account": get_account(pr.company, "2100"), "debit": Decimal("0"), "credit": totals["tax_total"]}
+            {
+                "account": get_account(pr.company, "2100"),
+                "debit": Decimal("0"),
+                "credit": totals["tax_total"],
+            }
         )
+    if is_fc:
+        # فرق العملة المحقق: القيمة الدفترية للذمة مقابل المخزون
+        # والضريبة المزالين بسعر الفاتورة الأصلي.
+        fx_diff = (ap_debit + wht_return_base - removed_total - totals["tax_total"] - std_diff).quantize(CENT)
+        if fx_diff > 0:
+            entry_lines.append({"account": get_account(pr.company, "4710"), "debit": Decimal("0"), "credit": fx_diff})
+        elif fx_diff < 0:
+            entry_lines.append({"account": get_account(pr.company, "5710"), "debit": -fx_diff, "credit": Decimal("0")})
     std_diff = std_diff.quantize(CENT)
     if std_diff > 0:
         entry_lines.append({"account": get_account(pr.company, "5100"), "debit": Decimal("0"), "credit": std_diff})
@@ -677,6 +749,12 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         description=f"مرتجع مورّد {pr.number}",
         lines=entry_lines,
         created_by=user,
+        currency=invoice.currency if is_fc else None,
+        # سعر القيد = القيمة الدفترية لكل وحدة أجنبية مرتجعة، حتى
+        # يتسق سطر الذمة (مدين بالقيمة الدفترية) مع مبلغه الأجنبي.
+        exchange_rate=(ap_debit / (totals_fc["total"] - wht_return_fc))
+        if is_fc and (totals_fc["total"] - wht_return_fc) > 0
+        else (rate if is_fc else None),
     )
     pr.journal_entry = entry
     pr.status = PurchaseReturn.Status.POSTED

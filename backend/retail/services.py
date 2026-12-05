@@ -788,11 +788,57 @@ def post_sales_invoice(
 
 
 def _refresh_order_status(order: SalesOrder):
-    """تحديث حالة أمر البيع حسب الكميات المُفوترة."""
+    """تحديث حالة أمر البيع حسب الكميات المُفوترة (في الاتجاهين)."""
+    if order.status == SalesOrder.Status.CANCELLED:
+        return
     fully = all(line.invoiced_quantity >= line.quantity for line in order.lines.all())
-    if fully and order.status != SalesOrder.Status.CANCELLED:
+    if fully and order.status != SalesOrder.Status.INVOICED:
         order.status = SalesOrder.Status.INVOICED
         order.save(update_fields=["status"])
+    elif not fully and order.status == SalesOrder.Status.INVOICED:
+        # عكس/حذف فاتورة حرّر كمية — الأمر لم يعد مُفوترًا بالكامل.
+        order.status = SalesOrder.Status.CONFIRMED
+        order.save(update_fields=["status"])
+
+
+def _release_order_invoiced(invoice):
+    """تحرير كميات الأمر المحجوزة لهذه الفاتورة (عكس أو حذف مسودة).
+
+    المسودة تحجز الكمية عند إنشائها من الأمر (حتى لا تُفوتر مرتين)،
+    والحجز يُحرَّر عند حذف المسودة أو عكس الفاتورة المرحّلة.
+    """
+    if not invoice.sales_order_id:
+        return
+    order = invoice.sales_order
+    for line in invoice.lines.all():
+        remaining = line.quantity
+        for ol in order.lines.filter(product=line.product).all():
+            if remaining <= 0:
+                break
+            take = min(remaining, ol.invoiced_quantity)
+            if take > 0:
+                ol.invoiced_quantity -= take
+                ol.save(update_fields=["invoiced_quantity"])
+                remaining -= take
+    _refresh_order_status(order)
+
+
+@transaction.atomic
+def delete_sales_invoice_draft(invoice, *, created_by=None):
+    """حذف مسودة فاتورة بيع وتحرير حجز كميات أمر البيع."""
+    if invoice.status != SalesInvoice.Status.DRAFT:
+        raise ValueError("لا يمكن حذف فاتورة غير مسودة — اعكس المرحّلة بدلًا من حذفها.")
+    _release_order_invoiced(invoice)
+    log_action(
+        user=created_by,
+        company=invoice.company,
+        action="delete",
+        resource_type="sales_invoice",
+        object_id=invoice.pk,
+        label=invoice.number,
+        details={},
+    )
+    invoice.delete()
 
 
 @transaction.atomic
@@ -871,6 +917,7 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInv
             locked.save(update_fields=["current_balance"])
     invoice.status = SalesInvoice.Status.REVERSED
     invoice.save(update_fields=["status"])
+    _release_order_invoiced(invoice)
     log_action(
         user=created_by,
         company=invoice.company,

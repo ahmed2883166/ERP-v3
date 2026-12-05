@@ -572,6 +572,11 @@ export default function InvoicesPage() {
                       </td>
                       <td>
                         <PaymentStatusBadge status={inv.payment_status} />
+                        {inv.einvoice_status && (
+                          <div className="muted" style={{ fontSize: "0.8rem" }}>
+                            فاتورة إلكترونية: {{ not_submitted: "لم تُرسل", pending: "بانتظار الإرسال", accepted: "مقبولة", rejected: "مرفوضة" }[inv.einvoice_status] ?? inv.einvoice_status}
+                          </div>
+                        )}
                         {inv.payment_status === "partial" && inv.remaining_amount != null && (
                           <div className="muted" style={{ fontSize: "0.8rem" }}>
                             المتبقي: {fmtMoney(inv.remaining_amount)}

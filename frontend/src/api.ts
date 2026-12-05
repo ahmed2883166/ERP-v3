@@ -690,6 +690,8 @@ export interface Invoice {
   created_by_name?: string | null;
   /** حالة السداد للعرض فقط (مسدد/جزئي/غير مسدد/مرتجعة/معكوسة). */
   payment_status?: string | null;
+  /** حالة الفاتورة الإلكترونية الاختيارية — فارغة إن لا ربط. */
+  einvoice_status?: string | null;
   paid_amount?: string | number;
   remaining_amount?: string | number;
 }
@@ -1268,6 +1270,7 @@ export interface Employee {
   pension_date?: string | null;
   email?: string;
   phone?: string;
+  device_code?: string;
   address?: string;
   branch: number;
   branch_name?: string;

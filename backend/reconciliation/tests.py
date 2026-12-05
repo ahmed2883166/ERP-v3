@@ -154,6 +154,35 @@ class ReconciliationTests(TestCase):
         self.assertEqual(carried.amount, Decimal("-200"))
         self.assertEqual(carried.kind, "OUTSTANDING_CHEQUE")
 
+    def test_second_complete_on_stale_object_no_double_carry_forward(self):
+        # طلبا إكمال متزامنان: الثاني بكائن قديم (مسودة في الذاكرة)
+        # يجب أن يُرفض بعد قفل الصف، والمعلّقة لا تتكرر.
+        self._payment(200)
+        recon = self._recon("1000")
+        stale = BankReconciliation.objects.get(pk=recon.pk)
+        complete_reconciliation(recon, user=self.user)
+        self.assertEqual(recon.carried_items.count(), 1)
+        with self.assertRaisesMessage(ValueError, "مقفلة"):
+            complete_reconciliation(stale, user=self.user)
+        self.assertEqual(recon.carried_items.count(), 1)
+
+    def test_single_match_amount_mismatch_refused(self):
+        receipt = self._receipt(500)
+        recon = self._recon("1500")
+        from .services import add_statement_line, match_statement_line
+
+        line = add_statement_line(
+            recon=recon,
+            line_date=self.start,
+            description="إيداع بمبلغ مختلف",
+            amount=Decimal("450"),
+            user=self.user,
+        )
+        with self.assertRaisesMessage(ValueError, "لا يطابق مبلغ القيد"):
+            match_statement_line(recon=recon, line=line, journal_entry=receipt.journal_entry, user=self.user)
+        line.refresh_from_db()
+        self.assertIsNone(line.matched_entry_id)
+
     def test_complete_refused_with_nonzero_difference(self):
         self._receipt(500)
         recon = self._recon("9999")

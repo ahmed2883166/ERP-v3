@@ -37,7 +37,7 @@ COGS_CODES = {"5000"}
 PROJECT_COST_CODES = {"6300"}
 STD_VARIANCE_CODES = {"5100"}
 STOCK_DIFF_CODES = {"5200"}
-OTHER_EXPENSE_CODES = {"6000", "6100", "6200", "6210", "6400", "6401", "5710"}
+OTHER_EXPENSE_CODES = {"6000", "6100", "6200", "6210", "6220", "6400", "6401", "5710"}  # 6220 مصروف الزكاة
 ALL_EXPENSE_CODES = COGS_CODES | PROJECT_COST_CODES | STD_VARIANCE_CODES | STOCK_DIFF_CODES | OTHER_EXPENSE_CODES
 ASSET_CODES = {
     "1000",
@@ -67,6 +67,7 @@ LIABILITY_CODES = {
     "2130",  # ضريبة خصم منبع مستحقة
     "2200",
     "2210",
+    "2220",  # زكاة مستحقة (تُنشأ عند الحاجة)
     "2300",
     "2320",  # تأمين وادخار أصحاب العربيات المحتجَز
 }

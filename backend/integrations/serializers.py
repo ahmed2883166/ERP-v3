@@ -1,0 +1,164 @@
+from rest_framework import serializers
+
+from .models import (
+    AttendanceSettings,
+    EInvoiceRecord,
+    EInvoiceSubmission,
+    IntegrationSettings,
+    RawPunch,
+    ZakatReturn,
+)
+
+
+class IntegrationSettingsSerializer(serializers.ModelSerializer):
+    # الأسرار للكتابة فقط — لا تُعاد في أي رد، ويُعرف وجودها بعلم فقط.
+    client_secret = serializers.CharField(write_only=True, required=False, allow_blank=True)
+    certificate = serializers.CharField(write_only=True, required=False, allow_blank=True)
+    private_key = serializers.CharField(write_only=True, required=False, allow_blank=True)
+    has_client_secret = serializers.SerializerMethodField()
+    has_certificate = serializers.SerializerMethodField()
+    has_private_key = serializers.SerializerMethodField()
+    ready_to_submit = serializers.BooleanField(read_only=True)
+
+    class Meta:
+        model = IntegrationSettings
+        fields = [
+            "id",
+            "company",
+            "authority",
+            "enabled",
+            "environment",
+            "tax_registration_number",
+            "client_id",
+            "client_secret",
+            "certificate",
+            "private_key",
+            "has_client_secret",
+            "has_certificate",
+            "has_private_key",
+            "api_base_url",
+            "device_id",
+            "ready_to_submit",
+            "updated_at",
+        ]
+        read_only_fields = ["company", "updated_at"]
+
+    def get_has_client_secret(self, obj):
+        return bool(obj.client_secret)
+
+    def get_has_certificate(self, obj):
+        return bool(obj.certificate)
+
+    def get_has_private_key(self, obj):
+        return bool(obj.private_key)
+
+    def update(self, instance, validated_data):
+        # حقل سر فارغ في التعديل = إبقاء القيمة الحالية، لا مسحها بصمت.
+        for field in ("client_secret", "certificate", "private_key"):
+            if validated_data.get(field) == "":
+                validated_data.pop(field)
+        return super().update(instance, validated_data)
+
+
+class EInvoiceRecordSerializer(serializers.ModelSerializer):
+    invoice_number = serializers.CharField(source="sales_invoice.number", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+
+    class Meta:
+        model = EInvoiceRecord
+        fields = [
+            "id",
+            "company",
+            "sales_invoice",
+            "invoice_number",
+            "authority",
+            "uuid",
+            "seller_tax_number",
+            "buyer_tax_number",
+            "status",
+            "status_display",
+            "authority_reference",
+            "qr_payload",
+            "payload_hash",
+            "last_error",
+            "submitted_at",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+
+class EInvoiceSubmissionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = EInvoiceSubmission
+        fields = [
+            "id",
+            "record",
+            "status",
+            "attempts",
+            "next_retry_at",
+            "request_payload",
+            "response_payload",
+            "error",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+
+class ZakatReturnSerializer(serializers.ModelSerializer):
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+
+    class Meta:
+        model = ZakatReturn
+        fields = [
+            "id",
+            "company",
+            "period_start",
+            "period_end",
+            "equity",
+            "long_term_liabilities",
+            "provisions",
+            "fixed_assets",
+            "long_term_investments",
+            "adjustments",
+            "base",
+            "rate",
+            "amount",
+            "status",
+            "status_display",
+            "journal_entry",
+            "payment_entry",
+            "notes",
+            "created_at",
+        ]
+        read_only_fields = ["company", "base", "amount", "status", "journal_entry", "payment_entry", "created_at"]
+
+
+class AttendanceSettingsSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AttendanceSettings
+        fields = ["id", "company", "shift_start", "shift_end", "grace_minutes", "early_grace_minutes", "updated_at"]
+        read_only_fields = ["company", "updated_at"]
+
+
+class RawPunchSerializer(serializers.ModelSerializer):
+    employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True, default=None)
+    matched = serializers.BooleanField(read_only=True)
+
+    class Meta:
+        model = RawPunch
+        fields = [
+            "id",
+            "company",
+            "employee",
+            "employee_name",
+            "device_code",
+            "punched_at",
+            "punch_type",
+            "source",
+            "external_id",
+            "matched",
+            "created_at",
+        ]
+        read_only_fields = fields

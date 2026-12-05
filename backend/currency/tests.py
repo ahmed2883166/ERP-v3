@@ -279,8 +279,8 @@ class ForeignInvoiceTests(TestCase):
 
         self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("52865.00"))
 
-    def test_fc_purchase_return_refused(self):
-        # مرتجع فاتورة دولارية مرفوض صراحة (بدل ترحيل مبالغ خاطئة).
+    def test_fc_purchase_return_supported(self):
+        # مرتجع فاتورة دولارية مدعوم بالقيمة الدفترية (كان مرفوضًا).
         resp = self.client.post("/api/purchasing/invoices/", self._purchase_body(currency=self.usd.pk), format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
         inv_id = resp.data["id"]
@@ -304,7 +304,8 @@ class ForeignInvoiceTests(TestCase):
         resp = self.client.post("/api/purchasing/returns/", body, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
         resp = self.client.post(f"/api/purchasing/returns/{resp.data['id']}/post/")
-        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["status"], "POSTED")
 
     def test_fc_sales_invoice_totals(self):
         # مخزون أولًا عبر فاتورة شراء بالأساسي.

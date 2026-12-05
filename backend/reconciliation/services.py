@@ -288,6 +288,9 @@ def compute_summary(recon):
 
 
 def _require_draft(recon):
+    # الحالة من قاعدة البيانات لا من كائن قديم في الذاكرة.
+    if recon.pk:
+        recon.refresh_from_db(fields=["status"])
     if recon.status != BankReconciliation.Status.DRAFT:
         raise ValueError("المطابقة مكتملة ومقفلة — أعد فتحها أولًا للتعديل.")
 
@@ -376,8 +379,8 @@ def match_statement_line(*, recon, line, journal_entry, user=None):
         raise ValueError("بند الكشف لا ينتمي إلى هذه المطابقة.")
     if journal_entry.company_id != recon.company_id:
         raise ValueError("القيد الدفتري لا ينتمي إلى هذه الشركة.")
-    valid_ids = {
-        i["entry_id"]
+    items = {
+        i["entry_id"]: i
         for i in book_items(
             recon.company,
             recon.treasury_account,
@@ -385,8 +388,16 @@ def match_statement_line(*, recon, line, journal_entry, user=None):
             recon.period_end,
         )
     }
-    if journal_entry.pk not in valid_ids:
+    if journal_entry.pk not in items:
         raise ValueError("القيد الدفتري ليس من بنود هذه المطابقة.")
+    # مطابقة مفردة: المبلغ يجب أن يطابق القيد تمامًا — الاختلاف
+    # يُعالج بتوزيعات المطابقة الجزئية، لا بمطابقة صامتة خاطئة.
+    book_amount = items[journal_entry.pk]["amount"]
+    if Decimal(line.amount) != book_amount:
+        raise ValueError(
+            f"مبلغ بند الكشف ({line.amount}) لا يطابق مبلغ القيد الدفتري ({book_amount}) — "
+            "استخدم توزيعات المطابقة للمطابقة الجزئية."
+        )
     if line.match_allocations.exists():
         raise ValueError("لهذا البند توزيعات مطابقة — فكّها أولًا قبل المطابقة المفردة.")
     if StatementMatchAllocation.objects.filter(
@@ -428,6 +439,9 @@ def complete_reconciliation(recon, *, user=None):
     البنود الدفترية غير المطابَقة كمعلّقة إلى المطابقة التالية.
     لا يُرحَّل أي قيد محاسبي.
     """
+    # قفل الصف وإعادة القراءة: طلبا إكمال متزامنان لا يرحّلان
+    # المعلّقة مرتين — الثاني يرى الحالة مكتملة فيُرفض.
+    recon = BankReconciliation.objects.select_for_update().get(pk=recon.pk)
     _require_draft(recon)
     summary = compute_summary(recon)
     if summary["blockers"]:
@@ -499,6 +513,7 @@ def reopen_reconciliation(recon, *, user=None):
     مكتملة)، ويُرفض إعادة الفتح إن وُجدت مطابقة أحدث للحساب نفسه —
     حتى لا تتضارب بنود معلّقة مرحّلة مرتين.
     """
+    recon = BankReconciliation.objects.select_for_update().get(pk=recon.pk)
     if recon.status != BankReconciliation.Status.COMPLETED:
         raise ValueError("المطابقة ليست مكتملة.")
     newer = (

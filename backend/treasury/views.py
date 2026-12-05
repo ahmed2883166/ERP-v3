@@ -5,6 +5,7 @@ from decimal import Decimal
 from rest_framework import status, viewsets
 from rest_framework.exceptions import ValidationError
 from rest_framework.filters import SearchFilter
+from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from accounting.models import ChartOfAccount
@@ -14,7 +15,7 @@ from core.permissions import BranchScopedMixin, CompanyScopedMixin
 
 from .models import TreasuryAccount, TreasuryTransaction
 from .serializers import TreasuryAccountSerializer, TreasuryTransactionSerializer
-from .services import post_treasury_transaction
+from .services import post_treasury_transaction, treasury_reconciliation
 
 
 class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
@@ -29,10 +30,19 @@ class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         "update": ("treasury", "edit"),
         "partial_update": ("treasury", "edit"),
         "destroy": ("treasury", "delete"),
+        "reconciliation": ("treasury", "view"),
     }
 
     def get_queryset(self):
         return self.apply_branch_filter(super().get_queryset())
+
+    @action(detail=False, methods=["get"])
+    def reconciliation(self, request):
+        """مطابقة أرصدة الخزينة مع الدليل — الفرق يُبلَّغ ولا يُخفى."""
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(treasury_reconciliation(company))
 
     def perform_create(self, serializer):
         # الرصيد الحالي يبدأ من الافتتاحي؛ والفرع من النشط (أو فرع

@@ -119,3 +119,38 @@ def post_treasury_transaction(
             details={"warnings": [confirmed_negative]},
         )
     return txn
+
+
+def treasury_reconciliation(company):
+    """مطابقة رصيد كل حساب خزينة (current_balance) مع رصيد حسابه في الدليل.
+
+    الحركات النظامية (قبض/صرف/تسويات/عكوس) تحدّث الطرفين معًا فلا
+    فرق. مصدر الفرق المعروف: قيد يدوي مباشر على حساب الخزينة في
+    الدليل (يمس الدفاتر ولا يمس رصيد حساب الخزينة)، أو رصيد افتتاحي
+    لم يُرحَّل بقيد افتتاحي. الفرق يُبلَّغ كما هو ولا يُخفى.
+    """
+    from django.db.models import Sum
+
+    from accounting.services import effective_journal_lines
+
+    rows = []
+    for account in TreasuryAccount.objects.filter(company=company).select_related("account"):
+        agg = (
+            effective_journal_lines(company)
+            .filter(account=account.account)
+            .aggregate(debit=Sum("debit"), credit=Sum("credit"))
+        )
+        gl_balance = (agg["debit"] or Decimal("0")) - (agg["credit"] or Decimal("0"))
+        difference = Decimal(account.current_balance) - gl_balance
+        rows.append(
+            {
+                "treasury_account": account.pk,
+                "name": account.name,
+                "gl_account_code": account.account.code,
+                "current_balance": str(account.current_balance),
+                "gl_balance": str(gl_balance),
+                "difference": str(difference),
+                "reconciled": difference == 0,
+            }
+        )
+    return rows

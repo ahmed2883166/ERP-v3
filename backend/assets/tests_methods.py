@@ -17,6 +17,7 @@ from assets.services import (
     complete_asset_count,
     create_asset_count,
     depreciation_schedule,
+    dispose_asset,
     record_impairment,
     record_production,
     record_revaluation,
@@ -74,7 +75,9 @@ class AssetMethodsTests(TestCase):
         seed_asset_categories(self.company)
         self.category = AssetCategory.objects.get(company=self.company, code="equipment")
 
-    def _asset(self, method="STRAIGHT_LINE", cost="120000", life=60, start=datetime.date(2026, 1, 1), **extra):
+    def _asset(
+        self, method="STRAIGHT_LINE", cost="120000", life=60, start=datetime.date(2026, 1, 1), salvage="0", **extra
+    ):
         from assets.services import (
             acquire_asset_cash,
             next_asset_code,
@@ -92,7 +95,7 @@ class AssetMethodsTests(TestCase):
             depreciation_start_date=start,
             original_cost=Decimal(cost),
             base_cost=Decimal(cost),
-            salvage_value=Decimal("0"),
+            salvage_value=Decimal(salvage),
             useful_life_months=life,
             depreciation_method=method,
             asset_account=accounts["asset_account"],
@@ -138,6 +141,80 @@ class AssetMethodsTests(TestCase):
         run_monthly_depreciation(self.company, 2026, 1, user=self.user)
         asset.refresh_from_db()
         self.assertEqual(asset.accumulated_depreciation, Decimal("0"))
+
+    def test_declining_balance_stops_at_salvage_value(self):
+        # قسط يناير النظري 10000×2/12=1666.67 لكن القابل للإهلاك 1000 فقط.
+        asset = self._asset(
+            method="DECLINING_BALANCE", cost="10000", life=12, salvage="9000", declining_rate=Decimal("200")
+        )
+        run_monthly_depreciation(self.company, 2026, 1, user=self.user)
+        asset.refresh_from_db()
+        self.assertEqual(asset.accumulated_depreciation, Decimal("1000"))
+        self.assertEqual(asset.net_book_value, Decimal("9000"))
+        run_monthly_depreciation(self.company, 2026, 2, user=self.user)
+        asset.refresh_from_db()
+        self.assertEqual(asset.accumulated_depreciation, Decimal("1000"))
+        self.assertEqual(asset.net_book_value, Decimal("9000"))
+
+    def test_units_of_production_capped_at_depreciable_amount(self):
+        # قسط الوحدة (120000-20000)/1000=100؛ إنتاج 2000 وحدة يتجاوز
+        # المتوقع الكلي فيُسقَف الإهلاك عند 100000 ولا ينزل عن الخردة.
+        asset = self._asset(method="UNITS_OF_PRODUCTION", salvage="20000", total_units=Decimal("1000"))
+        record_production(asset, units=Decimal("2000"), production_date=datetime.date(2026, 1, 15), user=self.user)
+        run_monthly_depreciation(self.company, 2026, 1, user=self.user)
+        asset.refresh_from_db()
+        self.assertEqual(asset.accumulated_depreciation, Decimal("100000"))
+        self.assertEqual(asset.net_book_value, Decimal("20000"))
+        record_production(asset, units=Decimal("500"), production_date=datetime.date(2026, 2, 10), user=self.user)
+        run_monthly_depreciation(self.company, 2026, 2, user=self.user)
+        asset.refresh_from_db()
+        self.assertEqual(asset.accumulated_depreciation, Decimal("100000"))
+
+    def test_depreciation_rerun_same_month_is_idempotent(self):
+        declining = self._asset(method="DECLINING_BALANCE", declining_rate=Decimal("200"))
+        uop = self._asset(method="UNITS_OF_PRODUCTION", total_units=Decimal("100000"))
+        record_production(uop, units=Decimal("1000"), production_date=datetime.date(2026, 1, 15), user=self.user)
+        run_monthly_depreciation(self.company, 2026, 1, user=self.user)
+        run_monthly_depreciation(self.company, 2026, 1, user=self.user)
+        declining.refresh_from_db()
+        uop.refresh_from_db()
+        self.assertEqual(declining.accumulated_depreciation, Decimal("4000"))
+        self.assertEqual(uop.accumulated_depreciation, Decimal("1200"))
+        self.assertEqual(gl_balance(self.company, "6400"), Decimal("5200"))
+
+    def test_declining_balance_disposal_before_end_of_life(self):
+        asset = self._asset(method="DECLINING_BALANCE", declining_rate=Decimal("200"))
+        run_monthly_depreciation(self.company, 2026, 1, user=self.user)
+        disposal = dispose_asset(
+            asset,
+            disposal_date=datetime.date(2026, 2, 28),
+            proceeds=Decimal("115000"),
+            treasury_account_id=self.cash.pk,
+            user=self.user,
+        )
+        # قسط فبراير الجزئي 116000×2/60=3866.67 قبل الاستبعاد.
+        self.assertEqual(disposal.accumulated_depreciation, Decimal("7866.67"))
+        self.assertEqual(disposal.net_book_value, Decimal("112133.33"))
+        self.assertEqual(disposal.gain, Decimal("2866.67"))
+        self.assertEqual(disposal.loss, Decimal("0"))
+
+    def test_units_of_production_disposal_before_end_of_life(self):
+        asset = self._asset(method="UNITS_OF_PRODUCTION", total_units=Decimal("100000"))
+        record_production(asset, units=Decimal("10000"), production_date=datetime.date(2026, 1, 15), user=self.user)
+        run_monthly_depreciation(self.company, 2026, 1, user=self.user)
+        record_production(asset, units=Decimal("5000"), production_date=datetime.date(2026, 2, 10), user=self.user)
+        disposal = dispose_asset(
+            asset,
+            disposal_date=datetime.date(2026, 2, 28),
+            proceeds=Decimal("100000"),
+            treasury_account_id=self.cash.pk,
+            user=self.user,
+        )
+        # إهلاك يناير 12000 + إنتاج فبراير حتى الاستبعاد 6000.
+        self.assertEqual(disposal.accumulated_depreciation, Decimal("18000"))
+        self.assertEqual(disposal.net_book_value, Decimal("102000"))
+        self.assertEqual(disposal.loss, Decimal("2000"))
+        self.assertEqual(disposal.gain, Decimal("0"))
 
     def test_record_production_refused_for_straight_line(self):
         asset = self._asset()
@@ -233,3 +310,55 @@ class AssetMethodsTests(TestCase):
         )
         self.assertEqual(asset.insurance_company, "شركة التأمين")
         self.assertEqual(asset.insurance_policy_no, "POL-1")
+
+
+class ComponentSalvageAllocationTests(TestCase):
+    setUp = AssetMethodsTests.setUp
+    _asset = AssetMethodsTests._asset
+    """تخريدية الأصل تُوزَّع على المكونات فلا يُهلَك أكثر من القابل للإهلاك."""
+
+    def _with_components(self, base_cost, comps, salvage="12000"):
+        from assets.models import AssetComponent
+
+        asset = self._asset(cost="120000", life=12, salvage=salvage)
+        asset.base_cost = Decimal(base_cost)
+        asset.save(update_fields=["base_cost"])
+        for i, (cost, comp_salvage) in enumerate(comps, 1):
+            AssetComponent.objects.create(
+                asset=asset,
+                code=f"C{i}",
+                name_ar=f"مكوّن {i}",
+                original_cost=Decimal(cost),
+                salvage_value=Decimal(comp_salvage),
+                useful_life_months=12,
+            )
+        return asset
+
+    def test_no_components_depreciable_is_cost_minus_salvage(self):
+        asset = self._asset(cost="120000", life=12, salvage="12000")
+        schedule = depreciation_schedule(asset)
+        self.assertEqual(Decimal(schedule["units"][0]["remaining_depreciable"]), Decimal("108000"))
+
+    def test_components_full_cost_inherit_asset_salvage(self):
+        asset = self._with_components("0", [("70000", "0"), ("50000", "0")])
+        schedule = depreciation_schedule(asset)
+        remaining = sum(Decimal(u["remaining_depreciable"]) for u in schedule["units"])
+        self.assertEqual(remaining, Decimal("108000"))
+        run_monthly_depreciation(self.company, 2026, 1, user=self.user)
+        asset.refresh_from_db()
+        # شهر واحد: 108000/12 = 9000، والقيمة الدفترية 111000.
+        self.assertEqual(asset.accumulated_depreciation, Decimal("9000"))
+        self.assertEqual(asset.net_book_value, Decimal("111000"))
+
+    def test_components_partial_cost_and_own_salvage(self):
+        # أساسي 40000 + مكوّن 80000 بتخريدية 4000؛ تخريدية الأصل
+        # 12000 → يُوزَّع الفرق 8000 بنسبة التكلفة.
+        asset = self._with_components("40000", [("80000", "4000")])
+        schedule = depreciation_schedule(asset)
+        remaining = sum(Decimal(u["remaining_depreciable"]) for u in schedule["units"])
+        self.assertEqual(remaining, Decimal("108000"))
+
+    def test_component_salvage_above_asset_salvage_respected(self):
+        asset = self._with_components("0", [("120000", "20000")])
+        schedule = depreciation_schedule(asset)
+        self.assertEqual(Decimal(schedule["units"][0]["remaining_depreciable"]), Decimal("100000"))

@@ -345,12 +345,9 @@ def _unit_due(asset: Asset, component, up_to):
       بالشهور) × نسبة أيام الشهر — تنقص القيمة الدفترية مع كل مقطع.
     - وحدات الإنتاج: قسط الوحدة × الوحدات المنتَجة في المقطع.
     """
-    if component is None:
-        cost, salvage, life = asset.base_cost, asset.salvage_value, asset.useful_life_months
-        start = asset.depreciation_start_date
-    else:
-        cost, salvage, life = (component.original_cost, component.salvage_value, component.useful_life_months)
-        start = component.depreciation_start_date or asset.depreciation_start_date
+    _comp, cost, salvage, life, start = next(
+        u for u in asset.units() if (u[0].pk if u[0] else None) == (component.pk if component else None)
+    )
     if up_to < start:
         return ZERO
     last_date = _last_depreciation_date(asset, component, up_to)
@@ -1128,6 +1125,9 @@ def record_production(asset: Asset, units, production_date, user=None, component
 
 # ------------------------------------------------------- انخفاض قيمة وإعادة تقييم
 def _unit_cost_and_salvage(asset: Asset, component):
+    for comp, cost, salvage, _life, _start in asset.units():
+        if (comp.pk if comp else None) == (component.pk if component else None):
+            return cost, salvage
     if component is None:
         return asset.base_cost, asset.salvage_value
     return component.original_cost, component.salvage_value
@@ -1305,6 +1305,9 @@ def _money_or_raise(value, field_name) -> Decimal:
 
 def _unit_params(asset: Asset, component):
     """(التكلفة، التخريدية، العمر بالشهور، بداية الإهلاك) لوحدة."""
+    for comp, cost, salvage, life, start in asset.units():
+        if (comp.pk if comp else None) == (component.pk if component else None):
+            return cost, salvage, life, start
     if component is None:
         return asset.base_cost, asset.salvage_value, asset.useful_life_months, asset.depreciation_start_date
     return (

@@ -117,6 +117,7 @@ class EmployeeSerializer(ValidatedModelSerializer):
             "company",
             "user",
             "code",
+            "device_code",
             "full_name_ar",
             "full_name_en",
             "birth_date",

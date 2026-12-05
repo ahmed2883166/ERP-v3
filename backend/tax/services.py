@@ -474,7 +474,9 @@ def settle_vat_return(vat_return: VatReturn, *, treasury_account, user=None):
     # تحديث رصيد الخزينة النقدي كما في باقي حركات الخزينة:
     # دفعنا (net>0) فينقص الرصيد، واسترددنا (net<0) فيزيد.
     locked = treasury_account.__class__.objects.select_for_update().get(pk=treasury_account.pk)
-    locked.current_balance = treasury_account.current_balance - net
+    # الرصيد من الصف المقفل نفسه — لا من الكائن الممرَّر فقد يكون قديمًا
+    # وتسوية متزامنة على الخزينة نفسها تضيع تحديثها (RISK-001).
+    locked.current_balance = locked.current_balance - net
     locked.save(update_fields=["current_balance"])
     vat_return.settlement_entry = entry
     vat_return.save(update_fields=["settlement_entry"])

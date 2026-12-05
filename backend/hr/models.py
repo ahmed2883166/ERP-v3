@@ -165,6 +165,8 @@ class Employee(CompanyScopedModel):
         related_name="hr_employee_profiles",
     )
     code = models.CharField("الكود", max_length=30)
+    # كود الموظف على جهاز البصمة (اختياري — بلا جهاز لا أثر له).
+    device_code = models.CharField("كود جهاز البصمة", max_length=64, blank=True)
     full_name_ar = models.CharField("الاسم بالعربية", max_length=180)
     full_name_en = models.CharField("الاسم بالإنجليزية", max_length=180, blank=True)
     birth_date = models.DateField("تاريخ الميلاد", null=True, blank=True)
@@ -244,6 +246,11 @@ class Employee(CompanyScopedModel):
         ordering = ("code",)
         constraints = [
             models.UniqueConstraint(fields=("company", "code"), name="uq_hr_employee_code"),
+            models.UniqueConstraint(
+                fields=("company", "device_code"),
+                condition=Q(device_code__gt=""),
+                name="uq_hr_employee_device_code",
+            ),
             models.UniqueConstraint(
                 fields=("company", "user"),
                 condition=Q(user__isnull=False),

@@ -63,6 +63,7 @@ from .services import (
     cancel_delivery_note,
     close_pos_session,
     convert_order_to_invoice,
+    delete_sales_invoice_draft,
     convert_quotation_to_order,
     count_session_variances,
     post_delivery_note,
@@ -339,6 +340,7 @@ class SalesInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
     queryset = (
         SalesInvoice.objects.select_related("customer", "branch", "journal_entry")
         .prefetch_related("lines__product", "payments")
+        .select_related("einvoice_record")
         .all()
     )
     serializer_class = SalesInvoiceSerializer
@@ -382,6 +384,15 @@ class SalesInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
             label=invoice.number,
             details={"total": str(invoice.total)},
         )
+
+    def perform_destroy(self, instance):
+        # حذف المسودة يحرّر حجز كميات أمر البيع؛ غير المسودة تُرفض.
+        try:
+            delete_sales_invoice_draft(instance, created_by=self.request.user)
+        except ValueError as exc:
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError({"detail": str(exc)})
 
     def perform_update(self, serializer):
         old = _invoice_snapshot(self.get_object())

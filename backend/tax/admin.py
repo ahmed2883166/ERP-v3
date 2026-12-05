@@ -1,6 +1,13 @@
 from django.contrib import admin
 
-from .models import VatReturn, WithholdingTaxRate
+from .models import TaxCode, VatReturn, WithholdingTaxRate
+
+
+@admin.register(TaxCode)
+class TaxCodeAdmin(admin.ModelAdmin):
+    list_display = ("company", "code", "name", "rate", "category",
+                    "is_recoverable", "is_active")
+    list_filter = ("category", "is_active", "is_recoverable")
 
 
 @admin.register(WithholdingTaxRate)

@@ -2,10 +2,12 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from .views import (
-    VatReturnViewSet, WithholdingTaxRateViewSet, WithholdingTaxReportView,
+    TaxCodeViewSet, VatReturnViewSet, WithholdingTaxRateViewSet,
+    WithholdingTaxReportView,
 )
 
 router = DefaultRouter()
+router.register("tax-codes", TaxCodeViewSet, basename="tax-code")
 router.register("wht-rates", WithholdingTaxRateViewSet,
                 basename="wht-rate")
 router.register("vat-returns", VatReturnViewSet, basename="vat-return")

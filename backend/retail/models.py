@@ -85,7 +85,12 @@ class Product(models.Model):
 
 
 class Stock(models.Model):
-    """رصيد منتج في فرع — صف واحد لكل (فرع، منتج)."""
+    """رصيد منتج في مخزن — صف واحد لكل (فرع، مخزن، منتج).
+
+    المخزن فارغ (NULL) = رصيد قديم قبل المخازن، أو فرع لم يُنشأ مخزنه
+    الافتراضي بعد؛ محرك التكلفة يحلّ المفقود إلى المخزن الافتراضي
+    للفرع، فيستمر كل مسار قديم بلا تغيير.
+    """
 
     company = models.ForeignKey(
         "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
@@ -95,12 +100,16 @@ class Stock(models.Model):
         "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع",
         related_name="stock",
     )
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse", on_delete=models.CASCADE, null=True, blank=True,
+        verbose_name="المخزن", related_name="stock_rows",
+    )
     product = models.ForeignKey(
         Product, on_delete=models.CASCADE, verbose_name="المنتج",
         related_name="stock",
     )
     quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3, default=Decimal("0"))
-    # متوسط التكلفة المرجح المتحرك لهذا الفرع (لطريقة AVG) — يُعاد حسابه عند كل استلام.
+    # متوسط التكلفة المرجح المتحرك لهذا المخزن (لطريقة AVG) — يُعاد حسابه عند كل استلام.
     average_cost = models.DecimalField(
         "متوسط التكلفة", max_digits=14, decimal_places=4, default=Decimal("0")
     )
@@ -108,7 +117,7 @@ class Stock(models.Model):
     class Meta:
         verbose_name = "مخزون"
         verbose_name_plural = "المخزون"
-        unique_together = [("branch", "product")]
+        unique_together = [("branch", "warehouse", "product")]
         ordering = ["product__name"]
 
     def __str__(self):
@@ -128,6 +137,10 @@ class StockCostLayer(models.Model):
     branch = models.ForeignKey(
         "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع",
         related_name="cost_layers",
+    )
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse", on_delete=models.CASCADE, null=True, blank=True,
+        verbose_name="المخزن", related_name="cost_layers",
     )
     product = models.ForeignKey(
         Product, on_delete=models.CASCADE, verbose_name="المنتج",
@@ -171,6 +184,14 @@ class StockMovement(models.Model):
     branch = models.ForeignKey(
         "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع",
         related_name="stock_movements",
+    )
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse", on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="المخزن", related_name="stock_movements",
+    )
+    location = models.ForeignKey(
+        "warehouses.StorageLocation", on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="موقع التخزين", related_name="stock_movements",
     )
     product = models.ForeignKey(
         Product, on_delete=models.CASCADE, verbose_name="المنتج",
@@ -320,6 +341,12 @@ class SalesInvoiceLine(models.Model):
     quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3)
     unit_price = models.DecimalField("سعر الوحدة", **MONEY)
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    # الكود الضريبي المرجعي للبند — يملأ النسبة المخزنة عند الإدخال،
+    # لكن النسبة المخزنة تظل مصدر الحقيقة للتقارير والإقرار.
+    tax_code = models.ForeignKey(
+        "tax.TaxCode", on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="الكود الضريبي", related_name="sales_invoice_lines",
+    )
     discount_amount = models.DecimalField("خصم البند", **MONEY, default=Decimal("0"))
     line_total = models.DecimalField("إجمالي البند", **MONEY, default=Decimal("0"))
     # تكلفة البضاعة المباعة الفعلية لهذا البند (من محرك التكلفة عند الترحيل).

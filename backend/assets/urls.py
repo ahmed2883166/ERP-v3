@@ -4,6 +4,7 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     AssetAdjustmentViewSet, AssetCategoryViewSet, AssetComponentViewSet,
     AssetCountViewSet, AssetDepreciationViewSet, AssetDisposalViewSet,
+    AssetMovementViewSet, AssetPhysicalInventoryViewSet,
     AssetProductionViewSet, AssetReplacementViewSet, AssetViewSet,
     DepreciationRunView, RegisterReportView,
 )
@@ -22,6 +23,9 @@ router.register("adjustments", AssetAdjustmentViewSet,
 router.register("productions", AssetProductionViewSet,
                 basename="asset-production")
 router.register("counts", AssetCountViewSet, basename="asset-count")
+router.register("movements", AssetMovementViewSet, basename="asset-movement")
+router.register("physical-inventories", AssetPhysicalInventoryViewSet,
+                basename="asset-physical-inventory")
 
 urlpatterns = [
     path("", include(router.urls)),

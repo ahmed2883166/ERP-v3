@@ -9,16 +9,54 @@ from rest_framework.views import APIView
 from core.permissions import CompanyScopedMixin, company_from_request
 from treasury.models import TreasuryAccount
 
-from .models import VatReturn, WithholdingTaxRate
-from .serializers import VatReturnSerializer, WithholdingTaxRateSerializer
+from .models import TaxCode, VatReturn, WithholdingTaxRate
+from .serializers import (
+    TaxCodeSerializer, VatReturnSerializer, WithholdingTaxRateSerializer,
+)
 from .services import (
-    create_vat_return, refresh_vat_return, seed_wht_rates,
+    create_vat_return, refresh_vat_return, seed_tax_codes, seed_wht_rates,
     settle_vat_return, submit_vat_return, vat_preview,
     withholding_tax_report,
 )
 
 READ = ("tax", "view")
 MANAGE = ("tax", "manage")
+
+
+class TaxCodeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = TaxCode.objects.all()
+    serializer_class = TaxCodeSerializer
+    permission_map = {
+        "list": READ, "retrieve": READ,
+        "create": MANAGE, "update": MANAGE, "partial_update": MANAGE,
+        "destroy": MANAGE,
+    }
+
+    def list(self, request, *args, **kwargs):
+        company = self.get_company()
+        if company is not None:
+            # بذر الأكواد المصرية القياسية عند أول استخدام للشركة.
+            seed_tax_codes(company)
+        return super().list(request, *args, **kwargs)
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        # ?effective_on=YYYY-MM-DD — الأكواد السارية في ذلك التاريخ فقط.
+        effective_on = self.request.query_params.get("effective_on")
+        if effective_on:
+            try:
+                day = datetime.date.fromisoformat(effective_on)
+            except ValueError:
+                return qs.none()
+            qs = qs.filter(is_active=True)
+            qs = qs.exclude(valid_from__gt=day).exclude(valid_to__lt=day)
+        category = self.request.query_params.get("category")
+        if category:
+            qs = qs.filter(category=category)
+        return qs
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company())
 
 
 class WithholdingTaxRateViewSet(CompanyScopedMixin, viewsets.ModelViewSet):

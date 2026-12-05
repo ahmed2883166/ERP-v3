@@ -73,7 +73,7 @@ class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 
 class StockViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = Stock.objects.select_related("product", "branch").all()
+    queryset = Stock.objects.select_related("product", "branch", "warehouse").all()
     serializer_class = StockSerializer
     filter_backends = [SearchFilter]
     search_fields = ["product__name", "product__sku", "product__barcode"]
@@ -92,11 +92,17 @@ class StockViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 product__reorder_level__gt=0,
                 quantity__lte=F("product__reorder_level"),
             )
+        branch = self.request.query_params.get("branch")
+        if branch:
+            qs = qs.filter(branch_id=branch)
+        warehouse = self.request.query_params.get("warehouse")
+        if warehouse:
+            qs = qs.filter(warehouse_id=warehouse)
         return qs
 
 
 class StockCostLayerViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
-    queryset = StockCostLayer.objects.select_related("product", "branch").all()
+    queryset = StockCostLayer.objects.select_related("product", "branch", "warehouse").all()
     serializer_class = StockCostLayerSerializer
     permission_map = {"list": RETAIL_READ, "retrieve": RETAIL_READ}
 
@@ -108,11 +114,14 @@ class StockCostLayerViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         branch = self.request.query_params.get("branch")
         if branch:
             qs = qs.filter(branch_id=branch)
+        warehouse = self.request.query_params.get("warehouse")
+        if warehouse:
+            qs = qs.filter(warehouse_id=warehouse)
         return qs
 
 
 class StockMovementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
-    queryset = StockMovement.objects.select_related("product", "branch").all()
+    queryset = StockMovement.objects.select_related("product", "branch", "warehouse", "location").all()
     serializer_class = StockMovementSerializer
     permission_map = {"list": RETAIL_READ, "retrieve": RETAIL_READ,
                       "ledger": RETAIL_READ}
@@ -125,6 +134,12 @@ class StockMovementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         branch = self.request.query_params.get("branch")
         if branch:
             qs = qs.filter(branch_id=branch)
+        warehouse = self.request.query_params.get("warehouse")
+        if warehouse:
+            qs = qs.filter(warehouse_id=warehouse)
+        location = self.request.query_params.get("location")
+        if location:
+            qs = qs.filter(location_id=location)
         kind = self.request.query_params.get("kind")
         if kind:
             qs = qs.filter(kind=kind)
@@ -156,10 +171,25 @@ class StockMovementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
 
             branch = Branch.objects.filter(
                 pk=branch_id, company=self.get_company()).first()
+        warehouse = None
+        warehouse_id = params.get("warehouse")
+        if warehouse_id:
+            from warehouses.models import Warehouse
+
+            warehouse = Warehouse.objects.filter(
+                pk=warehouse_id, company=self.get_company()).first()
+        location = None
+        location_id = params.get("location")
+        if location_id:
+            from warehouses.models import StorageLocation
+
+            location = StorageLocation.objects.filter(
+                pk=location_id, company=self.get_company()).first()
         return Response(stock_movement_ledger(
             self.get_company(), product,
             date_from=params.get("date_from"), date_to=params.get("date_to"),
-            branch=branch, kind=params.get("kind")))
+            branch=branch, kind=params.get("kind"),
+            warehouse=warehouse, location=location))
 
 
 def _invoice_snapshot(invoice):
@@ -647,7 +677,22 @@ class StockTransferViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def post(self, request, pk=None):
         transfer = self.get_object()
         try:
-            post_stock_transfer(transfer, created_by=request.user)
+            from warehouses.models import Warehouse
+
+            company = self.get_company()
+            from_warehouse = None
+            to_warehouse = None
+            if request.data.get("from_warehouse"):
+                from_warehouse = Warehouse.objects.filter(
+                    pk=request.data.get("from_warehouse"),
+                    company=company).first()
+            if request.data.get("to_warehouse"):
+                to_warehouse = Warehouse.objects.filter(
+                    pk=request.data.get("to_warehouse"),
+                    company=company).first()
+            post_stock_transfer(
+                transfer, created_by=request.user,
+                from_warehouse=from_warehouse, to_warehouse=to_warehouse)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(transfer).data)
@@ -670,7 +715,22 @@ class StockAdjustmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def post(self, request, pk=None):
         adjustment = self.get_object()
         try:
-            post_stock_adjustment(adjustment, created_by=request.user)
+            from warehouses.models import StorageLocation, Warehouse
+
+            company = self.get_company()
+            warehouse = None
+            location = None
+            if request.data.get("warehouse"):
+                warehouse = Warehouse.objects.filter(
+                    pk=request.data.get("warehouse"),
+                    company=company).first()
+            if request.data.get("location"):
+                location = StorageLocation.objects.filter(
+                    pk=request.data.get("location"),
+                    company=company).first()
+            post_stock_adjustment(
+                adjustment, created_by=request.user,
+                warehouse=warehouse, location=location)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(adjustment).data)

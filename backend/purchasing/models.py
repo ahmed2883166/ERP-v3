@@ -186,6 +186,12 @@ class PurchaseInvoiceLine(models.Model):
     quantity = models.DecimalField("الكمية المستلمة", max_digits=14, decimal_places=3)
     unit_cost = models.DecimalField("تكلفة الوحدة", **MONEY)
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    # الكود الضريبي المرجعي للبند — يملأ النسبة المخزنة عند الإدخال،
+    # لكن النسبة المخزنة تظل مصدر الحقيقة للتقارير والإقرار.
+    tax_code = models.ForeignKey(
+        "tax.TaxCode", on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="الكود الضريبي", related_name="purchase_invoice_lines",
+    )
     line_total = models.DecimalField("إجمالي البند", **MONEY, default=Decimal("0"))
     # التشغيلة المستلمة (لمنتج متتبع بالتشغيلة): رقمها + صلاحيتها —
     # تُنشأ/تُزاد عند ترحيل الفاتورة. والسيريالات المستلمة (لمنتج متتبع

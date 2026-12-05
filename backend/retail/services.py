@@ -28,6 +28,22 @@ from .models import (
 CENT = Decimal("0.01")
 
 
+def _movement_warehouse(company, product, source_type, source_id, kind=None):
+    """مخزن حركة سابقة (لعكس/مرتجع يعيد إلى نفس المخزن الذي صُرف منه).
+
+    يعيد كائن المخزن أو None (حركة قديمة بلا مخزن — فيُحلّ إلى الافتراضي
+    عند الاستخدام).
+    """
+    qs = StockMovement.objects.filter(
+        company=company, product=product,
+        source_type=source_type, source_id=str(source_id),
+    )
+    if kind is not None:
+        qs = qs.filter(kind=kind)
+    mv = qs.order_by("-created_at", "-id").first()
+    return mv.warehouse if mv is not None else None
+
+
 def _next_number(company: Company, counter_field: str, prefix: str) -> str:
     """رقم متسلسل جديد من عدّاد الشركة (داخل معاملة ذرية)."""
     locked = Company.objects.select_for_update().get(pk=company.pk)
@@ -422,11 +438,14 @@ def check_credit_limit(invoice: SalesInvoice, *, allow_over_limit=False) -> None
 
 
 def post_sales_invoice(invoice: SalesInvoice, *, created_by=None, pos=False,
-                       allow_over_limit=False) -> SalesInvoice:
+                       allow_over_limit=False, warehouse=None,
+                       location=None) -> SalesInvoice:
     """ترحيل فاتورة معتمدة: خصم المخزون بتكلفة فعلية + قيد محاسبي. ذري بالكامل.
 
     الترحيل العادي يتطلب APPROVED. نقطة البيع (pos=True) معفاة: بيع نقدي
     فوري عند الكاشير يُرحَّل من المسودة مباشرة.
+    warehouse/location (اختياريان): المخزن/الموقع الذي يُصرف منه؛
+    المفقود يُحلّ إلى المخزن الافتراضي للفرع (محرك التكلفة).
     """
     if pos:
         if invoice.status != SalesInvoice.Status.DRAFT:
@@ -501,7 +520,7 @@ def post_sales_invoice(invoice: SalesInvoice, *, created_by=None, pos=False,
                 company=invoice.company, branch=invoice.branch, product=line.product,
                 quantity=qty_to_consume, kind=StockMovement.Kind.SALE,
                 source_type="sales_invoice", source_id=invoice.number,
-                created_by=created_by,
+                created_by=created_by, warehouse=warehouse, location=location,
             )
             line_consumed_cogs = cogs
             if tracking == Product.TrackingMode.BATCH:
@@ -652,13 +671,17 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInv
         if not unit_cost:
             unit_cost = line.unit_cost or current_unit_cost(
                 invoice.company, invoice.branch, line.product)
+        # تُعاد الكمية إلى نفس المخزن الذي صُرفت منه عند البيع.
+        restore_warehouse = _movement_warehouse(
+            invoice.company, line.product, "sales_invoice", invoice.number,
+            kind=StockMovement.Kind.SALE)
         restore_stock(
             company=invoice.company, branch=invoice.branch, product=line.product,
             quantity=restore_qty,
             unit_cost=unit_cost,
             kind=StockMovement.Kind.SALES_RETURN,
             source_type="sales_invoice_reverse", source_id=invoice.number,
-            created_by=created_by,
+            created_by=created_by, warehouse=restore_warehouse,
         )
         tracking = line.product.tracking_mode
         if tracking == Product.TrackingMode.BATCH and line.batch_id:
@@ -693,11 +716,13 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInv
 @transaction.atomic
 def pos_sale(*, company, branch, payment_method, treasury_account=None,
              items, payments=None, customer=None, invoice_discount=Decimal("0"),
-             created_by=None) -> SalesInvoice:
+             created_by=None, warehouse=None, location=None) -> SalesInvoice:
     """بيع سريع (نقطة بيع): إنشاء فاتورة من items وترحيلها فورًا.
 
     items: قائمة {product (كائن أو id), quantity, discount_amount?}.
     payments: للدفع المختلط قائمة {method, treasury_account, amount}.
+    warehouse/location (اختياريان): مخزن/موقع الصرف — المفقود يُحلّ
+    إلى المخزن الافتراضي للفرع.
     """
     locked = Company.objects.select_for_update().get(pk=company.pk)
     locked.invoice_counter += 1
@@ -740,7 +765,8 @@ def pos_sale(*, company, branch, payment_method, treasury_account=None,
                resource_type="sales_invoice", object_id=invoice.pk,
                label=invoice.number,
                details={"total": str(invoice.total), "source": "pos"})
-    return post_sales_invoice(invoice, created_by=created_by, pos=True)
+    return post_sales_invoice(invoice, created_by=created_by, pos=True,
+                              warehouse=warehouse, location=location)
 
 
 # ---------------------------------------------------------------------------
@@ -760,8 +786,13 @@ def compute_return_totals(sales_return: SalesReturn) -> SalesReturn:
 
 
 @transaction.atomic
-def post_sales_return(sales_return: SalesReturn, *, created_by=None) -> SalesReturn:
-    """ترحيل مرتجع: إعادة المخزون بتكلفة البيع الأصلية + قيد عكس البيع."""
+def post_sales_return(sales_return: SalesReturn, *, created_by=None,
+                      warehouse=None) -> SalesReturn:
+    """ترحيل مرتجع: إعادة المخزون بتكلفة البيع الأصلية + قيد عكس البيع.
+
+    الكمية تعود إلى نفس المخزن الذي صُرفت منه عند البيع (من حركة البيع
+    الأصلية)؛ warehouse الصريح يتقدم عليها، والمفقود يُحلّ إلى الافتراضي.
+    """
     if sales_return.status != SalesReturn.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل مرتجع ليس مسودة.")
     # مرتجع فاتورة بعملة أجنبية غير مدعوم بعد: أسعار بنود المرتجع
@@ -803,12 +834,18 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None) -> SalesRet
             line.unit_cost = current_unit_cost(
                 sales_return.company, sales_return.branch, line.product
             )
+        restore_warehouse = warehouse
+        if restore_warehouse is None and line.invoice_line_id:
+            restore_warehouse = _movement_warehouse(
+                sales_return.company, line.product, "sales_invoice",
+                line.invoice_line.invoice.number,
+                kind=StockMovement.Kind.SALE)
         restore_stock(
             company=sales_return.company, branch=sales_return.branch,
             product=line.product, quantity=line.quantity, unit_cost=line.unit_cost,
             kind=StockMovement.Kind.SALES_RETURN,
             source_type="sales_return", source_id=sales_return.number,
-            created_by=created_by,
+            created_by=created_by, warehouse=restore_warehouse,
         )
         # إعادة التشغيلة/السيريال — التشغيلة الافتراضية من بند الفاتورة
         # الأصلي، والسيريال إلزامي لمنتج متتبع بالسيريال.
@@ -905,12 +942,16 @@ def reverse_sales_return(sales_return: SalesReturn, *, created_by=None) -> Sales
     if sales_return.journal_entry is None:
         raise ValueError("المرتجع بلا قيد لعكسه.")
     for line in sales_return.lines.select_related("product").all():
+        # عكس المرتجع يخصم من نفس المخزن الذي عادت إليه الكمية.
+        return_warehouse = _movement_warehouse(
+            sales_return.company, line.product, "sales_return",
+            sales_return.number, kind=StockMovement.Kind.SALES_RETURN)
         consume_stock(
             company=sales_return.company, branch=sales_return.branch,
             product=line.product, quantity=line.quantity,
             kind=StockMovement.Kind.SALES_RETURN,
             source_type="sales_return_reverse", source_id=sales_return.number,
-            created_by=created_by,
+            created_by=created_by, warehouse=return_warehouse,
         )
         # عكس التتبع: خصم التشغيلة مجددًا، والسيريالات إلى مباعة.
         from .tracking import consume_batch, sell_serials, validate_serials_for_sale
@@ -1179,12 +1220,26 @@ def create_customer_receipt(*, company, branch, customer, treasury_account,
 # ---------------------------------------------------------------------------
 
 @transaction.atomic
-def post_stock_transfer(transfer: StockTransfer, *, created_by=None) -> StockTransfer:
-    """ترحيل تحويل مخزون: نقل الكمية والتكلفة بين الفرعين (بلا قيد)."""
+def post_stock_transfer(transfer: StockTransfer, *, created_by=None,
+                        from_warehouse=None, to_warehouse=None) -> StockTransfer:
+    """ترحيل تحويل مخزون: نقل الكمية والتكلفة بين الفرعين (بلا قيد).
+
+    from_warehouse/to_warehouse (اختياريان): مخزنا المصدر والوجهة —
+    المفقود يُحلّ إلى الافتراضي لكل فرع. نفس الفرع مسموح فقط
+    بمخزنين مختلفين (انظر محرك التكلفة).
+    """
     if transfer.status != StockTransfer.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل تحويل ليس مسودة.")
     if transfer.from_branch_id == transfer.to_branch_id:
-        raise ValueError("فرع المصدر والوجهة هما نفس الفرع.")
+        from warehouses.services import resolve_warehouse
+
+        src = resolve_warehouse(
+            transfer.company, transfer.from_branch, from_warehouse)
+        dst = resolve_warehouse(
+            transfer.company, transfer.to_branch, to_warehouse)
+        if (src is None and dst is None) or (
+                src is not None and dst is not None and src.pk == dst.pk):
+            raise ValueError("فرع المصدر والوجهة هما نفس الفرع.")
     lines = list(transfer.lines.select_related("product").all())
     if not lines:
         raise ValueError("التحويل بلا بنود.")
@@ -1195,6 +1250,7 @@ def post_stock_transfer(transfer: StockTransfer, *, created_by=None) -> StockTra
             quantity=line.quantity,
             source_type="stock_transfer", source_id=transfer.number,
             created_by=created_by,
+            from_warehouse=from_warehouse, to_warehouse=to_warehouse,
         )
         # نقل التشغيلة/السيريال مع الكمية — التشغيلة المحددة أو
         # بأقدم صلاحية أولًا؛ والسيريال إلزامي لمنتج متتبع به.
@@ -1239,7 +1295,8 @@ def post_stock_transfer(transfer: StockTransfer, *, created_by=None) -> StockTra
 
 @transaction.atomic
 def post_stock_adjustment(adjustment: StockAdjustment, *, created_by=None,
-                           count_session=None) -> StockAdjustment:
+                           count_session=None, warehouse=None,
+                           location=None) -> StockAdjustment:
     """ترحيل تسوية/جرد: تطبيق الفروقات على المخزون + قيد للفرق.
 
     الزيادة: مدين مخزون 1200 / دائن إيرادات أخرى 4200.
@@ -1250,6 +1307,8 @@ def post_stock_adjustment(adjustment: StockAdjustment, *, created_by=None,
     بند بتشغيلة محددة يضبط رصيد تلك التشغيلة بالفرق نفسه.
     منتج متتبع بالسيريال لا تُقبل تسويته كميًا (السيريال يُدار
     بالبيع/المرتجع/التحويل فقط).
+    warehouse (اختياري): مخزن التسوية — المفقود يُحلّ إلى الافتراضي؛
+    والرصيد الدفتري المُقارن هو إجمالي الفرع عندها (جرد على مستوى الفرع).
     """
     if adjustment.status != StockAdjustment.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل تسوية ليست مسودة.")
@@ -1280,11 +1339,23 @@ def post_stock_adjustment(adjustment: StockAdjustment, *, created_by=None,
     loss_value = Decimal("0")
     journal_lines = []
     for line in lines:
-        stock = Stock.objects.select_for_update().filter(
+        # الرصيد الدفتري: مخزن محدد صراحةً → رصيده فقط؛ بلا مخزن →
+        # إجمالي الفرع (جرد/تسوية على مستوى الفرع)، ويُطبَّق الفرق
+        # على المخزن الافتراضي.
+        from django.db.models import Sum as _AdjSum
+
+        from warehouses.services import resolve_warehouse as _resolve_wh
+
+        resolved_wh = _resolve_wh(
+            adjustment.company, adjustment.branch, warehouse)
+        stock_rows = Stock.objects.filter(
             company=adjustment.company, branch=adjustment.branch,
             product=line.product,
-        ).first()
-        current_qty = stock.quantity if stock else Decimal("0")
+        )
+        if warehouse is not None:
+            stock_rows = stock_rows.filter(warehouse=resolved_wh)
+        current_qty = stock_rows.aggregate(
+            total=_AdjSum("quantity"))["total"] or Decimal("0")
         if current_qty != line.system_quantity:
             raise ValueError(
                 f"تغيّر الرصيد الدفتري لـ {line.product.name} منذ الجرد "
@@ -1295,7 +1366,8 @@ def post_stock_adjustment(adjustment: StockAdjustment, *, created_by=None,
             continue
         if diff > 0:
             unit_cost = current_unit_cost(
-                adjustment.company, adjustment.branch, line.product
+                adjustment.company, adjustment.branch, line.product,
+                warehouse=resolved_wh,
             )
             line.unit_cost = unit_cost
             line.save(update_fields=["unit_cost"])
@@ -1304,7 +1376,8 @@ def post_stock_adjustment(adjustment: StockAdjustment, *, created_by=None,
                 product=line.product, quantity=diff, unit_cost=unit_cost,
                 kind=StockMovement.Kind.ADJUSTMENT_GAIN,
                 source_type="stock_adjustment", source_id=adjustment.number,
-                created_by=created_by,
+                created_by=created_by, warehouse=resolved_wh,
+                location=location,
             )
             gain_value += (diff * unit_cost).quantize(CENT)
         else:
@@ -1313,7 +1386,8 @@ def post_stock_adjustment(adjustment: StockAdjustment, *, created_by=None,
                 product=line.product, quantity=-diff,
                 kind=StockMovement.Kind.ADJUSTMENT_LOSS,
                 source_type="stock_adjustment", source_id=adjustment.number,
-                created_by=created_by,
+                created_by=created_by, warehouse=resolved_wh,
+                location=location,
             )
             line.unit_cost = (cogs / (-diff)).quantize(Decimal("0.0001"))
             line.save(update_fields=["unit_cost"])
@@ -1454,10 +1528,13 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None) -> P
 # ---------------------------------------------------------------------------
 
 @transaction.atomic
-def post_delivery_note(note: DeliveryNote, *, created_by=None) -> DeliveryNote:
+def post_delivery_note(note: DeliveryNote, *, created_by=None,
+                       warehouse=None, location=None) -> DeliveryNote:
     """ترحيل إذن تسليم: خصم المخزون عبر محرك التكلفة + قيد
     مدين 1210 «بضاعة مسلّمة لم تُفوتر» / دائن 1200 «المخزون».
 
+    warehouse/location (اختياريان): مخزن/موقع الصرف — المفقود يُحلّ
+    إلى المخزن الافتراضي للفرع.
     جزئي مسموح: كل بند يُسلَّم بما لا يتجاوز المتبقي من بند الأمر.
     أمر مُسلَّم لا تُعدَّل كميات بنوده بعدها (يُرفض في تعديل الأمر).
     """
@@ -1501,7 +1578,7 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None) -> DeliveryNote:
             company=note.company, branch=note.branch, product=line.product,
             quantity=line.quantity, kind=StockMovement.Kind.DELIVERY,
             source_type="delivery_note", source_id=note.number,
-            created_by=created_by,
+            created_by=created_by, warehouse=warehouse, location=location,
         )
         line.unit_cost = (cogs / line.quantity).quantize(Decimal("0.0001")) if line.quantity else Decimal("0")
         line.save(update_fields=["unit_cost"])
@@ -1563,12 +1640,16 @@ def cancel_delivery_note(note: DeliveryNote, *, created_by=None) -> DeliveryNote
                 f"فُوتر جزء من {line.product.name} من هذا الأمر — "
                 "اعكس الفاتورة أولًا قبل إلغاء التسليم.")
     for line in lines:
+        # تُعاد الكمية إلى نفس المخزن الذي صُرفت منه عند التسليم.
+        delivery_warehouse = _movement_warehouse(
+            note.company, line.product, "delivery_note", note.number,
+            kind=StockMovement.Kind.DELIVERY)
         restore_stock(
             company=note.company, branch=note.branch, product=line.product,
             quantity=line.quantity, unit_cost=line.unit_cost,
             kind=StockMovement.Kind.DELIVERY,
             source_type="delivery_note_cancel", source_id=note.number,
-            created_by=created_by,
+            created_by=created_by, warehouse=delivery_warehouse,
         )
         tracking = line.product.tracking_mode
         if tracking == Product.TrackingMode.BATCH and line.batch_id:
@@ -1631,10 +1712,14 @@ def start_count_session(session: StockCountSession, *, created_by=None) -> Stock
         if line.batch_id:
             line.system_quantity = line.batch.quantity
         else:
-            stock = Stock.objects.filter(
+            # لقطة الفرع الإجمالية (مجموع مخازنه) — الجلسة على مستوى الفرع.
+            from django.db.models import Sum as _CountSum
+
+            total = Stock.objects.filter(
                 company=session.company, branch=session.branch,
-                product=line.product).first()
-            line.system_quantity = stock.quantity if stock else Decimal("0")
+                product=line.product).aggregate(
+                total=_CountSum("quantity"))["total"]
+            line.system_quantity = total if total is not None else Decimal("0")
         line.save(update_fields=["system_quantity"])
     session.status = StockCountSession.Status.COUNTING
     session.save(update_fields=["status"])
@@ -1780,11 +1865,13 @@ def cancel_count_session(session: StockCountSession, *, created_by=None) -> Stoc
 # ---------------------------------------------------------------------------
 
 def stock_movement_ledger(*, company, product=None, branch=None,
-                           date_from=None, date_to=None, kind=None) -> dict:
+                           date_from=None, date_to=None, kind=None,
+                           warehouse=None, location=None) -> dict:
     """دفتر حركة مخزون: رصيد افتتاحي + كل حركة (دخول/خروج) برصيد جارٍ.
 
     الرصيد الجاري يُحسب من StockMovement نفسها (المصدر الوحيد)،
     فلا مسار ثانٍ. التواريخ على created_at (تاريخ الحركة).
+    warehouse/location (اختياريان): تصفية الدفتر بمخزن/موقع محدد.
     """
     from django.db.models import Sum
 
@@ -1793,6 +1880,10 @@ def stock_movement_ledger(*, company, product=None, branch=None,
         qs = qs.filter(product=product)
     if branch is not None:
         qs = qs.filter(branch=branch)
+    if warehouse is not None:
+        qs = qs.filter(warehouse=warehouse)
+    if location is not None:
+        qs = qs.filter(location=location)
     if kind:
         qs = qs.filter(kind=kind)
     opening = Decimal("0")
@@ -1804,7 +1895,7 @@ def stock_movement_ledger(*, company, product=None, branch=None,
         qs = qs.filter(created_at__date__lte=date_to)
     rows = []
     running = opening
-    for mv in qs.select_related("product", "branch").order_by("created_at", "id"):
+    for mv in qs.select_related("product", "branch", "warehouse", "location").order_by("created_at", "id"):
         running += mv.quantity
         rows.append({
             "id": mv.pk,
@@ -1813,6 +1904,10 @@ def stock_movement_ledger(*, company, product=None, branch=None,
             "product_name": mv.product.name,
             "branch_id": mv.branch_id,
             "branch_name": mv.branch.name,
+            "warehouse_id": mv.warehouse_id,
+            "warehouse_name": mv.warehouse.name if mv.warehouse_id else None,
+            "location_id": mv.location_id,
+            "location_name": mv.location.name if mv.location_id else None,
             "kind": mv.kind,
             "kind_display": mv.get_kind_display(),
             "quantity_in": str(mv.quantity) if mv.quantity > 0 else "0",

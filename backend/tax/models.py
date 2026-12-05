@@ -47,6 +47,93 @@ DEFAULT_WHT_RATES = [
 ]
 
 
+class TaxCode(models.Model):
+    """كود ضريبي معرَّف للشركة: معدل + سريان + فئة + قابلية استرداد.
+
+    سطور الفواتير تشير للكود بدل نسبة حرة؛ تغيير سعر ضريبة = تعديل
+    الكود (أو إيقافه وإنشاء كود جديد بسريان جديد)، لا تدوير على
+    السطور. النسبة المخزنة على كل سطر تظل مصدر الحقيقة لحساب الضريبة
+    والتقارير — الكود مرجع وتنظيم، لا بديل عنها.
+    """
+
+    class Category(models.TextChoices):
+        GENERAL = "GENERAL", "قيمة مضافة عامة"
+        ZERO_RATED = "ZERO_RATED", "خاضعة بسعر صفر (تصدير)"
+        EXEMPT = "EXEMPT", "معفاة"
+        SCHEDULE = "SCHEDULE", "ضريبة جدول"
+        OTHER = "OTHER", "أخرى"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="tax_codes",
+    )
+    code = models.CharField("الكود", max_length=32)
+    name = models.CharField("الاسم", max_length=128)
+    rate = models.DecimalField("النسبة %", max_digits=5, decimal_places=2)
+    category = models.CharField(
+        "الفئة", max_length=16, choices=Category.choices,
+        default=Category.GENERAL,
+    )
+    # ضريبة المدخلات بهذا الكود قابلة للخصم/الاسترداد في الإقرار
+    # (مثال: 14% العامة والتصدير بصفر نعم؛ المعفاة وضريبة الجدول لا).
+    is_recoverable = models.BooleanField(
+        "ضريبة مدخلات قابلة للاسترداد", default=True)
+    valid_from = models.DateField("سارٍ من", null=True, blank=True)
+    valid_to = models.DateField("سارٍ حتى", null=True, blank=True)
+    is_active = models.BooleanField("نشط", default=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "كود ضريبي"
+        verbose_name_plural = "أكواد ضريبية"
+        unique_together = [("company", "code")]
+        ordering = ["rate", "code"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(rate__gte=0) & models.Q(rate__lte=100),
+                name="ck_tax_code_rate_range",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(valid_to__isnull=True)
+                | models.Q(valid_from__isnull=True)
+                | models.Q(valid_to__gte=models.F("valid_from")),
+                name="ck_tax_code_valid_range",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.code} — {self.name} ({self.rate}%)"
+
+    def is_effective_on(self, day) -> bool:
+        """هل الكود سارٍ في تاريخ معين (فارغ = مفتوح الطرف)؟"""
+        if not self.is_active:
+            return False
+        if self.valid_from is not None and day < self.valid_from:
+            return False
+        if self.valid_to is not None and day > self.valid_to:
+            return False
+        return True
+
+
+# الأكواد المصرية القياسية (قانون القيمة المضافة 67 لسنة 2016):
+# 14% السعر العام، وصفر للتصدير (خاضع بسعر صفر — يُسترد معه ضريبة
+# المدخلات)، وصفر للمعفى (لا ضريبة ولا استرداد)، و5% ضريبة جدول على
+# بعض السلع والخدمات (غير قابلة للخصم كضريبة مدخلات).
+# البرنامج القديم (erpsystem) لم يكن فيه جدول أكواد أصلًا — نسبة حرة
+# على كل سطر (افتراضي 0)؛ فالقائمة هنا من الممارسة المصرية لا منه.
+DEFAULT_TAX_CODES = [
+    # (code, name, rate, category, is_recoverable)
+    ("VAT-14", "قيمة مضافة عامة 14%",
+     Decimal("14"), TaxCode.Category.GENERAL, True),
+    ("VAT-0-EXPORT", "تصدير — خاضعة بسعر صفر",
+     Decimal("0"), TaxCode.Category.ZERO_RATED, True),
+    ("VAT-0-EXEMPT", "معفاة من القيمة المضافة",
+     Decimal("0"), TaxCode.Category.EXEMPT, False),
+    ("VAT-5-SCHEDULE", "ضريبة جدول 5%",
+     Decimal("5"), TaxCode.Category.SCHEDULE, False),
+]
+
+
 class VatReturn(models.Model):
     """إقرار قيمة مضافة عن فترة شهرية (مفتاح الفترة YYYY-MM)."""
 

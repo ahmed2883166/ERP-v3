@@ -1,0 +1,169 @@
+// مساعدات API الخاصة بصفحات الأصول (نقل + جرد فعلي) — محلية لهذا
+// المجلد فقط، ولا تمسّ src/api.ts المركزي.
+import {
+  apiDelete,
+  apiGet,
+  apiPost,
+  apiPostNoBody,
+} from "../../api";
+
+export interface AssetMovement {
+  id: number;
+  company?: number;
+  asset: number;
+  asset_code?: string;
+  asset_name?: string;
+  document_number: string;
+  movement_date: string;
+  from_branch?: number | null;
+  from_branch_name?: string | null;
+  to_branch?: number | null;
+  to_branch_name?: string | null;
+  from_employee?: number | null;
+  from_employee_name?: string | null;
+  to_employee?: number | null;
+  to_employee_name?: string | null;
+  from_custodian?: string;
+  to_custodian?: string;
+  from_location?: string;
+  to_location?: string;
+  reason?: string;
+  notes?: string;
+  status: string;
+  status_label?: string;
+  created_at?: string;
+  completed_at?: string | null;
+}
+
+export interface AssetPhysicalInventoryLine {
+  id: number;
+  inventory: number;
+  asset: number;
+  asset_code?: string;
+  asset_name?: string;
+  expected_branch?: number | null;
+  expected_branch_name?: string | null;
+  expected_location?: string;
+  expected_custodian?: string;
+  counted_branch?: number | null;
+  counted_branch_name?: string | null;
+  counted_location?: string;
+  counted_custodian?: string;
+  found: boolean;
+  result: string;
+  result_label?: string;
+  resolved: boolean;
+  resolution: string;
+  resolution_label?: string;
+  resolution_note?: string;
+  movement?: number | null;
+  movement_number?: string | null;
+  notes?: string;
+}
+
+export interface AssetPhysicalInventory {
+  id: number;
+  company?: number;
+  document_number: string;
+  branch?: number | null;
+  branch_name?: string | null;
+  count_date: string;
+  status: string;
+  status_label?: string;
+  notes?: string;
+  lines: AssetPhysicalInventoryLine[];
+  found_count?: number;
+  missing_count?: number;
+  moved_count?: number;
+  unresolved_count?: number;
+  created_at?: string;
+}
+
+export interface PhysicalInventorySummary {
+  id: number;
+  document_number: string;
+  count_date: string;
+  status: string;
+  total: number;
+  found: number;
+  missing: number;
+  moved: number;
+  missing_codes: string[];
+  moved_codes: string[];
+  unresolved: number;
+  unresolved_codes: string[];
+}
+
+export const assetMovementsApi = {
+  list: (company: number, opts?: { status?: string; asset?: number }) => {
+    const q = new URLSearchParams({ company: String(company) });
+    if (opts?.status) q.set("status", opts.status);
+    if (opts?.asset) q.set("asset", String(opts.asset));
+    return apiGet<AssetMovement[]>(`/assets/movements/?${q.toString()}`);
+  },
+  create: (body: unknown) =>
+    apiPost<AssetMovement>("/assets/movements/", body),
+  complete: (id: number) =>
+    apiPostNoBody<AssetMovement>(`/assets/movements/${id}/complete/`),
+  cancel: (id: number) =>
+    apiPostNoBody<AssetMovement>(`/assets/movements/${id}/cancel/`),
+  remove: (id: number) => apiDelete(`/assets/movements/${id}/`),
+};
+
+export const assetPhysicalApi = {
+  list: (company: number, opts?: { status?: string }) => {
+    const q = new URLSearchParams({ company: String(company) });
+    if (opts?.status) q.set("status", opts.status);
+    return apiGet<AssetPhysicalInventory[]>(
+      `/assets/physical-inventories/?${q.toString()}`,
+    );
+  },
+  get: (id: number) =>
+    apiGet<AssetPhysicalInventory>(`/assets/physical-inventories/${id}/`),
+  create: (body: unknown) =>
+    apiPost<AssetPhysicalInventory>("/assets/physical-inventories/", body),
+  complete: (id: number) =>
+    apiPostNoBody<PhysicalInventorySummary>(
+      `/assets/physical-inventories/${id}/complete/`,
+    ),
+  summary: (id: number) =>
+    apiGet<PhysicalInventorySummary>(
+      `/assets/physical-inventories/${id}/summary/`,
+    ),
+  markLine: (
+    inventoryId: number,
+    lineId: number,
+    body: {
+      counted_branch?: number | null;
+      counted_location?: string;
+      counted_custodian?: string;
+      found?: boolean;
+      notes?: string;
+    },
+  ) =>
+    apiPost<AssetPhysicalInventoryLine>(
+      `/assets/physical-inventories/${inventoryId}/lines/${lineId}/mark/`,
+      body,
+    ),
+  resolveLine: (
+    inventoryId: number,
+    lineId: number,
+    body: { resolution: string; note?: string },
+  ) =>
+    apiPost<AssetPhysicalInventoryLine>(
+      `/assets/physical-inventories/${inventoryId}/lines/${lineId}/resolve/`,
+      body,
+    ),
+};
+
+export const MOVEMENT_STATUS_LABELS: Record<string, string> = {
+  OPEN: "مفتوح",
+  COMPLETED: "مكتمل",
+  CANCELLED: "ملغى",
+};
+
+export const COUNT_RESULT_LABELS: Record<string, string> = {
+  FOUND: "موجود",
+  MISSING: "مفقود",
+  MOVED: "منقول",
+};

@@ -1,0 +1,338 @@
+// المخازن ومواقع التخزين: إنشاء/تعديل مخزن + تعيين الافتراضي + إدارة المواقع الهرمية.
+import { Fragment, useState, type FormEvent } from "react";
+import {
+  apiGet,
+  companyIdOf,
+  type Branch,
+} from "../../api";
+import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
+import { useLookups } from "../commercial";
+import {
+  KIND_AR,
+  warehousesApi,
+  type StorageLocation,
+  type Warehouse,
+} from "./api";
+
+export default function WarehousesPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("warehouses:create");
+  const canEdit = hasPerm("warehouses:edit");
+  const canDelete = hasPerm("warehouses:delete");
+  const companyId = companyIdOf(user);
+  const lookups = useLookups(companyId);
+
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+  const [branchFilter, setBranchFilter] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [code, setCode] = useState("");
+  const [name, setName] = useState("");
+  const [branch, setBranch] = useState("");
+  const [isTransit, setIsTransit] = useState(false);
+  const [isDefault, setIsDefault] = useState(false);
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [locCode, setLocCode] = useState("");
+  const [locName, setLocName] = useState("");
+  const [locKind, setLocKind] = useState<"ZONE" | "SHELF" | "BIN">("SHELF");
+  const [locParent, setLocParent] = useState("");
+  const [locError, setLocError] = useState<string | null>(null);
+
+  const listUrl = () => {
+    const q = new URLSearchParams({ company: String(companyId ?? "") });
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    if (branchFilter) q.set("branch", branchFilter);
+    return `/warehouses/warehouses/?${q.toString()}`;
+  };
+  const warehouses = useLoad<Warehouse[]>(() => apiGet<Warehouse[]>(listUrl()), [
+    companyId,
+    debouncedSearch,
+    branchFilter,
+  ]);
+  const reload = async () => {
+    warehouses.setData(await apiGet<Warehouse[]>(listUrl()));
+  };
+
+  const locations = useLoad<StorageLocation[]>(
+    () =>
+      expandedId == null
+        ? Promise.resolve([])
+        : warehousesApi.locations(companyId, expandedId),
+    [companyId, expandedId],
+  );
+  const reloadLocations = async () => {
+    if (expandedId == null) return;
+    locations.setData(await warehousesApi.locations(companyId, expandedId));
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId) return;
+    if (!code.trim() || !name.trim() || !branch) {
+      return setFormError("أدخل كود المخزن واسمه والفرع.");
+    }
+    setFormError(null);
+    setSaving(true);
+    try {
+      await warehousesApi.create({
+        company: companyId,
+        branch: Number(branch),
+        code: code.trim(),
+        name: name.trim(),
+        is_transit: isTransit,
+        is_default: isDefault,
+      });
+      setCode("");
+      setName("");
+      setIsTransit(false);
+      setIsDefault(false);
+      await reload();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذر إنشاء المخزن.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const submitLocation = async (e: FormEvent) => {
+    e.preventDefault();
+    if (expandedId == null || !companyId) return;
+    if (!locCode.trim() || !locName.trim()) {
+      return setLocError("أدخل كود الموقع واسمه.");
+    }
+    setLocError(null);
+    try {
+      await warehousesApi.createLocation({
+        company: companyId,
+        warehouse: expandedId,
+        parent: locParent ? Number(locParent) : null,
+        code: locCode.trim(),
+        name: locName.trim(),
+        kind: locKind,
+      });
+      setLocCode("");
+      setLocName("");
+      setLocParent("");
+      await reloadLocations();
+      await reload();
+    } catch (err) {
+      setLocError(err instanceof Error ? err.message : "تعذر إنشاء الموقع.");
+    }
+  };
+
+  const branches = (lookups.branches.data ?? []) as Branch[];
+
+  return (
+    <div>
+      <PageHeader
+        title="المخازن"
+        subtitle="مخازن كل فرع ومواقع التخزين داخلها — المخزن الافتراضي يستقبل كل الحركات بلا مخزن محدد"
+      />
+      {canCreate && (
+        <Card title="مخزن جديد">
+          <form onSubmit={submit}>
+            <div className="form-grid">
+              <label className="field">
+                <span>الفرع</span>
+                <select value={branch} onChange={(e) => setBranch(e.target.value)}>
+                  <option value="">— اختر الفرع —</option>
+                  {branches.map((b) => (
+                    <option key={b.id} value={String(b.id)}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>الكود</span>
+                <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="مثال: MAIN" />
+              </label>
+              <label className="field">
+                <span>الاسم</span>
+                <input value={name} onChange={(e) => setName(e.target.value)} placeholder="مثال: المخزن الرئيسي" />
+              </label>
+              <label className="field">
+                <span>مخزن عابر (ترانزيت)</span>
+                <input type="checkbox" checked={isTransit} onChange={(e) => setIsTransit(e.target.checked)} />
+              </label>
+              <label className="field">
+                <span>افتراضي للفرع</span>
+                <input type="checkbox" checked={isDefault} onChange={(e) => setIsDefault(e.target.checked)} />
+              </label>
+            </div>
+            {formError && <ErrorBox message={formError} />}
+            <button className="btn btn-primary" type="submit" disabled={saving}>
+              {saving ? "جارٍ الحفظ…" : "إنشاء المخزن"}
+            </button>
+          </form>
+        </Card>
+      )}
+      <Card title="المخازن">
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث بالكود أو الاسم…"
+          count={(warehouses.data ?? []).length}
+          onClear={() => {
+            setSearch("");
+            setBranchFilter("");
+          }}
+        />
+        <div className="form-grid">
+          <label className="field">
+            <span>الفرع</span>
+            <select value={branchFilter} onChange={(e) => setBranchFilter(e.target.value)}>
+              <option value="">— كل الفروع —</option>
+              {branches.map((b) => (
+                <option key={b.id} value={String(b.id)}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        {warehouses.loading ? (
+          <Loading />
+        ) : warehouses.error ? (
+          <ErrorBox message={warehouses.error} />
+        ) : (warehouses.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد مخازن بعد — أنشئ المخزن الرئيسي لكل فرع.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الكود</th>
+                  <th>الاسم</th>
+                  <th>الفرع</th>
+                  <th>عابر</th>
+                  <th>افتراضي</th>
+                  <th>المواقع</th>
+                  <th>إجراءات</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(warehouses.data ?? []).map((w) => (
+                  <Fragment key={w.id}>
+                    <tr>
+                      <td>{w.code}</td>
+                      <td>{w.name}</td>
+                      <td>{w.branch_name ?? "—"}</td>
+                      <td>{w.is_transit ? "نعم" : "—"}</td>
+                      <td>{w.is_default ? "افتراضي" : "—"}</td>
+                      <td>{w.locations_count ?? 0}</td>
+                      <td>
+                        <button
+                          className="btn btn-sm"
+                          type="button"
+                          onClick={() => setExpandedId(expandedId === w.id ? null : w.id)}
+                        >
+                          {expandedId === w.id ? "إخفاء المواقع" : "المواقع"}
+                        </button>{" "}
+                        {canEdit && !w.is_default && (
+                          <button
+                            className="btn btn-sm"
+                            type="button"
+                            onClick={async () => {
+                              await warehousesApi.setDefault(w.id);
+                              await reload();
+                            }}
+                          >
+                            تعيين افتراضيًا
+                          </button>
+                        )}{" "}
+                        {canDelete && (
+                          <button
+                            className="btn btn-sm btn-danger"
+                            type="button"
+                            onClick={async () => {
+                              if (!window.confirm(`حذف المخزن ${w.name}؟`)) return;
+                              await warehousesApi.remove(w.id);
+                              await reload();
+                            }}
+                          >
+                            حذف
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                    {expandedId === w.id && (
+                      <tr key={`loc-${w.id}`}>
+                        <td colSpan={7}>
+                          <h4>مواقع التخزين — {w.name}</h4>
+                          {locations.loading ? (
+                            <Loading />
+                          ) : locations.error ? (
+                            <ErrorBox message={locations.error} />
+                          ) : (locations.data ?? []).length === 0 ? (
+                            <p className="muted">لا توجد مواقع بعد.</p>
+                          ) : (
+                            <ul>
+                              {(locations.data ?? []).map((loc) => (
+                                <li key={loc.id}>
+                                  {loc.full_path ?? loc.code} — {loc.name} (
+                                  {KIND_AR[loc.kind] ?? loc.kind})
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                          {canCreate && (
+                            <form onSubmit={submitLocation}>
+                              <div className="form-grid">
+                                <label className="field">
+                                  <span>كود الموقع</span>
+                                  <input value={locCode} onChange={(e) => setLocCode(e.target.value)} />
+                                </label>
+                                <label className="field">
+                                  <span>اسم الموقع</span>
+                                  <input value={locName} onChange={(e) => setLocName(e.target.value)} />
+                                </label>
+                                <label className="field">
+                                  <span>النوع</span>
+                                  <select
+                                    value={locKind}
+                                    onChange={(e) =>
+                                      setLocKind(e.target.value as "ZONE" | "SHELF" | "BIN")
+                                    }
+                                  >
+                                    <option value="ZONE">منطقة</option>
+                                    <option value="SHELF">رف</option>
+                                    <option value="BIN">خانة</option>
+                                  </select>
+                                </label>
+                                <label className="field">
+                                  <span>الموقع الأب (اختياري)</span>
+                                  <select value={locParent} onChange={(e) => setLocParent(e.target.value)}>
+                                    <option value="">— بلا أب —</option>
+                                    {(locations.data ?? []).map((loc) => (
+                                      <option key={loc.id} value={String(loc.id)}>
+                                        {loc.code} — {loc.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                              </div>
+                              {locError && <ErrorBox message={locError} />}
+                              <button className="btn btn-primary" type="submit">
+                                إضافة الموقع
+                              </button>
+                            </form>
+                          )}
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

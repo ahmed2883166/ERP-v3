@@ -1,0 +1,460 @@
+import { useState, type FormEvent } from "react";
+import {
+  apiGet,
+  companyIdOf,
+  fmtMoney,
+  type Account,
+  type TreasuryAccount,
+} from "../../api";
+import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
+import {
+  cashCommitmentsApi,
+  type CashCommitment,
+  type MonthlyPlanning,
+} from "./api";
+
+const TYPE_LABELS: Record<string, string> = {
+  TAX: "ضرائب",
+  RENT: "إيجار",
+  PAYROLL: "مرتبات",
+  OTHER: "أخرى",
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  OPEN: "مفتوح",
+  PARTIALLY_PAID: "مسدد جزئيًا",
+  PAID: "مسدد",
+};
+
+const MONTH_NAMES = [
+  "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
+  "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر",
+];
+
+function today(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export default function CashCommitmentsPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("cash_commitments:create");
+  const canPost = hasPerm("cash_commitments:post");
+  const canReverse = hasPerm("cash_commitments:reverse");
+  const companyId = companyIdOf(user);
+
+  const [filterType, setFilterType] = useState("");
+  const [filterStatus, setFilterStatus] = useState("");
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const [type, setType] = useState("OTHER");
+  const [title, setTitle] = useState("");
+  const [amount, setAmount] = useState("");
+  const [currency, setCurrency] = useState("");
+  const [exchangeRate, setExchangeRate] = useState("");
+  const [dueDate, setDueDate] = useState(today());
+  const [payableAccount, setPayableAccount] = useState("");
+
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [payAmount, setPayAmount] = useState("");
+  const [payTreasury, setPayTreasury] = useState("");
+  const [payRate, setPayRate] = useState("");
+  const [payDate, setPayDate] = useState(today());
+
+  const [planYear, setPlanYear] = useState(
+    String(new Date().getFullYear()),
+  );
+
+  const treasuryAccounts = useLoad<TreasuryAccount[]>(
+    () => apiGet<TreasuryAccount[]>(`/treasury/accounts/?company=${companyId}`),
+    [companyId],
+  );
+  const glAccounts = useLoad<Account[]>(
+    () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
+    [companyId],
+  );
+  const currencies = useLoad<{
+    base_currency: { id: number; code: string; name_ar: string };
+    currencies: { id: number; code: string; name_ar: string }[];
+  }>(
+    () =>
+      apiGet<{
+        base_currency: { id: number; code: string; name_ar: string };
+        currencies: { id: number; code: string; name_ar: string }[];
+      }>(`/currency/list/?company=${companyId}`),
+    [companyId],
+  );
+  const commitmentsQuery = () => {
+    const q = new URLSearchParams();
+    q.set("company", String(companyId ?? 0));
+    if (filterType) q.set("type", filterType);
+    if (filterStatus) q.set("status", filterStatus);
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    return `/cash_commitments/commitments/?${q.toString()}`;
+  };
+  const commitments = useLoad<CashCommitment[]>(
+    () => apiGet<CashCommitment[]>(commitmentsQuery()),
+    [companyId, filterType, filterStatus, debouncedSearch],
+  );
+  const planning = useLoad<MonthlyPlanning>(
+    () =>
+      cashCommitmentsApi.commitments.planning(
+        companyId ?? 0,
+        Number(planYear) || new Date().getFullYear(),
+      ),
+    [companyId, planYear],
+  );
+
+  const payableAccounts = (glAccounts.data ?? []).filter(
+    (a) => a.kind === "liability" || a.kind === "expense",
+  );
+  const selected =
+    (commitments.data ?? []).find((c) => c.id === selectedId) ?? null;
+  const plan = planning.data;
+  const baseCurrencyId = currencies.data?.base_currency.id;
+  const isForeign =
+    currency !== "" && baseCurrencyId !== undefined &&
+    Number(currency) !== baseCurrencyId;
+
+  const refresh = async () => {
+    commitments.setData(await apiGet<CashCommitment[]>(commitmentsQuery()));
+    planning.setData(
+      await cashCommitmentsApi.commitments.planning(
+        companyId ?? 0,
+        Number(planYear) || new Date().getFullYear(),
+      ),
+    );
+  };
+
+  const submitCreate = async (e: FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    setSuccess(null);
+    setSaving(true);
+    try {
+      await cashCommitmentsApi.commitments.create({
+        type,
+        title,
+        amount,
+        currency: Number(currency),
+        exchange_rate: exchangeRate || undefined,
+        due_date: dueDate,
+        payable_account: Number(payableAccount),
+      });
+      setSuccess("تم تسجيل الالتزام النقدي — بلا قيد (جدول تخطيط على حساب مستحق قائم).");
+      setTitle("");
+      setAmount("");
+      setExchangeRate("");
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذر تسجيل الالتزام");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const submitPay = async (e: FormEvent) => {
+    e.preventDefault();
+    if (selectedId === null) return;
+    setFormError(null);
+    setSuccess(null);
+    setSaving(true);
+    try {
+      const data = await cashCommitmentsApi.commitments.pay(selectedId, {
+        amount: payAmount,
+        treasury_account: Number(payTreasury),
+        payment_date: payDate,
+        exchange_rate: payRate || undefined,
+      });
+      setSuccess(
+        `تم ترحيل الدفعة ${fmtMoney(data.amount_base)} (مدين الحساب المستحق / دائن الخزينة).`,
+      );
+      setPayAmount("");
+      setPayRate("");
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذرت الدفعة");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const reversePayment = async (id: number) => {
+    if (!window.confirm("عكس هذه الدفعة؟ سيعود المبلغ للخزينة.")) return;
+    setFormError(null);
+    try {
+      await cashCommitmentsApi.payments.reverse(id);
+      setSuccess("تم عكس الدفعة.");
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذر عكس الدفعة");
+    }
+  };
+
+  if (commitments.loading) return <Loading />;
+  return (
+    <div>
+      <PageHeader
+        title="الالتزامات النقدية المجدولة"
+        subtitle="ضرائب وإيجارات ومرتبات مستحقة بتواريخ — دفعات جزئية من الخزينة، مع تقرير تخطيط نقدي شهري"
+      />
+      <ErrorBox message={formError} />
+      {success && <div className="alert-success">{success}</div>}
+
+      {canCreate && (
+        <Card title="التزام نقدي جديد">
+          <form onSubmit={submitCreate} className="form-grid">
+            <label>
+              النوع
+              <select value={type} onChange={(e) => setType(e.target.value)} required>
+                {Object.entries(TYPE_LABELS).map(([v, l]) => (
+                  <option key={v} value={v}>{l}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              البيان
+              <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} required />
+            </label>
+            <label>
+              المبلغ
+              <input type="number" min="0" step="0.01" value={amount}
+                onChange={(e) => setAmount(e.target.value)} required />
+            </label>
+            <label>
+              العملة
+              <select value={currency} onChange={(e) => setCurrency(e.target.value)} required>
+                <option value="">اختر…</option>
+                {(currencies.data?.currencies ?? []).map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.code} — {c.name_ar}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {isForeign && (
+              <label>
+                سعر الصرف (أساسي لكل وحدة)
+                <input type="number" min="0" step="0.000001" value={exchangeRate}
+                  onChange={(e) => setExchangeRate(e.target.value)} required />
+              </label>
+            )}
+            <label>
+              تاريخ الاستحقاق
+              <input type="date" value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)} required />
+            </label>
+            <label>
+              الحساب المستحق
+              <select value={payableAccount} onChange={(e) => setPayableAccount(e.target.value)} required>
+                <option value="">اختر…</option>
+                {payableAccounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.code} — {a.name_ar}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button type="submit" className="btn-primary" disabled={saving}>
+              {saving ? "جارٍ التسجيل…" : "تسجيل الالتزام"}
+            </button>
+          </form>
+        </Card>
+      )}
+
+      <Card title="الالتزامات">
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث بالبيان أو الحساب المستحق…"
+          statusOptions={Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label }))}
+          status={filterStatus}
+          onStatusChange={setFilterStatus}
+          count={(commitments.data ?? []).length}
+          onClear={() => {
+            setSearch("");
+            setFilterStatus("");
+            setFilterType("");
+          }}
+        />
+        <div style={{ display: "flex", gap: "0.5rem", marginBottom: "0.75rem", flexWrap: "wrap" }}>
+          {(["", ...Object.keys(TYPE_LABELS)] as string[]).map((t) => (
+            <button
+              key={t || "all"}
+              className={filterType === t ? "btn-small btn-primary" : "btn-small"}
+              onClick={() => setFilterType(t)}
+            >
+              {t === "" ? "الكل" : TYPE_LABELS[t]}
+            </button>
+          ))}
+        </div>
+        <table className="table">
+          <thead>
+            <tr>
+              <th>البيان</th>
+              <th>النوع</th>
+              <th>المبلغ</th>
+              <th>بالأساسي</th>
+              <th>المتبقي</th>
+              <th>الاستحقاق</th>
+              <th>الحالة</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {(commitments.data ?? []).map((c) => (
+              <tr key={c.id}>
+                <td>{c.title}</td>
+                <td>{TYPE_LABELS[c.type] ?? c.type}</td>
+                <td>{fmtMoney(c.amount)} {c.currency_code}</td>
+                <td>{fmtMoney(c.amount_base)}</td>
+                <td>{fmtMoney(c.remaining_amount)} {c.currency_code}</td>
+                <td>{c.due_date}</td>
+                <td>{STATUS_LABELS[c.status] ?? c.status}</td>
+                <td>
+                  {canPost && c.status !== "PAID" && (
+                    <button className="btn-small" onClick={() => setSelectedId(c.id)}>
+                      دفع
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {(commitments.data ?? []).length === 0 && <p className="muted">لا توجد التزامات نقدية بعد.</p>}
+      </Card>
+
+      {selected && canPost && (
+        <Card title={`دفعة من التزام: ${selected.title} — المتبقي ${fmtMoney(selected.remaining_amount)} ${selected.currency_code}`}>
+          <form onSubmit={submitPay} className="form-grid">
+            <label>
+              مبلغ الدفعة (بعملة الالتزام: {selected.currency_code})
+              <input type="number" min="0" step="0.01" value={payAmount}
+                onChange={(e) => setPayAmount(e.target.value)} required />
+            </label>
+            <label>
+              من حساب الخزينة
+              <select value={payTreasury} onChange={(e) => setPayTreasury(e.target.value)} required>
+                <option value="">اختر…</option>
+                {(treasuryAccounts.data ?? []).map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name} — {fmtMoney(t.current_balance)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {selected.currency_code !== plan?.currency && (
+              <label>
+                سعر الصرف لحظة الدفع
+                <input type="number" min="0" step="0.000001" value={payRate}
+                  onChange={(e) => setPayRate(e.target.value)} required />
+              </label>
+            )}
+            <label>
+              تاريخ الدفع
+              <input type="date" value={payDate}
+                onChange={(e) => setPayDate(e.target.value)} required />
+            </label>
+            <button type="submit" className="btn-primary" disabled={saving}>
+              ترحيل الدفعة
+            </button>
+          </form>
+
+          <h4 style={{ marginTop: "1rem" }}>الدفعات</h4>
+          <table className="table">
+            <thead>
+              <tr>
+                <th>التاريخ</th>
+                <th>المبلغ</th>
+                <th>بالأساسي</th>
+                <th>الحالة</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {selected.payments.map((p) => (
+                <tr key={p.id}>
+                  <td>{p.payment_date}</td>
+                  <td>{fmtMoney(p.amount)}</td>
+                  <td>{fmtMoney(p.amount_base)}</td>
+                  <td>{p.status === "POSTED" ? "مرحّلة" : "معكوسة"}</td>
+                  <td>
+                    {canReverse && p.status === "POSTED" && (
+                      <button className="btn-small btn-danger" onClick={() => reversePayment(p.id)}>
+                        عكس
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {selected.payments.length === 0 && <p className="muted">لا دفعات بعد.</p>}
+        </Card>
+      )}
+
+      <Card title="التخطيط النقدي الشهري">
+        <label style={{ display: "block", marginBottom: "0.75rem" }}>
+          السنة
+          <input
+            type="number"
+            value={planYear}
+            onChange={(e) => setPlanYear(e.target.value)}
+            style={{ marginInlineStart: "0.5rem", width: "120px" }}
+          />
+        </label>
+        {planning.loading ? (
+          <Loading />
+        ) : plan ? (
+          <>
+            <p className="muted">
+              النقدية المتاحة في الخزائن: {fmtMoney(plan.cash_available)}{" "}
+              {plan.currency} — متأخر قبل السنة:{" "}
+              {fmtMoney(plan.overdue_before_year_base)}{" "}
+              ({plan.overdue_count} التزام)
+            </p>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الشهر</th>
+                  <th>المستحق (بالأساسي)</th>
+                  <th>المدفوع</th>
+                  <th>المتبقي</th>
+                  <th>عدد الالتزامات</th>
+                </tr>
+              </thead>
+              <tbody>
+                {plan.months.map((m) => (
+                  <tr key={m.month}>
+                    <td>{MONTH_NAMES[m.month - 1]} {plan.year}</td>
+                    <td>{fmtMoney(m.due_base)}</td>
+                    <td>{fmtMoney(m.paid_base)}</td>
+                    <td>{fmtMoney(m.remaining_base)}</td>
+                    <td>{m.commitments_count}</td>
+                  </tr>
+                ))}
+                <tr style={{ fontWeight: "bold" }}>
+                  <td>الإجمالي</td>
+                  <td>{fmtMoney(plan.totals.due_base)}</td>
+                  <td>{fmtMoney(plan.totals.paid_base)}</td>
+                  <td>{fmtMoney(plan.totals.remaining_base)}</td>
+                  <td></td>
+                </tr>
+              </tbody>
+            </table>
+          </>
+        ) : (
+          <p className="muted">تعذر تحميل التخطيط.</p>
+        )}
+      </Card>
+    </div>
+  );
+}

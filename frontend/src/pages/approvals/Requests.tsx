@@ -1,0 +1,369 @@
+// طلبات الاعتماد المالي: بوابة الاعتماد العامة للمستندات التي لا
+// اعتماد لها أصلًا (فاتورة شراء / أمر شراء / دفعة مورّد / حركة خزينة /
+// شراء أصول) ولتجاوز حد الخصم في فاتورة البيع. المنشئ لا يعتمد طلبه،
+// والرفض بسبب مكتوب — نفس نمط اعتماد فواتير المبيعات.
+import { useState, type FormEvent } from "react";
+import {
+  apiGet,
+  apiPost,
+  apiPostNoBody,
+  companyIdOf,
+  fmtMoney,
+} from "./api";
+import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
+import {
+  Card,
+  ErrorBox,
+  Loading,
+  PageHeader,
+  StatusBadge,
+  useLoad,
+} from "../../components/ui";
+
+interface ApprovalRequest {
+  id: number;
+  doc_type: string;
+  document_id: number;
+  document_number: string;
+  requested_amount: string;
+  discount_pct: string | null;
+  discount_amount: string | null;
+  reason: string;
+  snapshot: Record<string, unknown>;
+  status: string;
+  rejection_reason: string;
+  requested_by_name: string | null;
+  approved_by_name: string | null;
+  created_at: string;
+}
+
+const DOC_TYPE_LABELS: Record<string, string> = {
+  SALES_INVOICE: "فاتورة بيع",
+  PURCHASE_INVOICE: "فاتورة شراء",
+  PURCHASE_ORDER: "أمر شراء",
+  SUPPLIER_PAYMENT: "دفعة مورّد",
+  TREASURY_MOVEMENT: "حركة خزينة",
+  ASSET_PURCHASE: "شراء أصول",
+};
+
+const STATUS_BADGE: Record<string, { label: string; tone: "grey" | "blue" | "green" | "amber" | "red" }> = {
+  DRAFT: { label: "مسودة", tone: "grey" },
+  PENDING: { label: "بانتظار الاعتماد", tone: "amber" },
+  APPROVED: { label: "معتمد", tone: "green" },
+  REJECTED: { label: "مرفوض", tone: "red" },
+};
+
+export function RequestsPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("approvals:create");
+  const canApprove = hasPerm("approvals:approve");
+  const companyId = companyIdOf(user);
+
+  const [docType, setDocType] = useState("");
+  const [documentId, setDocumentId] = useState("");
+  const [reason, setReason] = useState("");
+  const [requestedAmount, setRequestedAmount] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [typeFilter, setTypeFilter] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [rejectingId, setRejectingId] = useState<number | null>(null);
+  const [rejectReason, setRejectReason] = useState("");
+
+  const listUrl =
+    `/approvals/requests/?company=${companyId}` +
+    (statusFilter ? `&status=${statusFilter}` : "") +
+    (typeFilter ? `&doc_type=${typeFilter}` : "");
+  const requests = useLoad<ApprovalRequest[]>(
+    async () => apiGet<ApprovalRequest[]>(listUrl),
+    [companyId, statusFilter, typeFilter, refreshKey],
+  );
+  const selected = requests.data?.find((r) => r.id === selectedId) ?? null;
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId || !docType || !documentId || !reason.trim()) return;
+    setFormError(null);
+    setSaving(true);
+    try {
+      await apiPost<ApprovalRequest>("/approvals/requests/", {
+        company: companyId,
+        doc_type: docType,
+        document_id: Number(documentId),
+        reason: reason.trim(),
+        requested_amount: requestedAmount || undefined,
+      });
+      setDocType("");
+      setDocumentId("");
+      setReason("");
+      setRequestedAmount("");
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر إنشاء الطلب");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const act = async (
+    id: number,
+    kind: "submit" | "approve" | "reject",
+    body?: unknown,
+  ) => {
+    setActionError(null);
+    try {
+      const data =
+        kind === "submit" || kind === "approve"
+          ? await apiPostNoBody<ApprovalRequest>(
+              `/approvals/requests/${id}/${kind}/`,
+            )
+          : await apiPost<ApprovalRequest>(
+              `/approvals/requests/${id}/${kind}/`,
+              body ?? {},
+            );
+      void data;
+      setRejectingId(null);
+      setRejectReason("");
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "تعذّر تنفيذ الإجراء");
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader
+        title="طلبات الاعتماد المالي"
+        subtitle="بوابة الاعتماد العامة: فاتورة شراء، أمر شراء، دفعة مورّد، حركة خزينة، شراء أصول — وتجاوز حد الخصم في فاتورة البيع. المنشئ لا يعتمد طلبه، والرفض بسبب مكتوب"
+      />
+      {canCreate && (
+        <Card title="طلب اعتماد جديد">
+          <form onSubmit={submit}>
+            <div className="form-grid">
+              <label className="field">
+                <span>نوع المستند</span>
+                <select value={docType} onChange={(e) => setDocType(e.target.value)}>
+                  <option value="">— اختر —</option>
+                  {Object.entries(DOC_TYPE_LABELS).map(([v, l]) => (
+                    <option key={v} value={v}>
+                      {l}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>معرّف المستند (رقمه الداخلي)</span>
+                <input
+                  type="number"
+                  min="1"
+                  value={documentId}
+                  onChange={(e) => setDocumentId(e.target.value)}
+                  placeholder="مثال: 12"
+                />
+              </label>
+              <label className="field">
+                <span>المبلغ المطلوب (فارغ = إجمالي المستند)</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={requestedAmount}
+                  onChange={(e) => setRequestedAmount(e.target.value)}
+                />
+              </label>
+              <label className="field">
+                <span>سبب طلب الاعتماد</span>
+                <input
+                  type="text"
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  placeholder="مثال: خصم 20% لعميل كبير"
+                />
+              </label>
+              <div className="form-actions">
+                <button className="btn btn-primary" type="submit" disabled={saving}>
+                  {saving ? "جارٍ الحفظ…" : "إنشاء الطلب"}
+                </button>
+              </div>
+            </div>
+            {formError && <ErrorBox message={formError} />}
+          </form>
+        </Card>
+      )}
+      <Card title="الطلبات">
+        <div className="form-grid">
+          <label className="field">
+            <span>الحالة</span>
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="">كل الحالات</option>
+              {Object.entries(STATUS_BADGE).map(([v, b]) => (
+                <option key={v} value={v}>
+                  {b.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>نوع المستند</span>
+            <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
+              <option value="">كل الأنواع</option>
+              {Object.entries(DOC_TYPE_LABELS).map(([v, l]) => (
+                <option key={v} value={v}>
+                  {l}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        {actionError && <ErrorBox message={actionError} />}
+        {requests.loading ? (
+          <Loading />
+        ) : requests.error ? (
+          <ErrorBox message={requests.error} />
+        ) : !requests.data || requests.data.length === 0 ? (
+          <p className="muted">لا توجد طلبات اعتماد بعد.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>المستند</th>
+                  <th>النوع</th>
+                  <th>المبلغ</th>
+                  <th>الخصم وقت الطلب</th>
+                  <th>الحالة</th>
+                  <th>طلبه</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {requests.data.map((r) => {
+                  const badge = STATUS_BADGE[r.status] ?? {
+                    label: r.status,
+                    tone: "grey" as const,
+                  };
+                  return (
+                    <tr key={r.id}>
+                      <td>
+                        <button
+                          className="btn btn-ghost"
+                          type="button"
+                          onClick={() =>
+                            setSelectedId(selectedId === r.id ? null : r.id)
+                          }
+                        >
+                          {r.document_number}
+                        </button>
+                      </td>
+                      <td>{DOC_TYPE_LABELS[r.doc_type] ?? r.doc_type}</td>
+                      <td>{fmtMoney(r.requested_amount)}</td>
+                      <td>
+                        {r.discount_pct != null
+                          ? `${r.discount_pct}% (${fmtMoney(r.discount_amount)})`
+                          : "—"}
+                      </td>
+                      <td>
+                        <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>
+                      </td>
+                      <td>{r.requested_by_name ?? "—"}</td>
+                      <td>
+                        {r.status === "DRAFT" && canCreate && (
+                          <button
+                            className="btn btn-ghost"
+                            type="button"
+                            onClick={() => act(r.id, "submit")}
+                          >
+                            إرسال للاعتماد
+                          </button>
+                        )}
+                        {r.status === "PENDING" && canApprove && (
+                          <>
+                            <button
+                              className="btn btn-primary"
+                              type="button"
+                              onClick={() => act(r.id, "approve")}
+                            >
+                              اعتماد
+                            </button>{" "}
+                            <button
+                              className="btn btn-ghost"
+                              type="button"
+                              onClick={() =>
+                                setRejectingId(
+                                  rejectingId === r.id ? null : r.id,
+                                )
+                              }
+                            >
+                              رفض
+                            </button>
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {rejectingId != null && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void act(rejectingId, "reject", { reason: rejectReason });
+            }}
+          >
+            <div className="form-grid">
+              <label className="field">
+                <span>سبب الرفض (إلزامي)</span>
+                <input
+                  type="text"
+                  value={rejectReason}
+                  onChange={(e) => setRejectReason(e.target.value)}
+                  placeholder="مثال: المبلغ غير مبرر"
+                />
+              </label>
+              <div className="form-actions">
+                <button className="btn btn-primary" type="submit">
+                  تأكيد الرفض
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
+        {selected && (
+          <div>
+            <h4>
+              لقطة المستند — {DOC_TYPE_LABELS[selected.doc_type]}{" "}
+              {selected.document_number}
+            </h4>
+            <p className="muted">{selected.reason}</p>
+            {selected.rejection_reason && (
+              <p>
+                <strong>سبب الرفض: </strong>
+                {selected.rejection_reason}
+              </p>
+            )}
+            <div className="table-wrap">
+              <table className="table">
+                <tbody>
+                  {Object.entries(selected.snapshot).map(([k, v]) => (
+                    <tr key={k}>
+                      <td>{k}</td>
+                      <td>{v == null ? "—" : String(v)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

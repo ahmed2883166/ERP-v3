@@ -1,0 +1,154 @@
+"""نماذج الاعتمادات المالية: سياسة اعتماد الخصومات + طلبات اعتماد
+مالية عامة.
+
+- سياسة الخصم: حد نسبة وحد مبلغ لكل شركة ولكل نوع مستند (فاتورة بيع /
+  فاتورة شراء / أمر شراء / دفعة). تجاوز أي حد يتطلب طلب اعتماد مالي
+  معتمدًا قبل الترحيل، وإلا رُفض الترحيل برسالة واضحة بالسبب.
+- طلب الاعتماد المالي: بوابة الاعتماد العامة للمستندات التي لا اعتماد
+  لها أصلًا (فاتورة شراء / أمر شراء / دفعة مورّد / حركة خزينة / شراء
+  أصول) ولتجاوز حد الخصم في فاتورة البيع. النمط مأخوذ من اعتماد فواتير
+  المبيعات (retail/services.py::approve_sales_invoice): الحالة على
+  الطلب نفسه، ولا يجوز لمنشئ الطلب أن يعتمده، والرفض بسبب مكتوب.
+"""
+from decimal import Decimal
+
+from django.conf import settings
+from django.db import models
+
+MONEY = {"max_digits": 15, "decimal_places": 2}
+
+
+class DiscountApprovalPolicy(models.Model):
+    """حدود الخصم المسموح بها لكل شركة — تجاوزها يحتاج اعتمادًا."""
+
+    company = models.OneToOneField(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="discount_policy",
+    )
+    # حد النسبة % وحد المبلغ (بالعملة الأساسية) لكل نوع مستند؛
+    # فارغ = بلا حد على هذا البعد. تجاوز أيٍّ منهما يوجب الاعتماد.
+    sales_max_discount_pct = models.DecimalField(
+        "حد نسبة خصم فاتورة البيع %", max_digits=5, decimal_places=2,
+        null=True, blank=True)
+    sales_max_discount_amount = models.DecimalField(
+        "حد مبلغ خصم فاتورة البيع", **MONEY, null=True, blank=True)
+    purchase_max_discount_pct = models.DecimalField(
+        "حد نسبة خصم فاتورة الشراء %", max_digits=5, decimal_places=2,
+        null=True, blank=True)
+    purchase_max_discount_amount = models.DecimalField(
+        "حد مبلغ خصم فاتورة الشراء", **MONEY, null=True, blank=True)
+    order_max_discount_pct = models.DecimalField(
+        "حد نسبة خصم أمر الشراء %", max_digits=5, decimal_places=2,
+        null=True, blank=True)
+    order_max_discount_amount = models.DecimalField(
+        "حد مبلغ خصم أمر الشراء", **MONEY, null=True, blank=True)
+    payment_max_discount_pct = models.DecimalField(
+        "حد نسبة خصم الدفعة %", max_digits=5, decimal_places=2,
+        null=True, blank=True)
+    payment_max_discount_amount = models.DecimalField(
+        "حد مبلغ خصم الدفعة", **MONEY, null=True, blank=True)
+    is_active = models.BooleanField("مفعّلة", default=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True,
+        blank=True, verbose_name="آخر من عدّلها",
+    )
+    updated_at = models.DateTimeField("آخر تعديل", auto_now=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "سياسة اعتماد الخصومات"
+        verbose_name_plural = "سياسات اعتماد الخصومات"
+
+    def __str__(self):
+        return f"سياسة خصم — {self.company.name}"
+
+    def caps_for(self, doc_type: str):
+        """(حد النسبة، حد المبلغ) لنوع مستند — (None, None) إن لم يوجد."""
+        mapping = {
+            FinancialApprovalRequest.DocType.SALES_INVOICE: (
+                self.sales_max_discount_pct, self.sales_max_discount_amount),
+            FinancialApprovalRequest.DocType.PURCHASE_INVOICE: (
+                self.purchase_max_discount_pct,
+                self.purchase_max_discount_amount),
+            FinancialApprovalRequest.DocType.PURCHASE_ORDER: (
+                self.order_max_discount_pct, self.order_max_discount_amount),
+            FinancialApprovalRequest.DocType.SUPPLIER_PAYMENT: (
+                self.payment_max_discount_pct, self.payment_max_discount_amount),
+        }
+        return mapping.get(doc_type, (None, None))
+
+
+class FinancialApprovalRequest(models.Model):
+    """طلب اعتماد مالي عام على مستند — DRAFT ← PENDING ← APPROVED/REJECTED."""
+
+    class DocType(models.TextChoices):
+        SALES_INVOICE = "SALES_INVOICE", "فاتورة بيع"
+        PURCHASE_INVOICE = "PURCHASE_INVOICE", "فاتورة شراء"
+        PURCHASE_ORDER = "PURCHASE_ORDER", "أمر شراء"
+        SUPPLIER_PAYMENT = "SUPPLIER_PAYMENT", "دفعة مورّد"
+        TREASURY_MOVEMENT = "TREASURY_MOVEMENT", "حركة خزينة"
+        ASSET_PURCHASE = "ASSET_PURCHASE", "شراء أصول"
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        PENDING = "PENDING", "بانتظار الاعتماد"
+        APPROVED = "APPROVED", "معتمد"
+        REJECTED = "REJECTED", "مرفوض"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="approval_requests",
+    )
+    doc_type = models.CharField(
+        "نوع المستند", max_length=24, choices=DocType.choices)
+    # معرّف المستند (PK) ورقمه للعرض — بلا FK حتى لا يتشابك الموديول
+    # مع كل تطبيقات المستندات؛ تُحلّ اللقطة وقت الإنشاء من الخدمة.
+    document_id = models.PositiveIntegerField("معرّف المستند")
+    document_number = models.CharField("رقم المستند", max_length=64)
+    requested_amount = models.DecimalField(
+        "المبلغ المطلوب", **MONEY, default=Decimal("0"))
+    # الخصم وقت الطلب (لتجاوز حد الخصم): الاعتماد يغطي خصمًا حتى هذه
+    # القيم؛ زيادة الخصم بعد الاعتماد تحتاج طلبًا جديدًا.
+    discount_pct = models.DecimalField(
+        "نسبة الخصم % وقت الطلب", max_digits=5, decimal_places=2,
+        null=True, blank=True)
+    discount_amount = models.DecimalField(
+        "مبلغ الخصم وقت الطلب", **MONEY, null=True, blank=True)
+    reason = models.TextField("سبب طلب الاعتماد")
+    # لقطة المستند وقت الطلب (رقم/طرف/إجمالي/خصم/حالة) — للمراجعة
+    # والمقارنة، لا تُعتمد عليها القيود (المستند قد يتغير بعدها).
+    snapshot = models.JSONField("لقطة المستند", default=dict, blank=True)
+    status = models.CharField(
+        "الحالة", max_length=16, choices=Status.choices,
+        default=Status.DRAFT,
+    )
+    rejection_reason = models.TextField("سبب الرفض", blank=True)
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True,
+        blank=True, verbose_name="طلبه", related_name="approval_requests_made",
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True,
+        blank=True, verbose_name="اعتمده",
+        related_name="approval_requests_decided",
+    )
+    approved_at = models.DateTimeField("وقت القرار", null=True, blank=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+    updated_at = models.DateTimeField("آخر تحديث", auto_now=True)
+
+    class Meta:
+        verbose_name = "طلب اعتماد مالي"
+        verbose_name_plural = "طلبات الاعتماد المالي"
+        ordering = ["-created_at"]
+        constraints = [
+            # طلب مفتوح واحد فقط لكل مستند (مسودة أو بانتظار الاعتماد).
+            models.UniqueConstraint(
+                fields=["company", "doc_type", "document_id"],
+                condition=models.Q(status__in=["DRAFT", "PENDING"]),
+                name="uq_approval_request_open_per_document",
+            ),
+        ]
+
+    def __str__(self):
+        return (f"طلب اعتماد {self.get_doc_type_display()} "
+                f"{self.document_number} — {self.get_status_display()}")

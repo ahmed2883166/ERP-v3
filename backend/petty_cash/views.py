@@ -1,0 +1,321 @@
+"""واجهات صندوق النثريات — كل ViewSet يعلن permission_map لموديول petty_cash."""
+import functools
+
+from django.core.exceptions import ValidationError as DjangoValidationError
+from rest_framework import status, viewsets
+from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError as DRFValidationError
+from rest_framework.filters import SearchFilter
+from rest_framework.response import Response
+
+from accounting.models import ChartOfAccount
+from core.list_filters import filter_by_date_range, filter_by_status
+from core.permissions import CompanyScopedMixin
+from hr.models import Employee
+from treasury.models import TreasuryAccount
+
+from .models import (
+    PettyCashCount,
+    PettyCashCustodianHandover,
+    PettyCashExpense,
+    PettyCashFund,
+    PettyCashSettlement,
+)
+from .serializers import (
+    PettyCashCountSerializer,
+    PettyCashCustodianHandoverSerializer,
+    PettyCashExpenseSerializer,
+    PettyCashFundSerializer,
+    PettyCashSettlementSerializer,
+)
+from .services import (
+    add_expense,
+    close_fund,
+    count_fund,
+    create_fund,
+    handover_fund,
+    reverse_expense,
+    reverse_settlement,
+    settle_fund,
+)
+
+READ = ("petty_cash", "view")
+
+
+def _service_error(func):
+    """غلاف يحول ValidationError من الخدمات إلى 400 بدل 500."""
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except DjangoValidationError as exc:
+            raise DRFValidationError(
+                exc.message_dict if hasattr(exc, "message_dict") else str(exc)
+            ) from exc
+        except ValueError as exc:
+            raise DRFValidationError(str(exc)) from exc
+    return wrapper
+
+
+def _get_employee(company, pk):
+    try:
+        return Employee.objects.get(pk=pk, company=company)
+    except (Employee.DoesNotExist, TypeError, ValueError):
+        return None
+
+
+def _get_treasury(company, pk):
+    try:
+        return TreasuryAccount.objects.get(pk=pk, company=company)
+    except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
+        return None
+
+
+class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = PettyCashFund.objects.select_related(
+        "custodian", "funding_treasury_account", "company").prefetch_related(
+        "expenses__expense_account", "settlements", "counts", "handovers")
+    serializer_class = PettyCashFundSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["name", "code", "custodian__full_name_ar",
+                     "custodian__full_name_en", "custodian__code"]
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {
+        "list": READ, "retrieve": READ,
+        "create": ("petty_cash", "create"),
+        "expense": ("petty_cash", "post"),
+        "settle": ("petty_cash", "post"),
+        "count": ("petty_cash", "post"),
+        "handover": ("petty_cash", "post"),
+        "close": ("petty_cash", "post"),
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        custodian = self.request.query_params.get("custodian")
+        if custodian:
+            qs = qs.filter(custodian_id=custodian)
+        return filter_by_status(qs, self.request)
+
+    @_service_error
+    def create(self, request, *args, **kwargs):
+        """إنشاء صندوق نثريات وتمويله الأولي من الخزينة."""
+        company = self.get_company()
+        custodian = _get_employee(company, request.data.get("custodian"))
+        if custodian is None:
+            return Response({"detail": "أمين الصندوق غير موجود."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        treasury_account = _get_treasury(
+            company, request.data.get("funding_treasury_account"))
+        if treasury_account is None:
+            return Response({"detail": "حساب الخزينة غير موجود."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        fund = create_fund(
+            company=company,
+            name=request.data.get("name") or "",
+            code=request.data.get("code") or "",
+            custodian=custodian,
+            approved_amount=request.data.get("approved_amount"),
+            initial_funding_amount=request.data.get("initial_funding_amount"),
+            funding_treasury_account=treasury_account,
+            funding_date=request.data.get("funding_date"),
+            created_by=request.user,
+        )
+        return Response(self.get_serializer(fund).data,
+                        status=status.HTTP_201_CREATED)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def expense(self, request, pk=None):
+        """مصروف من الصندوق (مدين المصروف / دائن 1020) — يُرفض إن تجاوز الرصيد.
+
+        body: {expense_account, amount, description, receipt_ref, expense_date}
+        """
+        fund = self.get_object()
+        company = self.get_company()
+        try:
+            account = ChartOfAccount.objects.get(
+                pk=request.data.get("expense_account"), company=company)
+        except (ChartOfAccount.DoesNotExist, TypeError, ValueError):
+            return Response({"detail": "حساب مصروف غير موجود."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        expense = add_expense(
+            fund,
+            expense_account=account,
+            amount=request.data.get("amount"),
+            description=request.data.get("description") or "",
+            receipt_ref=request.data.get("receipt_ref") or "",
+            expense_date=request.data.get("expense_date"),
+            created_by=request.user,
+        )
+        return Response(PettyCashExpenseSerializer(expense).data,
+                        status=status.HTTP_201_CREATED)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def settle(self, request, pk=None):
+        """تسوية الصندوق — إعادة تعبئة من الخزينة إلى المبلغ المعتمد.
+
+        body: {replenishment_amount (اختياري = ما يلزم), treasury_account,
+               settlement_date}
+        """
+        fund = self.get_object()
+        company = self.get_company()
+        treasury_account = _get_treasury(
+            company, request.data.get("treasury_account"))
+        if treasury_account is None:
+            return Response({"detail": "حساب الخزينة غير موجود."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        settlement = settle_fund(
+            fund,
+            replenishment_amount=request.data.get("replenishment_amount"),
+            treasury_account=treasury_account,
+            settlement_date=request.data.get("settlement_date"),
+            created_by=request.user,
+        )
+        return Response(PettyCashSettlementSerializer(settlement).data,
+                        status=status.HTTP_201_CREATED)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def count(self, request, pk=None):
+        """جرد الصندوق — عدّ فعلي مقابل المتوقع، والفرق يُرحَّل.
+
+        body: {counted_amount, count_date, notes}
+        """
+        fund = self.get_object()
+        count = count_fund(
+            fund,
+            counted_amount=request.data.get("counted_amount"),
+            count_date=request.data.get("count_date"),
+            notes=request.data.get("notes") or "",
+            created_by=request.user,
+        )
+        return Response(PettyCashCountSerializer(count).data,
+                        status=status.HTTP_201_CREATED)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def handover(self, request, pk=None):
+        """تسليم الصندوق لأمين جديد مع عدّ النقد لحظة التسليم.
+
+        body: {to_employee, counted_amount, handover_date, notes}
+        """
+        fund = self.get_object()
+        company = self.get_company()
+        to_employee = _get_employee(company, request.data.get("to_employee"))
+        if to_employee is None:
+            return Response({"detail": "الأمين الجديد غير موجود."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        record = handover_fund(
+            fund,
+            to_employee=to_employee,
+            counted_amount=request.data.get("counted_amount"),
+            handover_date=request.data.get("handover_date"),
+            notes=request.data.get("notes") or "",
+            created_by=request.user,
+        )
+        return Response(PettyCashCustodianHandoverSerializer(record).data,
+                        status=status.HTTP_201_CREATED)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def close(self, request, pk=None):
+        """إغلاق الصندوق — ردّ المتبقي للخزينة أولًا.
+
+        body: {treasury_account} (مطلوب إن كان للصندوق رصيد متبقٍ)
+        """
+        fund = self.get_object()
+        company = self.get_company()
+        treasury_account = None
+        if request.data.get("treasury_account"):
+            treasury_account = _get_treasury(
+                company, request.data.get("treasury_account"))
+            if treasury_account is None:
+                return Response({"detail": "حساب الخزينة غير موجود."},
+                                status=status.HTTP_400_BAD_REQUEST)
+        fund = close_fund(fund, treasury_account=treasury_account,
+                          created_by=request.user)
+        return Response(self.get_serializer(fund).data)
+
+
+class PettyCashExpenseViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = PettyCashExpense.objects.select_related(
+        "fund", "expense_account", "company")
+    serializer_class = PettyCashExpenseSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["description", "receipt_ref", "fund__name", "fund__code"]
+    permission_map = {
+        "list": READ, "retrieve": READ,
+        "reverse": ("petty_cash", "reverse"),
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        fund = self.request.query_params.get("fund")
+        if fund:
+            qs = qs.filter(fund_id=fund)
+        qs = filter_by_status(qs, self.request)
+        return filter_by_date_range(qs, self.request, "expense_date")
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس مصروف صندوق بقيد عكسي."""
+        expense = self.get_object()
+        expense = reverse_expense(expense.pk, actor=request.user)
+        return Response(self.get_serializer(expense).data)
+
+
+class PettyCashSettlementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = PettyCashSettlement.objects.select_related(
+        "fund", "treasury_account", "company")
+    serializer_class = PettyCashSettlementSerializer
+    permission_map = {
+        "list": READ, "retrieve": READ,
+        "reverse": ("petty_cash", "reverse"),
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        fund = self.request.query_params.get("fund")
+        if fund:
+            qs = qs.filter(fund_id=fund)
+        qs = filter_by_status(qs, self.request)
+        return filter_by_date_range(qs, self.request, "settlement_date")
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس تسوية صندوق (حركة خزينة مقابلة تعيد المبلغ للخزينة)."""
+        settlement = self.get_object()
+        settlement = reverse_settlement(settlement.pk, actor=request.user)
+        return Response(self.get_serializer(settlement).data)
+
+
+class PettyCashCountViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = PettyCashCount.objects.select_related("fund", "company")
+    serializer_class = PettyCashCountSerializer
+    permission_map = {"list": READ, "retrieve": READ}
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        fund = self.request.query_params.get("fund")
+        if fund:
+            qs = qs.filter(fund_id=fund)
+        return filter_by_date_range(qs, self.request, "count_date")
+
+
+class PettyCashCustodianHandoverViewSet(CompanyScopedMixin,
+                                        viewsets.ReadOnlyModelViewSet):
+    queryset = PettyCashCustodianHandover.objects.select_related(
+        "fund", "from_employee", "to_employee", "company")
+    serializer_class = PettyCashCustodianHandoverSerializer
+    permission_map = {"list": READ, "retrieve": READ}
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        fund = self.request.query_params.get("fund")
+        if fund:
+            qs = qs.filter(fund_id=fund)
+        return filter_by_date_range(qs, self.request, "handover_date")

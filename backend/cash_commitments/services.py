@@ -1,0 +1,245 @@
+"""خدمات الالتزامات النقدية المجدولة — إنشاء الالتزام ودفعه وعكسه والتخطيط.
+
+قواعد (موثقة هنا لأنها أحكام، لا مجرد كود):
+- إنشاء الالتزام لا يرحّل قيدًا: المبلغ مستحق أصلًا على حساب دائن
+  قائم (2100 / 2120 / 2200 / 2000...)، والالتزام جدول تخطيط نقدي
+  يحدد متى يُدفع وكم بقي منه.
+- الدفعة ترحّل عبر حركة خزينة (مدين الحساب المستحق / دائن الخزينة)
+  بالمبلغ الأساسي (المبلغ بعملة الالتزام × سعر صرف لحظة الدفع).
+- الدفع الجزئي مسموح؛ الدفع الزائد عن المتبقي مرفوض.
+- الحالة مشتقة من الدفعات المرحّلة؛ العكس بحركة خزينة مقابلة.
+- تقرير التخطيط الشهري: التزامات كل شهر (بالأساسي) مقابل ما دُفع
+  منها وما بقي، مع رصيد النقدية المتاح في الخزائن.
+"""
+import calendar
+import datetime
+from decimal import Decimal
+
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.db.models import Sum
+from django.utils import timezone
+
+from audit.services import log_action
+from treasury.models import TreasuryAccount, TreasuryTransaction
+from treasury.services import post_treasury_transaction
+
+from .models import CashCommitment, CashCommitmentPayment, _base
+
+ZERO = Decimal("0")
+
+
+def _money(value) -> Decimal:
+    try:
+        return Decimal(str(value))
+    except Exception as exc:
+        raise ValidationError("المبلغ غير صحيح.") from exc
+
+
+def _validate_payable_account(company, account):
+    if account is None:
+        raise ValidationError("الحساب المستحق مطلوب.")
+    if account.company_id != company.pk:
+        raise ValidationError("الحساب المستحق لا يتبع الشركة.")
+    if account.kind not in ("liability", "expense"):
+        raise ValidationError(
+            f"الحساب {account.code} ليس حسابًا مستحقًا — اختر حسابًا دائنًا "
+            "(2xxx) أو حساب مصروف.")
+
+
+def _validate_treasury_account(company, treasury_account):
+    if treasury_account is None:
+        raise ValidationError("حساب الخزينة مطلوب.")
+    if treasury_account.company_id != company.pk:
+        raise ValidationError("حساب الخزينة لا يتبع الشركة.")
+    if not treasury_account.is_active:
+        raise ValidationError("حساب الخزينة غير نشط.")
+
+
+@transaction.atomic
+def create_commitment(*, company, type, title, description="", amount,
+                      currency, exchange_rate=None, due_date,
+                      payable_account, created_by=None) -> CashCommitment:
+    """إنشاء التزام نقدي مجدول — بلا قيد (جدول تخطيط فقط)."""
+    amount = _money(amount)
+    if amount <= 0:
+        raise ValidationError("مبلغ الالتزام يجب أن يكون أكبر من صفر.")
+    if not (title or "").strip():
+        raise ValidationError("بيان الالتزام مطلوب.")
+    if currency is None:
+        raise ValidationError("عملة الالتزام مطلوبة.")
+    if due_date is None:
+        raise ValidationError("تاريخ الاستحقاق مطلوب.")
+    _validate_payable_account(company, payable_account)
+    if currency.pk == company.currency_id:
+        rate = Decimal("1")
+    else:
+        if exchange_rate is None:
+            raise ValidationError(
+                "سعر الصرف مطلوب للالتزام بعملة أجنبية — أدخله صراحةً.")
+        rate = _money(exchange_rate)
+        if rate <= 0:
+            raise ValidationError("سعر الصرف يجب أن يكون أكبر من صفر.")
+    commitment = CashCommitment.objects.create(
+        company=company, type=type, title=str(title).strip(),
+        description=str(description or "").strip(), amount=amount,
+        currency=currency, exchange_rate=rate, due_date=due_date,
+        payable_account=payable_account, created_by=created_by,
+    )
+    log_action(user=created_by, company=company, action="create",
+               resource_type="cash_commitment", object_id=commitment.pk,
+               label=commitment.title,
+               details={"amount": str(amount), "currency": currency.code,
+                        "due_date": str(due_date)})
+    return commitment
+
+
+@transaction.atomic
+def pay_commitment(commitment, *, amount, treasury_account,
+                   payment_date=None, exchange_rate=None,
+                   created_by=None) -> CashCommitmentPayment:
+    """دفعة (جزئية أو كاملة) من التزام — مدين المستحق / دائن الخزينة."""
+    locked = CashCommitment.objects.select_for_update().get(pk=commitment.pk)
+    if locked.status == CashCommitment.Status.PAID:
+        raise ValidationError("هذا الالتزام مسدد بالكامل.")
+    amount = _money(amount)
+    if amount <= 0:
+        raise ValidationError("مبلغ الدفعة يجب أن يكون أكبر من صفر.")
+    remaining = locked.remaining_amount
+    if amount > remaining:
+        raise ValidationError(
+            f"الدفعة ({amount}) تتجاوز المتبقي من الالتزام ({remaining}).")
+    _validate_treasury_account(locked.company, treasury_account)
+    if locked.currency_id == locked.company.currency_id:
+        rate = Decimal("1")
+    else:
+        if exchange_rate is None:
+            raise ValidationError(
+                "سعر الصرف لحظة الدفع مطلوب للالتزام بعملة أجنبية.")
+        rate = _money(exchange_rate)
+        if rate <= 0:
+            raise ValidationError("سعر الصرف يجب أن يكون أكبر من صفر.")
+    amount_base = _base(amount, rate)
+    payment_date = payment_date or timezone.now().date()
+    txn = post_treasury_transaction(
+        company=locked.company,
+        treasury_account=treasury_account,
+        kind=TreasuryTransaction.Kind.PAYMENT,
+        amount=amount_base,
+        transaction_date=payment_date,
+        description=f"دفعة التزام {locked.title} — {locked.get_type_display()}",
+        counterpart_account=locked.payable_account,
+        created_by=created_by,
+    )
+    payment = CashCommitmentPayment.objects.create(
+        commitment=locked, company=locked.company,
+        treasury_account=treasury_account, amount=amount,
+        exchange_rate=rate, amount_base=amount_base,
+        payment_date=payment_date, transaction=txn, created_by=created_by,
+    )
+    locked.refresh_status()
+    locked.save(update_fields=["status"])
+    log_action(user=created_by, company=locked.company, action="post",
+               resource_type="cash_commitment_payment", object_id=payment.pk,
+               label=f"دفعة {locked.title}",
+               details={"amount": str(amount), "amount_base": str(amount_base)})
+    return payment
+
+
+@transaction.atomic
+def reverse_payment(payment_id, *, actor=None) -> CashCommitmentPayment:
+    """عكس دفعة التزام: حركة خزينة مقابلة (قبض) تعيد المبلغ للخزينة."""
+    payment = CashCommitmentPayment.objects.select_for_update(
+        of=("self",)).select_related(
+        "commitment", "company", "transaction",
+        "transaction__journal_entry").get(pk=payment_id)
+    if payment.status != CashCommitmentPayment.Status.POSTED:
+        raise ValidationError("هذه الدفعة معكوسة بالفعل.")
+    txn = payment.transaction
+    if txn is None or txn.journal_entry is None:
+        raise ValidationError("الدفعة بلا حركة خزينة مرحّلة؛ راجع المستندات.")
+    from accounting.models import JournalEntry
+    if txn.journal_entry.status != JournalEntry.Status.POSTED:
+        raise ValidationError("قيد الدفعة ليس مرحّلًا؛ راجع المستندات.")
+    reversal_txn = post_treasury_transaction(
+        company=payment.company,
+        treasury_account=txn.treasury_account,
+        kind=TreasuryTransaction.Kind.RECEIPT,
+        amount=txn.amount,
+        transaction_date=timezone.now().date(),
+        description=f"عكس دفعة التزام {payment.commitment.title}",
+        counterpart_account=payment.commitment.payable_account,
+        created_by=actor,
+    )
+    payment.status = CashCommitmentPayment.Status.REVERSED
+    payment.reversal_transaction = reversal_txn
+    payment.save(update_fields=["status", "reversal_transaction"])
+    commitment = CashCommitment.objects.select_for_update().get(
+        pk=payment.commitment_id)
+    commitment.refresh_status()
+    commitment.save(update_fields=["status"])
+    log_action(user=actor, company=payment.company, action="reverse",
+               resource_type="cash_commitment_payment", object_id=payment.pk,
+               label=f"دفعة {payment.commitment.title}")
+    return payment
+
+
+def monthly_planning(company, year=None):
+    """تقرير التخطيط النقدي الشهري لسنة: التزامات كل شهر مقابل ما دُفع.
+
+    كل شهر: مستحق (بالأساسي) + مدفوع (بالأساسي، مقابل التزامات
+    مستحقة في ذلك الشهر) + متبقٍ. مع إجمالي السنة والمتأخر
+    (مستحق قبل السنة ولم يُسدَّد) ورصيد النقدية المتاح في الخزائن.
+    """
+    today = timezone.now().date()
+    year = int(year or today.year)
+    months = []
+    for month in range(1, 13):
+        start = datetime.date(year, month, 1)
+        end = datetime.date(year, month, calendar.monthrange(year, month)[1])
+        due_qs = CashCommitment.objects.filter(
+            company=company, due_date__gte=start, due_date__lte=end)
+        due_base = ZERO
+        paid_base = ZERO
+        remaining_base = ZERO
+        for c in due_qs:
+            due_base += c.amount_base
+            paid_base += c.paid_base
+            remaining_base += c.remaining_base
+        months.append({
+            "month": month,
+            "label_ar": f"{month:02d}/{year}",
+            "due_base": due_base,
+            "paid_base": paid_base,
+            "remaining_base": remaining_base,
+            "commitments_count": due_qs.count(),
+        })
+    # المتأخر: التزامات مستحقة قبل بداية السنة ولم تُسدَّد بالكامل.
+    overdue_qs = CashCommitment.objects.filter(
+        company=company, due_date__lt=datetime.date(year, 1, 1),
+        status__in=(CashCommitment.Status.OPEN,
+                    CashCommitment.Status.PARTIALLY_PAID))
+    overdue_base = sum(
+        (c.remaining_base for c in overdue_qs), ZERO)
+    # رصيد النقدية المتاح: مجموع أرصدة حسابات الخزينة النقدية النشطة.
+    cash_available = TreasuryAccount.objects.filter(
+        company=company, is_active=True,
+        kind=TreasuryAccount.Kind.CASH).aggregate(
+        total=Sum("current_balance"))["total"] or ZERO
+    total_due = sum((m["due_base"] for m in months), ZERO)
+    total_paid = sum((m["paid_base"] for m in months), ZERO)
+    total_remaining = sum((m["remaining_base"] for m in months), ZERO)
+    return {
+        "year": year,
+        "as_of": str(today),
+        "currency": company.currency.code,
+        "cash_available": cash_available,
+        "overdue_before_year_base": overdue_base,
+        "overdue_count": overdue_qs.count(),
+        "totals": {
+            "due_base": total_due,
+            "paid_base": total_paid,
+            "remaining_base": total_remaining,
+        },
+        "months": months,
+    }

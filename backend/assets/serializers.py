@@ -5,7 +5,8 @@ from rest_framework import serializers
 
 from .models import (
     Asset, AssetAdjustment, AssetCategory, AssetComponent, AssetCount,
-    AssetCountLine, AssetDepreciation, AssetDisposal, AssetProduction,
+    AssetCountLine, AssetDepreciation, AssetDisposal, AssetMovement,
+    AssetPhysicalInventory, AssetPhysicalInventoryLine, AssetProduction,
     AssetReplacement,
 )
 from .services import monthly_amount, resolve_asset_accounts, seed_asset_categories
@@ -327,3 +328,110 @@ class AssetCountSerializer(serializers.ModelSerializer):
 
     def get_missing_count(self, obj):
         return obj.lines.filter(found=False).count()
+
+
+class AssetMovementSerializer(serializers.ModelSerializer):
+    asset_code = serializers.CharField(source="asset.code", read_only=True)
+    asset_name = serializers.CharField(source="asset.name_ar", read_only=True)
+    from_branch_name = serializers.CharField(
+        source="from_branch.name", read_only=True, default=None)
+    to_branch_name = serializers.CharField(
+        source="to_branch.name", read_only=True, default=None)
+    from_employee_name = serializers.CharField(
+        source="from_employee.full_name_ar", read_only=True, default=None)
+    to_employee_name = serializers.CharField(
+        source="to_employee.full_name_ar", read_only=True, default=None)
+    status_label = serializers.CharField(
+        source="get_status_display", read_only=True)
+
+    class Meta:
+        model = AssetMovement
+        fields = ["id", "company", "asset", "asset_code", "asset_name",
+                  "document_number", "movement_date",
+                  "from_branch", "from_branch_name",
+                  "to_branch", "to_branch_name",
+                  "from_employee", "from_employee_name",
+                  "to_employee", "to_employee_name",
+                  "from_custodian", "to_custodian",
+                  "from_location", "to_location",
+                  "reason", "notes", "status", "status_label",
+                  "created_at", "completed_at"]
+        read_only_fields = ["company", "document_number", "from_branch",
+                            "from_employee", "from_custodian",
+                            "from_location", "status", "created_at",
+                            "completed_at"]
+
+
+class AssetPhysicalInventoryLineSerializer(serializers.ModelSerializer):
+    asset_code = serializers.CharField(source="asset.code", read_only=True)
+    asset_name = serializers.CharField(source="asset.name_ar", read_only=True)
+    expected_branch_name = serializers.CharField(
+        source="expected_branch.name", read_only=True, default=None)
+    counted_branch_name = serializers.CharField(
+        source="counted_branch.name", read_only=True, default=None)
+    result_label = serializers.CharField(
+        source="get_result_display", read_only=True)
+    resolution_label = serializers.CharField(
+        source="get_resolution_display", read_only=True)
+    movement_number = serializers.CharField(
+        source="movement.document_number", read_only=True, default=None)
+
+    class Meta:
+        model = AssetPhysicalInventoryLine
+        fields = ["id", "inventory", "asset", "asset_code", "asset_name",
+                  "expected_branch", "expected_branch_name",
+                  "expected_location", "expected_custodian",
+                  "counted_branch", "counted_branch_name",
+                  "counted_location", "counted_custodian",
+                  "found", "result", "result_label",
+                  "resolved", "resolution", "resolution_label",
+                  "resolution_note", "movement", "movement_number",
+                  "notes"]
+        read_only_fields = ["inventory", "asset", "expected_branch",
+                            "expected_location", "expected_custodian",
+                            "result", "resolved", "resolution",
+                            "resolution_note", "movement"]
+
+
+class AssetPhysicalInventorySerializer(serializers.ModelSerializer):
+    lines = AssetPhysicalInventoryLineSerializer(many=True, read_only=True)
+    branch_name = serializers.CharField(
+        source="branch.name", read_only=True, default=None)
+    status_label = serializers.CharField(
+        source="get_status_display", read_only=True)
+    found_count = serializers.SerializerMethodField()
+    missing_count = serializers.SerializerMethodField()
+    moved_count = serializers.SerializerMethodField()
+    unresolved_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = AssetPhysicalInventory
+        fields = ["id", "company", "document_number", "branch", "branch_name",
+                  "count_date", "status", "status_label", "notes", "lines",
+                  "found_count", "missing_count", "moved_count",
+                  "unresolved_count", "created_at"]
+        read_only_fields = ["company", "document_number", "created_at"]
+
+    def _lines(self, obj):
+        return obj.lines.all()
+
+    def get_found_count(self, obj):
+        return sum(1 for line in self._lines(obj)
+                   if line.result
+                   == AssetPhysicalInventoryLine.Result.FOUND)
+
+    def get_missing_count(self, obj):
+        return sum(1 for line in self._lines(obj)
+                   if line.result
+                   == AssetPhysicalInventoryLine.Result.MISSING)
+
+    def get_moved_count(self, obj):
+        return sum(1 for line in self._lines(obj)
+                   if line.result
+                   == AssetPhysicalInventoryLine.Result.MOVED)
+
+    def get_unresolved_count(self, obj):
+        return sum(1 for line in self._lines(obj)
+                   if not line.resolved
+                   and line.result
+                   != AssetPhysicalInventoryLine.Result.FOUND)

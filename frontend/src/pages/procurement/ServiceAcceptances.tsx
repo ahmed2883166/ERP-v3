@@ -1,0 +1,351 @@
+// استلام خدمة من المورّد (البند 10): تأكيد أن الخدمة قُدِّمت فعلًا
+// قبل ترحيل فاتورتها. إن وُجد استلام على أمر الشراء فلا تُرحَّل
+// فاتورته إلا باستلام معتمد يغطي كمياتها.
+import { useState, type FormEvent } from "react";
+import {
+  apiGet,
+  companyIdOf,
+  type PurchaseOrder,
+} from "../../api";
+import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
+import { today, useDocAction, useLookups } from "../commercial";
+import {
+  createServiceAcceptance,
+  listServiceAcceptances,
+  procStatusAr,
+  serviceAcceptanceAction,
+  type PurchaseServiceAcceptance,
+} from "./api";
+
+interface AccLineDraft {
+  purchase_order_line: string;
+  quantity_accepted: number;
+}
+
+export default function ServiceAcceptancesPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("procurement:create");
+  const canApprove = hasPerm("procurement:approve");
+  const companyId = companyIdOf(user);
+  const lookups = useLookups(companyId);
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [branch, setBranch] = useState("");
+  const [supplier, setSupplier] = useState("");
+  const [orderId, setOrderId] = useState("");
+  const [accDate, setAccDate] = useState(today());
+  const [notes, setNotes] = useState("");
+  const [lines, setLines] = useState<AccLineDraft[]>([
+    { purchase_order_line: "", quantity_accepted: 1 },
+  ]);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+  const [status, setStatus] = useState("");
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+
+  const orders = useLoad<PurchaseOrder[]>(
+    () =>
+      apiGet<PurchaseOrder[]>(
+        `/purchasing/orders/?company=${companyId}${
+          supplier ? `&supplier=${supplier}` : ""
+        }`,
+      ),
+    [companyId, supplier],
+  );
+  const openOrders = (orders.data ?? []).filter((o) =>
+    ["APPROVED", "PARTIAL"].includes(o.status ?? ""),
+  );
+  const selectedOrder = openOrders.find((o) => String(o.id) === orderId);
+
+  const listUrl = () => {
+    const q = new URLSearchParams({ company: String(companyId ?? "") });
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    if (status) q.set("status", status);
+    return q.toString();
+  };
+  const list = useLoad<PurchaseServiceAcceptance[]>(
+    () => listServiceAcceptances(listUrl()),
+    [companyId, debouncedSearch, status],
+  );
+  const reload = async () => {
+    list.setData(await listServiceAcceptances(listUrl()));
+  };
+  const actions = useDocAction("/procurement/service-acceptances", reload);
+
+  const setLine = (i: number, patch: Partial<AccLineDraft>) =>
+    setLines((prev) => prev.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId) return;
+    if (!branch) return setFormError("اختر الفرع.");
+    if (!supplier) return setFormError("اختر المورّد.");
+    if (!orderId) return setFormError("اختر أمر الشراء المعتمد.");
+    const valid = lines.filter(
+      (l) => l.purchase_order_line && l.quantity_accepted > 0,
+    );
+    if (valid.length === 0)
+      return setFormError("أضف بندًا واحدًا على الأقل بكمية مستلَمة أكبر من صفر.");
+    setFormError(null);
+    setSaving(true);
+    try {
+      await createServiceAcceptance({
+        company: companyId,
+        branch: Number(branch),
+        supplier: Number(supplier),
+        purchase_order: Number(orderId),
+        acceptance_date: accDate,
+        notes: notes || undefined,
+        lines: valid.map((l) => ({
+          purchase_order_line: Number(l.purchase_order_line),
+          quantity_accepted: l.quantity_accepted,
+        })),
+      });
+      setLines([{ purchase_order_line: "", quantity_accepted: 1 }]);
+      setNotes("");
+      await reload();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر إنشاء الاستلام");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const doAccept = async (a: PurchaseServiceAcceptance) => {
+    try {
+      await serviceAcceptanceAction(a.id, "accept");
+      setNotice(
+        `تم اعتماد استلام الخدمة ${a.number} — فاتورة الأمر ${a.order_number ?? ""} أصبحت قابلة للترحيل.`,
+      );
+      await reload();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر الاعتماد");
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader
+        title="استلام الخدمات من الموردين"
+        subtitle="أكّد أن الخدمة (صيانة/استشارة/نقل) قُدِّمت فعلًا قبل ترحيل فاتورتها — فاتورة بلا استلام معتمد لا تُرحَّل"
+      />
+      {notice && <div className="success-box">{notice}</div>}
+      {canCreate && (
+        <Card title="استلام خدمة جديد">
+          <form className="form-col" onSubmit={submit}>
+            <div className="form-grid">
+              <label className="field">
+                <span>الفرع *</span>
+                <select value={branch} onChange={(e) => setBranch(e.target.value)} required>
+                  <option value="">— اختر الفرع —</option>
+                  {(lookups.branches.data ?? []).map((b) => (
+                    <option key={b.id} value={String(b.id)}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>المورّد *</span>
+                <select
+                  value={supplier}
+                  onChange={(e) => {
+                    setSupplier(e.target.value);
+                    setOrderId("");
+                  }}
+                  required
+                >
+                  <option value="">— اختر المورّد —</option>
+                  {(lookups.suppliers.data ?? []).map((s) => (
+                    <option key={s.id} value={String(s.id)}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>أمر الشراء (معتمد) *</span>
+                <select
+                  value={orderId}
+                  onChange={(e) => {
+                    setOrderId(e.target.value);
+                    setLines([{ purchase_order_line: "", quantity_accepted: 1 }]);
+                  }}
+                  required
+                >
+                  <option value="">— اختر الأمر —</option>
+                  {openOrders.map((o) => (
+                    <option key={o.id} value={String(o.id)}>
+                      {o.number} — {o.supplier_name ?? ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>التاريخ *</span>
+                <input type="date" value={accDate} onChange={(e) => setAccDate(e.target.value)} required />
+              </label>
+              <label className="field">
+                <span>ملاحظات</span>
+                <input value={notes} onChange={(e) => setNotes(e.target.value)} />
+              </label>
+            </div>
+            <h3 className="sub-title">بنود الخدمة المستلَمة</h3>
+            {lines.map((l, i) => (
+              <div key={i} className="line-row">
+                <select
+                  value={l.purchase_order_line}
+                  onChange={(e) => setLine(i, { purchase_order_line: e.target.value })}
+                >
+                  <option value="">— اختر بند الأمر —</option>
+                  {(selectedOrder?.lines ?? []).map((pol) => (
+                    <option key={pol.id} value={String(pol.id)}>
+                      {pol.product_name ?? pol.product} — الكمية {pol.quantity}
+                      (المستلَم {pol.received_quantity ?? 0})
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  step="0.001"
+                  min="0"
+                  placeholder="الكمية المستلَمة"
+                  value={l.quantity_accepted || ""}
+                  onChange={(e) => setLine(i, { quantity_accepted: Number(e.target.value) })}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() =>
+                    setLines((p) => [...p, { purchase_order_line: "", quantity_accepted: 1 }])
+                  }
+                >
+                  +
+                </button>
+              </div>
+            ))}
+            <ErrorBox message={formError} />
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={saving}>
+                {saving ? "جارٍ الحفظ…" : "إنشاء الاستلام (مسودة)"}
+              </button>
+            </div>
+          </form>
+        </Card>
+      )}
+
+      <Card title="استلامات الخدمات">
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم الاستلام أو الأمر…"
+          statusOptions={[
+            { value: "DRAFT", label: "مسودة" },
+            { value: "ACCEPTED", label: "مستلَمة" },
+            { value: "CANCELLED", label: "ملغاة" },
+          ]}
+          status={status}
+          onStatusChange={setStatus}
+          count={(list.data ?? []).length}
+          onClear={() => {
+            setSearch("");
+            setStatus("");
+          }}
+        />
+        <ErrorBox message={actions.error} />
+        {list.loading ? (
+          <Loading />
+        ) : list.error ? (
+          <ErrorBox message={list.error} />
+        ) : (list.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد استلامات خدمات بعد.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الرقم</th>
+                  <th>التاريخ</th>
+                  <th>أمر الشراء</th>
+                  <th>المورّد</th>
+                  <th>المستلِم</th>
+                  <th>الحالة</th>
+                  <th>إجراءات</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(list.data ?? []).map((a) => (
+                  <>
+                    <tr key={a.id}>
+                      <td>{a.number ?? a.id}</td>
+                      <td>{a.acceptance_date}</td>
+                      <td>{a.order_number ?? a.purchase_order}</td>
+                      <td>{a.supplier_name ?? "—"}</td>
+                      <td>{a.received_by_name ?? "—"}</td>
+                      <td>{procStatusAr(a.status)}</td>
+                      <td>
+                        <button
+                          className="btn btn-sm"
+                          onClick={() => setExpandedId(expandedId === a.id ? null : a.id)}
+                        >
+                          {expandedId === a.id ? "إخفاء" : "البنود"}
+                        </button>{" "}
+                        {a.status === "DRAFT" && canApprove && (
+                          <button
+                            className="btn btn-sm btn-primary"
+                            disabled={actions.busy(a.id, "accept")}
+                            onClick={() => void doAccept(a)}
+                          >
+                            اعتماد الاستلام
+                          </button>
+                        )}{" "}
+                        {a.status === "DRAFT" && (
+                          <button
+                            className="btn btn-sm"
+                            disabled={actions.busy(a.id, "cancel")}
+                            onClick={() => actions.act(a.id, "cancel")}
+                          >
+                            إلغاء
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                    {expandedId === a.id && (
+                      <tr key={`${a.id}-detail`}>
+                        <td colSpan={7}>
+                          <table className="table">
+                            <thead>
+                              <tr>
+                                <th>البند</th>
+                                <th>الكمية المستلَمة</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {(a.lines ?? []).map((l) => (
+                                <tr key={l.id}>
+                                  <td>{l.product_name ?? l.purchase_order_line}</td>
+                                  <td>{l.quantity_accepted}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </td>
+                      </tr>
+                    )}
+                  </>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

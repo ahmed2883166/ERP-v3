@@ -33,7 +33,8 @@ from treasury.models import TreasuryAccount, TreasuryTransaction
 
 from .models import (
     Asset, AssetAdjustment, AssetCategory, AssetComponent, AssetCount,
-    AssetCountLine, AssetDepreciation, AssetDisposal, AssetProduction,
+    AssetCountLine, AssetDepreciation, AssetDisposal, AssetMovement,
+    AssetPhysicalInventory, AssetPhysicalInventoryLine, AssetProduction,
     AssetReplacement,
 )
 
@@ -1162,3 +1163,327 @@ def complete_asset_count(count: AssetCount, user=None) -> dict:
                label=f"جرد أصول {count.count_date}",
                details={"missing": summary["missing_codes"]})
     return summary
+
+
+# ------------------------------------------------- نقل الأصول بين الفروع
+@transaction.atomic
+def create_asset_movement(company, asset, *, to_branch=None, to_employee=None,
+                          to_custodian=None, to_location=None,
+                          movement_date=None, reason="", notes="",
+                          user=None):
+    """إنشاء نقل مفتوح: لقطة من مكان الأصل الحالي + الوجهة المطلوبة.
+
+    القواعد: الأصل المستبعد لا يُنقل؛ أصلٌ له نقل مفتوح لا يُفتح له نقل
+    آخر (القيد الجزئي يمنعه أيضًا على مستوى قاعدة البيانات)؛ الوجهة
+    يجب أن تختلف عن الحالي في فرع أو موظف أو أمين أو موقع واحد على الأقل.
+    رقم المستند من المفتاح (AMV-00001) — لا عدّاد جديد في core.
+    """
+    asset = Asset.objects.select_for_update().get(pk=asset.pk)
+    if asset.company_id != company.id:
+        raise ValueError("الأصل لا يتبع الشركة.")
+    if asset.status == Asset.Status.DISPOSED:
+        raise ValueError("لا يمكن نقل أصل مستبعد.")
+    if asset.movements.filter(status=AssetMovement.Status.OPEN).exists():
+        raise ValueError("للأصل نقل مفتوح بالفعل — أكمله أو ألغه أولًا.")
+    movement_date = _as_date(
+        movement_date or date.today(), "تاريخ النقل")
+    if to_branch is not None and to_branch.company_id != company.id:
+        raise ValueError("فرع الوجهة لا يتبع الشركة.")
+    if to_employee is not None and to_employee.company_id != company.id:
+        raise ValueError("موظف الوجهة لا يتبع الشركة.")
+    # الوجهة يجب أن تختلف عن الحالي في فرع أو موظف أو أمين أو موقع
+    # واحد على الأقل (الموظف ليس حقلًا في الأصل — أي موظف وجهة يُعدّ تغييرًا).
+    changed = (
+        (to_branch is not None and to_branch_id_differs(to_branch, asset.branch))
+        or (to_employee is not None)
+        or (to_custodian is not None and to_custodian != asset.custodian)
+        or (to_location is not None and to_location != asset.location)
+    )
+    if not changed:
+        raise ValueError("الوجهة مطابقة للمكان الحالي — لا شيء يُنقل.")
+    movement = AssetMovement.objects.create(
+        company=company, asset=asset, movement_date=movement_date,
+        from_branch=asset.branch, to_branch=to_branch,
+        from_employee=None, to_employee=to_employee,
+        from_custodian=asset.custodian, to_custodian=to_custodian or "",
+        from_location=asset.location, to_location=to_location or "",
+        reason=reason or "", notes=notes or "", created_by=user)
+    movement.document_number = f"AMV-{movement.pk:05d}"
+    movement.save(update_fields=["document_number"])
+    log_action(user=user, company=company, action="create",
+               resource_type="asset", object_id=asset.pk,
+               label=f"نقل أصل {asset.code} ({movement.document_number})",
+               details={"to_branch": to_branch_id_or_none(to_branch),
+                        "reason": reason or ""})
+    return movement
+
+
+def to_branch_id_differs(branch, current):
+    return branch.pk != (current.pk if current is not None else None)
+
+
+def to_branch_id_or_none(branch):
+    return branch.pk if branch is not None else None
+
+
+@transaction.atomic
+def complete_asset_movement(movement, user=None):
+    """إكمال النقل: يطبّق الوجهة على الأصل (فرع/أمين/موقع) ويغلق النقل.
+
+    يعيد فحص الاستبعاد لحظة الإكمال — أصل استُبعد بعد فتح النقل لا يُنقل.
+    الحقول المرسَلة فقط تُطبَّق؛ ما لم يُرسَل يبقى كما هو.
+    """
+    from django.utils import timezone
+
+    movement = AssetMovement.objects.select_for_update().get(pk=movement.pk)
+    if movement.status != AssetMovement.Status.OPEN:
+        raise ValueError("النقل ليس مفتوحًا.")
+    asset = Asset.objects.select_for_update().get(pk=movement.asset_id)
+    if asset.status == Asset.Status.DISPOSED:
+        raise ValueError("لا يمكن إكمال نقل أصل استُبعد.")
+    if movement.to_branch is not None:
+        asset.branch = movement.to_branch
+    if movement.to_employee is not None:
+        asset.custodian = movement.to_employee.full_name_ar
+    elif movement.to_custodian:
+        asset.custodian = movement.to_custodian
+    if movement.to_location:
+        asset.location = movement.to_location
+    asset.save(update_fields=["branch", "custodian", "location"])
+    movement.status = AssetMovement.Status.COMPLETED
+    movement.completed_at = timezone.now()
+    movement.save(update_fields=["status", "completed_at"])
+    log_action(user=user, company=movement.company, action="post",
+               resource_type="asset", object_id=asset.pk,
+               label=f"إكمال نقل {asset.code} ({movement.document_number})",
+               details={"branch": asset.branch_id,
+                        "custodian": asset.custodian,
+                        "location": asset.location})
+    return movement
+
+
+@transaction.atomic
+def cancel_asset_movement(movement, user=None):
+    """إلغاء نقل مفتوح — لا يمسّ الأصل."""
+    movement = AssetMovement.objects.select_for_update().get(pk=movement.pk)
+    if movement.status != AssetMovement.Status.OPEN:
+        raise ValueError("لا يمكن إلغاء نقل غير مفتوح.")
+    movement.status = AssetMovement.Status.CANCELLED
+    movement.save(update_fields=["status"])
+    log_action(user=user, company=movement.company, action="create",
+               resource_type="asset", object_id=movement.asset_id,
+               label=f"إلغاء نقل {movement.asset.code} "
+                     f"({movement.document_number})",
+               details={})
+    return movement
+
+
+def movement_history(asset):
+    """تاريخ نقل الأصل كاملًا (الأحدث أولًا) — للعرض في سجل الأصل."""
+    return asset.movements.select_related(
+        "from_branch", "to_branch", "from_employee", "to_employee",
+    ).order_by("-movement_date", "-id")
+
+
+# ------------------------------------------- الجرد الفعلي للأصول (مقارن)
+def _evaluate_line_result(line):
+    """نتيجة السطر من المعدود مقابل المتوقع: مفقود / منقول / موجود."""
+    if not line.found:
+        return AssetPhysicalInventoryLine.Result.MISSING
+    if (line.counted_branch_id != line.expected_branch_id
+            or (line.counted_location or "") != (line.expected_location or "")
+            or (line.counted_custodian or "") != (line.expected_custodian or "")):
+        return AssetPhysicalInventoryLine.Result.MOVED
+    return AssetPhysicalInventoryLine.Result.FOUND
+
+
+@transaction.atomic
+def create_physical_inventory(company, count_date, branch=None, user=None,
+                              notes=""):
+    """إنشاء جرد فعلي بأسطر لكل أصل نشط مقتنًى (في الفرع إن حُدّد).
+
+    المعدود يبدأ مساويًا للمتوقع (لقطة السجل) والنتيجة «موجود»؛ من يعدّ
+    يعدّل الفروقات فقط. الأصول غير المقتناة بعد (بلا قيد اقتناء) لا تدخل
+    الجرد — ليست في السجل الفعلي بعد.
+    """
+    count_date = _as_date(count_date, "تاريخ الجرد")
+    if branch is not None and branch.company_id != company.id:
+        raise ValueError("الفرع لا يتبع الشركة.")
+    inventory = AssetPhysicalInventory.objects.create(
+        company=company, document_number="TMP", branch=branch,
+        count_date=count_date, notes=notes or "", created_by=user)
+    inventory.document_number = f"APC-{inventory.pk:05d}"
+    inventory.save(update_fields=["document_number"])
+    assets = Asset.objects.filter(
+        company=company, status=Asset.Status.ACTIVE,
+        acquisition_journal__isnull=False)
+    if branch is not None:
+        assets = assets.filter(branch=branch)
+    AssetPhysicalInventoryLine.objects.bulk_create([
+        AssetPhysicalInventoryLine(
+            inventory=inventory, asset=asset,
+            expected_branch=asset.branch,
+            expected_location=asset.location,
+            expected_custodian=asset.custodian,
+            counted_branch=asset.branch,
+            counted_location=asset.location,
+            counted_custodian=asset.custodian,
+            found=True,
+            result=AssetPhysicalInventoryLine.Result.FOUND)
+        for asset in assets
+    ])
+    return inventory
+
+
+@transaction.atomic
+def update_physical_line(line, *, counted_branch=None, counted_location=None,
+                         counted_custodian=None, found=None, notes=None,
+                         user=None):
+    """تعديل سطر جرد في المسودة وإعادة حساب نتيجته فورًا."""
+    line = AssetPhysicalInventoryLine.objects.select_for_update().get(
+        pk=line.pk)
+    if line.inventory.status != AssetPhysicalInventory.Status.DRAFT:
+        raise ValueError("الجرد مكتمل — لا يمكن تعديل الأسطر.")
+    if counted_branch is not None:
+        if counted_branch.company_id != line.inventory.company_id:
+            raise ValueError("فرع العدّ لا يتبع الشركة.")
+        line.counted_branch = counted_branch
+    if counted_location is not None:
+        line.counted_location = counted_location
+    if counted_custodian is not None:
+        line.counted_custodian = counted_custodian
+    if found is not None:
+        line.found = bool(found)
+    if notes is not None:
+        line.notes = notes
+    line.result = _evaluate_line_result(line)
+    line.save(update_fields=["counted_branch", "counted_location",
+                             "counted_custodian", "found", "result",
+                             "notes"])
+    return line
+
+
+def physical_inventory_summary(inventory) -> dict:
+    """ملخص الجرد الفعلي: الإجمالي والنتائج والأسطر بلا تسوية."""
+    lines = list(inventory.lines.select_related("asset").all())
+    by_result = {r: 0 for r in
+                 AssetPhysicalInventoryLine.Result.values}
+    for line in lines:
+        by_result[line.result] += 1
+    unresolved = [line.asset.code for line in lines
+                  if not line.resolved
+                  and line.result != AssetPhysicalInventoryLine.Result.FOUND]
+    return {
+        "id": inventory.id,
+        "document_number": inventory.document_number,
+        "count_date": str(inventory.count_date),
+        "status": inventory.status,
+        "total": len(lines),
+        "found": by_result[AssetPhysicalInventoryLine.Result.FOUND],
+        "missing": by_result[AssetPhysicalInventoryLine.Result.MISSING],
+        "moved": by_result[AssetPhysicalInventoryLine.Result.MOVED],
+        "missing_codes": [line.asset.code for line in lines
+                          if line.result
+                          == AssetPhysicalInventoryLine.Result.MISSING],
+        "moved_codes": [line.asset.code for line in lines
+                        if line.result
+                        == AssetPhysicalInventoryLine.Result.MOVED],
+        "unresolved": len(unresolved),
+        "unresolved_codes": unresolved,
+    }
+
+
+@transaction.atomic
+def complete_physical_inventory(inventory, user=None):
+    """إتمام الجرد: إعادة حساب كل النتائج؛ سطور «موجود» تُسوَّى تلقائيًا،
+    وسطور «مفقود/منقول» تبقى بلا تسوية حتى يحسمها المحاسب سطرًا سطرًا."""
+    inventory = AssetPhysicalInventory.objects.select_for_update().get(
+        pk=inventory.pk)
+    if inventory.status != AssetPhysicalInventory.Status.DRAFT:
+        raise ValueError("الجرد مكتمل بالفعل.")
+    for line in inventory.lines.all():
+        line.result = _evaluate_line_result(line)
+        if line.result == AssetPhysicalInventoryLine.Result.FOUND:
+            line.resolved = True
+            line.resolution = (
+                AssetPhysicalInventoryLine.Resolution.NONE)
+        line.save(update_fields=["result", "resolved", "resolution"])
+    inventory.status = AssetPhysicalInventory.Status.COMPLETED
+    inventory.save(update_fields=["status"])
+    summary = physical_inventory_summary(inventory)
+    log_action(user=user, company=inventory.company, action="post",
+               resource_type="asset", object_id=inventory.pk,
+               label=f"جرد أصول فعلي {inventory.document_number} "
+                     f"({inventory.count_date})",
+               details={"missing": summary["missing_codes"],
+                        "moved": summary["moved_codes"]})
+    return summary
+
+
+@transaction.atomic
+def resolve_physical_line(line, resolution, note="", user=None):
+    """تسوية سطر فرق بعد إتمام الجرد.
+
+    - تأكيد النقل (لمنقول فقط): ينشئ نقلًا مكتملًا من المتوقع إلى
+      المعدود ويطبّقه على الأصل، ويربطه بالسطر.
+    - تصحيح العدّ (لمنقول فقط): المعدود كان خطأً — يعود للمتوقع
+      وتصبح النتيجة «موجود».
+    - تثبيت الفقدان (لمفقود فقط): يتطلب ملاحظة؛ الأصل يبقى في السجل
+      (الاستبعاد قرار محاسبي مستقل بقيد، لا يُتخذ من الجرد).
+    """
+    from django.utils import timezone
+
+    line = AssetPhysicalInventoryLine.objects.select_for_update().get(
+        pk=line.pk)
+    if line.inventory.status != AssetPhysicalInventory.Status.COMPLETED:
+        raise ValueError("سوِّ الفروقات بعد إتمام الجرد.")
+    if line.resolved:
+        raise ValueError("السطر سُوّي بالفعل.")
+    resolution = str(resolution)
+    valid = AssetPhysicalInventoryLine.Resolution
+    if resolution == valid.CONFIRM_MOVE:
+        if line.result != AssetPhysicalInventoryLine.Result.MOVED:
+            raise ValueError("تأكيد النقل لسطر منقول فقط.")
+        if line.asset.movements.filter(
+                status=AssetMovement.Status.OPEN).exists():
+            raise ValueError("للأصل نقل مفتوح — أكمله أو ألغه قبل تسوية الجرد.")
+        movement = create_asset_movement(
+            line.inventory.company, line.asset,
+            to_branch=(line.counted_branch
+                       if line.counted_branch_id != line.expected_branch_id
+                       else None),
+            to_custodian=(line.counted_custodian
+                          if line.counted_custodian != line.expected_custodian
+                          else None),
+            to_location=(line.counted_location
+                         if line.counted_location != line.expected_location
+                         else None),
+            movement_date=line.inventory.count_date,
+            reason=f"تسوية جرد {line.inventory.document_number}",
+            user=user)
+        complete_asset_movement(movement, user=user)
+        line.movement = movement
+    elif resolution == valid.CORRECT_COUNT:
+        if line.result != AssetPhysicalInventoryLine.Result.MOVED:
+            raise ValueError("تصحيح العدّ لسطر منقول فقط.")
+        line.counted_branch = line.expected_branch
+        line.counted_location = line.expected_location
+        line.counted_custodian = line.expected_custodian
+        line.result = AssetPhysicalInventoryLine.Result.FOUND
+    elif resolution == valid.MARK_MISSING:
+        if line.result != AssetPhysicalInventoryLine.Result.MISSING:
+            raise ValueError("تثبيت الفقدان لسطر مفقود فقط.")
+        if not (note or "").strip():
+            raise ValueError("تثبيت الفقدان يتطلب ملاحظة.")
+    else:
+        raise ValueError("تسوية غير معروفة.")
+    line.resolved = True
+    line.resolution = resolution
+    line.resolution_note = note or ""
+    line.resolved_by = user
+    line.resolved_at = timezone.now()
+    line.save(update_fields=["counted_branch", "counted_location",
+                             "counted_custodian", "result", "resolved",
+                             "resolution", "resolution_note", "movement",
+                             "resolved_by", "resolved_at"])
+    return line

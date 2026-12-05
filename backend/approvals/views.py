@@ -1,0 +1,173 @@
+"""واجهات الاعتمادات المالية: سياسة الخصم + طلبات الاعتماد العامة."""
+from rest_framework import status, viewsets
+from rest_framework.decorators import action
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from core.permissions import CompanyScopedMixin
+
+from .models import DiscountApprovalPolicy, FinancialApprovalRequest
+from .serializers import (
+    DiscountApprovalPolicySerializer,
+    FinancialApprovalRequestSerializer,
+)
+from .services import (
+    approve_approval_request, create_approval_request,
+    reject_approval_request, submit_approval_request,
+)
+
+VIEW = ("approvals", "view")
+CREATE = ("approvals", "create")
+EDIT = ("approvals", "edit")
+DELETE = ("approvals", "delete")
+APPROVE = ("approvals", "approve")
+
+
+class DiscountPolicyView(APIView):
+    """سياسة الخصم للشركة (سجل واحد): GET للعرض، PUT للإنشاء/التعديل."""
+
+    required_permission = VIEW
+
+    def get(self, request):
+        from core.permissions import company_from_request
+
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        policy = DiscountApprovalPolicy.objects.filter(
+            company=company).first()
+        if policy is None:
+            return Response(None, status=status.HTTP_200_OK)
+        return Response(
+            DiscountApprovalPolicySerializer(policy).data)
+
+    def put(self, request):
+        from core.permissions import company_from_request
+        from permissions.services import user_has_permission
+
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if not user_has_permission(request.user, company, "approvals",
+                                   "edit"):
+            return Response(
+                {"detail": "ليس لديك صلاحية تعديل سياسة الخصم."},
+                status=status.HTTP_403_FORBIDDEN)
+        policy = DiscountApprovalPolicy.objects.filter(
+            company=company).first()
+        serializer = DiscountApprovalPolicySerializer(
+            policy, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save(company=company, updated_by=request.user)
+        return Response(serializer.data)
+
+
+class FinancialApprovalRequestViewSet(
+        CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = FinancialApprovalRequest.objects.select_related(
+        "requested_by", "approved_by").all()
+    serializer_class = FinancialApprovalRequestSerializer
+    permission_map = {
+        "list": VIEW, "retrieve": VIEW,
+        "create": CREATE, "update": EDIT, "partial_update": EDIT,
+        "destroy": DELETE, "submit": CREATE,
+        "approve": APPROVE, "reject": APPROVE,
+    }
+
+    def get_queryset(self):
+        from core.list_filters import filter_by_status
+
+        qs = super().get_queryset()
+        qs = filter_by_status(qs, self.request)
+        doc_type = self.request.query_params.get("doc_type")
+        if doc_type:
+            qs = qs.filter(doc_type=doc_type)
+        number = self.request.query_params.get("number")
+        if number:
+            qs = qs.filter(document_number__icontains=number)
+        return qs
+
+    def create(self, request, *args, **kwargs):
+        """إنشاء طلب اعتماد مسودة على مستند: {doc_type, document_id,
+        reason, requested_amount?} — اللقطة والخصم من المستند نفسه."""
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        try:
+            document_id = int(request.data.get("document_id", ""))
+        except (TypeError, ValueError):
+            return Response({"detail": "معرّف المستند غير صحيح."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        doc_type = request.data.get("doc_type", "")
+        if doc_type not in FinancialApprovalRequest.DocType.values:
+            return Response({"detail": "نوع المستند غير معروف."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        try:
+            req = create_approval_request(
+                company, doc_type=doc_type, document_id=document_id,
+                user=request.user, reason=request.data.get("reason", ""),
+                requested_amount=request.data.get("requested_amount"),
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(req).data,
+                        status=status.HTTP_201_CREATED)
+
+    def update(self, request, *args, **kwargs):
+        """تعديل المسودة فقط: السبب والمبلغ المطلوب."""
+        instance = self.get_object()
+        if instance.status != FinancialApprovalRequest.Status.DRAFT:
+            return Response(
+                {"detail": "لا يمكن تعديل طلب ليس في حالة مسودة."},
+                status=status.HTTP_400_BAD_REQUEST)
+        allowed = {"reason", "requested_amount"}
+        data = {k: v for k, v in request.data.items() if k in allowed}
+        serializer = self.get_serializer(instance, data=data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(self.get_serializer(instance).data)
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        if instance.status != FinancialApprovalRequest.Status.DRAFT:
+            return Response(
+                {"detail": "لا يمكن حذف طلب ليس في حالة مسودة."},
+                status=status.HTTP_400_BAD_REQUEST)
+        return super().destroy(request, *args, **kwargs)
+
+    @action(detail=True, methods=["post"])
+    def submit(self, request, pk=None):
+        req = self.get_object()
+        try:
+            submit_approval_request(req, user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(req).data)
+
+    @action(detail=True, methods=["post"])
+    def approve(self, request, pk=None):
+        req = self.get_object()
+        try:
+            approve_approval_request(req, user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(req).data)
+
+    @action(detail=True, methods=["post"])
+    def reject(self, request, pk=None):
+        req = self.get_object()
+        try:
+            reject_approval_request(
+                req, user=request.user,
+                reason=request.data.get("reason", ""),
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(req).data)

@@ -1,6 +1,40 @@
 from rest_framework import serializers
 
-from .models import VatReturn, WithholdingTaxRate
+from .models import TaxCode, VatReturn, WithholdingTaxRate
+
+
+class TaxCodeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = TaxCode
+        fields = ["id", "company", "code", "name", "rate", "category",
+                  "is_recoverable", "valid_from", "valid_to", "is_active",
+                  "created_at"]
+        read_only_fields = ["company", "created_at"]
+
+    def validate(self, attrs):
+        valid_from = attrs.get(
+            "valid_from", getattr(self.instance, "valid_from", None))
+        valid_to = attrs.get(
+            "valid_to", getattr(self.instance, "valid_to", None))
+        if valid_from and valid_to and valid_to < valid_from:
+            raise serializers.ValidationError(
+                "تاريخ نهاية السريان لا يمكن أن يسبق تاريخ بدايته.")
+        # الشركة read-only (تُحقن في perform_create) فلا يراها تحقق
+        # unique_together — نتحقق هنا من الشركة في الطلب صراحةً.
+        code = attrs.get("code", getattr(self.instance, "code", None))
+        request = self.context.get("request")
+        if code and request is not None:
+            from core.permissions import company_from_request
+
+            company = company_from_request(request)
+            if company is not None:
+                qs = TaxCode.objects.filter(company=company, code=code)
+                if self.instance is not None:
+                    qs = qs.exclude(pk=self.instance.pk)
+                if qs.exists():
+                    raise serializers.ValidationError(
+                        {"code": "يوجد كود ضريبي بهذا الكود للشركة بالفعل."})
+        return attrs
 
 
 class WithholdingTaxRateSerializer(serializers.ModelSerializer):

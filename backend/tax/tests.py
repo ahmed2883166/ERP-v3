@@ -16,8 +16,10 @@ from partners.services import create_supplier_with_opening
 from permissions.services import assign_role, seed_default_roles
 from purchasing.models import PurchaseInvoice
 from retail.models import Product
-from tax.models import VatReturn, WithholdingTaxRate
-from tax.services import seed_wht_rates, withholding_tax_report
+from tax.models import TaxCode, VatReturn, WithholdingTaxRate
+from tax.services import (
+    seed_tax_codes, seed_wht_rates, vat_by_code, withholding_tax_report,
+)
 from treasury.models import TreasuryAccount
 
 
@@ -214,3 +216,253 @@ class VatReturnTests(TestCase):
             "date_to": str(self.month_end)})
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["totals"]["supplier_wht"], "60.00")
+
+
+class TaxCodeTests(TestCase):
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.today = datetime.date.today()
+        self.supplier = create_supplier_with_opening(
+            company=self.company, name="مورّد اختبار", opening_balance=0)
+        self.product = Product.objects.create(
+            company=self.company, name="صنف أ", sku="A1",
+            purchase_price=Decimal("50"), sale_price=Decimal("100"),
+            cost_method="FIFO",
+        )
+
+    def test_seed_default_tax_codes(self):
+        codes = seed_tax_codes(self.company)
+        by_code = {c.code: c for c in codes}
+        self.assertEqual(len(by_code), 4)
+        self.assertEqual(by_code["VAT-14"].rate, Decimal("14"))
+        self.assertEqual(by_code["VAT-14"].category,
+                         TaxCode.Category.GENERAL)
+        self.assertTrue(by_code["VAT-14"].is_recoverable)
+        self.assertEqual(by_code["VAT-0-EXPORT"].rate, Decimal("0"))
+        self.assertTrue(by_code["VAT-0-EXPORT"].is_recoverable)
+        self.assertEqual(by_code["VAT-0-EXEMPT"].rate, Decimal("0"))
+        self.assertFalse(by_code["VAT-0-EXEMPT"].is_recoverable)
+        self.assertEqual(by_code["VAT-5-SCHEDULE"].rate, Decimal("5"))
+        self.assertFalse(by_code["VAT-5-SCHEDULE"].is_recoverable)
+        # البذر مرة ثانية لا يكرر.
+        seed_tax_codes(self.company)
+        self.assertEqual(
+            TaxCode.objects.filter(company=self.company).count(), 4)
+
+    def test_list_seeds_codes_on_first_use(self):
+        resp = self.client.get("/api/tax/tax-codes/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(len(resp.data), 4)
+
+    def test_create_and_effective_filter(self):
+        future = self.today + datetime.timedelta(days=30)
+        resp = self.client.post("/api/tax/tax-codes/", {
+            "code": "VAT-10", "name": "ضريبة جدول 10%",
+            "rate": "10", "category": "SCHEDULE",
+            "is_recoverable": False, "valid_from": str(future),
+        }, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        # الكود المستقبلي لا يظهر في سريان اليوم.
+        resp = self.client.get("/api/tax/tax-codes/", {
+            "effective_on": str(self.today)})
+        self.assertEqual(resp.status_code, 200, resp.content)
+        codes = [r["code"] for r in resp.data]
+        self.assertNotIn("VAT-10", codes)
+        self.assertIn("VAT-14", codes)
+        # ويظهر في سريان تاريخ بدايته.
+        resp = self.client.get("/api/tax/tax-codes/", {
+            "effective_on": str(future)})
+        codes = [r["code"] for r in resp.data]
+        self.assertIn("VAT-10", codes)
+
+    def test_invalid_valid_range_rejected(self):
+        resp = self.client.post("/api/tax/tax-codes/", {
+            "code": "BAD", "name": "كود خاطئ", "rate": "14",
+            "category": "GENERAL",
+            "valid_from": "2026-02-01", "valid_to": "2026-01-01",
+        }, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_duplicate_code_rejected(self):
+        seed_tax_codes(self.company)
+        resp = self.client.post("/api/tax/tax-codes/", {
+            "code": "VAT-14", "name": "تكرار", "rate": "14",
+            "category": "GENERAL",
+        }, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_purchase_line_tax_code_fills_rate(self):
+        codes = seed_tax_codes(self.company)
+        code_14 = next(c for c in codes if c.code == "VAT-14")
+        body = {
+            "branch": self.branch.pk, "supplier": self.supplier.pk,
+            "invoice_date": str(self.today),
+            "lines": [{"product": self.product.pk, "quantity": "1",
+                       "unit_cost": "1000", "tax_code": code_14.pk}],
+        }
+        resp = self.client.post("/api/purchasing/invoices/", body,
+                                format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        # الكود ملأ النسبة المخزنة على البند (14%) بلا نسبة صريحة.
+        line = resp.data["lines"][0]
+        self.assertEqual(line["tax_code"], code_14.pk)
+        self.assertEqual(line["tax_rate"], "14.00")
+        resp = self.client.post(
+            f"/api/purchasing/invoices/{resp.data['id']}/post/", {},
+            format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["tax_total"], "140.00")
+
+    def test_explicit_rate_wins_over_code(self):
+        codes = seed_tax_codes(self.company)
+        code_14 = next(c for c in codes if c.code == "VAT-14")
+        body = {
+            "branch": self.branch.pk, "supplier": self.supplier.pk,
+            "invoice_date": str(self.today),
+            "lines": [{"product": self.product.pk, "quantity": "1",
+                       "unit_cost": "1000", "tax_code": code_14.pk,
+                       "tax_rate": "5"}],
+        }
+        resp = self.client.post("/api/purchasing/invoices/", body,
+                                format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data["lines"][0]["tax_rate"], "5.00")
+
+
+class VatByCodeTests(TestCase):
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.today = datetime.date.today()
+        self.supplier = create_supplier_with_opening(
+            company=self.company, name="مورّد اختبار", opening_balance=0)
+        self.product = Product.objects.create(
+            company=self.company, name="صنف أ", sku="A1",
+            purchase_price=Decimal("50"), sale_price=Decimal("100"),
+            cost_method="FIFO",
+        )
+        self.cash = TreasuryAccount.objects.create(
+            company=self.company, name="الصندوق",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.company, "1000"),
+            current_balance=Decimal("100000"),
+        )
+        import calendar
+
+        self.month_start = self.today.replace(day=1)
+        self.month_end = self.today.replace(day=calendar.monthrange(
+            self.today.year, self.today.month)[1])
+        codes = seed_tax_codes(self.company)
+        self.code_14 = next(c for c in codes if c.code == "VAT-14")
+        # معتمِد ثانٍ لاعتماد فواتير البيع (اعتماد الذات مرفوض).
+        roles = seed_default_roles(self.company)
+        self.approver = User.objects.create_user(
+            username="approver", password="<redacted>",
+            role=User.Role.ACCOUNTANT, company=self.company,
+            branch=self.branch,
+        )
+        assign_role(self.approver, roles["accountant"], self.company,
+                    self.branch)
+
+    def _post_purchase(self, qty="1", unit_cost="1000", tax_code=None,
+                       tax_rate=None):
+        line = {"product": self.product.pk, "quantity": qty,
+                "unit_cost": unit_cost}
+        if tax_code is not None:
+            line["tax_code"] = tax_code
+        if tax_rate is not None:
+            line["tax_rate"] = tax_rate
+        body = {
+            "branch": self.branch.pk, "supplier": self.supplier.pk,
+            "invoice_date": str(self.today), "lines": [line],
+        }
+        resp = self.client.post("/api/purchasing/invoices/", body,
+                                format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        resp = self.client.post(
+            f"/api/purchasing/invoices/{resp.data['id']}/post/", {},
+            format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        return resp.data
+
+    def _post_sale(self, qty="1", unit_price="100", tax_code=None):
+        from partners.services import create_customer_with_opening
+
+        customer = create_customer_with_opening(
+            company=self.company, name="عميل اختبار", opening_balance=0)
+        line = {"product": self.product.pk, "quantity": qty,
+                "price": unit_price}
+        if tax_code is not None:
+            line["tax_code"] = tax_code
+        body = {
+            "branch": self.branch.pk, "customer": customer.pk,
+            "payment_method": "CREDIT", "invoice_date": str(self.today),
+            "lines": [line],
+        }
+        resp = self.client.post("/api/retail/invoices/", body,
+                                format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        invoice_id = resp.data["id"]
+        resp = self.client.post(
+            f"/api/retail/invoices/{invoice_id}/submit/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.client.force_authenticate(user=self.approver)
+        resp = self.client.post(
+            f"/api/retail/invoices/{invoice_id}/approve/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.client.force_authenticate(user=self.user)
+        resp = self.client.post(
+            f"/api/retail/invoices/{invoice_id}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        return resp.data
+
+    def _preview(self):
+        resp = self.client.get("/api/tax/vat-returns/preview/", {
+            "period_start": str(self.month_start),
+            "period_end": str(self.month_end)})
+        self.assertEqual(resp.status_code, 200, resp.content)
+        return resp.data
+
+    def test_by_code_matches_preview_totals(self):
+        self._post_purchase(qty="10", unit_cost="100",
+                            tax_code=self.code_14.pk)
+        self._post_sale(qty="1", unit_price="100",
+                        tax_code=self.code_14.pk)
+        preview = self._preview()
+        by_code = preview["by_code"]
+        self.assertEqual(preview["output_tax"], "14.00")
+        self.assertEqual(preview["input_tax"], "140.00")
+        self.assertEqual(preview["net_payable"], "-126.00")
+        # تفصيلة المخرجات: كود واحد 14% بأساس 100 وضريبة 14.
+        out_rows = by_code["output"]["rows"]
+        self.assertEqual(len(out_rows), 1)
+        self.assertEqual(out_rows[0]["code"], "VAT-14")
+        self.assertEqual(out_rows[0]["base"], "100.00")
+        self.assertEqual(out_rows[0]["tax"], "14.00")
+        self.assertEqual(by_code["output"]["net_tax"], "14.00")
+        # تفصيلة المدخلات: الكود نفسه بأساس 1000 وضريبة 140.
+        in_rows = by_code["input"]["rows"]
+        self.assertEqual(len(in_rows), 1)
+        self.assertEqual(in_rows[0]["code"], "VAT-14")
+        self.assertEqual(in_rows[0]["base"], "1000.00")
+        self.assertEqual(in_rows[0]["tax"], "140.00")
+        self.assertEqual(by_code["input"]["net_tax"], "140.00")
+        self.assertEqual(by_code["net_payable"], "-126.00")
+        # خدمة التجميع مباشرة تطابق المعاينة.
+        direct = vat_by_code(
+            self.company, self.month_start, self.month_end)
+        self.assertEqual(direct["net_payable"], "-126.00")
+
+    def test_lines_without_code_grouped_separately(self):
+        self._post_purchase(qty="1", unit_cost="1000", tax_rate="14")
+        preview = self._preview()
+        rows = preview["by_code"]["input"]["rows"]
+        self.assertEqual(len(rows), 1)
+        self.assertIsNone(rows[0]["tax_code_id"])
+        self.assertIsNone(rows[0]["code"])
+        self.assertEqual(rows[0]["name"], "بدون كود ضريبي")
+        self.assertEqual(rows[0]["tax"], "140.00")
+        self.assertEqual(preview["input_tax"], "140.00")

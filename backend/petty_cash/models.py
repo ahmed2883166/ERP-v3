@@ -1,0 +1,316 @@
+"""نماذج صندوق النثريات — صندوق نقدي صغير مستقل بذاته.
+
+الصندوق النثريات شيء ثالث، غير حساب الخزينة النقدي العام (1000) وغير
+عهد الموظفين (1160):
+- حساب الدليل الخاص به: 1020 «صندوق النثريات» (أصل) — يُنشأ تلقائيًا
+  عند أول استخدام (انظر services._petty_cash_account).
+- رصيد الصندوق = التمويل الأولي + التسويات (إعادة التعبئة)
+  − المصروفات المرحّلة + فروقات الجرد المرحّلة.
+  كل حركة تردّ قيدًا مرحّلًا، فيظل رصيد الصندوق المحسوب مساويًا
+  لرصيد حساب 1020 في دفتر الأستاذ دائمًا.
+- المصروف يُرحَّل فورًا (مدين حساب المصروف / دائن 1020)؛
+  التسوية هي إعادة التعبئة فقط (مدين 1020 / دائن الخزينة).
+- الصرف الزائد عن رصيد الصندوق مرفوض، والتصحيح بقيد عكسي لا بحذف.
+"""
+from decimal import Decimal
+
+from django.conf import settings
+from django.db import models
+from django.db.models import Q, Sum
+
+MONEY = {"max_digits": 15, "decimal_places": 2}
+
+# كود حساب الدليل الخاص بصناديق النثريات.
+PETTY_CASH_ACCOUNT_CODE = "1020"
+
+
+class PettyCashFund(models.Model):
+    """صندوق نثريات — مبلغ معتمد وأمين وحساب تمويل."""
+
+    class Status(models.TextChoices):
+        ACTIVE = "ACTIVE", "نشط"
+        CLOSED = "CLOSED", "مغلق"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="petty_cash_funds",
+    )
+    name = models.CharField("اسم الصندوق", max_length=255)
+    code = models.CharField("كود الصندوق", max_length=30)
+    custodian = models.ForeignKey(
+        "hr.Employee", on_delete=models.PROTECT, verbose_name="أمين الصندوق",
+        related_name="petty_cash_funds",
+    )
+    approved_amount = models.DecimalField("المبلغ المعتمد", **MONEY)
+    initial_funding_amount = models.DecimalField("التمويل الأولي", **MONEY)
+    funding_treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount", on_delete=models.PROTECT,
+        verbose_name="حساب التمويل (الخزينة)", related_name="petty_cash_funds",
+    )
+    status = models.CharField(
+        "الحالة", max_length=12, choices=Status.choices, default=Status.ACTIVE)
+    funding_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction", on_delete=models.PROTECT,
+        null=True, blank=True, verbose_name="حركة التمويل",
+        related_name="petty_cash_funding",
+    )
+    funding_journal = models.ForeignKey(
+        "accounting.JournalEntry", on_delete=models.PROTECT,
+        null=True, blank=True, verbose_name="قيد التمويل",
+        related_name="petty_cash_fundings",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "صندوق نثريات"
+        verbose_name_plural = "صناديق النثريات"
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "code"], name="uq_petty_cash_fund_code"),
+            models.CheckConstraint(
+                condition=Q(approved_amount__gt=0),
+                name="ck_petty_cash_approved_positive"),
+            models.CheckConstraint(
+                condition=Q(initial_funding_amount__gt=0),
+                name="ck_petty_cash_funding_positive"),
+            models.CheckConstraint(
+                condition=Q(initial_funding_amount__lte=models.F("approved_amount")),
+                name="ck_petty_cash_funding_within_approved"),
+        ]
+
+    def __str__(self):
+        return f"صندوق {self.name} — {self.custodian.full_name_ar}"
+
+    @property
+    def replenished_total(self) -> Decimal:
+        """مجموع إعادة التعبئة المرحّلة (تسويات POSTED)."""
+        return self.settlements.filter(
+            status=PettyCashSettlement.Status.POSTED).aggregate(
+            total=Sum("replenishment_amount"))["total"] or Decimal("0")
+
+    @property
+    def spent_total(self) -> Decimal:
+        """مجموع المصروفات المرحّلة."""
+        return self.expenses.filter(
+            status=PettyCashExpense.Status.POSTED).aggregate(
+            total=Sum("amount"))["total"] or Decimal("0")
+
+    @property
+    def adjustments_total(self) -> Decimal:
+        """مجموع فروقات الجرد (موجب = زيادة، سالب = عجز)."""
+        return self.counts.aggregate(
+            total=Sum("difference"))["total"] or Decimal("0")
+
+    @property
+    def funded_total(self) -> Decimal:
+        return self.initial_funding_amount + self.replenished_total
+
+    @property
+    def current_balance(self) -> Decimal:
+        """رصيد الصندوق = تمويل − مصروفات + إعادة تعبئة + فروقات جرد."""
+        return self.funded_total - self.spent_total + self.adjustments_total
+
+    @property
+    def replenishment_needed(self) -> Decimal:
+        """ما يلزم لإعادة الصندوق إلى المبلغ المعتمد."""
+        return max(Decimal("0"), self.approved_amount - self.current_balance)
+
+
+class PettyCashExpense(models.Model):
+    """مصروف من صندوق النثريات — يُرحَّل فورًا (مدين المصروف / دائن 1020)."""
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    fund = models.ForeignKey(
+        PettyCashFund, on_delete=models.PROTECT, verbose_name="الصندوق",
+        related_name="expenses",
+    )
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="petty_cash_expenses",
+    )
+    expense_date = models.DateField("تاريخ المصروف")
+    description = models.CharField("البيان", max_length=500)
+    expense_account = models.ForeignKey(
+        "accounting.ChartOfAccount", on_delete=models.PROTECT,
+        verbose_name="حساب المصروف", related_name="petty_cash_expenses",
+    )
+    amount = models.DecimalField("المبلغ", **MONEY)
+    receipt_ref = models.CharField("مرجع الإيصال / البيان", max_length=255)
+    journal = models.ForeignKey(
+        "accounting.JournalEntry", on_delete=models.PROTECT,
+        null=True, blank=True, verbose_name="القيد",
+        related_name="petty_cash_expenses",
+    )
+    status = models.CharField(
+        "الحالة", max_length=12, choices=Status.choices, default=Status.POSTED)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "مصروف صندوق نثريات"
+        verbose_name_plural = "مصروفات صناديق النثريات"
+        ordering = ["-expense_date", "-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=0),
+                name="ck_petty_cash_expense_positive"),
+        ]
+
+    def __str__(self):
+        return f"مصروف {self.fund.name} — {self.amount} ({self.description})"
+
+
+class PettyCashSettlement(models.Model):
+    """تسوية صندوق نثريات — إعادة تعبئة من الخزينة (مدين 1020 / دائن الخزينة)."""
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّلة"
+        REVERSED = "REVERSED", "معكوسة"
+
+    fund = models.ForeignKey(
+        PettyCashFund, on_delete=models.PROTECT, verbose_name="الصندوق",
+        related_name="settlements",
+    )
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="petty_cash_settlements",
+    )
+    settlement_date = models.DateField("تاريخ التسوية")
+    replenishment_amount = models.DecimalField("مبلغ إعادة التعبئة", **MONEY)
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount", on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة", related_name="petty_cash_settlements",
+    )
+    transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction", on_delete=models.PROTECT,
+        null=True, blank=True, verbose_name="حركة إعادة التعبئة",
+        related_name="petty_cash_settlement",
+    )
+    reversal_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction", on_delete=models.PROTECT,
+        null=True, blank=True, verbose_name="حركة العكس",
+        related_name="petty_cash_settlement_reversal",
+    )
+    status = models.CharField(
+        "الحالة", max_length=12, choices=Status.choices, default=Status.POSTED)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تسوية صندوق نثريات"
+        verbose_name_plural = "تسويات صناديق النثريات"
+        ordering = ["-settlement_date", "-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(replenishment_amount__gt=0),
+                name="ck_petty_cash_settlement_positive"),
+        ]
+
+    def __str__(self):
+        return f"تسوية {self.fund.name} — {self.replenishment_amount}"
+
+
+class PettyCashCount(models.Model):
+    """جرد صندوق نثريات — عدّ فعلي مقابل الرصيد المتوقع، والفرق يُرحَّل.
+
+    عجز (المعدود < المتوقع): مدين 5200 فروقات جرد / دائن 1020.
+    زيادة (المعدود > المتوقع): مدين 1020 / دائن 4200 إيرادات أخرى.
+    """
+
+    fund = models.ForeignKey(
+        PettyCashFund, on_delete=models.PROTECT, verbose_name="الصندوق",
+        related_name="counts",
+    )
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="petty_cash_counts",
+    )
+    count_date = models.DateField("تاريخ الجرد")
+    counted_amount = models.DecimalField("المبلغ المعدود", **MONEY)
+    expected_amount = models.DecimalField("الرصيد المتوقع", **MONEY)
+    difference = models.DecimalField(
+        "الفرق (المعدود − المتوقع)", **MONEY, default=Decimal("0"))
+    notes = models.TextField("ملاحظات", blank=True)
+    adjustment_journal = models.ForeignKey(
+        "accounting.JournalEntry", on_delete=models.PROTECT,
+        null=True, blank=True, verbose_name="قيد تسوية الفرق",
+        related_name="petty_cash_counts",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "جرد صندوق نثريات"
+        verbose_name_plural = "جرد صناديق النثريات"
+        ordering = ["-count_date", "-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(counted_amount__gte=0),
+                name="ck_petty_cash_count_nonnegative"),
+        ]
+
+    def __str__(self):
+        return f"جرد {self.fund.name} — {self.count_date} (فرق {self.difference})"
+
+
+class PettyCashCustodianHandover(models.Model):
+    """تسليم أمين صندوق نثريات لآخر — مع عدّ النقد لحظة التسليم."""
+
+    fund = models.ForeignKey(
+        PettyCashFund, on_delete=models.PROTECT, verbose_name="الصندوق",
+        related_name="handovers",
+    )
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="petty_cash_handovers",
+    )
+    from_employee = models.ForeignKey(
+        "hr.Employee", on_delete=models.PROTECT, verbose_name="الأمين السابق",
+        related_name="petty_cash_handovers_from",
+    )
+    to_employee = models.ForeignKey(
+        "hr.Employee", on_delete=models.PROTECT, verbose_name="الأمين الجديد",
+        related_name="petty_cash_handovers_to",
+    )
+    handover_date = models.DateField("تاريخ التسليم")
+    counted_amount = models.DecimalField("النقد المعدود عند التسليم", **MONEY)
+    expected_amount = models.DecimalField("الرصيد المتوقع", **MONEY)
+    difference = models.DecimalField(
+        "الفرق (المعدود − المتوقع)", **MONEY, default=Decimal("0"))
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تسليم أمين صندوق نثريات"
+        verbose_name_plural = "تسليم أمناء صناديق النثريات"
+        ordering = ["-handover_date", "-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(counted_amount__gte=0),
+                name="ck_petty_cash_handover_nonnegative"),
+        ]
+
+    def __str__(self):
+        return (f"تسليم {self.fund.name}: {self.from_employee.full_name_ar} ← "
+                f"{self.to_employee.full_name_ar}")

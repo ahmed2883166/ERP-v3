@@ -111,7 +111,19 @@ import {
   DepreciationPage as AssetsDepreciationPage,
   RegisterPage as AssetsRegisterPage,
   ReportsPage as AssetsReportsPage,
+  TransfersPage as AssetsTransfersPage,
+  PhysicalCountsPage as AssetsPhysicalCountsPage,
 } from "./pages/assets";
+import { PettyCashPage } from "./pages/petty_cash";
+import { CashCommitmentsPage } from "./pages/cash_commitments";
+import RequisitionsPage from "./pages/procurement/Requisitions";
+import LandedCostsPage from "./pages/procurement/LandedCosts";
+import CustomerRefundsPage from "./pages/procurement/CustomerRefunds";
+import SupplierRefundsPage from "./pages/procurement/SupplierRefunds";
+import ServiceAcceptancesPage from "./pages/procurement/ServiceAcceptances";
+import WarehousesPage from "./pages/warehouses/Warehouses";
+import WarehouseTransfersPage from "./pages/warehouses/Transfers";
+import { RequestsPage as ApprovalsRequestsPage, DiscountPolicyPage } from "./pages/approvals";
 import { AccrualsPage, PrepaidPage } from "./pages/accruals";
 import { AlertsPage } from "./pages/alerts";
 import AuditLogPage from "./pages/audit/AuditLog";
@@ -125,7 +137,7 @@ import ChequesPage from "./pages/cheques/Cheques";
 import TrialBalancePage from "./pages/TrialBalance";
 import { CurrencyPage } from "./pages/currency";
 import { BudgetsPage } from "./pages/budgets";
-import { VatReturnPage, WithholdingPage } from "./pages/tax";
+import { VatReturnPage, WithholdingPage, TaxCodesPage } from "./pages/tax";
 import { OpeningEntryPage } from "./pages/accounting/OpeningEntry";
 import UserPanelPage from "./pages/UserPanel";
 import { Loading } from "./components/ui";
@@ -419,6 +431,20 @@ export default function App() {
                 <Route path="/budgets" element={<BudgetsPage />} />
                 <Route path="/tax/vat-return" element={<VatReturnPage />} />
                 <Route path="/tax/withholding" element={<WithholdingPage />} />
+                <Route path="/tax/tax-codes" element={<TaxCodesPage />} />
+                <Route path="/petty_cash" element={<PettyCashPage />} />
+                <Route path="/cash_commitments" element={<CashCommitmentsPage />} />
+                <Route path="/procurement/requisitions" element={<RequisitionsPage />} />
+                <Route path="/procurement/landed-costs" element={<LandedCostsPage />} />
+                <Route path="/procurement/customer-refunds" element={<CustomerRefundsPage />} />
+                <Route path="/procurement/supplier-refunds" element={<SupplierRefundsPage />} />
+                <Route path="/procurement/service-acceptances" element={<ServiceAcceptancesPage />} />
+                <Route path="/warehouses/warehouses" element={<WarehousesPage />} />
+                <Route path="/warehouses/transfers" element={<WarehouseTransfersPage />} />
+                <Route path="/approvals/requests" element={<ApprovalsRequestsPage />} />
+                <Route path="/approvals/discount-policy" element={<DiscountPolicyPage />} />
+                <Route path="/assets/movements" element={<AssetsTransfersPage />} />
+                <Route path="/assets/physical-counts" element={<AssetsPhysicalCountsPage />} />
                 <Route path="/audit-log" element={<AuditLogPage />} />
                 <Route path="/backup" element={<BackupPage />} />
                 <Route path="/reconciliation" element={<ReconciliationPage />} />

@@ -53,11 +53,14 @@ class ProductSerializer(serializers.ModelSerializer):
 class StockSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
+    warehouse_name = serializers.CharField(
+        source="warehouse.name", read_only=True)
 
     class Meta:
         model = Stock
         fields = [
-            "id", "company", "branch", "branch_name", "product", "product_name",
+            "id", "company", "branch", "branch_name", "warehouse",
+            "warehouse_name", "product", "product_name",
             "quantity", "average_cost",
         ]
         read_only_fields = ["company", "average_cost"]
@@ -66,11 +69,14 @@ class StockSerializer(serializers.ModelSerializer):
 class StockCostLayerSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
+    warehouse_name = serializers.CharField(
+        source="warehouse.name", read_only=True)
 
     class Meta:
         model = StockCostLayer
         fields = [
-            "id", "company", "branch", "branch_name", "product", "product_name",
+            "id", "company", "branch", "branch_name", "warehouse",
+            "warehouse_name", "product", "product_name",
             "quantity", "unit_cost", "source_type", "source_id", "created_at",
         ]
         read_only_fields = ["company"]
@@ -79,11 +85,17 @@ class StockCostLayerSerializer(serializers.ModelSerializer):
 class StockMovementSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
+    warehouse_name = serializers.CharField(
+        source="warehouse.name", read_only=True)
+    location_name = serializers.CharField(
+        source="location.name", read_only=True)
 
     class Meta:
         model = StockMovement
         fields = [
-            "id", "company", "branch", "branch_name", "product", "product_name",
+            "id", "company", "branch", "branch_name", "warehouse",
+            "warehouse_name", "location", "location_name", "product",
+            "product_name",
             "kind", "quantity", "unit_cost", "total_cost",
             "source_type", "source_id", "created_at",
         ]
@@ -92,6 +104,8 @@ class StockMovementSerializer(serializers.ModelSerializer):
 
 class SalesInvoiceLineSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
+    tax_code_name = serializers.CharField(
+        source="tax_code.name", read_only=True)
     # alias للواجهة: تقبل "price" كبديل لـ unit_price
     price = serializers.DecimalField(
         max_digits=14, decimal_places=2, write_only=True, required=False
@@ -107,7 +121,8 @@ class SalesInvoiceLineSerializer(serializers.ModelSerializer):
         model = SalesInvoiceLine
         fields = [
             "id", "product", "product_name", "quantity",
-            "unit_price", "price", "tax_rate", "discount_amount", "line_total",
+            "unit_price", "price", "tax_rate", "tax_code", "tax_code_name",
+            "discount_amount", "line_total",
             "unit_cost", "cogs_amount", "delivered_quantity", "delivered_cogs",
             "batch", "serial_numbers",
         ]
@@ -119,6 +134,18 @@ class SalesInvoiceLineSerializer(serializers.ModelSerializer):
         data = dict(data) if hasattr(data, "keys") else data
         if "price" in data and "unit_price" not in data:
             data["unit_price"] = data.pop("price")
+        # اختيار كود ضريبي يملأ النسبة المخزنة على البند إن لم تُرسل
+        # نسبة صريحة — النسبة الصريحة دائمًا تتغلب، والمخزنة بعدها
+        # مصدر الحقيقة للتقارير والإقرار.
+        if data.get("tax_code") and "tax_rate" not in data:
+            from tax.models import TaxCode
+
+            try:
+                code = TaxCode.objects.get(pk=data["tax_code"])
+            except (TaxCode.DoesNotExist, ValueError, TypeError):
+                pass  # يرفضه تحقق حقل tax_code نفسه برسالة واضحة.
+            else:
+                data["tax_rate"] = str(code.rate)
         return super().to_internal_value(data)
 
     def to_representation(self, instance):
@@ -270,6 +297,7 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
                         company, invoice.customer, invoice.price_list,
                         product, invoice.invoice_date),
                     tax_rate=line_data.get("tax_rate", product.tax_rate),
+                    tax_code=line_data.get("tax_code"),
                     discount_amount=line_data.get("discount_amount") or Decimal("0"),
                     batch=line_data.get("batch"),
                 )
@@ -341,6 +369,7 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
                             instance.company, instance.customer,
                             instance.price_list, product, instance.invoice_date),
                         tax_rate=line_data.get("tax_rate", product.tax_rate),
+                        tax_code=line_data.get("tax_code"),
                         discount_amount=line_data.get("discount_amount") or Decimal("0"),
                         batch=line_data.get("batch"),
                     )

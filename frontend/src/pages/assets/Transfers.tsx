@@ -1,0 +1,316 @@
+// نقل الأصول بين الفروع/الأمناء — إنشاء نقل مفتوح ← إكمال (يطبَّق على
+// الأصل) أو إلغاء. أصل مستبعد لا يُنقل، ونقل مفتوح واحد فقط لكل أصل.
+import { useState, type FormEvent } from "react";
+import {
+  assetsApi,
+  companyIdOf,
+  hrApi,
+  type Asset,
+  type Employee,
+} from "../../api";
+import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { today, useLookups } from "../commercial";
+import {
+  MOVEMENT_STATUS_LABELS,
+  assetMovementsApi,
+  type AssetMovement,
+} from "./api";
+
+export default function TransfersPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("assets:create");
+  const canPost = hasPerm("assets:post");
+  const companyId = companyIdOf(user);
+  const lookups = useLookups(companyId);
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [filterStatus, setFilterStatus] = useState("");
+
+  const [assetId, setAssetId] = useState("");
+  const [moveDate, setMoveDate] = useState(today());
+  const [toBranch, setToBranch] = useState("");
+  const [toEmployee, setToEmployee] = useState("");
+  const [toCustodian, setToCustodian] = useState("");
+  const [toLocation, setToLocation] = useState("");
+  const [reason, setReason] = useState("");
+  const [notes, setNotes] = useState("");
+
+  const list = useLoad<AssetMovement[]>(
+    () => assetMovementsApi.list(companyId ?? 0, {
+      status: filterStatus || undefined,
+    }),
+    [companyId, filterStatus],
+  );
+  const assets = useLoad<Asset[]>(
+    () => assetsApi.assets.list(companyId ?? 0),
+    [companyId],
+  );
+  const employees = useLoad<Employee[]>(
+    () => hrApi.employees.list(companyId ?? 0, { status: "active" }),
+    [companyId],
+  );
+
+  const reload = async () => {
+    list.setData(await assetMovementsApi.list(companyId ?? 0, {
+      status: filterStatus || undefined,
+    }));
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId) return;
+    if (!assetId) return setFormError("اختر الأصل.");
+    if (!toBranch && !toEmployee && !toCustodian.trim() && !toLocation.trim()) {
+      return setFormError(
+        "حدّد وجهة واحدة على الأقل: فرع أو موظف أو أمين أو موقع.",
+      );
+    }
+    setFormError(null);
+    setSuccess(null);
+    setSaving(true);
+    try {
+      const created = await assetMovementsApi.create({
+        asset: Number(assetId),
+        movement_date: moveDate,
+        to_branch: toBranch ? Number(toBranch) : null,
+        to_employee: toEmployee ? Number(toEmployee) : null,
+        to_custodian: toCustodian.trim() || null,
+        to_location: toLocation.trim() || null,
+        reason: reason.trim(),
+        notes: notes.trim(),
+      });
+      setSuccess(`أُنشئ النقل ${created.document_number} (مفتوح).`);
+      setAssetId("");
+      setToBranch("");
+      setToEmployee("");
+      setToCustodian("");
+      setToLocation("");
+      setReason("");
+      setNotes("");
+      await reload();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر إنشاء النقل");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const doAction = async (
+    movement: AssetMovement,
+    kind: "complete" | "cancel",
+  ) => {
+    setActionError(null);
+    try {
+      if (kind === "complete") {
+        await assetMovementsApi.complete(movement.id);
+        setSuccess(`اكتمل النقل ${movement.document_number} وطُبّق على الأصل.`);
+      } else {
+        await assetMovementsApi.cancel(movement.id);
+        setSuccess(`أُلغي النقل ${movement.document_number}.`);
+      }
+      await reload();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "تعذّر تنفيذ الإجراء");
+    }
+  };
+
+  const placeOf = (m: AssetMovement, side: "from" | "to") => {
+    const branch = side === "from" ? m.from_branch_name : m.to_branch_name;
+    const employee =
+      side === "from" ? m.from_employee_name : m.to_employee_name;
+    const custodian = side === "from" ? m.from_custodian : m.to_custodian;
+    const location = side === "from" ? m.from_location : m.to_location;
+    const parts = [
+      branch,
+      employee,
+      custodian || undefined,
+      location || undefined,
+    ].filter(Boolean);
+    return parts.length > 0 ? parts.join(" — ") : "—";
+  };
+
+  if (list.loading || assets.loading) return <Loading />;
+  return (
+    <div>
+      <PageHeader
+        title="نقل الأصول"
+        subtitle="نقل أصل بين فرع/موظف/أمين/موقع مع سجل كامل لكل نقل"
+      />
+      <ErrorBox message={list.error} />
+      <ErrorBox message={actionError} />
+      {success && <Card title="تم">{success}</Card>}
+
+      {canCreate && (
+        <Card title="نقل جديد">
+          <form onSubmit={submit}>
+            <ErrorBox message={formError} />
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+              <label>
+                الأصل
+                <select
+                  value={assetId}
+                  onChange={(e) => setAssetId(e.target.value)}
+                  style={{ width: "100%" }}
+                >
+                  <option value="">— اختر —</option>
+                  {(assets.data ?? [])
+                    .filter((a) => a.status === "ACTIVE")
+                    .map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.code} — {a.name_ar}
+                        {a.location ? ` (${a.location})` : ""}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <label>
+                تاريخ النقل
+                <input
+                  type="date"
+                  value={moveDate}
+                  onChange={(e) => setMoveDate(e.target.value)}
+                  style={{ width: "100%" }}
+                />
+              </label>
+              <label>
+                فرع الوجهة
+                <select
+                  value={toBranch}
+                  onChange={(e) => setToBranch(e.target.value)}
+                  style={{ width: "100%" }}
+                >
+                  <option value="">— بلا تغيير —</option>
+                  {(lookups.branches.data ?? []).map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                موظف الوجهة (يصبح أمين الأصل)
+                <select
+                  value={toEmployee}
+                  onChange={(e) => setToEmployee(e.target.value)}
+                  style={{ width: "100%" }}
+                >
+                  <option value="">— بلا تغيير —</option>
+                  {(employees.data ?? []).map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.full_name_ar} ({emp.code})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                أمين الوجهة
+                <input
+                  type="text"
+                  value={toCustodian}
+                  onChange={(e) => setToCustodian(e.target.value)}
+                  placeholder="اسم الأمين الجديد"
+                  style={{ width: "100%" }}
+                />
+              </label>
+              <label>
+                موقع الوجهة
+                <input
+                  type="text"
+                  value={toLocation}
+                  onChange={(e) => setToLocation(e.target.value)}
+                  placeholder="الموقع الجديد"
+                  style={{ width: "100%" }}
+                />
+              </label>
+              <label>
+                سبب النقل
+                <input
+                  type="text"
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  style={{ width: "100%" }}
+                />
+              </label>
+              <label>
+                ملاحظات
+                <input
+                  type="text"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  style={{ width: "100%" }}
+                />
+              </label>
+            </div>
+            <button type="submit" disabled={saving} style={{ marginTop: 12 }}>
+              {saving ? "جارٍ الحفظ…" : "إنشاء النقل (مفتوح)"}
+            </button>
+          </form>
+        </Card>
+      )}
+
+      <Card title="سجل النقل">
+        <label>
+          الحالة
+          <select
+            value={filterStatus}
+            onChange={(e) => setFilterStatus(e.target.value)}
+            style={{ marginInlineStart: 8 }}
+          >
+            <option value="">الكل</option>
+            <option value="OPEN">مفتوح</option>
+            <option value="COMPLETED">مكتمل</option>
+            <option value="CANCELLED">ملغى</option>
+          </select>
+        </label>
+        <table style={{ width: "100%", marginTop: 12 }}>
+          <thead>
+            <tr>
+              <th>المستند</th>
+              <th>التاريخ</th>
+              <th>الأصل</th>
+              <th>من</th>
+              <th>إلى</th>
+              <th>السبب</th>
+              <th>الحالة</th>
+              <th>إجراءات</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(list.data ?? []).map((m) => (
+              <tr key={m.id}>
+                <td>{m.document_number}</td>
+                <td>{m.movement_date}</td>
+                <td>
+                  {m.asset_code} — {m.asset_name}
+                </td>
+                <td>{placeOf(m, "from")}</td>
+                <td>{placeOf(m, "to")}</td>
+                <td>{m.reason || "—"}</td>
+                <td>{MOVEMENT_STATUS_LABELS[m.status] ?? m.status}</td>
+                <td>
+                  {m.status === "OPEN" && canPost && (
+                    <>
+                      <button onClick={() => doAction(m, "complete")}>
+                        إكمال النقل
+                      </button>{" "}
+                      <button onClick={() => doAction(m, "cancel")}>
+                        إلغاء
+                      </button>
+                    </>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {(list.data ?? []).length === 0 && <p>لا توجد نقلات.</p>}
+      </Card>
+    </div>
+  );
+}

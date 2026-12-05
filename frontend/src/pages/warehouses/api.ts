@@ -1,0 +1,132 @@
+// واجهة المخازن ومواقع التخزين — مساعدات API محلية (لا تعديل على api.ts المركزي).
+import {
+  apiDelete,
+  apiGet,
+  apiPatch,
+  apiPost,
+  apiPostNoBody,
+} from "../../api";
+
+export interface Warehouse {
+  id: number;
+  company?: number;
+  branch: number;
+  branch_name?: string;
+  code: string;
+  name: string;
+  is_transit: boolean;
+  is_default: boolean;
+  is_active: boolean;
+  address?: string;
+  notes?: string;
+  locations_count?: number;
+  created_at?: string;
+}
+
+export interface StorageLocation {
+  id: number;
+  company?: number;
+  warehouse: number;
+  warehouse_name?: string;
+  parent: number | null;
+  parent_name?: string;
+  code: string;
+  name: string;
+  kind: "ZONE" | "SHELF" | "BIN";
+  is_active: boolean;
+  full_path?: string;
+  created_at?: string;
+}
+
+export interface WarehouseTransferLine {
+  id?: number;
+  product: number;
+  product_name?: string;
+  quantity: number | string;
+  unit_cost?: number | string;
+  batch?: number | null;
+  serial_numbers?: string[];
+}
+
+export interface WarehouseTransfer {
+  id: number;
+  company?: number;
+  branch: number;
+  branch_name?: string;
+  from_warehouse: number;
+  from_warehouse_name?: string;
+  to_warehouse: number;
+  to_warehouse_name?: string;
+  number: string;
+  transfer_date: string;
+  status: "DRAFT" | "POSTED" | "CANCELLED";
+  notes?: string;
+  lines: WarehouseTransferLine[];
+  created_at?: string;
+}
+
+export interface WarehouseStockRow {
+  product_id: number;
+  product_name: string;
+  product_sku: string;
+  warehouse_id: number;
+  warehouse_code: string;
+  quantity: string;
+  average_cost: string;
+  value: string;
+}
+
+export const KIND_AR: Record<string, string> = {
+  ZONE: "منطقة",
+  SHELF: "رف",
+  BIN: "خانة",
+};
+
+export function warehousesUrl(companyId: number | null, extra = ""): string {
+  const q = new URLSearchParams({ company: String(companyId ?? "") });
+  if (extra) {
+    for (const [k, v] of new URLSearchParams(extra)) q.set(k, v);
+  }
+  return `/warehouses/warehouses/?${q.toString()}`;
+}
+
+export const warehousesApi = {
+  list: (companyId: number | null, opts?: { branch?: number | string }) =>
+    apiGet<Warehouse[]>(
+      warehousesUrl(
+        companyId,
+        opts?.branch ? `branch=${opts.branch}` : "",
+      ),
+    ),
+  create: (body: unknown) =>
+    apiPost<Warehouse>("/warehouses/warehouses/", body),
+  update: (id: number, body: unknown) =>
+    apiPatch<Warehouse>(`/warehouses/warehouses/${id}/`, body),
+  remove: (id: number) => apiDelete(`/warehouses/warehouses/${id}/`),
+  setDefault: (id: number) =>
+    apiPostNoBody<Warehouse>(`/warehouses/warehouses/${id}/set-default/`),
+  stock: (id: number) =>
+    apiGet<WarehouseStockRow[]>(`/warehouses/warehouses/${id}/stock/`),
+  locations: (companyId: number | null, warehouseId: number) =>
+    apiGet<StorageLocation[]>(
+      `/warehouses/locations/?company=${companyId}&warehouse=${warehouseId}`,
+    ),
+  createLocation: (body: unknown) =>
+    apiPost<StorageLocation>("/warehouses/locations/", body),
+  removeLocation: (id: number) =>
+    apiDelete(`/warehouses/locations/${id}/`),
+  locationBalances: (id: number) =>
+    apiGet<{ product_id: number; product_name: string; product_sku: string; quantity: string }[]>(
+      `/warehouses/locations/${id}/balances/`,
+    ),
+  transfers: (companyId: number | null) =>
+    apiGet<WarehouseTransfer[]>(
+      `/warehouses/transfers/?company=${companyId}`,
+    ),
+  createTransfer: (body: unknown) =>
+    apiPost<WarehouseTransfer>("/warehouses/transfers/", body),
+  postTransfer: (id: number) =>
+    apiPostNoBody<WarehouseTransfer>(`/warehouses/transfers/${id}/post/`),
+  cancelTransfer: (id: number) =>
+    apiPostNoBody<WarehouseTransfer>(`/warehouses/transfers/${id}/cancel/`),
+};

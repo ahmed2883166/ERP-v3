@@ -1,0 +1,264 @@
+"""خدمات المخازن ومواقع التخزين — حزمة النواقص العشرة (البند 4).
+
+- المخزن الافتراضي: يُنشأ عند الحاجة (كود MAIN) ويُحلّ محل المخزن
+  المفقود في كل مسارات المخزون — فالبيانات القديمة تستمر بلا تغيير.
+- رصيد الموقع: مشتق من سجل حركات المخزون (StockMovement) الموسوم
+  بالمخزن/الموقع — لا جدول رصيد ثانٍ، فلا مسار مخزون موازٍ.
+- التحويل بين المخازن يمر عبر محرك التكلفة نفسه (retail.costing)
+  داخل معاملة ذرية واحدة.
+"""
+from decimal import Decimal
+
+from django.db import transaction
+from django.db.models import Sum
+
+from retail.costing import transfer_stock
+
+from .models import StorageLocation, Warehouse, WarehouseTransfer
+
+CENT = Decimal("0.01")
+DEFAULT_CODE = "MAIN"
+DEFAULT_NAME = "المخزن الرئيسي"
+
+
+def get_default_warehouse(company, branch):
+    """المخزن الافتراضي النشط للفرع — أو None إن لم يُنشأ بعد."""
+    return Warehouse.objects.filter(
+        company=company, branch=branch, is_default=True, is_active=True,
+    ).first()
+
+
+def ensure_default_warehouse(company, branch):
+    """إنشاء/إرجاع المخزن الافتراضي للفرع (كود MAIN).
+
+    يُستدعى عند أول حركة مخزون بلا مخزن محدد، وعند ترحيل البيانات
+    القديمة — فلا فرع بلا مخزن افتراضي بعد أول استخدام للمخزون.
+    """
+    existing = get_default_warehouse(company, branch)
+    if existing is not None:
+        return existing
+    warehouse, _ = Warehouse.objects.get_or_create(
+        company=company, branch=branch, code=DEFAULT_CODE,
+        defaults={"name": DEFAULT_NAME, "is_default": True, "is_active": True},
+    )
+    if not warehouse.is_default:
+        set_default_warehouse(warehouse)
+    else:
+        _adopt_legacy_stock(company, branch, warehouse)
+    return warehouse
+
+
+def resolve_warehouse(company, branch, warehouse=None):
+    """حلّ المخزن لمسار مخزون: المحدد، وإلا الافتراضي، وإلا None.
+
+    None تعني «لا مخزن بعد» (فرع لم يُنشأ مخزنه الافتراضي ولم تُحدد
+    له حركة مخزون) — محرك التكلفة يعاملها كالصف القديم بلا مخزن،
+    فيبقى سلوك البيانات والاختبارات القديمة كما هو.
+    """
+    if warehouse is None:
+        return get_default_warehouse(company, branch)
+    if isinstance(warehouse, int):
+        warehouse = Warehouse.objects.filter(
+            pk=warehouse, company=company).first()
+        if warehouse is None:
+            raise ValueError("المخزن غير موجود في هذه الشركة.")
+    if warehouse.branch_id != branch.pk:
+        raise ValueError(
+            f"المخزن {warehouse.code} لا ينتمي إلى الفرع {branch.name}.")
+    if not warehouse.is_active:
+        raise ValueError(f"المخزن {warehouse.code} غير نشط.")
+    return warehouse
+
+
+def _adopt_legacy_stock(company, branch, warehouse):
+    """نقل صفوف المخزون القديمة بلا مخزن (NULL) إلى هذا المخزن الافتراضي.
+
+    تُستدعى عند تعيين مخزن افتراضيًا: الأرصدة والطبقات والحركات
+    القديمة بلا مخزن تصبح في المخزن الافتراضي، فلا يبقى رصيد
+    «بلا مخزن» بعد وجود افتراضي — ويبقى إجمالي الفرع كما هو.
+    """
+    from retail.models import Stock, StockCostLayer, StockMovement
+
+    for legacy in Stock.objects.filter(
+            company=company, branch=branch, warehouse__isnull=True):
+        target = Stock.objects.filter(
+            company=company, branch=branch, warehouse=warehouse,
+            product=legacy.product).first()
+        if target is None:
+            legacy.warehouse = warehouse
+            legacy.save(update_fields=["warehouse"])
+            continue
+        total_qty = target.quantity + legacy.quantity
+        if total_qty > 0:
+            target.average_cost = (
+                (target.quantity * target.average_cost
+                 + legacy.quantity * legacy.average_cost) / total_qty
+            ).quantize(Decimal("0.0001"))
+        target.quantity = total_qty
+        target.save(update_fields=["quantity", "average_cost"])
+        legacy.delete()
+    StockCostLayer.objects.filter(
+        company=company, branch=branch, warehouse__isnull=True,
+    ).update(warehouse=warehouse)
+    StockMovement.objects.filter(
+        company=company, branch=branch, warehouse__isnull=True,
+    ).update(warehouse=warehouse)
+
+
+def set_default_warehouse(warehouse: Warehouse) -> Warehouse:
+    """تعيين مخزن افتراضيًا للفرع (يلغي افتراضية غيره)."""
+    with transaction.atomic():
+        Warehouse.objects.filter(
+            branch=warehouse.branch, is_default=True,
+        ).exclude(pk=warehouse.pk).update(is_default=False)
+        warehouse.is_default = True
+        warehouse.save(update_fields=["is_default"])
+        _adopt_legacy_stock(warehouse.company, warehouse.branch, warehouse)
+    return warehouse
+
+
+def create_location(*, company, warehouse, code, name, kind="SHELF", parent=None):
+    """إنشاء موقع تخزين — الأب (إن وُجد) يجب أن يكون في نفس المخزن."""
+    if parent is not None and parent.warehouse_id != warehouse.pk:
+        raise ValueError("الموقع الأب ينتمي إلى مخزن آخر.")
+    return StorageLocation.objects.create(
+        company=company, warehouse=warehouse, parent=parent,
+        code=code, name=name, kind=kind,
+    )
+
+
+def location_balance(*, company, warehouse, location, product) -> Decimal:
+    """رصيد منتج في موقع محدد — مجموع حركاته الموسومة بذلك الموقع.
+
+    الحركات بلا موقع (القديمة أو غير المحددة) لا تُحتسب هنا؛ رصيد
+    المخزن الكلي من جدول Stock (مصدر الأرصدة)، ورصيد المواقع تفصيل
+    منه — فمجموع مواقع المخزن قد يقل عن رصيده إن وُجدت حركات بلا موقع.
+    """
+    from retail.models import StockMovement
+
+    total = StockMovement.objects.filter(
+        company=company, warehouse=warehouse, location=location,
+        product=product,
+    ).aggregate(total=Sum("quantity"))["total"]
+    return total or Decimal("0")
+
+
+def warehouse_stock_summary(*, company, warehouse):
+    """أرصدة مخزن: منتج + كمية + متوسط تكلفة + قيمة (من محرك التكلفة)."""
+    from retail.costing import stock_value
+    from retail.models import Stock
+
+    rows = []
+    for stock in Stock.objects.filter(
+            company=company, warehouse=warehouse,
+    ).select_related("product").order_by("product__name"):
+        rows.append({
+            "product_id": stock.product_id,
+            "product_name": stock.product.name,
+            "product_sku": stock.product.sku,
+            "warehouse_id": warehouse.pk,
+            "warehouse_code": warehouse.code,
+            "quantity": str(stock.quantity),
+            "average_cost": str(stock.average_cost),
+            "value": str(stock_value(
+                company, warehouse.branch, stock.product,
+                warehouse=warehouse)),
+        })
+    return rows
+
+
+@transaction.atomic
+def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> WarehouseTransfer:
+    """ترحيل تحويل مخازن: نقل الكمية والتكلفة بين المخزنين (بلا قيد).
+
+    - مخزنان في نفس الفرع: إجمالي الفرع لا يتغير؛ الطبقات والأرصدة
+      تنتقل من مخزن لآخر، والتشغيلات/السيريالات (على مستوى الفرع)
+      لا تتغير.
+    - مخزنان في فرعين مختلفين: كتحويل الفرع القائم — مع نقل
+      التشغيلة/السيريال إلى فرع الوجهة.
+    """
+    if transfer.status != WarehouseTransfer.Status.DRAFT:
+        raise ValueError("لا يمكن ترحيل تحويل ليس مسودة.")
+    if transfer.from_warehouse_id == transfer.to_warehouse_id:
+        raise ValueError("مخزن المصدر والوجهة هما نفس المخزن.")
+    if transfer.from_warehouse.branch_id != transfer.branch_id:
+        raise ValueError("مخزن المصدر لا ينتمي إلى فرع التحويل.")
+    lines = list(transfer.lines.select_related("product").all())
+    if not lines:
+        raise ValueError("التحويل بلا بنود.")
+    cross_branch = (
+        transfer.to_warehouse.branch_id != transfer.from_warehouse.branch_id)
+    for line in lines:
+        total = transfer_stock(
+            company=transfer.company,
+            from_branch=transfer.from_warehouse.branch,
+            to_branch=transfer.to_warehouse.branch,
+            product=line.product, quantity=line.quantity,
+            from_warehouse=transfer.from_warehouse,
+            to_warehouse=transfer.to_warehouse,
+            source_type="warehouse_transfer", source_id=transfer.number,
+            created_by=created_by,
+        )
+        if cross_branch:
+            from retail.models import Product
+            from retail.tracking import (
+                consume_batch, consume_batch_fifo, get_or_create_batch,
+                move_serials,
+            )
+
+            tracking = line.product.tracking_mode
+            if tracking == Product.TrackingMode.BATCH:
+                if line.batch_id:
+                    consume_batch(line.batch, line.quantity)
+                    dest = get_or_create_batch(
+                        company=transfer.company,
+                        branch=transfer.to_warehouse.branch,
+                        product=line.product,
+                        batch_number=line.batch.batch_number,
+                        expiry_date=line.batch.expiry_date)
+                    dest.quantity += line.quantity
+                    dest.save(update_fields=["quantity"])
+                else:
+                    consumed = consume_batch_fifo(
+                        company=transfer.company,
+                        branch=transfer.from_warehouse.branch,
+                        product=line.product, quantity=line.quantity)
+                    for batch, qty in consumed:
+                        dest = get_or_create_batch(
+                            company=transfer.company,
+                            branch=transfer.to_warehouse.branch,
+                            product=line.product,
+                            batch_number=batch.batch_number,
+                            expiry_date=batch.expiry_date)
+                        dest.quantity += qty
+                        dest.save(update_fields=["quantity"])
+            elif tracking == Product.TrackingMode.SERIAL:
+                move_serials(
+                    to_branch=transfer.to_warehouse.branch,
+                    serial_numbers=list(line.serial_numbers or []),
+                    company=transfer.company, product=line.product)
+        line.unit_cost = (
+            (total / line.quantity).quantize(Decimal("0.0001"))
+            if line.quantity else Decimal("0"))
+        line.save(update_fields=["unit_cost"])
+    transfer.status = WarehouseTransfer.Status.POSTED
+    transfer.save(update_fields=["status"])
+    return transfer
+
+
+@transaction.atomic
+def cancel_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> WarehouseTransfer:
+    """إلغاء تحويل مخازن — المسودة فقط.
+
+    المرحّل لا يُلغى: طبقات التكلفة المنقولة قد تكون صُرفت جزئيًا
+    بعد النقل، فعكسها الدقيق غير مضمون — أنشئ تحويلًا عكسيًا بدلًا منه.
+    """
+    if transfer.status == WarehouseTransfer.Status.CANCELLED:
+        raise ValueError("التحويل ملغي بالفعل.")
+    if transfer.status == WarehouseTransfer.Status.POSTED:
+        raise ValueError(
+            "التحويل المرحّل لا يُلغى — أنشئ تحويلًا عكسيًا من مخزن "
+            "الوجهة إلى مخزن المصدر بنفس الكميات.")
+    transfer.status = WarehouseTransfer.Status.CANCELLED
+    transfer.save(update_fields=["status"])
+    return transfer

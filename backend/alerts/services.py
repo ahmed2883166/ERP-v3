@@ -274,6 +274,45 @@ def collect_alerts(company, today=None):
             f"({batch.branch.name if batch.branch else '—'})",
             "/retail/batches"))
 
+    # 9) التزامات نقدية مجدولة متأخرة أو قريبة الاستحقاق
+    #    (حزمة النواقص العشرة: cash_commitments).
+    from cash_commitments.models import CashCommitment
+
+    for com in CashCommitment.objects.filter(
+            company=company,
+            status__in=(CashCommitment.Status.OPEN,
+                        CashCommitment.Status.PARTIALLY_PAID)):
+        if com.due_date < today:
+            alerts.append(_alert(
+                "cash_commitment_overdue", "danger",
+                f"التزام نقدي متأخر: {com.title}",
+                f"مستحق منذ {com.due_date} — المتبقي {com.remaining_amount} "
+                f"{com.currency.code} ({com.get_type_display()})",
+                "/cash_commitments", com.remaining_base))
+        elif com.due_date <= soon:
+            alerts.append(_alert(
+                "cash_commitment_due_soon", "warning",
+                f"التزام نقدي يستحق قريبًا: {com.title}",
+                f"يستحق في {com.due_date} — المتبقي {com.remaining_amount} "
+                f"{com.currency.code} ({com.get_type_display()})",
+                "/cash_commitments", com.remaining_base))
+
+    # 10) صناديق نثريات منخفضة الرصيد (أقل من 10% من المبلغ المعتمد)
+    #     (حزمة النواقص العشرة: petty_cash).
+    from petty_cash.models import PettyCashFund
+
+    for fund in PettyCashFund.objects.filter(
+            company=company, status=PettyCashFund.Status.ACTIVE):
+        balance = fund.current_balance
+        threshold = fund.approved_amount * Decimal("0.10")
+        if balance < threshold:
+            alerts.append(_alert(
+                "petty_cash_low", "warning",
+                f"صندوق نثريات منخفض الرصيد: {fund.name}",
+                f"الرصيد {balance} من المعتمد {fund.approved_amount} "
+                f"— أعد التعبئة من صفحة صندوق النثريات",
+                "/petty_cash", balance))
+
     order = {"danger": 0, "warning": 1, "info": 2}
     alerts.sort(key=lambda a: order[a["severity"]])
     return {

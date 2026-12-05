@@ -1,0 +1,196 @@
+"""نماذج المخازن ومواقع التخزين — حزمة النواقص العشرة (البند 4).
+
+- المخزن (Warehouse): كود + فرع + مخزن عابر + مخزن افتراضي للفرع.
+- موقع التخزين (StorageLocation): منطقة/رف/خانة هرمية داخل مخزن.
+- تحويل المخازن (WarehouseTransfer): نقل كمية + تكلفة بين مخزنين
+  (داخل الفرع نفسه أو بين فرعين) — بلا قيد (نفس الشركة).
+
+قاعدة المخزن الافتراضي: لكل فرع مخزن افتراضي واحد (is_default) يُنشأ
+تلقائيًا عند أول حاجة إليه (أول حركة مخزون بلا مخزن محدد) وعند الترحيل
+البياني للبيانات القديمة. كل مسارات المخزون القائمة تمر عبر محرك التكلفة
+(retail.costing) الذي يحلّ المخزن المفقود إلى الافتراضي — فالبيانات
+والاختبارات القديمة تستمر بلا تغيير.
+"""
+from decimal import Decimal
+
+from django.conf import settings
+from django.db import models
+
+MONEY = {"max_digits": 14, "decimal_places": 2}
+
+
+class Warehouse(models.Model):
+    """مخزن داخل فرع — وحدة التخزين التي تُقاس عليها الأرصدة وطبقات التكلفة."""
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="warehouses",
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع",
+        related_name="warehouses",
+    )
+    code = models.CharField("الكود", max_length=32)
+    name = models.CharField("اسم المخزن", max_length=128)
+    # مخزن عابر (ترانزيت): مخزن وسيط للبضاعة في الطريق بين مخزنين/فرعين —
+    # رصيده مؤقت بطبيعته ولا يُحتسب مخزونًا متاحًا للبيع.
+    is_transit = models.BooleanField("مخزن عابر (ترانزيت)", default=False)
+    # المخزن الافتراضي للفرع — مخزن الفرع الرئيسي الذي تستقبله كل
+    # الحركات القديمة/بلا مخزن محدد. واحد فقط لكل فرع.
+    is_default = models.BooleanField("المخزن الافتراضي للفرع", default=False)
+    is_active = models.BooleanField("نشط", default=True)
+    address = models.TextField("العنوان", blank=True)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "مخزن"
+        verbose_name_plural = "المخازن"
+        unique_together = [("company", "code")]
+        ordering = ["branch__name", "name"]
+
+    def __str__(self):
+        return f"{self.name} ({self.code}) — {self.branch.name}"
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        if self.is_default:
+            # مخزن افتراضي واحد فقط لكل فرع.
+            Warehouse.objects.filter(
+                branch=self.branch, is_default=True,
+            ).exclude(pk=self.pk).update(is_default=False)
+
+
+class StorageLocation(models.Model):
+    """موقع تخزين هرمي داخل مخزن: منطقة ← رف ← خانة (Bin)."""
+
+    class Kind(models.TextChoices):
+        ZONE = "ZONE", "منطقة"
+        SHELF = "SHELF", "رف"
+        BIN = "BIN", "خانة"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="storage_locations",
+    )
+    warehouse = models.ForeignKey(
+        Warehouse, on_delete=models.CASCADE, verbose_name="المخزن",
+        related_name="locations",
+    )
+    parent = models.ForeignKey(
+        "self", on_delete=models.CASCADE, null=True, blank=True,
+        verbose_name="الموقع الأب", related_name="children",
+    )
+    code = models.CharField("الكود", max_length=32)
+    name = models.CharField("اسم الموقع", max_length=128)
+    kind = models.CharField(
+        "النوع", max_length=8, choices=Kind.choices, default=Kind.SHELF,
+    )
+    is_active = models.BooleanField("نشط", default=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "موقع تخزين"
+        verbose_name_plural = "مواقع التخزين"
+        unique_together = [("warehouse", "code")]
+        ordering = ["warehouse__name", "code"]
+
+    def __str__(self):
+        return f"{self.warehouse.code}/{self.code} — {self.name}"
+
+    @property
+    def full_path(self) -> str:
+        """المسار الكامل: مخزن / منطقة / رف / خانة."""
+        parts = [self.code]
+        node = self.parent
+        seen = set()
+        while node is not None and node.pk not in seen:
+            seen.add(node.pk)
+            parts.append(node.code)
+            node = node.parent
+        parts.append(self.warehouse.code)
+        return " / ".join(reversed(parts))
+
+
+class WarehouseTransfer(models.Model):
+    """تحويل مخزون بين مخزنين — داخل الفرع نفسه أو بين فرعين.
+
+    داخل الفرع: إجمالي مخزون الفرع لا يتغير (نقل بين مخزنيه فقط)،
+    لكن طبقات التكلفة والأرصدة تنتقل من مخزن المصدر إلى مخزن الوجهة.
+    بين فرعين: كتحويل الفرع القائم (كمية + تكلفة + تشغيلة/سيريال).
+    """
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        POSTED = "POSTED", "مرحّل"
+        CANCELLED = "CANCELLED", "ملغي"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="warehouse_transfers",
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع (المصدر)",
+        related_name="warehouse_transfers",
+    )
+    from_warehouse = models.ForeignKey(
+        Warehouse, on_delete=models.CASCADE, verbose_name="من مخزن",
+        related_name="transfers_out",
+    )
+    to_warehouse = models.ForeignKey(
+        Warehouse, on_delete=models.CASCADE, verbose_name="إلى مخزن",
+        related_name="transfers_in",
+    )
+    number = models.CharField("رقم التحويل", max_length=32)
+    transfer_date = models.DateField("التاريخ")
+    status = models.CharField(
+        "الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT,
+    )
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تحويل مخازن"
+        verbose_name_plural = "تحويلات المخازن"
+        unique_together = [("company", "number")]
+        ordering = ["-transfer_date", "-id"]
+
+    def __str__(self):
+        return f"{self.number} — {self.from_warehouse.code} ← {self.to_warehouse.code}"
+
+
+class WarehouseTransferLine(models.Model):
+    transfer = models.ForeignKey(
+        WarehouseTransfer, on_delete=models.CASCADE, verbose_name="التحويل",
+        related_name="lines",
+    )
+    product = models.ForeignKey(
+        "retail.Product", on_delete=models.PROTECT, verbose_name="المنتج",
+        related_name="warehouse_transfer_lines",
+    )
+    quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3)
+    unit_cost = models.DecimalField(
+        "تكلفة الوحدة المنقولة", max_digits=14, decimal_places=4,
+        default=Decimal("0"),
+    )
+    # التشغيلة المنقولة (اختياري — افتراضيًا بأقدم صلاحية أولًا عند
+    # النقل بين فرعين)؛ والسيريالات المنقولة (إلزامية لمنتج متتبع
+    # بالسيريال عند النقل بين فرعين).
+    batch = models.ForeignKey(
+        "retail.ProductBatch", on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="التشغيلة", related_name="warehouse_transfer_lines",
+    )
+    serial_numbers = models.JSONField(
+        "أرقام السيريال المنقولة", default=list, blank=True,
+    )
+
+    class Meta:
+        verbose_name = "بند تحويل مخازن"
+        verbose_name_plural = "بنود تحويلات المخازن"
+
+    def __str__(self):
+        return f"{self.product.name} × {self.quantity}"

@@ -654,3 +654,214 @@ class AssetCountLine(models.Model):
 
     def __str__(self):
         return f"{self.asset.code} — {'موجود' if self.found else 'مفقود'}"
+
+
+class AssetMovement(models.Model):
+    """نقل أصل بين فرع/موظف/أمين/موقع — مستند بمرحلتين.
+
+    يُنشأ مفتوحًا (OPEN) بلقطة من مكان الأصل الحالي، ثم يُكمَل
+    (COMPLETED) فيطبَّق على الأصل (فرعه وأمينه وموقعه)، أو يُلغى.
+    النقل حركة سجل فقط — لا يرحّل قيودًا (الأصل لا يغيّر قيمته ولا
+    حساباته بالنقل)، لكنه يترك أثرًا كاملًا: كل نقل سطر في تاريخ الأصل.
+    قيد واحد مفتوح فقط لكل أصل (قيد جزئي) فلا يتعارض نقلان على أصل واحد.
+    """
+
+    class Status(models.TextChoices):
+        OPEN = "OPEN", "مفتوح"
+        COMPLETED = "COMPLETED", "مكتمل"
+        CANCELLED = "CANCELLED", "ملغى"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="asset_movements",
+    )
+    asset = models.ForeignKey(
+        Asset, on_delete=models.PROTECT, verbose_name="الأصل",
+        related_name="movements",
+    )
+    document_number = models.CharField("رقم المستند", max_length=32)
+    movement_date = models.DateField("تاريخ النقل")
+    from_branch = models.ForeignKey(
+        "core.Branch", on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="الفرع المصدر", related_name="asset_movements_from",
+    )
+    to_branch = models.ForeignKey(
+        "core.Branch", on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="الفرع الوجهة", related_name="asset_movements_to",
+    )
+    from_employee = models.ForeignKey(
+        "hr.Employee", on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="الموظف المصدر", related_name="asset_movements_from",
+    )
+    to_employee = models.ForeignKey(
+        "hr.Employee", on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="الموظف الوجهة", related_name="asset_movements_to",
+    )
+    from_custodian = models.CharField("الأمين المصدر", max_length=255, blank=True)
+    to_custodian = models.CharField("الأمين الوجهة", max_length=255, blank=True)
+    from_location = models.CharField("الموقع المصدر", max_length=255, blank=True)
+    to_location = models.CharField("الموقع الوجهة", max_length=255, blank=True)
+    reason = models.CharField("سبب النقل", max_length=300, blank=True)
+    notes = models.TextField("ملاحظات", blank=True)
+    status = models.CharField(
+        "الحالة", max_length=12, choices=Status.choices, default=Status.OPEN)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+    completed_at = models.DateTimeField("تاريخ الإكمال", null=True, blank=True)
+
+    class Meta:
+        verbose_name = "نقل أصل"
+        verbose_name_plural = "نقل الأصول"
+        unique_together = [("company", "document_number")]
+        ordering = ["-movement_date", "-id"]
+        constraints = [
+            # نقل مفتوح واحد فقط لكل أصل في أي لحظة.
+            models.UniqueConstraint(
+                fields=["asset"], condition=Q(status="OPEN"),
+                name="uq_asset_one_open_movement"),
+        ]
+
+    def __str__(self):
+        return f"{self.document_number} — {self.asset.code} ({self.get_status_display()})"
+
+    def clean(self):
+        super().clean()
+        for field in ("from_branch", "to_branch"):
+            branch = getattr(self, field, None)
+            if branch and branch.company_id != self.company_id:
+                raise ValidationError({field: "الفرع لا يتبع الشركة."})
+        for field in ("from_employee", "to_employee"):
+            employee = getattr(self, field, None)
+            if employee and employee.company_id != self.company_id:
+                raise ValidationError({field: "الموظف لا يتبع الشركة."})
+        if self.asset_id and self.asset.company_id != self.company_id:
+            raise ValidationError({"asset": "الأصل لا يتبع الشركة."})
+
+
+class AssetPhysicalInventory(models.Model):
+    """جرد فعلي للأصول يقارن ويُسجّل الفروقات (خلاف AssetCount التقريري).
+
+    السطر يحفظ المتوقع (فرع/موقع/أمين من السجل لحظة الإنشاء) مقابل
+    المعدود فعليًا، والنتيجة: موجود / مفقود / منقول. عند الإتمام تُحل
+    الفروقات سطرًا سطرًا: تأكيد النقل (ينشئ AssetMovement مكتملًا
+    ويطبّقه)، أو تصحيح العدّ، أو تثبيت الفقدان بملاحظة — والفقدان
+    المثبَّت لا يستبعد الأصل تلقائيًا (الاستبعاد قرار محاسبي بقيد).
+    """
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        COMPLETED = "COMPLETED", "مكتمل"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        related_name="asset_physical_inventories",
+    )
+    document_number = models.CharField("رقم الجرد", max_length=32)
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, null=True, blank=True,
+        verbose_name="الفرع (فارغ = كل الفروع)",
+        related_name="asset_physical_inventories",
+    )
+    count_date = models.DateField("تاريخ الجرد")
+    status = models.CharField(
+        "الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "جرد أصول فعلي"
+        verbose_name_plural = "جرد الأصول الفعلي"
+        unique_together = [("company", "document_number")]
+        ordering = ["-count_date", "-id"]
+
+    def __str__(self):
+        return f"{self.document_number} — جرد {self.count_date} ({self.get_status_display()})"
+
+    def clean(self):
+        super().clean()
+        if self.branch_id and self.branch.company_id != self.company_id:
+            raise ValidationError({"branch": "الفرع لا يتبع الشركة."})
+
+
+class AssetPhysicalInventoryLine(models.Model):
+    """سطر جرد فعلي: متوقع مقابل معدود + نتيجة + تسوية."""
+
+    class Result(models.TextChoices):
+        FOUND = "FOUND", "موجود"
+        MISSING = "MISSING", "مفقود"
+        MOVED = "MOVED", "منقول"
+
+    class Resolution(models.TextChoices):
+        NONE = "NONE", "بلا تسوية"
+        CONFIRM_MOVE = "CONFIRM_MOVE", "تأكيد النقل"
+        CORRECT_COUNT = "CORRECT_COUNT", "تصحيح العدّ"
+        MARK_MISSING = "MARK_MISSING", "تثبيت الفقدان"
+
+    inventory = models.ForeignKey(
+        AssetPhysicalInventory, on_delete=models.CASCADE, verbose_name="الجرد",
+        related_name="lines",
+    )
+    asset = models.ForeignKey(
+        Asset, on_delete=models.PROTECT, verbose_name="الأصل",
+        related_name="physical_count_lines",
+    )
+    # المتوقع — لقطة من السجل لحظة إنشاء الجرد.
+    expected_branch = models.ForeignKey(
+        "core.Branch", on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="الفرع المتوقع",
+        related_name="asset_physical_lines_expected",
+    )
+    expected_location = models.CharField("الموقع المتوقع", max_length=255, blank=True)
+    expected_custodian = models.CharField("الأمين المتوقع", max_length=255, blank=True)
+    # المعدود فعليًا — يبدأ مساويًا للمتوقع ويعدَّل عند وجود فرق.
+    counted_branch = models.ForeignKey(
+        "core.Branch", on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="الفرع المعدود",
+        related_name="asset_physical_lines_counted",
+    )
+    counted_location = models.CharField("الموقع المعدود", max_length=255, blank=True)
+    counted_custodian = models.CharField("الأمين المعدود", max_length=255, blank=True)
+    found = models.BooleanField("موجود فعليًا", default=True)
+    result = models.CharField(
+        "النتيجة", max_length=12, choices=Result.choices,
+        default=Result.FOUND)
+    resolved = models.BooleanField("سُوّي", default=False)
+    resolution = models.CharField(
+        "التسوية", max_length=16, choices=Resolution.choices,
+        default=Resolution.NONE)
+    resolution_note = models.CharField("ملاحظة التسوية", max_length=300, blank=True)
+    # النقل المنشأ عند تأكيد نقلٍ من الجرد.
+    movement = models.ForeignKey(
+        AssetMovement, on_delete=models.PROTECT, null=True, blank=True,
+        verbose_name="نقل التسوية", related_name="physical_count_lines",
+    )
+    resolved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        verbose_name="سوّاه",
+    )
+    resolved_at = models.DateTimeField("تاريخ التسوية", null=True, blank=True)
+    notes = models.CharField("ملاحظات", max_length=300, blank=True)
+
+    class Meta:
+        verbose_name = "سطر جرد أصول فعلي"
+        verbose_name_plural = "سطور جرد الأصول الفعلي"
+        unique_together = [("inventory", "asset")]
+
+    def __str__(self):
+        return f"{self.asset.code} — {self.get_result_display()}"
+
+    def clean(self):
+        super().clean()
+        for field in ("expected_branch", "counted_branch"):
+            branch = getattr(self, field, None)
+            if branch and branch.company_id != self.inventory.company_id:
+                raise ValidationError({field: "الفرع لا يتبع الشركة."})
+        if self.asset_id and self.asset.company_id != self.inventory.company_id:
+            raise ValidationError({"asset": "الأصل لا يتبع الشركة."})

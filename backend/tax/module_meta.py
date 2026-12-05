@@ -18,5 +18,7 @@ MODULE_META = {
          "path": "/tax/vat-return", "icon": "tax"},
         {"key": "withholding", "label_ar": "خصم المنبع",
          "path": "/tax/withholding", "icon": "tax"},
+        {"key": "tax-codes", "label_ar": "أكواد ضريبية",
+         "path": "/tax/tax-codes", "icon": "tax"},
     ],
 }

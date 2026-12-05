@@ -105,13 +105,32 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
 
 class PurchaseInvoiceLineSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
+    tax_code_name = serializers.CharField(
+        source="tax_code.name", read_only=True)
 
     class Meta:
         model = PurchaseInvoiceLine
         fields = ["id", "product", "product_name", "purchase_order_line",
-                  "quantity", "unit_cost", "tax_rate", "line_total",
+                  "quantity", "unit_cost", "tax_rate", "tax_code",
+                  "tax_code_name", "line_total",
                   "batch_number", "expiry_date", "serial_numbers"]
         read_only_fields = ["line_total"]
+
+    def to_internal_value(self, data):
+        data = dict(data) if hasattr(data, "keys") else data
+        # اختيار كود ضريبي يملأ النسبة المخزنة على البند إن لم تُرسل
+        # نسبة صريحة — النسبة الصريحة دائمًا تتغلب، والمخزنة بعدها
+        # مصدر الحقيقة للتقارير والإقرار.
+        if data.get("tax_code") and "tax_rate" not in data:
+            from tax.models import TaxCode
+
+            try:
+                code = TaxCode.objects.get(pk=data["tax_code"])
+            except (TaxCode.DoesNotExist, ValueError, TypeError):
+                pass  # يرفضه تحقق حقل tax_code نفسه برسالة واضحة.
+            else:
+                data["tax_rate"] = str(code.rate)
+        return super().to_internal_value(data)
 
 
 class PurchaseInvoiceSerializer(serializers.ModelSerializer):

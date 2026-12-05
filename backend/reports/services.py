@@ -510,7 +510,8 @@ def stock_report(company, branch_id=None) -> dict:
     rows = []
     total_value = Decimal("0")
     for stock in stocks:
-        value = stock_value(company, stock.branch, stock.product)
+        value = stock_value(company, stock.branch, stock.product,
+                            warehouse=stock.warehouse)
         total_value += value
         unit_cost = (value / stock.quantity).quantize(Decimal("0.0001")) \
             if stock.quantity else Decimal("0")

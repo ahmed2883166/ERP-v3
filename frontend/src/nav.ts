@@ -58,6 +58,20 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/budgets",
   "/tax/vat-return",
   "/tax/withholding",
+  "/tax/tax-codes",
+  "/petty_cash",
+  "/cash_commitments",
+  "/procurement/requisitions",
+  "/procurement/landed-costs",
+  "/procurement/customer-refunds",
+  "/procurement/supplier-refunds",
+  "/procurement/service-acceptances",
+  "/warehouses/warehouses",
+  "/warehouses/transfers",
+  "/approvals/requests",
+  "/approvals/discount-policy",
+  "/assets/movements",
+  "/assets/physical-counts",
   "/audit-log",
   "/backup",
   "/assets/register",
@@ -128,6 +142,11 @@ export const MODULE_LABELS: Record<string, string> = {
   purchasing: "المشتريات",
   price_lists: "قوائم الأسعار",
   attachments: "المرفقات",
+  petty_cash: "صندوق النثريات",
+  cash_commitments: "الالتزامات النقدية المجدولة",
+  procurement: "المشتريات الداخلية",
+  warehouses: "المخازن ومواقع التخزين",
+  approvals: "الاعتمادات المالية",
   reports: "التقارير",
   permissions: "الأدوار والصلاحيات",
   modules: "إدارة الموديولات",
@@ -168,6 +187,7 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
     key: "inventory",
     label: "المخزون",
     test: (m) =>
+      m.module === "warehouses" ||
       [
         "/retail/stock",
         "/retail/transfers",
@@ -181,7 +201,7 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
   {
     key: "purchasing",
     label: "المشتريات",
-    test: (m) => m.module === "purchasing",
+    test: (m) => m.module === "purchasing" || m.module === "procurement",
   },
   {
     key: "alerts",
@@ -194,7 +214,9 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
     test: (m) =>
       m.module === "treasury" ||
       m.module === "reconciliation" ||
-      m.module === "cheques",
+      m.module === "cheques" ||
+      m.module === "petty_cash" ||
+      m.module === "cash_commitments",
   },
   {
     key: "expenses",
@@ -214,7 +236,8 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
       m.module === "accounting" ||
       m.module === "currency" ||
       m.module === "budgets" ||
-      m.module === "tax",
+      m.module === "tax" ||
+      m.module === "approvals",
   },
   {
     key: "audit",

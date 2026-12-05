@@ -1,0 +1,357 @@
+// التكاليف الإضافية على المشتريات — Landed Cost (البند 5):
+// شحن/تخليص/جمارك تُوزَّع على بنود فاتورة شراء مرحّلة (بنسبة القيمة
+// أو الكمية) فترفع تكلفة المخزون الفعلية (FIFO/المتوسط).
+import { useState, type FormEvent } from "react";
+import {
+  apiGet,
+  companyIdOf,
+  fmtMoney,
+  type PurchaseInvoice,
+} from "../../api";
+import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
+import { today, useDocAction, useLookups } from "../commercial";
+import {
+  COST_KIND_AR,
+  createLandedCost,
+  landedCostAction,
+  listLandedCosts,
+  procStatusAr,
+  type LandedCostDocument,
+} from "./api";
+
+interface CostLineDraft {
+  kind: string;
+  description: string;
+  amount: number;
+}
+
+export default function LandedCostsPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("procurement:create");
+  const canPost = hasPerm("procurement:post");
+  const canReverse = hasPerm("procurement:reverse");
+  const companyId = companyIdOf(user);
+  const lookups = useLookups(companyId);
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [branch, setBranch] = useState("");
+  const [invoiceId, setInvoiceId] = useState("");
+  const [docDate, setDocDate] = useState(today());
+  const [basis, setBasis] = useState("VALUE");
+  const [notes, setNotes] = useState("");
+  const [costLines, setCostLines] = useState<CostLineDraft[]>([
+    { kind: "FREIGHT", description: "", amount: 0 },
+  ]);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+  const [status, setStatus] = useState("");
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+
+  const invoices = useLoad<PurchaseInvoice[]>(
+    () =>
+      apiGet<PurchaseInvoice[]>(
+        `/purchasing/invoices/?company=${companyId}&status=POSTED`,
+      ),
+    [companyId],
+  );
+
+  const listUrl = () => {
+    const q = new URLSearchParams({ company: String(companyId ?? "") });
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    if (status) q.set("status", status);
+    return q.toString();
+  };
+  const list = useLoad<LandedCostDocument[]>(() => listLandedCosts(listUrl()), [
+    companyId,
+    debouncedSearch,
+    status,
+  ]);
+  const reload = async () => {
+    list.setData(await listLandedCosts(listUrl()));
+  };
+  const actions = useDocAction("/procurement/landed-costs", reload);
+
+  const setCostLine = (i: number, patch: Partial<CostLineDraft>) =>
+    setCostLines((prev) =>
+      prev.map((l, idx) => (idx === i ? { ...l, ...patch } : l)),
+    );
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId) return;
+    if (!branch) return setFormError("اختر الفرع.");
+    if (!invoiceId) return setFormError("اختر فاتورة الشراء المرحّلة.");
+    const valid = costLines.filter((l) => l.amount > 0);
+    if (valid.length === 0)
+      return setFormError("أضف بند تكلفة واحدًا على الأقل بمبلغ أكبر من صفر.");
+    setFormError(null);
+    setSaving(true);
+    try {
+      await createLandedCost({
+        company: companyId,
+        branch: Number(branch),
+        purchase_invoice: Number(invoiceId),
+        document_date: docDate,
+        allocation_basis: basis,
+        notes: notes || undefined,
+        cost_lines: valid.map((l) => ({
+          kind: l.kind,
+          description: l.description || undefined,
+          amount: l.amount,
+        })),
+      });
+      setCostLines([{ kind: "FREIGHT", description: "", amount: 0 }]);
+      setNotes("");
+      await reload();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر إنشاء المستند");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const doPost = async (d: LandedCostDocument) => {
+    try {
+      await landedCostAction(d.id, "post");
+      setNotice(
+        `تم ترحيل التكاليف الإضافية ${d.number} — ارتفعت تكلفة المخزون بقيمتها.`,
+      );
+      await reload();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر الترحيل");
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader
+        title="التكاليف الإضافية على المشتريات"
+        subtitle="شحن وتخليص وجمارك تُوزَّع على بنود فاتورة الشراء فترفع تكلفة المخزون الفعلية — لا مصروفًا منفصلًا"
+      />
+      {notice && <div className="success-box">{notice}</div>}
+      {canCreate && (
+        <Card title="مستند تكاليف إضافية جديد">
+          <form className="form-col" onSubmit={submit}>
+            <div className="form-grid">
+              <label className="field">
+                <span>الفرع *</span>
+                <select value={branch} onChange={(e) => setBranch(e.target.value)} required>
+                  <option value="">— اختر الفرع —</option>
+                  {(lookups.branches.data ?? []).map((b) => (
+                    <option key={b.id} value={String(b.id)}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>فاتورة الشراء (مرحّلة) *</span>
+                <select
+                  value={invoiceId}
+                  onChange={(e) => setInvoiceId(e.target.value)}
+                  required
+                >
+                  <option value="">— اختر الفاتورة —</option>
+                  {(invoices.data ?? []).map((inv) => (
+                    <option key={inv.id} value={String(inv.id)}>
+                      {inv.number} — {inv.supplier_name ?? ""} ({fmtMoney(inv.total)})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>التاريخ *</span>
+                <input type="date" value={docDate} onChange={(e) => setDocDate(e.target.value)} required />
+              </label>
+              <label className="field">
+                <span>أساس التوزيع *</span>
+                <select value={basis} onChange={(e) => setBasis(e.target.value)}>
+                  <option value="VALUE">بنسبة قيمة البند</option>
+                  <option value="QUANTITY">بنسبة كمية البند</option>
+                </select>
+              </label>
+              <label className="field">
+                <span>ملاحظات</span>
+                <input value={notes} onChange={(e) => setNotes(e.target.value)} />
+              </label>
+            </div>
+            <h3 className="sub-title">بنود التكلفة</h3>
+            {costLines.map((l, i) => (
+              <div key={i} className="line-row">
+                <select value={l.kind} onChange={(e) => setCostLine(i, { kind: e.target.value })}>
+                  {Object.entries(COST_KIND_AR).map(([v, label]) => (
+                    <option key={v} value={v}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  placeholder="البيان"
+                  value={l.description}
+                  onChange={(e) => setCostLine(i, { description: e.target.value })}
+                />
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  placeholder="المبلغ"
+                  value={l.amount || ""}
+                  onChange={(e) => setCostLine(i, { amount: Number(e.target.value) })}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() =>
+                    setCostLines((p) => [...p, { kind: "OTHER", description: "", amount: 0 }])
+                  }
+                >
+                  +
+                </button>
+              </div>
+            ))}
+            <ErrorBox message={formError} />
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={saving}>
+                {saving ? "جارٍ الحفظ…" : "إنشاء المستند (مسودة)"}
+              </button>
+            </div>
+          </form>
+        </Card>
+      )}
+
+      <Card title="مستندات التكاليف الإضافية">
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم المستند أو الفاتورة…"
+          statusOptions={[
+            { value: "DRAFT", label: "مسودة" },
+            { value: "POSTED", label: "مرحّل" },
+            { value: "REVERSED", label: "معكوس" },
+          ]}
+          status={status}
+          onStatusChange={setStatus}
+          count={(list.data ?? []).length}
+          onClear={() => {
+            setSearch("");
+            setStatus("");
+          }}
+        />
+        <ErrorBox message={actions.error} />
+        {list.loading ? (
+          <Loading />
+        ) : list.error ? (
+          <ErrorBox message={list.error} />
+        ) : (list.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد مستندات تكاليف إضافية بعد.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الرقم</th>
+                  <th>التاريخ</th>
+                  <th>فاتورة الشراء</th>
+                  <th>المستحق له</th>
+                  <th>الأساس</th>
+                  <th>الإجمالي</th>
+                  <th>الحالة</th>
+                  <th>إجراءات</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(list.data ?? []).map((d) => (
+                  <>
+                    <tr key={d.id}>
+                      <td>{d.number ?? d.id}</td>
+                      <td>{d.document_date}</td>
+                      <td>{d.invoice_number ?? d.purchase_invoice}</td>
+                      <td>{d.supplier_name ?? "—"}</td>
+                      <td>{d.allocation_basis === "QUANTITY" ? "بنسبة الكمية" : "بنسبة القيمة"}</td>
+                      <td>{fmtMoney(d.total_amount)}</td>
+                      <td>{procStatusAr(d.status)}</td>
+                      <td>
+                        <button
+                          className="btn btn-sm"
+                          onClick={() => setExpandedId(expandedId === d.id ? null : d.id)}
+                        >
+                          {expandedId === d.id ? "إخفاء" : "التوزيع"}
+                        </button>{" "}
+                        {d.status === "DRAFT" && canPost && (
+                          <button
+                            className="btn btn-sm btn-primary"
+                            disabled={actions.busy(d.id, "post")}
+                            onClick={() => void doPost(d)}
+                          >
+                            ترحيل
+                          </button>
+                        )}{" "}
+                        {d.status === "POSTED" && canReverse && (
+                          <button
+                            className="btn btn-sm"
+                            disabled={actions.busy(d.id, "reverse")}
+                            onClick={() => actions.act(d.id, "reverse")}
+                          >
+                            عكس
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                    {expandedId === d.id && (
+                      <tr key={`${d.id}-detail`}>
+                        <td colSpan={8}>
+                          <h4>بنود التكلفة</h4>
+                          <p className="muted">
+                            {(d.cost_lines ?? [])
+                              .map((c) => `${COST_KIND_AR[c.kind] ?? c.kind}: ${fmtMoney(c.amount)}`)
+                              .join("، ")}
+                          </p>
+                          <h4>التوزيع على بنود الفاتورة</h4>
+                          {(d.allocations ?? []).length === 0 ? (
+                            <p className="muted">يظهر التوزيع بعد الترحيل.</p>
+                          ) : (
+                            <table className="table">
+                              <thead>
+                                <tr>
+                                  <th>المنتج</th>
+                                  <th>المبلغ الموزَّع</th>
+                                  <th>طريقة التقييم</th>
+                                  <th>التكلفة الإضافية للوحدة</th>
+                                  <th>المتبقي / المصروف</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {d.allocations.map((a) => (
+                                  <tr key={a.id}>
+                                    <td>{a.product_name ?? a.product}</td>
+                                    <td>{fmtMoney(a.allocated_amount)}</td>
+                                    <td>{a.cost_method}</td>
+                                    <td>{fmtMoney(a.unit_extra)}</td>
+                                    <td>
+                                      {a.remaining_quantity} / {a.consumed_quantity}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          )}
+                        </td>
+                      </tr>
+                    )}
+                  </>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

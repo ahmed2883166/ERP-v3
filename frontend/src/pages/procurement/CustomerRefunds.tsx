@@ -1,0 +1,304 @@
+// استرداد نقدي للعملاء (البند 6): مستند مستقل مرتبط بإيصال تحصيل —
+// صرف خزينة مقابل العملاء (1100)، لا إيصال سالب ولا قيد يدوي.
+import { useState, type FormEvent } from "react";
+import {
+  apiGet,
+  companyIdOf,
+  fmtMoney,
+  type CustomerReceipt,
+} from "../../api";
+import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
+import { today, useDocAction, useLookups } from "../commercial";
+import {
+  createCustomerRefund,
+  customerRefundAction,
+  listCustomerRefunds,
+  procStatusAr,
+  type CustomerRefund,
+} from "./api";
+
+export default function CustomerRefundsPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("procurement:create");
+  const canPost = hasPerm("procurement:post");
+  const canReverse = hasPerm("procurement:reverse");
+  const companyId = companyIdOf(user);
+  const lookups = useLookups(companyId);
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [branch, setBranch] = useState("");
+  const [customer, setCustomer] = useState("");
+  const [receiptId, setReceiptId] = useState("");
+  const [treasury, setTreasury] = useState("");
+  const [refundDate, setRefundDate] = useState(today());
+  const [amount, setAmount] = useState(0);
+  const [notes, setNotes] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search);
+  const [status, setStatus] = useState("");
+
+  const receipts = useLoad<CustomerReceipt[]>(
+    () =>
+      apiGet<CustomerReceipt[]>(
+        `/retail/customer-receipts/?company=${companyId}${
+          customer ? `&customer=${customer}` : ""
+        }`,
+      ),
+    [companyId, customer],
+  );
+  const selectedReceipt = (receipts.data ?? []).find(
+    (r) => String(r.id) === receiptId,
+  );
+  // قائمة الإيصالات لا تدعم فلترة ?customer= — تُصفَّى هنا.
+  const customerReceipts = (receipts.data ?? []).filter(
+    (r) => !customer || r.customer === Number(customer),
+  );
+
+  const listUrl = () => {
+    const q = new URLSearchParams({ company: String(companyId ?? "") });
+    if (debouncedSearch) q.set("search", debouncedSearch);
+    if (status) q.set("status", status);
+    return q.toString();
+  };
+  const list = useLoad<CustomerRefund[]>(() => listCustomerRefunds(listUrl()), [
+    companyId,
+    debouncedSearch,
+    status,
+  ]);
+  const reload = async () => {
+    list.setData(await listCustomerRefunds(listUrl()));
+  };
+  const actions = useDocAction("/procurement/customer-refunds", reload);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId) return;
+    if (!branch) return setFormError("اختر الفرع.");
+    if (!customer) return setFormError("اختر العميل.");
+    if (!receiptId) return setFormError("اختر إيصال التحصيل.");
+    if (!treasury) return setFormError("اختر حساب الخزينة/البنك.");
+    if (amount <= 0) return setFormError("المبلغ يجب أن يكون أكبر من صفر.");
+    setFormError(null);
+    setSaving(true);
+    try {
+      await createCustomerRefund({
+        company: companyId,
+        branch: Number(branch),
+        customer: Number(customer),
+        receipt: Number(receiptId),
+        treasury_account: Number(treasury),
+        refund_date: refundDate,
+        amount,
+        notes: notes || undefined,
+      });
+      setAmount(0);
+      setNotes("");
+      await reload();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر إنشاء الاسترداد");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const doPost = async (r: CustomerRefund) => {
+    try {
+      await customerRefundAction(r.id, "post");
+      setNotice(`تم ترحيل الاسترداد ${r.number} — صُرف من الخزينة للعميل.`);
+      await reload();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر الترحيل");
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader
+        title="استرداد نقدي للعملاء"
+        subtitle="رد مبلغ لعميل مقابل إيصال تحصيل سابق — صرف خزينة مستقل بقيد (مدين العملاء / دائن الخزينة)"
+      />
+      {notice && <div className="success-box">{notice}</div>}
+      {canCreate && (
+        <Card title="استرداد نقدي جديد">
+          <form className="form-col" onSubmit={submit}>
+            <div className="form-grid">
+              <label className="field">
+                <span>الفرع *</span>
+                <select value={branch} onChange={(e) => setBranch(e.target.value)} required>
+                  <option value="">— اختر الفرع —</option>
+                  {(lookups.branches.data ?? []).map((b) => (
+                    <option key={b.id} value={String(b.id)}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>العميل *</span>
+                <select
+                  value={customer}
+                  onChange={(e) => {
+                    setCustomer(e.target.value);
+                    setReceiptId("");
+                  }}
+                  required
+                >
+                  <option value="">— اختر العميل —</option>
+                  {(lookups.customers.data ?? []).map((c) => (
+                    <option key={c.id} value={String(c.id)}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>إيصال التحصيل *</span>
+                <select
+                  value={receiptId}
+                  onChange={(e) => setReceiptId(e.target.value)}
+                  required
+                >
+                  <option value="">— اختر الإيصال —</option>
+                  {customerReceipts.map((r) => (
+                    <option key={r.id} value={String(r.id)}>
+                      {r.number} — {fmtMoney(r.amount)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>حساب الخزينة/البنك *</span>
+                <select value={treasury} onChange={(e) => setTreasury(e.target.value)} required>
+                  <option value="">— اختر الحساب —</option>
+                  {(lookups.treasury.data ?? []).map((t) => (
+                    <option key={t.id} value={String(t.id)}>
+                      {t.name} ({fmtMoney(t.current_balance)})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>التاريخ *</span>
+                <input type="date" value={refundDate} onChange={(e) => setRefundDate(e.target.value)} required />
+              </label>
+              <label className="field">
+                <span>المبلغ *</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={amount || ""}
+                  onChange={(e) => setAmount(Number(e.target.value))}
+                  required
+                />
+              </label>
+              <label className="field">
+                <span>ملاحظات</span>
+                <input value={notes} onChange={(e) => setNotes(e.target.value)} />
+              </label>
+            </div>
+            {selectedReceipt && (
+              <p className="muted">
+                مبلغ الإيصال: {fmtMoney(selectedReceipt.amount)} — لا يجوز أن
+                يتجاوز مجموع الاستردادات عليه مبلغه.
+              </p>
+            )}
+            <ErrorBox message={formError} />
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={saving}>
+                {saving ? "جارٍ الحفظ…" : "إنشاء الاسترداد (مسودة)"}
+              </button>
+            </div>
+          </form>
+        </Card>
+      )}
+
+      <Card title="استردادات العملاء">
+        <ListFilters
+          search={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="ابحث برقم الاسترداد أو العميل…"
+          statusOptions={[
+            { value: "DRAFT", label: "مسودة" },
+            { value: "POSTED", label: "مرحّل" },
+            { value: "REVERSED", label: "معكوس" },
+          ]}
+          status={status}
+          onStatusChange={setStatus}
+          count={(list.data ?? []).length}
+          onClear={() => {
+            setSearch("");
+            setStatus("");
+          }}
+        />
+        <ErrorBox message={actions.error} />
+        {list.loading ? (
+          <Loading />
+        ) : list.error ? (
+          <ErrorBox message={list.error} />
+        ) : (list.data ?? []).length === 0 ? (
+          <p className="muted">لا توجد استردادات للعملاء بعد.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>الرقم</th>
+                  <th>التاريخ</th>
+                  <th>العميل</th>
+                  <th>الإيصال</th>
+                  <th>الخزينة</th>
+                  <th>المبلغ</th>
+                  <th>المتبقي من الإيصال</th>
+                  <th>الحالة</th>
+                  <th>إجراءات</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(list.data ?? []).map((r) => (
+                  <tr key={r.id}>
+                    <td>{r.number ?? r.id}</td>
+                    <td>{r.refund_date}</td>
+                    <td>{r.customer_name ?? "—"}</td>
+                    <td>{r.receipt_number ?? r.receipt}</td>
+                    <td>{r.treasury_name ?? "—"}</td>
+                    <td>{fmtMoney(r.amount)}</td>
+                    <td>{r.receipt_remaining ? fmtMoney(r.receipt_remaining) : "—"}</td>
+                    <td>{procStatusAr(r.status)}</td>
+                    <td>
+                      {r.status === "DRAFT" && canPost && (
+                        <button
+                          className="btn btn-sm btn-primary"
+                          disabled={actions.busy(r.id, "post")}
+                          onClick={() => void doPost(r)}
+                        >
+                          ترحيل
+                        </button>
+                      )}{" "}
+                      {r.status === "POSTED" && canReverse && (
+                        <button
+                          className="btn btn-sm"
+                          disabled={actions.busy(r.id, "reverse")}
+                          onClick={() => actions.act(r.id, "reverse")}
+                        >
+                          عكس
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

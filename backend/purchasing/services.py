@@ -164,6 +164,12 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoic
                         f"الكمية المستلمة من {line.product.name} "
                         f"تتجاوز المتبقي من أمر الشراء ({remaining})."
                     )
+        # بوابة استلام الخدمة (حزمة النواقص — البند 10): إن وُجد استلام
+        # خدمة على أمر الشراء فيلزم استلام معتمد يغطي كميات الفاتورة؛
+        # وأمر بلا أي استلام يُرحَّل عاديًا (بضاعة).
+        from procurement.services import require_service_acceptance
+
+        require_service_acceptance(invoice)
 
     apply_invoice_currency_totals(invoice)
     totals = {"subtotal": invoice.subtotal, "tax_total": invoice.tax_total,

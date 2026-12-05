@@ -17,13 +17,188 @@ from accounting.services import get_account, post_journal
 from audit.services import log_action
 from core.models import Company
 
-from .models import DEFAULT_WHT_RATES, VatReturn, WithholdingTaxRate
+from .models import (
+    DEFAULT_TAX_CODES, DEFAULT_WHT_RATES, TaxCode, VatReturn,
+    WithholdingTaxRate,
+)
 
 CENT = Decimal("0.01")
 
 
 def _to_cents(value: Decimal) -> Decimal:
     return Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def seed_tax_codes(company: Company):
+    """بذر الأكواد الضريبية المصرية القياسية للشركة (مرة واحدة)."""
+    existing = set(
+        TaxCode.objects.filter(company=company)
+        .values_list("code", flat=True))
+    to_create = [
+        TaxCode(company=company, code=code, name=name, rate=rate,
+                category=category, is_recoverable=recoverable)
+        for code, name, rate, category, recoverable in DEFAULT_TAX_CODES
+        if code not in existing
+    ]
+    TaxCode.objects.bulk_create(to_create)
+    return TaxCode.objects.filter(company=company, is_active=True)
+
+
+def _allocate(total: Decimal, weights: list[Decimal]) -> list[Decimal]:
+    """توزيع مبلغ مخزَّن على أوزان بنسبة كل وزن — المجموع يساوي المبلغ
+    تمامًا (الباقي من التقريب يذهب لأكبر وزن)."""
+    total = _to_cents(total)
+    if not weights or sum(weights) <= 0 or total == 0:
+        return [Decimal("0.00")] * len(weights)
+    raw = [total * w / sum(weights) for w in weights]
+    out = [r.quantize(CENT, rounding=ROUND_HALF_UP) for r in raw]
+    diff = total - sum(out)
+    if diff != 0:
+        idx = max(range(len(weights)), key=lambda i: weights[i])
+        out[idx] = _to_cents(out[idx] + diff)
+    return out
+
+
+def _invoice_code_buckets(invoice, lines, header_discount_fc: Decimal):
+    """أساس وضريبة كل كود في فاتورة — بعملة الفاتورة، من النسبة
+    المخزنة على كل سطر (مصدر الحقيقة)، مع توزيع خصم المستند على
+    البنود بنسبة كل بند (نفس قاعدة compute_doc_totals)."""
+    subtotal_fc = sum(
+        (line.line_total or Decimal("0")) for line in lines)
+    subtotal_fc = subtotal_fc.quantize(CENT)
+    buckets = {}
+    for line in lines:
+        share = (
+            (line.line_total / subtotal_fc * header_discount_fc).quantize(CENT)
+            if subtotal_fc > 0 and header_discount_fc else Decimal("0"))
+        base = (line.line_total or Decimal("0")) - share
+        tax = (base * (line.tax_rate or Decimal("0"))
+               / Decimal("100")).quantize(CENT)
+        key = line.tax_code_id
+        b = buckets.setdefault(key, {"base_fc": Decimal("0"),
+                                     "tax_fc": Decimal("0"),
+                                     "invoices": set()})
+        b["base_fc"] += base
+        b["tax_fc"] += tax
+        b["invoices"].add(invoice.pk)
+    return buckets
+
+
+def _code_breakdown(company, period_start, period_end, invoice_model,
+                    line_relation, date_field, header_discount_attr,
+                    header_discount_fc_attr=None):
+    """تفصيل ضريبة فواتير مرحّلة حسب الكود — المبالغ المخزنة على
+    الفاتورة تُوزَّع على الأكواد بنسبة أساس كل كود، فتطابق التفصيلة
+    إجمالي الإقرار تمامًا. سطور بلا كود في صف «بدون كود ضريبي»."""
+    from django.db.models import Sum as _Sum
+
+    invoices = list(invoice_model.objects.filter(
+        company=company, status="POSTED",
+        **{f"{date_field}__gte": period_start,
+           f"{date_field}__lte": period_end},
+    ).prefetch_related(
+        f"{line_relation}__tax_code").order_by("pk"))
+    # إجماليات مخزنة (بالعملة الأساسية) — مرجع المطابقة.
+    stored = invoice_model.objects.filter(
+        company=company, status="POSTED",
+        **{f"{date_field}__gte": period_start,
+           f"{date_field}__lte": period_end},
+    ).aggregate(
+        base=_Sum("subtotal"), tax=_Sum("tax_total"))
+    stored_base = stored["base"] or Decimal("0")
+    stored_tax = stored["tax"] or Decimal("0")
+    # خصم المستند الكلي (فاتورة البيع فقط) — الأساس الخاضع =
+    # الصافي قبل الضريبة بعد خصم المستند.
+    header_discount = Decimal("0")
+    if header_discount_attr:
+        header_discount = invoice_model.objects.filter(
+            company=company, status="POSTED",
+            **{f"{date_field}__gte": period_start,
+               f"{date_field}__lte": period_end},
+        ).aggregate(d=_Sum(header_discount_attr))["d"] or Decimal("0")
+    taxable_base = stored_base - header_discount
+    merged = {}
+    for inv in invoices:
+        lines = list(getattr(inv, line_relation).all())
+        if not lines:
+            continue
+        disc = (getattr(inv, header_discount_fc_attr, Decimal("0"))
+                if header_discount_fc_attr else Decimal("0"))
+        for key, b in _invoice_code_buckets(
+                inv, lines, disc or Decimal("0")).items():
+            m = merged.setdefault(key, {"base_fc": Decimal("0"),
+                                        "tax_fc": Decimal("0"),
+                                        "invoices": set()})
+            m["base_fc"] += b["base_fc"]
+            m["tax_fc"] += b["tax_fc"]
+            m["invoices"] |= b["invoices"]
+    codes = {c.pk: c for c in TaxCode.objects.filter(
+        company=company, pk__in=[k for k in merged if k is not None])}
+    keys = sorted(merged, key=lambda k: (
+        codes[k].rate if k in codes else Decimal("0"),
+        codes[k].code if k in codes else ""))
+    base_weights = [merged[k]["base_fc"] for k in keys]
+    tax_weights = [merged[k]["tax_fc"] for k in keys]
+    base_alloc = _allocate(taxable_base, base_weights)
+    tax_alloc = _allocate(stored_tax, tax_weights)
+    rows = []
+    for i, key in enumerate(keys):
+        code = codes.get(key)
+        rows.append({
+            "tax_code_id": key,
+            "code": code.code if code else None,
+            "name": code.name if code else "بدون كود ضريبي",
+            "category": code.category if code else None,
+            "rate": str(code.rate) if code else None,
+            "is_recoverable": code.is_recoverable if code else None,
+            "base": str(base_alloc[i]),
+            "tax": str(tax_alloc[i]),
+            "invoices": len(merged[key]["invoices"]),
+        })
+    return {
+        "rows": rows,
+        "total_base": str(_to_cents(taxable_base)),
+        "total_tax": str(_to_cents(stored_tax)),
+    }
+
+
+def vat_by_code(company: Company, period_start, period_end) -> dict:
+    """إقرار القيمة المضافة مجمَّعًا حسب الأكواد الضريبية.
+
+    المخرجات من فواتير المبيعات المرحّلة، والمدخلات من فواتير الشراء
+    المرحّلة؛ المرتجعات المرحّلة سطر تسوية مستقل (بنودها بلا كود)،
+    فتطابق المجاميع أرقام vat_preview تمامًا.
+    """
+    from purchasing.models import PurchaseInvoice, PurchaseReturn
+    from reports.services import _posted_tax_totals
+    from retail.models import SalesInvoice, SalesReturn
+
+    output = _code_breakdown(
+        company, period_start, period_end, SalesInvoice, "lines",
+        "invoice_date", "discount_total", "discount_total_fc")
+    input_ = _code_breakdown(
+        company, period_start, period_end, PurchaseInvoice, "lines",
+        "invoice_date", None)
+    sales_ret = _posted_tax_totals(
+        SalesReturn, company, period_start, period_end, "return_date")
+    purch_ret = _posted_tax_totals(
+        PurchaseReturn, company, period_start, period_end, "return_date")
+    output_tax = Decimal(output["total_tax"]) - sales_ret["tax"]
+    input_tax = Decimal(input_["total_tax"]) - purch_ret["tax"]
+    return {
+        "output": {**output,
+                   "returns_base": str(_to_cents(sales_ret["subtotal"])),
+                   "returns_tax": str(_to_cents(sales_ret["tax"])),
+                   "net_tax": str(_to_cents(output_tax))},
+        "input": {**input_,
+                  "returns_base": str(_to_cents(purch_ret["subtotal"])),
+                  "returns_tax": str(_to_cents(purch_ret["tax"])),
+                  "net_tax": str(_to_cents(input_tax))},
+        "net_payable": str(_to_cents(output_tax - input_tax)),
+        "note_ar": "الأساس والضريبة لكل كود من النسبة المخزنة على بنود "
+                   "الفواتير المرحّلة؛ سطور بلا كود في صف «بدون كود "
+                   "ضريبي»؛ المرتجعات سطر تسوية (بنودها بلا كود).",
+    }
 
 
 # ---------------------------------------------------------------- خصم المنبع
@@ -151,6 +326,7 @@ def vat_preview(company: Company, period_start, period_end) -> dict:
         "output_tax": str(_to_cents(output)),
         "input_tax": str(_to_cents(input_tax)),
         "net_payable": str(_to_cents(output - input_tax)),
+        "by_code": vat_by_code(company, period_start, period_end),
         "source": {
             "sales_invoices": summary["output"]["sales_invoices"],
             "sales_returns": summary["output"]["sales_returns"],

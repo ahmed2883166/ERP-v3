@@ -584,6 +584,14 @@ def post_sales_invoice(
         for ol in invoice.sales_order.lines.select_related("product").all():
             order_lines_by_product.setdefault(ol.product_id, []).append(ol)
     for line in lines:
+        if line.product.is_service:
+            # بند خدمة: إيراد فقط — لا مخزون ولا COGS عند الفوترة.
+            line.unit_cost = Decimal("0")
+            line.cogs_amount = Decimal("0")
+            line.delivered_quantity = Decimal("0")
+            line.delivered_cogs = Decimal("0")
+            line.save(update_fields=["unit_cost", "cogs_amount", "delivered_quantity", "delivered_cogs"])
+            continue
         qty_to_consume = line.quantity
         line_delivered_cogs = Decimal("0")
         line_delivered_qty = Decimal("0")
@@ -793,6 +801,8 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInv
     from .tracking import return_serials
 
     for line in invoice.lines.select_related("product").all():
+        if line.product.is_service:
+            continue
         delivered_qty = line.delivered_quantity or Decimal("0")
         restore_qty = line.quantity - delivered_qty
         if delivered_qty > 0 and invoice.sales_order_id:
@@ -993,6 +1003,11 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
 
     cogs_total = Decimal("0")
     for line in lines:
+        if line.product.is_service:
+            line.unit_cost = Decimal("0")
+            line.cogs_amount = Decimal("0")
+            line.save(update_fields=["unit_cost", "cogs_amount"])
+            continue
         if line.invoice_line_id:
             line.unit_cost = line.invoice_line.unit_cost or line.unit_cost
         if not line.unit_cost:
@@ -1117,6 +1132,8 @@ def reverse_sales_return(sales_return: SalesReturn, *, created_by=None) -> Sales
     if sales_return.journal_entry is None:
         raise ValueError("المرتجع بلا قيد لعكسه.")
     for line in sales_return.lines.select_related("product").all():
+        if line.product.is_service:
+            continue
         # عكس المرتجع يخصم من نفس المخزن الذي عادت إليه الكمية.
         return_warehouse = _movement_warehouse(
             sales_return.company,
@@ -1807,6 +1824,8 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
 
     delivered_value = Decimal("0")
     for line in lines:
+        if line.product.is_service:
+            raise ValueError(f"المنتج {line.product.name} خدمة بلا مخزون — لا يدخل إذن تسليم.")
         order_line = line.order_line
         if order_line.order_id != note.sales_order_id:
             raise ValueError("بند إذن التسليم لا ينتمي لأمر البيع.")

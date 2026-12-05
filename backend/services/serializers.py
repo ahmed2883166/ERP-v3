@@ -1,44 +1,387 @@
+from decimal import Decimal
+
 from rest_framework import serializers
 
-from .models import ServiceContract, ServiceOrder
+from core.permissions import default_branch_for_create
+
+from .models import ServiceBillingCycle, ServiceContract, ServiceOrder, ServiceWorkOrderMaterial
+
+
+def _company(serializer, attrs):
+    if serializer.instance is not None:
+        return serializer.instance.company
+    if attrs.get("company") is not None:
+        return attrs["company"]
+    request = serializer.context.get("request")
+    return getattr(getattr(request, "user", None), "company", None)
+
+
+def _normalize_checklist(value):
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = [line.strip() for line in value.splitlines() if line.strip()]
+    if not isinstance(value, list):
+        raise serializers.ValidationError("قائمة المهام يجب أن تكون قائمة.")
+    normalized = []
+    for item in value:
+        if isinstance(item, str):
+            title, done = item.strip(), False
+        elif isinstance(item, dict):
+            title, done = str(item.get("title") or "").strip(), bool(item.get("done"))
+        else:
+            raise serializers.ValidationError("كل مهمة يجب أن تكون نصًا أو كائنًا بعنوان وحالة.")
+        if title:
+            normalized.append({"title": title, "done": done})
+    return normalized
 
 
 class ServiceContractSerializer(serializers.ModelSerializer):
     customer_name = serializers.CharField(source="customer.name", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    billing_mode_display = serializers.CharField(source="get_billing_mode_display", read_only=True)
+    open_orders_count = serializers.SerializerMethodField()
+    cycles_count = serializers.SerializerMethodField()
 
     class Meta:
         model = ServiceContract
         fields = [
             "id",
             "company",
+            "branch",
+            "branch_name",
             "customer",
             "customer_name",
             "title",
+            "service_type",
+            "category",
+            "description",
             "start_date",
             "end_date",
+            "billing_mode",
+            "billing_mode_display",
+            "price",
             "total_amount",
+            "hourly_rate",
+            "tax_rate",
+            "billing_day",
             "status",
+            "status_display",
+            "notes",
+            "open_orders_count",
+            "cycles_count",
+            "created_by",
             "created_at",
+            "updated_at",
         ]
-        read_only_fields = ["company", "created_at"]
+        read_only_fields = ["company", "status", "created_by", "created_at", "updated_at"]
+
+    def get_open_orders_count(self, obj):
+        return obj.orders.filter(status__in=("DRAFT", "ASSIGNED", "IN_PROGRESS")).count()
+
+    def get_cycles_count(self, obj):
+        return obj.billing_cycles.exclude(status="CANCELLED").count()
+
+    def validate(self, attrs):
+        attrs = default_branch_for_create(self, attrs)
+        company = _company(self, attrs)
+        customer = attrs.get("customer", getattr(self.instance, "customer", None))
+        branch = attrs.get("branch", getattr(self.instance, "branch", None))
+        if self.instance is None and customer is None:
+            raise serializers.ValidationError({"customer": "اختر العميل."})
+        if company is not None:
+            if customer is not None and customer.company_id != company.pk:
+                raise serializers.ValidationError({"customer": "العميل يجب أن يتبع نفس الشركة."})
+            if branch is not None and branch.company_id != company.pk:
+                raise serializers.ValidationError({"branch": "الفرع يجب أن يتبع نفس الشركة."})
+        start = attrs.get("start_date", getattr(self.instance, "start_date", None))
+        end = attrs.get("end_date", getattr(self.instance, "end_date", None))
+        if start and end and end < start:
+            raise serializers.ValidationError({"end_date": "تاريخ الانتهاء قبل تاريخ البدء."})
+        if "total_amount" in attrs and "price" not in attrs:
+            attrs["price"] = attrs["total_amount"]
+        if "price" in attrs:
+            attrs["total_amount"] = attrs["price"]
+        if self.instance is not None and self.instance.status in (
+            ServiceContract.Status.COMPLETED,
+            ServiceContract.Status.CANCELLED,
+        ):
+            protected = {"customer", "branch", "billing_mode", "price", "total_amount", "start_date", "end_date"}
+            if protected.intersection(attrs):
+                raise serializers.ValidationError("لا يمكن تعديل بيانات عقد مكتمل أو ملغي.")
+        return attrs
+
+
+class ServiceWorkOrderMaterialSerializer(serializers.ModelSerializer):
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    product_sku = serializers.CharField(source="product.sku", read_only=True)
+    warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
+    charge_amount = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
+
+    class Meta:
+        model = ServiceWorkOrderMaterial
+        fields = [
+            "id",
+            "order",
+            "product",
+            "product_name",
+            "product_sku",
+            "warehouse",
+            "warehouse_name",
+            "location",
+            "batch",
+            "serial_numbers",
+            "quantity",
+            "unit_price",
+            "tax_rate",
+            "is_billable",
+            "charge_amount",
+            "consumed",
+            "consumed_at",
+            "unit_cost",
+            "total_cost",
+            "journal_entry",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "consumed",
+            "consumed_at",
+            "unit_cost",
+            "total_cost",
+            "journal_entry",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate(self, attrs):
+        order = attrs.get("order", getattr(self.instance, "order", None))
+        product = attrs.get("product", getattr(self.instance, "product", None))
+        warehouse = attrs.get("warehouse", getattr(self.instance, "warehouse", None))
+        location = attrs.get("location", getattr(self.instance, "location", None))
+        if order is None:
+            raise serializers.ValidationError({"order": "اختر أمر الشغل."})
+        if self.instance is None and order.status in (
+            ServiceOrder.Status.DONE,
+            ServiceOrder.Status.INVOICED,
+            ServiceOrder.Status.CANCELLED,
+        ):
+            raise serializers.ValidationError("لا يمكن إضافة خامة لأمر منفذ أو مفوتر أو ملغي — أعد فتحه أولًا.")
+        if self.instance is not None and self.instance.consumed:
+            raise serializers.ValidationError("الخامة مصروفة من المخزون — لا يمكن تعديلها.")
+        if product is not None:
+            if product.company_id != order.company_id:
+                raise serializers.ValidationError({"product": "الخامة يجب أن تتبع نفس الشركة."})
+            if product.is_service:
+                raise serializers.ValidationError({"product": "لا يمكن صرف منتج خدمة من المخزون كخامة."})
+            if self.instance is None:
+                attrs.setdefault("unit_price", product.sale_price)
+                attrs.setdefault("tax_rate", product.tax_rate)
+        if warehouse is not None:
+            if warehouse.company_id != order.company_id or (order.branch_id and warehouse.branch_id != order.branch_id):
+                raise serializers.ValidationError({"warehouse": "المخزن يجب أن يتبع فرع أمر الشغل."})
+            if warehouse.is_transit:
+                raise serializers.ValidationError({"warehouse": "لا يمكن صرف خامات من مخزن عابر."})
+        if location is not None:
+            if warehouse is not None and location.warehouse_id != warehouse.pk:
+                raise serializers.ValidationError({"location": "موقع التخزين يجب أن يتبع المخزن المحدد."})
+            if order.branch_id and location.warehouse.branch_id != order.branch_id:
+                raise serializers.ValidationError({"location": "موقع التخزين يجب أن يتبع فرع أمر الشغل."})
+        return attrs
 
 
 class ServiceOrderSerializer(serializers.ModelSerializer):
     customer_name = serializers.CharField(source="customer.name", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    contract_title = serializers.CharField(source="contract.title", read_only=True)
+    contract_billing_mode = serializers.CharField(source="contract.billing_mode", read_only=True)
+    technician_name = serializers.CharField(source="technician.full_name_ar", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    priority_display = serializers.CharField(source="get_priority_display", read_only=True)
+    invoice_number = serializers.CharField(source="sales_invoice.number", read_only=True)
+    invoice_status = serializers.CharField(source="sales_invoice.status", read_only=True)
+    materials = ServiceWorkOrderMaterialSerializer(many=True, read_only=True)
+    materials_cost = serializers.SerializerMethodField()
+    materials_charge = serializers.SerializerMethodField()
+    service_charge = serializers.SerializerMethodField()
+    billable_amount = serializers.SerializerMethodField()
 
     class Meta:
         model = ServiceOrder
         fields = [
             "id",
             "company",
+            "branch",
+            "branch_name",
             "contract",
+            "contract_title",
+            "contract_billing_mode",
             "customer",
             "customer_name",
+            "technician",
+            "technician_name",
             "title",
             "description",
             "status",
+            "status_display",
+            "priority",
+            "priority_display",
             "amount",
+            "hourly_rate",
+            "tax_rate",
             "order_date",
+            "scheduled_date",
+            "checklist",
+            "actual_hours",
+            "completion_notes",
+            "completed_at",
+            "sales_invoice",
+            "invoice_number",
+            "invoice_status",
+            "billing_cycle",
+            "billed_amount",
+            "invoiced_at",
+            "materials",
+            "materials_cost",
+            "materials_charge",
+            "service_charge",
+            "billable_amount",
+            "created_by",
             "created_at",
+            "updated_at",
         ]
-        read_only_fields = ["company", "created_at"]
+        read_only_fields = [
+            "company",
+            "status",
+            "completed_at",
+            "sales_invoice",
+            "billing_cycle",
+            "billed_amount",
+            "invoiced_at",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+
+    def get_materials_cost(self, obj):
+        return str(sum((m.total_cost for m in obj.materials.all()), Decimal("0")).quantize(Decimal("0.01")))
+
+    def get_materials_charge(self, obj):
+        return str(
+            sum((m.charge_amount for m in obj.materials.all() if m.consumed), Decimal("0")).quantize(Decimal("0.01"))
+        )
+
+    def get_service_charge(self, obj):
+        from .services import order_service_charge
+
+        return str(order_service_charge(obj))
+
+    def get_billable_amount(self, obj):
+        from .services import order_billable_amount
+
+        monthly = obj.contract_id and obj.contract.billing_mode == ServiceContract.BillingMode.MONTHLY
+        return str(order_billable_amount(obj, include_service=not monthly))
+
+    def validate_checklist(self, value):
+        return _normalize_checklist(value)
+
+    def validate(self, attrs):
+        company = _company(self, attrs)
+        contract = attrs.get("contract", getattr(self.instance, "contract", None))
+        if self.instance is None and contract is not None:
+            if attrs.get("customer") is None:
+                attrs["customer"] = contract.customer
+            if attrs.get("branch") is None:
+                attrs["branch"] = contract.branch
+            if not attrs.get("hourly_rate"):
+                attrs["hourly_rate"] = contract.hourly_rate
+            attrs.setdefault("tax_rate", contract.tax_rate)
+        attrs = default_branch_for_create(self, attrs)
+        customer = attrs.get("customer", getattr(self.instance, "customer", None))
+        branch = attrs.get("branch", getattr(self.instance, "branch", None))
+        technician = attrs.get("technician", getattr(self.instance, "technician", None))
+        if self.instance is None and customer is None:
+            raise serializers.ValidationError({"customer": "اختر العميل أو عقدًا له عميل."})
+        if company is not None:
+            if customer is not None and customer.company_id != company.pk:
+                raise serializers.ValidationError({"customer": "العميل يجب أن يتبع نفس الشركة."})
+            if branch is not None and branch.company_id != company.pk:
+                raise serializers.ValidationError({"branch": "الفرع يجب أن يتبع نفس الشركة."})
+            if contract is not None and contract.company_id != company.pk:
+                raise serializers.ValidationError({"contract": "العقد يجب أن يتبع نفس الشركة."})
+            if technician is not None and technician.company_id != company.pk:
+                raise serializers.ValidationError({"technician": "الفني يجب أن يتبع نفس الشركة."})
+        if contract is not None:
+            if customer is not None and contract.customer_id and customer.pk != contract.customer_id:
+                raise serializers.ValidationError({"customer": "عميل أمر الشغل يجب أن يطابق عميل العقد."})
+            if branch is not None and contract.branch_id and branch.pk != contract.branch_id:
+                raise serializers.ValidationError({"branch": "فرع أمر الشغل يجب أن يطابق فرع العقد."})
+            if self.instance is None and contract.status == ServiceContract.Status.CANCELLED:
+                raise serializers.ValidationError({"contract": "لا يمكن إنشاء أمر شغل على عقد ملغي."})
+        if technician is not None and branch is not None and technician.branch_id not in (None, branch.pk):
+            raise serializers.ValidationError({"technician": "الفني يجب أن يتبع نفس فرع أمر الشغل."})
+        if self.instance is not None and self.instance.status in (
+            ServiceOrder.Status.INVOICED,
+            ServiceOrder.Status.CANCELLED,
+        ):
+            raise serializers.ValidationError("لا يمكن تعديل أمر مفوتر أو ملغي.")
+        if self.instance is not None and self.instance.status == ServiceOrder.Status.DONE:
+            protected = {"customer", "branch", "contract", "amount", "hourly_rate", "tax_rate", "actual_hours"}
+            if protected.intersection(attrs):
+                raise serializers.ValidationError("أعد فتح أمر الشغل قبل تعديل بياناته المالية أو عميله.")
+        return attrs
+
+    def create(self, validated_data):
+        order = super().create(validated_data)
+        if order.technician_id and order.status == ServiceOrder.Status.DRAFT:
+            order.status = ServiceOrder.Status.ASSIGNED
+            order.save(update_fields=["status", "updated_at"])
+        return order
+
+    def update(self, instance, validated_data):
+        order = super().update(instance, validated_data)
+        if order.technician_id and order.status == ServiceOrder.Status.DRAFT and "technician" in validated_data:
+            order.status = ServiceOrder.Status.ASSIGNED
+            order.save(update_fields=["status", "updated_at"])
+        return order
+
+
+class ServiceBillingCycleSerializer(serializers.ModelSerializer):
+    contract_title = serializers.CharField(source="contract.title", read_only=True)
+    customer_name = serializers.CharField(source="contract.customer.name", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    invoice_number = serializers.CharField(source="sales_invoice.number", read_only=True)
+    invoice_status = serializers.CharField(source="sales_invoice.status", read_only=True)
+    invoice_total = serializers.DecimalField(
+        source="sales_invoice.total", max_digits=14, decimal_places=2, read_only=True
+    )
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+
+    class Meta:
+        model = ServiceBillingCycle
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "branch_name",
+            "contract",
+            "contract_title",
+            "customer_name",
+            "period_start",
+            "period_end",
+            "invoice_date",
+            "amount",
+            "status",
+            "status_display",
+            "sales_invoice",
+            "invoice_number",
+            "invoice_status",
+            "invoice_total",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields

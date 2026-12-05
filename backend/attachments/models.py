@@ -25,6 +25,8 @@ ALLOWED_MODELS = {
     ("cheques", "cheque"),
     ("hr", "employee"),
     ("assets", "asset"),
+    ("services", "servicecontract"),
+    ("services", "serviceorder"),
 }
 
 

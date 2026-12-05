@@ -71,10 +71,11 @@ const InventoryNrvPage = lazy(() => import("./pages/InventoryNrv"));
 const GoodsReceiptsPage = lazy(() => import("./pages/procurement/GoodsReceipts"));
 const BranchPurchasePoliciesPage = lazy(() => import("./pages/procurement/BranchPurchasePolicies"));
 const RFQsPage = lazy(() => import("./pages/RFQs"));
-const ContractsPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.ContractsPage })));
+const ServiceContractsPage = lazy(() => import("./pages/services").then((m) => ({ default: m.ServiceContractsPage })));
 const MenuItemsPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.MenuItemsPage })));
 const RestaurantOrdersPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.RestaurantOrdersPage })));
-const ServiceOrdersPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.ServiceOrdersPage })));
+const ServiceOrdersPage = lazy(() => import("./pages/services").then((m) => ({ default: m.ServiceOrdersPage })));
+const ServiceReportsPage = lazy(() => import("./pages/services").then((m) => ({ default: m.ServiceReportsPage })));
 const ShipmentsPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.ShipmentsPage })));
 const TripsPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.TripsPage })));
 const VehiclesPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.VehiclesPage })));
@@ -515,8 +516,9 @@ export default function App() {
                   <Route path="/prepaid" element={<PrepaidPage />} />
                   <Route path="/import-export" element={<ImportExportPage />} />
                   <Route path="/partners" element={<PartnersPage />} />
-                  <Route path="/services/contracts" element={<ContractsPage />} />
+                  <Route path="/services/contracts" element={<ServiceContractsPage />} />
                   <Route path="/services/orders" element={<ServiceOrdersPage />} />
+                  <Route path="/services/reports" element={<ServiceReportsPage />} />
                   <Route path="/logistics/vehicles" element={<VehiclesPage />} />
                   <Route path="/logistics/shipments" element={<ShipmentsPage />} />
                   <Route path="/logistics/trips" element={<TripsPage />} />

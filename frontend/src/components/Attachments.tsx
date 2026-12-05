@@ -20,7 +20,8 @@ export function AttachmentsCard({
   title = "المرفقات",
 }: {
   /** "retail.salesinvoice" | "purchasing.purchaseinvoice" | "retail.salesorder" |
-   *  "purchasing.purchaseorder" | "cheques.cheque" | "hr.employee" | "assets.asset" */
+   *  "purchasing.purchaseorder" | "cheques.cheque" | "hr.employee" | "assets.asset" |
+   *  "services.servicecontract" | "services.serviceorder" */
   model: string;
   objectId: number;
   title?: string;

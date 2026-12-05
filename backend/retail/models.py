@@ -73,6 +73,9 @@ class Product(models.Model):
     # التكلفة المعيارية الثابتة (لطريقة STD)؛ صفر = سعر الشراء.
     standard_cost = models.DecimalField("التكلفة المعيارية", **MONEY, default=Decimal("0"))
     reorder_level = models.DecimalField("حد إعادة الطلب", max_digits=14, decimal_places=3, default=Decimal("0"))
+    # منتج خدمة: يُفوتر كإيراد بلا مخزون ولا تكلفة بضاعة عند ترحيل
+    # فاتورة المبيعات (الخامات الفعلية تُصرف من أمر الشغل نفسه).
+    is_service = models.BooleanField("منتج خدمة (بلا مخزون)", default=False)
     is_active = models.BooleanField("نشط", default=True)
 
     # تتبع المخزون: بلا تتبع / تشغيلة (Batch) / سيريال (Serial).
@@ -214,6 +217,7 @@ class StockMovement(models.Model):
         # تخفيض قيمة مخزون لصافي القيمة البيعية (NRV) — حركة بكمية صفر
         # توثّق إعادة التقييم؛ الكمية لا تتغير، التكلفة فقط.
         NRV_WRITE_DOWN = "NRV_WRITE_DOWN", "تخفيض قيمة مخزون (NRV)"
+        SERVICE_ISSUE = "SERVICE_ISSUE", "صرف خامة لأمر شغل خدمة"
 
     company = models.ForeignKey(
         "core.Company",
@@ -441,6 +445,7 @@ class SalesInvoiceLine(models.Model):
     )
     quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3)
     unit_price = models.DecimalField("سعر الوحدة", **MONEY)
+    description = models.CharField("وصف البند", max_length=255, blank=True)
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
     # الكود الضريبي المرجعي للبند — يملأ النسبة المخزنة عند الإدخال،
     # لكن النسبة المخزنة تظل مصدر الحقيقة للتقارير والإقرار.

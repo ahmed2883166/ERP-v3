@@ -80,6 +80,7 @@ class ProductSerializer(serializers.ModelSerializer):
             "cost_method",
             "standard_cost",
             "reorder_level",
+            "is_service",
             "is_active",
             "tracking_mode",
         ]
@@ -194,6 +195,7 @@ class SalesInvoiceLineSerializer(serializers.ModelSerializer):
             "quantity",
             "unit_price",
             "price",
+            "description",
             "tax_rate",
             "tax_code",
             "tax_code_name",
@@ -420,6 +422,7 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
                     quantity=line_data["quantity"],
                     unit_price=line_data.get("unit_price")
                     or _price_from_list(company, invoice.customer, invoice.price_list, product, invoice.invoice_date),
+                    description=line_data.get("description", ""),
                     tax_rate=line_data.get("tax_rate", product.tax_rate),
                     tax_code=line_data.get("tax_code"),
                     discount_amount=line_data.get("discount_amount") or Decimal("0"),
@@ -500,6 +503,7 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
                         or _price_from_list(
                             instance.company, instance.customer, instance.price_list, product, instance.invoice_date
                         ),
+                        description=line_data.get("description", ""),
                         tax_rate=line_data.get("tax_rate", product.tax_rate),
                         tax_code=line_data.get("tax_code"),
                         discount_amount=line_data.get("discount_amount") or Decimal("0"),

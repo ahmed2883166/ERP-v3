@@ -104,6 +104,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/partners",
   "/services/contracts",
   "/services/orders",
+  "/services/reports",
   "/logistics/vehicles",
   "/logistics/shipments",
   "/logistics/trips",

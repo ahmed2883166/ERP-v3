@@ -41,40 +41,6 @@ const ORDER_STATUS = [
   { value: "CANCELLED", label: "ملغي" },
 ];
 
-// ---------- Services ----------
-export function ContractsPage() {
-  return (
-    <Stub
-      title="عقود الخدمات"
-      endpoint="/services/contracts/"
-      fields={[
-        { key: "customer", label: "العميل", type: "select", optionsEndpoint: "/partners/customers/?company=0", required: true },
-        { key: "title", label: "عنوان العقد", type: "text", required: true },
-        { key: "start_date", label: "تاريخ البدء", type: "date" },
-        { key: "end_date", label: "تاريخ الانتهاء", type: "date" },
-        { key: "total_amount", label: "القيمة الإجمالية", type: "number" },
-        { key: "status", label: "الحالة", type: "select", options: STATUS_OPTIONS },
-      ]}
-    />
-  );
-}
-
-export function ServiceOrdersPage() {
-  return (
-    <Stub
-      title="أوامر الخدمة"
-      endpoint="/services/orders/"
-      fields={[
-        { key: "customer", label: "العميل", type: "select", optionsEndpoint: "/partners/customers/?company=0", required: true },
-        { key: "title", label: "عنوان الأمر", type: "text", required: true },
-        { key: "order_date", label: "تاريخ الأمر", type: "date" },
-        { key: "total_amount", label: "القيمة الإجمالية", type: "number" },
-        { key: "status", label: "الحالة", type: "select", options: ORDER_STATUS },
-      ]}
-    />
-  );
-}
-
 // ---------- Logistics ----------
 export function VehiclesPage() {
   return (
@@ -120,63 +86,6 @@ export function TripsPage() {
         { key: "destination", label: "إلى", type: "text" },
         { key: "trip_date", label: "تاريخ الرحلة", type: "date" },
         { key: "status", label: "الحالة", type: "select", options: ORDER_STATUS },
-      ]}
-    />
-  );
-}
-
-// ---------- Medical ----------
-export function PatientsPage() {
-  return (
-    <Stub
-      title="المرضى"
-      endpoint="/medical/patients/"
-      fields={[
-        { key: "name", label: "الاسم", type: "text", required: true },
-        { key: "phone", label: "الهاتف", type: "text" },
-        { key: "age", label: "العمر", type: "number" },
-        {
-          key: "gender",
-          label: "النوع",
-          type: "select",
-          options: [
-            { value: "MALE", label: "ذكر" },
-            { value: "FEMALE", label: "أنثى" },
-          ],
-        },
-        { key: "address", label: "العنوان", type: "text" },
-      ]}
-    />
-  );
-}
-
-export function AppointmentsPage() {
-  return (
-    <Stub
-      title="المواعيد"
-      endpoint="/medical/appointments/"
-      fields={[
-        { key: "patient", label: "المريض", type: "select", optionsEndpoint: "/medical/patients/?company=0", required: true },
-        { key: "appointment_date", label: "تاريخ الموعد", type: "date", required: true },
-        { key: "doctor_name", label: "اسم الطبيب", type: "text" },
-        { key: "status", label: "الحالة", type: "select", options: ORDER_STATUS },
-        { key: "notes", label: "ملاحظات", type: "textarea" },
-      ]}
-    />
-  );
-}
-
-export function VisitsPage() {
-  return (
-    <Stub
-      title="الزيارات"
-      endpoint="/medical/visits/"
-      fields={[
-        { key: "patient", label: "المريض", type: "select", optionsEndpoint: "/medical/patients/?company=0", required: true },
-        { key: "visit_date", label: "تاريخ الزيارة", type: "date", required: true },
-        { key: "doctor_name", label: "اسم الطبيب", type: "text" },
-        { key: "diagnosis", label: "التشخيص", type: "textarea" },
-        { key: "total_amount", label: "القيمة الإجمالية", type: "number" },
       ]}
     />
   );

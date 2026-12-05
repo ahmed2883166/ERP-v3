@@ -5,7 +5,8 @@ from .views import BankReconciliationViewSet
 
 router = DefaultRouter()
 router.register(
-    "reconciliations", BankReconciliationViewSet,
+    "reconciliations",
+    BankReconciliationViewSet,
     basename="bank-reconciliation",
 )
 

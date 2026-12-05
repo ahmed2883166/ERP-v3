@@ -6,6 +6,7 @@
   ضريبة المبيعات نفسه)؛ التقديم ينشئ سجل تقديم في التقويم الضريبي
   (فيوقف تنبيه الفترة)، والتسوية قيد منفصل صريح.
 """
+
 import datetime
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -18,7 +19,10 @@ from audit.services import log_action
 from core.models import Company
 
 from .models import (
-    DEFAULT_TAX_CODES, DEFAULT_WHT_RATES, TaxCode, VatReturn,
+    DEFAULT_TAX_CODES,
+    DEFAULT_WHT_RATES,
+    TaxCode,
+    VatReturn,
     WithholdingTaxRate,
 )
 
@@ -31,12 +35,9 @@ def _to_cents(value: Decimal) -> Decimal:
 
 def seed_tax_codes(company: Company):
     """بذر الأكواد الضريبية المصرية القياسية للشركة (مرة واحدة)."""
-    existing = set(
-        TaxCode.objects.filter(company=company)
-        .values_list("code", flat=True))
+    existing = set(TaxCode.objects.filter(company=company).values_list("code", flat=True))
     to_create = [
-        TaxCode(company=company, code=code, name=name, rate=rate,
-                category=category, is_recoverable=recoverable)
+        TaxCode(company=company, code=code, name=name, rate=rate, category=category, is_recoverable=recoverable)
         for code, name, rate, category, recoverable in DEFAULT_TAX_CODES
         if code not in existing
     ]
@@ -63,48 +64,55 @@ def _invoice_code_buckets(invoice, lines, header_discount_fc: Decimal):
     """أساس وضريبة كل كود في فاتورة — بعملة الفاتورة، من النسبة
     المخزنة على كل سطر (مصدر الحقيقة)، مع توزيع خصم المستند على
     البنود بنسبة كل بند (نفس قاعدة compute_doc_totals)."""
-    subtotal_fc = sum(
-        (line.line_total or Decimal("0")) for line in lines)
+    subtotal_fc = sum((line.line_total or Decimal("0")) for line in lines)
     subtotal_fc = subtotal_fc.quantize(CENT)
     buckets = {}
     for line in lines:
         share = (
             (line.line_total / subtotal_fc * header_discount_fc).quantize(CENT)
-            if subtotal_fc > 0 and header_discount_fc else Decimal("0"))
+            if subtotal_fc > 0 and header_discount_fc
+            else Decimal("0")
+        )
         base = (line.line_total or Decimal("0")) - share
-        tax = (base * (line.tax_rate or Decimal("0"))
-               / Decimal("100")).quantize(CENT)
+        tax = (base * (line.tax_rate or Decimal("0")) / Decimal("100")).quantize(CENT)
         key = line.tax_code_id
-        b = buckets.setdefault(key, {"base_fc": Decimal("0"),
-                                     "tax_fc": Decimal("0"),
-                                     "invoices": set()})
+        b = buckets.setdefault(key, {"base_fc": Decimal("0"), "tax_fc": Decimal("0"), "invoices": set()})
         b["base_fc"] += base
         b["tax_fc"] += tax
         b["invoices"].add(invoice.pk)
     return buckets
 
 
-def _code_breakdown(company, period_start, period_end, invoice_model,
-                    line_relation, date_field, header_discount_attr,
-                    header_discount_fc_attr=None):
+def _code_breakdown(
+    company,
+    period_start,
+    period_end,
+    invoice_model,
+    line_relation,
+    date_field,
+    header_discount_attr,
+    header_discount_fc_attr=None,
+):
     """تفصيل ضريبة فواتير مرحّلة حسب الكود — المبالغ المخزنة على
     الفاتورة تُوزَّع على الأكواد بنسبة أساس كل كود، فتطابق التفصيلة
     إجمالي الإقرار تمامًا. سطور بلا كود في صف «بدون كود ضريبي»."""
     from django.db.models import Sum as _Sum
 
-    invoices = list(invoice_model.objects.filter(
-        company=company, status="POSTED",
-        **{f"{date_field}__gte": period_start,
-           f"{date_field}__lte": period_end},
-    ).prefetch_related(
-        f"{line_relation}__tax_code").order_by("pk"))
+    invoices = list(
+        invoice_model.objects.filter(
+            company=company,
+            status="POSTED",
+            **{f"{date_field}__gte": period_start, f"{date_field}__lte": period_end},
+        )
+        .prefetch_related(f"{line_relation}__tax_code")
+        .order_by("pk")
+    )
     # إجماليات مخزنة (بالعملة الأساسية) — مرجع المطابقة.
     stored = invoice_model.objects.filter(
-        company=company, status="POSTED",
-        **{f"{date_field}__gte": period_start,
-           f"{date_field}__lte": period_end},
-    ).aggregate(
-        base=_Sum("subtotal"), tax=_Sum("tax_total"))
+        company=company,
+        status="POSTED",
+        **{f"{date_field}__gte": period_start, f"{date_field}__lte": period_end},
+    ).aggregate(base=_Sum("subtotal"), tax=_Sum("tax_total"))
     stored_base = stored["base"] or Decimal("0")
     stored_tax = stored["tax"] or Decimal("0")
     # خصم المستند الكلي (فاتورة البيع فقط) — الأساس الخاضع =
@@ -112,9 +120,9 @@ def _code_breakdown(company, period_start, period_end, invoice_model,
     header_discount = Decimal("0")
     if header_discount_attr:
         header_discount = invoice_model.objects.filter(
-            company=company, status="POSTED",
-            **{f"{date_field}__gte": period_start,
-               f"{date_field}__lte": period_end},
+            company=company,
+            status="POSTED",
+            **{f"{date_field}__gte": period_start, f"{date_field}__lte": period_end},
         ).aggregate(d=_Sum(header_discount_attr))["d"] or Decimal("0")
     taxable_base = stored_base - header_discount
     merged = {}
@@ -122,21 +130,16 @@ def _code_breakdown(company, period_start, period_end, invoice_model,
         lines = list(getattr(inv, line_relation).all())
         if not lines:
             continue
-        disc = (getattr(inv, header_discount_fc_attr, Decimal("0"))
-                if header_discount_fc_attr else Decimal("0"))
-        for key, b in _invoice_code_buckets(
-                inv, lines, disc or Decimal("0")).items():
-            m = merged.setdefault(key, {"base_fc": Decimal("0"),
-                                        "tax_fc": Decimal("0"),
-                                        "invoices": set()})
+        disc = getattr(inv, header_discount_fc_attr, Decimal("0")) if header_discount_fc_attr else Decimal("0")
+        for key, b in _invoice_code_buckets(inv, lines, disc or Decimal("0")).items():
+            m = merged.setdefault(key, {"base_fc": Decimal("0"), "tax_fc": Decimal("0"), "invoices": set()})
             m["base_fc"] += b["base_fc"]
             m["tax_fc"] += b["tax_fc"]
             m["invoices"] |= b["invoices"]
-    codes = {c.pk: c for c in TaxCode.objects.filter(
-        company=company, pk__in=[k for k in merged if k is not None])}
-    keys = sorted(merged, key=lambda k: (
-        codes[k].rate if k in codes else Decimal("0"),
-        codes[k].code if k in codes else ""))
+    codes = {c.pk: c for c in TaxCode.objects.filter(company=company, pk__in=[k for k in merged if k is not None])}
+    keys = sorted(
+        merged, key=lambda k: (codes[k].rate if k in codes else Decimal("0"), codes[k].code if k in codes else "")
+    )
     base_weights = [merged[k]["base_fc"] for k in keys]
     tax_weights = [merged[k]["tax_fc"] for k in keys]
     base_alloc = _allocate(taxable_base, base_weights)
@@ -144,17 +147,19 @@ def _code_breakdown(company, period_start, period_end, invoice_model,
     rows = []
     for i, key in enumerate(keys):
         code = codes.get(key)
-        rows.append({
-            "tax_code_id": key,
-            "code": code.code if code else None,
-            "name": code.name if code else "بدون كود ضريبي",
-            "category": code.category if code else None,
-            "rate": str(code.rate) if code else None,
-            "is_recoverable": code.is_recoverable if code else None,
-            "base": str(base_alloc[i]),
-            "tax": str(tax_alloc[i]),
-            "invoices": len(merged[key]["invoices"]),
-        })
+        rows.append(
+            {
+                "tax_code_id": key,
+                "code": code.code if code else None,
+                "name": code.name if code else "بدون كود ضريبي",
+                "category": code.category if code else None,
+                "rate": str(code.rate) if code else None,
+                "is_recoverable": code.is_recoverable if code else None,
+                "base": str(base_alloc[i]),
+                "tax": str(tax_alloc[i]),
+                "invoices": len(merged[key]["invoices"]),
+            }
+        )
     return {
         "rows": rows,
         "total_base": str(_to_cents(taxable_base)),
@@ -174,39 +179,37 @@ def vat_by_code(company: Company, period_start, period_end) -> dict:
     from retail.models import SalesInvoice, SalesReturn
 
     output = _code_breakdown(
-        company, period_start, period_end, SalesInvoice, "lines",
-        "invoice_date", "discount_total", "discount_total_fc")
-    input_ = _code_breakdown(
-        company, period_start, period_end, PurchaseInvoice, "lines",
-        "invoice_date", None)
-    sales_ret = _posted_tax_totals(
-        SalesReturn, company, period_start, period_end, "return_date")
-    purch_ret = _posted_tax_totals(
-        PurchaseReturn, company, period_start, period_end, "return_date")
+        company, period_start, period_end, SalesInvoice, "lines", "invoice_date", "discount_total", "discount_total_fc"
+    )
+    input_ = _code_breakdown(company, period_start, period_end, PurchaseInvoice, "lines", "invoice_date", None)
+    sales_ret = _posted_tax_totals(SalesReturn, company, period_start, period_end, "return_date")
+    purch_ret = _posted_tax_totals(PurchaseReturn, company, period_start, period_end, "return_date")
     output_tax = Decimal(output["total_tax"]) - sales_ret["tax"]
     input_tax = Decimal(input_["total_tax"]) - purch_ret["tax"]
     return {
-        "output": {**output,
-                   "returns_base": str(_to_cents(sales_ret["subtotal"])),
-                   "returns_tax": str(_to_cents(sales_ret["tax"])),
-                   "net_tax": str(_to_cents(output_tax))},
-        "input": {**input_,
-                  "returns_base": str(_to_cents(purch_ret["subtotal"])),
-                  "returns_tax": str(_to_cents(purch_ret["tax"])),
-                  "net_tax": str(_to_cents(input_tax))},
+        "output": {
+            **output,
+            "returns_base": str(_to_cents(sales_ret["subtotal"])),
+            "returns_tax": str(_to_cents(sales_ret["tax"])),
+            "net_tax": str(_to_cents(output_tax)),
+        },
+        "input": {
+            **input_,
+            "returns_base": str(_to_cents(purch_ret["subtotal"])),
+            "returns_tax": str(_to_cents(purch_ret["tax"])),
+            "net_tax": str(_to_cents(input_tax)),
+        },
         "net_payable": str(_to_cents(output_tax - input_tax)),
         "note_ar": "الأساس والضريبة لكل كود من النسبة المخزنة على بنود "
-                   "الفواتير المرحّلة؛ سطور بلا كود في صف «بدون كود "
-                   "ضريبي»؛ المرتجعات سطر تسوية (بنودها بلا كود).",
+        "الفواتير المرحّلة؛ سطور بلا كود في صف «بدون كود "
+        "ضريبي»؛ المرتجعات سطر تسوية (بنودها بلا كود).",
     }
 
 
 # ---------------------------------------------------------------- خصم المنبع
 def seed_wht_rates(company: Company):
     """بذر نسب خصم المنبع المصرية القياسية للشركة (مرة واحدة)."""
-    existing = set(
-        WithholdingTaxRate.objects.filter(company=company)
-        .values_list("name", flat=True))
+    existing = set(WithholdingTaxRate.objects.filter(company=company).values_list("name", flat=True))
     to_create = [
         WithholdingTaxRate(company=company, name=name, rate=rate)
         for name, rate in DEFAULT_WHT_RATES
@@ -220,8 +223,7 @@ def compute_wht(subtotal: Decimal, wht_rate: Decimal) -> Decimal:
     """مبلغ خصم المنبع = الصافي قبل الضريبة × النسبة (HALF_UP)."""
     if not wht_rate:
         return Decimal("0")
-    return _to_cents(
-        Decimal(subtotal) * Decimal(wht_rate) / Decimal("100"))
+    return _to_cents(Decimal(subtotal) * Decimal(wht_rate) / Decimal("100"))
 
 
 def withholding_tax_report(company: Company, date_from, date_to) -> dict:
@@ -235,8 +237,10 @@ def withholding_tax_report(company: Company, date_from, date_to) -> dict:
         total_wht = Decimal("0")
         for row in (
             PurchaseInvoice.objects.filter(
-                company=company, status=PurchaseInvoice.Status.POSTED,
-                invoice_date__gte=date_from, invoice_date__lte=date_to,
+                company=company,
+                status=PurchaseInvoice.Status.POSTED,
+                invoice_date__gte=date_from,
+                invoice_date__lte=date_to,
                 wht_amount__gt=0,
             )
             .values("supplier__id", "supplier__name")
@@ -251,13 +255,15 @@ def withholding_tax_report(company: Company, date_from, date_to) -> dict:
             wht = row["wht"] or Decimal("0")
             total_base += base
             total_wht += wht
-            rows.append({
-                "supplier_id": row["supplier__id"],
-                "supplier_name": row["supplier__name"],
-                "invoices": row["count"],
-                "base": str(_to_cents(base)),
-                "wht_amount": str(_to_cents(wht)),
-            })
+            rows.append(
+                {
+                    "supplier_id": row["supplier__id"],
+                    "supplier_name": row["supplier__name"],
+                    "invoices": row["count"],
+                    "base": str(_to_cents(base)),
+                    "wht_amount": str(_to_cents(wht)),
+                }
+            )
         return rows, total_base, total_wht
 
     def _per_customer():
@@ -266,8 +272,10 @@ def withholding_tax_report(company: Company, date_from, date_to) -> dict:
         total_wht = Decimal("0")
         for row in (
             SalesInvoice.objects.filter(
-                company=company, status=SalesInvoice.Status.POSTED,
-                invoice_date__gte=date_from, invoice_date__lte=date_to,
+                company=company,
+                status=SalesInvoice.Status.POSTED,
+                invoice_date__gte=date_from,
+                invoice_date__lte=date_to,
                 wht_amount__gt=0,
             )
             .values("customer__id", "customer__name")
@@ -282,13 +290,15 @@ def withholding_tax_report(company: Company, date_from, date_to) -> dict:
             wht = row["wht"] or Decimal("0")
             total_base += base
             total_wht += wht
-            rows.append({
-                "customer_id": row["customer__id"],
-                "customer_name": row["customer__name"],
-                "invoices": row["count"],
-                "base": str(_to_cents(base)),
-                "wht_amount": str(_to_cents(wht)),
-            })
+            rows.append(
+                {
+                    "customer_id": row["customer__id"],
+                    "customer_name": row["customer__name"],
+                    "invoices": row["count"],
+                    "base": str(_to_cents(base)),
+                    "wht_amount": str(_to_cents(wht)),
+                }
+            )
         return rows, total_base, total_wht
 
     sup_rows, sup_base, sup_wht = _per_supplier()
@@ -298,8 +308,8 @@ def withholding_tax_report(company: Company, date_from, date_to) -> dict:
         "date_from": str(date_from),
         "date_to": str(date_to),
         "note_ar": "خصم المنبع من الفواتير المرحّلة فقط؛ يُحسب على الصافي "
-                   "قبل الضريبة. المورّد: خصمناه من المستحق له. العميل: "
-                   "خصمه منا في فاتورة آجلة.",
+        "قبل الضريبة. المورّد: خصمناه من المستحق له. العميل: "
+        "خصمه منا في فاتورة آجلة.",
         "suppliers": sup_rows,
         "customers": cus_rows,
         "totals": {
@@ -343,7 +353,8 @@ def create_vat_return(company: Company, period_start, period_end, user=None) -> 
         raise ValueError("إقرار القيمة المضافة عن شهر كامل — ابدأ من أول الشهر.")
     preview = vat_preview(company, period_start, period_end)
     obj, created = VatReturn.objects.get_or_create(
-        company=company, period_key=preview["period_key"],
+        company=company,
+        period_key=preview["period_key"],
         defaults={
             "period_start": period_start,
             "period_end": period_end,
@@ -354,9 +365,7 @@ def create_vat_return(company: Company, period_start, period_end, user=None) -> 
         },
     )
     if not created:
-        raise ValueError(
-            f"يوجد إقرار بالفعل عن {preview['period_key']} "
-            f"(حالته: {obj.get_status_display()}).")
+        raise ValueError(f"يوجد إقرار بالفعل عن {preview['period_key']} (حالته: {obj.get_status_display()}).")
     return obj
 
 
@@ -364,12 +373,10 @@ def refresh_vat_return(vat_return: VatReturn) -> VatReturn:
     """إعادة ملء إقرار مسودة من الفواتير المرحّلة (مع الاحتفاظ بالتسوية)."""
     if vat_return.status != VatReturn.Status.DRAFT:
         raise ValueError("لا يمكن تحديث إقرار مقدَّم.")
-    preview = vat_preview(
-        vat_return.company, vat_return.period_start, vat_return.period_end)
+    preview = vat_preview(vat_return.company, vat_return.period_start, vat_return.period_end)
     vat_return.output_tax = Decimal(preview["output_tax"])
     vat_return.input_tax = Decimal(preview["input_tax"])
-    vat_return.net_payable = _to_cents(
-        vat_return.output_tax - vat_return.input_tax + vat_return.adjustment)
+    vat_return.net_payable = _to_cents(vat_return.output_tax - vat_return.input_tax + vat_return.adjustment)
     vat_return.save(update_fields=["output_tax", "input_tax", "net_payable"])
     return vat_return
 
@@ -384,21 +391,24 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
     from alerts.services import tax_due_periods
 
     periods = tax_due_periods(vat_return.company)["periods"]
-    period = next(
-        (p for p in periods if p["period_key"] == vat_return.period_key), None)
+    period = next((p for p in periods if p["period_key"] == vat_return.period_key), None)
     if period is None:
         # الفترة مقدَّمة في التقويم بالفعل أو خارج نطاقه (شركة جديدة
         # قبل إنشائها مثلًا): نسجّلها مباشرة من تواريخ الإقرار.
         due_date = vat_return.period_end + datetime.timedelta(days=15)
         record = TaxFilingRecord.objects.create(
-            company=vat_return.company, period_key=vat_return.period_key,
+            company=vat_return.company,
+            period_key=vat_return.period_key,
             period_start=vat_return.period_start,
             period_end=vat_return.period_end,
-            due_date=due_date, filed_by=user,
-            notes="إقرار قيمة مضافة")
+            due_date=due_date,
+            filed_by=user,
+            notes="إقرار قيمة مضافة",
+        )
     else:
         record, _ = TaxFilingRecord.objects.get_or_create(
-            company=vat_return.company, period_key=vat_return.period_key,
+            company=vat_return.company,
+            period_key=vat_return.period_key,
             defaults={
                 "period_start": period["period_start"],
                 "period_end": period["period_end"],
@@ -407,21 +417,25 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
                 "notes": "إقرار قيمة مضافة",
             },
         )
-    vat_return.net_payable = _to_cents(
-        vat_return.output_tax - vat_return.input_tax + vat_return.adjustment)
+    vat_return.net_payable = _to_cents(vat_return.output_tax - vat_return.input_tax + vat_return.adjustment)
     vat_return.status = VatReturn.Status.SUBMITTED
     vat_return.submitted_by = user
     vat_return.submitted_at = timezone.now()
     vat_return.filed_record = record
-    vat_return.save(update_fields=[
-        "net_payable", "status", "submitted_by", "submitted_at",
-        "filed_record"])
-    log_action(user=user, company=vat_return.company, action="submit",
-               resource_type="vat_return", object_id=vat_return.pk,
-               label=vat_return.period_key,
-               details={"net_payable": str(vat_return.net_payable),
-                        "adjustment": str(vat_return.adjustment),
-                        "reason": vat_return.adjustment_reason})
+    vat_return.save(update_fields=["net_payable", "status", "submitted_by", "submitted_at", "filed_record"])
+    log_action(
+        user=user,
+        company=vat_return.company,
+        action="submit",
+        resource_type="vat_return",
+        object_id=vat_return.pk,
+        label=vat_return.period_key,
+        details={
+            "net_payable": str(vat_return.net_payable),
+            "adjustment": str(vat_return.adjustment),
+            "reason": vat_return.adjustment_reason,
+        },
+    )
     return vat_return
 
 
@@ -440,17 +454,13 @@ def settle_vat_return(vat_return: VatReturn, *, treasury_account, user=None):
         raise ValueError("حساب الخزينة لا ينتمي إلى الشركة.")
     if net > 0:
         lines = [
-            {"account": get_account(vat_return.company, "2100"),
-             "debit": net, "credit": Decimal("0")},
-            {"account": treasury_account.account,
-             "debit": Decimal("0"), "credit": net},
+            {"account": get_account(vat_return.company, "2100"), "debit": net, "credit": Decimal("0")},
+            {"account": treasury_account.account, "debit": Decimal("0"), "credit": net},
         ]
     else:
         lines = [
-            {"account": treasury_account.account,
-             "debit": -net, "credit": Decimal("0")},
-            {"account": get_account(vat_return.company, "2100"),
-             "debit": Decimal("0"), "credit": -net},
+            {"account": treasury_account.account, "debit": -net, "credit": Decimal("0")},
+            {"account": get_account(vat_return.company, "2100"), "debit": Decimal("0"), "credit": -net},
         ]
     entry = post_journal(
         company=vat_return.company,
@@ -463,14 +473,18 @@ def settle_vat_return(vat_return: VatReturn, *, treasury_account, user=None):
     )
     # تحديث رصيد الخزينة النقدي كما في باقي حركات الخزينة:
     # دفعنا (net>0) فينقص الرصيد، واسترددنا (net<0) فيزيد.
-    locked = treasury_account.__class__.objects.select_for_update().get(
-        pk=treasury_account.pk)
+    locked = treasury_account.__class__.objects.select_for_update().get(pk=treasury_account.pk)
     locked.current_balance = treasury_account.current_balance - net
     locked.save(update_fields=["current_balance"])
     vat_return.settlement_entry = entry
     vat_return.save(update_fields=["settlement_entry"])
-    log_action(user=user, company=vat_return.company, action="post",
-               resource_type="vat_return", object_id=vat_return.pk,
-               label=vat_return.period_key,
-               details={"settlement": entry.number, "net": str(net)})
+    log_action(
+        user=user,
+        company=vat_return.company,
+        action="post",
+        resource_type="vat_return",
+        object_id=vat_return.pk,
+        label=vat_return.period_key,
+        details={"settlement": entry.number, "net": str(net)},
+    )
     return vat_return

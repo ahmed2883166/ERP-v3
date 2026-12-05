@@ -1,4 +1,5 @@
 """اختبارات التجزئة: ترحيل فاتورة + خصم مخزون + عكس + نقطة بيع."""
+
 import datetime
 from decimal import Decimal
 
@@ -24,8 +25,11 @@ def make_company():
     roles = seed_default_roles(company)
     branch = company.branches.filter(is_main=True).first()
     user = User.objects.create_user(
-        username="admin", password="pass1234",
-        role=User.Role.ADMIN, company=company, branch=branch,
+        username="admin",
+        password="pass1234",
+        role=User.Role.ADMIN,
+        company=company,
+        branch=branch,
     )
     assign_role(user, roles["admin"], company, branch)
     return company, branch, user
@@ -35,8 +39,11 @@ def make_approver(company, branch):
     """مستخدم ثانٍ بدور محاسب يملك retail:approve لاعتماد الفواتير."""
     roles = seed_default_roles(company)
     approver = User.objects.create_user(
-        username="approver", password="<redacted>",
-        role=User.Role.ACCOUNTANT, company=company, branch=branch,
+        username="approver",
+        password="<redacted>",
+        role=User.Role.ACCOUNTANT,
+        company=company,
+        branch=branch,
     )
     assign_role(approver, roles["accountant"], company, branch)
     return approver
@@ -44,12 +51,10 @@ def make_approver(company, branch):
 
 def submit_and_approve_invoice(client, invoice_id, approver):
     """إرسال فاتورة للاعتماد ثم اعتمادها بمستخدم ثانٍ (اعتماد الذات مرفوض)."""
-    resp = client.post(f"/api/retail/invoices/{invoice_id}/submit/",
-                       {}, format="json")
+    resp = client.post(f"/api/retail/invoices/{invoice_id}/submit/", {}, format="json")
     assert resp.status_code == 200, resp.content
     client.force_authenticate(user=approver)
-    resp = client.post(f"/api/retail/invoices/{invoice_id}/approve/",
-                       {}, format="json")
+    resp = client.post(f"/api/retail/invoices/{invoice_id}/approve/", {}, format="json")
     assert resp.status_code == 200, resp.content
     return resp
 
@@ -60,22 +65,26 @@ class RetailInvoiceTests(TestCase):
         self.approver = make_approver(self.company, self.branch)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.customer = create_customer_with_opening(
-            company=self.company, name="عميل اختبار", opening_balance=0
-        )
+        self.customer = create_customer_with_opening(company=self.company, name="عميل اختبار", opening_balance=0)
         self.cash = TreasuryAccount.objects.create(
-            company=self.company, name="الصندوق",
+            company=self.company,
+            name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
             account=get_account(self.company, "1000"),
         )
         self.product = Product.objects.create(
-            company=self.company, name="صنف أ", sku="A1",
-            purchase_price=Decimal("50"), sale_price=Decimal("100"),
+            company=self.company,
+            name="صنف أ",
+            sku="A1",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
         Stock.objects.create(
-            company=self.company, branch=self.branch,
-            product=self.product, quantity=Decimal("10"),
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("10"),
         )
         self.today = str(datetime.date.today())
 
@@ -98,8 +107,7 @@ class RetailInvoiceTests(TestCase):
         """اعتماد الفاتورة بمستخدم ثانٍ ثم ترحيلها بمنشئها."""
         submit_and_approve_invoice(self.client, invoice_id, self.approver)
         self.client.force_authenticate(user=self.user)
-        return self.client.post(
-            f"/api/retail/invoices/{invoice_id}/post/", {}, format="json")
+        return self.client.post(f"/api/retail/invoices/{invoice_id}/post/", {}, format="json")
 
     def test_create_draft_invoice(self):
         resp = self._create_invoice()
@@ -159,12 +167,16 @@ class RetailInvoiceTests(TestCase):
         self.assertEqual(invoice.journal_entry.status, JournalEntry.Status.REVERSED)
 
     def test_pos_sale(self):
-        resp = self.client.post("/api/retail/pos-sale/", {
-            "branch": self.branch.pk,
-            "payment_method": "CASH",
-            "treasury_account": self.cash.pk,
-            "items": [{"product": self.product.pk, "quantity": 3}],
-        }, format="json")
+        resp = self.client.post(
+            "/api/retail/pos-sale/",
+            {
+                "branch": self.branch.pk,
+                "payment_method": "CASH",
+                "treasury_account": self.cash.pk,
+                "items": [{"product": self.product.pk, "quantity": 3}],
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(resp.data["status"], "POSTED")
         self.assertEqual(Decimal(resp.data["total"]), Decimal("300"))

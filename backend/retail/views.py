@@ -10,32 +10,72 @@ from audit.serializers import AuditLogSerializer
 from audit.services import log_action
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.models import Branch
-from core.permissions import CompanyScopedMixin, company_from_request
+from core.permissions import BranchScopedMixin, CompanyScopedMixin, company_from_request
 from permissions.services import user_has_permission
 
 from .models import (
-    Category, CustomerReceipt, DeliveryNote, PosSession, Product,
-    ProductBatch, ProductSerial, SalesInvoice, SalesOrder, SalesQuotation,
-    SalesReturn, Stock, StockAdjustment, StockCountSession, StockCostLayer,
-    StockMovement, StockTransfer,
+    Category,
+    CustomerReceipt,
+    DeliveryNote,
+    PosSession,
+    Product,
+    ProductBatch,
+    ProductSerial,
+    SalesInvoice,
+    SalesOrder,
+    SalesQuotation,
+    SalesReturn,
+    Stock,
+    StockAdjustment,
+    StockCountSession,
+    StockCostLayer,
+    StockMovement,
+    StockTransfer,
 )
 from .serializers import (
-    CategorySerializer, CustomerReceiptSerializer, DeliveryNoteSerializer,
-    PosSessionSerializer, ProductBatchSerializer, ProductSerializer,
-    ProductSerialSerializer, SalesInvoiceSerializer, SalesOrderSerializer,
-    SalesQuotationSerializer, SalesReturnSerializer, StockAdjustmentSerializer,
-    StockCountSessionSerializer, StockCostLayerSerializer,
-    StockMovementSerializer, StockSerializer, StockTransferSerializer,
+    CategorySerializer,
+    CustomerReceiptSerializer,
+    DeliveryNoteSerializer,
+    PosSessionSerializer,
+    ProductBatchSerializer,
+    ProductSerializer,
+    ProductSerialSerializer,
+    SalesInvoiceSerializer,
+    SalesOrderSerializer,
+    SalesQuotationSerializer,
+    SalesReturnSerializer,
+    StockAdjustmentSerializer,
+    StockCountSessionSerializer,
+    StockCostLayerSerializer,
+    StockMovementSerializer,
+    StockSerializer,
+    StockTransferSerializer,
 )
 from .services import (
-    accept_quotation, approve_count_session, approve_sales_invoice,
-    cancel_count_session, cancel_delivery_note, close_pos_session,
-    convert_order_to_invoice, convert_quotation_to_order, count_session_variances,
-    post_delivery_note, post_sales_invoice, post_sales_return,
-    post_stock_adjustment, post_stock_transfer, pos_sale, reject_sales_invoice,
-    reverse_sales_invoice, reverse_sales_return, save_counted_quantities,
-    start_count_session, stock_movement_ledger, submit_count_session,
-    submit_sales_invoice, z_report,
+    accept_quotation,
+    approve_count_session,
+    approve_sales_invoice,
+    cancel_count_session,
+    cancel_delivery_note,
+    close_pos_session,
+    convert_order_to_invoice,
+    convert_quotation_to_order,
+    count_session_variances,
+    post_delivery_note,
+    post_sales_invoice,
+    post_sales_return,
+    post_stock_adjustment,
+    post_stock_transfer,
+    pos_sale,
+    reject_sales_invoice,
+    reverse_sales_invoice,
+    reverse_sales_return,
+    save_counted_quantities,
+    start_count_session,
+    stock_movement_ledger,
+    submit_count_session,
+    submit_sales_invoice,
+    z_report,
 )
 
 RETAIL_READ = ("retail", "view")
@@ -45,9 +85,11 @@ class CategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Category.objects.all()
     serializer_class = CategorySerializer
     permission_map = {
-        "list": RETAIL_READ, "retrieve": RETAIL_READ,
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
-        "update": ("retail", "edit"), "partial_update": ("retail", "edit"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
     }
 
@@ -58,9 +100,11 @@ class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     filter_backends = [SearchFilter]
     search_fields = ["name", "sku", "barcode"]
     permission_map = {
-        "list": RETAIL_READ, "retrieve": RETAIL_READ,
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
-        "update": ("retail", "edit"), "partial_update": ("retail", "edit"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
     }
 
@@ -72,29 +116,30 @@ class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return qs
 
 
-class StockViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class StockViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = Stock.objects.select_related("product", "branch", "warehouse").all()
     serializer_class = StockSerializer
     filter_backends = [SearchFilter]
     search_fields = ["product__name", "product__sku", "product__barcode"]
     permission_map = {
-        "list": RETAIL_READ, "retrieve": RETAIL_READ,
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
-        "update": ("retail", "edit"), "partial_update": ("retail", "edit"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
     }
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        # الفرع النشط (ترويسة/معامل/فرع المستخدم) يحل محل مرشح ?branch=
+        # القديم — نفس المعامل يقرأه المزيج، فلا ازدواج.
+        qs = self.apply_branch_filter(super().get_queryset())
         low = self.request.query_params.get("low_stock")
         if low == "1":
             qs = qs.filter(
                 product__reorder_level__gt=0,
                 quantity__lte=F("product__reorder_level"),
             )
-        branch = self.request.query_params.get("branch")
-        if branch:
-            qs = qs.filter(branch_id=branch)
         warehouse = self.request.query_params.get("warehouse")
         if warehouse:
             qs = qs.filter(warehouse_id=warehouse)
@@ -123,8 +168,7 @@ class StockCostLayerViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
 class StockMovementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     queryset = StockMovement.objects.select_related("product", "branch", "warehouse", "location").all()
     serializer_class = StockMovementSerializer
-    permission_map = {"list": RETAIL_READ, "retrieve": RETAIL_READ,
-                      "ledger": RETAIL_READ}
+    permission_map = {"list": RETAIL_READ, "retrieve": RETAIL_READ, "ledger": RETAIL_READ}
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -152,44 +196,45 @@ class StockMovementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         """سجل حركة مخزون لمنتج (مثل أودو): رصيد افتتاحي + كل حركة
         (داخل/خارج) + رصيد جارٍ. ?product=<id>&date_from=&date_to=
         &branch=&kind= — المنتج إلزامي."""
-        from .services import stock_movement_ledger
 
         product_id = request.query_params.get("product")
         if not product_id:
-            return Response({"detail": "حدّد المنتج."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "حدّد المنتج."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             product = Product.objects.get(pk=product_id, company=self.get_company())
         except Product.DoesNotExist:
-            return Response({"detail": "المنتج غير موجود."},
-                            status=status.HTTP_404_NOT_FOUND)
+            return Response({"detail": "المنتج غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         params = request.query_params
         branch_id = params.get("branch")
         branch = None
         if branch_id:
             from core.models import Branch
 
-            branch = Branch.objects.filter(
-                pk=branch_id, company=self.get_company()).first()
+            branch = Branch.objects.filter(pk=branch_id, company=self.get_company()).first()
         warehouse = None
         warehouse_id = params.get("warehouse")
         if warehouse_id:
             from warehouses.models import Warehouse
 
-            warehouse = Warehouse.objects.filter(
-                pk=warehouse_id, company=self.get_company()).first()
+            warehouse = Warehouse.objects.filter(pk=warehouse_id, company=self.get_company()).first()
         location = None
         location_id = params.get("location")
         if location_id:
             from warehouses.models import StorageLocation
 
-            location = StorageLocation.objects.filter(
-                pk=location_id, company=self.get_company()).first()
-        return Response(stock_movement_ledger(
-            self.get_company(), product,
-            date_from=params.get("date_from"), date_to=params.get("date_to"),
-            branch=branch, kind=params.get("kind"),
-            warehouse=warehouse, location=location))
+            location = StorageLocation.objects.filter(pk=location_id, company=self.get_company()).first()
+        return Response(
+            stock_movement_ledger(
+                self.get_company(),
+                product,
+                date_from=params.get("date_from"),
+                date_to=params.get("date_to"),
+                branch=branch,
+                kind=params.get("kind"),
+                warehouse=warehouse,
+                location=location,
+            )
+        )
 
 
 def _invoice_snapshot(invoice):
@@ -230,11 +275,13 @@ def _invoice_diff(old, new):
     changes = []
     for field, label in _HEADER_LABELS.items():
         if str(old.get(field)) != str(new.get(field)):
-            changes.append({
-                "field": label,
-                "old": "" if old.get(field) is None else str(old.get(field)),
-                "new": "" if new.get(field) is None else str(new.get(field)),
-            })
+            changes.append(
+                {
+                    "field": label,
+                    "old": "" if old.get(field) is None else str(old.get(field)),
+                    "new": "" if new.get(field) is None else str(new.get(field)),
+                }
+            )
     old_lines = {line["product"]: line for line in old["lines"]}
     new_lines = {line["product"]: line for line in new["lines"]}
     for product_id in sorted(set(old_lines) | set(new_lines)):
@@ -242,40 +289,54 @@ def _invoice_diff(old, new):
         after = new_lines.get(product_id)
         name = (after or before or {}).get("product_name", "")
         if before is None:
-            changes.append({
-                "field": f"بند «{name}»",
-                "old": "",
-                "new": f"كمية {after['quantity']} × سعر {after['unit_price']}",
-            })
+            changes.append(
+                {
+                    "field": f"بند «{name}»",
+                    "old": "",
+                    "new": f"كمية {after['quantity']} × سعر {after['unit_price']}",
+                }
+            )
         elif after is None:
-            changes.append({
-                "field": f"بند «{name}»",
-                "old": f"كمية {before['quantity']} × سعر {before['unit_price']}",
-                "new": "",
-            })
+            changes.append(
+                {
+                    "field": f"بند «{name}»",
+                    "old": f"كمية {before['quantity']} × سعر {before['unit_price']}",
+                    "new": "",
+                }
+            )
         else:
-            for attr, label in (("quantity", "الكمية"), ("unit_price", "السعر"),
-                                ("tax_rate", "الضريبة %"), ("discount_amount", "الخصم")):
+            for attr, label in (
+                ("quantity", "الكمية"),
+                ("unit_price", "السعر"),
+                ("tax_rate", "الضريبة %"),
+                ("discount_amount", "الخصم"),
+            ):
                 if before[attr] != after[attr]:
-                    changes.append({
-                        "field": f"بند «{name}» — {label}",
-                        "old": before[attr],
-                        "new": after[attr],
-                    })
+                    changes.append(
+                        {
+                            "field": f"بند «{name}» — {label}",
+                            "old": before[attr],
+                            "new": after[attr],
+                        }
+                    )
     return changes
 
 
-class SalesInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = SalesInvoice.objects.select_related(
-        "customer", "branch", "journal_entry"
-    ).prefetch_related("lines__product", "payments").all()
+class SalesInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    queryset = (
+        SalesInvoice.objects.select_related("customer", "branch", "journal_entry")
+        .prefetch_related("lines__product", "payments")
+        .all()
+    )
     serializer_class = SalesInvoiceSerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "customer__name", "notes"]
     permission_map = {
-        "list": RETAIL_READ, "retrieve": RETAIL_READ,
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
-        "update": ("retail", "edit"), "partial_update": ("retail", "edit"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
         "post": ("retail", "post"),
         "reverse": ("retail", "reverse"),
@@ -288,7 +349,7 @@ class SalesInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     }
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "invoice_date")
         customer = self.request.query_params.get("customer")
@@ -299,21 +360,31 @@ class SalesInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def perform_create(self, serializer):
         company = self.get_company()
         invoice = serializer.save(company=company, created_by=self.request.user)
-        log_action(user=self.request.user, company=company, action="create",
-                   resource_type="sales_invoice", object_id=invoice.pk,
-                   label=invoice.number, details={"total": str(invoice.total)})
+        log_action(
+            user=self.request.user,
+            company=company,
+            action="create",
+            resource_type="sales_invoice",
+            object_id=invoice.pk,
+            label=invoice.number,
+            details={"total": str(invoice.total)},
+        )
 
     def perform_update(self, serializer):
         old = _invoice_snapshot(self.get_object())
         invoice = serializer.save()
-        fresh = SalesInvoice.objects.prefetch_related(
-            "lines__product").get(pk=invoice.pk)
+        fresh = SalesInvoice.objects.prefetch_related("lines__product").get(pk=invoice.pk)
         changes = _invoice_diff(old, _invoice_snapshot(fresh))
         if changes:
-            log_action(user=self.request.user, company=invoice.company,
-                       action="update", resource_type="sales_invoice",
-                       object_id=invoice.pk, label=invoice.number,
-                       details={"changes": changes})
+            log_action(
+                user=self.request.user,
+                company=invoice.company,
+                action="update",
+                resource_type="sales_invoice",
+                object_id=invoice.pk,
+                label=invoice.number,
+                details={"changes": changes},
+            )
 
     @action(detail=True, methods=["post"])
     def submit(self, request, pk=None):
@@ -338,7 +409,8 @@ class SalesInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         invoice = self.get_object()
         try:
             reject_sales_invoice(
-                invoice, user=request.user,
+                invoice,
+                user=request.user,
                 reason=request.data.get("reason", ""),
             )
         except ValueError as exc:
@@ -348,19 +420,28 @@ class SalesInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @action(detail=False, methods=["get"], url_path="pending-approval")
     def pending_approval(self, request):
         """قائمة انتظار الاعتماد: فواتير بانتظار مدير يعتمدها."""
-        invoices = self.get_queryset().filter(
-            status=SalesInvoice.Status.PENDING_APPROVAL,
-        ).order_by("invoice_date", "pk")
+        invoices = (
+            self.get_queryset()
+            .filter(
+                status=SalesInvoice.Status.PENDING_APPROVAL,
+            )
+            .order_by("invoice_date", "pk")
+        )
         return Response(self.get_serializer(invoices, many=True).data)
 
     @action(detail=True, methods=["get"])
     def history(self, request, pk=None):
         """سجل حياة الفاتورة: أحداث التدقيق الخاصة بها بالترتيب الزمني."""
         invoice = self.get_object()
-        entries = AuditLog.objects.filter(
-            company=invoice.company, resource_type="sales_invoice",
-            object_id=invoice.pk,
-        ).select_related("user").order_by("created_at", "pk")
+        entries = (
+            AuditLog.objects.filter(
+                company=invoice.company,
+                resource_type="sales_invoice",
+                object_id=invoice.pk,
+            )
+            .select_related("user")
+            .order_by("created_at", "pk")
+        )
         return Response(AuditLogSerializer(entries, many=True).data)
 
     @action(detail=True, methods=["post"])
@@ -369,14 +450,12 @@ class SalesInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         # التجاوز الصريح لحد الائتمان: يحتاج إذن اعتماد المبيعات
         # (retail:approve) + إقرار واضح من المستخدم.
         allow_over_limit = bool(request.data.get("allow_over_limit"))
-        if allow_over_limit and not user_has_permission(
-                request.user, invoice.company, "retail", "approve"):
+        if allow_over_limit and not user_has_permission(request.user, invoice.company, "retail", "approve"):
             return Response(
-                {"detail": "تجاوز حد الائتمان يحتاج صلاحية اعتماد المبيعات."},
-                status=status.HTTP_403_FORBIDDEN)
+                {"detail": "تجاوز حد الائتمان يحتاج صلاحية اعتماد المبيعات."}, status=status.HTTP_403_FORBIDDEN
+            )
         try:
-            post_sales_invoice(invoice, created_by=request.user,
-                               allow_over_limit=allow_over_limit)
+            post_sales_invoice(invoice, created_by=request.user, allow_over_limit=allow_over_limit)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(invoice).data)
@@ -393,7 +472,6 @@ class SalesInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=["get"])
     def receipt(self, request, pk=None):
         """بيانات إيصال الطباعة: الفاتورة + البنود + الدفعات + الشركة."""
-        from core.models import Company as CompanyModel
 
         invoice = self.get_object()
         company = invoice.company
@@ -427,16 +505,12 @@ class PosSaleView(APIView):
         treasury_account = None
         if request.data.get("treasury_account"):
             try:
-                treasury_account = TreasuryAccount.objects.get(
-                    pk=request.data["treasury_account"], company=company
-                )
+                treasury_account = TreasuryAccount.objects.get(pk=request.data["treasury_account"], company=company)
             except TreasuryAccount.DoesNotExist:
                 return Response({"detail": "حساب الخزينة غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
         customer = None
         if request.data.get("customer"):
-            customer = Customer.objects.filter(
-                pk=request.data["customer"], company=company
-            ).first()
+            customer = Customer.objects.filter(pk=request.data["customer"], company=company).first()
         items = request.data.get("items") or []
         if not items:
             return Response({"detail": "لا توجد أصناف للبيع."}, status=status.HTTP_400_BAD_REQUEST)
@@ -460,14 +534,14 @@ class PosSaleView(APIView):
 
 
 class SalesQuotationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = SalesQuotation.objects.select_related(
-        "customer", "branch"
-    ).prefetch_related("lines__product").all()
+    queryset = SalesQuotation.objects.select_related("customer", "branch").prefetch_related("lines__product").all()
     serializer_class = SalesQuotationSerializer
     permission_map = {
-        "list": RETAIL_READ, "retrieve": RETAIL_READ,
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
-        "update": ("retail", "edit"), "partial_update": ("retail", "edit"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
         "send": ("retail", "edit"),
         "accept": ("retail", "approve"),
@@ -500,7 +574,8 @@ class SalesQuotationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def reject(self, request, pk=None):
         quotation = self.get_object()
         if quotation.status not in (
-            SalesQuotation.Status.DRAFT, SalesQuotation.Status.SENT,
+            SalesQuotation.Status.DRAFT,
+            SalesQuotation.Status.SENT,
         ):
             return Response(
                 {"detail": "لا يمكن رفض عرض بهذه الحالة."},
@@ -523,16 +598,18 @@ class SalesQuotationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 
 class SalesOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = SalesOrder.objects.select_related(
-        "customer", "branch", "quotation"
-    ).prefetch_related("lines__product").all()
+    queryset = (
+        SalesOrder.objects.select_related("customer", "branch", "quotation").prefetch_related("lines__product").all()
+    )
     serializer_class = SalesOrderSerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "customer__name"]
     permission_map = {
-        "list": RETAIL_READ, "retrieve": RETAIL_READ,
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
-        "update": ("retail", "edit"), "partial_update": ("retail", "edit"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
         "confirm": ("retail", "edit"),
         "cancel": ("retail", "edit"),
@@ -580,16 +657,20 @@ class SalesOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 
 class SalesReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = SalesReturn.objects.select_related(
-        "customer", "branch", "journal_entry"
-    ).prefetch_related("lines__product").all()
+    queryset = (
+        SalesReturn.objects.select_related("customer", "branch", "journal_entry")
+        .prefetch_related("lines__product")
+        .all()
+    )
     serializer_class = SalesReturnSerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "customer__name", "sales_invoice__number"]
     permission_map = {
-        "list": RETAIL_READ, "retrieve": RETAIL_READ,
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
-        "update": ("retail", "edit"), "partial_update": ("retail", "edit"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
         "post": ("retail", "post"),
         "reverse": ("retail", "reverse"),
@@ -621,15 +702,14 @@ class SalesReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 
 class CustomerReceiptViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = CustomerReceipt.objects.select_related(
-        "customer", "branch", "treasury_account"
-    ).all()
+    queryset = CustomerReceipt.objects.select_related("customer", "branch", "treasury_account").all()
     serializer_class = CustomerReceiptSerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "customer__name"]
     http_method_names = ["get", "post", "head", "options"]
     permission_map = {
-        "list": RETAIL_READ, "retrieve": RETAIL_READ,
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
     }
 
@@ -641,11 +721,15 @@ class CustomerReceiptViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def perform_create(self, serializer):
         company = self.get_company()
         receipt = serializer.save(company=company)
-        log_action(user=self.request.user, company=company,
-                   action="create", resource_type="customer_receipt",
-                   object_id=receipt.pk, label=receipt.number,
-                   details={"amount": str(receipt.amount),
-                            "customer": receipt.customer.name if receipt.customer_id else ""})
+        log_action(
+            user=self.request.user,
+            company=company,
+            action="create",
+            resource_type="customer_receipt",
+            object_id=receipt.pk,
+            label=receipt.number,
+            details={"amount": str(receipt.amount), "customer": receipt.customer.name if receipt.customer_id else ""},
+        )
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
@@ -653,22 +737,20 @@ class CustomerReceiptViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         try:
             self.perform_create(serializer)
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         headers = self.get_success_headers(serializer.data)
-        return Response(serializer.data, status=status.HTTP_201_CREATED,
-                        headers=headers)
+        return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
 
 
 class StockTransferViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = StockTransfer.objects.select_related(
-        "from_branch", "to_branch"
-    ).prefetch_related("lines__product").all()
+    queryset = StockTransfer.objects.select_related("from_branch", "to_branch").prefetch_related("lines__product").all()
     serializer_class = StockTransferSerializer
     permission_map = {
-        "list": RETAIL_READ, "retrieve": RETAIL_READ,
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
-        "update": ("retail", "edit"), "partial_update": ("retail", "edit"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
         "post": ("retail", "post"),
     }
@@ -684,29 +766,29 @@ class StockTransferViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             to_warehouse = None
             if request.data.get("from_warehouse"):
                 from_warehouse = Warehouse.objects.filter(
-                    pk=request.data.get("from_warehouse"),
-                    company=company).first()
+                    pk=request.data.get("from_warehouse"), company=company
+                ).first()
             if request.data.get("to_warehouse"):
-                to_warehouse = Warehouse.objects.filter(
-                    pk=request.data.get("to_warehouse"),
-                    company=company).first()
+                to_warehouse = Warehouse.objects.filter(pk=request.data.get("to_warehouse"), company=company).first()
             post_stock_transfer(
-                transfer, created_by=request.user,
-                from_warehouse=from_warehouse, to_warehouse=to_warehouse)
+                transfer, created_by=request.user, from_warehouse=from_warehouse, to_warehouse=to_warehouse
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(transfer).data)
 
 
 class StockAdjustmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = StockAdjustment.objects.select_related(
-        "branch", "journal_entry"
-    ).prefetch_related("lines__product").all()
+    queryset = (
+        StockAdjustment.objects.select_related("branch", "journal_entry").prefetch_related("lines__product").all()
+    )
     serializer_class = StockAdjustmentSerializer
     permission_map = {
-        "list": RETAIL_READ, "retrieve": RETAIL_READ,
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
-        "update": ("retail", "edit"), "partial_update": ("retail", "edit"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
         "post": ("retail", "post"),
     }
@@ -721,16 +803,10 @@ class StockAdjustmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             warehouse = None
             location = None
             if request.data.get("warehouse"):
-                warehouse = Warehouse.objects.filter(
-                    pk=request.data.get("warehouse"),
-                    company=company).first()
+                warehouse = Warehouse.objects.filter(pk=request.data.get("warehouse"), company=company).first()
             if request.data.get("location"):
-                location = StorageLocation.objects.filter(
-                    pk=request.data.get("location"),
-                    company=company).first()
-            post_stock_adjustment(
-                adjustment, created_by=request.user,
-                warehouse=warehouse, location=location)
+                location = StorageLocation.objects.filter(pk=request.data.get("location"), company=company).first()
+            post_stock_adjustment(adjustment, created_by=request.user, warehouse=warehouse, location=location)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(adjustment).data)
@@ -741,7 +817,8 @@ class PosSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     serializer_class = PosSessionSerializer
     http_method_names = ["get", "post", "head", "options"]
     permission_map = {
-        "list": RETAIL_READ, "retrieve": RETAIL_READ,
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
         "close": ("retail", "post"),
     }
@@ -749,7 +826,8 @@ class PosSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def perform_create(self, serializer):
         company = self.get_company()
         if PosSession.objects.filter(
-            company=company, branch_id=serializer.validated_data["branch"].pk,
+            company=company,
+            branch_id=serializer.validated_data["branch"].pk,
             status=PosSession.Status.OPEN,
         ).exists():
             from rest_framework.exceptions import ValidationError
@@ -806,6 +884,7 @@ class ZReportView(APIView):
 # الحزمة (ب): تشغيلات/سيريالات، أذونات تسليم، جرد فعلي
 # ---------------------------------------------------------------------------
 
+
 class ProductBatchViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     queryset = ProductBatch.objects.select_related("product", "branch").all()
     serializer_class = ProductBatchSerializer
@@ -824,9 +903,10 @@ class ProductBatchViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
             import datetime
 
             qs = qs.filter(
-                quantity__gt=0, expiry_date__isnull=False,
-                expiry_date__lte=datetime.date.today()
-                + datetime.timedelta(days=30))
+                quantity__gt=0,
+                expiry_date__isnull=False,
+                expiry_date__lte=datetime.date.today() + datetime.timedelta(days=30),
+            )
         return qs.order_by("expiry_date", "id")
 
 
@@ -853,13 +933,14 @@ class ProductSerialViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
 
 
 class DeliveryNoteViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = DeliveryNote.objects.select_related(
-        "sales_order", "branch").prefetch_related("lines__product").all()
+    queryset = DeliveryNote.objects.select_related("sales_order", "branch").prefetch_related("lines__product").all()
     serializer_class = DeliveryNoteSerializer
     permission_map = {
-        "list": RETAIL_READ, "retrieve": RETAIL_READ,
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
-        "update": ("retail", "edit"), "partial_update": ("retail", "edit"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
         "post": ("retail", "post"),
         "cancel": ("retail", "edit"),
@@ -883,8 +964,7 @@ class DeliveryNoteViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         try:
             post_delivery_note(note, created_by=request.user)
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(note).data)
 
     @action(detail=True, methods=["post"])
@@ -893,19 +973,21 @@ class DeliveryNoteViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         try:
             cancel_delivery_note(note, created_by=request.user)
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(note).data)
 
 
 class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = StockCountSession.objects.select_related(
-        "branch").prefetch_related("lines__product", "lines__batch").all()
+    queryset = (
+        StockCountSession.objects.select_related("branch").prefetch_related("lines__product", "lines__batch").all()
+    )
     serializer_class = StockCountSessionSerializer
     permission_map = {
-        "list": RETAIL_READ, "retrieve": RETAIL_READ,
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
-        "update": ("retail", "edit"), "partial_update": ("retail", "edit"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
         "start": ("retail", "post"),
         "submit_count": ("retail", "edit"),
@@ -932,8 +1014,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         try:
             start_count_session(session)
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(session).data)
 
     @action(detail=True, methods=["post"], url_path="submit-count")
@@ -946,8 +1027,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             save_counted_quantities(session, counts=counts)
             submit_count_session(session)
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(session).data)
 
     @action(detail=True, methods=["get"])
@@ -961,14 +1041,15 @@ class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         try:
             approve_count_session(session, created_by=request.user)
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         session.refresh_from_db()
-        return Response({
-            "session": self.get_serializer(session).data,
-            "adjustment_id": session.adjustment_id,
-            "adjustment_number": session.adjustment.number if session.adjustment_id else None,
-        })
+        return Response(
+            {
+                "session": self.get_serializer(session).data,
+                "adjustment_id": session.adjustment_id,
+                "adjustment_number": session.adjustment.number if session.adjustment_id else None,
+            }
+        )
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
@@ -976,6 +1057,5 @@ class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         try:
             cancel_count_session(session)
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(session).data)

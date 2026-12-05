@@ -5,7 +5,6 @@ import django.db.models.deletion
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ("retail", "0003_alter_stockmovement_kind"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
@@ -38,10 +37,12 @@ class Migration(migrations.Migration):
             model_name="salesinvoice",
             name="approved_by",
             field=models.ForeignKey(
-                blank=True, null=True,
+                blank=True,
+                null=True,
                 on_delete=django.db.models.deletion.SET_NULL,
                 related_name="approved_sales_invoices",
-                to=settings.AUTH_USER_MODEL, verbose_name="اعتمدها",
+                to=settings.AUTH_USER_MODEL,
+                verbose_name="اعتمدها",
             ),
         ),
         migrations.AddField(

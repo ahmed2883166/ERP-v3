@@ -3,6 +3,7 @@
 قاعدة: كل رقم مصدره قيد فعّال (مرحّل أو معكوس يلغيه قيد العكس،
 عبر trial_balance) أو مستند POSTED، فلا يمكن لتقرير أن يختلف عن الدفاتر.
 """
+
 import datetime
 from collections import defaultdict
 from decimal import Decimal
@@ -18,7 +19,10 @@ from partners.models import Customer, Supplier
 from purchasing.models import PurchaseInvoice, PurchaseReturn, SupplierPayment
 from retail.costing import stock_value
 from retail.models import (
-    CustomerReceipt, Product, SalesInvoice, SalesInvoiceLine, SalesReturn,
+    CustomerReceipt,
+    SalesInvoice,
+    SalesInvoiceLine,
+    SalesReturn,
     Stock,
 )
 
@@ -34,19 +38,31 @@ PROJECT_COST_CODES = {"6300"}
 STD_VARIANCE_CODES = {"5100"}
 STOCK_DIFF_CODES = {"5200"}
 OTHER_EXPENSE_CODES = {"6000", "6100", "6200", "6210", "6400", "6401"}
-ALL_EXPENSE_CODES = (
-    COGS_CODES | PROJECT_COST_CODES | STD_VARIANCE_CODES
-    | STOCK_DIFF_CODES | OTHER_EXPENSE_CODES
-)
+ALL_EXPENSE_CODES = COGS_CODES | PROJECT_COST_CODES | STD_VARIANCE_CODES | STOCK_DIFF_CODES | OTHER_EXPENSE_CODES
 ASSET_CODES = {
-    "1000", "1010", "1100", "1120", "1150", "1200", "1300", "1310",
-    "1400", "1410",
+    "1000",
+    "1010",
+    "1100",
+    "1120",
+    "1150",
+    "1200",
+    "1300",
+    "1310",
+    "1400",
+    "1410",
 }
 LIABILITY_CODES = {"2000", "2100", "2110", "2200", "2210", "2300"}
 EQUITY_CODES = {"3000", "3100"}
 # الأصول المتداولة (كل الأصول عدا صافي الأصول الثابتة 1400 + 1410).
 CURRENT_ASSET_CODES = {
-    "1000", "1010", "1100", "1120", "1150", "1200", "1300", "1310",
+    "1000",
+    "1010",
+    "1100",
+    "1120",
+    "1150",
+    "1200",
+    "1300",
+    "1310",
 }
 CASH_CODES = {"1000", "1010"}
 # تصنيف التدفقات النقدية حسب الحساب المقابل في القيد.
@@ -81,8 +97,7 @@ def income_statement(company, date_from, date_to) -> dict:
     stock_diff = _account_net(rows, STOCK_DIFF_CODES)
     other_expenses = _account_net(rows, OTHER_EXPENSE_CODES)
     gross_profit = revenue - cogs
-    net_income = (gross_profit - project_costs - std_variance
-                  - stock_diff - other_expenses)
+    net_income = gross_profit - project_costs - std_variance - stock_diff - other_expenses
     return {
         "company": company.id,
         "date_from": str(date_from),
@@ -130,9 +145,12 @@ def ar_aging(company, as_of_date) -> dict:
     """
     invoices = list(
         SalesInvoice.objects.filter(
-            company=company, status=SalesInvoice.Status.POSTED,
+            company=company,
+            status=SalesInvoice.Status.POSTED,
             invoice_date__lte=as_of_date,
-        ).select_related("customer").order_by("invoice_date", "id")
+        )
+        .select_related("customer")
+        .order_by("invoice_date", "id")
     )
     balances = {inv.id: Decimal(inv.total) for inv in invoices}
 
@@ -156,21 +174,21 @@ def ar_aging(company, as_of_date) -> dict:
         return remaining
 
     returns = SalesReturn.objects.filter(
-        company=company, status=SalesReturn.Status.POSTED,
+        company=company,
+        status=SalesReturn.Status.POSTED,
         return_date__lte=as_of_date,
     ).order_by("return_date", "id")
     for ret in returns:
-        _allocate(ret.customer_id, ret.total,
-                  preferred_invoice_id=ret.sales_invoice_id)
+        _allocate(ret.customer_id, ret.total, preferred_invoice_id=ret.sales_invoice_id)
 
     receipts = CustomerReceipt.objects.filter(
-        company=company, receipt_date__lte=as_of_date,
+        company=company,
+        receipt_date__lte=as_of_date,
     ).order_by("receipt_date", "id")
     for rcpt in receipts:
         _allocate(rcpt.customer_id, rcpt.amount)
 
-    buckets = {"current": Decimal("0"), "31_60": Decimal("0"),
-               "61_90": Decimal("0"), "over_90": Decimal("0")}
+    buckets = {"current": Decimal("0"), "31_60": Decimal("0"), "61_90": Decimal("0"), "over_90": Decimal("0")}
     per_customer = {}
     for inv in invoices:
         bal = balances[inv.id]
@@ -186,29 +204,38 @@ def ar_aging(company, as_of_date) -> dict:
         else:
             bucket = "over_90"
         buckets[bucket] += bal
-        entry = per_customer.setdefault(inv.customer_id, {
-            "customer_id": inv.customer_id,
-            "customer_name": inv.customer.name,
-            "current": Decimal("0"), "31_60": Decimal("0"),
-            "61_90": Decimal("0"), "over_90": Decimal("0"),
-            "total": Decimal("0"),
-        })
+        entry = per_customer.setdefault(
+            inv.customer_id,
+            {
+                "customer_id": inv.customer_id,
+                "customer_name": inv.customer.name,
+                "current": Decimal("0"),
+                "31_60": Decimal("0"),
+                "61_90": Decimal("0"),
+                "over_90": Decimal("0"),
+                "total": Decimal("0"),
+            },
+        )
         entry[bucket] += bal
         entry["total"] += bal
 
     # الرصيد الافتتاحي للعملاء — في شريحة 90+ يومًا.
-    from partners.models import Customer
 
     for cust in Customer.objects.filter(company=company, opening_balance__gt=0):
         opening = Decimal(cust.opening_balance)
         buckets["over_90"] += opening
-        entry = per_customer.setdefault(cust.id, {
-            "customer_id": cust.id,
-            "customer_name": cust.name,
-            "current": Decimal("0"), "31_60": Decimal("0"),
-            "61_90": Decimal("0"), "over_90": Decimal("0"),
-            "total": Decimal("0"),
-        })
+        entry = per_customer.setdefault(
+            cust.id,
+            {
+                "customer_id": cust.id,
+                "customer_name": cust.name,
+                "current": Decimal("0"),
+                "31_60": Decimal("0"),
+                "61_90": Decimal("0"),
+                "over_90": Decimal("0"),
+                "total": Decimal("0"),
+            },
+        )
         entry["over_90"] += opening
         entry["total"] += opening
 
@@ -220,13 +247,17 @@ def ar_aging(company, as_of_date) -> dict:
         bal = balances[inv.id]
         if bal > 0 and inv.due_date and inv.due_date < as_of_date:
             overdue_total += bal
-            per_customer_overdue[inv.customer_id] = (
-                per_customer_overdue.get(inv.customer_id, Decimal("0")) + bal)
+            per_customer_overdue[inv.customer_id] = per_customer_overdue.get(inv.customer_id, Decimal("0")) + bal
     customers = [
-        {**c, "current": _money(c["current"]), "31_60": _money(c["31_60"]),
-         "61_90": _money(c["61_90"]), "over_90": _money(c["over_90"]),
-         "total": _money(c["total"]),
-         "overdue": _money(per_customer_overdue.get(c["customer_id"], Decimal("0")))}
+        {
+            **c,
+            "current": _money(c["current"]),
+            "31_60": _money(c["31_60"]),
+            "61_90": _money(c["61_90"]),
+            "over_90": _money(c["over_90"]),
+            "total": _money(c["total"]),
+            "overdue": _money(per_customer_overdue.get(c["customer_id"], Decimal("0"))),
+        }
         for c in sorted(per_customer.values(), key=lambda x: -x["total"])
     ]
     return {
@@ -248,9 +279,12 @@ def ap_aging(company, as_of_date) -> dict:
     """
     invoices = list(
         PurchaseInvoice.objects.filter(
-            company=company, status=PurchaseInvoice.Status.POSTED,
+            company=company,
+            status=PurchaseInvoice.Status.POSTED,
             invoice_date__lte=as_of_date,
-        ).select_related("supplier").order_by("invoice_date", "id")
+        )
+        .select_related("supplier")
+        .order_by("invoice_date", "id")
     )
     balances = {inv.id: Decimal(inv.total) for inv in invoices}
 
@@ -274,20 +308,20 @@ def ap_aging(company, as_of_date) -> dict:
         return remaining
 
     returns = PurchaseReturn.objects.filter(
-        company=company, status=PurchaseReturn.Status.POSTED,
+        company=company,
+        status=PurchaseReturn.Status.POSTED,
         return_date__lte=as_of_date,
     ).order_by("return_date", "id")
     for ret in returns:
-        _allocate(ret.supplier_id, ret.total,
-                  preferred_invoice_id=ret.purchase_invoice_id)
+        _allocate(ret.supplier_id, ret.total, preferred_invoice_id=ret.purchase_invoice_id)
 
     # المدفوعات تستهلك الرصيد الافتتاحي أولًا، ثم الفواتير FIFO.
     opening_remaining = {}
-    for sup in Supplier.objects.filter(
-            company=company, opening_balance__gt=0):
+    for sup in Supplier.objects.filter(company=company, opening_balance__gt=0):
         opening_remaining[sup.id] = Decimal(sup.opening_balance)
     payments = SupplierPayment.objects.filter(
-        company=company, payment_date__lte=as_of_date,
+        company=company,
+        payment_date__lte=as_of_date,
     ).order_by("payment_date", "id")
     for pay in payments:
         remaining = Decimal(pay.amount)
@@ -298,8 +332,7 @@ def ap_aging(company, as_of_date) -> dict:
         if remaining > 0:
             _allocate(pay.supplier_id, remaining)
 
-    buckets = {"current": Decimal("0"), "31_60": Decimal("0"),
-               "61_90": Decimal("0"), "over_90": Decimal("0")}
+    buckets = {"current": Decimal("0"), "31_60": Decimal("0"), "61_90": Decimal("0"), "over_90": Decimal("0")}
     per_supplier = {}
     for inv in invoices:
         bal = balances[inv.id]
@@ -315,13 +348,18 @@ def ap_aging(company, as_of_date) -> dict:
         else:
             bucket = "over_90"
         buckets[bucket] += bal
-        entry = per_supplier.setdefault(inv.supplier_id, {
-            "supplier_id": inv.supplier_id,
-            "supplier_name": inv.supplier.name,
-            "current": Decimal("0"), "31_60": Decimal("0"),
-            "61_90": Decimal("0"), "over_90": Decimal("0"),
-            "total": Decimal("0"),
-        })
+        entry = per_supplier.setdefault(
+            inv.supplier_id,
+            {
+                "supplier_id": inv.supplier_id,
+                "supplier_name": inv.supplier.name,
+                "current": Decimal("0"),
+                "31_60": Decimal("0"),
+                "61_90": Decimal("0"),
+                "over_90": Decimal("0"),
+                "total": Decimal("0"),
+            },
+        )
         entry[bucket] += bal
         entry["total"] += bal
 
@@ -331,13 +369,18 @@ def ap_aging(company, as_of_date) -> dict:
             continue
         buckets["over_90"] += opening
         supplier = Supplier.objects.filter(pk=sup_id).first()
-        entry = per_supplier.setdefault(sup_id, {
-            "supplier_id": sup_id,
-            "supplier_name": supplier.name if supplier else "",
-            "current": Decimal("0"), "31_60": Decimal("0"),
-            "61_90": Decimal("0"), "over_90": Decimal("0"),
-            "total": Decimal("0"),
-        })
+        entry = per_supplier.setdefault(
+            sup_id,
+            {
+                "supplier_id": sup_id,
+                "supplier_name": supplier.name if supplier else "",
+                "current": Decimal("0"),
+                "31_60": Decimal("0"),
+                "61_90": Decimal("0"),
+                "over_90": Decimal("0"),
+                "total": Decimal("0"),
+            },
+        )
         entry["over_90"] += opening
         entry["total"] += opening
 
@@ -348,13 +391,17 @@ def ap_aging(company, as_of_date) -> dict:
         bal = balances[inv.id]
         if bal > 0 and inv.due_date and inv.due_date < as_of_date:
             overdue_total += bal
-            per_supplier_overdue[inv.supplier_id] = (
-                per_supplier_overdue.get(inv.supplier_id, Decimal("0")) + bal)
+            per_supplier_overdue[inv.supplier_id] = per_supplier_overdue.get(inv.supplier_id, Decimal("0")) + bal
     suppliers = [
-        {**s, "current": _money(s["current"]), "31_60": _money(s["31_60"]),
-         "61_90": _money(s["61_90"]), "over_90": _money(s["over_90"]),
-         "total": _money(s["total"]),
-         "overdue": _money(per_supplier_overdue.get(s["supplier_id"], Decimal("0")))}
+        {
+            **s,
+            "current": _money(s["current"]),
+            "31_60": _money(s["31_60"]),
+            "61_90": _money(s["61_90"]),
+            "over_90": _money(s["over_90"]),
+            "total": _money(s["total"]),
+            "overdue": _money(per_supplier_overdue.get(s["supplier_id"], Decimal("0"))),
+        }
         for s in sorted(per_supplier.values(), key=lambda x: -x["total"])
     ]
     return {
@@ -375,7 +422,8 @@ def sales_by_product(company, date_from, date_to) -> dict:
             invoice__status=SalesInvoice.Status.POSTED,
             invoice__invoice_date__gte=date_from,
             invoice__invoice_date__lte=date_to,
-        ).values("product__id", "product__name", "product__sku")
+        )
+        .values("product__id", "product__name", "product__sku")
         .annotate(
             quantity=Sum("quantity"),
             revenue=Sum("line_total"),
@@ -392,7 +440,8 @@ def sales_by_product(company, date_from, date_to) -> dict:
             sales_return__status=SalesReturn.Status.POSTED,
             sales_return__return_date__gte=date_from,
             sales_return__return_date__lte=date_to,
-        ).values("product__id")
+        )
+        .values("product__id")
         .annotate(
             quantity=Sum("quantity"),
             revenue=Sum("line_total"),
@@ -410,15 +459,17 @@ def sales_by_product(company, date_from, date_to) -> dict:
             revenue -= Decimal(ret["revenue"] or "0")
             cogs -= Decimal(ret["cogs"] or "0")
             quantity -= Decimal(ret["quantity"] or "0")
-        rows.append({
-            "product_id": row["product__id"],
-            "product_name": row["product__name"],
-            "sku": row["product__sku"],
-            "quantity": str(quantity),
-            "revenue": _money(revenue),
-            "cogs": _money(cogs),
-            "gross_profit": _money(revenue - cogs),
-        })
+        rows.append(
+            {
+                "product_id": row["product__id"],
+                "product_name": row["product__name"],
+                "sku": row["product__sku"],
+                "quantity": str(quantity),
+                "revenue": _money(revenue),
+                "cogs": _money(cogs),
+                "gross_profit": _money(revenue - cogs),
+            }
+        )
     rows.sort(key=lambda r: Decimal(r["revenue"]), reverse=True)
     total_revenue = sum((Decimal(r["revenue"]) for r in rows), Decimal("0"))
     return {
@@ -434,32 +485,40 @@ def sales_by_customer(company, date_from, date_to) -> dict:
     """المبيعات حسب العميل: فواتير مرحّلة − مرتجعات مرحّلة."""
     invoices = (
         SalesInvoice.objects.filter(
-            company=company, status=SalesInvoice.Status.POSTED,
-            invoice_date__gte=date_from, invoice_date__lte=date_to,
-        ).values("customer__id", "customer__name")
+            company=company,
+            status=SalesInvoice.Status.POSTED,
+            invoice_date__gte=date_from,
+            invoice_date__lte=date_to,
+        )
+        .values("customer__id", "customer__name")
         .annotate(total=Sum("total"), count=Count("id"))
         .order_by("-total")
     )
     returns = (
         SalesReturn.objects.filter(
-            company=company, status=SalesReturn.Status.POSTED,
-            return_date__gte=date_from, return_date__lte=date_to,
-        ).values("customer__id").annotate(total=Sum("total"))
+            company=company,
+            status=SalesReturn.Status.POSTED,
+            return_date__gte=date_from,
+            return_date__lte=date_to,
+        )
+        .values("customer__id")
+        .annotate(total=Sum("total"))
     )
-    returns_by_customer = {r["customer__id"]: Decimal(r["total"] or "0")
-                           for r in returns}
+    returns_by_customer = {r["customer__id"]: Decimal(r["total"] or "0") for r in returns}
     rows = []
     for row in invoices:
         inv_total = Decimal(row["total"] or "0")
         ret_total = returns_by_customer.get(row["customer__id"], Decimal("0"))
-        rows.append({
-            "customer_id": row["customer__id"],
-            "customer_name": row["customer__name"],
-            "invoices_count": row["count"],
-            "sales": _money(inv_total),
-            "returns": _money(ret_total),
-            "net_sales": _money(inv_total - ret_total),
-        })
+        rows.append(
+            {
+                "customer_id": row["customer__id"],
+                "customer_name": row["customer__name"],
+                "invoices_count": row["count"],
+                "sales": _money(inv_total),
+                "returns": _money(ret_total),
+                "net_sales": _money(inv_total - ret_total),
+            }
+        )
     total_net = sum((Decimal(r["net_sales"]) for r in rows), Decimal("0"))
     return {
         "company": company.id,
@@ -473,8 +532,10 @@ def sales_by_customer(company, date_from, date_to) -> dict:
 def sales_by_period(company, date_from, date_to, group="month") -> dict:
     """المبيعات حسب الفترة (يوم/شهر) من الفواتير المرحّلة."""
     invoices = SalesInvoice.objects.filter(
-        company=company, status=SalesInvoice.Status.POSTED,
-        invoice_date__gte=date_from, invoice_date__lte=date_to,
+        company=company,
+        status=SalesInvoice.Status.POSTED,
+        invoice_date__gte=date_from,
+        invoice_date__lte=date_to,
     ).order_by("invoice_date")
     buckets = {}
     for inv in invoices:
@@ -482,14 +543,10 @@ def sales_by_period(company, date_from, date_to, group="month") -> dict:
             key = inv.invoice_date.isoformat()
         else:
             key = inv.invoice_date.strftime("%Y-%m")
-        entry = buckets.setdefault(key, {"period": key, "count": 0,
-                                         "total": Decimal("0")})
+        entry = buckets.setdefault(key, {"period": key, "count": 0, "total": Decimal("0")})
         entry["count"] += 1
         entry["total"] += Decimal(inv.total)
-    rows = [
-        {"period": k, "count": v["count"], "total": _money(v["total"])}
-        for k, v in sorted(buckets.items())
-    ]
+    rows = [{"period": k, "count": v["count"], "total": _money(v["total"])} for k, v in sorted(buckets.items())]
     total = sum((Decimal(r["total"]) for r in rows), Decimal("0"))
     return {
         "company": company.id,
@@ -503,33 +560,29 @@ def sales_by_period(company, date_from, date_to, group="month") -> dict:
 
 def stock_report(company, branch_id=None) -> dict:
     """تقرير المخزون: الكمية + قيمة التكلفة (بطريقة التكلفة المختارة لكل منتج)."""
-    stocks = Stock.objects.filter(company=company).select_related(
-        "product", "branch")
+    stocks = Stock.objects.filter(company=company).select_related("product", "branch")
     if branch_id:
         stocks = stocks.filter(branch_id=branch_id)
     rows = []
     total_value = Decimal("0")
     for stock in stocks:
-        value = stock_value(company, stock.branch, stock.product,
-                            warehouse=stock.warehouse)
+        value = stock_value(company, stock.branch, stock.product, warehouse=stock.warehouse)
         total_value += value
-        unit_cost = (value / stock.quantity).quantize(Decimal("0.0001")) \
-            if stock.quantity else Decimal("0")
-        rows.append({
-            "product_id": stock.product_id,
-            "product_name": stock.product.name,
-            "sku": stock.product.sku,
-            "branch_id": stock.branch_id,
-            "branch_name": stock.branch.name,
-            "quantity": str(stock.quantity),
-            "unit_cost": str(unit_cost),
-            "value": _money(value),
-            "reorder_level": str(stock.product.reorder_level),
-            "low_stock": bool(
-                stock.product.reorder_level > 0
-                and stock.quantity <= stock.product.reorder_level
-            ),
-        })
+        unit_cost = (value / stock.quantity).quantize(Decimal("0.0001")) if stock.quantity else Decimal("0")
+        rows.append(
+            {
+                "product_id": stock.product_id,
+                "product_name": stock.product.name,
+                "sku": stock.product.sku,
+                "branch_id": stock.branch_id,
+                "branch_name": stock.branch.name,
+                "quantity": str(stock.quantity),
+                "unit_cost": str(unit_cost),
+                "value": _money(value),
+                "reorder_level": str(stock.product.reorder_level),
+                "low_stock": bool(stock.product.reorder_level > 0 and stock.quantity <= stock.product.reorder_level),
+            }
+        )
     return {
         "company": company.id,
         "branch_id": branch_id,
@@ -598,9 +651,16 @@ def income_statement_comparison(company, date_from, date_to, compare_year):
     prior_to = _replace_year(date_to, compare_year)
     current = income_statement(company, date_from, date_to)
     prior = income_statement(company, prior_from, prior_to)
-    keys = ("revenue", "cogs", "gross_profit", "project_costs",
-            "standard_cost_variance", "stock_difference", "other_expenses",
-            "net_income")
+    keys = (
+        "revenue",
+        "cogs",
+        "gross_profit",
+        "project_costs",
+        "standard_cost_variance",
+        "stock_difference",
+        "other_expenses",
+        "net_income",
+    )
     return {
         "company": company.id,
         "date_from": str(date_from),
@@ -619,8 +679,7 @@ def balance_sheet_comparison(company, as_of_date, compare_year):
     prior_as_of = _replace_year(as_of_date, compare_year)
     current = balance_sheet(company, as_of_date)
     prior = balance_sheet(company, prior_as_of)
-    keys = ("assets", "liabilities", "equity", "net_income", "total_equity",
-            "difference")
+    keys = ("assets", "liabilities", "equity", "net_income", "total_equity", "difference")
     return {
         "company": company.id,
         "as_of": str(as_of_date),
@@ -647,33 +706,37 @@ def trial_balance_comparison(company, date_from, date_to, compare_year):
         pd = Decimal(p["debit"]) if p else ZERO
         pc = Decimal(p["credit"]) if p else ZERO
         pb = Decimal(p["balance"]) if p else ZERO
-        rows.append({
-            "account": r["account"],
-            "code": r["code"],
-            "kind": r["kind"],
-            "debit": _money(r["debit"]),
-            "credit": _money(r["credit"]),
-            "balance": _money(r["balance"]),
-            "prior_debit": _money(pd),
-            "prior_credit": _money(pc),
-            "prior_balance": _money(pb),
-            "variance": _money(Decimal(r["balance"]) - pb),
-        })
+        rows.append(
+            {
+                "account": r["account"],
+                "code": r["code"],
+                "kind": r["kind"],
+                "debit": _money(r["debit"]),
+                "credit": _money(r["credit"]),
+                "balance": _money(r["balance"]),
+                "prior_debit": _money(pd),
+                "prior_credit": _money(pc),
+                "prior_balance": _money(pb),
+                "variance": _money(Decimal(r["balance"]) - pb),
+            }
+        )
     for code, p in pri_by_code.items():
         if code in seen:
             continue
-        rows.append({
-            "account": p["account"],
-            "code": code,
-            "kind": p["kind"],
-            "debit": _money(0),
-            "credit": _money(0),
-            "balance": _money(0),
-            "prior_debit": _money(p["debit"]),
-            "prior_credit": _money(p["credit"]),
-            "prior_balance": _money(p["balance"]),
-            "variance": _money(-Decimal(p["balance"])),
-        })
+        rows.append(
+            {
+                "account": p["account"],
+                "code": code,
+                "kind": p["kind"],
+                "debit": _money(0),
+                "credit": _money(0),
+                "balance": _money(0),
+                "prior_debit": _money(p["debit"]),
+                "prior_credit": _money(p["credit"]),
+                "prior_balance": _money(p["balance"]),
+                "variance": _money(-Decimal(p["balance"])),
+            }
+        )
     rows.sort(key=lambda r: r["code"])
     return {
         "company": company.id,
@@ -724,10 +787,7 @@ def cash_flow(company, date_from, date_to):
     for cp in counterparts:
         cp_by_entry[cp["entry_id"]].add(cp["account__code"])
 
-    sections = {
-        key: {"inflows": ZERO, "outflows": ZERO}
-        for key in ("operating", "investing", "financing")
-    }
+    sections = {key: {"inflows": ZERO, "outflows": ZERO} for key in ("operating", "investing", "financing")}
     for entry_id, lines in by_entry.items():
         cps = cp_by_entry.get(entry_id, set())
         if not cps:
@@ -779,13 +839,9 @@ def cash_flow_comparison(company, date_from, date_to, compare_year):
     current = cash_flow(company, date_from, date_to)
     prior = cash_flow(company, prior_from, prior_to)
     keys = ("operating", "investing", "financing")
-    comparison = {
-        key: _cmp(current[key]["net"], prior[key]["net"]) for key in keys
-    }
-    comparison["net_cash_flow"] = _cmp(
-        current["net_cash_flow"], prior["net_cash_flow"])
-    comparison["closing_cash"] = _cmp(
-        current["closing_cash"], prior["closing_cash"])
+    comparison = {key: _cmp(current[key]["net"], prior[key]["net"]) for key in keys}
+    comparison["net_cash_flow"] = _cmp(current["net_cash_flow"], prior["net_cash_flow"])
+    comparison["closing_cash"] = _cmp(current["closing_cash"], prior["closing_cash"])
     return {
         "company": company.id,
         "date_from": str(date_from),
@@ -852,40 +908,83 @@ def financial_ratios(company, date_from, date_to, compare_year):
         return None if value is None else value * days
 
     specs = [
-        ("current_ratio", "النسبة الجارية", "سيولة",
-         "الأصول المتداولة ÷ الخصوم المتداولة",
-         lambda c: _div(c["current_assets"], c["current_liabilities"])),
-        ("quick_ratio", "النسبة السريعة", "سيولة",
-         "(الأصول المتداولة − المخزون) ÷ الخصوم المتداولة",
-         lambda c: _div(c["current_assets"] - c["inventory"],
-                        c["current_liabilities"])),
-        ("gross_margin", "هامش مجمل الربح", "ربحية",
-         "مجمل الربح ÷ الإيرادات",
-         lambda c: _div(c["gross_profit"], c["revenue"])),
-        ("net_margin", "هامش صافي الربح", "ربحية",
-         "صافي الربح ÷ الإيرادات",
-         lambda c: _div(c["net_income"], c["revenue"])),
-        ("roa", "العائد على الأصول", "ربحية",
-         "صافي الربح ÷ إجمالي الأصول (آخر الفترة)",
-         lambda c: _div(c["net_income"], c["total_assets"])),
-        ("roe", "العائد على حقوق الملكية", "ربحية",
-         "صافي الربح ÷ إجمالي حقوق الملكية (آخر الفترة)",
-         lambda c: _div(c["net_income"], c["total_equity"])),
-        ("debt_to_equity", "المديونية إلى حقوق الملكية", "مديونية",
-         "إجمالي الخصوم ÷ إجمالي حقوق الملكية",
-         lambda c: _div(c["total_liabilities"], c["total_equity"])),
-        ("debt_to_assets", "المديونية إلى الأصول", "مديونية",
-         "إجمالي الخصوم ÷ إجمالي الأصول",
-         lambda c: _div(c["total_liabilities"], c["total_assets"])),
-        ("receivables_days", "أيام التحصيل", "كفاءة",
-         "(العملاء ÷ الإيرادات) × أيام الفترة",
-         lambda c: _days_ratio(c["receivables"], c["revenue"])),
-        ("inventory_days", "أيام المخزون", "كفاءة",
-         "(المخزون ÷ تكلفة البضاعة) × أيام الفترة",
-         lambda c: _days_ratio(c["inventory"], c["cogs"])),
-        ("payables_days", "أيام السداد للموردين", "كفاءة",
-         "(الموردون ÷ تكلفة البضاعة) × أيام الفترة",
-         lambda c: _days_ratio(c["payables"], c["cogs"])),
+        (
+            "current_ratio",
+            "النسبة الجارية",
+            "سيولة",
+            "الأصول المتداولة ÷ الخصوم المتداولة",
+            lambda c: _div(c["current_assets"], c["current_liabilities"]),
+        ),
+        (
+            "quick_ratio",
+            "النسبة السريعة",
+            "سيولة",
+            "(الأصول المتداولة − المخزون) ÷ الخصوم المتداولة",
+            lambda c: _div(c["current_assets"] - c["inventory"], c["current_liabilities"]),
+        ),
+        (
+            "gross_margin",
+            "هامش مجمل الربح",
+            "ربحية",
+            "مجمل الربح ÷ الإيرادات",
+            lambda c: _div(c["gross_profit"], c["revenue"]),
+        ),
+        (
+            "net_margin",
+            "هامش صافي الربح",
+            "ربحية",
+            "صافي الربح ÷ الإيرادات",
+            lambda c: _div(c["net_income"], c["revenue"]),
+        ),
+        (
+            "roa",
+            "العائد على الأصول",
+            "ربحية",
+            "صافي الربح ÷ إجمالي الأصول (آخر الفترة)",
+            lambda c: _div(c["net_income"], c["total_assets"]),
+        ),
+        (
+            "roe",
+            "العائد على حقوق الملكية",
+            "ربحية",
+            "صافي الربح ÷ إجمالي حقوق الملكية (آخر الفترة)",
+            lambda c: _div(c["net_income"], c["total_equity"]),
+        ),
+        (
+            "debt_to_equity",
+            "المديونية إلى حقوق الملكية",
+            "مديونية",
+            "إجمالي الخصوم ÷ إجمالي حقوق الملكية",
+            lambda c: _div(c["total_liabilities"], c["total_equity"]),
+        ),
+        (
+            "debt_to_assets",
+            "المديونية إلى الأصول",
+            "مديونية",
+            "إجمالي الخصوم ÷ إجمالي الأصول",
+            lambda c: _div(c["total_liabilities"], c["total_assets"]),
+        ),
+        (
+            "receivables_days",
+            "أيام التحصيل",
+            "كفاءة",
+            "(العملاء ÷ الإيرادات) × أيام الفترة",
+            lambda c: _days_ratio(c["receivables"], c["revenue"]),
+        ),
+        (
+            "inventory_days",
+            "أيام المخزون",
+            "كفاءة",
+            "(المخزون ÷ تكلفة البضاعة) × أيام الفترة",
+            lambda c: _days_ratio(c["inventory"], c["cogs"]),
+        ),
+        (
+            "payables_days",
+            "أيام السداد للموردين",
+            "كفاءة",
+            "(الموردون ÷ تكلفة البضاعة) × أيام الفترة",
+            lambda c: _days_ratio(c["payables"], c["cogs"]),
+        ),
     ]
     ratios = []
     for key, label, category, formula, fn in specs:
@@ -894,15 +993,17 @@ def financial_ratios(company, date_from, date_to, compare_year):
         change = None
         if value is not None and prior_value is not None:
             change = str((value - prior_value).quantize(FOUR_PLACES))
-        ratios.append({
-            "key": key,
-            "label_ar": label,
-            "category_ar": category,
-            "formula_ar": formula,
-            "value": _ratio_str(value),
-            "prior_value": _ratio_str(prior_value),
-            "change": change,
-        })
+        ratios.append(
+            {
+                "key": key,
+                "label_ar": label,
+                "category_ar": category,
+                "formula_ar": formula,
+                "value": _ratio_str(value),
+                "prior_value": _ratio_str(prior_value),
+                "change": change,
+            }
+        )
     money = {k: _money(v) for k, v in cur.items()}
     prior_money = {k: _money(v) for k, v in pri.items()}
     return {
@@ -935,12 +1036,16 @@ TAX_FINAL_CYCLE_STATUSES = (
 
 def _tax_cycles(company, date_from, date_to):
     """دورات المرتبات المعتمدة المتداخلة مع الفترة — مرتبة زمنيًا."""
-    return PayrollCycle.objects.filter(
-        company=company,
-        status__in=TAX_FINAL_CYCLE_STATUSES,
-        period_start__lte=date_to,
-        period_end__gte=date_from,
-    ).order_by("period_start", "id").select_related("rule_set")
+    return (
+        PayrollCycle.objects.filter(
+            company=company,
+            status__in=TAX_FINAL_CYCLE_STATUSES,
+            period_start__lte=date_to,
+            period_end__gte=date_from,
+        )
+        .order_by("period_start", "id")
+        .select_related("rule_set")
+    )
 
 
 def _statutory_lines(result):
@@ -1024,8 +1129,10 @@ def payroll_tax(company, date_from, date_to) -> dict:
     cycles = list(_tax_cycles(company, date_from, date_to))
     rows = []
     totals = {
-        "gross": Decimal("0"), "taxable_base": Decimal("0"),
-        "tax": Decimal("0"), "net_pay": Decimal("0"),
+        "gross": Decimal("0"),
+        "taxable_base": Decimal("0"),
+        "tax": Decimal("0"),
+        "net_pay": Decimal("0"),
     }
     employees_seen = set()
     if pack["has_income_tax"]:
@@ -1044,18 +1151,20 @@ def payroll_tax(company, date_from, date_to) -> dict:
                 totals["net_pay"] += result.net_pay
                 if taxable is not None:
                     totals["taxable_base"] += taxable
-                rows.append({
-                    "employee_code": result.employee.code,
-                    "employee_name": result.employee.full_name_ar,
-                    "cycle_id": cycle.id,
-                    "period_start": str(cycle.period_start),
-                    "period_end": str(cycle.period_end),
-                    "tax_version": version,
-                    "gross": _money(result.earnings_total),
-                    "taxable_base": _money(taxable) if taxable is not None else None,
-                    "tax": _money(tax_amount),
-                    "net_pay": _money(result.net_pay),
-                })
+                rows.append(
+                    {
+                        "employee_code": result.employee.code,
+                        "employee_name": result.employee.full_name_ar,
+                        "cycle_id": cycle.id,
+                        "period_start": str(cycle.period_start),
+                        "period_end": str(cycle.period_end),
+                        "tax_version": version,
+                        "gross": _money(result.earnings_total),
+                        "taxable_base": _money(taxable) if taxable is not None else None,
+                        "tax": _money(tax_amount),
+                        "net_pay": _money(result.net_pay),
+                    }
+                )
     return {
         "company": company.id,
         "country": company.country,
@@ -1069,8 +1178,7 @@ def payroll_tax(company, date_from, date_to) -> dict:
             "الضريبة من سطور دورات المرتبات المعتمدة فقط؛ الدورات المسودة "
             "أو المحسوبة أو تحت المراجعة تُستبعد لأن أرقامها قد تتغير."
             if pack["has_income_tax"]
-            else "لا تُطبق ضريبة دخل على رواتب الموظفين في السعودية؛ "
-                 "انظر تقرير التأمينات الاجتماعية (GOSI)."
+            else "لا تُطبق ضريبة دخل على رواتب الموظفين في السعودية؛ انظر تقرير التأمينات الاجتماعية (GOSI)."
         ),
         "rows": rows,
         "totals": {
@@ -1110,39 +1218,31 @@ def social_insurance(company, date_from, date_to) -> dict:
                 if raw is not None:
                     raw_base = Decimal(str(raw))
                     break
-            capped = (
-                _capped_insurance_base(raw_base, cfg)
-                if raw_base is not None else None
-            )
-            employee_share = sum(
-                (l.amount for l in lines["employee_insurance"]), Decimal("0")
-            )
-            employer_share = sum(
-                (l.amount for l in lines["employer_insurance"]), Decimal("0")
-            )
+            capped = _capped_insurance_base(raw_base, cfg) if raw_base is not None else None
+            employee_share = sum((l.amount for l in lines["employee_insurance"]), Decimal("0"))
+            employer_share = sum((l.amount for l in lines["employer_insurance"]), Decimal("0"))
             employees_seen.add(result.employee_id)
             totals["employee_share"] += employee_share
             totals["employer_share"] += employer_share
-            rows.append({
-                "employee_code": employee.code,
-                "employee_name": employee.full_name_ar,
-                "is_saudi_national": employee.is_saudi_national,
-                "cycle_id": cycle.id,
-                "period_start": str(cycle.period_start),
-                "period_end": str(cycle.period_end),
-                "insurance_base": _money(capped) if capped is not None else None,
-                "insurance_wage": _money(raw_base) if raw_base is not None else None,
-                "min_base": _money(cfg["min_base"]),
-                "max_base": _money(cfg["max_base"]),
-                "employee_rate": str(cfg["employee_rate"]),
-                "employer_rate": str(cfg["employer_rate"]),
-                "employee_share": _money(employee_share),
-                "employer_share": _money(employer_share),
-            })
-    system = (
-        "التأمينات الاجتماعية"
-        if company.country == "EG" else "التأمينات الاجتماعية GOSI"
-    )
+            rows.append(
+                {
+                    "employee_code": employee.code,
+                    "employee_name": employee.full_name_ar,
+                    "is_saudi_national": employee.is_saudi_national,
+                    "cycle_id": cycle.id,
+                    "period_start": str(cycle.period_start),
+                    "period_end": str(cycle.period_end),
+                    "insurance_base": _money(capped) if capped is not None else None,
+                    "insurance_wage": _money(raw_base) if raw_base is not None else None,
+                    "min_base": _money(cfg["min_base"]),
+                    "max_base": _money(cfg["max_base"]),
+                    "employee_rate": str(cfg["employee_rate"]),
+                    "employer_rate": str(cfg["employer_rate"]),
+                    "employee_share": _money(employee_share),
+                    "employer_share": _money(employer_share),
+                }
+            )
+    system = "التأمينات الاجتماعية" if company.country == "EG" else "التأمينات الاجتماعية GOSI"
     return {
         "company": company.id,
         "country": company.country,
@@ -1151,14 +1251,12 @@ def social_insurance(company, date_from, date_to) -> dict:
         "date_to": str(date_to),
         "system_name_ar": system,
         "note_ar": "من سطور التأمينات المخزنة في دورات معتمدة فقط؛ "
-                   "الأجر الخاضع مقيد بالحدين الأدنى والأقصى من مجموعة قواعد الدورة.",
+        "الأجر الخاضع مقيد بالحدين الأدنى والأقصى من مجموعة قواعد الدورة.",
         "rows": rows,
         "totals": {
             "employee_share": _money(totals["employee_share"]),
             "employer_share": _money(totals["employer_share"]),
-            "total": _money(
-                totals["employee_share"] + totals["employer_share"]
-            ),
+            "total": _money(totals["employee_share"] + totals["employer_share"]),
             "employee_count": len(employees_seen),
             "cycle_count": len(cycles),
         },
@@ -1168,7 +1266,8 @@ def social_insurance(company, date_from, date_to) -> dict:
 def _posted_tax_totals(model, company, date_from, date_to, date_field):
     """مجموع الضريبة وقبلها لمستندات مرحّلة في فترة (حسب تاريخ المستند)."""
     agg = model.objects.filter(
-        company=company, status="POSTED",
+        company=company,
+        status="POSTED",
         **{f"{date_field}__gte": date_from, f"{date_field}__lte": date_to},
     ).aggregate(
         count=Count("id"),
@@ -1189,14 +1288,24 @@ def _sales_tax_monthly(company, date_from, date_to):
     months = {}
 
     def add(model, date_field, sign, key):
-        for row in model.objects.filter(
-            company=company, status="POSTED",
-            **{f"{date_field}__gte": date_from, f"{date_field}__lte": date_to},
-        ).values(date_field).annotate(tax=Sum("tax_total")).order_by(date_field):
+        for row in (
+            model.objects.filter(
+                company=company,
+                status="POSTED",
+                **{f"{date_field}__gte": date_from, f"{date_field}__lte": date_to},
+            )
+            .values(date_field)
+            .annotate(tax=Sum("tax_total"))
+            .order_by(date_field)
+        ):
             month = row[date_field].strftime("%Y-%m")
-            bucket = months.setdefault(month, {
-                "output_tax": Decimal("0"), "input_tax": Decimal("0"),
-            })
+            bucket = months.setdefault(
+                month,
+                {
+                    "output_tax": Decimal("0"),
+                    "input_tax": Decimal("0"),
+                },
+            )
             bucket[key] += sign * (row["tax"] or Decimal("0"))
 
     add(SalesInvoice, "invoice_date", 1, "output_tax")
@@ -1223,18 +1332,10 @@ def sales_tax(company, date_from, date_to) -> dict:
     الصافي المستحق = المخرجات − المدخلات (سالب = رصيد دائن مرحّل).
     النسب من بنود الفواتير نفسها — لا يوجد معدل ضريبة موحد في النظام.
     """
-    sales = _posted_tax_totals(
-        SalesInvoice, company, date_from, date_to, "invoice_date"
-    )
-    sales_ret = _posted_tax_totals(
-        SalesReturn, company, date_from, date_to, "return_date"
-    )
-    purch = _posted_tax_totals(
-        PurchaseInvoice, company, date_from, date_to, "invoice_date"
-    )
-    purch_ret = _posted_tax_totals(
-        PurchaseReturn, company, date_from, date_to, "return_date"
-    )
+    sales = _posted_tax_totals(SalesInvoice, company, date_from, date_to, "invoice_date")
+    sales_ret = _posted_tax_totals(SalesReturn, company, date_from, date_to, "return_date")
+    purch = _posted_tax_totals(PurchaseInvoice, company, date_from, date_to, "invoice_date")
+    purch_ret = _posted_tax_totals(PurchaseReturn, company, date_from, date_to, "return_date")
     output_tax = sales["tax"] - sales_ret["tax"]
     input_tax = purch["tax"] - purch_ret["tax"]
     net = output_tax - input_tax
@@ -1245,7 +1346,7 @@ def sales_tax(company, date_from, date_to) -> dict:
         "date_from": str(date_from),
         "date_to": str(date_to),
         "note_ar": "الضريبة من واقع الفواتير المرحّلة فقط؛ نسبتها من بنود "
-                   "كل فاتورة (لا يوجد معدل ضريبة موحد في النظام).",
+        "كل فاتورة (لا يوجد معدل ضريبة موحد في النظام).",
         "output": {
             "sales_invoices": sales["count"],
             "sales_subtotal": _money(sales["subtotal"]),
@@ -1272,6 +1373,7 @@ def sales_tax(company, date_from, date_to) -> dict:
 # دفتر الأستاذ العام + دفتر الأستاذ المساعد + المصروف التحليلي
 # ---------------------------------------------------------------------------
 
+
 def _signed_balance(kind, debit, credit):
     """صافي سطر في الاتجاه الطبيعي للحساب: أصول/مصروفات = مدين − دائن،
     والباقي (خصوم/حقوق ملكية/إيرادات) = دائن − مدين."""
@@ -1291,13 +1393,17 @@ def general_ledger(company, account, date_from, date_to) -> dict:
     """
     base = effective_journal_lines(company).filter(account=account)
     opening = sum(
-        (_signed_balance(account.kind, line.debit, line.credit)
-         for line in base.filter(entry__entry_date__lt=date_from)),
+        (
+            _signed_balance(account.kind, line.debit, line.credit)
+            for line in base.filter(entry__entry_date__lt=date_from)
+        ),
         Decimal("0"),
     ).quantize(CENT)
-    period = base.filter(
-        entry__entry_date__gte=date_from, entry__entry_date__lte=date_to
-    ).select_related("entry").order_by("entry__entry_date", "entry__id", "id")
+    period = (
+        base.filter(entry__entry_date__gte=date_from, entry__entry_date__lte=date_to)
+        .select_related("entry")
+        .order_by("entry__entry_date", "entry__id", "id")
+    )
     running = opening
     total_debit = Decimal("0")
     total_credit = Decimal("0")
@@ -1306,16 +1412,18 @@ def general_ledger(company, account, date_from, date_to) -> dict:
         total_debit += line.debit
         total_credit += line.credit
         running += _signed_balance(account.kind, line.debit, line.credit)
-        lines.append({
-            "date": str(line.entry.entry_date),
-            "entry_number": line.entry.number,
-            "entry_id": line.entry.id,
-            "entry_status": line.entry.status,
-            "description": line.description or line.entry.description,
-            "debit": _money(line.debit),
-            "credit": _money(line.credit),
-            "balance": _money(running),
-        })
+        lines.append(
+            {
+                "date": str(line.entry.entry_date),
+                "entry_number": line.entry.number,
+                "entry_id": line.entry.id,
+                "entry_status": line.entry.status,
+                "description": line.description or line.entry.description,
+                "debit": _money(line.debit),
+                "credit": _money(line.credit),
+                "balance": _money(running),
+            }
+        )
     return {
         "company": company.id,
         "account": account.code,
@@ -1349,95 +1457,130 @@ def partner_statement(company, partner_type, partner, date_from, date_to) -> dic
 
     if partner_type == "customer":
         opening = Decimal(partner.opening_balance or "0")
-        opening += _sum(SalesInvoice.objects.filter(
-            company=company, customer=partner,
-            payment_method=SalesInvoice.PaymentMethod.CREDIT,
-            status=SalesInvoice.Status.POSTED,
-            invoice_date__lt=date_from,
-        ), "total")
-        opening -= _sum(SalesReturn.objects.filter(
-            company=company, customer=partner,
-            status=SalesReturn.Status.POSTED, treasury_account__isnull=True,
-            return_date__lt=date_from,
-        ), "total")
-        opening -= _sum(CustomerReceipt.objects.filter(
-            company=company, customer=partner, receipt_date__lt=date_from,
-        ), "amount")
+        opening += _sum(
+            SalesInvoice.objects.filter(
+                company=company,
+                customer=partner,
+                payment_method=SalesInvoice.PaymentMethod.CREDIT,
+                status=SalesInvoice.Status.POSTED,
+                invoice_date__lt=date_from,
+            ),
+            "total",
+        )
+        opening -= _sum(
+            SalesReturn.objects.filter(
+                company=company,
+                customer=partner,
+                status=SalesReturn.Status.POSTED,
+                treasury_account__isnull=True,
+                return_date__lt=date_from,
+            ),
+            "total",
+        )
+        opening -= _sum(
+            CustomerReceipt.objects.filter(
+                company=company,
+                customer=partner,
+                receipt_date__lt=date_from,
+            ),
+            "amount",
+        )
         for inv in SalesInvoice.objects.filter(
-            company=company, customer=partner,
+            company=company,
+            customer=partner,
             payment_method=SalesInvoice.PaymentMethod.CREDIT,
             status=SalesInvoice.Status.POSTED,
-            invoice_date__gte=date_from, invoice_date__lte=date_to,
+            invoice_date__gte=date_from,
+            invoice_date__lte=date_to,
         ):
-            events.append((inv.invoice_date, 1, "فاتورة مبيعات", inv.number,
-                           inv.total, Decimal("0"), inv.total))
+            events.append((inv.invoice_date, 1, "فاتورة مبيعات", inv.number, inv.total, Decimal("0"), inv.total))
         for ret in SalesReturn.objects.filter(
-            company=company, customer=partner,
-            status=SalesReturn.Status.POSTED, treasury_account__isnull=True,
-            return_date__gte=date_from, return_date__lte=date_to,
+            company=company,
+            customer=partner,
+            status=SalesReturn.Status.POSTED,
+            treasury_account__isnull=True,
+            return_date__gte=date_from,
+            return_date__lte=date_to,
         ):
-            events.append((ret.return_date, 2, "مرتجع مبيعات", ret.number,
-                           Decimal("0"), ret.total, -ret.total))
+            events.append((ret.return_date, 2, "مرتجع مبيعات", ret.number, Decimal("0"), ret.total, -ret.total))
         for rcpt in CustomerReceipt.objects.filter(
-            company=company, customer=partner,
-            receipt_date__gte=date_from, receipt_date__lte=date_to,
+            company=company,
+            customer=partner,
+            receipt_date__gte=date_from,
+            receipt_date__lte=date_to,
         ):
-            events.append((rcpt.receipt_date, 3, "إيصال تحصيل", rcpt.number,
-                           Decimal("0"), rcpt.amount, -rcpt.amount))
+            events.append((rcpt.receipt_date, 3, "إيصال تحصيل", rcpt.number, Decimal("0"), rcpt.amount, -rcpt.amount))
     else:
         opening = Decimal(partner.opening_balance or "0")
-        opening += _sum(PurchaseInvoice.objects.filter(
-            company=company, supplier=partner,
-            status=PurchaseInvoice.Status.POSTED,
-            invoice_date__lt=date_from,
-        ), "total")
-        opening -= _sum(PurchaseReturn.objects.filter(
-            company=company, supplier=partner,
-            status=PurchaseReturn.Status.POSTED,
-            return_date__lt=date_from,
-        ), "total")
-        opening -= _sum(SupplierPayment.objects.filter(
-            company=company, supplier=partner, payment_date__lt=date_from,
-        ), "amount")
+        opening += _sum(
+            PurchaseInvoice.objects.filter(
+                company=company,
+                supplier=partner,
+                status=PurchaseInvoice.Status.POSTED,
+                invoice_date__lt=date_from,
+            ),
+            "total",
+        )
+        opening -= _sum(
+            PurchaseReturn.objects.filter(
+                company=company,
+                supplier=partner,
+                status=PurchaseReturn.Status.POSTED,
+                return_date__lt=date_from,
+            ),
+            "total",
+        )
+        opening -= _sum(
+            SupplierPayment.objects.filter(
+                company=company,
+                supplier=partner,
+                payment_date__lt=date_from,
+            ),
+            "amount",
+        )
         for inv in PurchaseInvoice.objects.filter(
-            company=company, supplier=partner,
+            company=company,
+            supplier=partner,
             status=PurchaseInvoice.Status.POSTED,
-            invoice_date__gte=date_from, invoice_date__lte=date_to,
+            invoice_date__gte=date_from,
+            invoice_date__lte=date_to,
         ):
-            events.append((inv.invoice_date, 1, "فاتورة شراء", inv.number,
-                           Decimal("0"), inv.total, inv.total))
+            events.append((inv.invoice_date, 1, "فاتورة شراء", inv.number, Decimal("0"), inv.total, inv.total))
         for ret in PurchaseReturn.objects.filter(
-            company=company, supplier=partner,
+            company=company,
+            supplier=partner,
             status=PurchaseReturn.Status.POSTED,
-            return_date__gte=date_from, return_date__lte=date_to,
+            return_date__gte=date_from,
+            return_date__lte=date_to,
         ):
-            events.append((ret.return_date, 2, "مرتجع مورّد", ret.number,
-                           ret.total, Decimal("0"), -ret.total))
+            events.append((ret.return_date, 2, "مرتجع مورّد", ret.number, ret.total, Decimal("0"), -ret.total))
         for pay in SupplierPayment.objects.filter(
-            company=company, supplier=partner,
-            payment_date__gte=date_from, payment_date__lte=date_to,
+            company=company,
+            supplier=partner,
+            payment_date__gte=date_from,
+            payment_date__lte=date_to,
         ):
-            events.append((pay.payment_date, 3, "دفعة لمورّد", pay.number,
-                           pay.amount, Decimal("0"), -pay.amount))
+            events.append((pay.payment_date, 3, "دفعة لمورّد", pay.number, pay.amount, Decimal("0"), -pay.amount))
 
     opening = opening.quantize(CENT)
     running = opening
     total_debit = Decimal("0")
     total_credit = Decimal("0")
     lines = []
-    for date, _order, doc_type, number, debit, credit, delta in sorted(
-            events, key=lambda e: (e[0], e[1], e[3])):
+    for date, _order, doc_type, number, debit, credit, delta in sorted(events, key=lambda e: (e[0], e[1], e[3])):
         total_debit += debit
         total_credit += credit
         running += delta
-        lines.append({
-            "date": str(date),
-            "doc_type": doc_type,
-            "number": number,
-            "debit": _money(debit),
-            "credit": _money(credit),
-            "balance": _money(running),
-        })
+        lines.append(
+            {
+                "date": str(date),
+                "doc_type": doc_type,
+                "number": number,
+                "debit": _money(debit),
+                "credit": _money(credit),
+                "balance": _money(running),
+            }
+        )
     return {
         "company": company.id,
         "partner_type": partner_type,
@@ -1460,44 +1603,56 @@ def analytical_expenses(company, date_from, date_to, cost_center=None) -> dict:
     """
     lines = (
         effective_journal_lines(company)
-        .filter(account__kind=ChartOfAccount.Kind.EXPENSE,
-                account__code__startswith="6",
-                entry__entry_date__gte=date_from,
-                entry__entry_date__lte=date_to)
+        .filter(
+            account__kind=ChartOfAccount.Kind.EXPENSE,
+            account__code__startswith="6",
+            entry__entry_date__gte=date_from,
+            entry__entry_date__lte=date_to,
+        )
         .select_related("account", "cost_center")
     )
     if cost_center is not None:
         lines = lines.filter(cost_center=cost_center)
     grouped = {}
     for line in lines:
-        bucket = grouped.setdefault(line.cost_center_id, {
-            "center": line.cost_center, "accounts": {}, "total": Decimal("0"),
-        })
+        bucket = grouped.setdefault(
+            line.cost_center_id,
+            {
+                "center": line.cost_center,
+                "accounts": {},
+                "total": Decimal("0"),
+            },
+        )
         net = (line.debit - line.credit).quantize(CENT)
-        acc = bucket["accounts"].setdefault(line.account.code, {
-            "code": line.account.code, "name": line.account.name_ar,
-            "amount": Decimal("0"),
-        })
+        acc = bucket["accounts"].setdefault(
+            line.account.code,
+            {
+                "code": line.account.code,
+                "name": line.account.name_ar,
+                "amount": Decimal("0"),
+            },
+        )
         acc["amount"] += net
         bucket["total"] += net
     centers = []
     grand_total = Decimal("0")
     for key, bucket in sorted(
-            grouped.items(),
-            key=lambda kv: (kv[0] is None,
-                            kv[1]["center"].code if kv[1]["center"] else "")):
+        grouped.items(), key=lambda kv: (kv[0] is None, kv[1]["center"].code if kv[1]["center"] else "")
+    ):
         grand_total += bucket["total"]
         center = bucket["center"]
-        centers.append({
-            "id": center.id if center else None,
-            "code": center.code if center else None,
-            "name": center.name if center else "بدون مركز تكلفة",
-            "total": _money(bucket["total"]),
-            "accounts": [
-                {"code": a["code"], "name": a["name"], "amount": _money(a["amount"])}
-                for a in sorted(bucket["accounts"].values(), key=lambda x: x["code"])
-            ],
-        })
+        centers.append(
+            {
+                "id": center.id if center else None,
+                "code": center.code if center else None,
+                "name": center.name if center else "بدون مركز تكلفة",
+                "total": _money(bucket["total"]),
+                "accounts": [
+                    {"code": a["code"], "name": a["name"], "amount": _money(a["amount"])}
+                    for a in sorted(bucket["accounts"].values(), key=lambda x: x["code"])
+                ],
+            }
+        )
     return {
         "company": company.id,
         "date_from": str(date_from),
@@ -1512,41 +1667,58 @@ def analytical_expenses(company, date_from, date_to, cost_center=None) -> dict:
 # الحزمة (ب): تحليلات المشتريات — من الفواتير والأوامر المرحّلة فقط.
 # ---------------------------------------------------------------------------
 
+
 def purchase_by_supplier(company, date_from, date_to) -> dict:
     """المشتريات حسب المورّد (فواتير مرحّلة مطروحًا منها المرتجعات)."""
     rows = {}
     invoices = PurchaseInvoice.objects.filter(
-        company=company, status=PurchaseInvoice.Status.POSTED,
-        invoice_date__gte=date_from, invoice_date__lte=date_to,
+        company=company,
+        status=PurchaseInvoice.Status.POSTED,
+        invoice_date__gte=date_from,
+        invoice_date__lte=date_to,
     ).select_related("supplier")
     for inv in invoices:
-        row = rows.setdefault(inv.supplier_id, {
-            "supplier_id": inv.supplier_id,
-            "supplier_name": inv.supplier.name,
-            "invoice_count": 0, "total": Decimal("0"),
-        })
+        row = rows.setdefault(
+            inv.supplier_id,
+            {
+                "supplier_id": inv.supplier_id,
+                "supplier_name": inv.supplier.name,
+                "invoice_count": 0,
+                "total": Decimal("0"),
+            },
+        )
         row["invoice_count"] += 1
         row["total"] += inv.total
     returns = PurchaseReturn.objects.filter(
-        company=company, status=PurchaseReturn.Status.POSTED,
-        return_date__gte=date_from, return_date__lte=date_to,
+        company=company,
+        status=PurchaseReturn.Status.POSTED,
+        return_date__gte=date_from,
+        return_date__lte=date_to,
     ).select_related("supplier")
     for ret in returns:
-        row = rows.setdefault(ret.supplier_id, {
-            "supplier_id": ret.supplier_id,
-            "supplier_name": ret.supplier.name,
-            "invoice_count": 0, "total": Decimal("0"),
-        })
+        row = rows.setdefault(
+            ret.supplier_id,
+            {
+                "supplier_id": ret.supplier_id,
+                "supplier_name": ret.supplier.name,
+                "invoice_count": 0,
+                "total": Decimal("0"),
+            },
+        )
         row["total"] -= ret.total
-    out = [{
-        "supplier_id": r["supplier_id"],
-        "supplier_name": r["supplier_name"],
-        "invoice_count": r["invoice_count"],
-        "total": _money(r["total"]),
-    } for r in sorted(rows.values(), key=lambda r: -r["total"])]
+    out = [
+        {
+            "supplier_id": r["supplier_id"],
+            "supplier_name": r["supplier_name"],
+            "invoice_count": r["invoice_count"],
+            "total": _money(r["total"]),
+        }
+        for r in sorted(rows.values(), key=lambda r: -r["total"])
+    ]
     return {
         "company": company.id,
-        "date_from": str(date_from), "date_to": str(date_to),
+        "date_from": str(date_from),
+        "date_to": str(date_to),
         "rows": out,
         "grand_total": _money(sum((r["total"] for r in rows.values()), Decimal("0"))),
     }
@@ -1562,8 +1734,8 @@ def purchase_by_product(company, date_from, date_to) -> dict:
             invoice__status=PurchaseInvoice.Status.POSTED,
             invoice__invoice_date__gte=date_from,
             invoice__invoice_date__lte=date_to,
-        ).values("product__id", "product__name", "product__sku",
-                 "product__category__name")
+        )
+        .values("product__id", "product__name", "product__sku", "product__category__name")
         .annotate(quantity=Sum("quantity"), total=Sum("line_total"))
         .order_by("-total")
     )
@@ -1573,7 +1745,8 @@ def purchase_by_product(company, date_from, date_to) -> dict:
             purchase_return__status=PurchaseReturn.Status.POSTED,
             purchase_return__return_date__gte=date_from,
             purchase_return__return_date__lte=date_to,
-        ).values("product__id")
+        )
+        .values("product__id")
         .annotate(quantity=Sum("quantity"), total=Sum("line_total"))
     )
     ret_by_product = {r["product__id"]: r for r in ret_lines}
@@ -1585,17 +1758,20 @@ def purchase_by_product(company, date_from, date_to) -> dict:
         if ret:
             qty -= Decimal(ret["quantity"] or "0")
             total -= Decimal(ret["total"] or "0")
-        rows.append({
-            "product_id": row["product__id"],
-            "product_name": row["product__name"],
-            "sku": row["product__sku"],
-            "category": row["product__category__name"],
-            "quantity": str(qty),
-            "total": _money(total),
-        })
+        rows.append(
+            {
+                "product_id": row["product__id"],
+                "product_name": row["product__name"],
+                "sku": row["product__sku"],
+                "category": row["product__category__name"],
+                "quantity": str(qty),
+                "total": _money(total),
+            }
+        )
     return {
         "company": company.id,
-        "date_from": str(date_from), "date_to": str(date_to),
+        "date_from": str(date_from),
+        "date_to": str(date_to),
         "rows": rows,
         "grand_total": _money(sum((Decimal(r["total"]) for r in rows), Decimal("0"))),
     }
@@ -1608,38 +1784,47 @@ def purchase_price_variance(company, date_from, date_to) -> dict:
 
     # آخر سعر شراء لكل منتج قبل الفترة (مرجع)، وآخر سعر داخل الفترة.
     rows = []
-    po_lines = PurchaseOrderLine.objects.filter(
-        order__company=company,
-        order__order_date__gte=date_from,
-        order__order_date__lte=date_to,
-    ).select_related("order", "product").order_by("order__order_date", "id")
+    po_lines = (
+        PurchaseOrderLine.objects.filter(
+            order__company=company,
+            order__order_date__gte=date_from,
+            order__order_date__lte=date_to,
+        )
+        .select_related("order", "product")
+        .order_by("order__order_date", "id")
+    )
     for line in po_lines:
         prior = (
             PurchaseInvoiceLine.objects.filter(
-                invoice__company=company, product=line.product,
+                invoice__company=company,
+                product=line.product,
                 invoice__status=PurchaseInvoice.Status.POSTED,
                 invoice__invoice_date__lt=line.order.order_date,
-            ).order_by("-invoice__invoice_date", "-id").first()
+            )
+            .order_by("-invoice__invoice_date", "-id")
+            .first()
         )
         if prior is None:
             continue
         old = prior.unit_cost
         new = line.unit_cost
-        variance = ((new - old) / old * Decimal("100")).quantize(Decimal("0.01")) \
-            if old > 0 else Decimal("0")
-        rows.append({
-            "order_number": line.order.number,
-            "order_date": str(line.order.order_date),
-            "supplier_name": line.order.supplier.name,
-            "product_id": line.product_id,
-            "product_name": line.product.name,
-            "old_price": _money(old),
-            "new_price": _money(new),
-            "variance_percent": str(variance),
-        })
+        variance = ((new - old) / old * Decimal("100")).quantize(Decimal("0.01")) if old > 0 else Decimal("0")
+        rows.append(
+            {
+                "order_number": line.order.number,
+                "order_date": str(line.order.order_date),
+                "supplier_name": line.order.supplier.name,
+                "product_id": line.product_id,
+                "product_name": line.product.name,
+                "old_price": _money(old),
+                "new_price": _money(new),
+                "variance_percent": str(variance),
+            }
+        )
     return {
         "company": company.id,
-        "date_from": str(date_from), "date_to": str(date_to),
+        "date_from": str(date_from),
+        "date_to": str(date_to),
         "rows": rows,
         "count": len(rows),
     }
@@ -1653,32 +1838,39 @@ def purchase_on_time_delivery(company, date_from, date_to) -> dict:
     """
     from purchasing.models import PurchaseOrder
 
-    orders = PurchaseOrder.objects.filter(
-        company=company,
-        order_date__gte=date_from, order_date__lte=date_to,
-        status__in=(PurchaseOrder.Status.PARTIAL, PurchaseOrder.Status.RECEIVED),
-    ).select_related("supplier").prefetch_related("invoices")
+    orders = (
+        PurchaseOrder.objects.filter(
+            company=company,
+            order_date__gte=date_from,
+            order_date__lte=date_to,
+            status__in=(PurchaseOrder.Status.PARTIAL, PurchaseOrder.Status.RECEIVED),
+        )
+        .select_related("supplier")
+        .prefetch_related("invoices")
+    )
     rows = []
     for order in orders:
-        posted_invoices = [inv for inv in order.invoices.all()
-                           if inv.status == PurchaseInvoice.Status.POSTED]
+        posted_invoices = [inv for inv in order.invoices.all() if inv.status == PurchaseInvoice.Status.POSTED]
         if not posted_invoices:
             continue
         first_receipt = min(inv.invoice_date for inv in posted_invoices)
         days = (first_receipt - order.order_date).days
-        rows.append({
-            "order_number": order.number,
-            "order_date": str(order.order_date),
-            "supplier_name": order.supplier.name,
-            "first_receipt_date": str(first_receipt),
-            "days_to_receive": days,
-            "on_time": days <= 7,
-        })
+        rows.append(
+            {
+                "order_number": order.number,
+                "order_date": str(order.order_date),
+                "supplier_name": order.supplier.name,
+                "first_receipt_date": str(first_receipt),
+                "days_to_receive": days,
+                "on_time": days <= 7,
+            }
+        )
     on_time = sum(1 for r in rows if r["on_time"])
     avg_days = (sum(r["days_to_receive"] for r in rows) / len(rows)) if rows else None
     return {
         "company": company.id,
-        "date_from": str(date_from), "date_to": str(date_to),
+        "date_from": str(date_from),
+        "date_to": str(date_to),
         "rows": rows,
         "order_count": len(rows),
         "on_time_count": on_time,
@@ -1692,7 +1884,8 @@ def top_suppliers(company, date_from, date_to, limit=10) -> dict:
     data = purchase_by_supplier(company, date_from, date_to)
     return {
         "company": company.id,
-        "date_from": str(date_from), "date_to": str(date_to),
+        "date_from": str(date_from),
+        "date_to": str(date_to),
         "rows": data["rows"][:limit],
         "grand_total": data["grand_total"],
     }

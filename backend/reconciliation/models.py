@@ -4,7 +4,6 @@
 المطابقة لا ترحّل أي قيد أبدًا — هي مطابقة فقط بين كشف البنك ودفاتر
 الشركة، وأي فرق يمنع الإكمال حتى يُسجَّل سببه في الدفاتر أولًا.
 """
-from decimal import Decimal
 
 from django.conf import settings
 from django.db import models
@@ -18,42 +17,68 @@ class BankReconciliation(models.Model):
         COMPLETED = "COMPLETED", "مكتملة"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="bank_reconciliations",
     )
     treasury_account = models.ForeignKey(
-        "treasury.TreasuryAccount", on_delete=models.PROTECT,
-        verbose_name="حساب البنك", related_name="reconciliations",
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب البنك",
+        related_name="reconciliations",
     )
     year = models.PositiveIntegerField("السنة")
     month = models.PositiveSmallIntegerField("الشهر")
     statement_balance = models.DecimalField(
-        "رصيد كشف البنك", max_digits=15, decimal_places=2,
+        "رصيد كشف البنك",
+        max_digits=15,
+        decimal_places=2,
     )
     status = models.CharField(
-        "الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT,
+        "الحالة",
+        max_length=16,
+        choices=Status.choices,
+        default=Status.DRAFT,
     )
     # لقطة أرصدة لحظة الإكمال (تُحفظ ولا تُعاد حساباتها بعد القفل).
     book_balance = models.DecimalField(
-        "الرصيد الدفتري عند الإكمال", max_digits=15, decimal_places=2,
-        null=True, blank=True,
+        "الرصيد الدفتري عند الإكمال",
+        max_digits=15,
+        decimal_places=2,
+        null=True,
+        blank=True,
     )
     adjusted_balance = models.DecimalField(
-        "الرصيد المعدّل عند الإكمال", max_digits=15, decimal_places=2,
-        null=True, blank=True,
+        "الرصيد المعدّل عند الإكمال",
+        max_digits=15,
+        decimal_places=2,
+        null=True,
+        blank=True,
     )
     difference = models.DecimalField(
-        "الفرق عند الإكمال", max_digits=15, decimal_places=2,
-        null=True, blank=True,
+        "الفرق عند الإكمال",
+        max_digits=15,
+        decimal_places=2,
+        null=True,
+        blank=True,
     )
     completed_at = models.DateTimeField("وقت الإكمال", null=True, blank=True)
     completed_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="أكملها", related_name="completed_reconciliations",
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أكملها",
+        related_name="completed_reconciliations",
     )
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="أنشأها", related_name="created_reconciliations",
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأها",
+        related_name="created_reconciliations",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
@@ -64,10 +89,7 @@ class BankReconciliation(models.Model):
         ordering = ["-year", "-month", "-id"]
 
     def __str__(self):
-        return (
-            f"مطابقة {self.treasury_account.name} {self.year}/{self.month:02d} "
-            f"({self.get_status_display()})"
-        )
+        return f"مطابقة {self.treasury_account.name} {self.year}/{self.month:02d} ({self.get_status_display()})"
 
     @property
     def period_start(self):
@@ -93,17 +115,25 @@ class StatementLine(models.Model):
     """
 
     reconciliation = models.ForeignKey(
-        BankReconciliation, on_delete=models.CASCADE,
-        verbose_name="المطابقة", related_name="statement_lines",
+        BankReconciliation,
+        on_delete=models.CASCADE,
+        verbose_name="المطابقة",
+        related_name="statement_lines",
     )
     line_date = models.DateField("التاريخ")
     description = models.CharField("البيان", max_length=500, blank=True)
     amount = models.DecimalField(
-        "المبلغ (موجب = إيداع، سالب = سحب)", max_digits=15, decimal_places=2,
+        "المبلغ (موجب = إيداع، سالب = سحب)",
+        max_digits=15,
+        decimal_places=2,
     )
     matched_entry = models.ForeignKey(
-        "accounting.JournalEntry", on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="القيد الدفتري المطابَق", related_name="statement_matches",
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="القيد الدفتري المطابَق",
+        related_name="statement_matches",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
@@ -133,16 +163,21 @@ class CarriedOutstanding(models.Model):
         OUTSTANDING_CHEQUE = "OUTSTANDING_CHEQUE", "شيك معلّق (سحب لم يصفَّ)"
 
     reconciliation = models.ForeignKey(
-        BankReconciliation, on_delete=models.CASCADE,
-        verbose_name="المطابقة التي رحّلته", related_name="carried_items",
+        BankReconciliation,
+        on_delete=models.CASCADE,
+        verbose_name="المطابقة التي رحّلته",
+        related_name="carried_items",
     )
     journal_entry = models.ForeignKey(
-        "accounting.JournalEntry", on_delete=models.PROTECT,
-        verbose_name="القيد الدفتري", related_name="carried_reconciliations",
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        verbose_name="القيد الدفتري",
+        related_name="carried_reconciliations",
     )
     amount = models.DecimalField(
         "المبلغ (موقَّع: مدين − دائن على حساب البنك)",
-        max_digits=15, decimal_places=2,
+        max_digits=15,
+        decimal_places=2,
     )
     kind = models.CharField("النوع", max_length=24, choices=Kind.choices)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)

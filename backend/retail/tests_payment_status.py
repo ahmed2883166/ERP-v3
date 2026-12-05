@@ -3,6 +3,7 @@
 المصادر: دفعات مباشرة على الفاتورة + تخصيص إيصالات العميل FIFO على
 فواتيره الآجلة المرحّلة (الرصيد الافتتاحي أولًا) — ولا يغيّر الترحيل.
 """
+
 import datetime
 from decimal import Decimal
 
@@ -11,10 +12,12 @@ from rest_framework.test import APIClient
 
 from accounting.services import get_account
 from partners.services import create_customer_with_opening
-from retail.models import Product, SalesInvoice, SalesReturn, Stock
+from retail.models import Product, SalesReturn, Stock
 from retail.services import create_customer_receipt
 from retail.tests import (
-    make_approver, make_company, submit_and_approve_invoice,
+    make_approver,
+    make_company,
+    submit_and_approve_invoice,
 )
 from treasury.models import TreasuryAccount
 
@@ -25,34 +28,37 @@ class SalesPaymentStatusTests(TestCase):
         self.approver = make_approver(self.company, self.branch)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.customer = create_customer_with_opening(
-            company=self.company, name="عميل اختبار", opening_balance=0)
+        self.customer = create_customer_with_opening(company=self.company, name="عميل اختبار", opening_balance=0)
         self.cash = TreasuryAccount.objects.create(
-            company=self.company, name="الصندوق",
+            company=self.company,
+            name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
             account=get_account(self.company, "1000"),
             current_balance=Decimal("10000"),
         )
         self.product = Product.objects.create(
-            company=self.company, name="صنف أ", sku="A1",
-            purchase_price=Decimal("50"), sale_price=Decimal("100"),
+            company=self.company,
+            name="صنف أ",
+            sku="A1",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
         Stock.objects.create(
-            company=self.company, branch=self.branch,
-            product=self.product, quantity=Decimal("10"),
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("10"),
         )
         self.today = str(datetime.date.today())
 
-    def _create_invoice(self, customer=None, quantity="2",
-                        payment_method="CREDIT"):
+    def _create_invoice(self, customer=None, quantity="2", payment_method="CREDIT"):
         body = {
             "branch": self.branch.pk,
             "customer": (customer or self.customer).pk,
             "payment_method": payment_method,
             "invoice_date": self.today,
-            "lines": [{"product": self.product.pk, "quantity": quantity,
-                       "price": "100"}],
+            "lines": [{"product": self.product.pk, "quantity": quantity, "price": "100"}],
         }
         if payment_method != "CREDIT":
             body["treasury_account"] = self.cash.pk
@@ -63,15 +69,19 @@ class SalesPaymentStatusTests(TestCase):
     def _post(self, invoice_id):
         submit_and_approve_invoice(self.client, invoice_id, self.approver)
         self.client.force_authenticate(user=self.user)
-        resp = self.client.post(
-            f"/api/retail/invoices/{invoice_id}/post/", {}, format="json")
+        resp = self.client.post(f"/api/retail/invoices/{invoice_id}/post/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
 
     def _receipt(self, customer, amount):
         return create_customer_receipt(
-            company=self.company, branch=self.branch, customer=customer,
-            treasury_account=self.cash, amount=Decimal(amount),
-            receipt_date=datetime.date.today(), created_by=self.user)
+            company=self.company,
+            branch=self.branch,
+            customer=customer,
+            treasury_account=self.cash,
+            amount=Decimal(amount),
+            receipt_date=datetime.date.today(),
+            created_by=self.user,
+        )
 
     def _status(self, invoice_id):
         resp = self.client.get(f"/api/retail/invoices/{invoice_id}/")
@@ -117,8 +127,7 @@ class SalesPaymentStatusTests(TestCase):
         self.assertEqual(Decimal(d2["remaining_amount"]), Decimal("150"))
 
     def test_opening_balance_consumed_before_invoices(self):
-        customer = create_customer_with_opening(
-            company=self.company, name="عميل افتتاحي", opening_balance=100)
+        customer = create_customer_with_opening(company=self.company, name="عميل افتتاحي", opening_balance=100)
         inv = self._create_invoice(customer=customer)
         self._post(inv)
         self._receipt(customer, "150")  # 100 للافتتاحي + 50 للفاتورة
@@ -131,10 +140,14 @@ class SalesPaymentStatusTests(TestCase):
         inv = self._create_invoice()
         self._post(inv)
         SalesReturn.objects.create(
-            company=self.company, branch=self.branch, customer=self.customer,
-            sales_invoice_id=inv, number="SR-00001",
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            sales_invoice_id=inv,
+            number="SR-00001",
             return_date=datetime.date.today(),
-            status=SalesReturn.Status.POSTED, total=Decimal("50"),
+            status=SalesReturn.Status.POSTED,
+            total=Decimal("50"),
         )
         data = self._status(inv)
         self.assertEqual(Decimal(data["remaining_amount"]), Decimal("150"))
@@ -146,10 +159,15 @@ class SalesPaymentStatusTests(TestCase):
         inv = self._create_invoice(payment_method="CASH")
         self._post(inv)
         SalesReturn.objects.create(
-            company=self.company, branch=self.branch, customer=self.customer,
-            sales_invoice_id=inv, number="SR-00002",
-            return_date=datetime.date.today(), treasury_account=self.cash,
-            status=SalesReturn.Status.POSTED, total=Decimal("200"),
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            sales_invoice_id=inv,
+            number="SR-00002",
+            return_date=datetime.date.today(),
+            treasury_account=self.cash,
+            status=SalesReturn.Status.POSTED,
+            total=Decimal("200"),
         )
         data = self._status(inv)
         self.assertEqual(data["payment_status"], "returned")
@@ -158,8 +176,7 @@ class SalesPaymentStatusTests(TestCase):
     def test_reversed_invoice_payment_status(self):
         inv = self._create_invoice()
         self._post(inv)
-        resp = self.client.post(
-            f"/api/retail/invoices/{inv}/reverse/", {}, format="json")
+        resp = self.client.post(f"/api/retail/invoices/{inv}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         data = self._status(inv)
         self.assertEqual(data["payment_status"], "reversed")

@@ -11,6 +11,7 @@
 (retail.costing) الذي يحلّ المخزن المفقود إلى الافتراضي — فالبيانات
 والاختبارات القديمة تستمر بلا تغيير.
 """
+
 from decimal import Decimal
 
 from django.conf import settings
@@ -23,11 +24,15 @@ class Warehouse(models.Model):
     """مخزن داخل فرع — وحدة التخزين التي تُقاس عليها الأرصدة وطبقات التكلفة."""
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="warehouses",
     )
     branch = models.ForeignKey(
-        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع",
+        "core.Branch",
+        on_delete=models.CASCADE,
+        verbose_name="الفرع",
         related_name="warehouses",
     )
     code = models.CharField("الكود", max_length=32)
@@ -57,7 +62,8 @@ class Warehouse(models.Model):
         if self.is_default:
             # مخزن افتراضي واحد فقط لكل فرع.
             Warehouse.objects.filter(
-                branch=self.branch, is_default=True,
+                branch=self.branch,
+                is_default=True,
             ).exclude(pk=self.pk).update(is_default=False)
 
 
@@ -70,21 +76,32 @@ class StorageLocation(models.Model):
         BIN = "BIN", "خانة"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="storage_locations",
     )
     warehouse = models.ForeignKey(
-        Warehouse, on_delete=models.CASCADE, verbose_name="المخزن",
+        Warehouse,
+        on_delete=models.CASCADE,
+        verbose_name="المخزن",
         related_name="locations",
     )
     parent = models.ForeignKey(
-        "self", on_delete=models.CASCADE, null=True, blank=True,
-        verbose_name="الموقع الأب", related_name="children",
+        "self",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        verbose_name="الموقع الأب",
+        related_name="children",
     )
     code = models.CharField("الكود", max_length=32)
     name = models.CharField("اسم الموقع", max_length=128)
     kind = models.CharField(
-        "النوع", max_length=8, choices=Kind.choices, default=Kind.SHELF,
+        "النوع",
+        max_length=8,
+        choices=Kind.choices,
+        default=Kind.SHELF,
     )
     is_active = models.BooleanField("نشط", default=True)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
@@ -126,29 +143,43 @@ class WarehouseTransfer(models.Model):
         CANCELLED = "CANCELLED", "ملغي"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="warehouse_transfers",
     )
     branch = models.ForeignKey(
-        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع (المصدر)",
+        "core.Branch",
+        on_delete=models.CASCADE,
+        verbose_name="الفرع (المصدر)",
         related_name="warehouse_transfers",
     )
     from_warehouse = models.ForeignKey(
-        Warehouse, on_delete=models.CASCADE, verbose_name="من مخزن",
+        Warehouse,
+        on_delete=models.CASCADE,
+        verbose_name="من مخزن",
         related_name="transfers_out",
     )
     to_warehouse = models.ForeignKey(
-        Warehouse, on_delete=models.CASCADE, verbose_name="إلى مخزن",
+        Warehouse,
+        on_delete=models.CASCADE,
+        verbose_name="إلى مخزن",
         related_name="transfers_in",
     )
     number = models.CharField("رقم التحويل", max_length=32)
     transfer_date = models.DateField("التاريخ")
     status = models.CharField(
-        "الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT,
+        "الحالة",
+        max_length=12,
+        choices=Status.choices,
+        default=Status.DRAFT,
     )
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         verbose_name="أنشأها",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
@@ -165,27 +196,39 @@ class WarehouseTransfer(models.Model):
 
 class WarehouseTransferLine(models.Model):
     transfer = models.ForeignKey(
-        WarehouseTransfer, on_delete=models.CASCADE, verbose_name="التحويل",
+        WarehouseTransfer,
+        on_delete=models.CASCADE,
+        verbose_name="التحويل",
         related_name="lines",
     )
     product = models.ForeignKey(
-        "retail.Product", on_delete=models.PROTECT, verbose_name="المنتج",
+        "retail.Product",
+        on_delete=models.PROTECT,
+        verbose_name="المنتج",
         related_name="warehouse_transfer_lines",
     )
     quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3)
     unit_cost = models.DecimalField(
-        "تكلفة الوحدة المنقولة", max_digits=14, decimal_places=4,
+        "تكلفة الوحدة المنقولة",
+        max_digits=14,
+        decimal_places=4,
         default=Decimal("0"),
     )
     # التشغيلة المنقولة (اختياري — افتراضيًا بأقدم صلاحية أولًا عند
     # النقل بين فرعين)؛ والسيريالات المنقولة (إلزامية لمنتج متتبع
     # بالسيريال عند النقل بين فرعين).
     batch = models.ForeignKey(
-        "retail.ProductBatch", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="التشغيلة", related_name="warehouse_transfer_lines",
+        "retail.ProductBatch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="التشغيلة",
+        related_name="warehouse_transfer_lines",
     )
     serial_numbers = models.JSONField(
-        "أرقام السيريال المنقولة", default=list, blank=True,
+        "أرقام السيريال المنقولة",
+        default=list,
+        blank=True,
     )
 
     class Meta:

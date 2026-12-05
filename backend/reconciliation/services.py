@@ -15,6 +15,7 @@ effective_journal_lines (مرحّل + معكوس يلغيه قيد العكس) �
 بنود الكشف المدخلة يدويًا وروابط المطابقة والبنود المعلّقة المرحّلة.
 المطابقة لا ترحّل أي قيد أبدًا.
 """
+
 import calendar
 import datetime
 from decimal import Decimal
@@ -53,10 +54,12 @@ def book_balance(company, treasury_account, date_to):
     سطور القيود الفعّالة على حساب الدليل.
     """
     lines = effective_journal_lines(company).filter(
-        account=treasury_account.account, entry__entry_date__lte=date_to,
+        account=treasury_account.account,
+        entry__entry_date__lte=date_to,
     )
     total = lines.aggregate(
-        debit=Sum("debit"), credit=Sum("credit"),
+        debit=Sum("debit"),
+        credit=Sum("credit"),
     )
     journal_net = (total["debit"] or ZERO) - (total["credit"] or ZERO)
     return ((treasury_account.opening_balance or ZERO) + journal_net).quantize(CENT)
@@ -67,23 +70,35 @@ def draft_blockers(company, treasury_account, start, end):
 
     تُعرض كاملة (رقم القيد + تاريخه + بيانه) حتى تُرحَّل أو تُحذف أولًا.
     """
-    drafts = list(JournalEntry.objects.filter(
-        company=company, status=JournalEntry.Status.DRAFT,
-        entry_date__gte=start, entry_date__lte=end,
-        lines__account=treasury_account.account,
-    ).distinct().order_by("entry_date", "id"))
+    drafts = list(
+        JournalEntry.objects.filter(
+            company=company,
+            status=JournalEntry.Status.DRAFT,
+            entry_date__gte=start,
+            entry_date__lte=end,
+            lines__account=treasury_account.account,
+        )
+        .distinct()
+        .order_by("entry_date", "id")
+    )
     if not drafts:
         return []
-    return [{
-        "kind": "draft_journals",
-        "title": "قيود مسودة غير مرحّلة على حساب البنك",
-        "path": "/accounting/journals",
-        "count": len(drafts),
-        "items": [{
-            "label": e.number, "date": str(e.entry_date),
-            "detail": e.description or "",
-        } for e in drafts[:10]],
-    }]
+    return [
+        {
+            "kind": "draft_journals",
+            "title": "قيود مسودة غير مرحّلة على حساب البنك",
+            "path": "/accounting/journals",
+            "count": len(drafts),
+            "items": [
+                {
+                    "label": e.number,
+                    "date": str(e.entry_date),
+                    "detail": e.description or "",
+                }
+                for e in drafts[:10]
+            ],
+        }
+    ]
 
 
 def opening_outstanding(company, treasury_account, period_start):
@@ -92,7 +107,8 @@ def opening_outstanding(company, treasury_account, period_start):
     # period_end خاصية محسوبة وليست حقلًا — نفلتر بالتاريخ في بايثون.
     latest = None
     for cand in BankReconciliation.objects.filter(
-        company=company, treasury_account=treasury_account,
+        company=company,
+        treasury_account=treasury_account,
         status=BankReconciliation.Status.COMPLETED,
     ).order_by("-year", "-month"):
         if cand.period_end < period_start:
@@ -100,19 +116,20 @@ def opening_outstanding(company, treasury_account, period_start):
             break
     if latest is None:
         return []
-    carried = list(
-        latest.carried_items.select_related("journal_entry").all()
-    )
-    return [{
-        "entry_id": c.journal_entry_id,
-        "number": c.journal_entry.number,
-        "entry_date": str(c.journal_entry.entry_date),
-        "description": c.journal_entry.description or "",
-        "amount": c.amount,
-        "kind": c.kind,
-        "from_reconciliation": latest.pk,
-        "from_period": f"{latest.year}/{latest.month:02d}",
-    } for c in carried]
+    carried = list(latest.carried_items.select_related("journal_entry").all())
+    return [
+        {
+            "entry_id": c.journal_entry_id,
+            "number": c.journal_entry.number,
+            "entry_date": str(c.journal_entry.entry_date),
+            "description": c.journal_entry.description or "",
+            "amount": c.amount,
+            "kind": c.kind,
+            "from_reconciliation": latest.pk,
+            "from_period": f"{latest.year}/{latest.month:02d}",
+        }
+        for c in carried
+    ]
 
 
 def book_items(company, treasury_account, start, end):
@@ -120,10 +137,8 @@ def book_items(company, treasury_account, start, end):
     بالقيد: مدين − دائن) + البنود المعلّقة الافتتاحية من مطابقة سابقة."""
     grouped = (
         effective_journal_lines(company)
-        .filter(account=treasury_account.account,
-                entry__entry_date__gte=start, entry__entry_date__lte=end)
-        .values("entry__id", "entry__number", "entry__entry_date",
-                "entry__description")
+        .filter(account=treasury_account.account, entry__entry_date__gte=start, entry__entry_date__lte=end)
+        .values("entry__id", "entry__number", "entry__entry_date", "entry__description")
         .annotate(debit=Sum("debit"), credit=Sum("credit"))
         .order_by("entry__entry_date", "entry__id")
     )
@@ -132,32 +147,36 @@ def book_items(company, treasury_account, start, end):
         amount = _signed_amount(row).quantize(CENT)
         if amount == 0:
             continue
-        items.append({
-            "entry_id": row["entry__id"],
-            "number": row["entry__number"],
-            "entry_date": str(row["entry__entry_date"]),
-            "description": row["entry__description"] or "",
-            "debit": row["debit"] or ZERO,
-            "credit": row["credit"] or ZERO,
-            "amount": amount,
-            "carried": False,
-            "carried_from": None,
-        })
+        items.append(
+            {
+                "entry_id": row["entry__id"],
+                "number": row["entry__number"],
+                "entry_date": str(row["entry__entry_date"]),
+                "description": row["entry__description"] or "",
+                "debit": row["debit"] or ZERO,
+                "credit": row["credit"] or ZERO,
+                "amount": amount,
+                "carried": False,
+                "carried_from": None,
+            }
+        )
     seen = {i["entry_id"] for i in items}
     for carried in opening_outstanding(company, treasury_account, start):
         if carried["entry_id"] in seen:
             continue
-        items.append({
-            "entry_id": carried["entry_id"],
-            "number": carried["number"],
-            "entry_date": carried["entry_date"],
-            "description": carried["description"],
-            "debit": carried["amount"] if carried["amount"] > 0 else ZERO,
-            "credit": -carried["amount"] if carried["amount"] < 0 else ZERO,
-            "amount": carried["amount"],
-            "carried": True,
-            "carried_from": carried["from_period"],
-        })
+        items.append(
+            {
+                "entry_id": carried["entry_id"],
+                "number": carried["number"],
+                "entry_date": carried["entry_date"],
+                "description": carried["description"],
+                "debit": carried["amount"] if carried["amount"] > 0 else ZERO,
+                "credit": -carried["amount"] if carried["amount"] < 0 else ZERO,
+                "amount": carried["amount"],
+                "carried": True,
+                "carried_from": carried["from_period"],
+            }
+        )
     items.sort(key=lambda i: (i["entry_date"], i["entry_id"]))
     return items
 
@@ -169,12 +188,8 @@ def compute_summary(recon):
     start, end = recon.period_start, recon.period_end
     book = book_balance(recon.company, account, end)
     items = book_items(recon.company, account, start, end)
-    lines = list(
-        recon.statement_lines.select_related("matched_entry").all()
-    )
-    matched_entry_ids = {
-        l.matched_entry_id for l in lines if l.matched_entry_id
-    }
+    lines = list(recon.statement_lines.select_related("matched_entry").all())
+    matched_entry_ids = {l.matched_entry_id for l in lines if l.matched_entry_id}
     for item in items:
         item["matched"] = item["entry_id"] in matched_entry_ids
         item["matched"] = bool(item["matched"])
@@ -191,7 +206,8 @@ def compute_summary(recon):
     difference = (statement - adjusted).quantize(CENT)
     unmatched_lines = [l for l in lines if not l.matched_entry_id]
     statement_lines_total = sum(
-        (l.amount for l in lines), ZERO,
+        (l.amount for l in lines),
+        ZERO,
     ).quantize(CENT)
     blockers = draft_blockers(recon.company, account, start, end)
     return {
@@ -203,22 +219,26 @@ def compute_summary(recon):
         "adjusted_balance": adjusted,
         "difference": difference,
         "book_items": items,
-        "statement_lines": [{
-            "id": l.pk,
-            "line_date": str(l.line_date),
-            "description": l.description,
-            "amount": l.amount,
-            "matched_entry": l.matched_entry_id,
-            "matched_entry_number": (
-                l.matched_entry.number if l.matched_entry else None
-            ),
-        } for l in lines],
-        "unmatched_statement_lines": [{
-            "id": l.pk,
-            "line_date": str(l.line_date),
-            "description": l.description,
-            "amount": l.amount,
-        } for l in unmatched_lines],
+        "statement_lines": [
+            {
+                "id": l.pk,
+                "line_date": str(l.line_date),
+                "description": l.description,
+                "amount": l.amount,
+                "matched_entry": l.matched_entry_id,
+                "matched_entry_number": (l.matched_entry.number if l.matched_entry else None),
+            }
+            for l in lines
+        ],
+        "unmatched_statement_lines": [
+            {
+                "id": l.pk,
+                "line_date": str(l.line_date),
+                "description": l.description,
+                "amount": l.amount,
+            }
+            for l in unmatched_lines
+        ],
         "blockers": blockers,
         "can_complete": (not blockers) and difference == 0,
     }
@@ -235,8 +255,7 @@ def _require_bank_account(account):
 
 
 @transaction.atomic
-def create_reconciliation(*, company, treasury_account, year, month,
-                          statement_balance, created_by=None):
+def create_reconciliation(*, company, treasury_account, year, month, statement_balance, created_by=None):
     """إنشاء مطابقة شهرية جديدة لحساب بنكي."""
     _require_bank_account(treasury_account)
     if treasury_account.company_id != company.pk:
@@ -246,20 +265,29 @@ def create_reconciliation(*, company, treasury_account, year, month,
     if not (2000 <= int(year) <= 2100):
         raise ValueError("السنة غير صحيحة.")
     if BankReconciliation.objects.filter(
-        company=company, treasury_account=treasury_account,
-        year=year, month=month,
+        company=company,
+        treasury_account=treasury_account,
+        year=year,
+        month=month,
     ).exists():
         raise ValueError("توجد مطابقة بالفعل لهذا الحساب وهذا الشهر.")
     recon = BankReconciliation.objects.create(
-        company=company, treasury_account=treasury_account,
-        year=year, month=month,
+        company=company,
+        treasury_account=treasury_account,
+        year=year,
+        month=month,
         statement_balance=Decimal(str(statement_balance)),
         created_by=created_by,
     )
-    log_action(user=created_by, company=company, action="create",
-               resource_type="bank_reconciliation", object_id=recon.pk,
-               label=f"{treasury_account.name} {year}/{month:02d}",
-               details={"statement_balance": str(recon.statement_balance)})
+    log_action(
+        user=created_by,
+        company=company,
+        action="create",
+        resource_type="bank_reconciliation",
+        object_id=recon.pk,
+        label=f"{treasury_account.name} {year}/{month:02d}",
+        details={"statement_balance": str(recon.statement_balance)},
+    )
     return recon
 
 
@@ -278,8 +306,10 @@ def add_statement_line(*, recon, line_date, description, amount, user=None):
     if line_date is None:
         raise ValueError("تاريخ بند الكشف مطلوب بصيغة صحيحة.")
     line = StatementLine.objects.create(
-        reconciliation=recon, line_date=line_date,
-        description=description or "", amount=amount,
+        reconciliation=recon,
+        line_date=line_date,
+        description=description or "",
+        amount=amount,
     )
     return line
 
@@ -305,15 +335,22 @@ def match_statement_line(*, recon, line, journal_entry, user=None):
     valid_ids = {
         i["entry_id"]
         for i in book_items(
-            recon.company, recon.treasury_account,
-            recon.period_start, recon.period_end,
+            recon.company,
+            recon.treasury_account,
+            recon.period_start,
+            recon.period_end,
         )
     }
     if journal_entry.pk not in valid_ids:
         raise ValueError("القيد الدفتري ليس من بنود هذه المطابقة.")
-    if StatementLine.objects.filter(
-        reconciliation=recon, matched_entry=journal_entry,
-    ).exclude(pk=line.pk).exists():
+    if (
+        StatementLine.objects.filter(
+            reconciliation=recon,
+            matched_entry=journal_entry,
+        )
+        .exclude(pk=line.pk)
+        .exists()
+    ):
         raise ValueError("هذا القيد مطابَق ببند كشف آخر بالفعل.")
     line.matched_entry = journal_entry
     line.save(update_fields=["matched_entry"])
@@ -343,24 +380,28 @@ def complete_reconciliation(recon, *, user=None):
     _require_draft(recon)
     summary = compute_summary(recon)
     if summary["blockers"]:
-        titles = "؛ ".join(
-            f"{b['title']}: {b['count']}" for b in summary["blockers"])
-        raise ValueError(
-            f"لا يمكن الإكمال — توجد موانع يجب معالجتها أولًا: {titles}.")
+        titles = "؛ ".join(f"{b['title']}: {b['count']}" for b in summary["blockers"])
+        raise ValueError(f"لا يمكن الإكمال — توجد موانع يجب معالجتها أولًا: {titles}.")
     if summary["difference"] != 0:
         raise ValueError(
-            f"لا يمكن الإكمال — الفرق ليس صفرًا "
-            f"({summary['difference']})؛ سجّل البنود الناقصة في الدفاتر أولًا.")
+            f"لا يمكن الإكمال — الفرق ليس صفرًا ({summary['difference']})؛ سجّل البنود الناقصة في الدفاتر أولًا."
+        )
     recon.book_balance = summary["book_balance"]
     recon.adjusted_balance = summary["adjusted_balance"]
     recon.difference = summary["difference"]
     recon.status = BankReconciliation.Status.COMPLETED
     recon.completed_at = timezone.now()
     recon.completed_by = user
-    recon.save(update_fields=[
-        "book_balance", "adjusted_balance", "difference",
-        "status", "completed_at", "completed_by",
-    ])
+    recon.save(
+        update_fields=[
+            "book_balance",
+            "adjusted_balance",
+            "difference",
+            "status",
+            "completed_at",
+            "completed_by",
+        ]
+    )
     carried = []
     for item in summary["book_items"]:
         if item["matched"]:
@@ -370,22 +411,29 @@ def complete_reconciliation(recon, *, user=None):
             if item["amount"] > 0
             else CarriedOutstanding.Kind.OUTSTANDING_CHEQUE
         )
-        carried.append(CarriedOutstanding(
-            reconciliation=recon,
-            journal_entry_id=item["entry_id"],
-            amount=item["amount"],
-            kind=kind,
-        ))
+        carried.append(
+            CarriedOutstanding(
+                reconciliation=recon,
+                journal_entry_id=item["entry_id"],
+                amount=item["amount"],
+                kind=kind,
+            )
+        )
     CarriedOutstanding.objects.bulk_create(carried)
-    log_action(user=user, company=recon.company, action="match",
-               resource_type="bank_reconciliation", object_id=recon.pk,
-               label=f"{recon.treasury_account.name} {recon.year}/{recon.month:02d}",
-               details={
-                   "statement_balance": str(summary["statement_balance"]),
-                   "book_balance": str(summary["book_balance"]),
-                   "adjusted_balance": str(summary["adjusted_balance"]),
-                   "carried_items": len(carried),
-               })
+    log_action(
+        user=user,
+        company=recon.company,
+        action="match",
+        resource_type="bank_reconciliation",
+        object_id=recon.pk,
+        label=f"{recon.treasury_account.name} {recon.year}/{recon.month:02d}",
+        details={
+            "statement_balance": str(summary["statement_balance"]),
+            "book_balance": str(summary["book_balance"]),
+            "adjusted_balance": str(summary["adjusted_balance"]),
+            "carried_items": len(carried),
+        },
+    )
     return recon
 
 
@@ -399,14 +447,19 @@ def reopen_reconciliation(recon, *, user=None):
     """
     if recon.status != BankReconciliation.Status.COMPLETED:
         raise ValueError("المطابقة ليست مكتملة.")
-    newer = BankReconciliation.objects.filter(
-        company=recon.company, treasury_account=recon.treasury_account,
-    ).exclude(pk=recon.pk).filter(
-        models_Q_year_month_after(recon.year, recon.month),
-    ).exists()
+    newer = (
+        BankReconciliation.objects.filter(
+            company=recon.company,
+            treasury_account=recon.treasury_account,
+        )
+        .exclude(pk=recon.pk)
+        .filter(
+            models_Q_year_month_after(recon.year, recon.month),
+        )
+        .exists()
+    )
     if newer:
-        raise ValueError(
-            "لا يمكن إعادة الفتح — توجد مطابقة أحدث لنفس الحساب.")
+        raise ValueError("لا يمكن إعادة الفتح — توجد مطابقة أحدث لنفس الحساب.")
     recon.carried_items.all().delete()
     recon.status = BankReconciliation.Status.DRAFT
     recon.book_balance = None
@@ -414,14 +467,25 @@ def reopen_reconciliation(recon, *, user=None):
     recon.difference = None
     recon.completed_at = None
     recon.completed_by = None
-    recon.save(update_fields=[
-        "status", "book_balance", "adjusted_balance", "difference",
-        "completed_at", "completed_by",
-    ])
-    log_action(user=user, company=recon.company, action="reopen",
-               resource_type="bank_reconciliation", object_id=recon.pk,
-               label=f"{recon.treasury_account.name} {recon.year}/{recon.month:02d}",
-               details={})
+    recon.save(
+        update_fields=[
+            "status",
+            "book_balance",
+            "adjusted_balance",
+            "difference",
+            "completed_at",
+            "completed_by",
+        ]
+    )
+    log_action(
+        user=user,
+        company=recon.company,
+        action="reopen",
+        resource_type="bank_reconciliation",
+        object_id=recon.pk,
+        label=f"{recon.treasury_account.name} {recon.year}/{recon.month:02d}",
+        details={},
+    )
     return recon
 
 
@@ -435,23 +499,22 @@ def models_Q_year_month_after(year, month):
 def summary_for_api(summary):
     """تحويل Decimal في الملخص إلى نصوص قابلة لـ JSON."""
     out = dict(summary)
-    for key in ("book_balance", "statement_balance", "statement_lines_total",
-                "deposits_in_transit",
-                "outstanding_cheques", "adjusted_balance", "difference"):
+    for key in (
+        "book_balance",
+        "statement_balance",
+        "statement_lines_total",
+        "deposits_in_transit",
+        "outstanding_cheques",
+        "adjusted_balance",
+        "difference",
+    ):
         out[key] = str(summary[key])
     out["book_items"] = [
-        {**i, "amount": str(i["amount"]), "debit": str(i["debit"]),
-         "credit": str(i["credit"])}
+        {**i, "amount": str(i["amount"]), "debit": str(i["debit"]), "credit": str(i["credit"])}
         for i in summary["book_items"]
     ]
-    out["statement_lines"] = [
-        {**l, "amount": str(l["amount"])}
-        for l in summary["statement_lines"]
-    ]
-    out["unmatched_statement_lines"] = [
-        {**l, "amount": str(l["amount"])}
-        for l in summary["unmatched_statement_lines"]
-    ]
+    out["statement_lines"] = [{**l, "amount": str(l["amount"])} for l in summary["statement_lines"]]
+    out["unmatched_statement_lines"] = [{**l, "amount": str(l["amount"])} for l in summary["unmatched_statement_lines"]]
     return out
 
 

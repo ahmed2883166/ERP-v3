@@ -7,94 +7,223 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
-        ('core', '0008_company_count_counter_company_delivery_counter_and_more'),
-        ('retail', '0007_product_tracking_mode_salesinvoice_price_list_and_more'),
+        ("core", "0008_company_count_counter_company_delivery_counter_and_more"),
+        ("retail", "0007_product_tracking_mode_salesinvoice_price_list_and_more"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='Warehouse',
+            name="Warehouse",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('code', models.CharField(max_length=32, verbose_name='الكود')),
-                ('name', models.CharField(max_length=128, verbose_name='اسم المخزن')),
-                ('is_transit', models.BooleanField(default=False, verbose_name='مخزن عابر (ترانزيت)')),
-                ('is_default', models.BooleanField(default=False, verbose_name='المخزن الافتراضي للفرع')),
-                ('is_active', models.BooleanField(default=True, verbose_name='نشط')),
-                ('address', models.TextField(blank=True, verbose_name='العنوان')),
-                ('notes', models.TextField(blank=True, verbose_name='ملاحظات')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('branch', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='warehouses', to='core.branch', verbose_name='الفرع')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='warehouses', to='core.company', verbose_name='الشركة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("code", models.CharField(max_length=32, verbose_name="الكود")),
+                ("name", models.CharField(max_length=128, verbose_name="اسم المخزن")),
+                ("is_transit", models.BooleanField(default=False, verbose_name="مخزن عابر (ترانزيت)")),
+                ("is_default", models.BooleanField(default=False, verbose_name="المخزن الافتراضي للفرع")),
+                ("is_active", models.BooleanField(default=True, verbose_name="نشط")),
+                ("address", models.TextField(blank=True, verbose_name="العنوان")),
+                ("notes", models.TextField(blank=True, verbose_name="ملاحظات")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "branch",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="warehouses",
+                        to="core.branch",
+                        verbose_name="الفرع",
+                    ),
+                ),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="warehouses",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'مخزن',
-                'verbose_name_plural': 'المخازن',
-                'ordering': ['branch__name', 'name'],
-                'unique_together': {('company', 'code')},
+                "verbose_name": "مخزن",
+                "verbose_name_plural": "المخازن",
+                "ordering": ["branch__name", "name"],
+                "unique_together": {("company", "code")},
             },
         ),
         migrations.CreateModel(
-            name='WarehouseTransfer',
+            name="WarehouseTransfer",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('number', models.CharField(max_length=32, verbose_name='رقم التحويل')),
-                ('transfer_date', models.DateField(verbose_name='التاريخ')),
-                ('status', models.CharField(choices=[('DRAFT', 'مسودة'), ('POSTED', 'مرحّل'), ('CANCELLED', 'ملغي')], default='DRAFT', max_length=12, verbose_name='الحالة')),
-                ('notes', models.TextField(blank=True, verbose_name='ملاحظات')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('branch', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='warehouse_transfers', to='core.branch', verbose_name='الفرع (المصدر)')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='warehouse_transfers', to='core.company', verbose_name='الشركة')),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to=settings.AUTH_USER_MODEL, verbose_name='أنشأها')),
-                ('from_warehouse', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='transfers_out', to='warehouses.warehouse', verbose_name='من مخزن')),
-                ('to_warehouse', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='transfers_in', to='warehouses.warehouse', verbose_name='إلى مخزن')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("number", models.CharField(max_length=32, verbose_name="رقم التحويل")),
+                ("transfer_date", models.DateField(verbose_name="التاريخ")),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[("DRAFT", "مسودة"), ("POSTED", "مرحّل"), ("CANCELLED", "ملغي")],
+                        default="DRAFT",
+                        max_length=12,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                ("notes", models.TextField(blank=True, verbose_name="ملاحظات")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "branch",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="warehouse_transfers",
+                        to="core.branch",
+                        verbose_name="الفرع (المصدر)",
+                    ),
+                ),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="warehouse_transfers",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        to=settings.AUTH_USER_MODEL,
+                        verbose_name="أنشأها",
+                    ),
+                ),
+                (
+                    "from_warehouse",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="transfers_out",
+                        to="warehouses.warehouse",
+                        verbose_name="من مخزن",
+                    ),
+                ),
+                (
+                    "to_warehouse",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="transfers_in",
+                        to="warehouses.warehouse",
+                        verbose_name="إلى مخزن",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'تحويل مخازن',
-                'verbose_name_plural': 'تحويلات المخازن',
-                'ordering': ['-transfer_date', '-id'],
-                'unique_together': {('company', 'number')},
+                "verbose_name": "تحويل مخازن",
+                "verbose_name_plural": "تحويلات المخازن",
+                "ordering": ["-transfer_date", "-id"],
+                "unique_together": {("company", "number")},
             },
         ),
         migrations.CreateModel(
-            name='WarehouseTransferLine',
+            name="WarehouseTransferLine",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('quantity', models.DecimalField(decimal_places=3, max_digits=14, verbose_name='الكمية')),
-                ('unit_cost', models.DecimalField(decimal_places=4, default=Decimal('0'), max_digits=14, verbose_name='تكلفة الوحدة المنقولة')),
-                ('serial_numbers', models.JSONField(blank=True, default=list, verbose_name='أرقام السيريال المنقولة')),
-                ('batch', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='warehouse_transfer_lines', to='retail.productbatch', verbose_name='التشغيلة')),
-                ('product', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='warehouse_transfer_lines', to='retail.product', verbose_name='المنتج')),
-                ('transfer', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='lines', to='warehouses.warehousetransfer', verbose_name='التحويل')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("quantity", models.DecimalField(decimal_places=3, max_digits=14, verbose_name="الكمية")),
+                (
+                    "unit_cost",
+                    models.DecimalField(
+                        decimal_places=4, default=Decimal("0"), max_digits=14, verbose_name="تكلفة الوحدة المنقولة"
+                    ),
+                ),
+                ("serial_numbers", models.JSONField(blank=True, default=list, verbose_name="أرقام السيريال المنقولة")),
+                (
+                    "batch",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="warehouse_transfer_lines",
+                        to="retail.productbatch",
+                        verbose_name="التشغيلة",
+                    ),
+                ),
+                (
+                    "product",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="warehouse_transfer_lines",
+                        to="retail.product",
+                        verbose_name="المنتج",
+                    ),
+                ),
+                (
+                    "transfer",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="lines",
+                        to="warehouses.warehousetransfer",
+                        verbose_name="التحويل",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'بند تحويل مخازن',
-                'verbose_name_plural': 'بنود تحويلات المخازن',
+                "verbose_name": "بند تحويل مخازن",
+                "verbose_name_plural": "بنود تحويلات المخازن",
             },
         ),
         migrations.CreateModel(
-            name='StorageLocation',
+            name="StorageLocation",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('code', models.CharField(max_length=32, verbose_name='الكود')),
-                ('name', models.CharField(max_length=128, verbose_name='اسم الموقع')),
-                ('kind', models.CharField(choices=[('ZONE', 'منطقة'), ('SHELF', 'رف'), ('BIN', 'خانة')], default='SHELF', max_length=8, verbose_name='النوع')),
-                ('is_active', models.BooleanField(default=True, verbose_name='نشط')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='storage_locations', to='core.company', verbose_name='الشركة')),
-                ('parent', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.CASCADE, related_name='children', to='warehouses.storagelocation', verbose_name='الموقع الأب')),
-                ('warehouse', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='locations', to='warehouses.warehouse', verbose_name='المخزن')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("code", models.CharField(max_length=32, verbose_name="الكود")),
+                ("name", models.CharField(max_length=128, verbose_name="اسم الموقع")),
+                (
+                    "kind",
+                    models.CharField(
+                        choices=[("ZONE", "منطقة"), ("SHELF", "رف"), ("BIN", "خانة")],
+                        default="SHELF",
+                        max_length=8,
+                        verbose_name="النوع",
+                    ),
+                ),
+                ("is_active", models.BooleanField(default=True, verbose_name="نشط")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="storage_locations",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "parent",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="children",
+                        to="warehouses.storagelocation",
+                        verbose_name="الموقع الأب",
+                    ),
+                ),
+                (
+                    "warehouse",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="locations",
+                        to="warehouses.warehouse",
+                        verbose_name="المخزن",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'موقع تخزين',
-                'verbose_name_plural': 'مواقع التخزين',
-                'ordering': ['warehouse__name', 'code'],
-                'unique_together': {('warehouse', 'code')},
+                "verbose_name": "موقع تخزين",
+                "verbose_name_plural": "مواقع التخزين",
+                "ordering": ["warehouse__name", "code"],
+                "unique_together": {("warehouse", "code")},
             },
         ),
     ]

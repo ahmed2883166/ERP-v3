@@ -6,56 +6,74 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('core', '0007_fiscalyear_closing_entry'),
-        ('retail', '0005_salesinvoice_due_date'),
+        ("core", "0007_fiscalyear_closing_entry"),
+        ("retail", "0005_salesinvoice_due_date"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='salesinvoice',
-            name='currency',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='sales_invoices', to='core.currency', verbose_name='العملة'),
+            model_name="salesinvoice",
+            name="currency",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="sales_invoices",
+                to="core.currency",
+                verbose_name="العملة",
+            ),
         ),
         migrations.AddField(
-            model_name='salesinvoice',
-            name='discount_total_fc',
-            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=14, verbose_name='خصم الفاتورة (عملة أجنبية)'),
+            model_name="salesinvoice",
+            name="discount_total_fc",
+            field=models.DecimalField(
+                decimal_places=2, default=Decimal("0"), max_digits=14, verbose_name="خصم الفاتورة (عملة أجنبية)"
+            ),
         ),
         migrations.AddField(
-            model_name='salesinvoice',
-            name='exchange_rate',
-            field=models.DecimalField(decimal_places=6, default=Decimal('1'), max_digits=14, verbose_name='سعر الصرف'),
+            model_name="salesinvoice",
+            name="exchange_rate",
+            field=models.DecimalField(decimal_places=6, default=Decimal("1"), max_digits=14, verbose_name="سعر الصرف"),
         ),
         migrations.AddField(
-            model_name='salesinvoice',
-            name='subtotal_fc',
-            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=14, verbose_name='الإجمالي قبل الضريبة (عملة أجنبية)'),
+            model_name="salesinvoice",
+            name="subtotal_fc",
+            field=models.DecimalField(
+                decimal_places=2, default=Decimal("0"), max_digits=14, verbose_name="الإجمالي قبل الضريبة (عملة أجنبية)"
+            ),
         ),
         migrations.AddField(
-            model_name='salesinvoice',
-            name='tax_total_fc',
-            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=14, verbose_name='الضريبة (عملة أجنبية)'),
+            model_name="salesinvoice",
+            name="tax_total_fc",
+            field=models.DecimalField(
+                decimal_places=2, default=Decimal("0"), max_digits=14, verbose_name="الضريبة (عملة أجنبية)"
+            ),
         ),
         migrations.AddField(
-            model_name='salesinvoice',
-            name='total_fc',
-            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=14, verbose_name='الإجمالي (عملة أجنبية)'),
+            model_name="salesinvoice",
+            name="total_fc",
+            field=models.DecimalField(
+                decimal_places=2, default=Decimal("0"), max_digits=14, verbose_name="الإجمالي (عملة أجنبية)"
+            ),
         ),
         migrations.AddField(
-            model_name='salesinvoice',
-            name='wht_amount',
-            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=14, verbose_name='خصم المنبع'),
+            model_name="salesinvoice",
+            name="wht_amount",
+            field=models.DecimalField(decimal_places=2, default=Decimal("0"), max_digits=14, verbose_name="خصم المنبع"),
         ),
         migrations.AddField(
-            model_name='salesinvoice',
-            name='wht_amount_fc',
-            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=14, verbose_name='خصم المنبع (عملة أجنبية)'),
+            model_name="salesinvoice",
+            name="wht_amount_fc",
+            field=models.DecimalField(
+                decimal_places=2, default=Decimal("0"), max_digits=14, verbose_name="خصم المنبع (عملة أجنبية)"
+            ),
         ),
         migrations.AddField(
-            model_name='salesinvoice',
-            name='wht_rate',
-            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=5, verbose_name='نسبة خصم المنبع %'),
+            model_name="salesinvoice",
+            name="wht_rate",
+            field=models.DecimalField(
+                decimal_places=2, default=Decimal("0"), max_digits=5, verbose_name="نسبة خصم المنبع %"
+            ),
         ),
     ]

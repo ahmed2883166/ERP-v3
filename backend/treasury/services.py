@@ -1,4 +1,5 @@
 """خدمة الخزينة: كل حركة قبض/صرف ترحّل قيدًا وتحدّث الرصيد ذريًا."""
+
 from decimal import Decimal
 
 from django.db import transaction
@@ -9,9 +10,17 @@ from .models import TreasuryAccount, TreasuryTransaction
 
 
 @transaction.atomic
-def post_treasury_transaction(*, company, treasury_account, kind, amount,
-                              transaction_date, description="", counterpart_account=None,
-                              created_by=None) -> TreasuryTransaction:
+def post_treasury_transaction(
+    *,
+    company,
+    treasury_account,
+    kind,
+    amount,
+    transaction_date,
+    description="",
+    counterpart_account=None,
+    created_by=None,
+) -> TreasuryTransaction:
     """إنشاء حركة خزينة + ترحيل قيدها + تحديث الرصيد.
 
     قبض: مدين حساب الخزينة / دائن الحساب المقابل (افتراضي: إيرادات أخرى 4200).

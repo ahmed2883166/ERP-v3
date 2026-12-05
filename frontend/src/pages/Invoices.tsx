@@ -5,6 +5,7 @@ import {
   apiPostNoBody,
   companyIdOf,
   fmtMoney,
+  resolvePrice,
   type AuditLogEntry,
   type Branch,
   type Invoice,
@@ -163,12 +164,13 @@ export default function InvoicesPage() {
     let price = p ? Number(p.sale_price) : 0;
     if (productId && priceList) {
       try {
-        const resolved = await apiGet<{ price?: string }>(
-          `/price_lists/price-lists/resolve/?kind=SALE&product=${productId}` +
-            `&price_list=${priceList}` +
-            (customer ? `&partner=${customer}&partner_kind=customer` : ""),
+        const resolved = await resolvePrice(
+          "SALE",
+          productId,
+          priceList,
+          customer ? { id: customer, kind: "customer" } : undefined,
         );
-        if (resolved.price != null) price = Number(resolved.price);
+        if (resolved != null) price = resolved;
       } catch {
         // يبقى سعر المنتج الافتراضي عند فشل الحلّ.
       }

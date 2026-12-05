@@ -7,61 +7,148 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
-        ('accounting', '0004_journalentry_currency_journalentry_exchange_rate_and_more'),
-        ('alerts', '0001_initial'),
-        ('core', '0007_fiscalyear_closing_entry'),
+        ("accounting", "0004_journalentry_currency_journalentry_exchange_rate_and_more"),
+        ("alerts", "0001_initial"),
+        ("core", "0007_fiscalyear_closing_entry"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='VatReturn',
+            name="VatReturn",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('period_key', models.CharField(max_length=16, verbose_name='مفتاح الفترة')),
-                ('period_start', models.DateField(verbose_name='بداية الفترة')),
-                ('period_end', models.DateField(verbose_name='نهاية الفترة')),
-                ('status', models.CharField(choices=[('DRAFT', 'مسودة'), ('SUBMITTED', 'مقدَّم')], default='DRAFT', max_length=16, verbose_name='الحالة')),
-                ('output_tax', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='ضريبة المخرجات')),
-                ('input_tax', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='ضريبة المدخلات')),
-                ('adjustment', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='تسوية')),
-                ('adjustment_reason', models.CharField(blank=True, max_length=300, verbose_name='سبب التسوية')),
-                ('net_payable', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='الصافي المستحق (موجب = مستحق، سالب = رصيد دائن)')),
-                ('submitted_at', models.DateTimeField(blank=True, null=True, verbose_name='وقت التقديم')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='vat_returns', to='core.company', verbose_name='الشركة')),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to=settings.AUTH_USER_MODEL, verbose_name='أنشأه')),
-                ('filed_record', models.OneToOneField(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='vat_return', to='alerts.taxfilingrecord', verbose_name='سجل التقديم')),
-                ('settlement_entry', models.OneToOneField(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='vat_return_settlement', to='accounting.journalentry', verbose_name='قيد التسوية')),
-                ('submitted_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='submitted_vat_returns', to=settings.AUTH_USER_MODEL, verbose_name='قدّمه')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("period_key", models.CharField(max_length=16, verbose_name="مفتاح الفترة")),
+                ("period_start", models.DateField(verbose_name="بداية الفترة")),
+                ("period_end", models.DateField(verbose_name="نهاية الفترة")),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[("DRAFT", "مسودة"), ("SUBMITTED", "مقدَّم")],
+                        default="DRAFT",
+                        max_length=16,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                (
+                    "output_tax",
+                    models.DecimalField(
+                        decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="ضريبة المخرجات"
+                    ),
+                ),
+                (
+                    "input_tax",
+                    models.DecimalField(
+                        decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="ضريبة المدخلات"
+                    ),
+                ),
+                (
+                    "adjustment",
+                    models.DecimalField(decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="تسوية"),
+                ),
+                ("adjustment_reason", models.CharField(blank=True, max_length=300, verbose_name="سبب التسوية")),
+                (
+                    "net_payable",
+                    models.DecimalField(
+                        decimal_places=2,
+                        default=Decimal("0"),
+                        max_digits=15,
+                        verbose_name="الصافي المستحق (موجب = مستحق، سالب = رصيد دائن)",
+                    ),
+                ),
+                ("submitted_at", models.DateTimeField(blank=True, null=True, verbose_name="وقت التقديم")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="vat_returns",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        to=settings.AUTH_USER_MODEL,
+                        verbose_name="أنشأه",
+                    ),
+                ),
+                (
+                    "filed_record",
+                    models.OneToOneField(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        related_name="vat_return",
+                        to="alerts.taxfilingrecord",
+                        verbose_name="سجل التقديم",
+                    ),
+                ),
+                (
+                    "settlement_entry",
+                    models.OneToOneField(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        related_name="vat_return_settlement",
+                        to="accounting.journalentry",
+                        verbose_name="قيد التسوية",
+                    ),
+                ),
+                (
+                    "submitted_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        related_name="submitted_vat_returns",
+                        to=settings.AUTH_USER_MODEL,
+                        verbose_name="قدّمه",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'إقرار قيمة مضافة',
-                'verbose_name_plural': 'إقرارات القيمة المضافة',
-                'ordering': ['-period_end'],
-                'unique_together': {('company', 'period_key')},
+                "verbose_name": "إقرار قيمة مضافة",
+                "verbose_name_plural": "إقرارات القيمة المضافة",
+                "ordering": ["-period_end"],
+                "unique_together": {("company", "period_key")},
             },
         ),
         migrations.CreateModel(
-            name='WithholdingTaxRate',
+            name="WithholdingTaxRate",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('name', models.CharField(max_length=128, verbose_name='الاسم')),
-                ('rate', models.DecimalField(decimal_places=2, max_digits=5, verbose_name='النسبة %')),
-                ('is_active', models.BooleanField(default=True, verbose_name='نشطة')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='wht_rates', to='core.company', verbose_name='الشركة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("name", models.CharField(max_length=128, verbose_name="الاسم")),
+                ("rate", models.DecimalField(decimal_places=2, max_digits=5, verbose_name="النسبة %")),
+                ("is_active", models.BooleanField(default=True, verbose_name="نشطة")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="wht_rates",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'نسبة خصم منبع',
-                'verbose_name_plural': 'نسب خصم المنبع',
-                'ordering': ['rate', 'name'],
-                'constraints': [models.CheckConstraint(condition=models.Q(('rate__gte', 0), ('rate__lte', 100)), name='ck_wht_rate_range')],
-                'unique_together': {('company', 'name')},
+                "verbose_name": "نسبة خصم منبع",
+                "verbose_name_plural": "نسب خصم المنبع",
+                "ordering": ["rate", "name"],
+                "constraints": [
+                    models.CheckConstraint(
+                        condition=models.Q(("rate__gte", 0), ("rate__lte", 100)), name="ck_wht_rate_range"
+                    )
+                ],
+                "unique_together": {("company", "name")},
             },
         ),
     ]

@@ -1,4 +1,5 @@
 """واجهات مطابقة البنك — المحاسب يطابَق ويكمل؛ المشاهد يعرض فقط."""
+
 import functools
 from decimal import Decimal, InvalidOperation
 
@@ -35,26 +36,30 @@ READ = ("reconciliation", "view")
 
 def _service_error(func):
     """غلاف يحول ValidationError من الخدمات إلى 400 بدل 500."""
+
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
         try:
             return func(*args, **kwargs)
         except DjangoValidationError as exc:
-            raise DRFValidationError(
-                exc.message_dict if hasattr(exc, "message_dict") else str(exc)
-            ) from exc
+            raise DRFValidationError(exc.message_dict if hasattr(exc, "message_dict") else str(exc)) from exc
         except ValueError as exc:
             raise DRFValidationError(str(exc)) from exc
+
     return wrapper
 
 
 class BankReconciliationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = BankReconciliation.objects.select_related(
-        "treasury_account", "company", "completed_by", "created_by",
+        "treasury_account",
+        "company",
+        "completed_by",
+        "created_by",
     )
     http_method_names = ["get", "post", "patch", "delete", "head", "options"]
     permission_map = {
-        "list": READ, "retrieve": READ,
+        "list": READ,
+        "retrieve": READ,
         "create": ("reconciliation", "create"),
         "partial_update": ("reconciliation", "edit"),
         "destroy": ("reconciliation", "delete"),
@@ -91,24 +96,21 @@ class BankReconciliationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def create(self, request, *args, **kwargs):
         company = self.get_company()
         try:
-            account = TreasuryAccount.objects.get(
-                pk=request.data.get("treasury_account"), company=company)
+            account = TreasuryAccount.objects.get(pk=request.data.get("treasury_account"), company=company)
         except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
-            return Response({"detail": "حساب الخزينة غير موجود."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             recon = create_reconciliation(
-                company=company, treasury_account=account,
+                company=company,
+                treasury_account=account,
                 year=int(request.data.get("year") or 0),
                 month=int(request.data.get("month") or 0),
                 statement_balance=request.data.get("statement_balance"),
                 created_by=request.user,
             )
         except (TypeError, ValueError) as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
-        return Response(BankReconciliationSerializer(recon).data,
-                        status=status.HTTP_201_CREATED)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(BankReconciliationSerializer(recon).data, status=status.HTTP_201_CREATED)
 
     @_service_error
     def partial_update(self, request, *args, **kwargs):
@@ -121,15 +123,13 @@ class BankReconciliationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             )
         balance = request.data.get("statement_balance")
         if balance is None:
-            return Response({"detail": "أدخل رصيد كشف البنك."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "أدخل رصيد كشف البنك."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             recon.statement_balance = Decimal(str(balance))
             recon.full_clean(exclude=["treasury_account", "company"])
             recon.save(update_fields=["statement_balance"])
         except (DjangoValidationError, ValueError, InvalidOperation) as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(BankReconciliationSerializer(recon).data)
 
     @_service_error
@@ -153,19 +153,16 @@ class BankReconciliationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             amount=request.data.get("amount"),
             user=request.user,
         )
-        return Response(StatementLineSerializer(line).data,
-                        status=status.HTTP_201_CREATED)
+        return Response(StatementLineSerializer(line).data, status=status.HTTP_201_CREATED)
 
     @_service_error
-    @action(detail=True, methods=["delete"],
-            url_path=r"statement-lines/(?P<line_id>[^/.]+)")
+    @action(detail=True, methods=["delete"], url_path=r"statement-lines/(?P<line_id>[^/.]+)")
     def delete_statement_line(self, request, pk=None, line_id=None):
         recon = self.get_object()
         try:
             line = StatementLine.objects.get(pk=line_id)
         except (StatementLine.DoesNotExist, ValueError):
-            return Response({"detail": "بند الكشف غير موجود."},
-                            status=status.HTTP_404_NOT_FOUND)
+            return Response({"detail": "بند الكشف غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         delete_statement_line(recon=recon, line=line)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -174,19 +171,14 @@ class BankReconciliationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def match(self, request, pk=None):
         recon = self.get_object()
         try:
-            line = StatementLine.objects.get(
-                pk=request.data.get("statement_line"))
+            line = StatementLine.objects.get(pk=request.data.get("statement_line"))
         except (StatementLine.DoesNotExist, TypeError, ValueError):
-            return Response({"detail": "بند الكشف غير موجود."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "بند الكشف غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            entry = JournalEntry.objects.get(
-                pk=request.data.get("journal_entry"))
+            entry = JournalEntry.objects.get(pk=request.data.get("journal_entry"))
         except (JournalEntry.DoesNotExist, TypeError, ValueError):
-            return Response({"detail": "القيد الدفتري غير موجود."},
-                            status=status.HTTP_400_BAD_REQUEST)
-        line = match_statement_line(
-            recon=recon, line=line, journal_entry=entry, user=request.user)
+            return Response({"detail": "القيد الدفتري غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        line = match_statement_line(recon=recon, line=line, journal_entry=entry, user=request.user)
         return Response(StatementLineSerializer(line).data)
 
     @_service_error
@@ -194,11 +186,9 @@ class BankReconciliationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def unmatch(self, request, pk=None):
         recon = self.get_object()
         try:
-            line = StatementLine.objects.get(
-                pk=request.data.get("statement_line"))
+            line = StatementLine.objects.get(pk=request.data.get("statement_line"))
         except (StatementLine.DoesNotExist, TypeError, ValueError):
-            return Response({"detail": "بند الكشف غير موجود."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "بند الكشف غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         line = unmatch_statement_line(recon=recon, line=line)
         return Response(StatementLineSerializer(line).data)
 
@@ -208,18 +198,22 @@ class BankReconciliationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         recon = self.get_object()
         recon = complete_reconciliation(recon, user=request.user)
         summary = compute_summary(recon)
-        return Response({
-            "detail": "اكتملت المطابقة بفرق صفر.",
-            "reconciliation": BankReconciliationSerializer(recon).data,
-            "summary": _summary_for_api(summary),
-        })
+        return Response(
+            {
+                "detail": "اكتملت المطابقة بفرق صفر.",
+                "reconciliation": BankReconciliationSerializer(recon).data,
+                "summary": _summary_for_api(summary),
+            }
+        )
 
     @_service_error
     @action(detail=True, methods=["post"])
     def reopen(self, request, pk=None):
         recon = self.get_object()
         recon = reopen_reconciliation(recon, user=request.user)
-        return Response({
-            "detail": "أُعيد فتح المطابقة.",
-            "reconciliation": BankReconciliationSerializer(recon).data,
-        })
+        return Response(
+            {
+                "detail": "أُعيد فتح المطابقة.",
+                "reconciliation": BankReconciliationSerializer(recon).data,
+            }
+        )

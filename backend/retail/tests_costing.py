@@ -2,6 +2,7 @@
 
 نفس الاستلامات، ثلاث نتائج مختلفة لتكلفة البضاعة المباعة — هذا جوهر الجرد المستمر.
 """
+
 import datetime
 from decimal import Decimal
 
@@ -15,9 +16,13 @@ from retail.tests import make_company
 
 def _receive(company, branch, product, qty, cost, src="test"):
     return receive_stock(
-        company=company, branch=branch, product=product,
-        quantity=Decimal(str(qty)), unit_cost=Decimal(str(cost)),
-        source_type=src, source_id=f"{product.sku}-{qty}-{cost}",
+        company=company,
+        branch=branch,
+        product=product,
+        quantity=Decimal(str(qty)),
+        unit_cost=Decimal(str(cost)),
+        source_type=src,
+        source_id=f"{product.sku}-{qty}-{cost}",
     )
 
 
@@ -28,9 +33,13 @@ class CostingMethodTests(TestCase):
         self.products = {}
         for method in ("FIFO", "AVG", "STD"):
             product = Product.objects.create(
-                company=self.company, name=f"صنف {method}", sku=f"P-{method}",
-                purchase_price=Decimal("50"), sale_price=Decimal("100"),
-                cost_method=method, standard_cost=Decimal("55"),
+                company=self.company,
+                name=f"صنف {method}",
+                sku=f"P-{method}",
+                purchase_price=Decimal("50"),
+                sale_price=Decimal("100"),
+                cost_method=method,
+                standard_cost=Decimal("55"),
             )
             self.products[method] = product
 
@@ -44,8 +53,12 @@ class CostingMethodTests(TestCase):
     def test_fifo_cogs_uses_oldest_layer(self):
         product = self._stock_two_receipts("FIFO")
         cogs = consume_stock(
-            company=self.company, branch=self.branch, product=product,
-            quantity=Decimal("10"), source_type="test", source_id="fifo-sell",
+            company=self.company,
+            branch=self.branch,
+            product=product,
+            quantity=Decimal("10"),
+            source_type="test",
+            source_id="fifo-sell",
         )
         # أقدم طبقة أولًا: 10 × 50
         self.assertEqual(cogs, Decimal("500.00"))
@@ -56,16 +69,24 @@ class CostingMethodTests(TestCase):
         # (10×50 + 10×70) / 20 = 60
         self.assertEqual(stock.average_cost, Decimal("60.0000"))
         cogs = consume_stock(
-            company=self.company, branch=self.branch, product=product,
-            quantity=Decimal("10"), source_type="test", source_id="avg-sell",
+            company=self.company,
+            branch=self.branch,
+            product=product,
+            quantity=Decimal("10"),
+            source_type="test",
+            source_id="avg-sell",
         )
         self.assertEqual(cogs, Decimal("600.00"))
 
     def test_standard_cogs_uses_standard_cost(self):
         product = self._stock_two_receipts("STD")
         cogs = consume_stock(
-            company=self.company, branch=self.branch, product=product,
-            quantity=Decimal("10"), source_type="test", source_id="std-sell",
+            company=self.company,
+            branch=self.branch,
+            product=product,
+            quantity=Decimal("10"),
+            source_type="test",
+            source_id="std-sell",
         )
         # 10 × 55 (المعيارية) — لا علاقة بسعر الشراء الفعلي
         self.assertEqual(cogs, Decimal("550.00"))
@@ -76,8 +97,11 @@ class CostingMethodTests(TestCase):
         for method in ("FIFO", "AVG", "STD"):
             product = self._stock_two_receipts(method)
             results[method] = consume_stock(
-                company=self.company, branch=self.branch, product=product,
-                quantity=Decimal("10"), source_type="test",
+                company=self.company,
+                branch=self.branch,
+                product=product,
+                quantity=Decimal("10"),
+                source_type="test",
                 source_id=f"{method}-sell",
             )
         self.assertEqual(results["FIFO"], Decimal("500.00"))
@@ -113,17 +137,19 @@ class CostingMethodTests(TestCase):
         from retail.models import StockCostLayer
 
         product = self._stock_two_receipts("FIFO")
-        layers = list(StockCostLayer.objects.filter(
-            branch=self.branch, product=product).order_by("created_at"))
+        layers = list(StockCostLayer.objects.filter(branch=self.branch, product=product).order_by("created_at"))
         self.assertEqual(len(layers), 2)
         self.assertEqual(layers[0].unit_cost, Decimal("50.0000"))
         self.assertEqual(layers[1].unit_cost, Decimal("70.0000"))
         consume_stock(
-            company=self.company, branch=self.branch, product=product,
-            quantity=Decimal("15"), source_type="test", source_id="fifo-15",
+            company=self.company,
+            branch=self.branch,
+            product=product,
+            quantity=Decimal("15"),
+            source_type="test",
+            source_id="fifo-15",
         )
-        layers = list(StockCostLayer.objects.filter(
-            branch=self.branch, product=product).order_by("created_at"))
+        layers = list(StockCostLayer.objects.filter(branch=self.branch, product=product).order_by("created_at"))
         self.assertEqual(layers[0].quantity, Decimal("0"))
         self.assertEqual(layers[1].quantity, Decimal("5"))
 
@@ -140,16 +166,23 @@ class CostingMethodTests(TestCase):
         product = self._stock_two_receipts("FIFO")
         with self.assertRaises(ValueError):
             consume_stock(
-                company=self.company, branch=self.branch, product=product,
-                quantity=Decimal("25"), source_type="test", source_id="over",
+                company=self.company,
+                branch=self.branch,
+                product=product,
+                quantity=Decimal("25"),
+                source_type="test",
+                source_id="over",
             )
         stock = Stock.objects.get(branch=self.branch, product=product)
         self.assertEqual(stock.quantity, Decimal("20"))
 
     def test_company_default_method_used_when_product_has_none(self):
         product = Product.objects.create(
-            company=self.company, name="صنف افتراضي", sku="P-DEF",
-            purchase_price=Decimal("50"), sale_price=Decimal("100"),
+            company=self.company,
+            name="صنف افتراضي",
+            sku="P-DEF",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
             cost_method=None,
         )
         self.company.default_cost_method = "AVG"
@@ -157,8 +190,12 @@ class CostingMethodTests(TestCase):
         _receive(self.company, self.branch, product, 10, 50)
         _receive(self.company, self.branch, product, 10, 70)
         cogs = consume_stock(
-            company=self.company, branch=self.branch, product=product,
-            quantity=Decimal("10"), source_type="test", source_id="def-sell",
+            company=self.company,
+            branch=self.branch,
+            product=product,
+            quantity=Decimal("10"),
+            source_type="test",
+            source_id="def-sell",
         )
         self.assertEqual(cogs, Decimal("600.00"))
 
@@ -171,28 +208,34 @@ class CostingJournalTests(TestCase):
         from partners.services import create_supplier_with_opening
         from purchasing.models import PurchaseInvoice, PurchaseInvoiceLine
 
-        self.supplier = create_supplier_with_opening(
-            company=self.company, name="مورّد اختبار", opening_balance=0)
+        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد اختبار", opening_balance=0)
         self.product = Product.objects.create(
-            company=self.company, name="صنف معياري", sku="P-STD-J",
-            purchase_price=Decimal("50"), sale_price=Decimal("100"),
-            cost_method="STD", standard_cost=Decimal("55"),
+            company=self.company,
+            name="صنف معياري",
+            sku="P-STD-J",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
+            cost_method="STD",
+            standard_cost=Decimal("55"),
         )
         self.today = str(datetime.date.today())
         self.invoice = PurchaseInvoice.objects.create(
-            company=self.company, branch=self.branch, supplier=self.supplier,
-            number="PI-TEST", invoice_date=self.today)
+            company=self.company, branch=self.branch, supplier=self.supplier, number="PI-TEST", invoice_date=self.today
+        )
         PurchaseInvoiceLine.objects.create(
-            invoice=self.invoice, product=self.product,
-            quantity=Decimal("10"), unit_cost=Decimal("70"), tax_rate=Decimal("0"))
+            invoice=self.invoice,
+            product=self.product,
+            quantity=Decimal("10"),
+            unit_cost=Decimal("70"),
+            tax_rate=Decimal("0"),
+        )
 
     def test_std_variance_posted_to_5100(self):
         from purchasing.services import post_purchase_invoice
 
         post_purchase_invoice(self.invoice, user=self.user)
         entry = JournalEntry.objects.get(pk=self.invoice.journal_entry_id)
-        lines = {line.account.code: (line.debit, line.credit)
-                 for line in entry.lines.all()}
+        lines = {line.account.code: (line.debit, line.credit) for line in entry.lines.all()}
         # مخزون بالقيمة المعيارية 550 + فرق 150 على 5100 + دائن مورّد 700
         self.assertEqual(lines["1200"][0], Decimal("550.00"))
         self.assertEqual(lines["5100"][0], Decimal("150.00"))

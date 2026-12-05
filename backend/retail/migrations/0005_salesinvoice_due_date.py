@@ -4,15 +4,14 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('retail', '0004_invoice_approval'),
+        ("retail", "0004_invoice_approval"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='salesinvoice',
-            name='due_date',
-            field=models.DateField(blank=True, null=True, verbose_name='تاريخ الاستحقاق'),
+            model_name="salesinvoice",
+            name="due_date",
+            field=models.DateField(blank=True, null=True, verbose_name="تاريخ الاستحقاق"),
         ),
     ]

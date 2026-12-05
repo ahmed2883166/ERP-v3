@@ -6,45 +6,80 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
-        ('core', '0001_initial'),
+        ("core", "0001_initial"),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='MenuItem',
+            name="MenuItem",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('name', models.CharField(max_length=128, verbose_name='الاسم')),
-                ('category', models.CharField(blank=True, max_length=64, verbose_name='التصنيف')),
-                ('price', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=14, verbose_name='السعر')),
-                ('is_available', models.BooleanField(default=True, verbose_name='متاح')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='menu_items', to='core.company', verbose_name='الشركة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("name", models.CharField(max_length=128, verbose_name="الاسم")),
+                ("category", models.CharField(blank=True, max_length=64, verbose_name="التصنيف")),
+                (
+                    "price",
+                    models.DecimalField(decimal_places=2, default=Decimal("0"), max_digits=14, verbose_name="السعر"),
+                ),
+                ("is_available", models.BooleanField(default=True, verbose_name="متاح")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="menu_items",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'صنف قائمة',
-                'verbose_name_plural': 'قائمة الطعام',
-                'ordering': ['category', 'name'],
+                "verbose_name": "صنف قائمة",
+                "verbose_name_plural": "قائمة الطعام",
+                "ordering": ["category", "name"],
             },
         ),
         migrations.CreateModel(
-            name='RestaurantOrder',
+            name="RestaurantOrder",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('table_number', models.CharField(max_length=16, verbose_name='رقم الطاولة')),
-                ('status', models.CharField(choices=[('PENDING', 'قيد الانتظار'), ('PREPARING', 'قيد التحضير'), ('SERVED', 'تم التقديم'), ('PAID', 'مدفوع'), ('CANCELLED', 'ملغي')], default='PENDING', max_length=12, verbose_name='الحالة')),
-                ('total_amount', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=14, verbose_name='الإجمالي')),
-                ('notes', models.TextField(blank=True, verbose_name='ملاحظات')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='restaurant_orders', to='core.company', verbose_name='الشركة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("table_number", models.CharField(max_length=16, verbose_name="رقم الطاولة")),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[
+                            ("PENDING", "قيد الانتظار"),
+                            ("PREPARING", "قيد التحضير"),
+                            ("SERVED", "تم التقديم"),
+                            ("PAID", "مدفوع"),
+                            ("CANCELLED", "ملغي"),
+                        ],
+                        default="PENDING",
+                        max_length=12,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                (
+                    "total_amount",
+                    models.DecimalField(decimal_places=2, default=Decimal("0"), max_digits=14, verbose_name="الإجمالي"),
+                ),
+                ("notes", models.TextField(blank=True, verbose_name="ملاحظات")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="restaurant_orders",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'طلب طاولة',
-                'verbose_name_plural': 'طلبات الطاولات',
-                'ordering': ['-id'],
+                "verbose_name": "طلب طاولة",
+                "verbose_name_plural": "طلبات الطاولات",
+                "ordering": ["-id"],
             },
         ),
     ]

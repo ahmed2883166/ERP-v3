@@ -5,40 +5,67 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('core', '0008_company_count_counter_company_delivery_counter_and_more'),
-        ('retail', '0007_product_tracking_mode_salesinvoice_price_list_and_more'),
-        ('warehouses', '0001_initial'),
+        ("core", "0008_company_count_counter_company_delivery_counter_and_more"),
+        ("retail", "0007_product_tracking_mode_salesinvoice_price_list_and_more"),
+        ("warehouses", "0001_initial"),
     ]
 
     operations = [
         migrations.AlterUniqueTogether(
-            name='stock',
+            name="stock",
             unique_together=set(),
         ),
         migrations.AddField(
-            model_name='stock',
-            name='warehouse',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.CASCADE, related_name='stock_rows', to='warehouses.warehouse', verbose_name='المخزن'),
+            model_name="stock",
+            name="warehouse",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.CASCADE,
+                related_name="stock_rows",
+                to="warehouses.warehouse",
+                verbose_name="المخزن",
+            ),
         ),
         migrations.AddField(
-            model_name='stockcostlayer',
-            name='warehouse',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.CASCADE, related_name='cost_layers', to='warehouses.warehouse', verbose_name='المخزن'),
+            model_name="stockcostlayer",
+            name="warehouse",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.CASCADE,
+                related_name="cost_layers",
+                to="warehouses.warehouse",
+                verbose_name="المخزن",
+            ),
         ),
         migrations.AddField(
-            model_name='stockmovement',
-            name='location',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='stock_movements', to='warehouses.storagelocation', verbose_name='موقع التخزين'),
+            model_name="stockmovement",
+            name="location",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.SET_NULL,
+                related_name="stock_movements",
+                to="warehouses.storagelocation",
+                verbose_name="موقع التخزين",
+            ),
         ),
         migrations.AddField(
-            model_name='stockmovement',
-            name='warehouse',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='stock_movements', to='warehouses.warehouse', verbose_name='المخزن'),
+            model_name="stockmovement",
+            name="warehouse",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.SET_NULL,
+                related_name="stock_movements",
+                to="warehouses.warehouse",
+                verbose_name="المخزن",
+            ),
         ),
         migrations.AlterUniqueTogether(
-            name='stock',
-            unique_together={('branch', 'warehouse', 'product')},
+            name="stock",
+            unique_together={("branch", "warehouse", "product")},
         ),
     ]

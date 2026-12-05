@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Link,
   Navigate,
@@ -10,7 +10,10 @@ import {
 } from "react-router-dom";
 import {
   apiGet,
+  apiPost,
   companyIdOf,
+  getActiveBranch,
+  setActiveBranch,
   type Branch,
   type Company,
   type MenuItem,
@@ -19,127 +22,119 @@ import { useAuth } from "./auth";
 import { usePermissions } from "./permissions";
 import { groupMenus, isMenuVisible, KNOWN_ROUTES } from "./nav";
 import DashboardPage from "./pages/Dashboard";
-import InvoicesPage from "./pages/Invoices";
-import JournalsPage from "./pages/Journals";
+const InvoicesPage = lazy(() => import("./pages/Invoices"));
+const JournalsPage = lazy(() => import("./pages/Journals"));
 import LoginPage from "./pages/Login";
-import ModulesPage from "./pages/Modules";
-import PartnersPage from "./pages/Partners";
-import PosPage from "./pages/Pos";
-import ProductsPage from "./pages/Products";
-import PurchaseInvoicesPage from "./pages/PurchaseInvoices";
-import PurchaseOrdersPage from "./pages/PurchaseOrders";
-import PurchaseReturnsPage from "./pages/PurchaseReturns";
-import QuotationsPage from "./pages/Quotations";
-import SalesOrdersPage from "./pages/SalesOrders";
-import SalesReturnsPage from "./pages/SalesReturns";
-import CustomerReceiptsPage from "./pages/CustomerReceipts";
-import SupplierPaymentsPage from "./pages/SupplierPayments";
-import TransfersPage from "./pages/Transfers";
-import FiscalYearsPage from "./pages/FiscalYears";
-import AdjustmentsPage from "./pages/Adjustments";
-import {
-  ArAgingPage,
-  BalanceSheetPage,
-  IncomeStatementPage,
-  SalesByCustomerPage,
-  SalesByPeriodPage,
-  SalesByProductPage,
-  StockReportPage,
-} from "./pages/Reports";
-import {
-  AnalyticalExpensesPage,
-  ApAgingPage,
-  BalanceSheetComparisonPage,
-  CashFlowPage,
-  GeneralLedgerPage,
-  IncomeStatementComparisonPage,
-  PartnerStatementPage,
-  PayrollTaxPage,
-  RatiosPage,
-  SalesTaxPage,
-  SocialInsurancePage,
-  TrialBalanceComparisonPage,
-  PurchaseAnalyticsPage,
-} from "./pages/reports";
+const ModulesPage = lazy(() => import("./pages/Modules"));
+const PartnersPage = lazy(() => import("./pages/Partners"));
+const PosPage = lazy(() => import("./pages/Pos"));
+const ProductsPage = lazy(() => import("./pages/Products"));
+const PurchaseInvoicesPage = lazy(() => import("./pages/PurchaseInvoices"));
+const PurchaseOrdersPage = lazy(() => import("./pages/PurchaseOrders"));
+const PurchaseReturnsPage = lazy(() => import("./pages/PurchaseReturns"));
+const QuotationsPage = lazy(() => import("./pages/Quotations"));
+const SalesOrdersPage = lazy(() => import("./pages/SalesOrders"));
+const SalesReturnsPage = lazy(() => import("./pages/SalesReturns"));
+const CustomerReceiptsPage = lazy(() => import("./pages/CustomerReceipts"));
+const SupplierPaymentsPage = lazy(() => import("./pages/SupplierPayments"));
+const TransfersPage = lazy(() => import("./pages/Transfers"));
+const FiscalYearsPage = lazy(() => import("./pages/FiscalYears"));
+const AdjustmentsPage = lazy(() => import("./pages/Adjustments"));
+const ArAgingPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.ArAgingPage })));
+const BalanceSheetPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.BalanceSheetPage })));
+const IncomeStatementPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.IncomeStatementPage })));
+const SalesByCustomerPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.SalesByCustomerPage })));
+const SalesByPeriodPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.SalesByPeriodPage })));
+const SalesByProductPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.SalesByProductPage })));
+const StockReportPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.StockReportPage })));
+const AnalyticalExpensesPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.AnalyticalExpensesPage })));
+const ApAgingPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.ApAgingPage })));
+const BalanceSheetComparisonPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.BalanceSheetComparisonPage })));
+const CashFlowPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.CashFlowPage })));
+const GeneralLedgerPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.GeneralLedgerPage })));
+const IncomeStatementComparisonPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.IncomeStatementComparisonPage })));
+const PartnerStatementPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PartnerStatementPage })));
+const PayrollTaxPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PayrollTaxPage })));
+const RatiosPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.RatiosPage })));
+const SalesTaxPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SalesTaxPage })));
+const SocialInsurancePage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SocialInsurancePage })));
+const TrialBalanceComparisonPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.TrialBalanceComparisonPage })));
+const PurchaseAnalyticsPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PurchaseAnalyticsPage })));
 import SetupPage from "./pages/Setup";
-import StockPage from "./pages/Stock";
-import PriceListsPage from "./pages/PriceLists";
-import DeliveryNotesPage from "./pages/DeliveryNotes";
-import StockCountsPage from "./pages/StockCounts";
-import StockMovementsPage from "./pages/StockMovements";
-import BatchesPage from "./pages/Batches";
-import RFQsPage from "./pages/RFQs";
-import {
-  ContractsPage,
-  MenuItemsPage,
-  RestaurantOrdersPage,
-  ServiceOrdersPage,
-  ShipmentsPage,
-  TripsPage,
-  VehiclesPage,
-} from "./pages/Stubs";
-import {
-  AppointmentsPage,
-  ClaimsPage,
-  InvoicesPage as MedicalInvoicesPage,
-  PatientsPage,
-  VisitsPage,
-} from "./pages/medical";
-import RolesPage from "./pages/Roles";
-import {
-  BillingsPage,
-  BoqPage,
-  ContractsPage as ContractingContractsPage,
-  CostReportPage,
-  ExpensesPage,
-  MaterialIssuesPage,
-  ProjectsPage as ContractingProjectsPage,
-  SubContractsPage,
-  SubcontractorsPage,
-  SubPaymentsPage,
-} from "./pages/contracting";
-import {
-  AttendancePage,
-  EmployeesPage,
-  LeavePage,
-  LoansPage,
-  PayrollPage,
-  RulesPage,
-  SettlementsPage,
-} from "./pages/hr";
-import {
-  DepreciationPage as AssetsDepreciationPage,
-  RegisterPage as AssetsRegisterPage,
-  ReportsPage as AssetsReportsPage,
-  TransfersPage as AssetsTransfersPage,
-  PhysicalCountsPage as AssetsPhysicalCountsPage,
-} from "./pages/assets";
-import { PettyCashPage } from "./pages/petty_cash";
-import { CashCommitmentsPage } from "./pages/cash_commitments";
-import RequisitionsPage from "./pages/procurement/Requisitions";
-import LandedCostsPage from "./pages/procurement/LandedCosts";
-import CustomerRefundsPage from "./pages/procurement/CustomerRefunds";
-import SupplierRefundsPage from "./pages/procurement/SupplierRefunds";
-import ServiceAcceptancesPage from "./pages/procurement/ServiceAcceptances";
-import WarehousesPage from "./pages/warehouses/Warehouses";
-import WarehouseTransfersPage from "./pages/warehouses/Transfers";
-import { RequestsPage as ApprovalsRequestsPage, DiscountPolicyPage } from "./pages/approvals";
-import { AccrualsPage, PrepaidPage } from "./pages/accruals";
-import { AlertsPage } from "./pages/alerts";
-import AuditLogPage from "./pages/audit/AuditLog";
-import BackupPage from "./pages/backup/Backup";
-import { CustodyPage } from "./pages/custody";
-import { CostCentersPage } from "./pages/cost_centers";
-import { ImportExportPage } from "./pages/import_export";
-import TreasuryPage from "./pages/Treasury";
-import ReconciliationPage from "./pages/reconciliation/Reconciliation";
-import ChequesPage from "./pages/cheques/Cheques";
-import TrialBalancePage from "./pages/TrialBalance";
-import { CurrencyPage } from "./pages/currency";
-import { BudgetsPage } from "./pages/budgets";
-import { VatReturnPage, WithholdingPage, TaxCodesPage } from "./pages/tax";
-import { OpeningEntryPage } from "./pages/accounting/OpeningEntry";
-import UserPanelPage from "./pages/UserPanel";
+const StockPage = lazy(() => import("./pages/Stock"));
+const PriceListsPage = lazy(() => import("./pages/PriceLists"));
+const DeliveryNotesPage = lazy(() => import("./pages/DeliveryNotes"));
+const StockCountsPage = lazy(() => import("./pages/StockCounts"));
+const StockMovementsPage = lazy(() => import("./pages/StockMovements"));
+const BatchesPage = lazy(() => import("./pages/Batches"));
+const RFQsPage = lazy(() => import("./pages/RFQs"));
+const ContractsPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.ContractsPage })));
+const MenuItemsPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.MenuItemsPage })));
+const RestaurantOrdersPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.RestaurantOrdersPage })));
+const ServiceOrdersPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.ServiceOrdersPage })));
+const ShipmentsPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.ShipmentsPage })));
+const TripsPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.TripsPage })));
+const VehiclesPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.VehiclesPage })));
+const AppointmentsPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.AppointmentsPage })));
+const ClaimsPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.ClaimsPage })));
+const MedicalInvoicesPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.InvoicesPage })));
+const PatientsPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.PatientsPage })));
+const VisitsPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.VisitsPage })));
+const RolesPage = lazy(() => import("./pages/Roles"));
+const UsersPage = lazy(() => import("./pages/Users"));
+const EmailLogPage = lazy(() => import("./pages/notifications/EmailLog"));
+const BillingsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.BillingsPage })));
+const BoqPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.BoqPage })));
+const ContractingContractsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.ContractsPage })));
+const CostReportPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.CostReportPage })));
+const ExpensesPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.ExpensesPage })));
+const MaterialIssuesPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.MaterialIssuesPage })));
+const ContractingProjectsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.ProjectsPage })));
+const SubContractsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.SubContractsPage })));
+const SubcontractorsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.SubcontractorsPage })));
+const SubPaymentsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.SubPaymentsPage })));
+const AttendancePage = lazy(() => import("./pages/hr").then((m) => ({ default: m.AttendancePage })));
+const EmployeesPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.EmployeesPage })));
+const LeavePage = lazy(() => import("./pages/hr").then((m) => ({ default: m.LeavePage })));
+const LoansPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.LoansPage })));
+const PayrollPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.PayrollPage })));
+const RulesPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.RulesPage })));
+const SettlementsPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.SettlementsPage })));
+const AssetsDepreciationPage = lazy(() => import("./pages/assets").then((m) => ({ default: m.DepreciationPage })));
+const AssetsRegisterPage = lazy(() => import("./pages/assets").then((m) => ({ default: m.RegisterPage })));
+const AssetsReportsPage = lazy(() => import("./pages/assets").then((m) => ({ default: m.ReportsPage })));
+const AssetsTransfersPage = lazy(() => import("./pages/assets").then((m) => ({ default: m.TransfersPage })));
+const AssetsPhysicalCountsPage = lazy(() => import("./pages/assets").then((m) => ({ default: m.PhysicalCountsPage })));
+const PettyCashPage = lazy(() => import("./pages/petty_cash").then((m) => ({ default: m.PettyCashPage })));
+const CashCommitmentsPage = lazy(() => import("./pages/cash_commitments").then((m) => ({ default: m.CashCommitmentsPage })));
+const RequisitionsPage = lazy(() => import("./pages/procurement/Requisitions"));
+const LandedCostsPage = lazy(() => import("./pages/procurement/LandedCosts"));
+const CustomerRefundsPage = lazy(() => import("./pages/procurement/CustomerRefunds"));
+const SupplierRefundsPage = lazy(() => import("./pages/procurement/SupplierRefunds"));
+const ServiceAcceptancesPage = lazy(() => import("./pages/procurement/ServiceAcceptances"));
+const WarehousesPage = lazy(() => import("./pages/warehouses/Warehouses"));
+const WarehouseTransfersPage = lazy(() => import("./pages/warehouses/Transfers"));
+const ApprovalsRequestsPage = lazy(() => import("./pages/approvals").then((m) => ({ default: m.RequestsPage })));
+const DiscountPolicyPage = lazy(() => import("./pages/approvals").then((m) => ({ default: m.DiscountPolicyPage })));
+const AccrualsPage = lazy(() => import("./pages/accruals").then((m) => ({ default: m.AccrualsPage })));
+const PrepaidPage = lazy(() => import("./pages/accruals").then((m) => ({ default: m.PrepaidPage })));
+const AlertsPage = lazy(() => import("./pages/alerts").then((m) => ({ default: m.AlertsPage })));
+const AuditLogPage = lazy(() => import("./pages/audit/AuditLog"));
+const BackupPage = lazy(() => import("./pages/backup/Backup"));
+const CustodyPage = lazy(() => import("./pages/custody").then((m) => ({ default: m.CustodyPage })));
+const CostCentersPage = lazy(() => import("./pages/cost_centers").then((m) => ({ default: m.CostCentersPage })));
+const ImportExportPage = lazy(() => import("./pages/import_export").then((m) => ({ default: m.ImportExportPage })));
+const TreasuryPage = lazy(() => import("./pages/Treasury"));
+const ReconciliationPage = lazy(() => import("./pages/reconciliation/Reconciliation"));
+const ChequesPage = lazy(() => import("./pages/cheques/Cheques"));
+const TrialBalancePage = lazy(() => import("./pages/TrialBalance"));
+const CurrencyPage = lazy(() => import("./pages/currency").then((m) => ({ default: m.CurrencyPage })));
+const BudgetsPage = lazy(() => import("./pages/budgets").then((m) => ({ default: m.BudgetsPage })));
+const VatReturnPage = lazy(() => import("./pages/tax").then((m) => ({ default: m.VatReturnPage })));
+const WithholdingPage = lazy(() => import("./pages/tax").then((m) => ({ default: m.WithholdingPage })));
+const TaxCodesPage = lazy(() => import("./pages/tax").then((m) => ({ default: m.TaxCodesPage })));
+const OpeningEntryPage = lazy(() => import("./pages/accounting/OpeningEntry").then((m) => ({ default: m.OpeningEntryPage })));
+const UserPanelPage = lazy(() => import("./pages/UserPanel"));
 import { Loading } from "./components/ui";
 
 const NAV_OPEN_KEY = "erp_nav_open";
@@ -241,6 +236,24 @@ function Shell({ children }: { children: ReactNode }) {
 
   const displayName = user?.first_name || user?.username || "مستخدم";
   const primaryRole = roles[0] ?? user?.role ?? "مستخدم";
+  // مبدّل الفروع: القيمة من الجلسة، وإلا فرع المستخدم، وإلا "كل الفروع".
+  const isAdmin = user?.role === "admin";
+  const [activeBranch, setActiveBranchState] = useState<string>(() => {
+    const saved = getActiveBranch();
+    if (saved) return saved;
+    return user?.branch ? String(user.branch) : "all";
+  });
+  const onBranchChange = (value: string) => {
+    setActiveBranchState(value);
+    // "all" تُخزَّن أيضًا — الترويسة X-Branch: all تعني كل الفروع.
+    setActiveBranch(value);
+    // حفظ الفرع الافتراضي للمستخدم + إعادة تحميل حتى تُصفّى كل القوائم به.
+    apiPost("/core/users/set-branch/", {
+      branch: value === "all" ? null : Number(value),
+    })
+      .catch(() => undefined)
+      .finally(() => window.location.reload());
+  };
 
   return (
     <div className="shell">
@@ -285,6 +298,24 @@ function Shell({ children }: { children: ReactNode }) {
       <div className="main">
         <header className="topbar">
           <span className="company-name">{companyName || "شركتي"}</span>
+          {branches.length > 0 && (
+            <label className="branch-switcher">
+              <span className="muted small">الفرع:</span>
+              <select
+                value={activeBranch}
+                onChange={(e) => onBranchChange(e.target.value)}
+                aria-label="الفرع النشط"
+              >
+                {isAdmin && <option value="all">كل الفروع</option>}
+                {branches.map((b) => (
+                  <option key={b.id} value={String(b.id)}>
+                    {b.name}
+                    {b.is_main ? " (رئيسي)" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <div className="user-menu">
             <button
               type="button"
@@ -377,119 +408,123 @@ export default function App() {
         element={
           <RequireAuth>
             <Shell>
-              <Routes>
-                <Route path="/" element={<DashboardPage />} />
-                <Route path="/me" element={<UserPanelPage />} />
-                <Route path="/modules" element={<ModulesPage />} />
-                <Route path="/retail/products" element={<ProductsPage />} />
-                <Route path="/retail/invoices" element={<InvoicesPage />} />
-                <Route path="/retail/pos" element={<PosPage />} />
-                <Route path="/retail/stock" element={<StockPage />} />
-                <Route path="/retail/quotations" element={<QuotationsPage />} />
-                <Route path="/retail/orders" element={<SalesOrdersPage />} />
-                <Route path="/retail/returns" element={<SalesReturnsPage />} />
-                <Route path="/retail/receipts" element={<CustomerReceiptsPage />} />
-                <Route path="/retail/transfers" element={<TransfersPage />} />
-                <Route path="/retail/adjustments" element={<AdjustmentsPage />} />
-                <Route path="/retail/delivery-notes" element={<DeliveryNotesPage />} />
-                <Route path="/retail/stock-counts" element={<StockCountsPage />} />
-                <Route path="/retail/stock-movements" element={<StockMovementsPage />} />
-                <Route path="/retail/batches" element={<BatchesPage />} />
-                <Route path="/price-lists" element={<PriceListsPage />} />
-                <Route path="/purchasing/orders" element={<PurchaseOrdersPage />} />
-                <Route path="/purchasing/invoices" element={<PurchaseInvoicesPage />} />
-                <Route path="/purchasing/returns" element={<PurchaseReturnsPage />} />
-                <Route path="/purchasing/payments" element={<SupplierPaymentsPage />} />
-                <Route path="/purchasing/rfqs" element={<RFQsPage />} />
-                <Route path="/reports/purchase-analytics" element={<PurchaseAnalyticsPage />} />
-                <Route path="/reports/income-statement" element={<IncomeStatementPage />} />
-                <Route path="/reports/balance-sheet" element={<BalanceSheetPage />} />
-                <Route path="/reports/ar-aging" element={<ArAgingPage />} />
-                <Route path="/reports/ap-aging" element={<ApAgingPage />} />
-                <Route path="/alerts" element={<AlertsPage />} />
-                <Route path="/reports/sales-by-product" element={<SalesByProductPage />} />
-                <Route path="/reports/sales-by-customer" element={<SalesByCustomerPage />} />
-                <Route path="/reports/sales-by-period" element={<SalesByPeriodPage />} />
-                <Route path="/reports/stock" element={<StockReportPage />} />
-                <Route path="/reports/income-statement-comparison" element={<IncomeStatementComparisonPage />} />
-                <Route path="/reports/balance-sheet-comparison" element={<BalanceSheetComparisonPage />} />
-                <Route path="/reports/trial-balance-comparison" element={<TrialBalanceComparisonPage />} />
-                <Route path="/reports/cash-flow" element={<CashFlowPage />} />
-                <Route path="/reports/ratios" element={<RatiosPage />} />
-                <Route path="/reports/payroll-tax" element={<PayrollTaxPage />} />
-                <Route path="/reports/social-insurance" element={<SocialInsurancePage />} />
-                <Route path="/reports/sales-tax" element={<SalesTaxPage />} />
-                <Route path="/reports/general-ledger" element={<GeneralLedgerPage />} />
-                <Route path="/reports/partner-statement" element={<PartnerStatementPage />} />
-                <Route path="/reports/analytical-expenses" element={<AnalyticalExpensesPage />} />
-                <Route path="/cost-centers" element={<CostCentersPage />} />
-                <Route path="/accounting/journals" element={<JournalsPage />} />
-                <Route path="/accounting/trial-balance" element={<TrialBalancePage />} />
-                <Route path="/accounting/fiscal-years" element={<FiscalYearsPage />} />
-                <Route path="/accounting/opening-entry" element={<OpeningEntryPage />} />
-                <Route path="/currency" element={<CurrencyPage />} />
-                <Route path="/budgets" element={<BudgetsPage />} />
-                <Route path="/tax/vat-return" element={<VatReturnPage />} />
-                <Route path="/tax/withholding" element={<WithholdingPage />} />
-                <Route path="/tax/tax-codes" element={<TaxCodesPage />} />
-                <Route path="/petty_cash" element={<PettyCashPage />} />
-                <Route path="/cash_commitments" element={<CashCommitmentsPage />} />
-                <Route path="/procurement/requisitions" element={<RequisitionsPage />} />
-                <Route path="/procurement/landed-costs" element={<LandedCostsPage />} />
-                <Route path="/procurement/customer-refunds" element={<CustomerRefundsPage />} />
-                <Route path="/procurement/supplier-refunds" element={<SupplierRefundsPage />} />
-                <Route path="/procurement/service-acceptances" element={<ServiceAcceptancesPage />} />
-                <Route path="/warehouses/warehouses" element={<WarehousesPage />} />
-                <Route path="/warehouses/transfers" element={<WarehouseTransfersPage />} />
-                <Route path="/approvals/requests" element={<ApprovalsRequestsPage />} />
-                <Route path="/approvals/discount-policy" element={<DiscountPolicyPage />} />
-                <Route path="/assets/movements" element={<AssetsTransfersPage />} />
-                <Route path="/assets/physical-counts" element={<AssetsPhysicalCountsPage />} />
-                <Route path="/audit-log" element={<AuditLogPage />} />
-                <Route path="/backup" element={<BackupPage />} />
-                <Route path="/reconciliation" element={<ReconciliationPage />} />
-                <Route path="/cheques" element={<ChequesPage />} />
-                <Route path="/assets/register" element={<AssetsRegisterPage />} />
-                <Route path="/assets/depreciation" element={<AssetsDepreciationPage />} />
-                <Route path="/assets/reports" element={<AssetsReportsPage />} />
-                <Route path="/hr/employees" element={<EmployeesPage />} />
-                <Route path="/hr/attendance" element={<AttendancePage />} />
-                <Route path="/hr/leave" element={<LeavePage />} />
-                <Route path="/hr/payroll" element={<PayrollPage />} />
-                <Route path="/hr/rules" element={<RulesPage />} />
-                <Route path="/hr/settlements" element={<SettlementsPage />} />
-                <Route path="/hr/loans" element={<LoansPage />} />
-                <Route path="/treasury" element={<TreasuryPage />} />
-                <Route path="/custody" element={<CustodyPage />} />
-                <Route path="/accruals" element={<AccrualsPage />} />
-                <Route path="/prepaid" element={<PrepaidPage />} />
-                <Route path="/import-export" element={<ImportExportPage />} />
-                <Route path="/partners" element={<PartnersPage />} />
-                <Route path="/services/contracts" element={<ContractsPage />} />
-                <Route path="/services/orders" element={<ServiceOrdersPage />} />
-                <Route path="/logistics/vehicles" element={<VehiclesPage />} />
-                <Route path="/logistics/shipments" element={<ShipmentsPage />} />
-                <Route path="/logistics/trips" element={<TripsPage />} />
-                <Route path="/medical/patients" element={<PatientsPage />} />
-                <Route path="/medical/appointments" element={<AppointmentsPage />} />
-                <Route path="/medical/visits" element={<VisitsPage />} />
-                <Route path="/medical/invoices" element={<MedicalInvoicesPage />} />
-                <Route path="/medical/claims" element={<ClaimsPage />} />
-                <Route path="/contracting/projects" element={<ContractingProjectsPage />} />
-                <Route path="/contracting/contracts" element={<ContractingContractsPage />} />
-                <Route path="/contracting/boq" element={<BoqPage />} />
-                <Route path="/contracting/subcontractors" element={<SubcontractorsPage />} />
-                <Route path="/contracting/sub-contracts" element={<SubContractsPage />} />
-                <Route path="/contracting/sub-payments" element={<SubPaymentsPage />} />
-                <Route path="/contracting/billings" element={<BillingsPage />} />
-                <Route path="/contracting/material-issues" element={<MaterialIssuesPage />} />
-                <Route path="/contracting/expenses" element={<ExpensesPage />} />
-                <Route path="/contracting/cost-report" element={<CostReportPage />} />
-                <Route path="/restaurant/menu-items" element={<MenuItemsPage />} />
-                <Route path="/restaurant/orders" element={<RestaurantOrdersPage />} />
-                <Route path="/permissions/roles" element={<RolesPage />} />
-                <Route path="*" element={<NotFound />} />
-              </Routes>
+              <Suspense fallback={<Loading label="جارٍ تحميل الصفحة…" />}>
+                  <Routes>
+                  <Route path="/" element={<DashboardPage />} />
+                  <Route path="/me" element={<UserPanelPage />} />
+                  <Route path="/modules" element={<ModulesPage />} />
+                  <Route path="/retail/products" element={<ProductsPage />} />
+                  <Route path="/retail/invoices" element={<InvoicesPage />} />
+                  <Route path="/retail/pos" element={<PosPage />} />
+                  <Route path="/retail/stock" element={<StockPage />} />
+                  <Route path="/retail/quotations" element={<QuotationsPage />} />
+                  <Route path="/retail/orders" element={<SalesOrdersPage />} />
+                  <Route path="/retail/returns" element={<SalesReturnsPage />} />
+                  <Route path="/retail/receipts" element={<CustomerReceiptsPage />} />
+                  <Route path="/retail/transfers" element={<TransfersPage />} />
+                  <Route path="/retail/adjustments" element={<AdjustmentsPage />} />
+                  <Route path="/retail/delivery-notes" element={<DeliveryNotesPage />} />
+                  <Route path="/retail/stock-counts" element={<StockCountsPage />} />
+                  <Route path="/retail/stock-movements" element={<StockMovementsPage />} />
+                  <Route path="/retail/batches" element={<BatchesPage />} />
+                  <Route path="/price-lists" element={<PriceListsPage />} />
+                  <Route path="/purchasing/orders" element={<PurchaseOrdersPage />} />
+                  <Route path="/purchasing/invoices" element={<PurchaseInvoicesPage />} />
+                  <Route path="/purchasing/returns" element={<PurchaseReturnsPage />} />
+                  <Route path="/purchasing/payments" element={<SupplierPaymentsPage />} />
+                  <Route path="/purchasing/rfqs" element={<RFQsPage />} />
+                  <Route path="/reports/purchase-analytics" element={<PurchaseAnalyticsPage />} />
+                  <Route path="/reports/income-statement" element={<IncomeStatementPage />} />
+                  <Route path="/reports/balance-sheet" element={<BalanceSheetPage />} />
+                  <Route path="/reports/ar-aging" element={<ArAgingPage />} />
+                  <Route path="/reports/ap-aging" element={<ApAgingPage />} />
+                  <Route path="/alerts" element={<AlertsPage />} />
+                  <Route path="/reports/sales-by-product" element={<SalesByProductPage />} />
+                  <Route path="/reports/sales-by-customer" element={<SalesByCustomerPage />} />
+                  <Route path="/reports/sales-by-period" element={<SalesByPeriodPage />} />
+                  <Route path="/reports/stock" element={<StockReportPage />} />
+                  <Route path="/reports/income-statement-comparison" element={<IncomeStatementComparisonPage />} />
+                  <Route path="/reports/balance-sheet-comparison" element={<BalanceSheetComparisonPage />} />
+                  <Route path="/reports/trial-balance-comparison" element={<TrialBalanceComparisonPage />} />
+                  <Route path="/reports/cash-flow" element={<CashFlowPage />} />
+                  <Route path="/reports/ratios" element={<RatiosPage />} />
+                  <Route path="/reports/payroll-tax" element={<PayrollTaxPage />} />
+                  <Route path="/reports/social-insurance" element={<SocialInsurancePage />} />
+                  <Route path="/reports/sales-tax" element={<SalesTaxPage />} />
+                  <Route path="/reports/general-ledger" element={<GeneralLedgerPage />} />
+                  <Route path="/reports/partner-statement" element={<PartnerStatementPage />} />
+                  <Route path="/reports/analytical-expenses" element={<AnalyticalExpensesPage />} />
+                  <Route path="/cost-centers" element={<CostCentersPage />} />
+                  <Route path="/accounting/journals" element={<JournalsPage />} />
+                  <Route path="/accounting/trial-balance" element={<TrialBalancePage />} />
+                  <Route path="/accounting/fiscal-years" element={<FiscalYearsPage />} />
+                  <Route path="/accounting/opening-entry" element={<OpeningEntryPage />} />
+                  <Route path="/currency" element={<CurrencyPage />} />
+                  <Route path="/budgets" element={<BudgetsPage />} />
+                  <Route path="/tax/vat-return" element={<VatReturnPage />} />
+                  <Route path="/tax/withholding" element={<WithholdingPage />} />
+                  <Route path="/tax/tax-codes" element={<TaxCodesPage />} />
+                  <Route path="/petty_cash" element={<PettyCashPage />} />
+                  <Route path="/cash_commitments" element={<CashCommitmentsPage />} />
+                  <Route path="/procurement/requisitions" element={<RequisitionsPage />} />
+                  <Route path="/procurement/landed-costs" element={<LandedCostsPage />} />
+                  <Route path="/procurement/customer-refunds" element={<CustomerRefundsPage />} />
+                  <Route path="/procurement/supplier-refunds" element={<SupplierRefundsPage />} />
+                  <Route path="/procurement/service-acceptances" element={<ServiceAcceptancesPage />} />
+                  <Route path="/warehouses/warehouses" element={<WarehousesPage />} />
+                  <Route path="/warehouses/transfers" element={<WarehouseTransfersPage />} />
+                  <Route path="/approvals/requests" element={<ApprovalsRequestsPage />} />
+                  <Route path="/approvals/discount-policy" element={<DiscountPolicyPage />} />
+                  <Route path="/assets/movements" element={<AssetsTransfersPage />} />
+                  <Route path="/assets/physical-counts" element={<AssetsPhysicalCountsPage />} />
+                  <Route path="/audit-log" element={<AuditLogPage />} />
+                  <Route path="/backup" element={<BackupPage />} />
+                  <Route path="/reconciliation" element={<ReconciliationPage />} />
+                  <Route path="/cheques" element={<ChequesPage />} />
+                  <Route path="/assets/register" element={<AssetsRegisterPage />} />
+                  <Route path="/assets/depreciation" element={<AssetsDepreciationPage />} />
+                  <Route path="/assets/reports" element={<AssetsReportsPage />} />
+                  <Route path="/hr/employees" element={<EmployeesPage />} />
+                  <Route path="/hr/attendance" element={<AttendancePage />} />
+                  <Route path="/hr/leave" element={<LeavePage />} />
+                  <Route path="/hr/payroll" element={<PayrollPage />} />
+                  <Route path="/hr/rules" element={<RulesPage />} />
+                  <Route path="/hr/settlements" element={<SettlementsPage />} />
+                  <Route path="/hr/loans" element={<LoansPage />} />
+                  <Route path="/treasury" element={<TreasuryPage />} />
+                  <Route path="/custody" element={<CustodyPage />} />
+                  <Route path="/accruals" element={<AccrualsPage />} />
+                  <Route path="/prepaid" element={<PrepaidPage />} />
+                  <Route path="/import-export" element={<ImportExportPage />} />
+                  <Route path="/partners" element={<PartnersPage />} />
+                  <Route path="/services/contracts" element={<ContractsPage />} />
+                  <Route path="/services/orders" element={<ServiceOrdersPage />} />
+                  <Route path="/logistics/vehicles" element={<VehiclesPage />} />
+                  <Route path="/logistics/shipments" element={<ShipmentsPage />} />
+                  <Route path="/logistics/trips" element={<TripsPage />} />
+                  <Route path="/medical/patients" element={<PatientsPage />} />
+                  <Route path="/medical/appointments" element={<AppointmentsPage />} />
+                  <Route path="/medical/visits" element={<VisitsPage />} />
+                  <Route path="/medical/invoices" element={<MedicalInvoicesPage />} />
+                  <Route path="/medical/claims" element={<ClaimsPage />} />
+                  <Route path="/contracting/projects" element={<ContractingProjectsPage />} />
+                  <Route path="/contracting/contracts" element={<ContractingContractsPage />} />
+                  <Route path="/contracting/boq" element={<BoqPage />} />
+                  <Route path="/contracting/subcontractors" element={<SubcontractorsPage />} />
+                  <Route path="/contracting/sub-contracts" element={<SubContractsPage />} />
+                  <Route path="/contracting/sub-payments" element={<SubPaymentsPage />} />
+                  <Route path="/contracting/billings" element={<BillingsPage />} />
+                  <Route path="/contracting/material-issues" element={<MaterialIssuesPage />} />
+                  <Route path="/contracting/expenses" element={<ExpensesPage />} />
+                  <Route path="/contracting/cost-report" element={<CostReportPage />} />
+                  <Route path="/restaurant/menu-items" element={<MenuItemsPage />} />
+                  <Route path="/restaurant/orders" element={<RestaurantOrdersPage />} />
+                  <Route path="/permissions/roles" element={<RolesPage />} />
+                  <Route path="/users" element={<UsersPage />} />
+                  <Route path="/email-log" element={<EmailLogPage />} />
+                    <Route path="*" element={<NotFound />} />
+                </Routes>
+              </Suspense>
             </Shell>
           </RequireAuth>
         }

@@ -13,6 +13,11 @@ MODULE_META = {
     "description_ar": "المخازن ومواقع التخزين — حزمة النواقص العشرة.",
     "menus": [
         {"key": "warehouses", "label_ar": "المخازن", "path": "/warehouses/warehouses", "icon": "warehouse"},
-        {"key": "warehouse-transfers", "label_ar": "تحويلات المخازن", "path": "/warehouses/transfers", "icon": "transfer"},
+        {
+            "key": "warehouse-transfers",
+            "label_ar": "تحويلات المخازن",
+            "path": "/warehouses/transfers",
+            "icon": "transfer",
+        },
     ],
 }

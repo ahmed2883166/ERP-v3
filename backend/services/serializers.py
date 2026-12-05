@@ -9,8 +9,16 @@ class ServiceContractSerializer(serializers.ModelSerializer):
     class Meta:
         model = ServiceContract
         fields = [
-            "id", "company", "customer", "customer_name", "title",
-            "start_date", "end_date", "total_amount", "status", "created_at",
+            "id",
+            "company",
+            "customer",
+            "customer_name",
+            "title",
+            "start_date",
+            "end_date",
+            "total_amount",
+            "status",
+            "created_at",
         ]
         read_only_fields = ["company", "created_at"]
 
@@ -21,7 +29,16 @@ class ServiceOrderSerializer(serializers.ModelSerializer):
     class Meta:
         model = ServiceOrder
         fields = [
-            "id", "company", "contract", "customer", "customer_name", "title",
-            "description", "status", "amount", "order_date", "created_at",
+            "id",
+            "company",
+            "contract",
+            "customer",
+            "customer_name",
+            "title",
+            "description",
+            "status",
+            "amount",
+            "order_date",
+            "created_at",
         ]
         read_only_fields = ["company", "created_at"]

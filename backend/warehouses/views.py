@@ -1,4 +1,5 @@
 """واجهات المخازن ومواقع التخزين."""
+
 from django.db import transaction
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -10,12 +11,15 @@ from retail.models import Product
 
 from .models import StorageLocation, Warehouse, WarehouseTransfer
 from .serializers import (
-    StorageLocationSerializer, WarehouseSerializer,
+    StorageLocationSerializer,
+    WarehouseSerializer,
     WarehouseTransferSerializer,
 )
 from .services import (
-    cancel_warehouse_transfer, post_warehouse_transfer,
-    set_default_warehouse, warehouse_stock_summary,
+    cancel_warehouse_transfer,
+    post_warehouse_transfer,
+    set_default_warehouse,
+    warehouse_stock_summary,
 )
 
 READ = ("warehouses", "view")
@@ -28,11 +32,14 @@ class WarehouseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     filter_backends = [SearchFilter]
     search_fields = ["code", "name"]
     permission_map = {
-        "list": READ, "retrieve": READ,
+        "list": READ,
+        "retrieve": READ,
         "create": ("warehouses", "create"),
-        "update": EDIT, "partial_update": EDIT,
+        "update": EDIT,
+        "partial_update": EDIT,
         "destroy": ("warehouses", "delete"),
-        "set_default": EDIT, "stock": READ,
+        "set_default": EDIT,
+        "stock": READ,
     }
 
     def get_queryset(self):
@@ -65,20 +72,20 @@ class WarehouseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def stock(self, request, pk=None):
         """أرصدة هذا المخزن: منتج + كمية + قيمة."""
         warehouse = self.get_object()
-        return Response(warehouse_stock_summary(
-            company=self.get_company(), warehouse=warehouse))
+        return Response(warehouse_stock_summary(company=self.get_company(), warehouse=warehouse))
 
 
 class StorageLocationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = StorageLocation.objects.select_related(
-        "warehouse", "parent").all()
+    queryset = StorageLocation.objects.select_related("warehouse", "parent").all()
     serializer_class = StorageLocationSerializer
     filter_backends = [SearchFilter]
     search_fields = ["code", "name"]
     permission_map = {
-        "list": READ, "retrieve": READ,
+        "list": READ,
+        "retrieve": READ,
         "create": ("warehouses", "create"),
-        "update": EDIT, "partial_update": EDIT,
+        "update": EDIT,
+        "partial_update": EDIT,
         "destroy": ("warehouses", "delete"),
         "balances": READ,
     }
@@ -107,31 +114,37 @@ class StorageLocationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         company = self.get_company()
         rows = []
         for product in Product.objects.filter(company=company).order_by("name"):
-            qty = location_balance(
-                company=company, warehouse=location.warehouse,
-                location=location, product=product)
+            qty = location_balance(company=company, warehouse=location.warehouse, location=location, product=product)
             if qty != 0:
-                rows.append({
-                    "product_id": product.pk,
-                    "product_name": product.name,
-                    "product_sku": product.sku,
-                    "quantity": str(qty),
-                })
+                rows.append(
+                    {
+                        "product_id": product.pk,
+                        "product_name": product.name,
+                        "product_sku": product.sku,
+                        "quantity": str(qty),
+                    }
+                )
         return Response(rows)
 
 
 class WarehouseTransferViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = WarehouseTransfer.objects.select_related(
-        "branch", "from_warehouse", "to_warehouse").prefetch_related("lines__product").all()
+    queryset = (
+        WarehouseTransfer.objects.select_related("branch", "from_warehouse", "to_warehouse")
+        .prefetch_related("lines__product")
+        .all()
+    )
     serializer_class = WarehouseTransferSerializer
     filter_backends = [SearchFilter]
     search_fields = ["number"]
     permission_map = {
-        "list": READ, "retrieve": READ,
+        "list": READ,
+        "retrieve": READ,
         "create": ("warehouses", "create"),
-        "update": EDIT, "partial_update": EDIT,
+        "update": EDIT,
+        "partial_update": EDIT,
         "destroy": ("warehouses", "delete"),
-        "post": EDIT, "cancel": EDIT,
+        "post": EDIT,
+        "cancel": EDIT,
     }
 
     def get_queryset(self):
@@ -143,8 +156,7 @@ class WarehouseTransferViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         if warehouse:
             from django.db.models import Q
 
-            qs = qs.filter(
-                Q(from_warehouse_id=warehouse) | Q(to_warehouse_id=warehouse))
+            qs = qs.filter(Q(from_warehouse_id=warehouse) | Q(to_warehouse_id=warehouse))
         status_param = self.request.query_params.get("status")
         if status_param:
             qs = qs.filter(status=status_param)
@@ -165,8 +177,7 @@ class WarehouseTransferViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         try:
             post_warehouse_transfer(transfer, created_by=request.user)
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(WarehouseTransferSerializer(transfer).data)
 
     @action(detail=True, methods=["post"], url_path="cancel")
@@ -176,6 +187,5 @@ class WarehouseTransferViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         try:
             cancel_warehouse_transfer(transfer, created_by=request.user)
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(WarehouseTransferSerializer(transfer).data)

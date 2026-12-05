@@ -116,6 +116,8 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/restaurant/menu-items",
   "/restaurant/orders",
   "/permissions/roles",
+  "/users",
+  "/email-log",
 ]);
 
 /** الاسم العربي لكل موديول (يُستخدم في لوحة المستخدم وقوائم الصلاحيات). */
@@ -147,6 +149,7 @@ export const MODULE_LABELS: Record<string, string> = {
   procurement: "المشتريات الداخلية",
   warehouses: "المخازن ومواقع التخزين",
   approvals: "الاعتمادات المالية",
+  notifications: "البريد الإلكتروني",
   reports: "التقارير",
   permissions: "الأدوار والصلاحيات",
   modules: "إدارة الموديولات",
@@ -296,9 +299,12 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
   },
   {
     key: "settings",
-    label: "الإعدادات",
+    label: "الإدارة",
     test: (m) =>
-      m.module === "modules" || m.module === "permissions" || m.module === "core",
+      m.module === "modules" ||
+      m.module === "permissions" ||
+      m.module === "core" ||
+      m.module === "notifications",
   },
 ];
 
@@ -332,6 +338,8 @@ export function isMenuVisible(
 ): boolean {
   if (m.path === "/modules" || m.module === "modules")
     return hasPerm("core:manage") || hasPerm("modules:view");
+  // صفحة المستخدمين للإدارة فقط (core:manage) — لا تظهر لغير المدير.
+  if (m.key === "users") return hasPerm("core:manage");
   if (m.module) return hasPerm(`${m.module}:view`);
   return true;
 }

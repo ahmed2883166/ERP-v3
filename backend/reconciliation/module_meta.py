@@ -11,7 +11,6 @@ MODULE_META = {
     "description_ar": "مطابقة شهرية بين كشف البنك والدفاتر: بنود معلّقة "
     "وإيداعات بالطريق، وإكمال بفرق صفر فقط، بلا أي قيد محاسبي.",
     "menus": [
-        {"key": "reconciliation", "label_ar": "مطابقة البنك",
-         "path": "/reconciliation", "icon": "bank"},
+        {"key": "reconciliation", "label_ar": "مطابقة البنك", "path": "/reconciliation", "icon": "bank"},
     ],
 }

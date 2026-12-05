@@ -1,4 +1,5 @@
 """واجهات التقارير التجارية (قراءة فقط)."""
+
 import datetime
 
 from rest_framework import status
@@ -16,15 +17,11 @@ from . import services
 def _get_company(request):
     company_id = request.query_params.get("company")
     if not company_id:
-        return None, Response(
-            {"detail": "حدد الشركة (company)."},
-            status=status.HTTP_400_BAD_REQUEST)
+        return None, Response({"detail": "حدد الشركة (company)."}, status=status.HTTP_400_BAD_REQUEST)
     try:
         return Company.objects.get(pk=company_id), None
     except Company.DoesNotExist:
-        return None, Response(
-            {"detail": "الشركة غير موجودة."},
-            status=status.HTTP_404_NOT_FOUND)
+        return None, Response({"detail": "الشركة غير موجودة."}, status=status.HTTP_404_NOT_FOUND)
 
 
 def _parse_date(value, default):
@@ -44,12 +41,13 @@ class _ReportView(APIView):
             request.query_params.get("date_from"),
             datetime.date.today().replace(day=1),
         )
-        date_to = _parse_date(
-            request.query_params.get("date_to"), datetime.date.today())
+        date_to = _parse_date(request.query_params.get("date_to"), datetime.date.today())
         if date_from is None or date_to is None:
-            return None, None, Response(
-                {"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."},
-                status=status.HTTP_400_BAD_REQUEST)
+            return (
+                None,
+                None,
+                Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST),
+            )
         return date_from, date_to, None
 
     def _compare_year(self, request):
@@ -61,12 +59,12 @@ class _ReportView(APIView):
             year = int(raw)
         except (TypeError, ValueError):
             return None, Response(
-                {"detail": "compare_year يجب أن تكون سنة (مثال: 2025)."},
-                status=status.HTTP_400_BAD_REQUEST)
+                {"detail": "compare_year يجب أن تكون سنة (مثال: 2025)."}, status=status.HTTP_400_BAD_REQUEST
+            )
         if year < 1900 or year > 2100:
             return None, Response(
-                {"detail": "compare_year يجب أن تكون بين 1900 و 2100."},
-                status=status.HTTP_400_BAD_REQUEST)
+                {"detail": "compare_year يجب أن تكون بين 1900 و 2100."}, status=status.HTTP_400_BAD_REQUEST
+            )
         return year, None
 
 
@@ -82,8 +80,7 @@ class IncomeStatementView(_ReportView):
         if err:
             return err
         if compare_year is not None:
-            return Response(services.income_statement_comparison(
-                company, date_from, date_to, compare_year))
+            return Response(services.income_statement_comparison(company, date_from, date_to, compare_year))
         return Response(services.income_statement(company, date_from, date_to))
 
 
@@ -92,18 +89,14 @@ class BalanceSheetView(_ReportView):
         company, err = _get_company(request)
         if err:
             return err
-        as_of = _parse_date(request.query_params.get("as_of"),
-                            datetime.date.today())
+        as_of = _parse_date(request.query_params.get("as_of"), datetime.date.today())
         if as_of is None:
-            return Response(
-                {"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."},
-                status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
         compare_year, err = self._compare_year(request)
         if err:
             return err
         if compare_year is not None:
-            return Response(services.balance_sheet_comparison(
-                company, as_of, compare_year))
+            return Response(services.balance_sheet_comparison(company, as_of, compare_year))
         return Response(services.balance_sheet(company, as_of))
 
 
@@ -114,25 +107,18 @@ class TrialBalanceComparisonView(_ReportView):
         company, err = _get_company(request)
         if err:
             return err
-        date_from = _parse_date(
-            request.query_params.get("date_from"), None)
-        date_to = _parse_date(
-            request.query_params.get("date_to"), datetime.date.today())
+        date_from = _parse_date(request.query_params.get("date_from"), None)
+        date_to = _parse_date(request.query_params.get("date_to"), datetime.date.today())
         if date_from is None and request.query_params.get("date_from"):
-            return Response(
-                {"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."},
-                status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
         if date_to is None:
-            return Response(
-                {"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."},
-                status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
         compare_year, err = self._compare_year(request)
         if err:
             return err
         if compare_year is None:
             compare_year = date_to.year - 1
-        return Response(services.trial_balance_comparison(
-            company, date_from, date_to, compare_year))
+        return Response(services.trial_balance_comparison(company, date_from, date_to, compare_year))
 
 
 class CashFlowView(_ReportView):
@@ -149,8 +135,7 @@ class CashFlowView(_ReportView):
         if err:
             return err
         if compare_year is not None:
-            return Response(services.cash_flow_comparison(
-                company, date_from, date_to, compare_year))
+            return Response(services.cash_flow_comparison(company, date_from, date_to, compare_year))
         return Response(services.cash_flow(company, date_from, date_to))
 
 
@@ -169,8 +154,7 @@ class RatiosView(_ReportView):
             return err
         if compare_year is None:
             compare_year = date_from.year - 1
-        return Response(services.financial_ratios(
-            company, date_from, date_to, compare_year))
+        return Response(services.financial_ratios(company, date_from, date_to, compare_year))
 
 
 class ArAgingView(_ReportView):
@@ -178,12 +162,9 @@ class ArAgingView(_ReportView):
         company, err = _get_company(request)
         if err:
             return err
-        as_of = _parse_date(request.query_params.get("as_of"),
-                            datetime.date.today())
+        as_of = _parse_date(request.query_params.get("as_of"), datetime.date.today())
         if as_of is None:
-            return Response(
-                {"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."},
-                status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
         return Response(services.ar_aging(company, as_of))
 
 
@@ -194,12 +175,9 @@ class ApAgingView(_ReportView):
         company, err = _get_company(request)
         if err:
             return err
-        as_of = _parse_date(request.query_params.get("as_of"),
-                            datetime.date.today())
+        as_of = _parse_date(request.query_params.get("as_of"), datetime.date.today())
         if as_of is None:
-            return Response(
-                {"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."},
-                status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
         return Response(services.ap_aging(company, as_of))
 
 
@@ -235,11 +213,8 @@ class SalesByPeriodView(_ReportView):
             return err
         group = request.query_params.get("group", "month")
         if group not in ("day", "month"):
-            return Response(
-                {"detail": "group يجب أن تكون day أو month."},
-                status=status.HTTP_400_BAD_REQUEST)
-        return Response(
-            services.sales_by_period(company, date_from, date_to, group=group))
+            return Response({"detail": "group يجب أن تكون day أو month."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(services.sales_by_period(company, date_from, date_to, group=group))
 
 
 class StockReportView(_ReportView):
@@ -302,16 +277,12 @@ class GeneralLedgerView(_ReportView):
             return err
         code = request.query_params.get("account")
         if not code:
-            return Response(
-                {"detail": "حدد الحساب (account) بكوده."},
-                status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "حدد الحساب (account) بكوده."}, status=status.HTTP_400_BAD_REQUEST)
         from accounting.models import ChartOfAccount
 
         account = ChartOfAccount.objects.filter(company=company, code=code).first()
         if account is None:
-            return Response(
-                {"detail": "الحساب غير موجود."},
-                status=status.HTTP_404_NOT_FOUND)
+            return Response({"detail": "الحساب غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         return Response(services.general_ledger(company, account, date_from, date_to))
 
 
@@ -329,23 +300,18 @@ class PartnerStatementView(_ReportView):
         partner_type = request.query_params.get("partner_type")
         if partner_type not in ("customer", "supplier"):
             return Response(
-                {"detail": "partner_type يجب أن تكون customer أو supplier."},
-                status=status.HTTP_400_BAD_REQUEST)
+                {"detail": "partner_type يجب أن تكون customer أو supplier."}, status=status.HTTP_400_BAD_REQUEST
+            )
         partner_id = request.query_params.get("partner")
         if not partner_id:
-            return Response(
-                {"detail": "حدد الشريك (partner)."},
-                status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "حدد الشريك (partner)."}, status=status.HTTP_400_BAD_REQUEST)
         from partners.models import Customer, Supplier
 
         model = Customer if partner_type == "customer" else Supplier
         partner = model.objects.filter(company=company, pk=partner_id).first()
         if partner is None:
-            return Response(
-                {"detail": "الشريك غير موجود."},
-                status=status.HTTP_404_NOT_FOUND)
-        return Response(services.partner_statement(
-            company, partner_type, partner, date_from, date_to))
+            return Response({"detail": "الشريك غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(services.partner_statement(company, partner_type, partner, date_from, date_to))
 
 
 class AnalyticalExpensesView(_ReportView):
@@ -363,19 +329,16 @@ class AnalyticalExpensesView(_ReportView):
         if raw:
             from cost_centers.models import CostCenter
 
-            cost_center = CostCenter.objects.filter(
-                company=company, pk=raw).first()
+            cost_center = CostCenter.objects.filter(company=company, pk=raw).first()
             if cost_center is None:
-                return Response(
-                    {"detail": "مركز التكلفة غير موجود."},
-                    status=status.HTTP_404_NOT_FOUND)
-        return Response(services.analytical_expenses(
-            company, date_from, date_to, cost_center=cost_center))
+                return Response({"detail": "مركز التكلفة غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(services.analytical_expenses(company, date_from, date_to, cost_center=cost_center))
 
 
 # ---------------------------------------------------------------------------
 # الحزمة (ب): تحليلات المشتريات
 # ---------------------------------------------------------------------------
+
 
 class PurchaseBySupplierView(_ReportView):
     def get(self, request):
@@ -385,8 +348,7 @@ class PurchaseBySupplierView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        return Response(services.purchase_by_supplier(
-            company, date_from, date_to))
+        return Response(services.purchase_by_supplier(company, date_from, date_to))
 
 
 class PurchaseByProductView(_ReportView):
@@ -397,8 +359,7 @@ class PurchaseByProductView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        return Response(services.purchase_by_product(
-            company, date_from, date_to))
+        return Response(services.purchase_by_product(company, date_from, date_to))
 
 
 class PurchasePriceVarianceView(_ReportView):
@@ -409,8 +370,7 @@ class PurchasePriceVarianceView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        return Response(services.purchase_price_variance(
-            company, date_from, date_to))
+        return Response(services.purchase_price_variance(company, date_from, date_to))
 
 
 class PurchaseOnTimeDeliveryView(_ReportView):
@@ -421,8 +381,7 @@ class PurchaseOnTimeDeliveryView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        return Response(services.purchase_on_time_delivery(
-            company, date_from, date_to))
+        return Response(services.purchase_on_time_delivery(company, date_from, date_to))
 
 
 class TopSuppliersView(_ReportView):
@@ -437,5 +396,4 @@ class TopSuppliersView(_ReportView):
             limit = int(request.query_params.get("limit") or 10)
         except ValueError:
             limit = 10
-        return Response(services.top_suppliers(
-            company, date_from, date_to, limit=max(1, min(limit, 50))))
+        return Response(services.top_suppliers(company, date_from, date_to, limit=max(1, min(limit, 50))))

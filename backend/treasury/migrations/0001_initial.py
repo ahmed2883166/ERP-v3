@@ -7,53 +7,134 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
-        ('accounting', '0001_initial'),
-        ('core', '0001_initial'),
+        ("accounting", "0001_initial"),
+        ("core", "0001_initial"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='TreasuryAccount',
+            name="TreasuryAccount",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('name', models.CharField(max_length=255, verbose_name='اسم الحساب')),
-                ('kind', models.CharField(choices=[('CASH', 'نقدية (صندوق)'), ('BANK', 'بنك')], default='CASH', max_length=16, verbose_name='النوع')),
-                ('opening_balance', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='الرصيد الافتتاحي')),
-                ('current_balance', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='الرصيد الحالي')),
-                ('is_active', models.BooleanField(default=True, verbose_name='نشط')),
-                ('account', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='treasury_accounts', to='accounting.chartofaccount', verbose_name='حساب الدليل')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='treasury_accounts', to='core.company', verbose_name='الشركة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("name", models.CharField(max_length=255, verbose_name="اسم الحساب")),
+                (
+                    "kind",
+                    models.CharField(
+                        choices=[("CASH", "نقدية (صندوق)"), ("BANK", "بنك")],
+                        default="CASH",
+                        max_length=16,
+                        verbose_name="النوع",
+                    ),
+                ),
+                (
+                    "opening_balance",
+                    models.DecimalField(
+                        decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="الرصيد الافتتاحي"
+                    ),
+                ),
+                (
+                    "current_balance",
+                    models.DecimalField(
+                        decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="الرصيد الحالي"
+                    ),
+                ),
+                ("is_active", models.BooleanField(default=True, verbose_name="نشط")),
+                (
+                    "account",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="treasury_accounts",
+                        to="accounting.chartofaccount",
+                        verbose_name="حساب الدليل",
+                    ),
+                ),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="treasury_accounts",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'حساب خزينة',
-                'verbose_name_plural': 'حسابات الخزينة',
-                'ordering': ['company', 'name'],
+                "verbose_name": "حساب خزينة",
+                "verbose_name_plural": "حسابات الخزينة",
+                "ordering": ["company", "name"],
             },
         ),
         migrations.CreateModel(
-            name='TreasuryTransaction',
+            name="TreasuryTransaction",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('kind', models.CharField(choices=[('RECEIPT', 'قبض'), ('PAYMENT', 'صرف')], max_length=16, verbose_name='النوع')),
-                ('amount', models.DecimalField(decimal_places=2, max_digits=15, verbose_name='المبلغ')),
-                ('transaction_date', models.DateField(verbose_name='التاريخ')),
-                ('description', models.CharField(blank=True, max_length=500, verbose_name='البيان')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='treasury_transactions', to='core.company', verbose_name='الشركة')),
-                ('counterpart_account', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='treasury_transactions', to='accounting.chartofaccount', verbose_name='الحساب المقابل')),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to=settings.AUTH_USER_MODEL, verbose_name='أنشأه')),
-                ('journal_entry', models.OneToOneField(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='treasury_transaction', to='accounting.journalentry', verbose_name='القيد')),
-                ('treasury_account', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='transactions', to='treasury.treasuryaccount', verbose_name='حساب الخزينة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                (
+                    "kind",
+                    models.CharField(
+                        choices=[("RECEIPT", "قبض"), ("PAYMENT", "صرف")], max_length=16, verbose_name="النوع"
+                    ),
+                ),
+                ("amount", models.DecimalField(decimal_places=2, max_digits=15, verbose_name="المبلغ")),
+                ("transaction_date", models.DateField(verbose_name="التاريخ")),
+                ("description", models.CharField(blank=True, max_length=500, verbose_name="البيان")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="treasury_transactions",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "counterpart_account",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="treasury_transactions",
+                        to="accounting.chartofaccount",
+                        verbose_name="الحساب المقابل",
+                    ),
+                ),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        to=settings.AUTH_USER_MODEL,
+                        verbose_name="أنشأه",
+                    ),
+                ),
+                (
+                    "journal_entry",
+                    models.OneToOneField(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="treasury_transaction",
+                        to="accounting.journalentry",
+                        verbose_name="القيد",
+                    ),
+                ),
+                (
+                    "treasury_account",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="transactions",
+                        to="treasury.treasuryaccount",
+                        verbose_name="حساب الخزينة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'حركة خزينة',
-                'verbose_name_plural': 'حركات الخزينة',
-                'ordering': ['-transaction_date', '-id'],
+                "verbose_name": "حركة خزينة",
+                "verbose_name_plural": "حركات الخزينة",
+                "ordering": ["-transaction_date", "-id"],
             },
         ),
     ]

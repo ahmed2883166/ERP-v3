@@ -7,9 +7,11 @@ from .serializers import MenuItemSerializer, RestaurantOrderSerializer
 
 READ = ("restaurant", "view")
 EDIT = {
-    "list": READ, "retrieve": READ,
+    "list": READ,
+    "retrieve": READ,
     "create": ("restaurant", "create"),
-    "update": ("restaurant", "edit"), "partial_update": ("restaurant", "edit"),
+    "update": ("restaurant", "edit"),
+    "partial_update": ("restaurant", "edit"),
     "destroy": ("restaurant", "delete"),
 }
 

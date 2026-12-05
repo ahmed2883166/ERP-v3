@@ -22,6 +22,7 @@
 النقل بين مخزنين في نفس الفرع مسموح (مخزنان مختلفان)؛ إجمالي الفرع
 لا يتغير، والطبقات تنتقل من مخزن لآخر.
 """
+
 from decimal import Decimal
 
 from django.db import transaction
@@ -42,18 +43,18 @@ def _resolve_warehouse(company, branch, warehouse=None):
 
     if warehouse is None:
         return Warehouse.objects.filter(
-            company=company, branch=branch,
-            is_default=True, is_active=True,
+            company=company,
+            branch=branch,
+            is_default=True,
+            is_active=True,
         ).first()
     if isinstance(warehouse, int):
-        resolved = Warehouse.objects.filter(
-            pk=warehouse, company=company).first()
+        resolved = Warehouse.objects.filter(pk=warehouse, company=company).first()
         if resolved is None:
             raise ValueError("المخزن غير موجود في هذه الشركة.")
         warehouse = resolved
     if warehouse.branch_id != branch.pk:
-        raise ValueError(
-            f"المخزن {warehouse.code} لا ينتمي إلى الفرع {branch.name}.")
+        raise ValueError(f"المخزن {warehouse.code} لا ينتمي إلى الفرع {branch.name}.")
     if not warehouse.is_active:
         raise ValueError(f"المخزن {warehouse.code} غير نشط.")
     return warehouse
@@ -61,8 +62,7 @@ def _resolve_warehouse(company, branch, warehouse=None):
 
 def _layer_filter(*, company, branch, product, warehouse):
     """مرشّح طبقات التكلفة لنطاق مخزن: مخزن محدد أو NULL (قديم)."""
-    qs = StockCostLayer.objects.filter(
-        company=company, branch=branch, product=product)
+    qs = StockCostLayer.objects.filter(company=company, branch=branch, product=product)
     if warehouse is None:
         return qs.filter(warehouse__isnull=True)
     return qs.filter(warehouse=warehouse)
@@ -87,7 +87,8 @@ def _get_stock(company, branch, product, warehouse=None, lock=True) -> Stock:
     if lock:
         qs = qs.select_for_update()
     stock, _ = qs.get_or_create(
-        company=company, branch=branch,
+        company=company,
+        branch=branch,
         warehouse=_resolve_warehouse(company, branch, warehouse),
         product=product,
         defaults={"quantity": Decimal("0"), "average_cost": Decimal("0")},
@@ -95,14 +96,31 @@ def _get_stock(company, branch, product, warehouse=None, lock=True) -> Stock:
     return stock
 
 
-def _log_movement(*, company, branch, product, kind, quantity, unit_cost,
-                  source_type="", source_id="", created_by=None,
-                  warehouse=None, location=None):
+def _log_movement(
+    *,
+    company,
+    branch,
+    product,
+    kind,
+    quantity,
+    unit_cost,
+    source_type="",
+    source_id="",
+    created_by=None,
+    warehouse=None,
+    location=None,
+):
     return StockMovement.objects.create(
-        company=company, branch=branch, warehouse=warehouse, location=location,
-        product=product, kind=kind,
-        quantity=quantity, unit_cost=unit_cost,
-        source_type=source_type, source_id=str(source_id),
+        company=company,
+        branch=branch,
+        warehouse=warehouse,
+        location=location,
+        product=product,
+        kind=kind,
+        quantity=quantity,
+        unit_cost=unit_cost,
+        source_type=source_type,
+        source_id=str(source_id),
         created_by=created_by,
     )
 
@@ -113,17 +131,23 @@ def current_unit_cost(company, branch, product, warehouse=None) -> Decimal:
     if method == "STD":
         return standard_unit_cost(product)
     resolved = _resolve_warehouse(company, branch, warehouse)
-    stock = Stock.objects.filter(
-        company=company, branch=branch, warehouse=resolved, product=product
-    ).first()
+    stock = Stock.objects.filter(company=company, branch=branch, warehouse=resolved, product=product).first()
     if method == "AVG":
         if stock and stock.average_cost > 0:
             return stock.average_cost
         return product.purchase_price
     # FIFO: آخر طبقة متبقية في المخزن، وإلا سعر الشراء.
-    layer = _layer_filter(
-        company=company, branch=branch, product=product, warehouse=resolved,
-    ).filter(quantity__gt=0).order_by("-created_at", "-id").first()
+    layer = (
+        _layer_filter(
+            company=company,
+            branch=branch,
+            product=product,
+            warehouse=resolved,
+        )
+        .filter(quantity__gt=0)
+        .order_by("-created_at", "-id")
+        .first()
+    )
     if layer is not None:
         return layer.unit_cost
     return product.purchase_price
@@ -137,8 +161,7 @@ def stock_value(company, branch, product, warehouse=None) -> Decimal:
     صفًا صفًا، فيجب أن يمرر warehouse=stock.warehouse حتى لا
     تتضاعف القيمة عند تعدد المخازن (متابعة للمنسق).
     """
-    stocks = Stock.objects.filter(
-        company=company, branch=branch, product=product)
+    stocks = Stock.objects.filter(company=company, branch=branch, product=product)
     if warehouse is not None:
         resolved = _resolve_warehouse(company, branch, warehouse)
         stocks = stocks.filter(warehouse=resolved)
@@ -149,19 +172,16 @@ def stock_value(company, branch, product, warehouse=None) -> Decimal:
     if method == "FIFO":
         total = Decimal("0")
         if warehouse is not None:
-            layers = _layer_filter(
-                company=company, branch=branch, product=product,
-                warehouse=resolved).filter(quantity__gt=0)
+            layers = _layer_filter(company=company, branch=branch, product=product, warehouse=resolved).filter(
+                quantity__gt=0
+            )
         else:
             # بلا مخزن محدد: كل طبقات الفرع (كل مخازنه + القديمة).
-            layers = StockCostLayer.objects.filter(
-                company=company, branch=branch, product=product,
-                quantity__gt=0)
+            layers = StockCostLayer.objects.filter(company=company, branch=branch, product=product, quantity__gt=0)
         for layer in layers:
             total += layer.quantity * layer.unit_cost
         if total == 0:
-            total = sum((s.quantity for s in stocks),
-                        Decimal("0")) * product.purchase_price
+            total = sum((s.quantity for s in stocks), Decimal("0")) * product.purchase_price
         return total.quantize(CENT)
     if method == "AVG":
         total = Decimal("0")
@@ -169,15 +189,24 @@ def stock_value(company, branch, product, warehouse=None) -> Decimal:
             unit = stock.average_cost if stock.average_cost > 0 else product.purchase_price
             total += stock.quantity * unit
         return total.quantize(CENT)
-    return (sum((s.quantity for s in stocks), Decimal("0"))
-            * standard_unit_cost(product)).quantize(CENT)
+    return (sum((s.quantity for s in stocks), Decimal("0")) * standard_unit_cost(product)).quantize(CENT)
 
 
 @transaction.atomic
-def receive_stock(*, company, branch, product, quantity, unit_cost,
-                  kind=StockMovement.Kind.PURCHASE_RECEIPT,
-                  source_type="", source_id="", created_by=None,
-                  warehouse=None, location=None) -> dict:
+def receive_stock(
+    *,
+    company,
+    branch,
+    product,
+    quantity,
+    unit_cost,
+    kind=StockMovement.Kind.PURCHASE_RECEIPT,
+    source_type="",
+    source_id="",
+    created_by=None,
+    warehouse=None,
+    location=None,
+) -> dict:
     """استلام كمية بتكلفة وحدة معروفة.
 
     يحدّث الكمية والطبقات/المتوسط فورًا. يعيد:
@@ -202,36 +231,55 @@ def receive_stock(*, company, branch, product, quantity, unit_cost,
 
     if method == "FIFO":
         StockCostLayer.objects.create(
-            company=company, branch=branch, warehouse=resolved, product=product,
-            quantity=quantity, unit_cost=unit_cost,
-            source_type=source_type, source_id=str(source_id),
+            company=company,
+            branch=branch,
+            warehouse=resolved,
+            product=product,
+            quantity=quantity,
+            unit_cost=unit_cost,
+            source_type=source_type,
+            source_id=str(source_id),
         )
     elif method == "AVG":
         old_qty = stock.quantity
         old_avg = stock.average_cost
         if old_qty + quantity > 0:
-            stock.average_cost = (
-                (old_qty * old_avg + quantity * unit_cost) / (old_qty + quantity)
-            ).quantize(COST4)
+            stock.average_cost = ((old_qty * old_avg + quantity * unit_cost) / (old_qty + quantity)).quantize(COST4)
     elif method == "STD":
         variance = ((unit_cost - standard_unit_cost(product)) * quantity).quantize(CENT)
 
     stock.quantity += quantity
     stock.save(update_fields=["quantity", "average_cost"])
     _log_movement(
-        company=company, branch=branch, product=product, kind=kind,
-        quantity=quantity, unit_cost=unit_cost,
-        source_type=source_type, source_id=source_id, created_by=created_by,
-        warehouse=resolved, location=location,
+        company=company,
+        branch=branch,
+        product=product,
+        kind=kind,
+        quantity=quantity,
+        unit_cost=unit_cost,
+        source_type=source_type,
+        source_id=source_id,
+        created_by=created_by,
+        warehouse=resolved,
+        location=location,
     )
     inventory_value = (quantity * unit_cost - variance).quantize(CENT)
-    return {"variance": variance, "unit_cost": unit_cost,
-            "inventory_value": inventory_value}
+    return {"variance": variance, "unit_cost": unit_cost, "inventory_value": inventory_value}
 
 
-def _consume_detail(*, company, branch, product, quantity, kind,
-                    source_type="", source_id="", created_by=None,
-                    warehouse=None, location=None):
+def _consume_detail(
+    *,
+    company,
+    branch,
+    product,
+    quantity,
+    kind,
+    source_type="",
+    source_id="",
+    created_by=None,
+    warehouse=None,
+    location=None,
+):
     """الاستهلاك الداخلي: يعيد (الإجمالي، قائمة [(كمية، تكلفة وحدة)])."""
     quantity = Decimal(str(quantity))
     if quantity <= 0:
@@ -242,10 +290,7 @@ def _consume_detail(*, company, branch, product, quantity, kind,
         raise ValueError("موقع التخزين لا ينتمي إلى مخزن الصرف.")
     stock = _get_stock(company, branch, product, warehouse=resolved)
     if stock.quantity < quantity:
-        raise ValueError(
-            f"الكمية المتاحة من {product.name} غير كافية "
-            f"(المتاح {stock.quantity}، المطلوب {quantity})."
-        )
+        raise ValueError(f"الكمية المتاحة من {product.name} غير كافية (المتاح {stock.quantity}، المطلوب {quantity}).")
     method = resolve_cost_method(company, product)
     chunks = []
     total = Decimal("0")
@@ -254,9 +299,14 @@ def _consume_detail(*, company, branch, product, quantity, kind,
         remaining = quantity
         layers = list(
             _layer_filter(
-                company=company, branch=branch, product=product,
+                company=company,
+                branch=branch,
+                product=product,
                 warehouse=resolved,
-            ).select_for_update().filter(quantity__gt=0).order_by("created_at", "id")
+            )
+            .select_for_update()
+            .filter(quantity__gt=0)
+            .order_by("created_at", "id")
         )
         for layer in layers:
             if remaining <= 0:
@@ -285,46 +335,96 @@ def _consume_detail(*, company, branch, product, quantity, kind,
     stock.save(update_fields=["quantity"])
     avg_unit = (total / quantity).quantize(COST4) if quantity else Decimal("0")
     _log_movement(
-        company=company, branch=branch, product=product, kind=kind,
-        quantity=-quantity, unit_cost=avg_unit,
-        source_type=source_type, source_id=source_id, created_by=created_by,
-        warehouse=resolved, location=location,
+        company=company,
+        branch=branch,
+        product=product,
+        kind=kind,
+        quantity=-quantity,
+        unit_cost=avg_unit,
+        source_type=source_type,
+        source_id=source_id,
+        created_by=created_by,
+        warehouse=resolved,
+        location=location,
     )
     return total, chunks
 
 
 @transaction.atomic
-def consume_stock(*, company, branch, product, quantity,
-                  kind=StockMovement.Kind.SALE,
-                  source_type="", source_id="", created_by=None,
-                  warehouse=None, location=None) -> Decimal:
+def consume_stock(
+    *,
+    company,
+    branch,
+    product,
+    quantity,
+    kind=StockMovement.Kind.SALE,
+    source_type="",
+    source_id="",
+    created_by=None,
+    warehouse=None,
+    location=None,
+) -> Decimal:
     """صرف كمية — يعيد إجمالي التكلفة (COGS) حسب طريقة المنتج."""
     total, _ = _consume_detail(
-        company=company, branch=branch, product=product, quantity=quantity,
-        kind=kind, source_type=source_type, source_id=source_id,
-        created_by=created_by, warehouse=warehouse, location=location,
+        company=company,
+        branch=branch,
+        product=product,
+        quantity=quantity,
+        kind=kind,
+        source_type=source_type,
+        source_id=source_id,
+        created_by=created_by,
+        warehouse=warehouse,
+        location=location,
     )
     return total
 
 
 @transaction.atomic
-def restore_stock(*, company, branch, product, quantity, unit_cost,
-                  kind=StockMovement.Kind.SALES_RETURN,
-                  source_type="", source_id="", created_by=None,
-                  warehouse=None, location=None) -> dict:
+def restore_stock(
+    *,
+    company,
+    branch,
+    product,
+    quantity,
+    unit_cost,
+    kind=StockMovement.Kind.SALES_RETURN,
+    source_type="",
+    source_id="",
+    created_by=None,
+    warehouse=None,
+    location=None,
+) -> dict:
     """إعادة كمية للمخزون بتكلفة وحدة معروفة (مرتجع/عكس) — كاستلام موثّق."""
     return receive_stock(
-        company=company, branch=branch, product=product, quantity=quantity,
-        unit_cost=unit_cost, kind=kind,
-        source_type=source_type, source_id=source_id, created_by=created_by,
-        warehouse=warehouse, location=location,
+        company=company,
+        branch=branch,
+        product=product,
+        quantity=quantity,
+        unit_cost=unit_cost,
+        kind=kind,
+        source_type=source_type,
+        source_id=source_id,
+        created_by=created_by,
+        warehouse=warehouse,
+        location=location,
     )
 
 
 @transaction.atomic
-def transfer_stock(*, company, from_branch, to_branch, product, quantity,
-                   source_type="", source_id="", created_by=None,
-                   from_warehouse=None, to_warehouse=None) -> Decimal:
+def transfer_stock(
+    *,
+    company,
+    from_branch,
+    to_branch,
+    product,
+    quantity,
+    source_type="",
+    source_id="",
+    created_by=None,
+    from_warehouse=None,
+    to_warehouse=None,
+) -> Decimal:
     """نقل كمية + تكلفتها بين فرعين — أو بين مخزنين في نفس الفرع.
 
     نفس الفرع يتطلب مخزنين مختلفين (وإلا فلا نقل)؛ إجمالي الفرع
@@ -335,12 +435,18 @@ def transfer_stock(*, company, from_branch, to_branch, product, quantity,
     resolved_to = _resolve_warehouse(company, to_branch, to_warehouse)
     if from_branch.pk == to_branch.pk:
         if (resolved_from is None and resolved_to is None) or (
-                resolved_from is not None and resolved_from.pk == (resolved_to.pk if resolved_to else None)):
+            resolved_from is not None and resolved_from.pk == (resolved_to.pk if resolved_to else None)
+        ):
             raise ValueError("مخزن المصدر والوجهة هما نفس المخزن.")
     total, chunks = _consume_detail(
-        company=company, branch=from_branch, product=product, quantity=quantity,
+        company=company,
+        branch=from_branch,
+        product=product,
+        quantity=quantity,
         kind=StockMovement.Kind.TRANSFER_OUT,
-        source_type=source_type, source_id=source_id, created_by=created_by,
+        source_type=source_type,
+        source_id=source_id,
+        created_by=created_by,
         warehouse=resolved_from,
     )
     method = resolve_cost_method(company, product)
@@ -348,10 +454,14 @@ def transfer_stock(*, company, from_branch, to_branch, product, quantity,
     if method == "FIFO":
         for qty, unit_cost in chunks:
             StockCostLayer.objects.create(
-                company=company, branch=to_branch, warehouse=resolved_to,
+                company=company,
+                branch=to_branch,
+                warehouse=resolved_to,
                 product=product,
-                quantity=qty, unit_cost=unit_cost,
-                source_type=source_type, source_id=str(source_id),
+                quantity=qty,
+                unit_cost=unit_cost,
+                source_type=source_type,
+                source_id=str(source_id),
             )
     elif method == "AVG":
         avg_unit = (total / Decimal(str(quantity))).quantize(COST4)
@@ -359,26 +469,28 @@ def transfer_stock(*, company, from_branch, to_branch, product, quantity,
         old_avg = dest_stock.average_cost
         qty = Decimal(str(quantity))
         if old_qty + qty > 0:
-            dest_stock.average_cost = (
-                (old_qty * old_avg + qty * avg_unit) / (old_qty + qty)
-            ).quantize(COST4)
+            dest_stock.average_cost = ((old_qty * old_avg + qty * avg_unit) / (old_qty + qty)).quantize(COST4)
     dest_stock.quantity += Decimal(str(quantity))
     dest_stock.save(update_fields=["quantity", "average_cost"])
     _log_movement(
-        company=company, branch=to_branch, product=product,
+        company=company,
+        branch=to_branch,
+        product=product,
         kind=StockMovement.Kind.TRANSFER_IN,
         quantity=Decimal(str(quantity)),
         unit_cost=(total / Decimal(str(quantity))).quantize(COST4),
-        source_type=source_type, source_id=source_id, created_by=created_by,
+        source_type=source_type,
+        source_id=source_id,
+        created_by=created_by,
         warehouse=resolved_to,
     )
     return total
 
 
 @transaction.atomic
-def remove_receipt_layers(*, company, branch, product, quantity, unit_cost,
-                           source_type, source_id, created_by=None,
-                           warehouse=None) -> Decimal:
+def remove_receipt_layers(
+    *, company, branch, product, quantity, unit_cost, source_type, source_id, created_by=None, warehouse=None
+) -> Decimal:
     """إلغاء استلام: سحب الكمية المستلمة من المخزون.
 
     - FIFO: تُحذف طبقات ذلك الاستلام بعينها، ويُرفض إن كان جزء منها
@@ -395,26 +507,29 @@ def remove_receipt_layers(*, company, branch, product, quantity, unit_cost,
     stock = _get_stock(company, branch, product, warehouse=resolved)
     if stock.quantity < quantity:
         raise ValueError(
-            f"الكمية المتاحة من {product.name} غير كافية لإلغاء الاستلام "
-            f"(المتاح {stock.quantity}، المطلوب {quantity})."
+            f"الكمية المتاحة من {product.name} غير كافية لإلغاء الاستلام (المتاح {stock.quantity}، المطلوب {quantity})."
         )
     method = resolve_cost_method(company, product)
     total = Decimal("0")
     if method == "FIFO":
         layers = list(
             _layer_filter(
-                company=company, branch=branch, product=product,
+                company=company,
+                branch=branch,
+                product=product,
                 warehouse=resolved,
-            ).select_for_update().filter(
-                source_type=source_type, source_id=str(source_id), quantity__gt=0,
-            ).order_by("created_at", "id")
+            )
+            .select_for_update()
+            .filter(
+                source_type=source_type,
+                source_id=str(source_id),
+                quantity__gt=0,
+            )
+            .order_by("created_at", "id")
         )
         remaining_in_layers = sum((l.quantity for l in layers), Decimal("0"))
         if remaining_in_layers < quantity:
-            raise ValueError(
-                f"تم صرف جزء من الكمية المستلمة من {product.name} — "
-                "لا يمكن إلغاء الاستلام."
-            )
+            raise ValueError(f"تم صرف جزء من الكمية المستلمة من {product.name} — لا يمكن إلغاء الاستلام.")
         remaining = quantity
         for layer in layers:
             if remaining <= 0:
@@ -432,19 +547,21 @@ def remove_receipt_layers(*, company, branch, product, quantity, unit_cost,
             old_avg = stock.average_cost
             new_qty = old_qty - quantity
             if new_qty > 0 and old_qty > 0:
-                stock.average_cost = (
-                    (old_qty * old_avg - total) / new_qty
-                ).quantize(COST4)
+                stock.average_cost = ((old_qty * old_avg - total) / new_qty).quantize(COST4)
                 if stock.average_cost < 0:
                     stock.average_cost = Decimal("0")
     stock.quantity -= quantity
     stock.save(update_fields=["quantity", "average_cost"])
     _log_movement(
-        company=company, branch=branch, product=product,
+        company=company,
+        branch=branch,
+        product=product,
         kind=StockMovement.Kind.PURCHASE_RETURN,
         quantity=-quantity,
         unit_cost=(total / quantity).quantize(COST4) if quantity else Decimal("0"),
-        source_type=source_type, source_id=source_id, created_by=created_by,
+        source_type=source_type,
+        source_id=source_id,
+        created_by=created_by,
         warehouse=resolved,
     )
     return total

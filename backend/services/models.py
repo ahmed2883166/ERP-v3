@@ -1,4 +1,5 @@
 """نماذج الخدمات (المرحلة 1: بيانات أساسية — التدفقات الكاملة في المرحلة 2)."""
+
 from decimal import Decimal
 
 from django.db import models
@@ -14,12 +15,18 @@ class ServiceContract(models.Model):
         CANCELLED = "CANCELLED", "ملغي"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="service_contracts",
     )
     customer = models.ForeignKey(
-        "partners.Customer", on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="العميل", related_name="service_contracts",
+        "partners.Customer",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="العميل",
+        related_name="service_contracts",
     )
     title = models.CharField("عنوان العقد", max_length=200)
     start_date = models.DateField("تاريخ البدء", null=True, blank=True)
@@ -45,16 +52,26 @@ class ServiceOrder(models.Model):
         CANCELLED = "CANCELLED", "ملغي"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="service_orders",
     )
     contract = models.ForeignKey(
-        ServiceContract, on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="العقد", related_name="orders",
+        ServiceContract,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="العقد",
+        related_name="orders",
     )
     customer = models.ForeignKey(
-        "partners.Customer", on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="العميل", related_name="service_orders",
+        "partners.Customer",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="العميل",
+        related_name="service_orders",
     )
     title = models.CharField("عنوان الأمر", max_length=200)
     description = models.TextField("الوصف", blank=True)

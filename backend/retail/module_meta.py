@@ -22,7 +22,12 @@ MODULE_META = {
         # الحزمة (ب): أذونات التسليم، الجرد الفعلي، سجل حركة المخزون، التشغيلات/السيريالات.
         {"key": "delivery-notes", "label_ar": "أذونات التسليم", "path": "/retail/delivery-notes", "icon": "truck"},
         {"key": "stock-counts", "label_ar": "الجرد الفعلي", "path": "/retail/stock-counts", "icon": "clipboard"},
-        {"key": "stock-movements", "label_ar": "سجل حركة المخزون", "path": "/retail/stock-movements", "icon": "history"},
+        {
+            "key": "stock-movements",
+            "label_ar": "سجل حركة المخزون",
+            "path": "/retail/stock-movements",
+            "icon": "history",
+        },
         {"key": "batches", "label_ar": "التشغيلات والسيريالات", "path": "/retail/batches", "icon": "barcode"},
     ],
 }

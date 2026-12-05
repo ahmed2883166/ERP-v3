@@ -3,6 +3,7 @@
 تُبنى كل الأرقام من قيود مرحّلة مباشرة (post_journal) بتواريخ ثابتة في
 يناير من السنة الحالية والسنة السابقة، حتى تكون المقارنة محسوبة لا مفسَّرة.
 """
+
 import datetime
 from decimal import Decimal
 
@@ -14,9 +15,14 @@ from accounting.services import get_account, post_journal, reverse_journal
 from core.services import create_fiscal_year
 from purchasing.tests import make_company
 from reports.services import (
-    balance_sheet, balance_sheet_comparison, cash_flow,
-    cash_flow_comparison, financial_ratios, income_statement,
-    income_statement_comparison, trial_balance_comparison,
+    balance_sheet,
+    balance_sheet_comparison,
+    cash_flow,
+    cash_flow_comparison,
+    financial_ratios,
+    income_statement,
+    income_statement_comparison,
+    trial_balance_comparison,
 )
 
 
@@ -35,10 +41,10 @@ class ComparisonTests(TestCase):
 
     def _post(self, entry_date, lines):
         return post_journal(
-            company=self.company, entry_date=entry_date,
+            company=self.company,
+            entry_date=entry_date,
             description="قيد اختبار",
-            lines=[{"account": code, "debit": d, "credit": c}
-                   for code, d, c in lines],
+            lines=[{"account": code, "debit": d, "credit": c} for code, d, c in lines],
             created_by=self.user,
         )
 
@@ -50,8 +56,7 @@ class ComparisonTests(TestCase):
     def test_income_statement_comparison_numbers(self):
         self._sale(self.year, "1000", "400")
         self._sale(self.prior_year, "800", "300")
-        result = income_statement_comparison(
-            self.company, self.jan_from, self.jan_to, self.prior_year)
+        result = income_statement_comparison(self.company, self.jan_from, self.jan_to, self.prior_year)
         self.assertEqual(result["prior_date_from"], str(self.prior_from))
         comp = result["comparison"]
         self.assertEqual(comp["revenue"]["current"], "1000.00")
@@ -66,19 +71,15 @@ class ComparisonTests(TestCase):
 
     def test_income_statement_comparison_zero_prior_pct_is_null(self):
         self._sale(self.year, "1000", "400")
-        result = income_statement_comparison(
-            self.company, self.jan_from, self.jan_to, self.prior_year)
+        result = income_statement_comparison(self.company, self.jan_from, self.jan_to, self.prior_year)
         # لا مبيعات في السنة السابقة: الفرق موجود ونسبة التغير None لا خطأ.
         self.assertEqual(result["comparison"]["revenue"]["prior"], "0.00")
         self.assertIsNone(result["comparison"]["revenue"]["change_pct"])
 
     def test_balance_sheet_comparison(self):
-        self._post(datetime.date(self.prior_year, 1, 10),
-                   [("1000", "5000", 0), ("3000", 0, "5000")])
-        self._post(datetime.date(self.year, 1, 10),
-                   [("1100", "1000", 0), ("4000", 0, "1000")])
-        result = balance_sheet_comparison(self.company, self.jan_to,
-                                          self.prior_year)
+        self._post(datetime.date(self.prior_year, 1, 10), [("1000", "5000", 0), ("3000", 0, "5000")])
+        self._post(datetime.date(self.year, 1, 10), [("1100", "1000", 0), ("4000", 0, "1000")])
+        result = balance_sheet_comparison(self.company, self.jan_to, self.prior_year)
         self.assertTrue(result["current"]["balanced"])
         self.assertTrue(result["prior"]["balanced"])
         comp = result["comparison"]
@@ -91,12 +92,9 @@ class ComparisonTests(TestCase):
         self.assertEqual(comp["difference"]["current"], "0.00")
 
     def test_trial_balance_comparison(self):
-        self._post(datetime.date(self.year, 1, 10),
-                   [("1000", "1000", 0), ("3000", 0, "1000")])
-        self._post(datetime.date(self.prior_year, 1, 10),
-                   [("1000", "700", 0), ("3000", 0, "700")])
-        result = trial_balance_comparison(
-            self.company, self.jan_from, self.jan_to, self.prior_year)
+        self._post(datetime.date(self.year, 1, 10), [("1000", "1000", 0), ("3000", 0, "1000")])
+        self._post(datetime.date(self.prior_year, 1, 10), [("1000", "700", 0), ("3000", 0, "700")])
+        result = trial_balance_comparison(self.company, self.jan_from, self.jan_to, self.prior_year)
         rows = {r["code"]: r for r in result["rows"]}
         self.assertEqual(rows["1000"]["balance"], "1000.00")
         self.assertEqual(rows["1000"]["prior_balance"], "700.00")
@@ -109,19 +107,14 @@ class ComparisonTests(TestCase):
 
     def _cash_scenario(self):
         # رصيد افتتاحي 1 يناير (خارج الفترة)، ثم 3 حركات داخل الفترة.
-        self._post(datetime.date(self.year, 1, 1),
-                   [("1000", "2000", 0), ("3000", 0, "2000")])
-        self._post(datetime.date(self.year, 1, 5),
-                   [("1000", "500", 0), ("1100", 0, "500")])
-        self._post(datetime.date(self.year, 1, 6),
-                   [("2000", "200", 0), ("1000", 0, "200")])
-        self._post(datetime.date(self.year, 1, 7),
-                   [("1400", "800", 0), ("1000", 0, "800")])
+        self._post(datetime.date(self.year, 1, 1), [("1000", "2000", 0), ("3000", 0, "2000")])
+        self._post(datetime.date(self.year, 1, 5), [("1000", "500", 0), ("1100", 0, "500")])
+        self._post(datetime.date(self.year, 1, 6), [("2000", "200", 0), ("1000", 0, "200")])
+        self._post(datetime.date(self.year, 1, 7), [("1400", "800", 0), ("1000", 0, "800")])
 
     def test_cash_flow_direct(self):
         self._cash_scenario()
-        result = cash_flow(self.company, datetime.date(self.year, 1, 2),
-                           self.jan_to)
+        result = cash_flow(self.company, datetime.date(self.year, 1, 2), self.jan_to)
         self.assertEqual(result["operating"]["inflows"], "500.00")
         self.assertEqual(result["operating"]["outflows"], "200.00")
         self.assertEqual(result["operating"]["net"], "300.00")
@@ -135,11 +128,8 @@ class ComparisonTests(TestCase):
 
     def test_cash_flow_comparison(self):
         self._cash_scenario()
-        self._post(datetime.date(self.prior_year, 1, 5),
-                   [("1000", "100", 0), ("4000", 0, "100")])
-        result = cash_flow_comparison(
-            self.company, datetime.date(self.year, 1, 2), self.jan_to,
-            self.prior_year)
+        self._post(datetime.date(self.prior_year, 1, 5), [("1000", "100", 0), ("4000", 0, "100")])
+        result = cash_flow_comparison(self.company, datetime.date(self.year, 1, 2), self.jan_to, self.prior_year)
         comp = result["comparison"]
         self.assertEqual(comp["operating"]["current"], "300.00")
         self.assertEqual(comp["operating"]["prior"], "100.00")
@@ -151,16 +141,11 @@ class ComparisonTests(TestCase):
 
     def test_ratios_worked_example(self):
         # رأس مال 10000 نقدًا، شراء مخزون آجل 4000، بيع آجل 6000 بتكلفة 4000.
-        self._post(datetime.date(self.year, 1, 2),
-                   [("1000", "10000", 0), ("3000", 0, "10000")])
-        self._post(datetime.date(self.year, 1, 3),
-                   [("1200", "4000", 0), ("2000", 0, "4000")])
-        self._post(datetime.date(self.year, 1, 4),
-                   [("1100", "6000", 0), ("4000", 0, "6000")])
-        self._post(datetime.date(self.year, 1, 4),
-                   [("5000", "4000", 0), ("1200", 0, "4000")])
-        result = financial_ratios(self.company, self.jan_from, self.jan_to,
-                                  self.prior_year)
+        self._post(datetime.date(self.year, 1, 2), [("1000", "10000", 0), ("3000", 0, "10000")])
+        self._post(datetime.date(self.year, 1, 3), [("1200", "4000", 0), ("2000", 0, "4000")])
+        self._post(datetime.date(self.year, 1, 4), [("1100", "6000", 0), ("4000", 0, "6000")])
+        self._post(datetime.date(self.year, 1, 4), [("5000", "4000", 0), ("1200", 0, "4000")])
+        result = financial_ratios(self.company, self.jan_from, self.jan_to, self.prior_year)
         ratios = {r["key"]: r for r in result["ratios"]}
         self.assertEqual(len(result["ratios"]), 11)
         # أصول متداولة 16000 (نقدية 10000 + عملاء 6000)، خصوم متداولة 4000.
@@ -184,8 +169,7 @@ class ComparisonTests(TestCase):
 
     def test_ratios_zero_denominator(self):
         # شركة بلا أي قيود: كل النسب None — لا قسمة على صفر ولا خطأ.
-        result = financial_ratios(self.company, self.jan_from, self.jan_to,
-                                  self.prior_year)
+        result = financial_ratios(self.company, self.jan_from, self.jan_to, self.prior_year)
         for ratio in result["ratios"]:
             self.assertIsNone(ratio["value"], ratio["key"])
             self.assertIsNone(ratio["prior_value"], ratio["key"])
@@ -194,33 +178,27 @@ class ComparisonTests(TestCase):
     def test_draft_journals_excluded(self):
         self._sale(self.year, "1000", "400")
         draft = JournalEntry.objects.create(
-            company=self.company, number="JE-DRAFT-1",
+            company=self.company,
+            number="JE-DRAFT-1",
             entry_date=datetime.date(self.year, 1, 10),
-            status=JournalEntry.Status.DRAFT, description="مسودة اختبار")
-        JournalLine.objects.create(
-            entry=draft, account=get_account(self.company, "1100"),
-            debit=Decimal("9999"))
-        JournalLine.objects.create(
-            entry=draft, account=get_account(self.company, "4000"),
-            credit=Decimal("9999"))
+            status=JournalEntry.Status.DRAFT,
+            description="مسودة اختبار",
+        )
+        JournalLine.objects.create(entry=draft, account=get_account(self.company, "1100"), debit=Decimal("9999"))
+        JournalLine.objects.create(entry=draft, account=get_account(self.company, "4000"), credit=Decimal("9999"))
         result = income_statement(self.company, self.jan_from, self.jan_to)
         self.assertEqual(Decimal(result["revenue"]), Decimal("1000.00"))
-        ratios = financial_ratios(self.company, self.jan_from, self.jan_to,
-                                  self.prior_year)
-        self.assertEqual(
-            Decimal(ratios["components"]["receivables"]), Decimal("1000.00"))
+        ratios = financial_ratios(self.company, self.jan_from, self.jan_to, self.prior_year)
+        self.assertEqual(Decimal(ratios["components"]["receivables"]), Decimal("1000.00"))
 
     def test_reversal_nets_to_zero_in_statements(self):
         # بيع آجل في يناير + تكلفة + تحصيل نقدي، ثم عكس الثلاثة:
         # قائمة الدخل عن السنة كلها صفر والميزانية متوازنة والتدفقات
         # صفرية مع تحقق ذاتي سليم؛ لكن قائمة يناير وحدها ما زالت
         # تُظهر البيع (العكس يقع في فترته لا في فترة البيع).
-        e1 = self._post(datetime.date(self.year, 1, 10),
-                        [("1100", "1000", 0), ("4000", 0, "1000")])
-        e2 = self._post(datetime.date(self.year, 1, 10),
-                        [("5000", "400", 0), ("1200", 0, "400")])
-        e3 = self._post(datetime.date(self.year, 1, 12),
-                        [("1000", "700", 0), ("1100", 0, "700")])
+        e1 = self._post(datetime.date(self.year, 1, 10), [("1100", "1000", 0), ("4000", 0, "1000")])
+        e2 = self._post(datetime.date(self.year, 1, 10), [("5000", "400", 0), ("1200", 0, "400")])
+        e3 = self._post(datetime.date(self.year, 1, 12), [("1000", "700", 0), ("1100", 0, "700")])
         reverse_journal(e1, created_by=self.user)
         reverse_journal(e2, created_by=self.user)
         reverse_journal(e3, created_by=self.user)
@@ -242,19 +220,19 @@ class ComparisonTests(TestCase):
 
     def test_comparison_endpoints(self):
         self._sale(self.year, "1000", "400")
-        base = {"company": self.company.pk,
-                "date_from": str(self.jan_from),
-                "date_to": str(self.jan_to),
-                "as_of": str(self.jan_to)}
+        base = {
+            "company": self.company.pk,
+            "date_from": str(self.jan_from),
+            "date_to": str(self.jan_to),
+            "as_of": str(self.jan_to),
+        }
         resp = self.client.get("/api/reports/ratios/", base)
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(len(resp.data["ratios"]), 11)
-        resp = self.client.get("/api/reports/income-statement/", {
-            **base, "compare_year": str(self.prior_year)})
+        resp = self.client.get("/api/reports/income-statement/", {**base, "compare_year": str(self.prior_year)})
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertIn("comparison", resp.data)
-        self.assertEqual(resp.data["comparison"]["revenue"]["current"],
-                         "1000.00")
+        self.assertEqual(resp.data["comparison"]["revenue"]["current"], "1000.00")
         resp = self.client.get("/api/reports/cash-flow/", base)
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertIn("operating", resp.data)
@@ -262,6 +240,5 @@ class ComparisonTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertIn("rows", resp.data)
         # سنة مقارنة غير صالحة → 400.
-        resp = self.client.get("/api/reports/income-statement/", {
-            **base, "compare_year": "abc"})
+        resp = self.client.get("/api/reports/income-statement/", {**base, "compare_year": "abc"})
         self.assertEqual(resp.status_code, 400)

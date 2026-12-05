@@ -5,8 +5,7 @@ from .models import TaxCode, VatReturn, WithholdingTaxRate
 
 @admin.register(TaxCode)
 class TaxCodeAdmin(admin.ModelAdmin):
-    list_display = ("company", "code", "name", "rate", "category",
-                    "is_recoverable", "is_active")
+    list_display = ("company", "code", "name", "rate", "category", "is_recoverable", "is_active")
     list_filter = ("category", "is_active", "is_recoverable")
 
 

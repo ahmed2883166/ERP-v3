@@ -5,6 +5,7 @@
 - إقرار القيمة المضافة: نموذج عن فترة، يُملأ تلقائيًا من الفواتير
   المرحّلة، ويُراجَع ويُعدَّل قبل التقديم، ثم تُسوَّى نتيجته بقيد.
 """
+
 from decimal import Decimal
 
 from django.conf import settings
@@ -15,7 +16,9 @@ class WithholdingTaxRate(models.Model):
     """نسبة خصم منبع معرَّفة للشركة (قابلة للتعديل والإضافة)."""
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="wht_rates",
     )
     name = models.CharField("الاسم", max_length=128)
@@ -64,20 +67,23 @@ class TaxCode(models.Model):
         OTHER = "OTHER", "أخرى"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="tax_codes",
     )
     code = models.CharField("الكود", max_length=32)
     name = models.CharField("الاسم", max_length=128)
     rate = models.DecimalField("النسبة %", max_digits=5, decimal_places=2)
     category = models.CharField(
-        "الفئة", max_length=16, choices=Category.choices,
+        "الفئة",
+        max_length=16,
+        choices=Category.choices,
         default=Category.GENERAL,
     )
     # ضريبة المدخلات بهذا الكود قابلة للخصم/الاسترداد في الإقرار
     # (مثال: 14% العامة والتصدير بصفر نعم؛ المعفاة وضريبة الجدول لا).
-    is_recoverable = models.BooleanField(
-        "ضريبة مدخلات قابلة للاسترداد", default=True)
+    is_recoverable = models.BooleanField("ضريبة مدخلات قابلة للاسترداد", default=True)
     valid_from = models.DateField("سارٍ من", null=True, blank=True)
     valid_to = models.DateField("سارٍ حتى", null=True, blank=True)
     is_active = models.BooleanField("نشط", default=True)
@@ -123,14 +129,10 @@ class TaxCode(models.Model):
 # على كل سطر (افتراضي 0)؛ فالقائمة هنا من الممارسة المصرية لا منه.
 DEFAULT_TAX_CODES = [
     # (code, name, rate, category, is_recoverable)
-    ("VAT-14", "قيمة مضافة عامة 14%",
-     Decimal("14"), TaxCode.Category.GENERAL, True),
-    ("VAT-0-EXPORT", "تصدير — خاضعة بسعر صفر",
-     Decimal("0"), TaxCode.Category.ZERO_RATED, True),
-    ("VAT-0-EXEMPT", "معفاة من القيمة المضافة",
-     Decimal("0"), TaxCode.Category.EXEMPT, False),
-    ("VAT-5-SCHEDULE", "ضريبة جدول 5%",
-     Decimal("5"), TaxCode.Category.SCHEDULE, False),
+    ("VAT-14", "قيمة مضافة عامة 14%", Decimal("14"), TaxCode.Category.GENERAL, True),
+    ("VAT-0-EXPORT", "تصدير — خاضعة بسعر صفر", Decimal("0"), TaxCode.Category.ZERO_RATED, True),
+    ("VAT-0-EXEMPT", "معفاة من القيمة المضافة", Decimal("0"), TaxCode.Category.EXEMPT, False),
+    ("VAT-5-SCHEDULE", "ضريبة جدول 5%", Decimal("5"), TaxCode.Category.SCHEDULE, False),
 ]
 
 
@@ -142,41 +144,54 @@ class VatReturn(models.Model):
         SUBMITTED = "SUBMITTED", "مقدَّم"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="vat_returns",
     )
     period_key = models.CharField("مفتاح الفترة", max_length=16)
     period_start = models.DateField("بداية الفترة")
     period_end = models.DateField("نهاية الفترة")
-    status = models.CharField(
-        "الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
     # أرقام الإقرار (بالعملة الأساسية) — تُملأ تلقائيًا عند الإنشاء.
-    output_tax = models.DecimalField(
-        "ضريبة المخرجات", max_digits=15, decimal_places=2, default=Decimal("0"))
-    input_tax = models.DecimalField(
-        "ضريبة المدخلات", max_digits=15, decimal_places=2, default=Decimal("0"))
+    output_tax = models.DecimalField("ضريبة المخرجات", max_digits=15, decimal_places=2, default=Decimal("0"))
+    input_tax = models.DecimalField("ضريبة المدخلات", max_digits=15, decimal_places=2, default=Decimal("0"))
     # تسوية يدوية موجبة/سالبة مع سبب — تُسجَّل في سجل التدقيق عند التقديم.
-    adjustment = models.DecimalField(
-        "تسوية", max_digits=15, decimal_places=2, default=Decimal("0"))
+    adjustment = models.DecimalField("تسوية", max_digits=15, decimal_places=2, default=Decimal("0"))
     adjustment_reason = models.CharField("سبب التسوية", max_length=300, blank=True)
     net_payable = models.DecimalField(
-        "الصافي المستحق (موجب = مستحق، سالب = رصيد دائن)",
-        max_digits=15, decimal_places=2, default=Decimal("0"))
+        "الصافي المستحق (موجب = مستحق، سالب = رصيد دائن)", max_digits=15, decimal_places=2, default=Decimal("0")
+    )
     settlement_entry = models.OneToOneField(
-        "accounting.JournalEntry", on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="قيد التسوية", related_name="vat_return_settlement",
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="قيد التسوية",
+        related_name="vat_return_settlement",
     )
     filed_record = models.OneToOneField(
-        "alerts.TaxFilingRecord", on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="سجل التقديم", related_name="vat_return",
+        "alerts.TaxFilingRecord",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="سجل التقديم",
+        related_name="vat_return",
     )
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         verbose_name="أنشأه",
     )
     submitted_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="قدّمه", related_name="submitted_vat_returns",
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="قدّمه",
+        related_name="submitted_vat_returns",
     )
     submitted_at = models.DateTimeField("وقت التقديم", null=True, blank=True)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)

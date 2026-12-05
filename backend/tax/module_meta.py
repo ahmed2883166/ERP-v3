@@ -11,14 +11,10 @@ MODULE_META = {
     # يسحب تفعيل النواة ذلك النشاط لكل شركة (نفس خطأ تقارير المرحلة 7).
     # الفواتير تُستورد كسولًا داخل الدوال، لا في بيان التبعيات.
     "dependencies": ["core", "accounting"],
-    "description_ar": "خصم المنبع على فواتير الشراء والبيع الآجل، وإقرار "
-    "القيمة المضافة (ملء تلقائي + تقديم + تسوية).",
+    "description_ar": "خصم المنبع على فواتير الشراء والبيع الآجل، وإقرار القيمة المضافة (ملء تلقائي + تقديم + تسوية).",
     "menus": [
-        {"key": "vat-return", "label_ar": "إقرار القيمة المضافة",
-         "path": "/tax/vat-return", "icon": "tax"},
-        {"key": "withholding", "label_ar": "خصم المنبع",
-         "path": "/tax/withholding", "icon": "tax"},
-        {"key": "tax-codes", "label_ar": "أكواد ضريبية",
-         "path": "/tax/tax-codes", "icon": "tax"},
+        {"key": "vat-return", "label_ar": "إقرار القيمة المضافة", "path": "/tax/vat-return", "icon": "tax"},
+        {"key": "withholding", "label_ar": "خصم المنبع", "path": "/tax/withholding", "icon": "tax"},
+        {"key": "tax-codes", "label_ar": "أكواد ضريبية", "path": "/tax/tax-codes", "icon": "tax"},
     ],
 }

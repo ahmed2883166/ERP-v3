@@ -1,12 +1,16 @@
 import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import {
+  apiDelete,
   apiDownload,
   apiDownloadServerNamed,
   apiGet,
+  apiPatch,
   apiPost,
   apiUploadForm,
   type AutoBackupInfo,
+  type BackupRun,
+  type BackupSchedule,
   type BackupStatus,
   type ResetRequestData,
   type ResetSummary,
@@ -49,6 +53,60 @@ export default function BackupPage() {
     () => apiGet<BackupStatus>("/backup/status/"),
     [reloadKey],
   );
+
+  // -- النسخ المجدولة --
+  const schedules = useLoad<BackupSchedule[]>(
+    () => apiGet<BackupSchedule[]>("/backup/schedules/"),
+    [reloadKey],
+  );
+  const runs = useLoad<BackupRun[]>(
+    () => apiGet<BackupRun[]>("/backup/runs/"),
+    [reloadKey],
+  );
+  const [schedFreq, setSchedFreq] = useState("daily");
+  const [schedWeekday, setSchedWeekday] = useState("0");
+  const [schedTime, setSchedTime] = useState("02:00");
+  const [schedKeep, setSchedKeep] = useState("7");
+  const [schedError, setSchedError] = useState<string | null>(null);
+  const [schedBusy, setSchedBusy] = useState(false);
+
+  const saveSchedule = async (e: FormEvent) => {
+    e.preventDefault();
+    setSchedError(null);
+    setSchedBusy(true);
+    try {
+      await apiPost("/backup/schedules/", {
+        frequency: schedFreq,
+        weekday: schedFreq === "weekly" ? Number(schedWeekday) : null,
+        time_of_day: schedTime,
+        keep_n: Number(schedKeep) || 7,
+      });
+      setReloadKey((k) => k + 1);
+    } catch (err) {
+      setSchedError(err instanceof Error ? err.message : "تعذّر حفظ الجدول.");
+    } finally {
+      setSchedBusy(false);
+    }
+  };
+
+  const toggleSchedule = async (s: BackupSchedule) => {
+    try {
+      await apiPatch(`/backup/schedules/${s.id}/`, { is_active: !s.is_active });
+      setReloadKey((k) => k + 1);
+    } catch (err) {
+      setSchedError(err instanceof Error ? err.message : "تعذّر التغيير.");
+    }
+  };
+
+  const deleteSchedule = async (s: BackupSchedule) => {
+    if (!window.confirm("حذف هذا الجدول؟")) return;
+    try {
+      await apiDelete(`/backup/schedules/${s.id}/`);
+      setReloadKey((k) => k + 1);
+    } catch (err) {
+      setSchedError(err instanceof Error ? err.message : "تعذّر الحذف.");
+    }
+  };
 
   // -- النسخة اليدوية --
   const [dlBusy, setDlBusy] = useState(false);
@@ -258,6 +316,130 @@ export default function BackupPage() {
                 </table>
               </>
             ) : null}
+          </Card>
+
+          <Card title="النسخ المجدولة">
+            <p className="muted">
+              جدول تلقائي يأخذ نسخة من قاعدة البيانات في وقت محدد — يُنفَّذ
+              بالأمر <code dir="ltr">python manage.py run_scheduled_backups</code>{" "}
+              من cron في لينكس (كل ساعة مثلًا) أو Task Scheduler في ويندوز؛
+              لا يوجد خادم خلفية دائم.
+            </p>
+            <ErrorBox message={schedError} />
+            <form onSubmit={saveSchedule} className="form-grid">
+              <label>
+                التكرار
+                <select value={schedFreq} onChange={(e) => setSchedFreq(e.target.value)}>
+                  <option value="daily">يوميًا</option>
+                  <option value="weekly">أسبوعيًا</option>
+                </select>
+              </label>
+              {schedFreq === "weekly" && (
+                <label>
+                  اليوم
+                  <select value={schedWeekday} onChange={(e) => setSchedWeekday(e.target.value)}>
+                    <option value="0">الاثنين</option>
+                    <option value="1">الثلاثاء</option>
+                    <option value="2">الأربعاء</option>
+                    <option value="3">الخميس</option>
+                    <option value="4">الجمعة</option>
+                    <option value="5">السبت</option>
+                    <option value="6">الأحد</option>
+                  </select>
+                </label>
+              )}
+              <label>
+                الوقت
+                <input type="time" value={schedTime} onChange={(e) => setSchedTime(e.target.value)} />
+              </label>
+              <label>
+                الاحتفاظ بآخر N نسخة
+                <input
+                  type="number"
+                  min={1}
+                  max={30}
+                  value={schedKeep}
+                  onChange={(e) => setSchedKeep(e.target.value)}
+                />
+              </label>
+              <div className="form-actions">
+                <button type="submit" className="btn btn-primary" disabled={schedBusy}>
+                  {schedBusy ? "جارٍ الحفظ…" : "إضافة جدول"}
+                </button>
+              </div>
+            </form>
+            {(schedules.data ?? []).length > 0 && (
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>الجدول</th>
+                    <th>الوقت</th>
+                    <th>الاحتفاظ</th>
+                    <th>آخر تشغيل</th>
+                    <th>الحالة</th>
+                    <th>إجراءات</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(schedules.data ?? []).map((s) => (
+                    <tr key={s.id}>
+                      <td>
+                        {s.frequency_display}
+                        {s.frequency === "weekly" ? ` — ${s.weekday_display}` : ""}
+                      </td>
+                      <td dir="ltr">{s.time_of_day}</td>
+                      <td>{s.keep_n}</td>
+                      <td>{s.last_run_at ? fmtDate(s.last_run_at) : "—"}</td>
+                      <td>{s.is_active ? "مفعّل" : "موقوف"}</td>
+                      <td>
+                        <div className="row-actions">
+                          <button type="button" className="btn btn-sm" onClick={() => toggleSchedule(s)}>
+                            {s.is_active ? "إيقاف" : "تفعيل"}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-danger"
+                            onClick={() => deleteSchedule(s)}
+                          >
+                            حذف
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            <h4>سجل التشغيل</h4>
+            {(runs.data ?? []).length === 0 ? (
+              <p className="muted">لم يُنفَّذ أي تشغيل مجدول بعد.</p>
+            ) : (
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>الملف</th>
+                    <th>الحجم</th>
+                    <th>الحالة</th>
+                    <th>بدأ</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(runs.data ?? []).slice(0, 20).map((r) => (
+                    <tr key={r.id}>
+                      <td>{r.filename || "—"}</td>
+                      <td>{fmtSize(r.size_bytes)}</td>
+                      <td>
+                        {r.status_display}
+                        {r.status === "FAILED" && r.error ? (
+                          <div className="muted small">{r.error}</div>
+                        ) : null}
+                      </td>
+                      <td>{fmtDate(r.started_at)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </Card>
 
           <Card title="استعادة نسخة احتياطية">

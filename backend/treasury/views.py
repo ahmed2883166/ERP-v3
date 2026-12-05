@@ -1,60 +1,72 @@
 """واجهات الخزينة: الحسابات والحركات (الحركة ترحّل قيدًا)."""
+
 from decimal import Decimal
 
 from rest_framework import status, viewsets
+from rest_framework.exceptions import ValidationError
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
 from accounting.models import ChartOfAccount
 from audit.services import log_action
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.permissions import CompanyScopedMixin
+from core.permissions import BranchScopedMixin, CompanyScopedMixin
 
 from .models import TreasuryAccount, TreasuryTransaction
 from .serializers import TreasuryAccountSerializer, TreasuryTransactionSerializer
 from .services import post_treasury_transaction
 
 
-class TreasuryAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = TreasuryAccount.objects.select_related("account", "company")
     serializer_class = TreasuryAccountSerializer
     filter_backends = [SearchFilter]
     search_fields = ["name"]
     permission_map = {
-        "list": ("treasury", "view"), "retrieve": ("treasury", "view"),
+        "list": ("treasury", "view"),
+        "retrieve": ("treasury", "view"),
         "create": ("treasury", "create"),
-        "update": ("treasury", "edit"), "partial_update": ("treasury", "edit"),
+        "update": ("treasury", "edit"),
+        "partial_update": ("treasury", "edit"),
         "destroy": ("treasury", "delete"),
     }
 
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
+
     def perform_create(self, serializer):
-        # الرصيد الحالي يبدأ من الافتتاحي.
+        # الرصيد الحالي يبدأ من الافتتاحي؛ والفرع من النشط (أو فرع
+        # المستخدم) — حساب بلا فرع مرفوض برسالة واضحة.
         opening = serializer.validated_data.get("opening_balance") or Decimal("0")
         company = self.get_company()
+        branch = serializer.validated_data.get("branch") or self.get_branch_for_create()
+        if branch is None:
+            raise ValidationError({"branch": "اختر الفرع لحساب الخزينة."})
         if company is not None and "company" in serializer.fields:
-            serializer.save(company=company, current_balance=opening)
+            serializer.save(company=company, current_balance=opening, branch=branch)
         else:
-            serializer.save(current_balance=opening)
+            serializer.save(current_balance=opening, branch=branch)
 
 
-class TreasuryTransactionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = TreasuryTransaction.objects.select_related(
-        "treasury_account", "counterpart_account", "journal_entry"
-    )
+class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    queryset = TreasuryTransaction.objects.select_related("treasury_account", "counterpart_account", "journal_entry")
     serializer_class = TreasuryTransactionSerializer
+    branch_field = "treasury_account__branch"
     filter_backends = [SearchFilter]
     search_fields = [
-        "description", "treasury_account__name",
+        "description",
+        "treasury_account__name",
         "counterpart_account__name_ar",
     ]
     http_method_names = ["get", "post", "head", "options"]
     permission_map = {
-        "list": ("treasury", "view"), "retrieve": ("treasury", "view"),
+        "list": ("treasury", "view"),
+        "retrieve": ("treasury", "view"),
         "create": ("treasury", "post"),
     }
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         # المعاملات ليس لها حقل status — النوع kind (قبض/صرف) يُفلتر عبر ?status=.
         qs = filter_by_status(qs, self.request, "kind")
         qs = filter_by_date_range(qs, self.request, "transaction_date")
@@ -64,9 +76,7 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         company = self.get_company()
         data = request.data
         try:
-            account = TreasuryAccount.objects.get(
-                pk=data.get("treasury_account"), company=company
-            )
+            account = TreasuryAccount.objects.get(pk=data.get("treasury_account"), company=company)
         except TreasuryAccount.DoesNotExist:
             return Response(
                 {"detail": "حساب الخزينة غير موجود."},
@@ -95,10 +105,13 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        log_action(user=request.user, company=company, action="post",
-                   resource_type="treasury_transaction", object_id=txn.pk,
-                   label=f"{account.name_ar} — {txn.get_kind_display()}",
-                   details={"amount": str(txn.amount)})
-        return Response(
-            TreasuryTransactionSerializer(txn).data, status=status.HTTP_201_CREATED
+        log_action(
+            user=request.user,
+            company=company,
+            action="post",
+            resource_type="treasury_transaction",
+            object_id=txn.pk,
+            label=f"{account.name_ar} — {txn.get_kind_display()}",
+            details={"amount": str(txn.amount)},
         )
+        return Response(TreasuryTransactionSerializer(txn).data, status=status.HTTP_201_CREATED)

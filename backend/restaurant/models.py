@@ -1,4 +1,5 @@
 """نماذج المطعم — موديول مثال: صنف قائمة + طلب طاولة (بيانات أساسية فقط)."""
+
 from decimal import Decimal
 
 from django.db import models
@@ -8,7 +9,9 @@ MONEY = {"max_digits": 14, "decimal_places": 2}
 
 class MenuItem(models.Model):
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="menu_items",
     )
     name = models.CharField("الاسم", max_length=128)
@@ -34,7 +37,9 @@ class RestaurantOrder(models.Model):
         CANCELLED = "CANCELLED", "ملغي"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="restaurant_orders",
     )
     table_number = models.CharField("رقم الطاولة", max_length=16)

@@ -9,12 +9,12 @@
   وبعدد الكمية؛ والاستلام ينشئ سيريالات متاحة بعدد الكمية.
 - الصرف التلقائي (مرتجع شراء/تحويل بلا تشغيلة محددة): بأقدم صلاحية أولًا.
 """
+
 import datetime
 from decimal import Decimal
 
-from django.db import transaction
 
-from .models import Product, ProductBatch, ProductSerial
+from .models import ProductBatch, ProductSerial
 
 CENT = Decimal("0.01")
 
@@ -41,22 +41,23 @@ def _clean_serials(raw):
 
 def get_or_create_batch(*, company, branch, product, batch_number, expiry_date=None):
     batch, _ = ProductBatch.objects.get_or_create(
-        company=company, branch=branch, product=product,
+        company=company,
+        branch=branch,
+        product=product,
         batch_number=batch_number,
         defaults={"expiry_date": expiry_date, "quantity": Decimal("0")},
     )
     return batch
 
 
-def receive_batch(*, company, branch, product, batch_number, expiry_date,
-                  quantity, created_by=None):
+def receive_batch(*, company, branch, product, batch_number, expiry_date, quantity, created_by=None):
     """إضافة كمية مستلمة إلى تشغيلة (تنشئها إن لم توجد)."""
     quantity = Decimal(str(quantity))
     if quantity <= 0:
         raise ValueError("كمية التشغيلة يجب أن تكون أكبر من صفر.")
     batch = get_or_create_batch(
-        company=company, branch=branch, product=product,
-        batch_number=batch_number, expiry_date=expiry_date)
+        company=company, branch=branch, product=product, batch_number=batch_number, expiry_date=expiry_date
+    )
     if expiry_date is not None and batch.expiry_date is None:
         batch.expiry_date = expiry_date
     batch.quantity += quantity
@@ -67,19 +68,13 @@ def receive_batch(*, company, branch, product, batch_number, expiry_date,
 def validate_batch_for_sale(batch, *, product, branch, quantity):
     """تحقق من تشغيلة قبل بيع/تسليم كمية منها — يرفع ValueError عند الرفض."""
     if batch is None:
-        raise ValueError(
-            f"المنتج {product.name} متتبع بالتشغيلة — حدّد التشغيلة.")
+        raise ValueError(f"المنتج {product.name} متتبع بالتشغيلة — حدّد التشغيلة.")
     if batch.product_id != product.pk or batch.branch_id != branch.pk:
-        raise ValueError(
-            f"التشغيلة {batch.batch_number} لا تخص {product.name} في هذا الفرع.")
+        raise ValueError(f"التشغيلة {batch.batch_number} لا تخص {product.name} في هذا الفرع.")
     if batch.is_expired:
-        raise ValueError(
-            f"التشغيلة {batch.batch_number} منتهية الصلاحية "
-            f"({batch.expiry_date}) — لا يمكن البيع منها.")
+        raise ValueError(f"التشغيلة {batch.batch_number} منتهية الصلاحية ({batch.expiry_date}) — لا يمكن البيع منها.")
     if batch.quantity < Decimal(str(quantity)):
-        raise ValueError(
-            f"كمية التشغيلة {batch.batch_number} غير كافية "
-            f"(المتاح {batch.quantity}، المطلوب {quantity}).")
+        raise ValueError(f"كمية التشغيلة {batch.batch_number} غير كافية (المتاح {batch.quantity}، المطلوب {quantity}).")
 
 
 def consume_batch(batch, quantity):
@@ -88,8 +83,8 @@ def consume_batch(batch, quantity):
     locked = ProductBatch.objects.select_for_update().get(pk=batch.pk)
     if locked.quantity < quantity:
         raise ValueError(
-            f"كمية التشغيلة {locked.batch_number} غير كافية "
-            f"(المتاح {locked.quantity}، المطلوب {quantity}).")
+            f"كمية التشغيلة {locked.batch_number} غير كافية (المتاح {locked.quantity}، المطلوب {quantity})."
+        )
     locked.quantity -= quantity
     locked.save(update_fields=["quantity"])
     return locked
@@ -101,9 +96,16 @@ def consume_batch_fifo(*, company, branch, product, quantity):
     quantity = Decimal(str(quantity))
     remaining = quantity
     consumed = []
-    batches = list(ProductBatch.objects.select_for_update().filter(
-        company=company, branch=branch, product=product, quantity__gt=0,
-    ).order_by("expiry_date", "id"))
+    batches = list(
+        ProductBatch.objects.select_for_update()
+        .filter(
+            company=company,
+            branch=branch,
+            product=product,
+            quantity__gt=0,
+        )
+        .order_by("expiry_date", "id")
+    )
     for batch in batches:
         if remaining <= 0:
             break
@@ -115,9 +117,7 @@ def consume_batch_fifo(*, company, branch, product, quantity):
         consumed.append((batch, take))
         remaining -= take
     if remaining > 0:
-        raise ValueError(
-            f"رصيد تشغيلات {product.name} غير كافٍ "
-            f"(المطلوب {quantity}، المتاح {quantity - remaining}).")
+        raise ValueError(f"رصيد تشغيلات {product.name} غير كافٍ (المطلوب {quantity}، المتاح {quantity - remaining}).")
     return consumed
 
 
@@ -134,20 +134,27 @@ def create_serials(*, company, branch, product, serial_numbers, batch=None):
     """إنشاء سيريالات متاحة — يرفض التكرار (داخل الشركة) أو العدد صفر."""
     serials = _clean_serials(serial_numbers)
     if not serials:
-        raise ValueError(
-            f"المنتج {product.name} متتبع بالسيريال — أدخل أرقام السيريال.")
-    existing = set(ProductSerial.objects.filter(
-        company=company, serial_number__in=serials,
-    ).values_list("serial_number", flat=True))
+        raise ValueError(f"المنتج {product.name} متتبع بالسيريال — أدخل أرقام السيريال.")
+    existing = set(
+        ProductSerial.objects.filter(
+            company=company,
+            serial_number__in=serials,
+        ).values_list("serial_number", flat=True)
+    )
     if existing:
-        raise ValueError(
-            f"أرقام سيريال مكررة/موجودة بالفعل: {', '.join(sorted(existing)[:5])}.")
+        raise ValueError(f"أرقام سيريال مكررة/موجودة بالفعل: {', '.join(sorted(existing)[:5])}.")
     created = []
     for number in serials:
-        created.append(ProductSerial.objects.create(
-            company=company, branch=branch, product=product, batch=batch,
-            serial_number=number, status=ProductSerial.Status.AVAILABLE,
-        ))
+        created.append(
+            ProductSerial.objects.create(
+                company=company,
+                branch=branch,
+                product=product,
+                batch=batch,
+                serial_number=number,
+                status=ProductSerial.Status.AVAILABLE,
+            )
+        )
     return created
 
 
@@ -155,15 +162,12 @@ def validate_serials_for_sale(*, company, branch, product, serial_numbers):
     """تحقق من سيريالات قبل البيع — يعيد صفوف السيريال المقفلة."""
     serials = _clean_serials(serial_numbers)
     if not serials:
-        raise ValueError(
-            f"المنتج {product.name} متتبع بالسيريال — حدّد أرقام السيريال.")
-    rows = list(ProductSerial.objects.select_for_update().filter(
-        company=company, serial_number__in=serials))
+        raise ValueError(f"المنتج {product.name} متتبع بالسيريال — حدّد أرقام السيريال.")
+    rows = list(ProductSerial.objects.select_for_update().filter(company=company, serial_number__in=serials))
     by_number = {r.serial_number: r for r in rows}
     missing = [s for s in serials if s not in by_number]
     if missing:
-        raise ValueError(
-            f"أرقام سيريال غير موجودة: {', '.join(missing[:5])}.")
+        raise ValueError(f"أرقام سيريال غير موجودة: {', '.join(missing[:5])}.")
     for number in serials:
         row = by_number[number]
         if row.product_id != product.pk:
@@ -171,8 +175,7 @@ def validate_serials_for_sale(*, company, branch, product, serial_numbers):
         if row.branch_id != branch.pk:
             raise ValueError(f"السيريال {number} ليس في هذا الفرع.")
         if row.status != ProductSerial.Status.AVAILABLE:
-            raise ValueError(
-                f"السيريال {number} ليس متاحًا (حالته: {row.get_status_display()}).")
+            raise ValueError(f"السيريال {number} ليس متاحًا (حالته: {row.get_status_display()}).")
     return [by_number[s] for s in serials]
 
 
@@ -188,23 +191,18 @@ def return_serials(*, company, branch, product, serial_numbers):
     """إعادة سيريالات مباعة إلى متاحة (مرتجع مبيعات)."""
     serials = _clean_serials(serial_numbers)
     if not serials:
-        raise ValueError(
-            f"المنتج {product.name} متتبع بالسيريال — حدّد أرقام السيريال المُعادة.")
-    rows = list(ProductSerial.objects.select_for_update().filter(
-        company=company, serial_number__in=serials))
+        raise ValueError(f"المنتج {product.name} متتبع بالسيريال — حدّد أرقام السيريال المُعادة.")
+    rows = list(ProductSerial.objects.select_for_update().filter(company=company, serial_number__in=serials))
     by_number = {r.serial_number: r for r in rows}
     missing = [s for s in serials if s not in by_number]
     if missing:
-        raise ValueError(
-            f"أرقام سيريال غير موجودة: {', '.join(missing[:5])}.")
+        raise ValueError(f"أرقام سيريال غير موجودة: {', '.join(missing[:5])}.")
     for number in serials:
         row = by_number[number]
         if row.product_id != product.pk:
             raise ValueError(f"السيريال {number} لا يخص المنتج {product.name}.")
         if row.status != ProductSerial.Status.SOLD:
-            raise ValueError(
-                f"السيريال {number} ليس مباعًا — لا يمكن إعادته "
-                f"(حالته: {row.get_status_display()}).")
+            raise ValueError(f"السيريال {number} ليس مباعًا — لا يمكن إعادته (حالته: {row.get_status_display()}).")
     for row in rows:
         row.status = ProductSerial.Status.AVAILABLE
         row.branch = branch
@@ -216,15 +214,12 @@ def return_serials_to_supplier(*, company, branch, product, serial_numbers):
     """تعليم سيريالات كمرتجعة للمورّد (مرتجع شراء)."""
     serials = _clean_serials(serial_numbers)
     if not serials:
-        raise ValueError(
-            f"المنتج {product.name} متتبع بالسيريال — حدّد أرقام السيريال المرتجعة.")
-    rows = list(ProductSerial.objects.select_for_update().filter(
-        company=company, serial_number__in=serials))
+        raise ValueError(f"المنتج {product.name} متتبع بالسيريال — حدّد أرقام السيريال المرتجعة.")
+    rows = list(ProductSerial.objects.select_for_update().filter(company=company, serial_number__in=serials))
     by_number = {r.serial_number: r for r in rows}
     missing = [s for s in serials if s not in by_number]
     if missing:
-        raise ValueError(
-            f"أرقام سيريال غير موجودة: {', '.join(missing[:5])}.")
+        raise ValueError(f"أرقام سيريال غير موجودة: {', '.join(missing[:5])}.")
     for number in serials:
         row = by_number[number]
         if row.product_id != product.pk:
@@ -232,9 +227,7 @@ def return_serials_to_supplier(*, company, branch, product, serial_numbers):
         if row.branch_id != branch.pk:
             raise ValueError(f"السيريال {number} ليس في هذا الفرع.")
         if row.status != ProductSerial.Status.AVAILABLE:
-            raise ValueError(
-                f"السيريال {number} ليس متاحًا للارتجاع "
-                f"(حالته: {row.get_status_display()}).")
+            raise ValueError(f"السيريال {number} ليس متاحًا للارتجاع (حالته: {row.get_status_display()}).")
     for row in rows:
         row.status = ProductSerial.Status.RETURNED
         row.save(update_fields=["status"])
@@ -245,23 +238,18 @@ def move_serials(*, to_branch, serial_numbers, company, product):
     """نقل سيريالات متاحة إلى فرع آخر (تحويل مخزون)."""
     serials = _clean_serials(serial_numbers)
     if not serials:
-        raise ValueError(
-            f"المنتج {product.name} متتبع بالسيريال — حدّد أرقام السيريال المنقولة.")
-    rows = list(ProductSerial.objects.select_for_update().filter(
-        company=company, serial_number__in=serials))
+        raise ValueError(f"المنتج {product.name} متتبع بالسيريال — حدّد أرقام السيريال المنقولة.")
+    rows = list(ProductSerial.objects.select_for_update().filter(company=company, serial_number__in=serials))
     by_number = {r.serial_number: r for r in rows}
     missing = [s for s in serials if s not in by_number]
     if missing:
-        raise ValueError(
-            f"أرقام سيريال غير موجودة: {', '.join(missing[:5])}.")
+        raise ValueError(f"أرقام سيريال غير موجودة: {', '.join(missing[:5])}.")
     for number in serials:
         row = by_number[number]
         if row.product_id != product.pk:
             raise ValueError(f"السيريال {number} لا يخص المنتج {product.name}.")
         if row.status != ProductSerial.Status.AVAILABLE:
-            raise ValueError(
-                f"السيريال {number} ليس متاحًا للنقل "
-                f"(حالته: {row.get_status_display()}).")
+            raise ValueError(f"السيريال {number} ليس متاحًا للنقل (حالته: {row.get_status_display()}).")
     for row in rows:
         row.branch = to_branch
         row.save(update_fields=["branch"])
@@ -272,7 +260,13 @@ def near_expiry_batches(company, days=30):
     """تشغيلات بكميات موجبة تنتهي خلال N يومًا (أو منتهية) — للتنبيهات."""
     today = _today()
     soon = today + datetime.timedelta(days=days)
-    return ProductBatch.objects.filter(
-        company=company, quantity__gt=0,
-        expiry_date__isnull=False, expiry_date__lte=soon,
-    ).select_related("product", "branch").order_by("expiry_date")
+    return (
+        ProductBatch.objects.filter(
+            company=company,
+            quantity__gt=0,
+            expiry_date__isnull=False,
+            expiry_date__lte=soon,
+        )
+        .select_related("product", "branch")
+        .order_by("expiry_date")
+    )

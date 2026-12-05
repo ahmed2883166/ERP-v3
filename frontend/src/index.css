@@ -192,6 +192,19 @@ h3 {
   font-size: 1.05rem;
   letter-spacing: -0.01em;
 }
+.branch-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.branch-switcher select {
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
 .content {
   padding: 2rem;
   max-width: 1240px;

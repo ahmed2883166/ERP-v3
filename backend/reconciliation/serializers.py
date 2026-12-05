@@ -1,4 +1,5 @@
 """مسلسلات مطابقة البنك — القائمة خفيفة، والتفاصيل تحمل الملخص كاملًا."""
+
 from rest_framework import serializers
 
 from .models import BankReconciliation, CarriedOutstanding, StatementLine
@@ -6,19 +7,28 @@ from .services import _summary_for_api, compute_summary
 
 
 class BankReconciliationSerializer(serializers.ModelSerializer):
-    treasury_account_name = serializers.CharField(
-        source="treasury_account.name", read_only=True)
-    status_display = serializers.CharField(
-        source="get_status_display", read_only=True)
+    treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
     period = serializers.SerializerMethodField()
 
     class Meta:
         model = BankReconciliation
         fields = [
-            "id", "company", "treasury_account", "treasury_account_name",
-            "year", "month", "period", "statement_balance", "status",
-            "status_display", "book_balance", "adjusted_balance",
-            "difference", "completed_at", "created_at",
+            "id",
+            "company",
+            "treasury_account",
+            "treasury_account_name",
+            "year",
+            "month",
+            "period",
+            "statement_balance",
+            "status",
+            "status_display",
+            "book_balance",
+            "adjusted_balance",
+            "difference",
+            "completed_at",
+            "created_at",
         ]
         read_only_fields = fields
 
@@ -27,29 +37,38 @@ class BankReconciliationSerializer(serializers.ModelSerializer):
 
 
 class StatementLineSerializer(serializers.ModelSerializer):
-    matched_entry_number = serializers.CharField(
-        source="matched_entry.number", read_only=True, default=None)
+    matched_entry_number = serializers.CharField(source="matched_entry.number", read_only=True, default=None)
 
     class Meta:
         model = StatementLine
         fields = [
-            "id", "reconciliation", "line_date", "description", "amount",
-            "matched_entry", "matched_entry_number", "created_at",
+            "id",
+            "reconciliation",
+            "line_date",
+            "description",
+            "amount",
+            "matched_entry",
+            "matched_entry_number",
+            "created_at",
         ]
         read_only_fields = ["id", "created_at"]
 
 
 class CarriedOutstandingSerializer(serializers.ModelSerializer):
-    entry_number = serializers.CharField(
-        source="journal_entry.number", read_only=True)
-    kind_display = serializers.CharField(
-        source="get_kind_display", read_only=True)
+    entry_number = serializers.CharField(source="journal_entry.number", read_only=True)
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
 
     class Meta:
         model = CarriedOutstanding
         fields = [
-            "id", "reconciliation", "journal_entry", "entry_number",
-            "amount", "kind", "kind_display", "created_at",
+            "id",
+            "reconciliation",
+            "journal_entry",
+            "entry_number",
+            "amount",
+            "kind",
+            "kind_display",
+            "created_at",
         ]
         read_only_fields = fields
 
@@ -60,7 +79,8 @@ class BankReconciliationDetailSerializer(BankReconciliationSerializer):
 
     class Meta(BankReconciliationSerializer.Meta):
         fields = BankReconciliationSerializer.Meta.fields + [
-            "summary", "carried_items",
+            "summary",
+            "carried_items",
         ]
 
     def get_summary(self, obj):

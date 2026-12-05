@@ -22,7 +22,7 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
-    command: sh -c "python manage.py migrate && gunicorn erp_v3.wsgi:application --bind 0.0.0.0:8000 --workers 3 --timeout 120"
+    command: sh -c "python manage.py migrate && gunicorn -c gunicorn.conf.py erp_v3.wsgi:application"
     environment:
       DEBUG: "false"
       SECRET_KEY: ${SECRET_KEY:?SECRET_KEY مطلوب في .env}

@@ -4,15 +4,29 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('retail', '0002_product_cost_method_product_reorder_level_and_more'),
+        ("retail", "0002_product_cost_method_product_reorder_level_and_more"),
     ]
 
     operations = [
         migrations.AlterField(
-            model_name='stockmovement',
-            name='kind',
-            field=models.CharField(choices=[('PURCHASE_RECEIPT', 'استلام مشتريات'), ('SALE', 'بيع'), ('SALES_RETURN', 'مرتجع مبيعات'), ('PURCHASE_RETURN', 'مرتجع مشتريات'), ('TRANSFER_IN', 'تحويل وارد'), ('TRANSFER_OUT', 'تحويل صادر'), ('ADJUSTMENT_GAIN', 'تسوية (زيادة)'), ('ADJUSTMENT_LOSS', 'تسوية (عجز)'), ('PROJECT_ISSUE', 'صرف لمشروع مقاولات'), ('OPENING', 'رصيد افتتاحي')], max_length=24, verbose_name='نوع الحركة'),
+            model_name="stockmovement",
+            name="kind",
+            field=models.CharField(
+                choices=[
+                    ("PURCHASE_RECEIPT", "استلام مشتريات"),
+                    ("SALE", "بيع"),
+                    ("SALES_RETURN", "مرتجع مبيعات"),
+                    ("PURCHASE_RETURN", "مرتجع مشتريات"),
+                    ("TRANSFER_IN", "تحويل وارد"),
+                    ("TRANSFER_OUT", "تحويل صادر"),
+                    ("ADJUSTMENT_GAIN", "تسوية (زيادة)"),
+                    ("ADJUSTMENT_LOSS", "تسوية (عجز)"),
+                    ("PROJECT_ISSUE", "صرف لمشروع مقاولات"),
+                    ("OPENING", "رصيد افتتاحي"),
+                ],
+                max_length=24,
+                verbose_name="نوع الحركة",
+            ),
         ),
     ]

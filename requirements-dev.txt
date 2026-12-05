@@ -1,0 +1,3 @@
+# ERP-v3 — أدوات التطوير فقط (لا تُثبَّت في الإنتاج).
+#   pip install -r requirements-dev.txt
+ruff==0.17.6

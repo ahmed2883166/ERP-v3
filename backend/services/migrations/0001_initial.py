@@ -6,52 +6,126 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
-        ('core', '0001_initial'),
-        ('partners', '0001_initial'),
+        ("core", "0001_initial"),
+        ("partners", "0001_initial"),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='ServiceContract',
+            name="ServiceContract",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('title', models.CharField(max_length=200, verbose_name='عنوان العقد')),
-                ('start_date', models.DateField(blank=True, null=True, verbose_name='تاريخ البدء')),
-                ('end_date', models.DateField(blank=True, null=True, verbose_name='تاريخ الانتهاء')),
-                ('total_amount', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=14, verbose_name='إجمالي العقد')),
-                ('status', models.CharField(choices=[('DRAFT', 'مسودة'), ('ACTIVE', 'نشط'), ('COMPLETED', 'مكتمل'), ('CANCELLED', 'ملغي')], default='DRAFT', max_length=12, verbose_name='الحالة')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='service_contracts', to='core.company', verbose_name='الشركة')),
-                ('customer', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='service_contracts', to='partners.customer', verbose_name='العميل')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("title", models.CharField(max_length=200, verbose_name="عنوان العقد")),
+                ("start_date", models.DateField(blank=True, null=True, verbose_name="تاريخ البدء")),
+                ("end_date", models.DateField(blank=True, null=True, verbose_name="تاريخ الانتهاء")),
+                (
+                    "total_amount",
+                    models.DecimalField(
+                        decimal_places=2, default=Decimal("0"), max_digits=14, verbose_name="إجمالي العقد"
+                    ),
+                ),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[("DRAFT", "مسودة"), ("ACTIVE", "نشط"), ("COMPLETED", "مكتمل"), ("CANCELLED", "ملغي")],
+                        default="DRAFT",
+                        max_length=12,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="service_contracts",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "customer",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        related_name="service_contracts",
+                        to="partners.customer",
+                        verbose_name="العميل",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'عقد خدمة',
-                'verbose_name_plural': 'عقود الخدمة',
-                'ordering': ['-id'],
+                "verbose_name": "عقد خدمة",
+                "verbose_name_plural": "عقود الخدمة",
+                "ordering": ["-id"],
             },
         ),
         migrations.CreateModel(
-            name='ServiceOrder',
+            name="ServiceOrder",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('title', models.CharField(max_length=200, verbose_name='عنوان الأمر')),
-                ('description', models.TextField(blank=True, verbose_name='الوصف')),
-                ('status', models.CharField(choices=[('PENDING', 'قيد الانتظار'), ('IN_PROGRESS', 'قيد التنفيذ'), ('DONE', 'منفذ'), ('CANCELLED', 'ملغي')], default='PENDING', max_length=12, verbose_name='الحالة')),
-                ('amount', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=14, verbose_name='المبلغ')),
-                ('order_date', models.DateField(blank=True, null=True, verbose_name='تاريخ الأمر')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='service_orders', to='core.company', verbose_name='الشركة')),
-                ('contract', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='orders', to='services.servicecontract', verbose_name='العقد')),
-                ('customer', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='service_orders', to='partners.customer', verbose_name='العميل')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("title", models.CharField(max_length=200, verbose_name="عنوان الأمر")),
+                ("description", models.TextField(blank=True, verbose_name="الوصف")),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[
+                            ("PENDING", "قيد الانتظار"),
+                            ("IN_PROGRESS", "قيد التنفيذ"),
+                            ("DONE", "منفذ"),
+                            ("CANCELLED", "ملغي"),
+                        ],
+                        default="PENDING",
+                        max_length=12,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                (
+                    "amount",
+                    models.DecimalField(decimal_places=2, default=Decimal("0"), max_digits=14, verbose_name="المبلغ"),
+                ),
+                ("order_date", models.DateField(blank=True, null=True, verbose_name="تاريخ الأمر")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="service_orders",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "contract",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        related_name="orders",
+                        to="services.servicecontract",
+                        verbose_name="العقد",
+                    ),
+                ),
+                (
+                    "customer",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        related_name="service_orders",
+                        to="partners.customer",
+                        verbose_name="العميل",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'أمر شغل',
-                'verbose_name_plural': 'أوامر الشغل',
-                'ordering': ['-id'],
+                "verbose_name": "أمر شغل",
+                "verbose_name_plural": "أوامر الشغل",
+                "ordering": ["-id"],
             },
         ),
     ]

@@ -6,19 +6,26 @@ from .models import TaxCode, VatReturn, WithholdingTaxRate
 class TaxCodeSerializer(serializers.ModelSerializer):
     class Meta:
         model = TaxCode
-        fields = ["id", "company", "code", "name", "rate", "category",
-                  "is_recoverable", "valid_from", "valid_to", "is_active",
-                  "created_at"]
+        fields = [
+            "id",
+            "company",
+            "code",
+            "name",
+            "rate",
+            "category",
+            "is_recoverable",
+            "valid_from",
+            "valid_to",
+            "is_active",
+            "created_at",
+        ]
         read_only_fields = ["company", "created_at"]
 
     def validate(self, attrs):
-        valid_from = attrs.get(
-            "valid_from", getattr(self.instance, "valid_from", None))
-        valid_to = attrs.get(
-            "valid_to", getattr(self.instance, "valid_to", None))
+        valid_from = attrs.get("valid_from", getattr(self.instance, "valid_from", None))
+        valid_to = attrs.get("valid_to", getattr(self.instance, "valid_to", None))
         if valid_from and valid_to and valid_to < valid_from:
-            raise serializers.ValidationError(
-                "تاريخ نهاية السريان لا يمكن أن يسبق تاريخ بدايته.")
+            raise serializers.ValidationError("تاريخ نهاية السريان لا يمكن أن يسبق تاريخ بدايته.")
         # الشركة read-only (تُحقن في perform_create) فلا يراها تحقق
         # unique_together — نتحقق هنا من الشركة في الطلب صراحةً.
         code = attrs.get("code", getattr(self.instance, "code", None))
@@ -32,8 +39,7 @@ class TaxCodeSerializer(serializers.ModelSerializer):
                 if self.instance is not None:
                     qs = qs.exclude(pk=self.instance.pk)
                 if qs.exists():
-                    raise serializers.ValidationError(
-                        {"code": "يوجد كود ضريبي بهذا الكود للشركة بالفعل."})
+                    raise serializers.ValidationError({"code": "يوجد كود ضريبي بهذا الكود للشركة بالفعل."})
         return attrs
 
 
@@ -45,17 +51,41 @@ class WithholdingTaxRateSerializer(serializers.ModelSerializer):
 
 
 class VatReturnSerializer(serializers.ModelSerializer):
-    settlement_number = serializers.CharField(
-        source="settlement_entry.number", read_only=True)
+    settlement_number = serializers.CharField(source="settlement_entry.number", read_only=True)
 
     class Meta:
         model = VatReturn
-        fields = ["id", "company", "period_key", "period_start", "period_end",
-                  "status", "output_tax", "input_tax", "adjustment",
-                  "adjustment_reason", "net_payable", "settlement_entry",
-                  "settlement_number", "filed_record", "submitted_by",
-                  "submitted_at", "created_at"]
-        read_only_fields = ["company", "period_key", "period_start",
-                            "period_end", "status", "output_tax", "input_tax",
-                            "net_payable", "settlement_entry", "filed_record",
-                            "submitted_by", "submitted_at", "created_at"]
+        fields = [
+            "id",
+            "company",
+            "period_key",
+            "period_start",
+            "period_end",
+            "status",
+            "output_tax",
+            "input_tax",
+            "adjustment",
+            "adjustment_reason",
+            "net_payable",
+            "settlement_entry",
+            "settlement_number",
+            "filed_record",
+            "submitted_by",
+            "submitted_at",
+            "created_at",
+        ]
+        read_only_fields = [
+            "company",
+            "period_key",
+            "period_start",
+            "period_end",
+            "status",
+            "output_tax",
+            "input_tax",
+            "net_payable",
+            "settlement_entry",
+            "filed_record",
+            "submitted_by",
+            "submitted_at",
+            "created_at",
+        ]

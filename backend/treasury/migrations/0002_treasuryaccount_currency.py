@@ -5,16 +5,22 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('core', '0007_fiscalyear_closing_entry'),
-        ('treasury', '0001_initial'),
+        ("core", "0007_fiscalyear_closing_entry"),
+        ("treasury", "0001_initial"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='treasuryaccount',
-            name='currency',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='treasury_accounts', to='core.currency', verbose_name='العملة'),
+            model_name="treasuryaccount",
+            name="currency",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="treasury_accounts",
+                to="core.currency",
+                verbose_name="العملة",
+            ),
         ),
     ]

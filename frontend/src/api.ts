@@ -9,10 +9,26 @@ export function getToken(): string | null {
   return localStorage.getItem("erp_token");
 }
 
+// الفرع النشط للجلسة: يُرسل كترويسة X-Branch مع كل طلب، فيصفّي
+// الخادم القوائم (فواتير/مخزون/خزينة/مرتبات) به. القيمة "all" تعني
+// كل الفروع (للمدير). بلا قيمة: الخادم يستخدم فرع المستخدم.
+const BRANCH_KEY = "erp_branch";
+
+export function getActiveBranch(): string | null {
+  return localStorage.getItem(BRANCH_KEY);
+}
+
+export function setActiveBranch(value: string | null): void {
+  if (value) localStorage.setItem(BRANCH_KEY, value);
+  else localStorage.removeItem(BRANCH_KEY);
+}
+
 function headers(): Record<string, string> {
   const h: Record<string, string> = { "Content-Type": "application/json" };
   const t = getToken();
   if (t) h["Authorization"] = `Token ${t}`;
+  const b = getActiveBranch();
+  if (b) h["X-Branch"] = b;
   return h;
 }
 
@@ -172,6 +188,7 @@ export interface User {
   username: string;
   first_name?: string;
   role?: string;
+  branch?: number | null;
   company?: number | { id: number; name?: string } | null;
 }
 
@@ -672,6 +689,30 @@ export interface BackupStatus {
   size_bytes: number | null;
   pg_tools: { pg_dump: boolean; pg_restore: boolean };
   auto_backups: AutoBackupInfo[];
+}
+
+export interface BackupSchedule {
+  id: number;
+  frequency: string;
+  frequency_display: string;
+  weekday: number | null;
+  weekday_display: string;
+  time_of_day: string;
+  keep_n: number;
+  is_active: boolean;
+  last_run_at: string | null;
+  created_at: string;
+}
+
+export interface BackupRun {
+  id: number;
+  filename: string;
+  size_bytes: number | null;
+  status: string;
+  status_display: string;
+  error: string;
+  started_at: string;
+  finished_at: string | null;
 }
 
 export interface ResetRequestData {
@@ -2825,6 +2866,31 @@ export interface PriceList {
   lines?: PriceListLine[];
   lines_count?: number;
   created_at?: string;
+}
+
+/** حلّ سعر منتج من قائمة أسعار (مع شريك اختياري) — يعيد السعر
+ *  المحلول أو null إن لم يوجد سعر في القائمة (فيبقى سعر المنتج). */
+export async function resolvePrice(
+  kind: "SALE" | "PURCHASE",
+  productId: string | number,
+  priceListId: string | number,
+  partner?: { id: string | number; kind: "customer" | "supplier" },
+): Promise<number | null> {
+  const params = new URLSearchParams({
+    kind,
+    product: String(productId),
+    price_list: String(priceListId),
+  });
+  if (partner) {
+    params.set("partner", String(partner.id));
+    params.set("partner_kind", partner.kind);
+  }
+  const resolved = await apiGet<{ price?: string | number }>(
+    `/price_lists/price-lists/resolve/?${params.toString()}`,
+  );
+  if (resolved.price == null || resolved.price === "") return null;
+  const price = Number(resolved.price);
+  return Number.isFinite(price) ? price : null;
 }
 
 export interface ProductBatch {

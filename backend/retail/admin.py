@@ -1,9 +1,20 @@
 from django.contrib import admin
 
 from .models import (
-    Category, CustomerReceipt, PosSession, Product, SalesInvoice,
-    SalesInvoiceLine, SalesOrder, SalesQuotation, SalesReturn, Stock,
-    StockAdjustment, StockCostLayer, StockMovement, StockTransfer,
+    Category,
+    CustomerReceipt,
+    PosSession,
+    Product,
+    SalesInvoice,
+    SalesInvoiceLine,
+    SalesOrder,
+    SalesQuotation,
+    SalesReturn,
+    Stock,
+    StockAdjustment,
+    StockCostLayer,
+    StockMovement,
+    StockTransfer,
 )
 
 

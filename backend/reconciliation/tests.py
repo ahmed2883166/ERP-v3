@@ -1,5 +1,6 @@
 """اختبارات مطابقة البنك: المعادلة، بوابة الفرق صفر، الموانع،
 الترحيل للفترة التالية، القفل وإعادة الفتح، والصلاحيات."""
+
 import calendar
 import datetime
 from decimal import Decimal
@@ -8,7 +9,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.models import JournalEntry, JournalLine
-from accounting.services import get_account, post_journal
+from accounting.services import get_account
 from core.models import User
 from modules.tests import make_company
 from permissions.services import assign_role, seed_default_roles
@@ -42,20 +43,26 @@ class ReconciliationTests(TestCase):
         self.branch = self.company.branches.filter(is_main=True).first()
         self.bank_account = get_account(self.company, "1010")
         self.bank = TreasuryAccount.objects.create(
-            company=self.company, name="بنك الاختبار",
-            kind=TreasuryAccount.Kind.BANK, account=self.bank_account,
+            company=self.company,
+            name="بنك الاختبار",
+            kind=TreasuryAccount.Kind.BANK,
+            account=self.bank_account,
             opening_balance=Decimal("1000"),
             current_balance=Decimal("1000"),
         )
         self.cash = TreasuryAccount.objects.create(
-            company=self.company, name="صندوق",
+            company=self.company,
+            name="صندوق",
             kind=TreasuryAccount.Kind.CASH,
             account=get_account(self.company, "1000"),
         )
         roles = seed_default_roles(self.company)
         self.viewer = User.objects.create_user(
-            username="viewer", password="Viewer123", role=User.Role.VIEWER,
-            company=self.company, branch=self.branch,
+            username="viewer",
+            password="Viewer123",
+            role=User.Role.VIEWER,
+            company=self.company,
+            branch=self.branch,
         )
         assign_role(self.viewer, roles["viewer"], self.company, self.branch)
         self.start, self.end, self.year, self.month = _month_bounds()
@@ -64,24 +71,32 @@ class ReconciliationTests(TestCase):
 
     def _receipt(self, amount, day=5):
         return post_treasury_transaction(
-            company=self.company, treasury_account=self.bank,
-            kind="RECEIPT", amount=Decimal(str(amount)),
+            company=self.company,
+            treasury_account=self.bank,
+            kind="RECEIPT",
+            amount=Decimal(str(amount)),
             transaction_date=datetime.date(self.year, self.month, day),
-            description="قبض اختبار", created_by=self.user,
+            description="قبض اختبار",
+            created_by=self.user,
         )
 
     def _payment(self, amount, day=10):
         return post_treasury_transaction(
-            company=self.company, treasury_account=self.bank,
-            kind="PAYMENT", amount=Decimal(str(amount)),
+            company=self.company,
+            treasury_account=self.bank,
+            kind="PAYMENT",
+            amount=Decimal(str(amount)),
             transaction_date=datetime.date(self.year, self.month, day),
-            description="صرف اختبار", created_by=self.user,
+            description="صرف اختبار",
+            created_by=self.user,
         )
 
     def _recon(self, statement_balance):
         return create_reconciliation(
-            company=self.company, treasury_account=self.bank,
-            year=self.year, month=self.month,
+            company=self.company,
+            treasury_account=self.bank,
+            year=self.year,
+            month=self.month,
             statement_balance=Decimal(str(statement_balance)),
             created_by=self.user,
         )
@@ -91,12 +106,11 @@ class ReconciliationTests(TestCase):
         self._receipt(500)
         self._payment(200)
         # افتتاحي 1000 + 500 − 200 = 1300.
-        self.assertEqual(
-            book_balance(self.company, self.bank, self.end), Decimal("1300"))
+        self.assertEqual(book_balance(self.company, self.bank, self.end), Decimal("1300"))
 
     def test_matching_math_and_zero_difference_completion(self):
-        receipt = self._receipt(500)   # قيد دفتري إيداع.
-        self._payment(200)             # قيد دفتري سحب.
+        receipt = self._receipt(500)  # قيد دفتري إيداع.
+        self._payment(200)  # قيد دفتري سحب.
         # الرصيد الدفتري 1300؛ الكشف يظهر الإيداع فقط (السحب معلّق).
         recon = self._recon("1500")
         summary = compute_summary(recon)
@@ -112,12 +126,17 @@ class ReconciliationTests(TestCase):
         from .services import add_statement_line, match_statement_line
 
         line = add_statement_line(
-            recon=recon, line_date=self.start, description="إيداع بالكشف",
-            amount=Decimal("500"), user=self.user,
+            recon=recon,
+            line_date=self.start,
+            description="إيداع بالكشف",
+            amount=Decimal("500"),
+            user=self.user,
         )
         match_statement_line(
-            recon=recon, line=line,
-            journal_entry=receipt.journal_entry, user=self.user,
+            recon=recon,
+            line=line,
+            journal_entry=receipt.journal_entry,
+            user=self.user,
         )
         summary = compute_summary(recon)
         self.assertEqual(summary["deposits_in_transit"], Decimal("0"))
@@ -149,20 +168,28 @@ class ReconciliationTests(TestCase):
 
         # أولًا نطابِق الإيداع الظاهر في الكشف بقيد القبض.
         line = add_statement_line(
-            recon=recon, line_date=self.start, description="إيداع بالكشف",
-            amount=Decimal("500"), user=self.user,
+            recon=recon,
+            line_date=self.start,
+            description="إيداع بالكشف",
+            amount=Decimal("500"),
+            user=self.user,
         )
         match_statement_line(
-            recon=recon, line=line,
-            journal_entry=receipt.journal_entry, user=self.user,
+            recon=recon,
+            line=line,
+            journal_entry=receipt.journal_entry,
+            user=self.user,
         )
         # ثم بند في الكشف بلا أثر في الدفاتر (مصاريف بنكية غير مسجلة):
         # رصيد الكشف الحقيقي يصبح 1450 (1500 − 50) فيُظهر الفرق −50.
         recon.statement_balance = Decimal("1450")
         recon.save(update_fields=["statement_balance"])
         add_statement_line(
-            recon=recon, line_date=self.start, description="مصاريف بنكية",
-            amount=Decimal("-50"), user=self.user,
+            recon=recon,
+            line_date=self.start,
+            description="مصاريف بنكية",
+            amount=Decimal("-50"),
+            user=self.user,
         )
         summary = compute_summary(recon)
         self.assertEqual(summary["difference"], Decimal("-50"))
@@ -171,17 +198,23 @@ class ReconciliationTests(TestCase):
     # -- موانع المسودات ---------------------------------------------------
     def test_draft_journal_blocks_completion(self):
         entry = JournalEntry.objects.create(
-            company=self.company, number="JE-DRAFT",
-            entry_date=self.start, status=JournalEntry.Status.DRAFT,
+            company=self.company,
+            number="JE-DRAFT",
+            entry_date=self.start,
+            status=JournalEntry.Status.DRAFT,
             description="مسودة على البنك",
         )
         JournalLine.objects.create(
-            entry=entry, account=self.bank_account,
-            debit=Decimal("100"), credit=Decimal("0"),
+            entry=entry,
+            account=self.bank_account,
+            debit=Decimal("100"),
+            credit=Decimal("0"),
         )
         JournalLine.objects.create(
-            entry=entry, account=get_account(self.company, "4200"),
-            debit=Decimal("0"), credit=Decimal("100"),
+            entry=entry,
+            account=get_account(self.company, "4200"),
+            debit=Decimal("0"),
+            credit=Decimal("100"),
         )
         recon = self._recon("1000")
         summary = compute_summary(recon)
@@ -206,8 +239,11 @@ class ReconciliationTests(TestCase):
         else:
             ny, nm = self.year, self.month + 1
         recon2 = create_reconciliation(
-            company=self.company, treasury_account=self.bank,
-            year=ny, month=nm, statement_balance=Decimal("1000"),
+            company=self.company,
+            treasury_account=self.bank,
+            year=ny,
+            month=nm,
+            statement_balance=Decimal("1000"),
             created_by=self.user,
         )
         summary = compute_summary(recon2)
@@ -223,8 +259,11 @@ class ReconciliationTests(TestCase):
 
         with self.assertRaisesMessage(ValueError, "مقفلة"):
             add_statement_line(
-                recon=recon, line_date=self.start, description="x",
-                amount=Decimal("10"), user=self.user,
+                recon=recon,
+                line_date=self.start,
+                description="x",
+                amount=Decimal("10"),
+                user=self.user,
             )
 
     def test_reopen_clears_carried_items(self):
@@ -245,8 +284,11 @@ class ReconciliationTests(TestCase):
         else:
             ny, nm = self.year, self.month + 1
         create_reconciliation(
-            company=self.company, treasury_account=self.bank,
-            year=ny, month=nm, statement_balance=Decimal("1000"),
+            company=self.company,
+            treasury_account=self.bank,
+            year=ny,
+            month=nm,
+            statement_balance=Decimal("1000"),
             created_by=self.user,
         )
         with self.assertRaisesMessage(ValueError, "أحدث"):
@@ -256,9 +298,12 @@ class ReconciliationTests(TestCase):
     def test_cash_account_refused_and_duplicate_refused(self):
         with self.assertRaisesMessage(ValueError, "للبنك فقط"):
             create_reconciliation(
-                company=self.company, treasury_account=self.cash,
-                year=self.year, month=self.month,
-                statement_balance=Decimal("0"), created_by=self.user,
+                company=self.company,
+                treasury_account=self.cash,
+                year=self.year,
+                month=self.month,
+                statement_balance=Decimal("0"),
+                created_by=self.user,
             )
         self._recon("1000")
         with self.assertRaisesMessage(ValueError, "بالفعل"):
@@ -279,20 +324,29 @@ class ReconciliationTests(TestCase):
     # -- الواجهة والصلاحيات -------------------------------------------------
     def test_api_create_complete_and_viewer_forbidden(self):
         url = "/api/reconciliation/reconciliations/"
-        res = self.client.post(url, {
-            "treasury_account": self.bank.pk,
-            "year": self.year, "month": self.month,
-            "statement_balance": "1000",
-        }, format="json")
+        res = self.client.post(
+            url,
+            {
+                "treasury_account": self.bank.pk,
+                "year": self.year,
+                "month": self.month,
+                "statement_balance": "1000",
+            },
+            format="json",
+        )
         self.assertEqual(res.status_code, 201, res.content)
         recon_id = res.data["id"]
-        res = self.client.post(
-            f"{url}{recon_id}/complete/", {}, format="json")
+        res = self.client.post(f"{url}{recon_id}/complete/", {}, format="json")
         self.assertEqual(res.status_code, 200, res.content)
         self.client.force_authenticate(user=self.viewer)
-        res = self.client.post(url, {
-            "treasury_account": self.bank.pk,
-            "year": self.year, "month": self.month,
-            "statement_balance": "1000",
-        }, format="json")
+        res = self.client.post(
+            url,
+            {
+                "treasury_account": self.bank.pk,
+                "year": self.year,
+                "month": self.month,
+                "statement_balance": "1000",
+            },
+            format="json",
+        )
         self.assertEqual(res.status_code, 403)

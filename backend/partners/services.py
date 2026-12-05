@@ -1,4 +1,5 @@
 """خدمة الشركاء: إنشاء عميل/مورّد مع ترحيل رصيده الافتتاحي إن وُجد."""
+
 import datetime
 from decimal import Decimal
 
@@ -27,8 +28,7 @@ def ensure_default_payment_terms(company: Company):
         return list(existing)
     created = []
     for name, days, is_default in DEFAULT_PAYMENT_TERMS:
-        created.append(PaymentTerm.objects.create(
-            company=company, name=name, days=days, is_default=is_default))
+        created.append(PaymentTerm.objects.create(company=company, name=name, days=days, is_default=is_default))
     return created
 
 
@@ -36,12 +36,10 @@ def default_payment_term(company: Company):
     """شرط السداد الافتراضي للشركة (ينشئ الافتراضيات عند الحاجة)."""
     from .models import PaymentTerm
 
-    term = PaymentTerm.objects.filter(
-        company=company, is_default=True).first()
+    term = PaymentTerm.objects.filter(company=company, is_default=True).first()
     if term is None:
         ensure_default_payment_terms(company)
-        term = PaymentTerm.objects.filter(
-            company=company, is_default=True).first()
+        term = PaymentTerm.objects.filter(company=company, is_default=True).first()
     return term
 
 
@@ -74,16 +72,12 @@ def customer_discount_amount(customer, subtotal: Decimal) -> Decimal:
     return min(fixed, subtotal).quantize(Decimal("0.01"))
 
 
-
 @transaction.atomic
-def create_customer_with_opening(*, company: Company, name, opening_balance=Decimal("0"),
-                                 **fields):
+def create_customer_with_opening(*, company: Company, name, opening_balance=Decimal("0"), **fields):
     """عميل + قيد افتتاحي: مدين العملاء (1100) / دائن رصيد افتتاحي (3100)."""
     from .models import Customer
 
-    customer = Customer.objects.create(
-        company=company, name=name, opening_balance=opening_balance, **fields
-    )
+    customer = Customer.objects.create(company=company, name=name, opening_balance=opening_balance, **fields)
     if opening_balance and Decimal(str(opening_balance)) != 0:
         post_journal(
             company=company,
@@ -100,14 +94,11 @@ def create_customer_with_opening(*, company: Company, name, opening_balance=Deci
 
 
 @transaction.atomic
-def create_supplier_with_opening(*, company: Company, name, opening_balance=Decimal("0"),
-                                 **fields):
+def create_supplier_with_opening(*, company: Company, name, opening_balance=Decimal("0"), **fields):
     """مورّد + قيد افتتاحي: مدين رصيد افتتاحي (3100) / دائن الموردون (2000)."""
     from .models import Supplier
 
-    supplier = Supplier.objects.create(
-        company=company, name=name, opening_balance=opening_balance, **fields
-    )
+    supplier = Supplier.objects.create(company=company, name=name, opening_balance=opening_balance, **fields)
     if opening_balance and Decimal(str(opening_balance)) != 0:
         post_journal(
             company=company,

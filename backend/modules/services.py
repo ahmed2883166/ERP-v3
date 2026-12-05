@@ -1,13 +1,21 @@
 """خدمات محرك الموديولات: المزامنة، التفعيل، القوائم."""
+
 from django.db import transaction
 from django.utils import timezone
 
 from .models import ActivityType, CompanyModule, Module
-from .registry import ACTIVITIES, REGISTRY, REGISTRY_BY_CODE, VALID_ACTIVITIES
+from .registry import ACTIVITIES, REGISTRY, VALID_ACTIVITIES
 
-__all__ = ["VALID_ACTIVITIES", "sync_registry", "activate_module",
-           "deactivate_module", "activate_activity", "activate_core_modules",
-           "get_active_modules", "get_company_menus"]
+__all__ = [
+    "VALID_ACTIVITIES",
+    "sync_registry",
+    "activate_module",
+    "deactivate_module",
+    "activate_activity",
+    "activate_core_modules",
+    "get_active_modules",
+    "get_company_menus",
+]
 
 
 def sync_registry(**kwargs):
@@ -53,7 +61,8 @@ def sync_registry(**kwargs):
     for company in Company.objects.all():
         for module in core_modules:
             CompanyModule.objects.update_or_create(
-                company=company, module=module,
+                company=company,
+                module=module,
                 defaults={"is_active": True},
             )
 
@@ -69,7 +78,8 @@ def _activate_with_deps(company, module, _seen=None):
         if dep is not None:
             _activate_with_deps(company, dep, _seen)
     CompanyModule.objects.update_or_create(
-        company=company, module=module,
+        company=company,
+        module=module,
         defaults={"is_active": True, "activated_at": timezone.now()},
     )
 
@@ -92,9 +102,7 @@ def deactivate_module(company, code: str):
         raise ValueError(f"موديول غير معروف: {code}")
     if module.is_core:
         raise ValueError("لا يمكن إيقاف موديولات النواة.")
-    CompanyModule.objects.update_or_create(
-        company=company, module=module, defaults={"is_active": False}
-    )
+    CompanyModule.objects.update_or_create(company=company, module=module, defaults={"is_active": False})
     return module
 
 
@@ -129,18 +137,18 @@ def get_company_menus(company):
     menus = []
     for module in get_active_modules(company).order_by("is_core", "code"):
         for menu in module.menus or []:
-            menus.append({
-                "key": menu.get("key"),
-                "label_ar": menu.get("label_ar"),
-                "path": menu.get("path"),
-                "icon": menu.get("icon", ""),
-                "module": module.code,
-            })
+            menus.append(
+                {
+                    "key": menu.get("key"),
+                    "label_ar": menu.get("label_ar"),
+                    "path": menu.get("path"),
+                    "icon": menu.get("icon", ""),
+                    "module": module.code,
+                }
+            )
     return menus
 
 
 def is_module_active(company, code: str) -> bool:
     """هل موديول معيّن مفعّل لهذه الشركة؟"""
-    return CompanyModule.objects.filter(
-        company=company, module__code=code, is_active=True
-    ).exists()
+    return CompanyModule.objects.filter(company=company, module__code=code, is_active=True).exists()

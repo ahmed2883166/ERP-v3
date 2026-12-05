@@ -11,8 +11,13 @@ class PriceListLineSerializer(serializers.ModelSerializer):
     class Meta:
         model = PriceListLine
         fields = [
-            "id", "product", "product_name", "price", "min_quantity",
-            "valid_from", "valid_to",
+            "id",
+            "product",
+            "product_name",
+            "price",
+            "min_quantity",
+            "valid_from",
+            "valid_to",
         ]
 
 
@@ -22,8 +27,16 @@ class PriceListSerializer(serializers.ModelSerializer):
     class Meta:
         model = PriceList
         fields = [
-            "id", "company", "name", "kind", "is_default",
-            "valid_from", "valid_to", "notes", "lines", "created_at",
+            "id",
+            "company",
+            "name",
+            "kind",
+            "is_default",
+            "valid_from",
+            "valid_to",
+            "notes",
+            "lines",
+            "created_at",
         ]
         read_only_fields = ["company", "created_at"]
 
@@ -56,9 +69,7 @@ class ResolvePriceSerializer(serializers.Serializer):
     kind = serializers.ChoiceField(choices=["SALE", "PURCHASE"])
     product = serializers.IntegerField()
     price_list = serializers.IntegerField(required=False, allow_null=True)
-    partner_kind = serializers.ChoiceField(
-        choices=["customer", "supplier"], required=False, allow_null=True)
+    partner_kind = serializers.ChoiceField(choices=["customer", "supplier"], required=False, allow_null=True)
     partner = serializers.IntegerField(required=False, allow_null=True)
-    quantity = serializers.DecimalField(
-        max_digits=14, decimal_places=3, required=False, default=Decimal("1"))
+    quantity = serializers.DecimalField(max_digits=14, decimal_places=3, required=False, default=Decimal("1"))
     on_date = serializers.DateField(required=False, allow_null=True)

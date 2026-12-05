@@ -1,4 +1,5 @@
 """واجهات المشتريات (REST) — كل إجراءات الترحيل محمية بالأذونات."""
+
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
@@ -6,34 +7,48 @@ from rest_framework.response import Response
 
 from audit.services import log_action
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.permissions import CompanyScopedMixin
+from core.permissions import BranchScopedMixin, CompanyScopedMixin
 
 from .models import (
-    PurchaseInvoice, PurchaseOrder, PurchaseReturn, SupplierPayment,
-    SupplierQuote, SupplierRFQ,
+    PurchaseInvoice,
+    PurchaseOrder,
+    PurchaseReturn,
+    SupplierPayment,
+    SupplierQuote,
+    SupplierRFQ,
 )
 from .serializers import (
-    PurchaseInvoiceSerializer, PurchaseOrderSerializer,
-    PurchaseReturnSerializer, SupplierPaymentSerializer,
-    SupplierQuoteSerializer, SupplierRFQSerializer,
+    PurchaseInvoiceSerializer,
+    PurchaseOrderSerializer,
+    PurchaseReturnSerializer,
+    SupplierPaymentSerializer,
+    SupplierQuoteSerializer,
+    SupplierRFQSerializer,
 )
 from .services import (
-    approve_purchase_order, award_rfq, cancel_purchase_order,
-    create_supplier_payment, post_purchase_invoice, post_purchase_return,
-    reverse_purchase_invoice, reverse_purchase_return, rfq_comparison,
+    approve_purchase_order,
+    award_rfq,
+    cancel_purchase_order,
+    create_supplier_payment,
+    post_purchase_invoice,
+    post_purchase_return,
+    reverse_purchase_invoice,
+    reverse_purchase_return,
+    rfq_comparison,
     supplier_outstanding,
 )
 
 
 class PurchaseOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = PurchaseOrder.objects.select_related(
-        "supplier", "branch").prefetch_related("lines")
+    queryset = PurchaseOrder.objects.select_related("supplier", "branch").prefetch_related("lines")
     serializer_class = PurchaseOrderSerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "supplier__name"]
     permission_map = {
-        "list": ("purchasing", "view"), "retrieve": ("purchasing", "view"),
-        "create": ("purchasing", "create"), "update": ("purchasing", "edit"),
+        "list": ("purchasing", "view"),
+        "retrieve": ("purchasing", "view"),
+        "create": ("purchasing", "create"),
+        "update": ("purchasing", "edit"),
         "partial_update": ("purchasing", "edit"),
         "destroy": ("purchasing", "delete"),
         "approve": ("purchasing", "approve"),
@@ -49,9 +64,15 @@ class PurchaseOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def perform_create(self, serializer):
         company = self.get_company()
         order = serializer.save(company=company)
-        log_action(user=self.request.user, company=company, action="create",
-                   resource_type="purchase_order", object_id=order.pk,
-                   label=order.number, details={"total": str(order.total)})
+        log_action(
+            user=self.request.user,
+            company=company,
+            action="create",
+            resource_type="purchase_order",
+            object_id=order.pk,
+            label=order.number,
+            details={"total": str(order.total)},
+        )
 
     def perform_destroy(self, instance):
         if instance.status != PurchaseOrder.Status.DRAFT:
@@ -63,8 +84,7 @@ class PurchaseOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         try:
             approve_purchase_order(self.get_object(), user=request.user)
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)
 
     @action(detail=True, methods=["post"])
@@ -72,27 +92,28 @@ class PurchaseOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         try:
             cancel_purchase_order(self.get_object())
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)
 
 
-class PurchaseInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = PurchaseInvoice.objects.select_related(
-        "supplier", "branch", "journal_entry").prefetch_related("lines")
+class PurchaseInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    queryset = PurchaseInvoice.objects.select_related("supplier", "branch", "journal_entry").prefetch_related("lines")
     serializer_class = PurchaseInvoiceSerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "supplier__name"]
     permission_map = {
-        "list": ("purchasing", "view"), "retrieve": ("purchasing", "view"),
-        "create": ("purchasing", "create"), "update": ("purchasing", "edit"),
+        "list": ("purchasing", "view"),
+        "retrieve": ("purchasing", "view"),
+        "create": ("purchasing", "create"),
+        "update": ("purchasing", "edit"),
         "partial_update": ("purchasing", "edit"),
         "destroy": ("purchasing", "delete"),
-        "post": ("purchasing", "post"), "reverse": ("purchasing", "reverse"),
+        "post": ("purchasing", "post"),
+        "reverse": ("purchasing", "reverse"),
     }
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "invoice_date")
         supplier = self.request.query_params.get("supplier")
@@ -103,9 +124,15 @@ class PurchaseInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def perform_create(self, serializer):
         company = self.get_company()
         invoice = serializer.save(company=company)
-        log_action(user=self.request.user, company=company, action="create",
-                   resource_type="purchase_invoice", object_id=invoice.pk,
-                   label=invoice.number, details={"total": str(invoice.total)})
+        log_action(
+            user=self.request.user,
+            company=company,
+            action="create",
+            resource_type="purchase_invoice",
+            object_id=invoice.pk,
+            label=invoice.number,
+            details={"total": str(invoice.total)},
+        )
 
     def perform_destroy(self, instance):
         if instance.status != PurchaseInvoice.Status.DRAFT:
@@ -117,8 +144,7 @@ class PurchaseInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         try:
             post_purchase_invoice(self.get_object(), user=request.user)
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)
 
     @action(detail=True, methods=["post"])
@@ -126,23 +152,24 @@ class PurchaseInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         try:
             reverse_purchase_invoice(self.get_object(), user=request.user)
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)
 
 
 class PurchaseReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = PurchaseReturn.objects.select_related(
-        "supplier", "branch", "journal_entry").prefetch_related("lines")
+    queryset = PurchaseReturn.objects.select_related("supplier", "branch", "journal_entry").prefetch_related("lines")
     serializer_class = PurchaseReturnSerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "supplier__name", "purchase_invoice__number"]
     permission_map = {
-        "list": ("purchasing", "view"), "retrieve": ("purchasing", "view"),
-        "create": ("purchasing", "create"), "update": ("purchasing", "edit"),
+        "list": ("purchasing", "view"),
+        "retrieve": ("purchasing", "view"),
+        "create": ("purchasing", "create"),
+        "update": ("purchasing", "edit"),
         "partial_update": ("purchasing", "edit"),
         "destroy": ("purchasing", "delete"),
-        "post": ("purchasing", "post"), "reverse": ("purchasing", "reverse"),
+        "post": ("purchasing", "post"),
+        "reverse": ("purchasing", "reverse"),
     }
 
     def get_queryset(self):
@@ -161,8 +188,7 @@ class PurchaseReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         try:
             post_purchase_return(self.get_object(), user=request.user)
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)
 
     @action(detail=True, methods=["post"])
@@ -170,20 +196,20 @@ class PurchaseReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         try:
             reverse_purchase_return(self.get_object(), user=request.user)
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)
 
 
 class SupplierPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = SupplierPayment.objects.select_related(
-        "supplier", "branch", "treasury_account").all()
+    queryset = SupplierPayment.objects.select_related("supplier", "branch", "treasury_account").all()
     serializer_class = SupplierPaymentSerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "supplier__name"]
     permission_map = {
-        "list": ("purchasing", "view"), "retrieve": ("purchasing", "view"),
-        "create": ("purchasing", "post"), "update": ("purchasing", "edit"),
+        "list": ("purchasing", "view"),
+        "retrieve": ("purchasing", "view"),
+        "create": ("purchasing", "post"),
+        "update": ("purchasing", "edit"),
         "partial_update": ("purchasing", "edit"),
         "destroy": ("purchasing", "delete"),
         "outstanding": ("purchasing", "view"),
@@ -201,11 +227,9 @@ class SupplierPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         try:
             self.perform_create(serializer)
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         headers = self.get_success_headers(serializer.data)
-        return Response(serializer.data, status=status.HTTP_201_CREATED,
-                        headers=headers)
+        return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
 
     def perform_create(self, serializer):
         payment = create_supplier_payment(
@@ -229,9 +253,7 @@ class SupplierPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         supplier_id = request.query_params.get("supplier")
         company_id = request.query_params.get("company")
         if not supplier_id or not company_id:
-            return Response(
-                {"detail": "حدد المورّد والشركة."},
-                status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "حدد المورّد والشركة."}, status=status.HTTP_400_BAD_REQUEST)
         from core.models import Company
         from partners.models import Supplier
 
@@ -239,27 +261,30 @@ class SupplierPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             company = Company.objects.get(pk=company_id)
             supplier = Supplier.objects.get(pk=supplier_id, company=company)
         except (Company.DoesNotExist, Supplier.DoesNotExist):
-            return Response({"detail": "المورّد غير موجود."},
-                            status=status.HTTP_404_NOT_FOUND)
-        return Response({
-            "supplier": supplier.id,
-            "outstanding": str(supplier_outstanding(company, supplier)),
-        })
+            return Response({"detail": "المورّد غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(
+            {
+                "supplier": supplier.id,
+                "outstanding": str(supplier_outstanding(company, supplier)),
+            }
+        )
 
 
 # ---------------------------------------------------------------------------
 # الحزمة (ب): طلبات عروض أسعار الموردين (RFQ)
 # ---------------------------------------------------------------------------
 
+
 class SupplierRFQViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = SupplierRFQ.objects.select_related(
-        "branch").prefetch_related("lines__product", "quotes__lines").all()
+    queryset = SupplierRFQ.objects.select_related("branch").prefetch_related("lines__product", "quotes__lines").all()
     serializer_class = SupplierRFQSerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "notes"]
     permission_map = {
-        "list": ("purchasing", "view"), "retrieve": ("purchasing", "view"),
-        "create": ("purchasing", "create"), "update": ("purchasing", "edit"),
+        "list": ("purchasing", "view"),
+        "retrieve": ("purchasing", "view"),
+        "create": ("purchasing", "create"),
+        "update": ("purchasing", "edit"),
         "partial_update": ("purchasing", "edit"),
         "destroy": ("purchasing", "delete"),
         "send": ("purchasing", "edit"),
@@ -276,9 +301,15 @@ class SupplierRFQViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         rfq = serializer.save(company=self.get_company())
-        log_action(user=self.request.user, company=self.get_company(),
-                   action="create", resource_type="supplier_rfq",
-                   object_id=rfq.pk, label=rfq.number, details={})
+        log_action(
+            user=self.request.user,
+            company=self.get_company(),
+            action="create",
+            resource_type="supplier_rfq",
+            object_id=rfq.pk,
+            label=rfq.number,
+            details={},
+        )
 
     def perform_destroy(self, instance):
         if instance.status != SupplierRFQ.Status.DRAFT:
@@ -289,11 +320,9 @@ class SupplierRFQViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def send(self, request, pk=None):
         rfq = self.get_object()
         if rfq.status != SupplierRFQ.Status.DRAFT:
-            return Response({"detail": "الطلب أُرسل بالفعل."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "الطلب أُرسل بالفعل."}, status=status.HTTP_400_BAD_REQUEST)
         if not rfq.lines.exists():
-            return Response({"detail": "الطلب بلا بنود."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "الطلب بلا بنود."}, status=status.HTTP_400_BAD_REQUEST)
         rfq.status = SupplierRFQ.Status.SENT
         rfq.save(update_fields=["status"])
         return Response(self.get_serializer(rfq).data)
@@ -307,37 +336,35 @@ class SupplierRFQViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         rfq = self.get_object()
         quote_id = request.data.get("quote")
         if not quote_id:
-            return Response({"detail": "حدّد العرض الفائز."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "حدّد العرض الفائز."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             order = award_rfq(rfq, quote_id=quote_id, user=request.user)
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         from .serializers import PurchaseOrderSerializer
 
-        return Response(PurchaseOrderSerializer(order).data,
-                        status=status.HTTP_201_CREATED)
+        return Response(PurchaseOrderSerializer(order).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         rfq = self.get_object()
-        if rfq.status in (SupplierRFQ.Status.AWARDED,
-                          SupplierRFQ.Status.CANCELLED):
-            return Response({"detail": "لا يمكن إلغاء طلب بهذه الحالة."},
-                            status=status.HTTP_400_BAD_REQUEST)
+        if rfq.status in (SupplierRFQ.Status.AWARDED, SupplierRFQ.Status.CANCELLED):
+            return Response({"detail": "لا يمكن إلغاء طلب بهذه الحالة."}, status=status.HTTP_400_BAD_REQUEST)
         rfq.status = SupplierRFQ.Status.CANCELLED
         rfq.save(update_fields=["status"])
         return Response(self.get_serializer(rfq).data)
 
 
 class SupplierQuoteViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = SupplierQuote.objects.select_related(
-        "rfq", "supplier").prefetch_related("lines__rfq_line__product").all()
+    queryset = (
+        SupplierQuote.objects.select_related("rfq", "supplier").prefetch_related("lines__rfq_line__product").all()
+    )
     serializer_class = SupplierQuoteSerializer
     permission_map = {
-        "list": ("purchasing", "view"), "retrieve": ("purchasing", "view"),
-        "create": ("purchasing", "create"), "update": ("purchasing", "edit"),
+        "list": ("purchasing", "view"),
+        "retrieve": ("purchasing", "view"),
+        "create": ("purchasing", "create"),
+        "update": ("purchasing", "edit"),
         "partial_update": ("purchasing", "edit"),
         "destroy": ("purchasing", "delete"),
         "send": ("purchasing", "edit"),
@@ -359,8 +386,7 @@ class SupplierQuoteViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         serializer.save(company=self.get_company())
 
     def perform_destroy(self, instance):
-        if instance.status not in (SupplierQuote.Status.DRAFT,
-                                   SupplierQuote.Status.SENT):
+        if instance.status not in (SupplierQuote.Status.DRAFT, SupplierQuote.Status.SENT):
             raise ValueError("لا يمكن حذف عرض بهذه الحالة.")
         return super().perform_destroy(instance)
 
@@ -368,8 +394,7 @@ class SupplierQuoteViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def send(self, request, pk=None):
         quote = self.get_object()
         if quote.status != SupplierQuote.Status.DRAFT:
-            return Response({"detail": "العرض أُرسل بالفعل."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "العرض أُرسل بالفعل."}, status=status.HTTP_400_BAD_REQUEST)
         quote.status = SupplierQuote.Status.SENT
         quote.save(update_fields=["status"])
         return Response(self.get_serializer(quote).data)
@@ -378,8 +403,7 @@ class SupplierQuoteViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def decline(self, request, pk=None):
         quote = self.get_object()
         if quote.status == SupplierQuote.Status.AWARDED:
-            return Response({"detail": "لا يمكن رفض عرض فائز."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "لا يمكن رفض عرض فائز."}, status=status.HTTP_400_BAD_REQUEST)
         quote.status = SupplierQuote.Status.DECLINED
         quote.save(update_fields=["status"])
         return Response(self.get_serializer(quote).data)

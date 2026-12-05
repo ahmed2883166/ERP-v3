@@ -14,6 +14,7 @@
 - الإغلاق: يُردّ المتبقي للخزينة أولًا (مدين الخزينة / دائن 1020).
 - العكس بقيد عكسي أو حركة خزينة مقابلة — لا حذف أبدًا.
 """
+
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
@@ -50,9 +51,9 @@ def _petty_cash_account(company):
     from accounting.models import ChartOfAccount
 
     account, _ = ChartOfAccount.objects.get_or_create(
-        company=company, code=PETTY_CASH_ACCOUNT_CODE,
-        defaults={"name_ar": "صندوق النثريات",
-                  "kind": ChartOfAccount.Kind.ASSET},
+        company=company,
+        code=PETTY_CASH_ACCOUNT_CODE,
+        defaults={"name_ar": "صندوق النثريات", "kind": ChartOfAccount.Kind.ASSET},
     )
     return account
 
@@ -72,14 +73,22 @@ def _validate_expense_account(company, account):
     if account.company_id != company.pk:
         raise ValidationError("حساب المصروف لا يتبع الشركة.")
     if account.kind != "expense":
-        raise ValidationError(
-            f"الحساب {account.code} ليس حساب مصروف — اختر حساب مصروفات (6xxx).")
+        raise ValidationError(f"الحساب {account.code} ليس حساب مصروف — اختر حساب مصروفات (6xxx).")
 
 
 @transaction.atomic
-def create_fund(*, company, name, code, custodian, approved_amount,
-                initial_funding_amount, funding_treasury_account,
-                funding_date=None, created_by=None) -> PettyCashFund:
+def create_fund(
+    *,
+    company,
+    name,
+    code,
+    custodian,
+    approved_amount,
+    initial_funding_amount,
+    funding_treasury_account,
+    funding_date=None,
+    created_by=None,
+) -> PettyCashFund:
     """إنشاء صندوق نثريات وتمويله الأولي من الخزينة.
 
     مدين 1020 / دائن حساب الخزينة — عبر حركة صرف خزينة.
@@ -91,8 +100,7 @@ def create_fund(*, company, name, code, custodian, approved_amount,
     if funding <= 0:
         raise ValidationError("التمويل الأولي يجب أن يكون أكبر من صفر.")
     if funding > approved:
-        raise ValidationError(
-            f"التمويل الأولي ({funding}) يتجاوز المبلغ المعتمد ({approved}).")
+        raise ValidationError(f"التمويل الأولي ({funding}) يتجاوز المبلغ المعتمد ({approved}).")
     if not (name or "").strip():
         raise ValidationError("اسم الصندوق مطلوب.")
     if not (code or "").strip():
@@ -100,8 +108,7 @@ def create_fund(*, company, name, code, custodian, approved_amount,
     if custodian is None or custodian.company_id != company.pk:
         raise ValidationError("أمين الصندوق غير موجود في هذه الشركة.")
     _validate_treasury_account(company, funding_treasury_account)
-    if PettyCashFund.objects.filter(
-            company=company, code=str(code).strip()).exists():
+    if PettyCashFund.objects.filter(company=company, code=str(code).strip()).exists():
         raise ValidationError(f"يوجد صندوق بالكود {code} بالفعل في هذه الشركة.")
     funding_date = funding_date or timezone.now().date()
 
@@ -116,23 +123,33 @@ def create_fund(*, company, name, code, custodian, approved_amount,
         created_by=created_by,
     )
     fund = PettyCashFund.objects.create(
-        company=company, name=str(name).strip(), code=str(code).strip(),
-        custodian=custodian, approved_amount=approved,
+        company=company,
+        name=str(name).strip(),
+        code=str(code).strip(),
+        custodian=custodian,
+        approved_amount=approved,
         initial_funding_amount=funding,
         funding_treasury_account=funding_treasury_account,
-        funding_transaction=txn, funding_journal=txn.journal_entry,
+        funding_transaction=txn,
+        funding_journal=txn.journal_entry,
         created_by=created_by,
     )
-    log_action(user=created_by, company=company, action="create",
-               resource_type="petty_cash_fund", object_id=fund.pk,
-               label=f"صندوق {fund.name}",
-               details={"approved": str(approved), "funding": str(funding)})
+    log_action(
+        user=created_by,
+        company=company,
+        action="create",
+        resource_type="petty_cash_fund",
+        object_id=fund.pk,
+        label=f"صندوق {fund.name}",
+        details={"approved": str(approved), "funding": str(funding)},
+    )
     return fund
 
 
 @transaction.atomic
-def add_expense(fund, *, expense_account, amount, description,
-                receipt_ref, expense_date=None, created_by=None) -> PettyCashExpense:
+def add_expense(
+    fund, *, expense_account, amount, description, receipt_ref, expense_date=None, created_by=None
+) -> PettyCashExpense:
     """مصروف من الصندوق — يُرحَّل فورًا (مدين المصروف / دائن 1020).
 
     يُرفض المصروف إن تجاوز رصيد الصندوق الحالي.
@@ -147,40 +164,48 @@ def add_expense(fund, *, expense_account, amount, description,
     if not (description or "").strip():
         raise ValidationError("بيان المصروف مطلوب.")
     if not (receipt_ref or "").strip():
-        raise ValidationError(
-            "مرجع الإيصال / البيان مطلوب — به يُوثَّق الصرف من الصندوق.")
+        raise ValidationError("مرجع الإيصال / البيان مطلوب — به يُوثَّق الصرف من الصندوق.")
     balance = locked.current_balance
     if amount > balance:
-        raise ValidationError(
-            f"المصروف ({amount}) يتجاوز رصيد الصندوق ({balance}) — "
-            "أعد تعبئة الصندوق أولًا.")
+        raise ValidationError(f"المصروف ({amount}) يتجاوز رصيد الصندوق ({balance}) — أعد تعبئة الصندوق أولًا.")
     expense_date = expense_date or timezone.now().date()
     journal = post_journal(
         company=locked.company,
         entry_date=expense_date,
         description=f"مصروف صندوق {locked.name} — {str(description).strip()}",
         lines=[
-            {"account": expense_account, "debit": amount, "credit": ZERO,
-             "description": str(receipt_ref).strip()},
-            {"account": _petty_cash_account(locked.company),
-             "debit": ZERO, "credit": amount,
-             "description": f"مصروف صندوق {locked.name}"},
+            {"account": expense_account, "debit": amount, "credit": ZERO, "description": str(receipt_ref).strip()},
+            {
+                "account": _petty_cash_account(locked.company),
+                "debit": ZERO,
+                "credit": amount,
+                "description": f"مصروف صندوق {locked.name}",
+            },
         ],
         source_type="petty_cash_expense",
         source_id=str(locked.pk),
         created_by=created_by,
     )
     expense = PettyCashExpense.objects.create(
-        fund=locked, company=locked.company, expense_date=expense_date,
+        fund=locked,
+        company=locked.company,
+        expense_date=expense_date,
         description=str(description).strip(),
-        expense_account=expense_account, amount=amount,
-        receipt_ref=str(receipt_ref).strip(), journal=journal,
+        expense_account=expense_account,
+        amount=amount,
+        receipt_ref=str(receipt_ref).strip(),
+        journal=journal,
         created_by=created_by,
     )
-    log_action(user=created_by, company=locked.company, action="post",
-               resource_type="petty_cash_expense", object_id=expense.pk,
-               label=f"مصروف صندوق {locked.name}",
-               details={"amount": str(amount)})
+    log_action(
+        user=created_by,
+        company=locked.company,
+        action="post",
+        resource_type="petty_cash_expense",
+        object_id=expense.pk,
+        label=f"مصروف صندوق {locked.name}",
+        details={"amount": str(amount)},
+    )
     return expense
 
 
@@ -195,15 +220,21 @@ def reverse_expense(expense_id, *, actor=None) -> PettyCashExpense:
     reverse_journal(expense.journal, created_by=actor)
     expense.status = PettyCashExpense.Status.REVERSED
     expense.save(update_fields=["status"])
-    log_action(user=actor, company=expense.company, action="reverse",
-               resource_type="petty_cash_expense", object_id=expense.pk,
-               label=f"مصروف صندوق {expense.fund.name}")
+    log_action(
+        user=actor,
+        company=expense.company,
+        action="reverse",
+        resource_type="petty_cash_expense",
+        object_id=expense.pk,
+        label=f"مصروف صندوق {expense.fund.name}",
+    )
     return expense
 
 
 @transaction.atomic
-def settle_fund(fund, *, replenishment_amount=None, treasury_account=None,
-                settlement_date=None, created_by=None) -> PettyCashSettlement:
+def settle_fund(
+    fund, *, replenishment_amount=None, treasury_account=None, settlement_date=None, created_by=None
+) -> PettyCashSettlement:
     """تسوية صندوق — إعادة تعبئة من الخزينة (مدين 1020 / دائن الخزينة).
 
     المبلغ الافتراضي: ما يلزم لإعادة الصندوق إلى المبلغ المعتمد.
@@ -214,8 +245,7 @@ def settle_fund(fund, *, replenishment_amount=None, treasury_account=None,
         raise ValidationError("لا يمكن تسوية صندوق مغلق.")
     needed = locked.replenishment_needed
     if needed <= 0:
-        raise ValidationError(
-            "الصندوق ممتلئ بالفعل (رصيده يساوي المبلغ المعتمد) — لا شيء يُعاد تعبئته.")
+        raise ValidationError("الصندوق ممتلئ بالفعل (رصيده يساوي المبلغ المعتمد) — لا شيء يُعاد تعبئته.")
     if replenishment_amount is None:
         amount = needed
     else:
@@ -224,8 +254,8 @@ def settle_fund(fund, *, replenishment_amount=None, treasury_account=None,
             raise ValidationError("مبلغ إعادة التعبئة يجب أن يكون أكبر من صفر.")
         if amount > needed:
             raise ValidationError(
-                f"إعادة التعبئة ({amount}) تتجاوز ما يلزم لإعادة الصندوق "
-                f"إلى المبلغ المعتمد ({needed}).")
+                f"إعادة التعبئة ({amount}) تتجاوز ما يلزم لإعادة الصندوق إلى المبلغ المعتمد ({needed})."
+            )
     _validate_treasury_account(locked.company, treasury_account)
     settlement_date = settlement_date or timezone.now().date()
     txn = post_treasury_transaction(
@@ -239,30 +269,38 @@ def settle_fund(fund, *, replenishment_amount=None, treasury_account=None,
         created_by=created_by,
     )
     settlement = PettyCashSettlement.objects.create(
-        fund=locked, company=locked.company,
-        settlement_date=settlement_date, replenishment_amount=amount,
-        treasury_account=treasury_account, transaction=txn,
+        fund=locked,
+        company=locked.company,
+        settlement_date=settlement_date,
+        replenishment_amount=amount,
+        treasury_account=treasury_account,
+        transaction=txn,
         created_by=created_by,
     )
-    log_action(user=created_by, company=locked.company, action="post",
-               resource_type="petty_cash_settlement", object_id=settlement.pk,
-               label=f"تسوية صندوق {locked.name}",
-               details={"replenishment": str(amount)})
+    log_action(
+        user=created_by,
+        company=locked.company,
+        action="post",
+        resource_type="petty_cash_settlement",
+        object_id=settlement.pk,
+        label=f"تسوية صندوق {locked.name}",
+        details={"replenishment": str(amount)},
+    )
     return settlement
 
 
 @transaction.atomic
 def reverse_settlement(settlement_id, *, actor=None) -> PettyCashSettlement:
     """عكس تسوية صندوق: حركة خزينة مقابلة (قبض) تعيد المبلغ للخزينة."""
-    settlement = PettyCashSettlement.objects.select_for_update(
-        of=("self",)).select_related(
-        "fund", "company", "transaction",
-        "transaction__journal_entry").get(pk=settlement_id)
+    settlement = (
+        PettyCashSettlement.objects.select_for_update(of=("self",))
+        .select_related("fund", "company", "transaction", "transaction__journal_entry")
+        .get(pk=settlement_id)
+    )
     if settlement.status != PettyCashSettlement.Status.POSTED:
         raise ValidationError("هذه التسوية معكوسة بالفعل.")
     txn = settlement.transaction
-    if txn is None or txn.journal_entry is None \
-            or txn.journal_entry.status != JournalEntry.Status.POSTED:
+    if txn is None or txn.journal_entry is None or txn.journal_entry.status != JournalEntry.Status.POSTED:
         raise ValidationError("التسوية بلا حركة خزينة مرحّلة؛ راجع المستندات.")
     reversal_txn = post_treasury_transaction(
         company=settlement.company,
@@ -277,15 +315,19 @@ def reverse_settlement(settlement_id, *, actor=None) -> PettyCashSettlement:
     settlement.status = PettyCashSettlement.Status.REVERSED
     settlement.reversal_transaction = reversal_txn
     settlement.save(update_fields=["status", "reversal_transaction"])
-    log_action(user=actor, company=settlement.company, action="reverse",
-               resource_type="petty_cash_settlement", object_id=settlement.pk,
-               label=f"تسوية صندوق {settlement.fund.name}")
+    log_action(
+        user=actor,
+        company=settlement.company,
+        action="reverse",
+        resource_type="petty_cash_settlement",
+        object_id=settlement.pk,
+        label=f"تسوية صندوق {settlement.fund.name}",
+    )
     return settlement
 
 
 @transaction.atomic
-def count_fund(fund, *, counted_amount, count_date=None, notes="",
-               created_by=None) -> PettyCashCount:
+def count_fund(fund, *, counted_amount, count_date=None, notes="", created_by=None) -> PettyCashCount:
     """جرد الصندوق: عدّ فعلي مقابل المتوقع، والفرق يُرحَّل فورًا.
 
     عجز: مدين 5200 فروقات جرد / دائن 1020.
@@ -309,10 +351,8 @@ def count_fund(fund, *, counted_amount, count_date=None, notes="",
             entry_date=count_date,
             description=f"عجز جرد صندوق {locked.name} — {shortage}",
             lines=[
-                {"account": get_account(locked.company, "5200"),
-                 "debit": shortage, "credit": ZERO},
-                {"account": _petty_cash_account(locked.company),
-                 "debit": ZERO, "credit": shortage},
+                {"account": get_account(locked.company, "5200"), "debit": shortage, "credit": ZERO},
+                {"account": _petty_cash_account(locked.company), "debit": ZERO, "credit": shortage},
             ],
             source_type="petty_cash_count",
             source_id=str(locked.pk),
@@ -324,31 +364,40 @@ def count_fund(fund, *, counted_amount, count_date=None, notes="",
             entry_date=count_date,
             description=f"زيادة جرد صندوق {locked.name} — {difference}",
             lines=[
-                {"account": _petty_cash_account(locked.company),
-                 "debit": difference, "credit": ZERO},
-                {"account": get_account(locked.company, "4200"),
-                 "debit": ZERO, "credit": difference},
+                {"account": _petty_cash_account(locked.company), "debit": difference, "credit": ZERO},
+                {"account": get_account(locked.company, "4200"), "debit": ZERO, "credit": difference},
             ],
             source_type="petty_cash_count",
             source_id=str(locked.pk),
             created_by=created_by,
         )
     count = PettyCashCount.objects.create(
-        fund=locked, company=locked.company, count_date=count_date,
-        counted_amount=counted, expected_amount=expected,
-        difference=difference, notes=(notes or "").strip(),
-        adjustment_journal=adjustment_journal, created_by=created_by,
+        fund=locked,
+        company=locked.company,
+        count_date=count_date,
+        counted_amount=counted,
+        expected_amount=expected,
+        difference=difference,
+        notes=(notes or "").strip(),
+        adjustment_journal=adjustment_journal,
+        created_by=created_by,
     )
-    log_action(user=created_by, company=locked.company, action="create",
-               resource_type="petty_cash_count", object_id=count.pk,
-               label=f"جرد صندوق {locked.name}",
-               details={"counted": str(counted), "difference": str(difference)})
+    log_action(
+        user=created_by,
+        company=locked.company,
+        action="create",
+        resource_type="petty_cash_count",
+        object_id=count.pk,
+        label=f"جرد صندوق {locked.name}",
+        details={"counted": str(counted), "difference": str(difference)},
+    )
     return count
 
 
 @transaction.atomic
-def handover_fund(fund, *, to_employee, counted_amount, handover_date=None,
-                  notes="", created_by=None) -> PettyCashCustodianHandover:
+def handover_fund(
+    fund, *, to_employee, counted_amount, handover_date=None, notes="", created_by=None
+) -> PettyCashCustodianHandover:
     """تسليم الصندوق من أمينه الحالي إلى أمين جديد، مع عدّ النقد.
 
     التسليم نفسه لا يرحّل قيدًا (الفرق — إن وُجد — يُسجَّل هنا ويُسوَّى
@@ -367,18 +416,28 @@ def handover_fund(fund, *, to_employee, counted_amount, handover_date=None,
     handover_date = handover_date or timezone.now().date()
     expected = locked.current_balance
     handover = PettyCashCustodianHandover.objects.create(
-        fund=locked, company=locked.company,
-        from_employee=locked.custodian, to_employee=to_employee,
-        handover_date=handover_date, counted_amount=counted,
-        expected_amount=expected, difference=counted - expected,
-        notes=(notes or "").strip(), created_by=created_by,
+        fund=locked,
+        company=locked.company,
+        from_employee=locked.custodian,
+        to_employee=to_employee,
+        handover_date=handover_date,
+        counted_amount=counted,
+        expected_amount=expected,
+        difference=counted - expected,
+        notes=(notes or "").strip(),
+        created_by=created_by,
     )
     locked.custodian = to_employee
     locked.save(update_fields=["custodian"])
-    log_action(user=created_by, company=locked.company, action="create",
-               resource_type="petty_cash_handover", object_id=handover.pk,
-               label=f"تسليم صندوق {locked.name}",
-               details={"to": to_employee.full_name_ar})
+    log_action(
+        user=created_by,
+        company=locked.company,
+        action="create",
+        resource_type="petty_cash_handover",
+        object_id=handover.pk,
+        label=f"تسليم صندوق {locked.name}",
+        details={"to": to_employee.full_name_ar},
+    )
     return handover
 
 
@@ -404,17 +463,24 @@ def close_fund(fund, *, treasury_account=None, created_by=None) -> PettyCashFund
         # المتبقي عاد للخزينة: سجّله كفرق جرد سالب حتى يظل رصيد
         # الصندوق المحسوب صفرًا بعد الإغلاق (ومطابقًا لـ 1020).
         PettyCashCount.objects.create(
-            fund=locked, company=locked.company,
+            fund=locked,
+            company=locked.company,
             count_date=timezone.now().date(),
-            counted_amount=ZERO, expected_amount=remaining,
+            counted_amount=ZERO,
+            expected_amount=remaining,
             difference=-remaining,
             notes="ردّ المتبقي للخزينة عند إغلاق الصندوق",
             created_by=created_by,
         )
     locked.status = PettyCashFund.Status.CLOSED
     locked.save(update_fields=["status"])
-    log_action(user=created_by, company=locked.company, action="post",
-               resource_type="petty_cash_fund", object_id=locked.pk,
-               label=f"إغلاق صندوق {locked.name}",
-               details={"returned": str(remaining)})
+    log_action(
+        user=created_by,
+        company=locked.company,
+        action="post",
+        resource_type="petty_cash_fund",
+        object_id=locked.pk,
+        label=f"إغلاق صندوق {locked.name}",
+        details={"returned": str(remaining)},
+    )
     return locked

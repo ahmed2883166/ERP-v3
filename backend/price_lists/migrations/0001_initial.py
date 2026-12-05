@@ -6,57 +6,97 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
-        ('core', '0008_company_count_counter_company_delivery_counter_and_more'),
-        ('retail', '0006_salesinvoice_currency_salesinvoice_discount_total_fc_and_more'),
+        ("core", "0008_company_count_counter_company_delivery_counter_and_more"),
+        ("retail", "0006_salesinvoice_currency_salesinvoice_discount_total_fc_and_more"),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='PriceList',
+            name="PriceList",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('name', models.CharField(max_length=128, verbose_name='اسم القائمة')),
-                ('kind', models.CharField(choices=[('SALE', 'بيع'), ('PURCHASE', 'شراء')], default='SALE', max_length=10, verbose_name='النوع')),
-                ('is_default', models.BooleanField(default=False, verbose_name='الافتراضية')),
-                ('valid_from', models.DateField(blank=True, null=True, verbose_name='صالحة من')),
-                ('valid_to', models.DateField(blank=True, null=True, verbose_name='صالحة حتى')),
-                ('notes', models.TextField(blank=True, verbose_name='ملاحظات')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='price_lists', to='core.company', verbose_name='الشركة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("name", models.CharField(max_length=128, verbose_name="اسم القائمة")),
+                (
+                    "kind",
+                    models.CharField(
+                        choices=[("SALE", "بيع"), ("PURCHASE", "شراء")],
+                        default="SALE",
+                        max_length=10,
+                        verbose_name="النوع",
+                    ),
+                ),
+                ("is_default", models.BooleanField(default=False, verbose_name="الافتراضية")),
+                ("valid_from", models.DateField(blank=True, null=True, verbose_name="صالحة من")),
+                ("valid_to", models.DateField(blank=True, null=True, verbose_name="صالحة حتى")),
+                ("notes", models.TextField(blank=True, verbose_name="ملاحظات")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="price_lists",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'قائمة أسعار',
-                'verbose_name_plural': 'قوائم الأسعار',
-                'ordering': ['kind', 'name'],
+                "verbose_name": "قائمة أسعار",
+                "verbose_name_plural": "قوائم الأسعار",
+                "ordering": ["kind", "name"],
             },
         ),
         migrations.CreateModel(
-            name='PriceListLine',
+            name="PriceListLine",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('price', models.DecimalField(decimal_places=2, max_digits=14, verbose_name='السعر')),
-                ('min_quantity', models.DecimalField(decimal_places=3, default=Decimal('1'), max_digits=14, verbose_name='الحد الأدنى للكمية')),
-                ('valid_from', models.DateField(blank=True, null=True, verbose_name='صالح من')),
-                ('valid_to', models.DateField(blank=True, null=True, verbose_name='صالح حتى')),
-                ('price_list', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='lines', to='price_lists.pricelist', verbose_name='القائمة')),
-                ('product', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='price_list_lines', to='retail.product', verbose_name='المنتج')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("price", models.DecimalField(decimal_places=2, max_digits=14, verbose_name="السعر")),
+                (
+                    "min_quantity",
+                    models.DecimalField(
+                        decimal_places=3, default=Decimal("1"), max_digits=14, verbose_name="الحد الأدنى للكمية"
+                    ),
+                ),
+                ("valid_from", models.DateField(blank=True, null=True, verbose_name="صالح من")),
+                ("valid_to", models.DateField(blank=True, null=True, verbose_name="صالح حتى")),
+                (
+                    "price_list",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="lines",
+                        to="price_lists.pricelist",
+                        verbose_name="القائمة",
+                    ),
+                ),
+                (
+                    "product",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="price_list_lines",
+                        to="retail.product",
+                        verbose_name="المنتج",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'بند قائمة أسعار',
-                'verbose_name_plural': 'بنود قوائم الأسعار',
-                'ordering': ['product__name', '-min_quantity'],
+                "verbose_name": "بند قائمة أسعار",
+                "verbose_name_plural": "بنود قوائم الأسعار",
+                "ordering": ["product__name", "-min_quantity"],
             },
         ),
         migrations.AddConstraint(
-            model_name='pricelist',
-            constraint=models.UniqueConstraint(condition=models.Q(('is_default', True)), fields=('company', 'kind'), name='uq_price_list_default_per_company_kind'),
+            model_name="pricelist",
+            constraint=models.UniqueConstraint(
+                condition=models.Q(("is_default", True)),
+                fields=("company", "kind"),
+                name="uq_price_list_default_per_company_kind",
+            ),
         ),
         migrations.AlterUniqueTogether(
-            name='pricelistline',
-            unique_together={('price_list', 'product', 'min_quantity')},
+            name="pricelistline",
+            unique_together={("price_list", "product", "min_quantity")},
         ),
     ]

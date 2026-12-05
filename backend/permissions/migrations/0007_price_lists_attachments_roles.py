@@ -11,14 +11,14 @@ def _permission(apps, module_code, action, name_ar):
     Module = apps.get_model("modules", "Module")
     Permission = apps.get_model("permissions", "Permission")
     perm = Permission.objects.filter(
-        module__code=module_code, action=action,
+        module__code=module_code,
+        action=action,
     ).first()
     if perm is not None:
         return perm
     module, _ = Module.objects.get_or_create(
         code=module_code,
-        defaults={"name_ar": name_ar, "is_core": True,
-                  "dependencies": ["core"], "menus": []},
+        defaults={"name_ar": name_ar, "is_core": True, "dependencies": ["core"], "menus": []},
     )
     perm, _ = Permission.objects.get_or_create(module=module, action=action)
     return perm
@@ -27,10 +27,8 @@ def _permission(apps, module_code, action, name_ar):
 def grant_roles(apps, schema_editor):
     Role = apps.get_model("permissions", "Role")
     RolePermission = apps.get_model("permissions", "RolePermission")
-    price_perms = [_permission(apps, "price_lists", a, "قوائم الأسعار")
-                   for a in ("view", "create", "edit", "delete")]
-    attach_perms = [_permission(apps, "attachments", a, "المرفقات")
-                    for a in ("view", "create", "delete")]
+    price_perms = [_permission(apps, "price_lists", a, "قوائم الأسعار") for a in ("view", "create", "edit", "delete")]
+    attach_perms = [_permission(apps, "attachments", a, "المرفقات") for a in ("view", "create", "delete")]
     new_perms = price_perms + attach_perms
     for role in Role.objects.filter(code="admin"):
         for perm in new_perms:
@@ -44,14 +42,13 @@ def grant_roles(apps, schema_editor):
             RolePermission.objects.get_or_create(role=role, permission=perm)
     for role in Role.objects.filter(code="sales"):
         for perm in new_perms:
-            if (perm.module.code == "price_lists" and perm.action == "view") \
-                    or (perm.module.code == "attachments"
-                        and perm.action in ("view", "create")):
+            if (perm.module.code == "price_lists" and perm.action == "view") or (
+                perm.module.code == "attachments" and perm.action in ("view", "create")
+            ):
                 RolePermission.objects.get_or_create(role=role, permission=perm)
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ("permissions", "0006_currency_budgets_tax_roles"),
     ]

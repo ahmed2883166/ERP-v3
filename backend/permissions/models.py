@@ -1,4 +1,5 @@
 """نماذج الصلاحيات: الدور، الصلاحية (موديول + إجراء)، الربط بينهما، وإسناد الأدوار."""
+
 from django.conf import settings
 from django.db import models
 
@@ -17,7 +18,9 @@ class Permission(models.Model):
         MANAGE = "manage", "إدارة"
 
     module = models.ForeignKey(
-        "modules.Module", on_delete=models.CASCADE, verbose_name="الموديول",
+        "modules.Module",
+        on_delete=models.CASCADE,
+        verbose_name="الموديول",
         related_name="permissions",
     )
     action = models.CharField("الإجراء", max_length=16, choices=Action.choices)
@@ -44,7 +47,9 @@ class Role(models.Model):
     """دور داخل شركة (افتراضي أو مخصص)."""
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="roles",
     )
     code = models.CharField("الكود", max_length=32)
@@ -66,11 +71,15 @@ class RolePermission(models.Model):
     """ربط دور بصلاحية."""
 
     role = models.ForeignKey(
-        Role, on_delete=models.CASCADE, verbose_name="الدور",
+        Role,
+        on_delete=models.CASCADE,
+        verbose_name="الدور",
         related_name="role_permissions",
     )
     permission = models.ForeignKey(
-        Permission, on_delete=models.CASCADE, verbose_name="الصلاحية",
+        Permission,
+        on_delete=models.CASCADE,
+        verbose_name="الصلاحية",
         related_name="role_permissions",
     )
 
@@ -87,20 +96,30 @@ class UserRole(models.Model):
     """إسناد دور لمستخدم — داخل شركة (وفرع اختياري)."""
 
     user = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, verbose_name="المستخدم",
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        verbose_name="المستخدم",
         related_name="user_roles",
     )
     role = models.ForeignKey(
-        Role, on_delete=models.CASCADE, verbose_name="الدور",
+        Role,
+        on_delete=models.CASCADE,
+        verbose_name="الدور",
         related_name="user_roles",
     )
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="user_roles",
     )
     branch = models.ForeignKey(
-        "core.Branch", on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="الفرع", related_name="user_roles",
+        "core.Branch",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="user_roles",
     )
     assigned_at = models.DateTimeField("تاريخ الإسناد", auto_now_add=True)
 

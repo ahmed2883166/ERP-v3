@@ -1,13 +1,11 @@
 """خدمات قوالب الطباعة: القوالب المتاحة + القالب الفعّال لكل مستند."""
+
 from .models import DEFAULT_TEMPLATE, DOC_TYPES, TEMPLATES, PrintTemplateSetting
 
 
 def available_templates():
     """قائمة القوالب المتاحة للواجهة: مفتاح + اسم + وصف."""
-    return [
-        {"key": key, "name_ar": name, "description_ar": desc}
-        for key, (name, desc) in TEMPLATES.items()
-    ]
+    return [{"key": key, "name_ar": name, "description_ar": desc} for key, (name, desc) in TEMPLATES.items()]
 
 
 def doc_type_labels():
@@ -18,8 +16,7 @@ def template_for(company, doc_type: str) -> str:
     """القالب المحفوظ للشركة ونوع المستند، أو الافتراضي."""
     if company is None:
         return DEFAULT_TEMPLATE
-    row = PrintTemplateSetting.objects.filter(
-        company=company, doc_type=doc_type).first()
+    row = PrintTemplateSetting.objects.filter(company=company, doc_type=doc_type).first()
     if row is None or row.template not in TEMPLATES:
         return DEFAULT_TEMPLATE
     return row.template
@@ -32,16 +29,12 @@ def set_template(company, doc_type: str, template: str) -> PrintTemplateSetting:
     if template not in TEMPLATES:
         raise ValueError(f"قالب غير معروف: {template}.")
     setting, _ = PrintTemplateSetting.objects.update_or_create(
-        company=company, doc_type=doc_type, defaults={"template": template})
+        company=company, doc_type=doc_type, defaults={"template": template}
+    )
     return setting
 
 
 def all_settings(company):
     """كل إعدادات الشركة: {نوع المستند: القالب} (الافتراضي للنوع بلا إعداد)."""
-    saved = {
-        row.doc_type: row.template
-        for row in PrintTemplateSetting.objects.filter(company=company)
-    }
-    return {
-        key: saved.get(key, DEFAULT_TEMPLATE) for key, _label in DOC_TYPES
-    }
+    saved = {row.doc_type: row.template for row in PrintTemplateSetting.objects.filter(company=company)}
+    return {key: saved.get(key, DEFAULT_TEMPLATE) for key, _label in DOC_TYPES}

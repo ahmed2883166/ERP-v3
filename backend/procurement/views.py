@@ -1,4 +1,5 @@
 """واجهات المشتريات الداخلية (REST) — كل إجراءات الترحيل محمية بالأذونات."""
+
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
@@ -9,20 +10,33 @@ from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import CompanyScopedMixin
 
 from .models import (
-    CustomerRefund, LandedCostDocument, PurchaseRequisition,
-    PurchaseServiceAcceptance, SupplierRefund,
+    CustomerRefund,
+    LandedCostDocument,
+    PurchaseRequisition,
+    PurchaseServiceAcceptance,
+    SupplierRefund,
 )
 from .serializers import (
-    CustomerRefundSerializer, LandedCostDocumentSerializer,
-    PurchaseRequisitionSerializer, PurchaseServiceAcceptanceSerializer,
+    CustomerRefundSerializer,
+    LandedCostDocumentSerializer,
+    PurchaseRequisitionSerializer,
+    PurchaseServiceAcceptanceSerializer,
     SupplierRefundSerializer,
 )
 from .services import (
-    accept_service_acceptance, cancel_requisition, cancel_service_acceptance,
-    convert_requisition_to_order, convert_requisition_to_rfq,
-    post_customer_refund, post_landed_cost, post_supplier_refund,
-    reverse_customer_refund, reverse_landed_cost, reverse_supplier_refund,
-    review_requisition, submit_requisition,
+    accept_service_acceptance,
+    cancel_requisition,
+    cancel_service_acceptance,
+    convert_requisition_to_order,
+    convert_requisition_to_rfq,
+    post_customer_refund,
+    post_landed_cost,
+    post_supplier_refund,
+    reverse_customer_refund,
+    reverse_landed_cost,
+    reverse_supplier_refund,
+    review_requisition,
+    submit_requisition,
 )
 
 
@@ -38,20 +52,22 @@ class _ProcurementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         try:
             fn(*args, **kwargs)
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)
 
 
 class PurchaseRequisitionViewSet(_ProcurementViewSet):
-    queryset = PurchaseRequisition.objects.select_related(
-        "branch", "requester", "reviewer").prefetch_related("lines__product")
+    queryset = PurchaseRequisition.objects.select_related("branch", "requester", "reviewer").prefetch_related(
+        "lines__product"
+    )
     serializer_class = PurchaseRequisitionSerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "department", "purpose"]
     permission_map = {
-        "list": ("procurement", "view"), "retrieve": ("procurement", "view"),
-        "create": ("procurement", "create"), "update": ("procurement", "edit"),
+        "list": ("procurement", "view"),
+        "retrieve": ("procurement", "view"),
+        "create": ("procurement", "create"),
+        "update": ("procurement", "edit"),
         "partial_update": ("procurement", "edit"),
         "destroy": ("procurement", "delete"),
         "submit": ("procurement", "approve"),
@@ -70,35 +86,35 @@ class PurchaseRequisitionViewSet(_ProcurementViewSet):
     def perform_create(self, serializer):
         company = self.get_company()
         req = serializer.save(company=company)
-        log_action(user=self.request.user, company=company, action="create",
-                   resource_type="purchase_requisition", object_id=req.pk,
-                   label=req.number, details={"department": req.department})
+        log_action(
+            user=self.request.user,
+            company=company,
+            action="create",
+            resource_type="purchase_requisition",
+            object_id=req.pk,
+            label=req.number,
+            details={"department": req.department},
+        )
 
     @action(detail=True, methods=["post"])
     def submit(self, request, pk=None):
-        return self._act(submit_requisition, self.get_object(),
-                         user=request.user)
+        return self._act(submit_requisition, self.get_object(), user=request.user)
 
     @action(detail=True, methods=["post"])
     def review(self, request, pk=None):
-        return self._act(review_requisition, self.get_object(),
-                         user=request.user)
+        return self._act(review_requisition, self.get_object(), user=request.user)
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
-        return self._act(cancel_requisition, self.get_object(),
-                         user=request.user)
+        return self._act(cancel_requisition, self.get_object(), user=request.user)
 
     @action(detail=True, methods=["post"])
     def convert_rfq(self, request, pk=None):
         req = self.get_object()
         try:
-            convert_requisition_to_rfq(
-                req, user=request.user,
-                title=request.data.get("title", ""))
+            convert_requisition_to_rfq(req, user=request.user, title=request.data.get("title", ""))
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)
 
     @action(detail=True, methods=["post"])
@@ -106,37 +122,39 @@ class PurchaseRequisitionViewSet(_ProcurementViewSet):
         req = self.get_object()
         supplier_id = request.data.get("supplier")
         if not supplier_id:
-            return Response({"detail": "حدد المورّد لأمر الشراء."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "حدد المورّد لأمر الشراء."}, status=status.HTTP_400_BAD_REQUEST)
         from partners.models import Supplier
 
         try:
-            supplier = Supplier.objects.get(pk=supplier_id,
-                                            company=req.company)
+            supplier = Supplier.objects.get(pk=supplier_id, company=req.company)
         except Supplier.DoesNotExist:
-            return Response({"detail": "المورّد غير موجود."},
-                            status=status.HTTP_404_NOT_FOUND)
+            return Response({"detail": "المورّد غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         try:
             convert_requisition_to_order(req, supplier, user=request.user)
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)
 
 
 class LandedCostViewSet(_ProcurementViewSet):
     queryset = LandedCostDocument.objects.select_related(
-        "branch", "purchase_invoice", "supplier", "journal_entry",
+        "branch",
+        "purchase_invoice",
+        "supplier",
+        "journal_entry",
     ).prefetch_related("cost_lines", "allocations__product")
     serializer_class = LandedCostDocumentSerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "purchase_invoice__number", "supplier__name"]
     permission_map = {
-        "list": ("procurement", "view"), "retrieve": ("procurement", "view"),
-        "create": ("procurement", "create"), "update": ("procurement", "edit"),
+        "list": ("procurement", "view"),
+        "retrieve": ("procurement", "view"),
+        "create": ("procurement", "create"),
+        "update": ("procurement", "edit"),
         "partial_update": ("procurement", "edit"),
         "destroy": ("procurement", "delete"),
-        "post": ("procurement", "post"), "reverse": ("procurement", "reverse"),
+        "post": ("procurement", "post"),
+        "reverse": ("procurement", "reverse"),
     }
 
     def get_queryset(self):
@@ -148,35 +166,41 @@ class LandedCostViewSet(_ProcurementViewSet):
     def perform_create(self, serializer):
         company = self.get_company()
         doc = serializer.save(company=company)
-        log_action(user=self.request.user, company=company, action="create",
-                   resource_type="landed_cost", object_id=doc.pk,
-                   label=doc.number,
-                   details={"total": str(doc.total_amount)})
+        log_action(
+            user=self.request.user,
+            company=company,
+            action="create",
+            resource_type="landed_cost",
+            object_id=doc.pk,
+            label=doc.number,
+            details={"total": str(doc.total_amount)},
+        )
 
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
-        return self._act(post_landed_cost, self.get_object(),
-                         user=request.user)
+        return self._act(post_landed_cost, self.get_object(), user=request.user)
 
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
-        return self._act(reverse_landed_cost, self.get_object(),
-                         user=request.user)
+        return self._act(reverse_landed_cost, self.get_object(), user=request.user)
 
 
 class CustomerRefundViewSet(_ProcurementViewSet):
     queryset = CustomerRefund.objects.select_related(
-        "branch", "customer", "receipt",
-        "treasury_account", "treasury_transaction__journal_entry")
+        "branch", "customer", "receipt", "treasury_account", "treasury_transaction__journal_entry"
+    )
     serializer_class = CustomerRefundSerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "customer__name", "receipt__number"]
     permission_map = {
-        "list": ("procurement", "view"), "retrieve": ("procurement", "view"),
-        "create": ("procurement", "create"), "update": ("procurement", "edit"),
+        "list": ("procurement", "view"),
+        "retrieve": ("procurement", "view"),
+        "create": ("procurement", "create"),
+        "update": ("procurement", "edit"),
         "partial_update": ("procurement", "edit"),
         "destroy": ("procurement", "delete"),
-        "post": ("procurement", "post"), "reverse": ("procurement", "reverse"),
+        "post": ("procurement", "post"),
+        "reverse": ("procurement", "reverse"),
     }
 
     def get_queryset(self):
@@ -188,34 +212,41 @@ class CustomerRefundViewSet(_ProcurementViewSet):
     def perform_create(self, serializer):
         company = self.get_company()
         ref = serializer.save(company=company)
-        log_action(user=self.request.user, company=company, action="create",
-                   resource_type="customer_refund", object_id=ref.pk,
-                   label=ref.number, details={"amount": str(ref.amount)})
+        log_action(
+            user=self.request.user,
+            company=company,
+            action="create",
+            resource_type="customer_refund",
+            object_id=ref.pk,
+            label=ref.number,
+            details={"amount": str(ref.amount)},
+        )
 
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
-        return self._act(post_customer_refund, self.get_object(),
-                         user=request.user)
+        return self._act(post_customer_refund, self.get_object(), user=request.user)
 
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
-        return self._act(reverse_customer_refund, self.get_object(),
-                         user=request.user)
+        return self._act(reverse_customer_refund, self.get_object(), user=request.user)
 
 
 class SupplierRefundViewSet(_ProcurementViewSet):
     queryset = SupplierRefund.objects.select_related(
-        "branch", "supplier", "purchase_return",
-        "treasury_account", "treasury_transaction__journal_entry")
+        "branch", "supplier", "purchase_return", "treasury_account", "treasury_transaction__journal_entry"
+    )
     serializer_class = SupplierRefundSerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "supplier__name", "purchase_return__number"]
     permission_map = {
-        "list": ("procurement", "view"), "retrieve": ("procurement", "view"),
-        "create": ("procurement", "create"), "update": ("procurement", "edit"),
+        "list": ("procurement", "view"),
+        "retrieve": ("procurement", "view"),
+        "create": ("procurement", "create"),
+        "update": ("procurement", "edit"),
         "partial_update": ("procurement", "edit"),
         "destroy": ("procurement", "delete"),
-        "post": ("procurement", "post"), "reverse": ("procurement", "reverse"),
+        "post": ("procurement", "post"),
+        "reverse": ("procurement", "reverse"),
     }
 
     def get_queryset(self):
@@ -227,31 +258,40 @@ class SupplierRefundViewSet(_ProcurementViewSet):
     def perform_create(self, serializer):
         company = self.get_company()
         ref = serializer.save(company=company)
-        log_action(user=self.request.user, company=company, action="create",
-                   resource_type="supplier_refund", object_id=ref.pk,
-                   label=ref.number, details={"amount": str(ref.amount)})
+        log_action(
+            user=self.request.user,
+            company=company,
+            action="create",
+            resource_type="supplier_refund",
+            object_id=ref.pk,
+            label=ref.number,
+            details={"amount": str(ref.amount)},
+        )
 
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
-        return self._act(post_supplier_refund, self.get_object(),
-                         user=request.user)
+        return self._act(post_supplier_refund, self.get_object(), user=request.user)
 
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
-        return self._act(reverse_supplier_refund, self.get_object(),
-                         user=request.user)
+        return self._act(reverse_supplier_refund, self.get_object(), user=request.user)
 
 
 class PurchaseServiceAcceptanceViewSet(_ProcurementViewSet):
     queryset = PurchaseServiceAcceptance.objects.select_related(
-        "branch", "supplier", "purchase_order", "received_by",
+        "branch",
+        "supplier",
+        "purchase_order",
+        "received_by",
     ).prefetch_related("lines__purchase_order_line__product")
     serializer_class = PurchaseServiceAcceptanceSerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "purchase_order__number", "supplier__name"]
     permission_map = {
-        "list": ("procurement", "view"), "retrieve": ("procurement", "view"),
-        "create": ("procurement", "create"), "update": ("procurement", "edit"),
+        "list": ("procurement", "view"),
+        "retrieve": ("procurement", "view"),
+        "create": ("procurement", "create"),
+        "update": ("procurement", "edit"),
         "partial_update": ("procurement", "edit"),
         "destroy": ("procurement", "delete"),
         "accept": ("procurement", "approve"),
@@ -267,17 +307,20 @@ class PurchaseServiceAcceptanceViewSet(_ProcurementViewSet):
     def perform_create(self, serializer):
         company = self.get_company()
         acc = serializer.save(company=company)
-        log_action(user=self.request.user, company=company, action="create",
-                   resource_type="service_acceptance", object_id=acc.pk,
-                   label=acc.number,
-                   details={"order": acc.purchase_order.number})
+        log_action(
+            user=self.request.user,
+            company=company,
+            action="create",
+            resource_type="service_acceptance",
+            object_id=acc.pk,
+            label=acc.number,
+            details={"order": acc.purchase_order.number},
+        )
 
     @action(detail=True, methods=["post"])
     def accept(self, request, pk=None):
-        return self._act(accept_service_acceptance, self.get_object(),
-                         user=request.user)
+        return self._act(accept_service_acceptance, self.get_object(), user=request.user)
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
-        return self._act(cancel_service_acceptance, self.get_object(),
-                         user=request.user)
+        return self._act(cancel_service_acceptance, self.get_object(), user=request.user)

@@ -1,9 +1,15 @@
 from django.contrib import admin
 
 from .models import (
-    CustomerRefund, LandedCostAllocation, LandedCostDocument, LandedCostLine,
-    PurchaseRequisition, PurchaseRequisitionLine, PurchaseServiceAcceptance,
-    PurchaseServiceAcceptanceLine, SupplierRefund,
+    CustomerRefund,
+    LandedCostAllocation,
+    LandedCostDocument,
+    LandedCostLine,
+    PurchaseRequisition,
+    PurchaseRequisitionLine,
+    PurchaseServiceAcceptance,
+    PurchaseServiceAcceptanceLine,
+    SupplierRefund,
 )
 
 
@@ -20,8 +26,7 @@ class PurchaseRequisitionLineAdmin(admin.ModelAdmin):
 
 @admin.register(LandedCostDocument)
 class LandedCostDocumentAdmin(admin.ModelAdmin):
-    list_display = ("number", "company", "purchase_invoice", "status",
-                    "total_amount")
+    list_display = ("number", "company", "purchase_invoice", "status", "total_amount")
     list_filter = ("status",)
 
 

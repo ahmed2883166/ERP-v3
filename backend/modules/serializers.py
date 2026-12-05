@@ -16,15 +16,22 @@ class ModuleSerializer(serializers.ModelSerializer):
     class Meta:
         model = Module
         fields = [
-            "code", "name_ar", "name_en", "activity", "activity_code",
-            "version", "description_ar", "is_core", "dependencies",
-            "menus", "is_available", "is_active",
+            "code",
+            "name_ar",
+            "name_en",
+            "activity",
+            "activity_code",
+            "version",
+            "description_ar",
+            "is_core",
+            "dependencies",
+            "menus",
+            "is_available",
+            "is_active",
         ]
 
     def get_is_active(self, obj):
         company = self.context.get("company")
         if company is None:
             return False
-        return obj.company_activations.filter(
-            company=company, is_active=True
-        ).exists()
+        return obj.company_activations.filter(company=company, is_active=True).exists()

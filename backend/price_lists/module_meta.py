@@ -7,10 +7,8 @@ MODULE_META = {
     "version": "1.0.0",
     "is_core": False,
     "dependencies": ["core", "partners", "retail"],
-    "description_ar": "قوائم أسعار بيع وشراء مسماة (افتراضية أو لكل شريك)، "
-    "تُحلّ أسعار بنود الفواتير والأوامر تلقائيًا.",
+    "description_ar": "قوائم أسعار بيع وشراء مسماة (افتراضية أو لكل شريك)، تُحلّ أسعار بنود الفواتير والأوامر تلقائيًا.",
     "menus": [
-        {"key": "price_lists", "label_ar": "قوائم الأسعار",
-         "path": "/price-lists", "icon": "price-list"},
+        {"key": "price_lists", "label_ar": "قوائم الأسعار", "path": "/price-lists", "icon": "price-list"},
     ],
 }

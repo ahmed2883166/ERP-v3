@@ -6,59 +6,93 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('core', '0007_fiscalyear_closing_entry'),
-        ('partners', '0001_initial'),
+        ("core", "0007_fiscalyear_closing_entry"),
+        ("partners", "0001_initial"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='customer',
-            name='discount_fixed',
-            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='خصم العميل (مبلغ ثابت)'),
+            model_name="customer",
+            name="discount_fixed",
+            field=models.DecimalField(
+                decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="خصم العميل (مبلغ ثابت)"
+            ),
         ),
         migrations.AddField(
-            model_name='customer',
-            name='discount_percent',
-            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=5, verbose_name='خصم العميل %'),
+            model_name="customer",
+            name="discount_percent",
+            field=models.DecimalField(
+                decimal_places=2, default=Decimal("0"), max_digits=5, verbose_name="خصم العميل %"
+            ),
         ),
         migrations.CreateModel(
-            name='PaymentTerm',
+            name="PaymentTerm",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('name', models.CharField(max_length=64, verbose_name='الاسم')),
-                ('days', models.PositiveIntegerField(default=0, verbose_name='عدد الأيام')),
-                ('is_default', models.BooleanField(default=False, verbose_name='الافتراضي')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='payment_terms', to='core.company', verbose_name='الشركة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("name", models.CharField(max_length=64, verbose_name="الاسم")),
+                ("days", models.PositiveIntegerField(default=0, verbose_name="عدد الأيام")),
+                ("is_default", models.BooleanField(default=False, verbose_name="الافتراضي")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="payment_terms",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'شرط سداد',
-                'verbose_name_plural': 'شروط السداد',
-                'ordering': ['days', 'name'],
+                "verbose_name": "شرط سداد",
+                "verbose_name_plural": "شروط السداد",
+                "ordering": ["days", "name"],
             },
         ),
         migrations.AddField(
-            model_name='customer',
-            name='payment_term',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='customers', to='partners.paymentterm', verbose_name='شرط السداد'),
+            model_name="customer",
+            name="payment_term",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.SET_NULL,
+                related_name="customers",
+                to="partners.paymentterm",
+                verbose_name="شرط السداد",
+            ),
         ),
         migrations.AddField(
-            model_name='supplier',
-            name='payment_term',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='suppliers', to='partners.paymentterm', verbose_name='شرط السداد'),
+            model_name="supplier",
+            name="payment_term",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.SET_NULL,
+                related_name="suppliers",
+                to="partners.paymentterm",
+                verbose_name="شرط السداد",
+            ),
         ),
         migrations.AddConstraint(
-            model_name='customer',
-            constraint=models.CheckConstraint(condition=models.Q(('discount_percent__gte', 0), ('discount_percent__lte', 100)), name='ck_customer_discount_percent_range'),
+            model_name="customer",
+            constraint=models.CheckConstraint(
+                condition=models.Q(("discount_percent__gte", 0), ("discount_percent__lte", 100)),
+                name="ck_customer_discount_percent_range",
+            ),
         ),
         migrations.AddConstraint(
-            model_name='customer',
-            constraint=models.CheckConstraint(condition=models.Q(('discount_fixed__gte', 0)), name='ck_customer_discount_fixed_nonnegative'),
+            model_name="customer",
+            constraint=models.CheckConstraint(
+                condition=models.Q(("discount_fixed__gte", 0)), name="ck_customer_discount_fixed_nonnegative"
+            ),
         ),
         migrations.AddConstraint(
-            model_name='paymentterm',
-            constraint=models.UniqueConstraint(condition=models.Q(('is_default', True)), fields=('company', 'is_default'), name='uq_payment_term_default_per_company'),
+            model_name="paymentterm",
+            constraint=models.UniqueConstraint(
+                condition=models.Q(("is_default", True)),
+                fields=("company", "is_default"),
+                name="uq_payment_term_default_per_company",
+            ),
         ),
     ]

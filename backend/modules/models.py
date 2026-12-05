@@ -1,4 +1,5 @@
 """نماذج محرك الموديولات: نوع النشاط، الموديول، وتفعيله لكل شركة."""
+
 from django.db import models
 
 
@@ -26,8 +27,12 @@ class Module(models.Model):
     name_ar = models.CharField("الاسم بالعربية", max_length=64)
     name_en = models.CharField("الاسم بالإنجليزية", max_length=64, blank=True)
     activity = models.ForeignKey(
-        ActivityType, on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="النشاط", related_name="modules",
+        ActivityType,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="النشاط",
+        related_name="modules",
     )
     version = models.CharField("الإصدار", max_length=16, default="1.0.0")
     description_ar = models.TextField("الوصف", blank=True)
@@ -49,11 +54,15 @@ class CompanyModule(models.Model):
     """تفعيل موديول لشركة معيّنة."""
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="module_activations",
     )
     module = models.ForeignKey(
-        Module, on_delete=models.CASCADE, verbose_name="الموديول",
+        Module,
+        on_delete=models.CASCADE,
+        verbose_name="الموديول",
         related_name="company_activations",
     )
     is_active = models.BooleanField("مفعّل", default=True)

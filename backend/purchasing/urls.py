@@ -2,8 +2,12 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from .views import (
-    PurchaseInvoiceViewSet, PurchaseOrderViewSet, PurchaseReturnViewSet,
-    SupplierPaymentViewSet, SupplierQuoteViewSet, SupplierRFQViewSet,
+    PurchaseInvoiceViewSet,
+    PurchaseOrderViewSet,
+    PurchaseReturnViewSet,
+    SupplierPaymentViewSet,
+    SupplierQuoteViewSet,
+    SupplierRFQViewSet,
 )
 
 router = DefaultRouter()

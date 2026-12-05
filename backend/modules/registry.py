@@ -16,6 +16,7 @@
 مثال حيّ: موديول `restaurant` في هذا المشروع أُضيف بهذه الطريقة بالضبط
 (انظر `backend/restaurant/` و`README.md`).
 """
+
 from importlib import import_module
 
 # كل تطبيق هنا = موديول. الترتيب لا يهم — التبعيات تُحلّ عند التفعيل.
@@ -35,6 +36,7 @@ MODULE_APPS = [
     "cheques",  # الشيكات الآجلة — من النواة.
     "printing",  # قوالب الطباعة — من النواة.
     "alerts",  # مركز التنبيهات والتقويم الضريبي — من النواة.
+    "notifications",  # البريد الإلكتروني (SMTP) — من النواة (الحزمة ج).
     "import_export",  # استيراد وتصدير Excel — من النواة.
     "currency",  # العملات الأجنبية وأسعار الصرف — من النواة.
     "budgets",  # موازنات الشركة — من النواة.
@@ -62,9 +64,7 @@ MODULE_APPS = [
 def _load_meta(app_label: str) -> dict:
     meta = import_module(f"{app_label}.module_meta").MODULE_META
     if meta.get("code", app_label) != app_label:
-        raise ValueError(
-            f"MODULE_META.code في {app_label} يجب أن يساوي اسم التطبيق نفسه."
-        )
+        raise ValueError(f"MODULE_META.code في {app_label} يجب أن يساوي اسم التطبيق نفسه.")
     return meta
 
 
@@ -75,18 +75,32 @@ REGISTRY_BY_CODE = {m["code"]: m for m in REGISTRY}
 
 # الأنشطة المتاحة في معالج الإعداد
 ACTIVITIES = [
-    {"code": "retail", "name_ar": "تجارة وتجزئة", "name_en": "Retail & Trade",
-     "description_ar": "بيع بالتجزئة والجملة، مخزون، نقاط بيع"},
-    {"code": "services", "name_ar": "خدمات", "name_en": "Services",
-     "description_ar": "عقود خدمة وأوامر شغل واشتراكات"},
-    {"code": "logistics", "name_ar": "نقل بضائع", "name_en": "Freight & Logistics",
-     "description_ar": "أسطول ورحلات وشحنات وتتبع"},
-    {"code": "medical", "name_ar": "طبي", "name_en": "Medical",
-     "description_ar": "مرضى ومواعيد وزيارات وكشوفات"},
-    {"code": "contracting", "name_ar": "مقاولات", "name_en": "Contracting",
-     "description_ar": "مشاريع وعقود ومقايسات ومستخلصات ومقاولو باطن"},
-    {"code": "restaurant", "name_ar": "مطعم (مثال)", "name_en": "Restaurant (example)",
-     "description_ar": "قائمة طعام وطلبات طاولات — نشاط مثال يوضح سهولة إضافة نشاط جديد"},
+    {
+        "code": "retail",
+        "name_ar": "تجارة وتجزئة",
+        "name_en": "Retail & Trade",
+        "description_ar": "بيع بالتجزئة والجملة، مخزون، نقاط بيع",
+    },
+    {"code": "services", "name_ar": "خدمات", "name_en": "Services", "description_ar": "عقود خدمة وأوامر شغل واشتراكات"},
+    {
+        "code": "logistics",
+        "name_ar": "نقل بضائع",
+        "name_en": "Freight & Logistics",
+        "description_ar": "أسطول ورحلات وشحنات وتتبع",
+    },
+    {"code": "medical", "name_ar": "طبي", "name_en": "Medical", "description_ar": "مرضى ومواعيد وزيارات وكشوفات"},
+    {
+        "code": "contracting",
+        "name_ar": "مقاولات",
+        "name_en": "Contracting",
+        "description_ar": "مشاريع وعقود ومقايسات ومستخلصات ومقاولو باطن",
+    },
+    {
+        "code": "restaurant",
+        "name_ar": "مطعم (مثال)",
+        "name_en": "Restaurant (example)",
+        "description_ar": "قائمة طعام وطلبات طاولات — نشاط مثال يوضح سهولة إضافة نشاط جديد",
+    },
 ]
 
 VALID_ACTIVITIES = [a["code"] for a in ACTIVITIES]

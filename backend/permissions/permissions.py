@@ -14,6 +14,7 @@
 
 الـ View الذي لا يعرّف خريطة يُسمح به (قراءات عامة مثل /me و /modules/available).
 """
+
 from rest_framework.permissions import BasePermission
 
 from .services import user_has_permission

@@ -6,8 +6,13 @@ from .models import BankReconciliation, CarriedOutstanding, StatementLine
 @admin.register(BankReconciliation)
 class BankReconciliationAdmin(admin.ModelAdmin):
     list_display = (
-        "treasury_account", "year", "month", "status",
-        "statement_balance", "difference", "completed_at",
+        "treasury_account",
+        "year",
+        "month",
+        "status",
+        "statement_balance",
+        "difference",
+        "completed_at",
     )
     list_filter = ("status", "year", "month")
     search_fields = ("treasury_account__name",)

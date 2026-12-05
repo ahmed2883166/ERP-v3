@@ -14,6 +14,7 @@
   - المبلغ المرفوض من مطالبة التأمين يعود ذمة على المريض بقيد إعادة
     تصنيف (مدين 1100 / دائن 1120) — لا شطب صامت أبدًا.
 """
+
 from decimal import Decimal
 
 from django.db import transaction
@@ -27,13 +28,20 @@ from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
 from .models import (
-    Appointment, InsuranceClaim, LabOrder, Prescription,
-    Visit, VisitInvoice, VisitInvoiceLine, VisitPayment,
+    Appointment,
+    InsuranceClaim,
+    LabOrder,
+    Prescription,
+    Visit,
+    VisitInvoice,
+    VisitInvoiceLine,
+    VisitPayment,
 )
 
 CENT = Decimal("0.01")
 APPOINTMENT_ACTIVE = (
-    Appointment.Status.BOOKED, Appointment.Status.CONFIRMED,
+    Appointment.Status.BOOKED,
+    Appointment.Status.CONFIRMED,
 )
 
 
@@ -67,25 +75,26 @@ def _money(value) -> Decimal:
 # المواعيد
 # ---------------------------------------------------------------------------
 
+
 def _overlaps(a_start, a_end, b_start, b_end) -> bool:
     return a_start < b_end and b_start < a_end
 
 
 @transaction.atomic
-def check_doctor_free(*, company, doctor, start, duration_minutes,
-                      exclude_id=None) -> None:
+def check_doctor_free(*, company, doctor, start, duration_minutes, exclude_id=None) -> None:
     """يرفض حجزًا يتداخل مع موعد فعّال لنفس الطبيب."""
     from datetime import timedelta
 
     end = start + timedelta(minutes=duration_minutes)
     qs = Appointment.objects.filter(
-        company=company, doctor=doctor, status__in=APPOINTMENT_ACTIVE,
+        company=company,
+        doctor=doctor,
+        status__in=APPOINTMENT_ACTIVE,
     )
     if exclude_id:
         qs = qs.exclude(pk=exclude_id)
     for other in qs:
-        other_end = other.appointment_date + timedelta(
-            minutes=other.duration_minutes)
+        other_end = other.appointment_date + timedelta(minutes=other.duration_minutes)
         if _overlaps(start, end, other.appointment_date, other_end):
             raise ValueError(
                 f"الطبيب {doctor.full_name_ar} لديه موعد متداخل "
@@ -131,11 +140,25 @@ def mark_no_show(appointment_id, actor=None) -> Appointment:
 # الزيارات
 # ---------------------------------------------------------------------------
 
+
 @transaction.atomic
-def create_visit(*, company, branch, patient, doctor, visit_date,
-                 appointment=None, diagnosis_code="", diagnosis="",
-                 temperature=None, pulse=None, blood_pressure="",
-                 weight_kg=None, notes="", user=None) -> Visit:
+def create_visit(
+    *,
+    company,
+    branch,
+    patient,
+    doctor,
+    visit_date,
+    appointment=None,
+    diagnosis_code="",
+    diagnosis="",
+    temperature=None,
+    pulse=None,
+    blood_pressure="",
+    weight_kg=None,
+    notes="",
+    user=None,
+) -> Visit:
     """إنشاء زيارة — موعد واحد له زيارة واحدة فقط؛ الزيارة بلا موعد دخول مباشر."""
     if appointment is not None:
         locked = Appointment.objects.select_for_update().get(pk=appointment.pk)
@@ -148,12 +171,20 @@ def create_visit(*, company, branch, patient, doctor, visit_date,
         if hasattr(locked, "visit"):
             raise ValueError("هذا الموعد له زيارة بالفعل.")
     visit = Visit.objects.create(
-        company=company, branch=branch,
+        company=company,
+        branch=branch,
         number=_next_number(company, "visit_counter", "VST"),
-        patient=patient, appointment=appointment, doctor=doctor,
-        visit_date=visit_date, diagnosis_code=diagnosis_code,
-        diagnosis=diagnosis, temperature=temperature, pulse=pulse,
-        blood_pressure=blood_pressure, weight_kg=weight_kg, notes=notes,
+        patient=patient,
+        appointment=appointment,
+        doctor=doctor,
+        visit_date=visit_date,
+        diagnosis_code=diagnosis_code,
+        diagnosis=diagnosis,
+        temperature=temperature,
+        pulse=pulse,
+        blood_pressure=blood_pressure,
+        weight_kg=weight_kg,
+        notes=notes,
         created_by=user,
     )
     if appointment is not None:
@@ -179,6 +210,7 @@ def cancel_visit(visit_id, actor=None) -> Visit:
 # الروشتات والصرف
 # ---------------------------------------------------------------------------
 
+
 @transaction.atomic
 def dispense_prescription(prescription_id, actor=None) -> Prescription:
     """صرف روشتة: استهلاك الأصناف المخزّنة من المخزون بتكلفة محرك الجرد
@@ -186,9 +218,14 @@ def dispense_prescription(prescription_id, actor=None) -> Prescription:
 
     يرفض الذرة كاملة إن نقص مخزون أي صنف (المعاملة الذرية تتراجع عن كل
     شيء)؛ السطور الخارجية تُتخطى بلا أثر على المخزون."""
-    rx = Prescription.objects.select_for_update().select_related(
-        "company", "visit",
-    ).get(pk=prescription_id)
+    rx = (
+        Prescription.objects.select_for_update()
+        .select_related(
+            "company",
+            "visit",
+        )
+        .get(pk=prescription_id)
+    )
     if rx.status != Prescription.Status.DRAFT:
         raise ValueError("لا يمكن صرف روشتة ليست مسودة.")
     visit = rx.visit
@@ -206,7 +243,9 @@ def dispense_prescription(prescription_id, actor=None) -> Prescription:
         if line.quantity <= 0:
             raise ValueError(f"كمية السطر {line.medicine_name} يجب أن تكون أكبر من صفر.")
         stock = Stock.objects.filter(
-            company=rx.company, branch=visit.branch, product=line.product,
+            company=rx.company,
+            branch=visit.branch,
+            product=line.product,
         ).first()
         available = stock.quantity if stock else Decimal("0")
         if available < line.quantity:
@@ -216,12 +255,15 @@ def dispense_prescription(prescription_id, actor=None) -> Prescription:
             )
     accounts = _accounts(rx.company)
     total_cost = Decimal("0")
-    cogs_lines = []
     for line in stocked:
         cost = consume_stock(
-            company=rx.company, branch=visit.branch, product=line.product,
-            quantity=line.quantity, kind="SALE",
-            source_type="prescription_line", source_id=line.pk,
+            company=rx.company,
+            branch=visit.branch,
+            product=line.product,
+            quantity=line.quantity,
+            kind="SALE",
+            source_type="prescription_line",
+            source_id=line.pk,
             created_by=actor,
         )
         unit = _money(cost / line.quantity if line.quantity else Decimal("0"))
@@ -232,22 +274,19 @@ def dispense_prescription(prescription_id, actor=None) -> Prescription:
         total_cost += cost
     if total_cost > 0:
         post_journal(
-            company=rx.company, entry_date=visit.visit_date,
+            company=rx.company,
+            entry_date=visit.visit_date,
             description=f"صرف أدوية — زيارة {visit.number}",
             lines=[
-                {"account": accounts["cogs"], "debit": total_cost,
-                 "credit": Decimal("0")},
-                {"account": accounts["inventory"], "debit": Decimal("0"),
-                 "credit": total_cost},
+                {"account": accounts["cogs"], "debit": total_cost, "credit": Decimal("0")},
+                {"account": accounts["inventory"], "debit": Decimal("0"), "credit": total_cost},
             ],
-            source_type="prescription_dispense", source_id=rx.pk,
+            source_type="prescription_dispense",
+            source_id=rx.pk,
             created_by=actor,
         )
     has_external = any(l.external or not l.product_id for l in lines)
-    rx.status = (
-        Prescription.Status.PARTIAL if has_external
-        else Prescription.Status.DISPENSED
-    )
+    rx.status = Prescription.Status.PARTIAL if has_external else Prescription.Status.DISPENSED
     rx.save(update_fields=("status",))
     return rx
 
@@ -255,6 +294,7 @@ def dispense_prescription(prescription_id, actor=None) -> Prescription:
 # ---------------------------------------------------------------------------
 # طلبات الفحوصات
 # ---------------------------------------------------------------------------
+
 
 @transaction.atomic
 def record_lab_result(order_id, result_text, attachment_ref="", actor=None) -> LabOrder:
@@ -288,14 +328,14 @@ def cancel_lab_order(order_id, actor=None) -> LabOrder:
 # فواتير الزيارات
 # ---------------------------------------------------------------------------
 
+
 def invoice_lines_total(invoice: VisitInvoice) -> Decimal:
     total = invoice.lines.aggregate(total=Sum("amount"))["total"] or Decimal("0")
     return _money(total)
 
 
 @transaction.atomic
-def create_visit_invoice(*, company, branch, visit, invoice_date,
-                         examination_fee, notes="", user=None) -> VisitInvoice:
+def create_visit_invoice(*, company, branch, visit, invoice_date, examination_fee, notes="", user=None) -> VisitInvoice:
     """إنشاء مسودة فاتورة زيارة — فاتورة واحدة لكل زيارة.
 
     السطور تُلتقط لحظة الإنشاء: رسوم الكشف + كل طلب فحص غير ملغي (بسعره)
@@ -310,33 +350,41 @@ def create_visit_invoice(*, company, branch, visit, invoice_date,
     if examination_fee < 0:
         raise ValueError("رسوم الكشف لا يمكن أن تكون سالبة.")
     invoice = VisitInvoice.objects.create(
-        company=company, branch=branch, visit=visit,
+        company=company,
+        branch=branch,
+        visit=visit,
         number=_next_number(company, "medical_invoice_counter", "MINV"),
-        invoice_date=invoice_date, examination_fee=examination_fee,
-        notes=notes, created_by=user,
+        invoice_date=invoice_date,
+        examination_fee=examination_fee,
+        notes=notes,
+        created_by=user,
     )
     VisitInvoiceLine.objects.create(
-        invoice=invoice, kind=VisitInvoiceLine.Kind.EXAMINATION,
-        description="رسوم الكشف", amount=examination_fee,
+        invoice=invoice,
+        kind=VisitInvoiceLine.Kind.EXAMINATION,
+        description="رسوم الكشف",
+        amount=examination_fee,
     )
-    for order in visit.lab_orders.filter(
-        status__in=(LabOrder.Status.ORDERED, LabOrder.Status.RESULT_READY)
-    ).order_by("id"):
+    for order in visit.lab_orders.filter(status__in=(LabOrder.Status.ORDERED, LabOrder.Status.RESULT_READY)).order_by(
+        "id"
+    ):
         VisitInvoiceLine.objects.create(
             invoice=invoice,
-            kind=(VisitInvoiceLine.Kind.LAB if order.kind == LabOrder.Kind.LAB
-                  else VisitInvoiceLine.Kind.RADIOLOGY),
+            kind=(VisitInvoiceLine.Kind.LAB if order.kind == LabOrder.Kind.LAB else VisitInvoiceLine.Kind.RADIOLOGY),
             description=f"{order.get_kind_display()} — {order.test_name}",
-            amount=_money(order.price), lab_order=order,
+            amount=_money(order.price),
+            lab_order=order,
         )
     rx = getattr(visit, "prescription", None)
     if rx is not None:
         for line in rx.lines.filter(dispensed=True).order_by("id"):
             price = _money(line.quantity * line.product.sale_price)
             VisitInvoiceLine.objects.create(
-                invoice=invoice, kind=VisitInvoiceLine.Kind.MEDICINE,
+                invoice=invoice,
+                kind=VisitInvoiceLine.Kind.MEDICINE,
                 description=f"{line.medicine_name} × {line.quantity}",
-                amount=price, prescription_line=line,
+                amount=price,
+                prescription_line=line,
             )
     invoice.total_amount = invoice_lines_total(invoice)
     invoice.save(update_fields=("total_amount",))
@@ -347,9 +395,14 @@ def create_visit_invoice(*, company, branch, visit, invoice_date,
 def post_visit_invoice(invoice_id, actor=None) -> VisitInvoice:
     """ترحيل فاتورة زيارة: مدين 1100 بحصة المريض + مدين 1120 بحصة التأمين
     / دائن 4310 بالإجمالي. نسبة التغطية من ملف المريض وقت الترحيل."""
-    invoice = VisitInvoice.objects.select_for_update().select_related(
-        "company", "visit__patient",
-    ).get(pk=invoice_id)
+    invoice = (
+        VisitInvoice.objects.select_for_update()
+        .select_related(
+            "company",
+            "visit__patient",
+        )
+        .get(pk=invoice_id)
+    )
     if invoice.status != VisitInvoice.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل فاتورة ليست مسودة.")
     total = invoice_lines_total(invoice)
@@ -366,18 +419,19 @@ def post_visit_invoice(invoice_id, actor=None) -> VisitInvoice:
         {"account": accounts["revenue"], "debit": Decimal("0"), "credit": total},
     ]
     if patient_share > 0:
-        lines.insert(0, {"account": accounts["receivable"],
-                         "debit": patient_share, "credit": Decimal("0")})
+        lines.insert(0, {"account": accounts["receivable"], "debit": patient_share, "credit": Decimal("0")})
     if insurance_share > 0:
-        lines.insert(0 if patient_share <= 0 else 1,
-                     {"account": accounts["insurance_receivable"],
-                      "debit": insurance_share, "credit": Decimal("0")})
+        lines.insert(
+            0 if patient_share <= 0 else 1,
+            {"account": accounts["insurance_receivable"], "debit": insurance_share, "credit": Decimal("0")},
+        )
     entry = post_journal(
         company=invoice.company,
         entry_date=invoice.invoice_date,
         description=f"فاتورة زيارة {invoice.number} — {patient.name}",
         lines=lines,
-        source_type="visit_invoice", source_id=invoice.pk,
+        source_type="visit_invoice",
+        source_id=invoice.pk,
         created_by=actor,
     )
     invoice.total_amount = total
@@ -386,10 +440,16 @@ def post_visit_invoice(invoice_id, actor=None) -> VisitInvoice:
     invoice.insurance_coverage_pct = pct
     invoice.journal_entry = entry
     invoice.status = VisitInvoice.Status.POSTED
-    invoice.save(update_fields=(
-        "total_amount", "patient_share", "insurance_share",
-        "insurance_coverage_pct", "journal_entry", "status",
-    ))
+    invoice.save(
+        update_fields=(
+            "total_amount",
+            "patient_share",
+            "insurance_share",
+            "insurance_coverage_pct",
+            "journal_entry",
+            "status",
+        )
+    )
     visit = invoice.visit
     visit.status = Visit.Status.BILLED
     visit.save(update_fields=("status",))
@@ -400,15 +460,18 @@ def post_visit_invoice(invoice_id, actor=None) -> VisitInvoice:
 def reverse_visit_invoice(invoice_id, actor=None) -> VisitInvoice:
     """عكس فاتورة زيارة — مرفوض بعد تقديم مطالبة تأمين أو بعد أي تحصيل.
     الأدوية المصروفة لا تعود للمخزون (صُرفت للمريض فعلًا)."""
-    invoice = VisitInvoice.objects.select_for_update().select_related(
-        "company", "visit",
-    ).get(pk=invoice_id)
+    invoice = (
+        VisitInvoice.objects.select_for_update()
+        .select_related(
+            "company",
+            "visit",
+        )
+        .get(pk=invoice_id)
+    )
     if invoice.status != VisitInvoice.Status.POSTED:
         raise ValueError("لا يوجد فاتورة مرحّلة لعكسها.")
-    if hasattr(invoice, "insurance_claim") and \
-            invoice.insurance_claim.status != InsuranceClaim.Status.DRAFT:
-        raise ValueError(
-            "الفاتورة عليها مطالبة تأمين مقدَّمة — لا يمكن عكسها.")
+    if hasattr(invoice, "insurance_claim") and invoice.insurance_claim.status != InsuranceClaim.Status.DRAFT:
+        raise ValueError("الفاتورة عليها مطالبة تأمين مقدَّمة — لا يمكن عكسها.")
     if invoice.payments.filter(status=VisitPayment.Status.POSTED).exists():
         raise ValueError("الفاتورة عليها تحصيلات — اعكسها أولًا.")
     if invoice.journal_entry is None:
@@ -425,6 +488,7 @@ def reverse_visit_invoice(invoice_id, actor=None) -> VisitInvoice:
 # ---------------------------------------------------------------------------
 # التحصيل
 # ---------------------------------------------------------------------------
+
 
 def patient_outstanding(invoice: VisitInvoice) -> Decimal:
     paid = invoice.payments.filter(
@@ -447,9 +511,9 @@ def insurance_outstanding(invoice: VisitInvoice) -> Decimal:
 
 
 @transaction.atomic
-def collect_visit_payment(*, company, branch, invoice, treasury_account,
-                          payment_date, amount, kind, notes="",
-                          user=None) -> VisitPayment:
+def collect_visit_payment(
+    *, company, branch, invoice, treasury_account, payment_date, amount, kind, notes="", user=None
+) -> VisitPayment:
     """تحصيل من فاتورة زيارة عبر الخزينة — مرفوض عند تجاوز المستحق.
 
     تحصيل التأمين يشترط مطالبة معتمَدة (كليًا أو جزئيًا) ويُقاس على
@@ -469,29 +533,34 @@ def collect_visit_payment(*, company, branch, invoice, treasury_account,
             InsuranceClaim.Status.APPROVED,
             InsuranceClaim.Status.PARTIALLY_APPROVED,
         ):
-            raise ValueError(
-                "لا يمكن تحصيل التأمين بلا مطالبة معتمَدة (كليًا أو جزئيًا).")
+            raise ValueError("لا يمكن تحصيل التأمين بلا مطالبة معتمَدة (كليًا أو جزئيًا).")
         outstanding = insurance_outstanding(invoice)
         counterpart = get_or_create_account(company, "1120")
     else:
         raise ValueError("نوع التحصيل غير صحيح.")
     if amount > outstanding:
-        raise ValueError(
-            f"المبلغ ({amount}) يتجاوز المستحق ({outstanding})."
-        )
+        raise ValueError(f"المبلغ ({amount}) يتجاوز المستحق ({outstanding}).")
     txn = post_treasury_transaction(
-        company=company, treasury_account=treasury_account,
-        kind="RECEIPT", amount=amount, transaction_date=payment_date,
-        description=f"تحصيل فاتورة زيارة {invoice.number} "
-                    f"({'مريض' if kind == VisitPayment.Kind.PATIENT else 'تأمين'})",
+        company=company,
+        treasury_account=treasury_account,
+        kind="RECEIPT",
+        amount=amount,
+        transaction_date=payment_date,
+        description=f"تحصيل فاتورة زيارة {invoice.number} ({'مريض' if kind == VisitPayment.Kind.PATIENT else 'تأمين'})",
         counterpart_account=counterpart,
         created_by=user,
     )
     return VisitPayment.objects.create(
-        company=company, branch=branch, invoice=invoice,
-        treasury_account=treasury_account, treasury_transaction=txn,
-        kind=kind, payment_date=payment_date, amount=amount,
-        notes=notes, created_by=user,
+        company=company,
+        branch=branch,
+        invoice=invoice,
+        treasury_account=treasury_account,
+        treasury_transaction=txn,
+        kind=kind,
+        payment_date=payment_date,
+        amount=amount,
+        notes=notes,
+        created_by=user,
     )
 
 
@@ -499,17 +568,21 @@ def collect_visit_payment(*, company, branch, invoice, treasury_account,
 def reverse_visit_payment(payment_id, actor=None) -> VisitPayment:
     """عكس تحصيل زيارة: حركة خزينة عكسية (صرف) — مرفوضة عند عدم كفاية
     رصيد الخزينة."""
-    payment = VisitPayment.objects.select_for_update().select_related(
-        "company", "invoice", "treasury_account",
-    ).get(pk=payment_id)
+    payment = (
+        VisitPayment.objects.select_for_update()
+        .select_related(
+            "company",
+            "invoice",
+            "treasury_account",
+        )
+        .get(pk=payment_id)
+    )
     if payment.status != VisitPayment.Status.POSTED:
         raise ValueError("لا يوجد تحصيل مرحّل لعكسه.")
     txn = payment.treasury_transaction
     if txn is None or txn.journal_entry.status != "POSTED":
         raise ValueError("التحصيل مرتبط بقيد غير مرحّل؛ راجع المستندات.")
-    counterpart_code = (
-        "1100" if payment.kind == VisitPayment.Kind.PATIENT else "1120"
-    )
+    counterpart_code = "1100" if payment.kind == VisitPayment.Kind.PATIENT else "1120"
     counter = post_treasury_transaction(
         company=payment.company,
         treasury_account=payment.treasury_account,
@@ -530,12 +603,18 @@ def reverse_visit_payment(payment_id, actor=None) -> VisitPayment:
 # مطالبات التأمين
 # ---------------------------------------------------------------------------
 
+
 @transaction.atomic
 def submit_insurance_claim(invoice_id, actor=None) -> InsuranceClaim:
     """تقديم مطالبة تأمين على فاتورة مرحّلة لها حصة تأمين."""
-    invoice = VisitInvoice.objects.select_for_update().select_related(
-        "company", "visit__patient",
-    ).get(pk=invoice_id)
+    invoice = (
+        VisitInvoice.objects.select_for_update()
+        .select_related(
+            "company",
+            "visit__patient",
+        )
+        .get(pk=invoice_id)
+    )
     if invoice.status != VisitInvoice.Status.POSTED:
         raise ValueError("لا يمكن تقديم مطالبة على فاتورة غير مرحّلة.")
     if invoice.insurance_share <= 0:
@@ -547,9 +626,9 @@ def submit_insurance_claim(invoice_id, actor=None) -> InsuranceClaim:
     else:
         patient = invoice.visit.patient
         claim = InsuranceClaim.objects.create(
-            company=invoice.company, invoice=invoice,
-            number=_next_number(
-                invoice.company, "insurance_claim_counter", "CLM"),
+            company=invoice.company,
+            invoice=invoice,
+            number=_next_number(invoice.company, "insurance_claim_counter", "CLM"),
             insurance_company=patient.insurance_company,
             policy_number=patient.insurance_policy_number,
             created_by=actor,
@@ -562,15 +641,19 @@ def submit_insurance_claim(invoice_id, actor=None) -> InsuranceClaim:
 
 
 @transaction.atomic
-def decide_insurance_claim(claim_id, decision, approved_amount=None,
-                           notes="", actor=None) -> InsuranceClaim:
+def decide_insurance_claim(claim_id, decision, approved_amount=None, notes="", actor=None) -> InsuranceClaim:
     """قرار على مطالبة مقدَّمة: اعتماد كلي / جزئي / رفض.
 
     الجزء المرفوض يعود ذمة على المريض بقيد إعادة تصنيف
     (مدين 1100 / دائن 1120) — لا شطب صامت. الاعتماد الكلي بلا قيد."""
-    claim = InsuranceClaim.objects.select_for_update().select_related(
-        "company", "invoice",
-    ).get(pk=claim_id)
+    claim = (
+        InsuranceClaim.objects.select_for_update()
+        .select_related(
+            "company",
+            "invoice",
+        )
+        .get(pk=claim_id)
+    )
     if claim.status != InsuranceClaim.Status.SUBMITTED:
         raise ValueError("لا يمكن البت في مطالبة ليست مقدَّمة.")
     if decision not in (
@@ -589,21 +672,17 @@ def decide_insurance_claim(claim_id, decision, approved_amount=None,
             raise ValueError("الاعتماد الجزئي يحتاج مبلغًا معتمَدًا.")
         approved = _money(approved_amount)
         if approved <= 0 or approved >= claimed:
-            raise ValueError(
-                "المبلغ المعتمَد جزئيًا يجب أن يكون أكبر من صفر وأقل من المطالَب به.")
+            raise ValueError("المبلغ المعتمَد جزئيًا يجب أن يكون أكبر من صفر وأقل من المطالَب به.")
     rejected = _money(claimed - approved)
     if rejected > 0:
         accounts = _accounts(claim.company)
         entry = post_journal(
             company=claim.company,
             entry_date=timezone.now().date(),
-            description=f"إعادة تصنيف الجزء المرفوض من مطالبة التأمين "
-                        f"{claim.number} على المريض",
+            description=f"إعادة تصنيف الجزء المرفوض من مطالبة التأمين {claim.number} على المريض",
             lines=[
-                {"account": accounts["receivable"], "debit": rejected,
-                 "credit": Decimal("0")},
-                {"account": accounts["insurance_receivable"],
-                 "debit": Decimal("0"), "credit": rejected},
+                {"account": accounts["receivable"], "debit": rejected, "credit": Decimal("0")},
+                {"account": accounts["insurance_receivable"], "debit": Decimal("0"), "credit": rejected},
             ],
             source_type="insurance_claim_rejection",
             source_id=claim.pk,
@@ -618,8 +697,13 @@ def decide_insurance_claim(claim_id, decision, approved_amount=None,
     claim.status = decision
     claim.decision_date = timezone.now().date()
     claim.decision_notes = notes
-    claim.save(update_fields=(
-        "approved_amount", "status", "decision_date", "decision_notes",
-        "journal_entry",
-    ))
+    claim.save(
+        update_fields=(
+            "approved_amount",
+            "status",
+            "decision_date",
+            "decision_notes",
+            "journal_entry",
+        )
+    )
     return claim

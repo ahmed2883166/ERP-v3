@@ -6,53 +6,83 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
-        ('core', '0001_initial'),
+        ("core", "0001_initial"),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='Customer',
+            name="Customer",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('name', models.CharField(max_length=255, verbose_name='الاسم')),
-                ('phone', models.CharField(blank=True, max_length=32, verbose_name='الهاتف')),
-                ('email', models.EmailField(blank=True, max_length=254, verbose_name='البريد الإلكتروني')),
-                ('address', models.TextField(blank=True, verbose_name='العنوان')),
-                ('tax_number', models.CharField(blank=True, max_length=64, verbose_name='الرقم الضريبي')),
-                ('credit_limit', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='حد الائتمان')),
-                ('opening_balance', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='الرصيد الافتتاحي (مدين)')),
-                ('is_active', models.BooleanField(default=True, verbose_name='نشط')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='customers', to='core.company', verbose_name='الشركة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("name", models.CharField(max_length=255, verbose_name="الاسم")),
+                ("phone", models.CharField(blank=True, max_length=32, verbose_name="الهاتف")),
+                ("email", models.EmailField(blank=True, max_length=254, verbose_name="البريد الإلكتروني")),
+                ("address", models.TextField(blank=True, verbose_name="العنوان")),
+                ("tax_number", models.CharField(blank=True, max_length=64, verbose_name="الرقم الضريبي")),
+                (
+                    "credit_limit",
+                    models.DecimalField(
+                        decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="حد الائتمان"
+                    ),
+                ),
+                (
+                    "opening_balance",
+                    models.DecimalField(
+                        decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="الرصيد الافتتاحي (مدين)"
+                    ),
+                ),
+                ("is_active", models.BooleanField(default=True, verbose_name="نشط")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="customers",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'عميل',
-                'verbose_name_plural': 'العملاء',
-                'ordering': ['name'],
+                "verbose_name": "عميل",
+                "verbose_name_plural": "العملاء",
+                "ordering": ["name"],
             },
         ),
         migrations.CreateModel(
-            name='Supplier',
+            name="Supplier",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('name', models.CharField(max_length=255, verbose_name='الاسم')),
-                ('phone', models.CharField(blank=True, max_length=32, verbose_name='الهاتف')),
-                ('email', models.EmailField(blank=True, max_length=254, verbose_name='البريد الإلكتروني')),
-                ('address', models.TextField(blank=True, verbose_name='العنوان')),
-                ('tax_number', models.CharField(blank=True, max_length=64, verbose_name='الرقم الضريبي')),
-                ('opening_balance', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='الرصيد الافتتاحي (دائن)')),
-                ('is_active', models.BooleanField(default=True, verbose_name='نشط')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='suppliers', to='core.company', verbose_name='الشركة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("name", models.CharField(max_length=255, verbose_name="الاسم")),
+                ("phone", models.CharField(blank=True, max_length=32, verbose_name="الهاتف")),
+                ("email", models.EmailField(blank=True, max_length=254, verbose_name="البريد الإلكتروني")),
+                ("address", models.TextField(blank=True, verbose_name="العنوان")),
+                ("tax_number", models.CharField(blank=True, max_length=64, verbose_name="الرقم الضريبي")),
+                (
+                    "opening_balance",
+                    models.DecimalField(
+                        decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="الرصيد الافتتاحي (دائن)"
+                    ),
+                ),
+                ("is_active", models.BooleanField(default=True, verbose_name="نشط")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="suppliers",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'مورّد',
-                'verbose_name_plural': 'الموردون',
-                'ordering': ['name'],
+                "verbose_name": "مورّد",
+                "verbose_name_plural": "الموردون",
+                "ordering": ["name"],
             },
         ),
     ]

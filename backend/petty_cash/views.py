@@ -1,4 +1,5 @@
 """واجهات صندوق النثريات — كل ViewSet يعلن permission_map لموديول petty_cash."""
+
 import functools
 
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -44,16 +45,16 @@ READ = ("petty_cash", "view")
 
 def _service_error(func):
     """غلاف يحول ValidationError من الخدمات إلى 400 بدل 500."""
+
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
         try:
             return func(*args, **kwargs)
         except DjangoValidationError as exc:
-            raise DRFValidationError(
-                exc.message_dict if hasattr(exc, "message_dict") else str(exc)
-            ) from exc
+            raise DRFValidationError(exc.message_dict if hasattr(exc, "message_dict") else str(exc)) from exc
         except ValueError as exc:
             raise DRFValidationError(str(exc)) from exc
+
     return wrapper
 
 
@@ -73,15 +74,15 @@ def _get_treasury(company, pk):
 
 class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = PettyCashFund.objects.select_related(
-        "custodian", "funding_treasury_account", "company").prefetch_related(
-        "expenses__expense_account", "settlements", "counts", "handovers")
+        "custodian", "funding_treasury_account", "company"
+    ).prefetch_related("expenses__expense_account", "settlements", "counts", "handovers")
     serializer_class = PettyCashFundSerializer
     filter_backends = [SearchFilter]
-    search_fields = ["name", "code", "custodian__full_name_ar",
-                     "custodian__full_name_en", "custodian__code"]
+    search_fields = ["name", "code", "custodian__full_name_ar", "custodian__full_name_en", "custodian__code"]
     http_method_names = ["get", "post", "head", "options"]
     permission_map = {
-        "list": READ, "retrieve": READ,
+        "list": READ,
+        "retrieve": READ,
         "create": ("petty_cash", "create"),
         "expense": ("petty_cash", "post"),
         "settle": ("petty_cash", "post"),
@@ -103,13 +104,10 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         company = self.get_company()
         custodian = _get_employee(company, request.data.get("custodian"))
         if custodian is None:
-            return Response({"detail": "أمين الصندوق غير موجود."},
-                            status=status.HTTP_400_BAD_REQUEST)
-        treasury_account = _get_treasury(
-            company, request.data.get("funding_treasury_account"))
+            return Response({"detail": "أمين الصندوق غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        treasury_account = _get_treasury(company, request.data.get("funding_treasury_account"))
         if treasury_account is None:
-            return Response({"detail": "حساب الخزينة غير موجود."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         fund = create_fund(
             company=company,
             name=request.data.get("name") or "",
@@ -121,8 +119,7 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             funding_date=request.data.get("funding_date"),
             created_by=request.user,
         )
-        return Response(self.get_serializer(fund).data,
-                        status=status.HTTP_201_CREATED)
+        return Response(self.get_serializer(fund).data, status=status.HTTP_201_CREATED)
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -134,11 +131,9 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         fund = self.get_object()
         company = self.get_company()
         try:
-            account = ChartOfAccount.objects.get(
-                pk=request.data.get("expense_account"), company=company)
+            account = ChartOfAccount.objects.get(pk=request.data.get("expense_account"), company=company)
         except (ChartOfAccount.DoesNotExist, TypeError, ValueError):
-            return Response({"detail": "حساب مصروف غير موجود."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "حساب مصروف غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         expense = add_expense(
             fund,
             expense_account=account,
@@ -148,8 +143,7 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             expense_date=request.data.get("expense_date"),
             created_by=request.user,
         )
-        return Response(PettyCashExpenseSerializer(expense).data,
-                        status=status.HTTP_201_CREATED)
+        return Response(PettyCashExpenseSerializer(expense).data, status=status.HTTP_201_CREATED)
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -161,11 +155,9 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         """
         fund = self.get_object()
         company = self.get_company()
-        treasury_account = _get_treasury(
-            company, request.data.get("treasury_account"))
+        treasury_account = _get_treasury(company, request.data.get("treasury_account"))
         if treasury_account is None:
-            return Response({"detail": "حساب الخزينة غير موجود."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         settlement = settle_fund(
             fund,
             replenishment_amount=request.data.get("replenishment_amount"),
@@ -173,8 +165,7 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             settlement_date=request.data.get("settlement_date"),
             created_by=request.user,
         )
-        return Response(PettyCashSettlementSerializer(settlement).data,
-                        status=status.HTTP_201_CREATED)
+        return Response(PettyCashSettlementSerializer(settlement).data, status=status.HTTP_201_CREATED)
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -191,8 +182,7 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             notes=request.data.get("notes") or "",
             created_by=request.user,
         )
-        return Response(PettyCashCountSerializer(count).data,
-                        status=status.HTTP_201_CREATED)
+        return Response(PettyCashCountSerializer(count).data, status=status.HTTP_201_CREATED)
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -205,8 +195,7 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         company = self.get_company()
         to_employee = _get_employee(company, request.data.get("to_employee"))
         if to_employee is None:
-            return Response({"detail": "الأمين الجديد غير موجود."},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "الأمين الجديد غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         record = handover_fund(
             fund,
             to_employee=to_employee,
@@ -215,8 +204,7 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             notes=request.data.get("notes") or "",
             created_by=request.user,
         )
-        return Response(PettyCashCustodianHandoverSerializer(record).data,
-                        status=status.HTTP_201_CREATED)
+        return Response(PettyCashCustodianHandoverSerializer(record).data, status=status.HTTP_201_CREATED)
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -229,24 +217,21 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         company = self.get_company()
         treasury_account = None
         if request.data.get("treasury_account"):
-            treasury_account = _get_treasury(
-                company, request.data.get("treasury_account"))
+            treasury_account = _get_treasury(company, request.data.get("treasury_account"))
             if treasury_account is None:
-                return Response({"detail": "حساب الخزينة غير موجود."},
-                                status=status.HTTP_400_BAD_REQUEST)
-        fund = close_fund(fund, treasury_account=treasury_account,
-                          created_by=request.user)
+                return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        fund = close_fund(fund, treasury_account=treasury_account, created_by=request.user)
         return Response(self.get_serializer(fund).data)
 
 
 class PettyCashExpenseViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
-    queryset = PettyCashExpense.objects.select_related(
-        "fund", "expense_account", "company")
+    queryset = PettyCashExpense.objects.select_related("fund", "expense_account", "company")
     serializer_class = PettyCashExpenseSerializer
     filter_backends = [SearchFilter]
     search_fields = ["description", "receipt_ref", "fund__name", "fund__code"]
     permission_map = {
-        "list": READ, "retrieve": READ,
+        "list": READ,
+        "retrieve": READ,
         "reverse": ("petty_cash", "reverse"),
     }
 
@@ -268,11 +253,11 @@ class PettyCashExpenseViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet)
 
 
 class PettyCashSettlementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
-    queryset = PettyCashSettlement.objects.select_related(
-        "fund", "treasury_account", "company")
+    queryset = PettyCashSettlement.objects.select_related("fund", "treasury_account", "company")
     serializer_class = PettyCashSettlementSerializer
     permission_map = {
-        "list": READ, "retrieve": READ,
+        "list": READ,
+        "retrieve": READ,
         "reverse": ("petty_cash", "reverse"),
     }
 
@@ -306,10 +291,8 @@ class PettyCashCountViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         return filter_by_date_range(qs, self.request, "count_date")
 
 
-class PettyCashCustodianHandoverViewSet(CompanyScopedMixin,
-                                        viewsets.ReadOnlyModelViewSet):
-    queryset = PettyCashCustodianHandover.objects.select_related(
-        "fund", "from_employee", "to_employee", "company")
+class PettyCashCustodianHandoverViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = PettyCashCustodianHandover.objects.select_related("fund", "from_employee", "to_employee", "company")
     serializer_class = PettyCashCustodianHandoverSerializer
     permission_map = {"list": READ, "retrieve": READ}
 

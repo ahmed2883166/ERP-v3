@@ -1,4 +1,5 @@
 """اختبارات بحث قوائم الشركاء (?search= على الاسم/الهاتف/الرقم الضريبي)."""
+
 from django.test import TestCase
 from rest_framework.test import APIClient
 
@@ -7,7 +8,8 @@ from core.models import User
 from core.services import create_company_with_setup
 from modules.services import activate_core_modules
 from partners.services import (
-    create_customer_with_opening, create_supplier_with_opening,
+    create_customer_with_opening,
+    create_supplier_with_opening,
 )
 from permissions.services import assign_role, seed_default_roles
 
@@ -19,8 +21,11 @@ def make_company():
     roles = seed_default_roles(company)
     branch = company.branches.filter(is_main=True).first()
     user = User.objects.create_user(
-        username="admin", password="x", role=User.Role.ADMIN,
-        company=company, branch=branch,
+        username="admin",
+        password="x",
+        role=User.Role.ADMIN,
+        company=company,
+        branch=branch,
     )
     assign_role(user, roles["admin"], company, branch)
     return company, branch, user
@@ -33,17 +38,21 @@ class PartnersSearchTests(TestCase):
         self.client.force_authenticate(user=self.user)
         self.qs = f"?company={self.company.pk}"
         self.cust_a = create_customer_with_opening(
-            company=self.company, name="أحمد محمد", phone="01011111111",
-            tax_number="TAX-100", opening_balance=0)
+            company=self.company, name="أحمد محمد", phone="01011111111", tax_number="TAX-100", opening_balance=0
+        )
         self.cust_b = create_customer_with_opening(
-            company=self.company, name="سارة علي", phone="01022222222",
-            tax_number="TAX-200", opening_balance=0)
+            company=self.company, name="سارة علي", phone="01022222222", tax_number="TAX-200", opening_balance=0
+        )
         self.sup_a = create_supplier_with_opening(
-            company=self.company, name="شركة النور للتوريدات",
-            phone="01133333333", tax_number="TAX-300", opening_balance=0)
+            company=self.company,
+            name="شركة النور للتوريدات",
+            phone="01133333333",
+            tax_number="TAX-300",
+            opening_balance=0,
+        )
         self.sup_b = create_supplier_with_opening(
-            company=self.company, name="مؤسسة الفجر", phone="01144444444",
-            tax_number="TAX-400", opening_balance=0)
+            company=self.company, name="مؤسسة الفجر", phone="01144444444", tax_number="TAX-400", opening_balance=0
+        )
 
     def _list(self, path):
         resp = self.client.get(path)

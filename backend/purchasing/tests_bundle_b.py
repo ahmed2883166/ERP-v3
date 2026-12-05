@@ -1,6 +1,7 @@
 """اختبارات الحزمة (ب): RFQ + مقارنة الأسعار + الترسية، وتخصيص دفعات الموردين،
 واستلام التشغيلة/السيريال مع فاتورة الشراء.
 """
+
 import datetime
 from decimal import Decimal
 
@@ -10,13 +11,17 @@ from rest_framework.test import APIClient
 from accounting.services import get_account
 from partners.models import Supplier
 from purchasing.models import (
-    PurchaseInvoice, PurchaseOrder, SupplierQuote, SupplierRFQ,
+    PurchaseOrder,
+    SupplierQuote,
+    SupplierRFQ,
 )
 from purchasing.services import (
-    award_rfq, create_supplier_payment, rfq_comparison,
+    award_rfq,
+    create_supplier_payment,
+    rfq_comparison,
 )
 from purchasing.tests import make_company
-from retail.models import Product, ProductBatch, ProductSerial, Stock
+from retail.models import Product, ProductBatch, ProductSerial
 from treasury.models import TreasuryAccount
 
 
@@ -27,13 +32,19 @@ class RfqTests(TestCase):
         self.client.force_authenticate(user=self.user)
         self.today = str(datetime.date.today())
         self.product = Product.objects.create(
-            company=self.company, name="صنف أ", sku="A1",
-            purchase_price=Decimal("50"), sale_price=Decimal("100"),
+            company=self.company,
+            name="صنف أ",
+            sku="A1",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
         self.product2 = Product.objects.create(
-            company=self.company, name="صنف ب", sku="B1",
-            purchase_price=Decimal("30"), sale_price=Decimal("60"),
+            company=self.company,
+            name="صنف ب",
+            sku="B1",
+            purchase_price=Decimal("30"),
+            sale_price=Decimal("60"),
             tax_rate=Decimal("0"),
         )
         self.s1 = Supplier.objects.create(company=self.company, name="مورد 1")
@@ -42,36 +53,23 @@ class RfqTests(TestCase):
 
     def _rfq_with_quotes(self):
         rfq = SupplierRFQ.objects.create(
-            company=self.company, branch=self.branch,
-            number="RFQ-1", title="طلب اختبار",
-            rfq_date=datetime.date.today())
+            company=self.company, branch=self.branch, number="RFQ-1", title="طلب اختبار", rfq_date=datetime.date.today()
+        )
         from purchasing.models import SupplierQuoteLine, SupplierRFQLine
-        l1 = SupplierRFQLine.objects.create(
-            rfq=rfq, product=self.product, quantity=Decimal("10"))
-        l2 = SupplierRFQLine.objects.create(
-            rfq=rfq, product=self.product2, quantity=Decimal("5"))
+
+        l1 = SupplierRFQLine.objects.create(rfq=rfq, product=self.product, quantity=Decimal("10"))
+        l2 = SupplierRFQLine.objects.create(rfq=rfq, product=self.product2, quantity=Decimal("5"))
         # مورد 1: أرخص إجماليًا لكن أبطأ
-        q1 = SupplierQuote.objects.create(
-            rfq=rfq, supplier=self.s1,
-            status=SupplierQuote.Status.SENT, delivery_days=10)
-        SupplierQuoteLine.objects.create(
-            quote=q1, rfq_line=l1, unit_price=Decimal("40"))
-        SupplierQuoteLine.objects.create(
-            quote=q1, rfq_line=l2, unit_price=Decimal("25"))
+        q1 = SupplierQuote.objects.create(rfq=rfq, supplier=self.s1, status=SupplierQuote.Status.SENT, delivery_days=10)
+        SupplierQuoteLine.objects.create(quote=q1, rfq_line=l1, unit_price=Decimal("40"))
+        SupplierQuoteLine.objects.create(quote=q1, rfq_line=l2, unit_price=Decimal("25"))
         # مورد 2: أغلى
-        q2 = SupplierQuote.objects.create(
-            rfq=rfq, supplier=self.s2,
-            status=SupplierQuote.Status.SENT, delivery_days=3)
-        SupplierQuoteLine.objects.create(
-            quote=q2, rfq_line=l1, unit_price=Decimal("45"))
-        SupplierQuoteLine.objects.create(
-            quote=q2, rfq_line=l2, unit_price=Decimal("28"))
+        q2 = SupplierQuote.objects.create(rfq=rfq, supplier=self.s2, status=SupplierQuote.Status.SENT, delivery_days=3)
+        SupplierQuoteLine.objects.create(quote=q2, rfq_line=l1, unit_price=Decimal("45"))
+        SupplierQuoteLine.objects.create(quote=q2, rfq_line=l2, unit_price=Decimal("28"))
         # مورد 3: مسودة — يُستبعد من المقارنة
-        q3 = SupplierQuote.objects.create(
-            rfq=rfq, supplier=self.s3,
-            status=SupplierQuote.Status.DRAFT, delivery_days=1)
-        SupplierQuoteLine.objects.create(
-            quote=q3, rfq_line=l1, unit_price=Decimal("1"))
+        q3 = SupplierQuote.objects.create(rfq=rfq, supplier=self.s3, status=SupplierQuote.Status.DRAFT, delivery_days=1)
+        SupplierQuoteLine.objects.create(quote=q3, rfq_line=l1, unit_price=Decimal("1"))
         # العروض وصلت: الطلب بحالة QUOTED ليقبل الترسية
         rfq.status = SupplierRFQ.Status.QUOTED
         rfq.save(update_fields=["status"])
@@ -82,8 +80,7 @@ class RfqTests(TestCase):
         comp = rfq_comparison(rfq)
         self.assertEqual(comp["best_overall"]["quote_id"], q1.pk)
         # إجمالي مورد 1: 10×40 + 5×25 = 525؛ مورد 2: 450+140 = 590
-        self.assertEqual(
-            Decimal(str(comp["best_overall"]["total"])), Decimal("525"))
+        self.assertEqual(Decimal(str(comp["best_overall"]["total"])), Decimal("525"))
         # المسودة مستبعدة: كل بند له عرضان فقط
         self.assertEqual(len(comp["lines"][0]["offers"]), 2)
         # أفضل سعر للبند الأول هو مورد 1 (40 < 45)
@@ -108,9 +105,7 @@ class RfqTests(TestCase):
 
     def test_award_via_api(self):
         rfq, q1, q2, q3 = self._rfq_with_quotes()
-        resp = self.client.post(
-            f"/api/purchasing/rfqs/{rfq.pk}/award/", {"quote": q1.pk},
-            format="json")
+        resp = self.client.post(f"/api/purchasing/rfqs/{rfq.pk}/award/", {"quote": q1.pk}, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(resp.data["supplier"], self.s1.pk)
 
@@ -121,31 +116,33 @@ class SupplierAllocationTests(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.today = str(datetime.date.today())
-        self.supplier = Supplier.objects.create(
-            company=self.company, name="مورد اختبار")
+        self.supplier = Supplier.objects.create(company=self.company, name="مورد اختبار")
         self.cash = TreasuryAccount.objects.create(
-            company=self.company, name="الصندوق",
+            company=self.company,
+            name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
             account=get_account(self.company, "1000"),
             current_balance=Decimal("10000"),
         )
         self.product = Product.objects.create(
-            company=self.company, name="صنف أ", sku="A1",
-            purchase_price=Decimal("50"), sale_price=Decimal("100"),
+            company=self.company,
+            name="صنف أ",
+            sku="A1",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
 
     def _post_purchase_invoice(self, qty="2"):
         body = {
-            "branch": self.branch.pk, "supplier": self.supplier.pk,
+            "branch": self.branch.pk,
+            "supplier": self.supplier.pk,
             "invoice_date": self.today,
-            "lines": [{"product": self.product.pk, "quantity": qty,
-                       "unit_cost": "50", "tax_rate": "0"}],
+            "lines": [{"product": self.product.pk, "quantity": qty, "unit_cost": "50", "tax_rate": "0"}],
         }
         resp = self.client.post("/api/purchasing/invoices/", body, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
-        resp = self.client.post(
-            f"/api/purchasing/invoices/{resp.data['id']}/post/")
+        resp = self.client.post(f"/api/purchasing/invoices/{resp.data['id']}/post/")
         self.assertEqual(resp.status_code, 200, resp.content)
         return resp.data
 
@@ -153,8 +150,10 @@ class SupplierAllocationTests(TestCase):
         inv1 = self._post_purchase_invoice(qty="2")  # 100
         inv2 = self._post_purchase_invoice(qty="4")  # 200
         payment = create_supplier_payment(
-            company=self.company, branch=self.branch,
-            supplier=self.supplier, treasury_account=self.cash,
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            treasury_account=self.cash,
             payment_date=datetime.date.today(),
             amount=Decimal("250"),
             allocations=[
@@ -173,13 +172,16 @@ class SupplierAllocationTests(TestCase):
         inv1 = self._post_purchase_invoice(qty="2")  # 100
         with self.assertRaises(ValueError):
             create_supplier_payment(
-                company=self.company, branch=self.branch,
-                supplier=self.supplier, treasury_account=self.cash,
+                company=self.company,
+                branch=self.branch,
+                supplier=self.supplier,
+                treasury_account=self.cash,
                 payment_date=datetime.date.today(),
                 amount=Decimal("150"),
                 allocations=[
                     {"invoice": inv1["id"], "amount": Decimal("150")},
-                ])
+                ],
+            )
 
 
 class PurchaseTrackingTests(TestCase):
@@ -188,67 +190,96 @@ class PurchaseTrackingTests(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.today = str(datetime.date.today())
-        self.supplier = Supplier.objects.create(
-            company=self.company, name="مورد اختبار")
+        self.supplier = Supplier.objects.create(company=self.company, name="مورد اختبار")
         self.batch_product = Product.objects.create(
-            company=self.company, name="صنف تشغيلة", sku="B1",
-            purchase_price=Decimal("50"), sale_price=Decimal("100"),
+            company=self.company,
+            name="صنف تشغيلة",
+            sku="B1",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
             tracking_mode=Product.TrackingMode.BATCH,
         )
         self.serial_product = Product.objects.create(
-            company=self.company, name="صنف سيريال", sku="S1",
-            purchase_price=Decimal("50"), sale_price=Decimal("100"),
+            company=self.company,
+            name="صنف سيريال",
+            sku="S1",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
             tracking_mode=Product.TrackingMode.SERIAL,
         )
 
     def _post_invoice(self, lines):
         body = {
-            "branch": self.branch.pk, "supplier": self.supplier.pk,
-            "invoice_date": self.today, "lines": lines,
+            "branch": self.branch.pk,
+            "supplier": self.supplier.pk,
+            "invoice_date": self.today,
+            "lines": lines,
         }
         resp = self.client.post("/api/purchasing/invoices/", body, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
-        resp = self.client.post(
-            f"/api/purchasing/invoices/{resp.data['id']}/post/")
+        resp = self.client.post(f"/api/purchasing/invoices/{resp.data['id']}/post/")
         return resp
 
     def test_batch_receipt_creates_batch(self):
-        resp = self._post_invoice([{
-            "product": self.batch_product.pk, "quantity": "5",
-            "unit_cost": "50", "tax_rate": "0",
-            "batch_number": "B-100",
-            "expiry_date": str(datetime.date.today() + datetime.timedelta(days=180)),
-        }])
+        resp = self._post_invoice(
+            [
+                {
+                    "product": self.batch_product.pk,
+                    "quantity": "5",
+                    "unit_cost": "50",
+                    "tax_rate": "0",
+                    "batch_number": "B-100",
+                    "expiry_date": str(datetime.date.today() + datetime.timedelta(days=180)),
+                }
+            ]
+        )
         self.assertEqual(resp.status_code, 200, resp.content)
         batch = ProductBatch.objects.get(batch_number="B-100")
         self.assertEqual(batch.quantity, Decimal("5"))
         self.assertEqual(batch.product_id, self.batch_product.pk)
 
     def test_batch_receipt_without_number_refused(self):
-        resp = self._post_invoice([{
-            "product": self.batch_product.pk, "quantity": "5",
-            "unit_cost": "50", "tax_rate": "0",
-        }])
+        resp = self._post_invoice(
+            [
+                {
+                    "product": self.batch_product.pk,
+                    "quantity": "5",
+                    "unit_cost": "50",
+                    "tax_rate": "0",
+                }
+            ]
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_serial_receipt_creates_serials(self):
-        resp = self._post_invoice([{
-            "product": self.serial_product.pk, "quantity": "2",
-            "unit_cost": "50", "tax_rate": "0",
-            "serial_numbers": ["SN-1", "SN-2"],
-        }])
+        resp = self._post_invoice(
+            [
+                {
+                    "product": self.serial_product.pk,
+                    "quantity": "2",
+                    "unit_cost": "50",
+                    "tax_rate": "0",
+                    "serial_numbers": ["SN-1", "SN-2"],
+                }
+            ]
+        )
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(
-            ProductSerial.objects.filter(
-                product=self.serial_product,
-                status=ProductSerial.Status.AVAILABLE).count(), 2)
+            ProductSerial.objects.filter(product=self.serial_product, status=ProductSerial.Status.AVAILABLE).count(), 2
+        )
 
     def test_serial_count_must_equal_quantity(self):
-        resp = self._post_invoice([{
-            "product": self.serial_product.pk, "quantity": "2",
-            "unit_cost": "50", "tax_rate": "0",
-            "serial_numbers": ["SN-1"],
-        }])
+        resp = self._post_invoice(
+            [
+                {
+                    "product": self.serial_product.pk,
+                    "quantity": "2",
+                    "unit_cost": "50",
+                    "tax_rate": "0",
+                    "serial_numbers": ["SN-1"],
+                }
+            ]
+        )
         self.assertEqual(resp.status_code, 400, resp.content)

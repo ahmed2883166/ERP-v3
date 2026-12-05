@@ -11,6 +11,7 @@
   حالة ORDERED/RESULT_READY/CANCELLED.
 فواتير الزيارات والتحصيلات والمطالبات خارج النطاق عمدًا.
 """
+
 from medical.tests import MedicalBase
 
 
@@ -39,11 +40,8 @@ class AppointmentSearchTests(MedicalBase):
     def setUp(self):
         super().setUp()
         self.appt1 = self._make_appointment(when="2026-12-05T10:00:00Z")
-        self.appt2 = self._make_appointment(
-            doctor_id=self.doctor2.pk, when="2026-12-20T11:00:00Z")
-        self.client.post(
-            f"/api/medical/appointments/{self.appt2['id']}/cancel/",
-            {}, format="json")
+        self.appt2 = self._make_appointment(doctor_id=self.doctor2.pk, when="2026-12-20T11:00:00Z")
+        self.client.post(f"/api/medical/appointments/{self.appt2['id']}/cancel/", {}, format="json")
 
     def _list(self, query=""):
         return self.client.get(f"/api/medical/appointments/{query}")
@@ -88,9 +86,7 @@ class VisitSearchTests(MedicalBase):
         self.visit1 = self._make_visit()
         self.visit2 = self._make_visit()
         # إلغاء الثانية → CANCELLED (الزيارة المفتوحة فقط تُلغى).
-        resp = self.client.post(
-            f"/api/medical/visits/{self.visit2['id']}/cancel/",
-            {}, format="json")
+        resp = self.client.post(f"/api/medical/visits/{self.visit2['id']}/cancel/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
 
     def _list(self, query=""):
@@ -161,10 +157,8 @@ class PrescriptionAndLabSearchTests(MedicalBase):
         self.assertEqual(resp.data, [])
 
     def test_prescription_line_search_by_medicine_name(self):
-        resp = self.client.get(
-            "/api/medical/prescription-lines/?search=باراسيتامول")
+        resp = self.client.get("/api/medical/prescription-lines/?search=باراسيتامول")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(len(resp.data), 1)
-        resp = self.client.get(
-            "/api/medical/prescription-lines/?search=غيرموجود")
+        resp = self.client.get("/api/medical/prescription-lines/?search=غيرموجود")
         self.assertEqual(resp.data, [])

@@ -21,13 +21,24 @@ class CustomerSerializer(serializers.ModelSerializer):
     class Meta:
         model = Customer
         fields = [
-            "id", "company", "name", "phone", "email", "address",
-            "tax_number", "credit_limit", "opening_balance", "is_active",
-            "discount_percent", "discount_fixed", "payment_term",
-            "outstanding", "credit_status", "created_at",
+            "id",
+            "company",
+            "name",
+            "phone",
+            "email",
+            "address",
+            "tax_number",
+            "credit_limit",
+            "opening_balance",
+            "is_active",
+            "discount_percent",
+            "discount_fixed",
+            "payment_term",
+            "outstanding",
+            "credit_status",
+            "created_at",
         ]
-        read_only_fields = ["company", "created_at", "outstanding",
-                            "credit_status"]
+        read_only_fields = ["company", "created_at", "outstanding", "credit_status"]
 
     def get_outstanding(self, obj):
         from retail.services import customer_outstanding
@@ -53,8 +64,16 @@ class SupplierSerializer(serializers.ModelSerializer):
     class Meta:
         model = Supplier
         fields = [
-            "id", "company", "name", "phone", "email", "address",
-            "tax_number", "opening_balance", "payment_term", "is_active",
+            "id",
+            "company",
+            "name",
+            "phone",
+            "email",
+            "address",
+            "tax_number",
+            "opening_balance",
+            "payment_term",
+            "is_active",
             "created_at",
         ]
         read_only_fields = ["company", "created_at"]

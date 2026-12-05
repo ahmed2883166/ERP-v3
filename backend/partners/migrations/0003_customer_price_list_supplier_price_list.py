@@ -5,21 +5,34 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('partners', '0002_customer_discount_fixed_customer_discount_percent_and_more'),
-        ('price_lists', '0001_initial'),
+        ("partners", "0002_customer_discount_fixed_customer_discount_percent_and_more"),
+        ("price_lists", "0001_initial"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='customer',
-            name='price_list',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='customers', to='price_lists.pricelist', verbose_name='قائمة أسعار البيع'),
+            model_name="customer",
+            name="price_list",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.SET_NULL,
+                related_name="customers",
+                to="price_lists.pricelist",
+                verbose_name="قائمة أسعار البيع",
+            ),
         ),
         migrations.AddField(
-            model_name='supplier',
-            name='price_list',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='suppliers', to='price_lists.pricelist', verbose_name='قائمة أسعار الشراء'),
+            model_name="supplier",
+            name="price_list",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.SET_NULL,
+                related_name="suppliers",
+                to="price_lists.pricelist",
+                verbose_name="قائمة أسعار الشراء",
+            ),
         ),
     ]

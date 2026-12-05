@@ -5,16 +5,22 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('assets', '0001_initial'),
-        ('purchasing', '0001_initial'),
+        ("assets", "0001_initial"),
+        ("purchasing", "0001_initial"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='purchaseinvoice',
-            name='asset',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='purchase_invoices', to='assets.asset', verbose_name='الأصل الثابت'),
+            model_name="purchaseinvoice",
+            name="asset",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="purchase_invoices",
+                to="assets.asset",
+                verbose_name="الأصل الثابت",
+            ),
         ),
     ]

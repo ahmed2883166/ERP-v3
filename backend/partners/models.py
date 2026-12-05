@@ -7,6 +7,7 @@
 - حد الائتمان: حقل موجود منذ البداية، والفحص عند ترحيل البيع الآجل
   في retail/services.py::post_sales_invoice.
 """
+
 from decimal import Decimal
 
 from django.db import models
@@ -16,7 +17,9 @@ class PaymentTerm(models.Model):
     """شرط سداد: عدد أيام الاستحقاق بعد تاريخ الفاتورة."""
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="payment_terms",
     )
     name = models.CharField("الاسم", max_length=64)
@@ -44,7 +47,9 @@ class Customer(models.Model):
     """عميل."""
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="customers",
     )
     name = models.CharField("الاسم", max_length=255)
@@ -52,28 +57,31 @@ class Customer(models.Model):
     email = models.EmailField("البريد الإلكتروني", blank=True)
     address = models.TextField("العنوان", blank=True)
     tax_number = models.CharField("الرقم الضريبي", max_length=64, blank=True)
-    credit_limit = models.DecimalField(
-        "حد الائتمان", max_digits=15, decimal_places=2, default=Decimal("0")
-    )
+    credit_limit = models.DecimalField("حد الائتمان", max_digits=15, decimal_places=2, default=Decimal("0"))
     opening_balance = models.DecimalField(
         "الرصيد الافتتاحي (مدين)", max_digits=15, decimal_places=2, default=Decimal("0")
     )
     # خصم العميل — يُطبَّق تلقائيًا على فواتيره الجديدة: النسبة أولًا،
     # وإن كانت صفرًا يُستخدم المبلغ الثابت. صفر/صفر = بلا خصم.
-    discount_percent = models.DecimalField(
-        "خصم العميل %", max_digits=5, decimal_places=2, default=Decimal("0")
-    )
+    discount_percent = models.DecimalField("خصم العميل %", max_digits=5, decimal_places=2, default=Decimal("0"))
     discount_fixed = models.DecimalField(
-        "خصم العميل (مبلغ ثابت)", max_digits=15, decimal_places=2,
-        default=Decimal("0")
+        "خصم العميل (مبلغ ثابت)", max_digits=15, decimal_places=2, default=Decimal("0")
     )
     payment_term = models.ForeignKey(
-        PaymentTerm, on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="شرط السداد", related_name="customers",
+        PaymentTerm,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="شرط السداد",
+        related_name="customers",
     )
     price_list = models.ForeignKey(
-        "price_lists.PriceList", on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="قائمة أسعار البيع", related_name="customers",
+        "price_lists.PriceList",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="قائمة أسعار البيع",
+        related_name="customers",
     )
     is_active = models.BooleanField("نشط", default=True)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
@@ -84,8 +92,7 @@ class Customer(models.Model):
         ordering = ["name"]
         constraints = [
             models.CheckConstraint(
-                condition=models.Q(discount_percent__gte=0)
-                & models.Q(discount_percent__lte=100),
+                condition=models.Q(discount_percent__gte=0) & models.Q(discount_percent__lte=100),
                 name="ck_customer_discount_percent_range",
             ),
             models.CheckConstraint(
@@ -102,7 +109,9 @@ class Supplier(models.Model):
     """مورّد."""
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="suppliers",
     )
     name = models.CharField("الاسم", max_length=255)
@@ -114,12 +123,20 @@ class Supplier(models.Model):
         "الرصيد الافتتاحي (دائن)", max_digits=15, decimal_places=2, default=Decimal("0")
     )
     payment_term = models.ForeignKey(
-        PaymentTerm, on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="شرط السداد", related_name="suppliers",
+        PaymentTerm,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="شرط السداد",
+        related_name="suppliers",
     )
     price_list = models.ForeignKey(
-        "price_lists.PriceList", on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="قائمة أسعار الشراء", related_name="suppliers",
+        "price_lists.PriceList",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="قائمة أسعار الشراء",
+        related_name="suppliers",
     )
     is_active = models.BooleanField("نشط", default=True)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)

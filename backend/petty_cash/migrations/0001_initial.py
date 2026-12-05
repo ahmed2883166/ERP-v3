@@ -7,157 +7,448 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
-        ('accounting', '0004_journalentry_currency_journalentry_exchange_rate_and_more'),
-        ('core', '0008_company_count_counter_company_delivery_counter_and_more'),
-        ('hr', '0003_employee_is_gosi_new_law_alter_employee_bank_account_and_more'),
-        ('treasury', '0002_treasuryaccount_currency'),
+        ("accounting", "0004_journalentry_currency_journalentry_exchange_rate_and_more"),
+        ("core", "0008_company_count_counter_company_delivery_counter_and_more"),
+        ("hr", "0003_employee_is_gosi_new_law_alter_employee_bank_account_and_more"),
+        ("treasury", "0002_treasuryaccount_currency"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='PettyCashFund',
+            name="PettyCashFund",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('name', models.CharField(max_length=255, verbose_name='اسم الصندوق')),
-                ('code', models.CharField(max_length=30, verbose_name='كود الصندوق')),
-                ('approved_amount', models.DecimalField(decimal_places=2, max_digits=15, verbose_name='المبلغ المعتمد')),
-                ('initial_funding_amount', models.DecimalField(decimal_places=2, max_digits=15, verbose_name='التمويل الأولي')),
-                ('status', models.CharField(choices=[('ACTIVE', 'نشط'), ('CLOSED', 'مغلق')], default='ACTIVE', max_length=12, verbose_name='الحالة')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='petty_cash_funds', to='core.company', verbose_name='الشركة')),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to=settings.AUTH_USER_MODEL, verbose_name='أنشأه')),
-                ('custodian', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='petty_cash_funds', to='hr.employee', verbose_name='أمين الصندوق')),
-                ('funding_journal', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='petty_cash_fundings', to='accounting.journalentry', verbose_name='قيد التمويل')),
-                ('funding_transaction', models.OneToOneField(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='petty_cash_funding', to='treasury.treasurytransaction', verbose_name='حركة التمويل')),
-                ('funding_treasury_account', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='petty_cash_funds', to='treasury.treasuryaccount', verbose_name='حساب التمويل (الخزينة)')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("name", models.CharField(max_length=255, verbose_name="اسم الصندوق")),
+                ("code", models.CharField(max_length=30, verbose_name="كود الصندوق")),
+                (
+                    "approved_amount",
+                    models.DecimalField(decimal_places=2, max_digits=15, verbose_name="المبلغ المعتمد"),
+                ),
+                (
+                    "initial_funding_amount",
+                    models.DecimalField(decimal_places=2, max_digits=15, verbose_name="التمويل الأولي"),
+                ),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[("ACTIVE", "نشط"), ("CLOSED", "مغلق")],
+                        default="ACTIVE",
+                        max_length=12,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="petty_cash_funds",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        to=settings.AUTH_USER_MODEL,
+                        verbose_name="أنشأه",
+                    ),
+                ),
+                (
+                    "custodian",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="petty_cash_funds",
+                        to="hr.employee",
+                        verbose_name="أمين الصندوق",
+                    ),
+                ),
+                (
+                    "funding_journal",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="petty_cash_fundings",
+                        to="accounting.journalentry",
+                        verbose_name="قيد التمويل",
+                    ),
+                ),
+                (
+                    "funding_transaction",
+                    models.OneToOneField(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="petty_cash_funding",
+                        to="treasury.treasurytransaction",
+                        verbose_name="حركة التمويل",
+                    ),
+                ),
+                (
+                    "funding_treasury_account",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="petty_cash_funds",
+                        to="treasury.treasuryaccount",
+                        verbose_name="حساب التمويل (الخزينة)",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'صندوق نثريات',
-                'verbose_name_plural': 'صناديق النثريات',
-                'ordering': ['-created_at', '-id'],
+                "verbose_name": "صندوق نثريات",
+                "verbose_name_plural": "صناديق النثريات",
+                "ordering": ["-created_at", "-id"],
             },
         ),
         migrations.CreateModel(
-            name='PettyCashExpense',
+            name="PettyCashExpense",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('expense_date', models.DateField(verbose_name='تاريخ المصروف')),
-                ('description', models.CharField(max_length=500, verbose_name='البيان')),
-                ('amount', models.DecimalField(decimal_places=2, max_digits=15, verbose_name='المبلغ')),
-                ('receipt_ref', models.CharField(max_length=255, verbose_name='مرجع الإيصال / البيان')),
-                ('status', models.CharField(choices=[('POSTED', 'مرحّل'), ('REVERSED', 'معكوس')], default='POSTED', max_length=12, verbose_name='الحالة')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='petty_cash_expenses', to='core.company', verbose_name='الشركة')),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to=settings.AUTH_USER_MODEL, verbose_name='أنشأه')),
-                ('expense_account', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='petty_cash_expenses', to='accounting.chartofaccount', verbose_name='حساب المصروف')),
-                ('journal', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='petty_cash_expenses', to='accounting.journalentry', verbose_name='القيد')),
-                ('fund', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='expenses', to='petty_cash.pettycashfund', verbose_name='الصندوق')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("expense_date", models.DateField(verbose_name="تاريخ المصروف")),
+                ("description", models.CharField(max_length=500, verbose_name="البيان")),
+                ("amount", models.DecimalField(decimal_places=2, max_digits=15, verbose_name="المبلغ")),
+                ("receipt_ref", models.CharField(max_length=255, verbose_name="مرجع الإيصال / البيان")),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[("POSTED", "مرحّل"), ("REVERSED", "معكوس")],
+                        default="POSTED",
+                        max_length=12,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="petty_cash_expenses",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        to=settings.AUTH_USER_MODEL,
+                        verbose_name="أنشأه",
+                    ),
+                ),
+                (
+                    "expense_account",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="petty_cash_expenses",
+                        to="accounting.chartofaccount",
+                        verbose_name="حساب المصروف",
+                    ),
+                ),
+                (
+                    "journal",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="petty_cash_expenses",
+                        to="accounting.journalentry",
+                        verbose_name="القيد",
+                    ),
+                ),
+                (
+                    "fund",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="expenses",
+                        to="petty_cash.pettycashfund",
+                        verbose_name="الصندوق",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'مصروف صندوق نثريات',
-                'verbose_name_plural': 'مصروفات صناديق النثريات',
-                'ordering': ['-expense_date', '-id'],
+                "verbose_name": "مصروف صندوق نثريات",
+                "verbose_name_plural": "مصروفات صناديق النثريات",
+                "ordering": ["-expense_date", "-id"],
             },
         ),
         migrations.CreateModel(
-            name='PettyCashCustodianHandover',
+            name="PettyCashCustodianHandover",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('handover_date', models.DateField(verbose_name='تاريخ التسليم')),
-                ('counted_amount', models.DecimalField(decimal_places=2, max_digits=15, verbose_name='النقد المعدود عند التسليم')),
-                ('expected_amount', models.DecimalField(decimal_places=2, max_digits=15, verbose_name='الرصيد المتوقع')),
-                ('difference', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='الفرق (المعدود − المتوقع)')),
-                ('notes', models.TextField(blank=True, verbose_name='ملاحظات')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='petty_cash_handovers', to='core.company', verbose_name='الشركة')),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to=settings.AUTH_USER_MODEL, verbose_name='أنشأه')),
-                ('from_employee', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='petty_cash_handovers_from', to='hr.employee', verbose_name='الأمين السابق')),
-                ('to_employee', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='petty_cash_handovers_to', to='hr.employee', verbose_name='الأمين الجديد')),
-                ('fund', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='handovers', to='petty_cash.pettycashfund', verbose_name='الصندوق')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("handover_date", models.DateField(verbose_name="تاريخ التسليم")),
+                (
+                    "counted_amount",
+                    models.DecimalField(decimal_places=2, max_digits=15, verbose_name="النقد المعدود عند التسليم"),
+                ),
+                (
+                    "expected_amount",
+                    models.DecimalField(decimal_places=2, max_digits=15, verbose_name="الرصيد المتوقع"),
+                ),
+                (
+                    "difference",
+                    models.DecimalField(
+                        decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="الفرق (المعدود − المتوقع)"
+                    ),
+                ),
+                ("notes", models.TextField(blank=True, verbose_name="ملاحظات")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="petty_cash_handovers",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        to=settings.AUTH_USER_MODEL,
+                        verbose_name="أنشأه",
+                    ),
+                ),
+                (
+                    "from_employee",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="petty_cash_handovers_from",
+                        to="hr.employee",
+                        verbose_name="الأمين السابق",
+                    ),
+                ),
+                (
+                    "to_employee",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="petty_cash_handovers_to",
+                        to="hr.employee",
+                        verbose_name="الأمين الجديد",
+                    ),
+                ),
+                (
+                    "fund",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="handovers",
+                        to="petty_cash.pettycashfund",
+                        verbose_name="الصندوق",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'تسليم أمين صندوق نثريات',
-                'verbose_name_plural': 'تسليم أمناء صناديق النثريات',
-                'ordering': ['-handover_date', '-id'],
+                "verbose_name": "تسليم أمين صندوق نثريات",
+                "verbose_name_plural": "تسليم أمناء صناديق النثريات",
+                "ordering": ["-handover_date", "-id"],
             },
         ),
         migrations.CreateModel(
-            name='PettyCashCount',
+            name="PettyCashCount",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('count_date', models.DateField(verbose_name='تاريخ الجرد')),
-                ('counted_amount', models.DecimalField(decimal_places=2, max_digits=15, verbose_name='المبلغ المعدود')),
-                ('expected_amount', models.DecimalField(decimal_places=2, max_digits=15, verbose_name='الرصيد المتوقع')),
-                ('difference', models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='الفرق (المعدود − المتوقع)')),
-                ('notes', models.TextField(blank=True, verbose_name='ملاحظات')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('adjustment_journal', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='petty_cash_counts', to='accounting.journalentry', verbose_name='قيد تسوية الفرق')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='petty_cash_counts', to='core.company', verbose_name='الشركة')),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to=settings.AUTH_USER_MODEL, verbose_name='أنشأه')),
-                ('fund', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='counts', to='petty_cash.pettycashfund', verbose_name='الصندوق')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("count_date", models.DateField(verbose_name="تاريخ الجرد")),
+                ("counted_amount", models.DecimalField(decimal_places=2, max_digits=15, verbose_name="المبلغ المعدود")),
+                (
+                    "expected_amount",
+                    models.DecimalField(decimal_places=2, max_digits=15, verbose_name="الرصيد المتوقع"),
+                ),
+                (
+                    "difference",
+                    models.DecimalField(
+                        decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="الفرق (المعدود − المتوقع)"
+                    ),
+                ),
+                ("notes", models.TextField(blank=True, verbose_name="ملاحظات")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "adjustment_journal",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="petty_cash_counts",
+                        to="accounting.journalentry",
+                        verbose_name="قيد تسوية الفرق",
+                    ),
+                ),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="petty_cash_counts",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        to=settings.AUTH_USER_MODEL,
+                        verbose_name="أنشأه",
+                    ),
+                ),
+                (
+                    "fund",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="counts",
+                        to="petty_cash.pettycashfund",
+                        verbose_name="الصندوق",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'جرد صندوق نثريات',
-                'verbose_name_plural': 'جرد صناديق النثريات',
-                'ordering': ['-count_date', '-id'],
+                "verbose_name": "جرد صندوق نثريات",
+                "verbose_name_plural": "جرد صناديق النثريات",
+                "ordering": ["-count_date", "-id"],
             },
         ),
         migrations.CreateModel(
-            name='PettyCashSettlement',
+            name="PettyCashSettlement",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('settlement_date', models.DateField(verbose_name='تاريخ التسوية')),
-                ('replenishment_amount', models.DecimalField(decimal_places=2, max_digits=15, verbose_name='مبلغ إعادة التعبئة')),
-                ('status', models.CharField(choices=[('POSTED', 'مرحّلة'), ('REVERSED', 'معكوسة')], default='POSTED', max_length=12, verbose_name='الحالة')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='petty_cash_settlements', to='core.company', verbose_name='الشركة')),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to=settings.AUTH_USER_MODEL, verbose_name='أنشأه')),
-                ('fund', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='settlements', to='petty_cash.pettycashfund', verbose_name='الصندوق')),
-                ('reversal_transaction', models.OneToOneField(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='petty_cash_settlement_reversal', to='treasury.treasurytransaction', verbose_name='حركة العكس')),
-                ('transaction', models.OneToOneField(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='petty_cash_settlement', to='treasury.treasurytransaction', verbose_name='حركة إعادة التعبئة')),
-                ('treasury_account', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='petty_cash_settlements', to='treasury.treasuryaccount', verbose_name='حساب الخزينة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("settlement_date", models.DateField(verbose_name="تاريخ التسوية")),
+                (
+                    "replenishment_amount",
+                    models.DecimalField(decimal_places=2, max_digits=15, verbose_name="مبلغ إعادة التعبئة"),
+                ),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[("POSTED", "مرحّلة"), ("REVERSED", "معكوسة")],
+                        default="POSTED",
+                        max_length=12,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="petty_cash_settlements",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        to=settings.AUTH_USER_MODEL,
+                        verbose_name="أنشأه",
+                    ),
+                ),
+                (
+                    "fund",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="settlements",
+                        to="petty_cash.pettycashfund",
+                        verbose_name="الصندوق",
+                    ),
+                ),
+                (
+                    "reversal_transaction",
+                    models.OneToOneField(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="petty_cash_settlement_reversal",
+                        to="treasury.treasurytransaction",
+                        verbose_name="حركة العكس",
+                    ),
+                ),
+                (
+                    "transaction",
+                    models.OneToOneField(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="petty_cash_settlement",
+                        to="treasury.treasurytransaction",
+                        verbose_name="حركة إعادة التعبئة",
+                    ),
+                ),
+                (
+                    "treasury_account",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="petty_cash_settlements",
+                        to="treasury.treasuryaccount",
+                        verbose_name="حساب الخزينة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'تسوية صندوق نثريات',
-                'verbose_name_plural': 'تسويات صناديق النثريات',
-                'ordering': ['-settlement_date', '-id'],
+                "verbose_name": "تسوية صندوق نثريات",
+                "verbose_name_plural": "تسويات صناديق النثريات",
+                "ordering": ["-settlement_date", "-id"],
             },
         ),
         migrations.AddConstraint(
-            model_name='pettycashfund',
-            constraint=models.UniqueConstraint(fields=('company', 'code'), name='uq_petty_cash_fund_code'),
+            model_name="pettycashfund",
+            constraint=models.UniqueConstraint(fields=("company", "code"), name="uq_petty_cash_fund_code"),
         ),
         migrations.AddConstraint(
-            model_name='pettycashfund',
-            constraint=models.CheckConstraint(condition=models.Q(('approved_amount__gt', 0)), name='ck_petty_cash_approved_positive'),
+            model_name="pettycashfund",
+            constraint=models.CheckConstraint(
+                condition=models.Q(("approved_amount__gt", 0)), name="ck_petty_cash_approved_positive"
+            ),
         ),
         migrations.AddConstraint(
-            model_name='pettycashfund',
-            constraint=models.CheckConstraint(condition=models.Q(('initial_funding_amount__gt', 0)), name='ck_petty_cash_funding_positive'),
+            model_name="pettycashfund",
+            constraint=models.CheckConstraint(
+                condition=models.Q(("initial_funding_amount__gt", 0)), name="ck_petty_cash_funding_positive"
+            ),
         ),
         migrations.AddConstraint(
-            model_name='pettycashfund',
-            constraint=models.CheckConstraint(condition=models.Q(('initial_funding_amount__lte', models.F('approved_amount'))), name='ck_petty_cash_funding_within_approved'),
+            model_name="pettycashfund",
+            constraint=models.CheckConstraint(
+                condition=models.Q(("initial_funding_amount__lte", models.F("approved_amount"))),
+                name="ck_petty_cash_funding_within_approved",
+            ),
         ),
         migrations.AddConstraint(
-            model_name='pettycashexpense',
-            constraint=models.CheckConstraint(condition=models.Q(('amount__gt', 0)), name='ck_petty_cash_expense_positive'),
+            model_name="pettycashexpense",
+            constraint=models.CheckConstraint(
+                condition=models.Q(("amount__gt", 0)), name="ck_petty_cash_expense_positive"
+            ),
         ),
         migrations.AddConstraint(
-            model_name='pettycashcustodianhandover',
-            constraint=models.CheckConstraint(condition=models.Q(('counted_amount__gte', 0)), name='ck_petty_cash_handover_nonnegative'),
+            model_name="pettycashcustodianhandover",
+            constraint=models.CheckConstraint(
+                condition=models.Q(("counted_amount__gte", 0)), name="ck_petty_cash_handover_nonnegative"
+            ),
         ),
         migrations.AddConstraint(
-            model_name='pettycashcount',
-            constraint=models.CheckConstraint(condition=models.Q(('counted_amount__gte', 0)), name='ck_petty_cash_count_nonnegative'),
+            model_name="pettycashcount",
+            constraint=models.CheckConstraint(
+                condition=models.Q(("counted_amount__gte", 0)), name="ck_petty_cash_count_nonnegative"
+            ),
         ),
         migrations.AddConstraint(
-            model_name='pettycashsettlement',
-            constraint=models.CheckConstraint(condition=models.Q(('replenishment_amount__gt', 0)), name='ck_petty_cash_settlement_positive'),
+            model_name="pettycashsettlement",
+            constraint=models.CheckConstraint(
+                condition=models.Q(("replenishment_amount__gt", 0)), name="ck_petty_cash_settlement_positive"
+            ),
         ),
     ]

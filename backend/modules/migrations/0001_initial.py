@@ -5,63 +5,88 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
-        ('core', '0001_initial'),
+        ("core", "0001_initial"),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='ActivityType',
+            name="ActivityType",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('code', models.CharField(max_length=32, unique=True, verbose_name='الكود')),
-                ('name_ar', models.CharField(max_length=64, verbose_name='الاسم بالعربية')),
-                ('name_en', models.CharField(blank=True, max_length=64, verbose_name='الاسم بالإنجليزية')),
-                ('description_ar', models.TextField(blank=True, verbose_name='الوصف')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("code", models.CharField(max_length=32, unique=True, verbose_name="الكود")),
+                ("name_ar", models.CharField(max_length=64, verbose_name="الاسم بالعربية")),
+                ("name_en", models.CharField(blank=True, max_length=64, verbose_name="الاسم بالإنجليزية")),
+                ("description_ar", models.TextField(blank=True, verbose_name="الوصف")),
             ],
             options={
-                'verbose_name': 'نوع نشاط',
-                'verbose_name_plural': 'أنواع الأنشطة',
-                'ordering': ['code'],
+                "verbose_name": "نوع نشاط",
+                "verbose_name_plural": "أنواع الأنشطة",
+                "ordering": ["code"],
             },
         ),
         migrations.CreateModel(
-            name='Module',
+            name="Module",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('code', models.CharField(max_length=32, unique=True, verbose_name='الكود')),
-                ('name_ar', models.CharField(max_length=64, verbose_name='الاسم بالعربية')),
-                ('name_en', models.CharField(blank=True, max_length=64, verbose_name='الاسم بالإنجليزية')),
-                ('version', models.CharField(default='1.0.0', max_length=16, verbose_name='الإصدار')),
-                ('description_ar', models.TextField(blank=True, verbose_name='الوصف')),
-                ('is_core', models.BooleanField(default=False, verbose_name='موديول نواة (لا يمكن إيقافه)')),
-                ('dependencies', models.JSONField(blank=True, default=list, verbose_name='يعتمد على')),
-                ('menus', models.JSONField(blank=True, default=list, verbose_name='القوائم')),
-                ('is_available', models.BooleanField(default=True, verbose_name='متاح')),
-                ('activity', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='modules', to='modules.activitytype', verbose_name='النشاط')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("code", models.CharField(max_length=32, unique=True, verbose_name="الكود")),
+                ("name_ar", models.CharField(max_length=64, verbose_name="الاسم بالعربية")),
+                ("name_en", models.CharField(blank=True, max_length=64, verbose_name="الاسم بالإنجليزية")),
+                ("version", models.CharField(default="1.0.0", max_length=16, verbose_name="الإصدار")),
+                ("description_ar", models.TextField(blank=True, verbose_name="الوصف")),
+                ("is_core", models.BooleanField(default=False, verbose_name="موديول نواة (لا يمكن إيقافه)")),
+                ("dependencies", models.JSONField(blank=True, default=list, verbose_name="يعتمد على")),
+                ("menus", models.JSONField(blank=True, default=list, verbose_name="القوائم")),
+                ("is_available", models.BooleanField(default=True, verbose_name="متاح")),
+                (
+                    "activity",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        related_name="modules",
+                        to="modules.activitytype",
+                        verbose_name="النشاط",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'موديول',
-                'verbose_name_plural': 'الموديولات',
-                'ordering': ['is_core', 'code'],
+                "verbose_name": "موديول",
+                "verbose_name_plural": "الموديولات",
+                "ordering": ["is_core", "code"],
             },
         ),
         migrations.CreateModel(
-            name='CompanyModule',
+            name="CompanyModule",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('is_active', models.BooleanField(default=True, verbose_name='مفعّل')),
-                ('activated_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ التفعيل')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='module_activations', to='core.company', verbose_name='الشركة')),
-                ('module', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='company_activations', to='modules.module', verbose_name='الموديول')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("is_active", models.BooleanField(default=True, verbose_name="مفعّل")),
+                ("activated_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ التفعيل")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="module_activations",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "module",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="company_activations",
+                        to="modules.module",
+                        verbose_name="الموديول",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'تفعيل موديول',
-                'verbose_name_plural': 'تفعيلات الموديولات',
-                'unique_together': {('company', 'module')},
+                "verbose_name": "تفعيل موديول",
+                "verbose_name_plural": "تفعيلات الموديولات",
+                "unique_together": {("company", "module")},
             },
         ),
     ]

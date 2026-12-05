@@ -1,4 +1,5 @@
 """اختبارات القطاع الطبي: مواعيد وزيارات وروشتات وفحوصات وفواتير وتأمين."""
+
 import datetime
 from decimal import Decimal
 
@@ -26,8 +27,11 @@ def make_company():
     roles = seed_default_roles(company)
     branch = company.branches.filter(is_main=True).first()
     user = User.objects.create_user(
-        username="admin", password="admin123",
-        role=User.Role.ADMIN, company=company, branch=branch,
+        username="admin",
+        password="admin123",
+        role=User.Role.ADMIN,
+        company=company,
+        branch=branch,
     )
     assign_role(user, roles["admin"], company, branch)
     return company, branch, user, roles
@@ -47,49 +51,69 @@ class MedicalBase(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.cash = TreasuryAccount.objects.create(
-            company=self.company, name="الصندوق",
+            company=self.company,
+            name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
             account=get_account(self.company, "1000"),
             current_balance=Decimal("100000"),
         )
         self.bank = TreasuryAccount.objects.create(
-            company=self.company, name="البنك",
+            company=self.company,
+            name="البنك",
             kind=TreasuryAccount.Kind.BANK,
             account=get_account(self.company, "1010"),
             current_balance=Decimal("50000"),
         )
         self.doctor = Employee.objects.create(
-            company=self.company, code="DOC-1", full_name_ar="د. أحمد علي",
-            branch=self.branch, hire_date=datetime.date.today(),
+            company=self.company,
+            code="DOC-1",
+            full_name_ar="د. أحمد علي",
+            branch=self.branch,
+            hire_date=datetime.date.today(),
         )
         self.doctor2 = Employee.objects.create(
-            company=self.company, code="DOC-2", full_name_ar="د. سارة حسن",
-            branch=self.branch, hire_date=datetime.date.today(),
+            company=self.company,
+            code="DOC-2",
+            full_name_ar="د. سارة حسن",
+            branch=self.branch,
+            hire_date=datetime.date.today(),
         )
         self.today = str(datetime.date.today())
         self.patient = self._make_patient()
 
     def _make_patient(self, coverage="70", insurance="شركة التأمين الأهلية"):
-        resp = self.client.post("/api/medical/patients/", {
-            "name": "محمد أحمد", "phone": "01000000001",
-            "date_of_birth": "1990-05-10", "national_id": "29005101234567",
-            "blood_type": "O+", "chronic_conditions": "ضغط",
-            "allergies": "بنسلين",
-            "insurance_company": insurance, "insurance_policy_number": "POL-1",
-            "insurance_coverage_pct": coverage,
-            "emergency_contact_name": "أحمد محمد",
-            "emergency_contact_phone": "01000000002",
-        }, format="json")
+        resp = self.client.post(
+            "/api/medical/patients/",
+            {
+                "name": "محمد أحمد",
+                "phone": "01000000001",
+                "date_of_birth": "1990-05-10",
+                "national_id": "29005101234567",
+                "blood_type": "O+",
+                "chronic_conditions": "ضغط",
+                "allergies": "بنسلين",
+                "insurance_company": insurance,
+                "insurance_policy_number": "POL-1",
+                "insurance_coverage_pct": coverage,
+                "emergency_contact_name": "أحمد محمد",
+                "emergency_contact_phone": "01000000002",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
 
-    def _make_appointment(self, patient_id=None, doctor_id=None,
-                          when="2026-12-05T10:00:00Z", duration="30"):
-        resp = self.client.post("/api/medical/appointments/", {
-            "patient": patient_id or self.patient["id"],
-            "doctor": doctor_id or self.doctor.pk,
-            "appointment_date": when, "duration_minutes": duration,
-        }, format="json")
+    def _make_appointment(self, patient_id=None, doctor_id=None, when="2026-12-05T10:00:00Z", duration="30"):
+        resp = self.client.post(
+            "/api/medical/appointments/",
+            {
+                "patient": patient_id or self.patient["id"],
+                "doctor": doctor_id or self.doctor.pk,
+                "appointment_date": when,
+                "duration_minutes": duration,
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
 
@@ -99,8 +123,11 @@ class MedicalBase(TestCase):
             "patient": patient_id or self.patient["id"],
             "doctor": self.doctor.pk,
             "visit_date": self.today,
-            "diagnosis_code": "J06.9", "diagnosis": "نزلة برد حادة",
-            "temperature": "38.5", "pulse": 88, "blood_pressure": "120/80",
+            "diagnosis_code": "J06.9",
+            "diagnosis": "نزلة برد حادة",
+            "temperature": "38.5",
+            "pulse": 88,
+            "blood_pressure": "120/80",
             "weight_kg": "75.50",
         }
         if appointment_id:
@@ -111,38 +138,58 @@ class MedicalBase(TestCase):
 
     def _make_product(self, sku="MED-1", sale="100", cost="50"):
         product = Product.objects.create(
-            company=self.company, name="باراسيتامول 500",
-            sku=sku, purchase_price=Decimal(cost), sale_price=Decimal(sale),
+            company=self.company,
+            name="باراسيتامول 500",
+            sku=sku,
+            purchase_price=Decimal(cost),
+            sale_price=Decimal(sale),
         )
         receive_stock(
-            company=self.company, branch=self.branch, product=product,
-            quantity=Decimal("10"), unit_cost=Decimal(cost),
-            source_type="test", source_id=f"{sku}-recv",
+            company=self.company,
+            branch=self.branch,
+            product=product,
+            quantity=Decimal("10"),
+            unit_cost=Decimal(cost),
+            source_type="test",
+            source_id=f"{sku}-recv",
         )
         return product
 
     def _make_lab(self, visit_id, price="150", name="تحليل دم شامل"):
-        resp = self.client.post("/api/medical/lab-orders/", {
-            "visit": visit_id, "kind": "LAB", "test_name": name,
-            "price": price,
-        }, format="json")
+        resp = self.client.post(
+            "/api/medical/lab-orders/",
+            {
+                "visit": visit_id,
+                "kind": "LAB",
+                "test_name": name,
+                "price": price,
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
 
     def _make_prescription(self, visit_id, product, qty="2"):
-        resp = self.client.post("/api/medical/prescriptions/", {
-            "visit": visit_id,
-            "lines": [{
-                "product": product.pk, "dosage": "قرص كل 8 ساعات",
-                "duration": "5 أيام", "quantity": qty,
-            }],
-        }, format="json")
+        resp = self.client.post(
+            "/api/medical/prescriptions/",
+            {
+                "visit": visit_id,
+                "lines": [
+                    {
+                        "product": product.pk,
+                        "dosage": "قرص كل 8 ساعات",
+                        "duration": "5 أيام",
+                        "quantity": qty,
+                    }
+                ],
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
 
     def _dispense(self, rx_id):
-        resp = self.client.post(
-            f"/api/medical/prescriptions/{rx_id}/dispense/", {}, format="json")
+        resp = self.client.post(f"/api/medical/prescriptions/{rx_id}/dispense/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         return resp.data
 
@@ -150,13 +197,13 @@ class MedicalBase(TestCase):
         resp = self.client.post(
             f"/api/medical/visits/{visit_id}/create_invoice/",
             {"examination_fee": fee, "invoice_date": self.today},
-            format="json")
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
 
     def _post_invoice(self, invoice_id):
-        resp = self.client.post(
-            f"/api/medical/visit-invoices/{invoice_id}/post/", {}, format="json")
+        resp = self.client.post(f"/api/medical/visit-invoices/{invoice_id}/post/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         return resp.data
 
@@ -179,9 +226,14 @@ class PatientTests(MedicalBase):
         self.assertEqual(self.patient["emergency_contact_phone"], "01000000002")
 
     def test_coverage_over_100_refused(self):
-        resp = self.client.post("/api/medical/patients/", {
-            "name": "مريض آخر", "insurance_coverage_pct": "150",
-        }, format="json")
+        resp = self.client.post(
+            "/api/medical/patients/",
+            {
+                "name": "مريض آخر",
+                "insurance_coverage_pct": "150",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_patient_with_visits_cannot_be_deleted(self):
@@ -193,57 +245,73 @@ class PatientTests(MedicalBase):
 class AppointmentTests(MedicalBase):
     def test_double_booking_same_doctor_refused(self):
         self._make_appointment(when="2026-12-05T10:00:00Z")
-        resp = self.client.post("/api/medical/appointments/", {
-            "patient": self.patient["id"], "doctor": self.doctor.pk,
-            "appointment_date": "2026-12-05T10:15:00Z",
-            "duration_minutes": "30",
-        }, format="json")
+        resp = self.client.post(
+            "/api/medical/appointments/",
+            {
+                "patient": self.patient["id"],
+                "doctor": self.doctor.pk,
+                "appointment_date": "2026-12-05T10:15:00Z",
+                "duration_minutes": "30",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_adjacent_slot_allowed(self):
         self._make_appointment(when="2026-12-05T10:00:00Z")
-        resp = self.client.post("/api/medical/appointments/", {
-            "patient": self.patient["id"], "doctor": self.doctor.pk,
-            "appointment_date": "2026-12-05T10:30:00Z",
-            "duration_minutes": "30",
-        }, format="json")
+        resp = self.client.post(
+            "/api/medical/appointments/",
+            {
+                "patient": self.patient["id"],
+                "doctor": self.doctor.pk,
+                "appointment_date": "2026-12-05T10:30:00Z",
+                "duration_minutes": "30",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
 
     def test_same_slot_different_doctor_allowed(self):
         self._make_appointment(when="2026-12-05T10:00:00Z")
-        resp = self.client.post("/api/medical/appointments/", {
-            "patient": self.patient["id"], "doctor": self.doctor2.pk,
-            "appointment_date": "2026-12-05T10:00:00Z",
-            "duration_minutes": "30",
-        }, format="json")
+        resp = self.client.post(
+            "/api/medical/appointments/",
+            {
+                "patient": self.patient["id"],
+                "doctor": self.doctor2.pk,
+                "appointment_date": "2026-12-05T10:00:00Z",
+                "duration_minutes": "30",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
 
     def test_cancelled_appointment_frees_slot(self):
         appt = self._make_appointment(when="2026-12-05T10:00:00Z")
-        resp = self.client.post(
-            f"/api/medical/appointments/{appt['id']}/cancel/", {}, format="json")
+        resp = self.client.post(f"/api/medical/appointments/{appt['id']}/cancel/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
-        resp = self.client.post("/api/medical/appointments/", {
-            "patient": self.patient["id"], "doctor": self.doctor.pk,
-            "appointment_date": "2026-12-05T10:00:00Z",
-            "duration_minutes": "30",
-        }, format="json")
+        resp = self.client.post(
+            "/api/medical/appointments/",
+            {
+                "patient": self.patient["id"],
+                "doctor": self.doctor.pk,
+                "appointment_date": "2026-12-05T10:00:00Z",
+                "duration_minutes": "30",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
 
     def test_confirm_then_no_show_flow(self):
         appt = self._make_appointment()
-        resp = self.client.post(
-            f"/api/medical/appointments/{appt['id']}/confirm/", {}, format="json")
+        resp = self.client.post(f"/api/medical/appointments/{appt['id']}/confirm/", {}, format="json")
         self.assertEqual(resp.data["status"], "CONFIRMED")
-        resp = self.client.post(
-            f"/api/medical/appointments/{appt['id']}/no_show/", {}, format="json")
+        resp = self.client.post(f"/api/medical/appointments/{appt['id']}/no_show/", {}, format="json")
         self.assertEqual(resp.data["status"], "NO_SHOW")
 
     def test_cancel_completed_appointment_refused(self):
         appt = self._make_appointment()
         self._make_visit(appointment_id=appt["id"])
-        resp = self.client.post(
-            f"/api/medical/appointments/{appt['id']}/cancel/", {}, format="json")
+        resp = self.client.post(f"/api/medical/appointments/{appt['id']}/cancel/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
 
 
@@ -253,18 +321,23 @@ class VisitTests(MedicalBase):
         visit = self._make_visit(appointment_id=appt["id"])
         self.assertEqual(visit["number"], "VST-00001")
         self.assertEqual(visit["status"], "OPEN")
-        appt_now = self.client.get(
-            f"/api/medical/appointments/{appt['id']}/").data
+        appt_now = self.client.get(f"/api/medical/appointments/{appt['id']}/").data
         self.assertEqual(appt_now["status"], "COMPLETED")
 
     def test_one_visit_per_appointment(self):
         appt = self._make_appointment()
         self._make_visit(appointment_id=appt["id"])
-        resp = self.client.post("/api/medical/visits/", {
-            "branch": self.branch.pk, "patient": self.patient["id"],
-            "doctor": self.doctor.pk, "appointment": appt["id"],
-            "visit_date": self.today,
-        }, format="json")
+        resp = self.client.post(
+            "/api/medical/visits/",
+            {
+                "branch": self.branch.pk,
+                "patient": self.patient["id"],
+                "doctor": self.doctor.pk,
+                "appointment": appt["id"],
+                "visit_date": self.today,
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_walk_in_visit_without_appointment(self):
@@ -275,11 +348,17 @@ class VisitTests(MedicalBase):
     def test_visit_from_other_patient_appointment_refused(self):
         other = self._make_patient()
         appt = self._make_appointment(patient_id=other["id"])
-        resp = self.client.post("/api/medical/visits/", {
-            "branch": self.branch.pk, "patient": self.patient["id"],
-            "doctor": self.doctor.pk, "appointment": appt["id"],
-            "visit_date": self.today,
-        }, format="json")
+        resp = self.client.post(
+            "/api/medical/visits/",
+            {
+                "branch": self.branch.pk,
+                "patient": self.patient["id"],
+                "doctor": self.doctor.pk,
+                "appointment": appt["id"],
+                "visit_date": self.today,
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
 
 
@@ -308,8 +387,7 @@ class PrescriptionTests(MedicalBase):
         visit = self._make_visit()
         product = self._make_product()
         rx = self._make_prescription(visit["id"], product, qty="20")
-        resp = self.client.post(
-            f"/api/medical/prescriptions/{rx['id']}/dispense/", {}, format="json")
+        resp = self.client.post(f"/api/medical/prescriptions/{rx['id']}/dispense/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
         stock = Stock.objects.get(branch=self.branch, product=product)
         self.assertEqual(stock.quantity, Decimal("10"))
@@ -318,27 +396,32 @@ class PrescriptionTests(MedicalBase):
 
     def test_external_only_prescription_needs_no_stock(self):
         visit = self._make_visit()
-        resp = self.client.post("/api/medical/prescriptions/", {
-            "visit": visit["id"],
-            "lines": [{
-                "medicine_name": "دواء نادر غير مخزّن",
-                "dosage": "قرص يوميًا", "duration": "10 أيام",
-                "quantity": "1",
-            }],
-        }, format="json")
+        resp = self.client.post(
+            "/api/medical/prescriptions/",
+            {
+                "visit": visit["id"],
+                "lines": [
+                    {
+                        "medicine_name": "دواء نادر غير مخزّن",
+                        "dosage": "قرص يوميًا",
+                        "duration": "10 أيام",
+                        "quantity": "1",
+                    }
+                ],
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         dispensed = self._dispense(resp.data["id"])
         self.assertEqual(dispensed["status"], "PARTIAL")
-        self.assertFalse(
-            JournalEntry.objects.filter(source_type="prescription_dispense").exists())
+        self.assertFalse(JournalEntry.objects.filter(source_type="prescription_dispense").exists())
 
     def test_dispense_twice_refused(self):
         visit = self._make_visit()
         product = self._make_product()
         rx = self._make_prescription(visit["id"], product)
         self._dispense(rx["id"])
-        resp = self.client.post(
-            f"/api/medical/prescriptions/{rx['id']}/dispense/", {}, format="json")
+        resp = self.client.post(f"/api/medical/prescriptions/{rx['id']}/dispense/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
 
 
@@ -348,25 +431,23 @@ class LabOrderTests(MedicalBase):
         order = self._make_lab(visit["id"])
         resp = self.client.post(
             f"/api/medical/lab-orders/{order['id']}/record_result/",
-            {"result_text": "الهيموجلوبين 13.5 — طبيعي",
-             "attachment_ref": "/files/lab-1.pdf"},
-            format="json")
+            {"result_text": "الهيموجلوبين 13.5 — طبيعي", "attachment_ref": "/files/lab-1.pdf"},
+            format="json",
+        )
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "RESULT_READY")
 
     def test_cancel_ordered_lab_ok(self):
         visit = self._make_visit()
         order = self._make_lab(visit["id"])
-        resp = self.client.post(
-            f"/api/medical/lab-orders/{order['id']}/cancel/", {}, format="json")
+        resp = self.client.post(f"/api/medical/lab-orders/{order['id']}/cancel/", {}, format="json")
         self.assertEqual(resp.data["status"], "CANCELLED")
 
     def test_cancel_billed_lab_refused(self):
         visit, posted, _ = self._full_visit()
         orders = self.client.get("/api/medical/lab-orders/").data
         order = [o for o in orders if o["visit"] == visit["id"]][0]
-        resp = self.client.post(
-            f"/api/medical/lab-orders/{order['id']}/cancel/", {}, format="json")
+        resp = self.client.post(f"/api/medical/lab-orders/{order['id']}/cancel/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
 
 
@@ -396,7 +477,8 @@ class VisitInvoiceTests(MedicalBase):
         resp = self.client.post(
             f"/api/medical/visits/{visit['id']}/create_invoice/",
             {"examination_fee": "200", "invoice_date": self.today},
-            format="json")
+            format="json",
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_invoice_without_insurance_is_all_patient(self):
@@ -413,9 +495,7 @@ class VisitInvoiceTests(MedicalBase):
 
     def test_reverse_invoice_before_claim_or_payment(self):
         visit, posted, _ = self._full_visit()
-        resp = self.client.post(
-            f"/api/medical/visit-invoices/{posted['id']}/reverse/", {},
-            format="json")
+        resp = self.client.post(f"/api/medical/visit-invoices/{posted['id']}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "REVERSED")
         visit_now = self.client.get(f"/api/medical/visits/{visit['id']}/").data
@@ -425,30 +505,29 @@ class VisitInvoiceTests(MedicalBase):
         _, posted, _ = self._full_visit()
         resp = self.client.post(
             f"/api/medical/visit-invoices/{posted['id']}/collect/",
-            {"branch": self.branch.pk, "treasury_account": self.cash.pk,
-             "kind": "PATIENT", "payment_date": self.today, "amount": "100"},
-            format="json")
+            {
+                "branch": self.branch.pk,
+                "treasury_account": self.cash.pk,
+                "kind": "PATIENT",
+                "payment_date": self.today,
+                "amount": "100",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
-        resp = self.client.post(
-            f"/api/medical/visit-invoices/{posted['id']}/reverse/", {},
-            format="json")
+        resp = self.client.post(f"/api/medical/visit-invoices/{posted['id']}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_reverse_refused_after_claim_submitted(self):
         _, posted, _ = self._full_visit()
-        resp = self.client.post(
-            f"/api/medical/visit-invoices/{posted['id']}/submit_claim/", {},
-            format="json")
+        resp = self.client.post(f"/api/medical/visit-invoices/{posted['id']}/submit_claim/", {}, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
-        resp = self.client.post(
-            f"/api/medical/visit-invoices/{posted['id']}/reverse/", {},
-            format="json")
+        resp = self.client.post(f"/api/medical/visit-invoices/{posted['id']}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_cancel_billed_visit_refused(self):
         visit, posted, _ = self._full_visit()
-        resp = self.client.post(
-            f"/api/medical/visits/{visit['id']}/cancel/", {}, format="json")
+        resp = self.client.post(f"/api/medical/visits/{visit['id']}/cancel/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
 
 
@@ -457,25 +536,35 @@ class PaymentTests(MedicalBase):
         _, posted, _ = self._full_visit()
         resp = self.client.post(
             f"/api/medical/visit-invoices/{posted['id']}/collect/",
-            {"branch": self.branch.pk, "treasury_account": self.cash.pk,
-             "kind": "PATIENT", "payment_date": self.today, "amount": "200"},
-            format="json")
+            {
+                "branch": self.branch.pk,
+                "treasury_account": self.cash.pk,
+                "kind": "PATIENT",
+                "payment_date": self.today,
+                "amount": "200",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_patient_collect_and_reverse(self):
         _, posted, _ = self._full_visit()
         resp = self.client.post(
             f"/api/medical/visit-invoices/{posted['id']}/collect/",
-            {"branch": self.branch.pk, "treasury_account": self.cash.pk,
-             "kind": "PATIENT", "payment_date": self.today, "amount": "165"},
-            format="json")
+            {
+                "branch": self.branch.pk,
+                "treasury_account": self.cash.pk,
+                "kind": "PATIENT",
+                "payment_date": self.today,
+                "amount": "165",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         self.cash.refresh_from_db()
         self.assertEqual(self.cash.current_balance, Decimal("100165"))
         payment_id = resp.data["id"]
-        resp = self.client.post(
-            f"/api/medical/visit-payments/{payment_id}/reverse/", {},
-            format="json")
+        resp = self.client.post(f"/api/medical/visit-payments/{payment_id}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.cash.refresh_from_db()
         self.assertEqual(self.cash.current_balance, Decimal("100000"))
@@ -484,17 +573,21 @@ class PaymentTests(MedicalBase):
         _, posted, _ = self._full_visit()
         resp = self.client.post(
             f"/api/medical/visit-invoices/{posted['id']}/collect/",
-            {"branch": self.branch.pk, "treasury_account": self.cash.pk,
-             "kind": "INSURANCE", "payment_date": self.today, "amount": "100"},
-            format="json")
+            {
+                "branch": self.branch.pk,
+                "treasury_account": self.cash.pk,
+                "kind": "INSURANCE",
+                "payment_date": self.today,
+                "amount": "100",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
 
 
 class InsuranceClaimTests(MedicalBase):
     def _submit(self, invoice_id):
-        resp = self.client.post(
-            f"/api/medical/visit-invoices/{invoice_id}/submit_claim/", {},
-            format="json")
+        resp = self.client.post(f"/api/medical/visit-invoices/{invoice_id}/submit_claim/", {}, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
 
@@ -503,9 +596,7 @@ class InsuranceClaimTests(MedicalBase):
         visit = self._make_visit(patient_id=patient["id"])
         invoice = self._make_invoice(visit["id"], fee="200")
         posted = self._post_invoice(invoice["id"])
-        resp = self.client.post(
-            f"/api/medical/visit-invoices/{posted['id']}/submit_claim/", {},
-            format="json")
+        resp = self.client.post(f"/api/medical/visit-invoices/{posted['id']}/submit_claim/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_full_approval_then_collect_insurance(self):
@@ -514,15 +605,21 @@ class InsuranceClaimTests(MedicalBase):
         self.assertEqual(claim["number"], "CLM-00001")
         self.assertEqual(claim["claimed_amount"], "385.00")
         resp = self.client.post(
-            f"/api/medical/insurance-claims/{claim['id']}/decide/",
-            {"decision": "APPROVED"}, format="json")
+            f"/api/medical/insurance-claims/{claim['id']}/decide/", {"decision": "APPROVED"}, format="json"
+        )
         self.assertEqual(resp.data["status"], "APPROVED")
         self.assertEqual(resp.data["approved_amount"], "385.00")
         resp = self.client.post(
             f"/api/medical/visit-invoices/{posted['id']}/collect/",
-            {"branch": self.branch.pk, "treasury_account": self.cash.pk,
-             "kind": "INSURANCE", "payment_date": self.today, "amount": "385"},
-            format="json")
+            {
+                "branch": self.branch.pk,
+                "treasury_account": self.cash.pk,
+                "kind": "INSURANCE",
+                "payment_date": self.today,
+                "amount": "385",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         self.cash.refresh_from_db()
         self.assertEqual(self.cash.current_balance, Decimal("100385"))
@@ -533,15 +630,16 @@ class InsuranceClaimTests(MedicalBase):
         resp = self.client.post(
             f"/api/medical/insurance-claims/{claim['id']}/decide/",
             {"decision": "REJECTED", "decision_notes": "خارج التغطية"},
-            format="json")
+            format="json",
+        )
         self.assertEqual(resp.data["status"], "REJECTED")
         self.assertEqual(resp.data["approved_amount"], "0.00")
-        invoice_now = self.client.get(
-            f"/api/medical/visit-invoices/{posted['id']}/").data
+        invoice_now = self.client.get(f"/api/medical/visit-invoices/{posted['id']}/").data
         self.assertEqual(invoice_now["patient_share"], "550.00")
         self.assertEqual(invoice_now["insurance_share"], "0.00")
         # قيد إعادة التصنيف على المطالبة نفسها
         from medical.models import InsuranceClaim
+
         claim_obj = InsuranceClaim.objects.get(pk=claim["id"])
         self.assertIsNotNone(claim_obj.journal_entry)
         lines = journal_lines(claim_obj.journal_entry)
@@ -550,9 +648,15 @@ class InsuranceClaimTests(MedicalBase):
         # المريض يستطيع الآن دفع المبلغ كاملًا
         resp = self.client.post(
             f"/api/medical/visit-invoices/{posted['id']}/collect/",
-            {"branch": self.branch.pk, "treasury_account": self.cash.pk,
-             "kind": "PATIENT", "payment_date": self.today, "amount": "550"},
-            format="json")
+            {
+                "branch": self.branch.pk,
+                "treasury_account": self.cash.pk,
+                "kind": "PATIENT",
+                "payment_date": self.today,
+                "amount": "550",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
 
     def test_partial_approval_splits_amounts(self):
@@ -561,25 +665,37 @@ class InsuranceClaimTests(MedicalBase):
         resp = self.client.post(
             f"/api/medical/insurance-claims/{claim['id']}/decide/",
             {"decision": "PARTIALLY_APPROVED", "approved_amount": "200"},
-            format="json")
+            format="json",
+        )
         self.assertEqual(resp.data["status"], "PARTIALLY_APPROVED")
-        invoice_now = self.client.get(
-            f"/api/medical/visit-invoices/{posted['id']}/").data
+        invoice_now = self.client.get(f"/api/medical/visit-invoices/{posted['id']}/").data
         # المرفوض 185 عاد على المريض: 165 + 185 = 350؛ التأمين 200.
         self.assertEqual(invoice_now["patient_share"], "350.00")
         self.assertEqual(invoice_now["insurance_share"], "200.00")
         # تحصيل التأمين مقيّد بالمعتمَد 200
         resp = self.client.post(
             f"/api/medical/visit-invoices/{posted['id']}/collect/",
-            {"branch": self.branch.pk, "treasury_account": self.cash.pk,
-             "kind": "INSURANCE", "payment_date": self.today, "amount": "201"},
-            format="json")
+            {
+                "branch": self.branch.pk,
+                "treasury_account": self.cash.pk,
+                "kind": "INSURANCE",
+                "payment_date": self.today,
+                "amount": "201",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 400, resp.content)
         resp = self.client.post(
             f"/api/medical/visit-invoices/{posted['id']}/collect/",
-            {"branch": self.branch.pk, "treasury_account": self.cash.pk,
-             "kind": "INSURANCE", "payment_date": self.today, "amount": "200"},
-            format="json")
+            {
+                "branch": self.branch.pk,
+                "treasury_account": self.cash.pk,
+                "kind": "INSURANCE",
+                "payment_date": self.today,
+                "amount": "200",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
 
     def test_claim_visible_on_visit(self):
@@ -595,29 +711,36 @@ class InsuranceClaimTests(MedicalBase):
 class PermissionTests(MedicalBase):
     def test_viewer_cannot_post_invoice(self):
         viewer = User.objects.create_user(
-            username="viewer", password="viewer123",
-            role=User.Role.VIEWER, company=self.company, branch=self.branch,
+            username="viewer",
+            password="viewer123",
+            role=User.Role.VIEWER,
+            company=self.company,
+            branch=self.branch,
         )
         assign_role(viewer, self.roles["viewer"], self.company, self.branch)
         visit = self._make_visit()
         invoice = self._make_invoice(visit["id"])
         self.client.force_authenticate(user=viewer)
-        resp = self.client.post(
-            f"/api/medical/visit-invoices/{invoice['id']}/post/", {},
-            format="json")
+        resp = self.client.post(f"/api/medical/visit-invoices/{invoice['id']}/post/", {}, format="json")
         self.assertEqual(resp.status_code, 403, resp.content)
-        resp = self.client.get(
-            f"/api/medical/visit-invoices/{invoice['id']}/")
+        resp = self.client.get(f"/api/medical/visit-invoices/{invoice['id']}/")
         self.assertEqual(resp.status_code, 200, resp.content)
 
     def test_viewer_cannot_create_patient(self):
         viewer = User.objects.create_user(
-            username="viewer2", password="viewer123",
-            role=User.Role.VIEWER, company=self.company, branch=self.branch,
+            username="viewer2",
+            password="viewer123",
+            role=User.Role.VIEWER,
+            company=self.company,
+            branch=self.branch,
         )
         assign_role(viewer, self.roles["viewer"], self.company, self.branch)
         self.client.force_authenticate(user=viewer)
-        resp = self.client.post("/api/medical/patients/", {
-            "name": "مريض جديد",
-        }, format="json")
+        resp = self.client.post(
+            "/api/medical/patients/",
+            {
+                "name": "مريض جديد",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 403, resp.content)

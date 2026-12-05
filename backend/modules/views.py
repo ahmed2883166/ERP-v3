@@ -3,6 +3,7 @@
 ملاحظة: لا نضع permission_classes هنا — تُطبَّق الافتراضيات
 (IsAuthenticated + ModulePermission)، والتفعيل يتطلب ("core","manage").
 """
+
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView

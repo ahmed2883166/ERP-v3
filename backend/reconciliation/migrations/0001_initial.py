@@ -6,74 +6,197 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
-        ('accounting', '0003_journalline_cost_center'),
-        ('core', '0007_fiscalyear_closing_entry'),
-        ('treasury', '0001_initial'),
+        ("accounting", "0003_journalline_cost_center"),
+        ("core", "0007_fiscalyear_closing_entry"),
+        ("treasury", "0001_initial"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='BankReconciliation',
+            name="BankReconciliation",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('year', models.PositiveIntegerField(verbose_name='السنة')),
-                ('month', models.PositiveSmallIntegerField(verbose_name='الشهر')),
-                ('statement_balance', models.DecimalField(decimal_places=2, max_digits=15, verbose_name='رصيد كشف البنك')),
-                ('status', models.CharField(choices=[('DRAFT', 'مسودة'), ('COMPLETED', 'مكتملة')], default='DRAFT', max_length=16, verbose_name='الحالة')),
-                ('book_balance', models.DecimalField(blank=True, decimal_places=2, max_digits=15, null=True, verbose_name='الرصيد الدفتري عند الإكمال')),
-                ('adjusted_balance', models.DecimalField(blank=True, decimal_places=2, max_digits=15, null=True, verbose_name='الرصيد المعدّل عند الإكمال')),
-                ('difference', models.DecimalField(blank=True, decimal_places=2, max_digits=15, null=True, verbose_name='الفرق عند الإكمال')),
-                ('completed_at', models.DateTimeField(blank=True, null=True, verbose_name='وقت الإكمال')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='bank_reconciliations', to='core.company', verbose_name='الشركة')),
-                ('completed_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='completed_reconciliations', to=settings.AUTH_USER_MODEL, verbose_name='أكملها')),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='created_reconciliations', to=settings.AUTH_USER_MODEL, verbose_name='أنشأها')),
-                ('treasury_account', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='reconciliations', to='treasury.treasuryaccount', verbose_name='حساب البنك')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("year", models.PositiveIntegerField(verbose_name="السنة")),
+                ("month", models.PositiveSmallIntegerField(verbose_name="الشهر")),
+                (
+                    "statement_balance",
+                    models.DecimalField(decimal_places=2, max_digits=15, verbose_name="رصيد كشف البنك"),
+                ),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[("DRAFT", "مسودة"), ("COMPLETED", "مكتملة")],
+                        default="DRAFT",
+                        max_length=16,
+                        verbose_name="الحالة",
+                    ),
+                ),
+                (
+                    "book_balance",
+                    models.DecimalField(
+                        blank=True,
+                        decimal_places=2,
+                        max_digits=15,
+                        null=True,
+                        verbose_name="الرصيد الدفتري عند الإكمال",
+                    ),
+                ),
+                (
+                    "adjusted_balance",
+                    models.DecimalField(
+                        blank=True, decimal_places=2, max_digits=15, null=True, verbose_name="الرصيد المعدّل عند الإكمال"
+                    ),
+                ),
+                (
+                    "difference",
+                    models.DecimalField(
+                        blank=True, decimal_places=2, max_digits=15, null=True, verbose_name="الفرق عند الإكمال"
+                    ),
+                ),
+                ("completed_at", models.DateTimeField(blank=True, null=True, verbose_name="وقت الإكمال")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="bank_reconciliations",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "completed_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        related_name="completed_reconciliations",
+                        to=settings.AUTH_USER_MODEL,
+                        verbose_name="أكملها",
+                    ),
+                ),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        related_name="created_reconciliations",
+                        to=settings.AUTH_USER_MODEL,
+                        verbose_name="أنشأها",
+                    ),
+                ),
+                (
+                    "treasury_account",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="reconciliations",
+                        to="treasury.treasuryaccount",
+                        verbose_name="حساب البنك",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'مطابقة بنك',
-                'verbose_name_plural': 'مطابقات البنك',
-                'ordering': ['-year', '-month', '-id'],
-                'unique_together': {('company', 'treasury_account', 'year', 'month')},
+                "verbose_name": "مطابقة بنك",
+                "verbose_name_plural": "مطابقات البنك",
+                "ordering": ["-year", "-month", "-id"],
+                "unique_together": {("company", "treasury_account", "year", "month")},
             },
         ),
         migrations.CreateModel(
-            name='CarriedOutstanding',
+            name="CarriedOutstanding",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('amount', models.DecimalField(decimal_places=2, max_digits=15, verbose_name='المبلغ (موقَّع: مدين − دائن على حساب البنك)')),
-                ('kind', models.CharField(choices=[('DEPOSIT_IN_TRANSIT', 'إيداع بالطريق'), ('OUTSTANDING_CHEQUE', 'شيك معلّق (سحب لم يصفَّ)')], max_length=24, verbose_name='النوع')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('journal_entry', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='carried_reconciliations', to='accounting.journalentry', verbose_name='القيد الدفتري')),
-                ('reconciliation', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='carried_items', to='reconciliation.bankreconciliation', verbose_name='المطابقة التي رحّلته')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                (
+                    "amount",
+                    models.DecimalField(
+                        decimal_places=2, max_digits=15, verbose_name="المبلغ (موقَّع: مدين − دائن على حساب البنك)"
+                    ),
+                ),
+                (
+                    "kind",
+                    models.CharField(
+                        choices=[
+                            ("DEPOSIT_IN_TRANSIT", "إيداع بالطريق"),
+                            ("OUTSTANDING_CHEQUE", "شيك معلّق (سحب لم يصفَّ)"),
+                        ],
+                        max_length=24,
+                        verbose_name="النوع",
+                    ),
+                ),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "journal_entry",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="carried_reconciliations",
+                        to="accounting.journalentry",
+                        verbose_name="القيد الدفتري",
+                    ),
+                ),
+                (
+                    "reconciliation",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="carried_items",
+                        to="reconciliation.bankreconciliation",
+                        verbose_name="المطابقة التي رحّلته",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'بند معلّق مرحّل',
-                'verbose_name_plural': 'بنود معلّقة مرحّلة',
-                'ordering': ['journal_entry__entry_date', 'id'],
+                "verbose_name": "بند معلّق مرحّل",
+                "verbose_name_plural": "بنود معلّقة مرحّلة",
+                "ordering": ["journal_entry__entry_date", "id"],
             },
         ),
         migrations.CreateModel(
-            name='StatementLine',
+            name="StatementLine",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('line_date', models.DateField(verbose_name='التاريخ')),
-                ('description', models.CharField(blank=True, max_length=500, verbose_name='البيان')),
-                ('amount', models.DecimalField(decimal_places=2, max_digits=15, verbose_name='المبلغ (موجب = إيداع، سالب = سحب)')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('matched_entry', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='statement_matches', to='accounting.journalentry', verbose_name='القيد الدفتري المطابَق')),
-                ('reconciliation', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='statement_lines', to='reconciliation.bankreconciliation', verbose_name='المطابقة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("line_date", models.DateField(verbose_name="التاريخ")),
+                ("description", models.CharField(blank=True, max_length=500, verbose_name="البيان")),
+                (
+                    "amount",
+                    models.DecimalField(
+                        decimal_places=2, max_digits=15, verbose_name="المبلغ (موجب = إيداع، سالب = سحب)"
+                    ),
+                ),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "matched_entry",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        related_name="statement_matches",
+                        to="accounting.journalentry",
+                        verbose_name="القيد الدفتري المطابَق",
+                    ),
+                ),
+                (
+                    "reconciliation",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="statement_lines",
+                        to="reconciliation.bankreconciliation",
+                        verbose_name="المطابقة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'بند كشف بنك',
-                'verbose_name_plural': 'بنود كشف البنك',
-                'ordering': ['line_date', 'id'],
-                'constraints': [models.UniqueConstraint(fields=('reconciliation', 'matched_entry'), name='recon_unique_match_per_entry')],
+                "verbose_name": "بند كشف بنك",
+                "verbose_name_plural": "بنود كشف البنك",
+                "ordering": ["line_date", "id"],
+                "constraints": [
+                    models.UniqueConstraint(
+                        fields=("reconciliation", "matched_entry"), name="recon_unique_match_per_entry"
+                    )
+                ],
             },
         ),
     ]

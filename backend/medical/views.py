@@ -2,6 +2,7 @@
 
 كل مستند مرحّل لا يُحذف — العكس فقط. أخطاء الخدمات تتحول إلى 400.
 """
+
 import functools
 
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -15,43 +16,68 @@ from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import CompanyScopedMixin
 
 from .models import (
-    Appointment, InsuranceClaim, LabOrder, Patient, Prescription,
-    PrescriptionLine, Visit, VisitInvoice, VisitPayment,
+    Appointment,
+    InsuranceClaim,
+    LabOrder,
+    Patient,
+    Prescription,
+    PrescriptionLine,
+    Visit,
+    VisitInvoice,
+    VisitPayment,
 )
 from .serializers import (
-    AppointmentSerializer, InsuranceClaimSerializer, LabOrderSerializer,
-    PatientSerializer, PrescriptionLineSerializer, PrescriptionSerializer,
-    VisitInvoiceSerializer, VisitPaymentSerializer, VisitSerializer,
+    AppointmentSerializer,
+    InsuranceClaimSerializer,
+    LabOrderSerializer,
+    PatientSerializer,
+    PrescriptionLineSerializer,
+    PrescriptionSerializer,
+    VisitInvoiceSerializer,
+    VisitPaymentSerializer,
+    VisitSerializer,
 )
 from .services import (
-    cancel_appointment, cancel_lab_order, cancel_visit,
-    collect_visit_payment, confirm_appointment, create_visit,
-    create_visit_invoice, decide_insurance_claim, dispense_prescription,
-    mark_no_show, post_visit_invoice, record_lab_result,
-    reverse_visit_invoice, reverse_visit_payment, submit_insurance_claim,
+    cancel_appointment,
+    cancel_lab_order,
+    cancel_visit,
+    collect_visit_payment,
+    confirm_appointment,
+    create_visit,
+    create_visit_invoice,
+    decide_insurance_claim,
+    dispense_prescription,
+    mark_no_show,
+    post_visit_invoice,
+    record_lab_result,
+    reverse_visit_invoice,
+    reverse_visit_payment,
+    submit_insurance_claim,
 )
 
 READ = ("medical", "view")
 EDIT = {
-    "list": READ, "retrieve": READ,
+    "list": READ,
+    "retrieve": READ,
     "create": ("medical", "create"),
-    "update": ("medical", "edit"), "partial_update": ("medical", "edit"),
+    "update": ("medical", "edit"),
+    "partial_update": ("medical", "edit"),
     "destroy": ("medical", "delete"),
 }
 
 
 def _service_error(func):
     """غلاف يحول ValidationError من الخدمات إلى 400 بدل 500."""
+
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
         try:
             return func(*args, **kwargs)
         except DjangoValidationError as exc:
-            raise DRFValidationError(
-                exc.message_dict if hasattr(exc, "message_dict") else str(exc)
-            ) from exc
+            raise DRFValidationError(exc.message_dict if hasattr(exc, "message_dict") else str(exc)) from exc
         except ValueError as exc:
             raise DRFValidationError(str(exc)) from exc
+
     return wrapper
 
 
@@ -59,8 +85,7 @@ class PatientViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Patient.objects.all()
     serializer_class = PatientSerializer
     filter_backends = [SearchFilter]
-    search_fields = ["name", "phone", "national_id", "insurance_company",
-                     "emergency_contact_phone"]
+    search_fields = ["name", "phone", "national_id", "insurance_company", "emergency_contact_phone"]
     permission_map = EDIT
 
     def perform_create(self, serializer):
@@ -68,18 +93,15 @@ class PatientViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def perform_destroy(self, instance):
         if instance.visits.exists() or instance.appointments.exists():
-            raise DRFValidationError(
-                "لا يمكن حذف مريض له مواعيد أو زيارات مسجلة.")
+            raise DRFValidationError("لا يمكن حذف مريض له مواعيد أو زيارات مسجلة.")
         instance.delete()
 
 
 class AppointmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = Appointment.objects.select_related(
-        "patient", "doctor", "department").all()
+    queryset = Appointment.objects.select_related("patient", "doctor", "department").all()
     serializer_class = AppointmentSerializer
     filter_backends = [SearchFilter]
-    search_fields = ["patient__name", "patient__phone",
-                     "doctor__full_name_ar", "doctor__full_name_en"]
+    search_fields = ["patient__name", "patient__phone", "doctor__full_name_ar", "doctor__full_name_en"]
     permission_map = {
         **EDIT,
         "confirm": ("medical", "edit"),
@@ -123,17 +145,24 @@ class AppointmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 
 class VisitViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = Visit.objects.select_related(
-        "patient", "appointment", "doctor", "branch").all()
+    queryset = Visit.objects.select_related("patient", "appointment", "doctor", "branch").all()
     serializer_class = VisitSerializer
     filter_backends = [SearchFilter]
-    search_fields = ["number", "patient__name", "patient__phone",
-                     "diagnosis", "diagnosis_code",
-                     "doctor__full_name_ar", "doctor__full_name_en"]
+    search_fields = [
+        "number",
+        "patient__name",
+        "patient__phone",
+        "diagnosis",
+        "diagnosis_code",
+        "doctor__full_name_ar",
+        "doctor__full_name_en",
+    ]
     permission_map = {
-        "list": READ, "retrieve": READ,
+        "list": READ,
+        "retrieve": READ,
         "create": ("medical", "create"),
-        "update": ("medical", "edit"), "partial_update": ("medical", "edit"),
+        "update": ("medical", "edit"),
+        "partial_update": ("medical", "edit"),
         "destroy": ("medical", "delete"),
         "cancel": ("medical", "edit"),
         "create_invoice": ("medical", "create"),
@@ -166,11 +195,9 @@ class VisitViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 user=request.user,
             )
         except ValueError as exc:
-            return Response({"detail": str(exc)},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         headers = self.get_success_headers(serializer.data)
-        return Response(self.get_serializer(visit).data,
-                        status=status.HTTP_201_CREATED, headers=headers)
+        return Response(self.get_serializer(visit).data, status=status.HTTP_201_CREATED, headers=headers)
 
     def perform_update(self, serializer):
         if serializer.instance.status != Visit.Status.OPEN:
@@ -198,13 +225,15 @@ class VisitViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         if examination_fee is None:
             raise DRFValidationError("رسوم الكشف مطلوبة.")
         invoice = create_visit_invoice(
-            company=self.get_company(), branch=visit.branch, visit=visit,
+            company=self.get_company(),
+            branch=visit.branch,
+            visit=visit,
             invoice_date=request.data.get("invoice_date") or visit.visit_date,
             examination_fee=examination_fee,
-            notes=request.data.get("notes", ""), user=request.user,
+            notes=request.data.get("notes", ""),
+            user=request.user,
         )
-        return Response(VisitInvoiceSerializer(invoice).data,
-                        status=status.HTTP_201_CREATED)
+        return Response(VisitInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
 
 
 class PrescriptionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
@@ -299,7 +328,8 @@ class LabOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=["post"])
     def record_result(self, request, pk=None):
         order = record_lab_result(
-            pk, request.data.get("result_text", ""),
+            pk,
+            request.data.get("result_text", ""),
             attachment_ref=request.data.get("attachment_ref", ""),
             actor=request.user,
         )
@@ -313,13 +343,16 @@ class LabOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 
 class VisitInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = VisitInvoice.objects.select_related(
-        "visit__patient", "company", "journal_entry").prefetch_related("lines")
+    queryset = VisitInvoice.objects.select_related("visit__patient", "company", "journal_entry").prefetch_related(
+        "lines"
+    )
     serializer_class = VisitInvoiceSerializer
     permission_map = {
-        "list": READ, "retrieve": READ,
+        "list": READ,
+        "retrieve": READ,
         "create": ("medical", "create"),
-        "update": ("medical", "edit"), "partial_update": ("medical", "edit"),
+        "update": ("medical", "edit"),
+        "partial_update": ("medical", "edit"),
         "destroy": ("medical", "delete"),
         "post": ("medical", "post"),
         "reverse": ("medical", "reverse"),
@@ -356,8 +389,7 @@ class VisitInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=["post"])
     def collect(self, request, pk=None):
         invoice = self.get_object()
-        serializer = VisitPaymentSerializer(
-            data={**request.data, "invoice": invoice.pk})
+        serializer = VisitPaymentSerializer(data={**request.data, "invoice": invoice.pk})
         serializer.is_valid(raise_exception=True)
         payment = collect_visit_payment(
             company=self.get_company(),
@@ -370,25 +402,24 @@ class VisitInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             notes=serializer.validated_data.get("notes", ""),
             user=request.user,
         )
-        return Response(VisitPaymentSerializer(payment).data,
-                        status=status.HTTP_201_CREATED)
+        return Response(VisitPaymentSerializer(payment).data, status=status.HTTP_201_CREATED)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def submit_claim(self, request, pk=None):
         claim = submit_insurance_claim(pk, actor=request.user)
-        return Response(InsuranceClaimSerializer(claim).data,
-                        status=status.HTTP_201_CREATED)
+        return Response(InsuranceClaimSerializer(claim).data, status=status.HTTP_201_CREATED)
 
 
 class VisitPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = VisitPayment.objects.select_related(
-        "invoice", "branch", "treasury_account").all()
+    queryset = VisitPayment.objects.select_related("invoice", "branch", "treasury_account").all()
     serializer_class = VisitPaymentSerializer
     permission_map = {
-        "list": READ, "retrieve": READ,
+        "list": READ,
+        "retrieve": READ,
         "create": ("medical", "post"),
-        "update": ("medical", "edit"), "partial_update": ("medical", "edit"),
+        "update": ("medical", "edit"),
+        "partial_update": ("medical", "edit"),
         "destroy": ("medical", "delete"),
         "reverse": ("medical", "reverse"),
     }
@@ -412,13 +443,14 @@ class VisitPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 
 class InsuranceClaimViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = InsuranceClaim.objects.select_related(
-        "invoice__visit__patient", "company", "journal_entry").all()
+    queryset = InsuranceClaim.objects.select_related("invoice__visit__patient", "company", "journal_entry").all()
     serializer_class = InsuranceClaimSerializer
     permission_map = {
-        "list": READ, "retrieve": READ,
+        "list": READ,
+        "retrieve": READ,
         "create": ("medical", "post"),
-        "update": ("medical", "edit"), "partial_update": ("medical", "edit"),
+        "update": ("medical", "edit"),
+        "partial_update": ("medical", "edit"),
         "destroy": ("medical", "delete"),
         "decide": ("medical", "approve"),
     }
@@ -438,7 +470,8 @@ class InsuranceClaimViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=["post"])
     def decide(self, request, pk=None):
         claim = decide_insurance_claim(
-            pk, request.data.get("decision"),
+            pk,
+            request.data.get("decision"),
             approved_amount=request.data.get("approved_amount"),
             notes=request.data.get("decision_notes", ""),
             actor=request.user,

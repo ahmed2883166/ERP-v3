@@ -10,7 +10,8 @@ def _permission(apps, module_code, action):
     Module = apps.get_model("modules", "Module")
     Permission = apps.get_model("permissions", "Permission")
     perm = Permission.objects.filter(
-        module__code=module_code, action=action,
+        module__code=module_code,
+        action=action,
     ).first()
     if perm is not None:
         return perm
@@ -21,8 +22,7 @@ def _permission(apps, module_code, action):
             "name_ar": "النسخ الاحتياطي والتصفير",
             "is_core": True,
             "dependencies": ["core"],
-            "menus": [{"key": "backup", "label_ar": "النسخ الاحتياطي",
-                       "path": "/backup", "icon": "database"}],
+            "menus": [{"key": "backup", "label_ar": "النسخ الاحتياطي", "path": "/backup", "icon": "database"}],
         },
     )
     perm, _ = Permission.objects.get_or_create(module=module, action=action)
@@ -40,7 +40,6 @@ def grant_backup_to_admins(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ("permissions", "0002_retail_approve_roles"),
         ("modules", "0001_initial"),

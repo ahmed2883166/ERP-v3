@@ -1,0 +1,51 @@
+"""واجهات البريد: سجل الرسائل (قراءة فقط) + إرسال رسالة اختبار."""
+
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.validators import validate_email
+from rest_framework import status, viewsets
+from rest_framework.decorators import action
+from rest_framework.response import Response
+
+from core.permissions import CompanyScopedMixin
+
+from .models import EmailLog
+from .serializers import EmailLogSerializer
+from .services import send_notification_email
+
+READ = ("notifications", "view")
+MANAGE = ("notifications", "manage")
+
+
+class EmailLogViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = EmailLog.objects.all()
+    serializer_class = EmailLogSerializer
+    permission_map = {
+        "list": READ,
+        "retrieve": READ,
+        "send_test": MANAGE,
+    }
+
+    @action(detail=False, methods=["post"], url_path="send-test")
+    def send_test(self, request):
+        """إرسال رسالة اختبار إلى بريد يحدده المدير (للتأكد من SMTP)."""
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        to = (request.data.get("to") or "").strip()
+        try:
+            validate_email(to)
+        except DjangoValidationError:
+            return Response({"detail": "أدخل بريدًا إلكترونيًا صحيحًا."}, status=status.HTTP_400_BAD_REQUEST)
+        sent = send_notification_email(
+            company=company,
+            to=to,
+            subject="رسالة اختبار — ERP-v3",
+            body="هذه رسالة اختبار من نظام ERP-v3. إعدادات البريد تعمل.",
+            event="test",
+        )
+        if not sent:
+            return Response(
+                {"detail": "تعذّر إرسال الرسالة — راجع إعدادات SMTP وسجل البريد."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        return Response({"detail": "أُرسلت رسالة الاختبار."})

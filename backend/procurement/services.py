@@ -3,9 +3,10 @@
 كل ترحيل يمر عبر خدمات التطبيقات القائمة (accounting / treasury /
 retail.costing / purchasing) — لا مسار ترحيل موازٍ هنا.
 """
+
 from decimal import Decimal
 
-from django.db import models, transaction
+from django.db import transaction
 from django.utils import timezone
 
 from accounting.services import get_account, post_journal, reverse_journal
@@ -16,8 +17,11 @@ from retail.costing import resolve_cost_method
 from treasury.services import post_treasury_transaction
 
 from .models import (
-    DocumentCounter, LandedCostAllocation, PurchaseRequisition,
-    PurchaseServiceAcceptance, SupplierRefund,
+    DocumentCounter,
+    LandedCostAllocation,
+    PurchaseRequisition,
+    PurchaseServiceAcceptance,
+    SupplierRefund,
 )
 
 CENT = Decimal("0.01")
@@ -41,7 +45,8 @@ def _next_number(company, kind: str) -> str:
     معاملة (اختبارات TestCase وحدها تلفّ كل اختبار بمعاملة).
     """
     counter, _ = DocumentCounter.objects.select_for_update().get_or_create(
-        company=company, kind=kind, defaults={"value": 0})
+        company=company, kind=kind, defaults={"value": 0}
+    )
     counter.value += 1
     counter.save(update_fields=["value"])
     return f"{_COUNTER_PREFIX[kind]}-{counter.value:05d}"
@@ -51,8 +56,7 @@ def _restore_treasury_balance(treasury_account, amount: Decimal) -> None:
     """إعادة مبلغ لرصيد حساب خزينة (عكس صرف سابق)."""
     from treasury.models import TreasuryAccount
 
-    locked = TreasuryAccount.objects.select_for_update().get(
-        pk=treasury_account.pk)
+    locked = TreasuryAccount.objects.select_for_update().get(pk=treasury_account.pk)
     locked.current_balance += Decimal(str(amount))
     locked.save(update_fields=["current_balance"])
 
@@ -61,12 +65,9 @@ def _deduct_treasury_balance(treasury_account, amount: Decimal) -> None:
     """خصم مبلغ من رصيد حساب خزينة (عكس قبض سابق) — مرفوض إن لم يكفِ."""
     from treasury.models import TreasuryAccount
 
-    locked = TreasuryAccount.objects.select_for_update().get(
-        pk=treasury_account.pk)
+    locked = TreasuryAccount.objects.select_for_update().get(pk=treasury_account.pk)
     if locked.current_balance < Decimal(str(amount)):
-        raise ValueError(
-            "رصيد حساب الخزينة الحالي لا يكفي لعكس هذا الاسترداد — "
-            "سُحب المبلغ المسترد بعد قبضه.")
+        raise ValueError("رصيد حساب الخزينة الحالي لا يكفي لعكس هذا الاسترداد — سُحب المبلغ المسترد بعد قبضه.")
     locked.current_balance -= Decimal(str(amount))
     locked.save(update_fields=["current_balance"])
 
@@ -74,6 +75,7 @@ def _deduct_treasury_balance(treasury_account, amount: Decimal) -> None:
 # ---------------------------------------------------------------------------
 # 3) طلبات الشراء الداخلية
 # ---------------------------------------------------------------------------
+
 
 @transaction.atomic
 def submit_requisition(req: PurchaseRequisition, user=None) -> PurchaseRequisition:
@@ -83,9 +85,15 @@ def submit_requisition(req: PurchaseRequisition, user=None) -> PurchaseRequisiti
         raise ValueError("طلب الشراء بلا بنود.")
     req.status = PurchaseRequisition.Status.SUBMITTED
     req.save(update_fields=["status"])
-    log_action(user=user, company=req.company, action="submit",
-               resource_type="purchase_requisition", object_id=req.pk,
-               label=req.number, details={"department": req.department})
+    log_action(
+        user=user,
+        company=req.company,
+        action="submit",
+        resource_type="purchase_requisition",
+        object_id=req.pk,
+        label=req.number,
+        details={"department": req.department},
+    )
     return req
 
 
@@ -97,28 +105,38 @@ def review_requisition(req: PurchaseRequisition, user=None) -> PurchaseRequisiti
     req.reviewer = user
     req.reviewed_at = timezone.now()
     req.save(update_fields=["status", "reviewer", "reviewed_at"])
-    log_action(user=user, company=req.company, action="approve",
-               resource_type="purchase_requisition", object_id=req.pk,
-               label=req.number, details={})
+    log_action(
+        user=user,
+        company=req.company,
+        action="approve",
+        resource_type="purchase_requisition",
+        object_id=req.pk,
+        label=req.number,
+        details={},
+    )
     return req
 
 
 @transaction.atomic
 def cancel_requisition(req: PurchaseRequisition, user=None) -> PurchaseRequisition:
-    if req.status in (PurchaseRequisition.Status.CONVERTED,
-                      PurchaseRequisition.Status.CANCELLED):
+    if req.status in (PurchaseRequisition.Status.CONVERTED, PurchaseRequisition.Status.CANCELLED):
         raise ValueError("لا يمكن إلغاء طلب محوَّل أو ملغي بالفعل.")
     req.status = PurchaseRequisition.Status.CANCELLED
     req.save(update_fields=["status"])
-    log_action(user=user, company=req.company, action="cancel",
-               resource_type="purchase_requisition", object_id=req.pk,
-               label=req.number, details={})
+    log_action(
+        user=user,
+        company=req.company,
+        action="cancel",
+        resource_type="purchase_requisition",
+        object_id=req.pk,
+        label=req.number,
+        details={},
+    )
     return req
 
 
 @transaction.atomic
-def convert_requisition_to_rfq(req: PurchaseRequisition, user=None,
-                               title: str = ""):
+def convert_requisition_to_rfq(req: PurchaseRequisition, user=None, title: str = ""):
     """تحويل طلب داخلي مراجَع إلى طلب عروض أسعار (RFQ) — ينشئ طلب
     RFQ ببنود الطلب نفسه (عبر نماذج purchasing مباشرة؛ إنشاء RFQ
     لا يملك دالة خدمة مستقلة — مسلسل purchasing ينشئه بالطريقة نفسها)."""
@@ -130,7 +148,8 @@ def convert_requisition_to_rfq(req: PurchaseRequisition, user=None,
     if not lines:
         raise ValueError("طلب الشراء بلا بنود.")
     rfq = SupplierRFQ.objects.create(
-        company=req.company, branch=req.branch,
+        company=req.company,
+        branch=req.branch,
         number=next_number(req.company, "rfq_counter", "RFQ"),
         title=title or f"طلب عرض أسعار — {req.number} ({req.department})",
         rfq_date=req.requisition_date,
@@ -139,15 +158,19 @@ def convert_requisition_to_rfq(req: PurchaseRequisition, user=None,
         created_by=user,
     )
     for line in lines:
-        SupplierRFQLine.objects.create(
-            rfq=rfq, product=line.product, quantity=line.quantity)
+        SupplierRFQLine.objects.create(rfq=rfq, product=line.product, quantity=line.quantity)
     req.converted_rfq = rfq
     req.status = PurchaseRequisition.Status.CONVERTED
     req.save(update_fields=["converted_rfq", "status"])
-    log_action(user=user, company=req.company, action="convert",
-               resource_type="purchase_requisition", object_id=req.pk,
-               label=req.number,
-               details={"rfq": rfq.number})
+    log_action(
+        user=user,
+        company=req.company,
+        action="convert",
+        resource_type="purchase_requisition",
+        object_id=req.pk,
+        label=req.number,
+        details={"rfq": rfq.number},
+    )
     return rfq
 
 
@@ -165,7 +188,9 @@ def convert_requisition_to_order(req: PurchaseRequisition, supplier, user=None):
     if not lines:
         raise ValueError("طلب الشراء بلا بنود.")
     order = PurchaseOrder.objects.create(
-        company=req.company, branch=req.branch, supplier=supplier,
+        company=req.company,
+        branch=req.branch,
+        supplier=supplier,
         number=next_number(req.company, "purchase_order_counter", "PO"),
         order_date=req.requisition_date,
         status=PurchaseOrder.Status.DRAFT,
@@ -175,7 +200,9 @@ def convert_requisition_to_order(req: PurchaseRequisition, supplier, user=None):
     created = []
     for line in lines:
         pol = PurchaseOrderLine(
-            order=order, product=line.product, quantity=line.quantity,
+            order=order,
+            product=line.product,
+            quantity=line.quantity,
             unit_cost=line.estimated_unit_cost,
             tax_rate=line.product.tax_rate,
         )
@@ -189,16 +216,22 @@ def convert_requisition_to_order(req: PurchaseRequisition, supplier, user=None):
     req.converted_order = order
     req.status = PurchaseRequisition.Status.CONVERTED
     req.save(update_fields=["converted_order", "status"])
-    log_action(user=user, company=req.company, action="convert",
-               resource_type="purchase_requisition", object_id=req.pk,
-               label=req.number,
-               details={"order": order.number, "supplier": supplier.name})
+    log_action(
+        user=user,
+        company=req.company,
+        action="convert",
+        resource_type="purchase_requisition",
+        object_id=req.pk,
+        label=req.number,
+        details={"order": order.number, "supplier": supplier.name},
+    )
     return order
 
 
 # ---------------------------------------------------------------------------
 # 5) التكاليف الإضافية على المشتريات (Landed Cost)
 # ---------------------------------------------------------------------------
+
 
 def _line_base_value(invoice, line) -> Decimal:
     """قيمة بند فاتورة شراء بالعملة الأساسية (بند الفاتورة بعملتها)."""
@@ -234,8 +267,7 @@ def compute_landed_allocations(doc) -> list:
     allocated = [(line, amount.quantize(CENT)) for line, amount in raw]
     residual = total - sum((a for _, a in allocated), Decimal("0"))
     if residual != 0:
-        biggest = max(range(len(allocated)),
-                      key=lambda i: allocated[i][1])
+        biggest = max(range(len(allocated)), key=lambda i: allocated[i][1])
         line, amount = allocated[biggest]
         allocated[biggest] = (line, (amount + residual).quantize(CENT))
 
@@ -243,22 +275,28 @@ def compute_landed_allocations(doc) -> list:
     for line, amount in allocated:
         product = line.product
         method = resolve_cost_method(doc.company, product)
-        unit_extra = (amount / line.quantity).quantize(COST4) \
-            if line.quantity else Decimal("0")
+        unit_extra = (amount / line.quantity).quantize(COST4) if line.quantity else Decimal("0")
         # الكمية المتبقية من هذا الاستلام بعينه — من طبقات الاستلام
         # (FIFO) أو من رصيد المنتج (AVG/STD: البضاعة قابلة للتبادل
         # فيُقدَّر المتبقي من الاستلام بما لا يتجاوز الرصيد الحالي).
-        layers = list(StockCostLayer.objects.filter(
-            company=doc.company, branch=doc.branch, product=product,
-            source_type="purchase_invoice_line", source_id=str(line.pk),
-            quantity__gt=0,
-        ).order_by("created_at", "id"))
+        layers = list(
+            StockCostLayer.objects.filter(
+                company=doc.company,
+                branch=doc.branch,
+                product=product,
+                source_type="purchase_invoice_line",
+                source_id=str(line.pk),
+                quantity__gt=0,
+            ).order_by("created_at", "id")
+        )
         layer_qty = sum((l.quantity for l in layers), Decimal("0"))
         if method == "FIFO":
             remaining = layer_qty
         else:
             stock = Stock.objects.filter(
-                company=doc.company, branch=doc.branch, product=product,
+                company=doc.company,
+                branch=doc.branch,
+                product=product,
             ).first()
             on_hand = stock.quantity if stock is not None else Decimal("0")
             remaining = min(on_hand, line.quantity)
@@ -271,40 +309,46 @@ def compute_landed_allocations(doc) -> list:
                 # (بند الفاتورة بعملتها فيُحوَّل).
                 from currency.services import convert_to_base
 
-                old_unit = convert_to_base(
-                    line.unit_cost, invoice.exchange_rate)
+                old_unit = convert_to_base(line.unit_cost, invoice.exchange_rate)
             new_unit = (old_unit + unit_extra).quantize(COST4)
-            adjustments = [{
-                "layer_id": l.pk,
-                "old_unit_cost": str(l.unit_cost),
-                "new_unit_cost": str((l.unit_cost + unit_extra).quantize(COST4)),
-                "quantity": str(l.quantity),
-            } for l in layers]
+            adjustments = [
+                {
+                    "layer_id": l.pk,
+                    "old_unit_cost": str(l.unit_cost),
+                    "new_unit_cost": str((l.unit_cost + unit_extra).quantize(COST4)),
+                    "quantity": str(l.quantity),
+                }
+                for l in layers
+            ]
         elif method == "AVG":
             stock = Stock.objects.filter(
-                company=doc.company, branch=doc.branch, product=product,
+                company=doc.company,
+                branch=doc.branch,
+                product=product,
             ).first()
             old_avg = stock.average_cost if stock is not None else Decimal("0")
             if stock is not None and stock.quantity > 0:
-                new_avg = ((stock.quantity * old_avg
-                            + unit_extra * remaining) / stock.quantity).quantize(COST4)
+                new_avg = ((stock.quantity * old_avg + unit_extra * remaining) / stock.quantity).quantize(COST4)
             else:
                 new_avg = old_avg
             old_unit, new_unit, adjustments = old_avg, new_avg, []
         else:  # STD — المخزون بالتكلفة المعيارية؛ لا أثر على الطبقات.
             old_unit, new_unit, adjustments = Decimal("0"), Decimal("0"), []
-        result.append({
-            "invoice_line": line, "product": product,
-            "allocated_amount": amount,
-            "basis_weight": weights[line.pk],
-            "remaining_quantity": remaining,
-            "consumed_quantity": consumed,
-            "unit_extra": unit_extra,
-            "method": method,
-            "old_unit_cost": old_unit,
-            "new_unit_cost": new_unit,
-            "layer_adjustments": adjustments,
-        })
+        result.append(
+            {
+                "invoice_line": line,
+                "product": product,
+                "allocated_amount": amount,
+                "basis_weight": weights[line.pk],
+                "remaining_quantity": remaining,
+                "consumed_quantity": consumed,
+                "unit_extra": unit_extra,
+                "method": method,
+                "old_unit_cost": old_unit,
+                "new_unit_cost": new_unit,
+                "layer_adjustments": adjustments,
+            }
+        )
     return result
 
 
@@ -342,36 +386,38 @@ def post_landed_cost(doc, user=None):
         if method == "STD":
             std_portion += alloc["allocated_amount"]
         else:
-            inventory_portion += (alloc["unit_extra"]
-                                  * alloc["remaining_quantity"]).quantize(CENT)
-            cogs_portion += (alloc["unit_extra"]
-                             * alloc["consumed_quantity"]).quantize(CENT)
+            inventory_portion += (alloc["unit_extra"] * alloc["remaining_quantity"]).quantize(CENT)
+            cogs_portion += (alloc["unit_extra"] * alloc["consumed_quantity"]).quantize(CENT)
         if method == "FIFO":
             for adj in alloc["layer_adjustments"]:
-                layer = StockCostLayer.objects.select_for_update().get(
-                    pk=adj["layer_id"])
+                layer = StockCostLayer.objects.select_for_update().get(pk=adj["layer_id"])
                 layer.unit_cost = Decimal(adj["new_unit_cost"])
                 layer.save(update_fields=["unit_cost"])
         elif method == "AVG":
-            stock = Stock.objects.select_for_update().filter(
-                company=doc.company, branch=doc.branch,
-                product=alloc["product"]).first()
+            stock = (
+                Stock.objects.select_for_update()
+                .filter(company=doc.company, branch=doc.branch, product=alloc["product"])
+                .first()
+            )
             if stock is not None:
                 stock.average_cost = alloc["new_unit_cost"]
                 stock.save(update_fields=["average_cost"])
-        created_allocations.append(LandedCostAllocation(
-            document=doc, invoice_line=alloc["invoice_line"],
-            product=alloc["product"],
-            allocated_amount=alloc["allocated_amount"],
-            cost_method=alloc["method"],
-            basis_weight=alloc["basis_weight"],
-            remaining_quantity=alloc["remaining_quantity"],
-            consumed_quantity=alloc["consumed_quantity"],
-            unit_extra=alloc["unit_extra"],
-            old_unit_cost=alloc["old_unit_cost"],
-            new_unit_cost=alloc["new_unit_cost"],
-            layer_adjustments=alloc["layer_adjustments"],
-        ))
+        created_allocations.append(
+            LandedCostAllocation(
+                document=doc,
+                invoice_line=alloc["invoice_line"],
+                product=alloc["product"],
+                allocated_amount=alloc["allocated_amount"],
+                cost_method=alloc["method"],
+                basis_weight=alloc["basis_weight"],
+                remaining_quantity=alloc["remaining_quantity"],
+                consumed_quantity=alloc["consumed_quantity"],
+                unit_extra=alloc["unit_extra"],
+                old_unit_cost=alloc["old_unit_cost"],
+                new_unit_cost=alloc["new_unit_cost"],
+                layer_adjustments=alloc["layer_adjustments"],
+            )
+        )
     LandedCostAllocation.objects.bulk_create(created_allocations)
 
     # تصحيح تقريب: مجموع الأجزاء يجب أن يساوي الإجمالي تمامًا —
@@ -388,30 +434,36 @@ def post_landed_cost(doc, user=None):
 
     entry_lines = []
     if inventory_portion > 0:
-        entry_lines.append({"account": get_account(doc.company, "1200"),
-                            "debit": inventory_portion, "credit": Decimal("0")})
+        entry_lines.append(
+            {"account": get_account(doc.company, "1200"), "debit": inventory_portion, "credit": Decimal("0")}
+        )
     if cogs_portion > 0:
-        entry_lines.append({"account": get_account(doc.company, "5000"),
-                            "debit": cogs_portion, "credit": Decimal("0")})
+        entry_lines.append({"account": get_account(doc.company, "5000"), "debit": cogs_portion, "credit": Decimal("0")})
     if std_portion > 0:
-        entry_lines.append({"account": get_account(doc.company, "5100"),
-                            "debit": std_portion, "credit": Decimal("0")})
-    entry_lines.append({"account": get_account(doc.company, "2000"),
-                        "debit": Decimal("0"), "credit": doc.total_amount})
+        entry_lines.append({"account": get_account(doc.company, "5100"), "debit": std_portion, "credit": Decimal("0")})
+    entry_lines.append({"account": get_account(doc.company, "2000"), "debit": Decimal("0"), "credit": doc.total_amount})
     entry = post_journal(
-        company=doc.company, entry_date=doc.document_date,
-        description=f"تكاليف إضافية على فاتورة الشراء "
-                    f"{doc.purchase_invoice.number} — {doc.number}",
-        lines=entry_lines, created_by=user,
-        source_type="landed_cost", source_id=str(doc.pk),
+        company=doc.company,
+        entry_date=doc.document_date,
+        description=f"تكاليف إضافية على فاتورة الشراء {doc.purchase_invoice.number} — {doc.number}",
+        lines=entry_lines,
+        created_by=user,
+        source_type="landed_cost",
+        source_id=str(doc.pk),
     )
     doc.journal_entry = entry
     doc.status = doc.Status.POSTED
     doc.posted_at = timezone.now()
     doc.save(update_fields=["journal_entry", "status", "posted_at"])
-    log_action(user=user, company=doc.company, action="post",
-               resource_type="landed_cost", object_id=doc.pk,
-               label=doc.number, details={"total": str(doc.total_amount)})
+    log_action(
+        user=user,
+        company=doc.company,
+        action="post",
+        resource_type="landed_cost",
+        object_id=doc.pk,
+        label=doc.number,
+        details={"total": str(doc.total_amount)},
+    )
     return doc
 
 
@@ -434,44 +486,51 @@ def reverse_landed_cost(doc, user=None):
     # المنتجات التي مُسّ مخزونها فعلًا (FIFO بطبقات أو AVG بمتوسط):
     # تُرفض إعادة التكلفة إن تحرك مخزونها بعد الترحيل.
     fifo_or_avg = [
-        alloc for alloc in allocations
+        alloc
+        for alloc in allocations
         # FIFO غيّر طبقات فعلًا، أو AVG غيّر المتوسط — أما STD وبند
         # FIFO استُهلك كله قبل الترحيل فلا أثر مخزوني لهما يُعاد.
-        if alloc.layer_adjustments
-        or (alloc.cost_method == "AVG"
-            and alloc.old_unit_cost != alloc.new_unit_cost)
+        if alloc.layer_adjustments or (alloc.cost_method == "AVG" and alloc.old_unit_cost != alloc.new_unit_cost)
     ]
     if doc.posted_at is not None and fifo_or_avg:
         for alloc in fifo_or_avg:
             moved = StockMovement.objects.filter(
-                company=doc.company, branch=doc.branch,
-                product=alloc.product, created_at__gt=doc.posted_at,
+                company=doc.company,
+                branch=doc.branch,
+                product=alloc.product,
+                created_at__gt=doc.posted_at,
             ).exists()
             if moved:
                 raise ValueError(
-                    f"تغيّر مخزون {alloc.product.name} بعد ترحيل التكاليف "
-                    "الإضافية — لا يمكن عكسها بعد صرف أو استلام.")
+                    f"تغيّر مخزون {alloc.product.name} بعد ترحيل التكاليف الإضافية — لا يمكن عكسها بعد صرف أو استلام."
+                )
     for alloc in allocations:
         for adj in alloc.layer_adjustments:
-            layer = StockCostLayer.objects.select_for_update().get(
-                pk=adj["layer_id"])
+            layer = StockCostLayer.objects.select_for_update().get(pk=adj["layer_id"])
             layer.unit_cost = Decimal(adj["old_unit_cost"])
             layer.save(update_fields=["unit_cost"])
-        if alloc.cost_method == "AVG" \
-                and alloc.old_unit_cost != alloc.new_unit_cost:
+        if alloc.cost_method == "AVG" and alloc.old_unit_cost != alloc.new_unit_cost:
             # AVG: إعادة المتوسط القديم.
-            stock = Stock.objects.select_for_update().filter(
-                company=doc.company, branch=doc.branch,
-                product=alloc.product).first()
+            stock = (
+                Stock.objects.select_for_update()
+                .filter(company=doc.company, branch=doc.branch, product=alloc.product)
+                .first()
+            )
             if stock is not None:
                 stock.average_cost = alloc.old_unit_cost
                 stock.save(update_fields=["average_cost"])
     reverse_journal(doc.journal_entry, created_by=user)
     doc.status = doc.Status.REVERSED
     doc.save(update_fields=["status"])
-    log_action(user=user, company=doc.company, action="reverse",
-               resource_type="landed_cost", object_id=doc.pk,
-               label=doc.number, details={})
+    log_action(
+        user=user,
+        company=doc.company,
+        action="reverse",
+        resource_type="landed_cost",
+        object_id=doc.pk,
+        label=doc.number,
+        details={},
+    )
     return doc
 
 
@@ -479,23 +538,26 @@ def reverse_landed_cost(doc, user=None):
 # 6) الاسترداد النقدي
 # ---------------------------------------------------------------------------
 
+
 def customer_refunded_total(receipt) -> Decimal:
     """مجموع استردادات إيصال مرحّلة (لحراسة عدم تجاوز مبلغ الإيصال)."""
     from .models import CustomerRefund
 
     return sum(
-        (r.amount for r in CustomerRefund.objects.filter(
-            receipt=receipt, status=CustomerRefund.Status.POSTED)),
-        Decimal("0")).quantize(CENT)
+        (r.amount for r in CustomerRefund.objects.filter(receipt=receipt, status=CustomerRefund.Status.POSTED)),
+        Decimal("0"),
+    ).quantize(CENT)
 
 
 def supplier_refunded_total(purchase_return) -> Decimal:
     """مجموع استردادات مرتجع مورّد مرحّلة."""
     return sum(
-        (r.amount for r in SupplierRefund.objects.filter(
-            purchase_return=purchase_return,
-            status=SupplierRefund.Status.POSTED)),
-        Decimal("0")).quantize(CENT)
+        (
+            r.amount
+            for r in SupplierRefund.objects.filter(purchase_return=purchase_return, status=SupplierRefund.Status.POSTED)
+        ),
+        Decimal("0"),
+    ).quantize(CENT)
 
 
 @transaction.atomic
@@ -505,7 +567,6 @@ def post_customer_refund(ref, user=None):
     حارس: مجموع الاستردادات المرحّلة على الإيصال لا يتجاوز مبلغه.
     رصيد الخزينة يتحقق منه post_treasury_transaction نفسه.
     """
-    from .models import CustomerRefund
 
     if ref.status != ref.Status.DRAFT:
         raise ValueError("الاسترداد ليس في حالة مسودة.")
@@ -514,15 +575,15 @@ def post_customer_refund(ref, user=None):
     amount = Decimal(str(ref.amount))
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
-    remaining = (ref.receipt.amount - customer_refunded_total(ref.receipt)
-                 ).quantize(CENT)
+    remaining = (ref.receipt.amount - customer_refunded_total(ref.receipt)).quantize(CENT)
     if amount > remaining:
-        raise ValueError(
-            f"المبلغ ({amount}) يتجاوز المتبقي من الإيصال {ref.receipt.number} "
-            f"({remaining}).")
+        raise ValueError(f"المبلغ ({amount}) يتجاوز المتبقي من الإيصال {ref.receipt.number} ({remaining}).")
     txn = post_treasury_transaction(
-        company=ref.company, treasury_account=ref.treasury_account,
-        kind="PAYMENT", amount=amount, transaction_date=ref.refund_date,
+        company=ref.company,
+        treasury_account=ref.treasury_account,
+        kind="PAYMENT",
+        amount=amount,
+        transaction_date=ref.refund_date,
         counterpart_account=get_account(ref.company, "1100"),
         description=f"استرداد نقدي للعميل {ref.customer.name} — {ref.number}",
         created_by=user,
@@ -530,10 +591,15 @@ def post_customer_refund(ref, user=None):
     ref.treasury_transaction = txn
     ref.status = ref.Status.POSTED
     ref.save(update_fields=["treasury_transaction", "status"])
-    log_action(user=user, company=ref.company, action="post",
-               resource_type="customer_refund", object_id=ref.pk,
-               label=ref.number,
-               details={"amount": str(amount), "customer": ref.customer.name})
+    log_action(
+        user=user,
+        company=ref.company,
+        action="post",
+        resource_type="customer_refund",
+        object_id=ref.pk,
+        label=ref.number,
+        details={"amount": str(amount), "customer": ref.customer.name},
+    )
     return ref
 
 
@@ -542,16 +608,21 @@ def reverse_customer_refund(ref, user=None):
     """عكس استرداد عميل: عكس قيد الصرف وإعادة المبلغ لرصيد الخزينة."""
     if ref.status != ref.Status.POSTED:
         raise ValueError("لا يمكن عكس استرداد غير مرحّل.")
-    if not ref.treasury_transaction_id \
-            or not ref.treasury_transaction.journal_entry_id:
+    if not ref.treasury_transaction_id or not ref.treasury_transaction.journal_entry_id:
         raise ValueError("الاسترداد بلا حركة خزينة/قيد.")
     reverse_journal(ref.treasury_transaction.journal_entry, created_by=user)
     _restore_treasury_balance(ref.treasury_account, ref.amount)
     ref.status = ref.Status.REVERSED
     ref.save(update_fields=["status"])
-    log_action(user=user, company=ref.company, action="reverse",
-               resource_type="customer_refund", object_id=ref.pk,
-               label=ref.number, details={})
+    log_action(
+        user=user,
+        company=ref.company,
+        action="reverse",
+        resource_type="customer_refund",
+        object_id=ref.pk,
+        label=ref.number,
+        details={},
+    )
     return ref
 
 
@@ -574,21 +645,20 @@ def post_supplier_refund(ref, user=None):
     amount = Decimal(str(ref.amount))
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
-    remaining = (ref.purchase_return.total
-                 - supplier_refunded_total(ref.purchase_return)).quantize(CENT)
+    remaining = (ref.purchase_return.total - supplier_refunded_total(ref.purchase_return)).quantize(CENT)
     if amount > remaining:
-        raise ValueError(
-            f"المبلغ ({amount}) يتجاوز المتبقي من المرتجع "
-            f"{ref.purchase_return.number} ({remaining}).")
-    expected_kind = ("CASH" if ref.method == SupplierRefund.Method.CASH
-                     else "BANK")
+        raise ValueError(f"المبلغ ({amount}) يتجاوز المتبقي من المرتجع {ref.purchase_return.number} ({remaining}).")
+    expected_kind = "CASH" if ref.method == SupplierRefund.Method.CASH else "BANK"
     if ref.treasury_account.kind != expected_kind:
         raise ValueError(
-            "طريقة الاسترداد لا تطابق نوع حساب الخزينة "
-            f"(مطلوب حساب {'صندوق' if expected_kind == 'CASH' else 'بنك'}).")
+            f"طريقة الاسترداد لا تطابق نوع حساب الخزينة (مطلوب حساب {'صندوق' if expected_kind == 'CASH' else 'بنك'})."
+        )
     txn = post_treasury_transaction(
-        company=ref.company, treasury_account=ref.treasury_account,
-        kind="RECEIPT", amount=amount, transaction_date=ref.refund_date,
+        company=ref.company,
+        treasury_account=ref.treasury_account,
+        kind="RECEIPT",
+        amount=amount,
+        transaction_date=ref.refund_date,
         counterpart_account=get_account(ref.company, "2000"),
         description=f"استرداد نقدي من المورّد {ref.supplier.name} — {ref.number}",
         created_by=user,
@@ -596,10 +666,15 @@ def post_supplier_refund(ref, user=None):
     ref.treasury_transaction = txn
     ref.status = ref.Status.POSTED
     ref.save(update_fields=["treasury_transaction", "status"])
-    log_action(user=user, company=ref.company, action="post",
-               resource_type="supplier_refund", object_id=ref.pk,
-               label=ref.number,
-               details={"amount": str(amount), "supplier": ref.supplier.name})
+    log_action(
+        user=user,
+        company=ref.company,
+        action="post",
+        resource_type="supplier_refund",
+        object_id=ref.pk,
+        label=ref.number,
+        details={"amount": str(amount), "supplier": ref.supplier.name},
+    )
     return ref
 
 
@@ -608,16 +683,21 @@ def reverse_supplier_refund(ref, user=None):
     """عكس استرداد من مورّد: عكس قيد القبض وخصم المبلغ من رصيد الخزينة."""
     if ref.status != ref.Status.POSTED:
         raise ValueError("لا يمكن عكس استرداد غير مرحّل.")
-    if not ref.treasury_transaction_id \
-            or not ref.treasury_transaction.journal_entry_id:
+    if not ref.treasury_transaction_id or not ref.treasury_transaction.journal_entry_id:
         raise ValueError("الاسترداد بلا حركة خزينة/قيد.")
     reverse_journal(ref.treasury_transaction.journal_entry, created_by=user)
     _deduct_treasury_balance(ref.treasury_account, ref.amount)
     ref.status = ref.Status.REVERSED
     ref.save(update_fields=["status"])
-    log_action(user=user, company=ref.company, action="reverse",
-               resource_type="supplier_refund", object_id=ref.pk,
-               label=ref.number, details={})
+    log_action(
+        user=user,
+        company=ref.company,
+        action="reverse",
+        resource_type="supplier_refund",
+        object_id=ref.pk,
+        label=ref.number,
+        details={},
+    )
     return ref
 
 
@@ -625,17 +705,17 @@ def reverse_supplier_refund(ref, user=None):
 # 10) استلام خدمة من المورّد
 # ---------------------------------------------------------------------------
 
+
 def accepted_quantities_for_order(order) -> dict:
     """الكميات المستلَمة المعتمدة لكل بند أمر شراء {pol_id: كمية}."""
     from django.db.models import Sum
 
-    rows = (PurchaseServiceAcceptance.objects
-            .filter(purchase_order=order,
-                    status=PurchaseServiceAcceptance.Status.ACCEPTED)
-            .values("lines__purchase_order_line_id")
-            .annotate(total=Sum("lines__quantity_accepted")))
-    return {row["lines__purchase_order_line_id"]: row["total"] or Decimal("0")
-            for row in rows}
+    rows = (
+        PurchaseServiceAcceptance.objects.filter(purchase_order=order, status=PurchaseServiceAcceptance.Status.ACCEPTED)
+        .values("lines__purchase_order_line_id")
+        .annotate(total=Sum("lines__quantity_accepted"))
+    )
+    return {row["lines__purchase_order_line_id"]: row["total"] or Decimal("0") for row in rows}
 
 
 @transaction.atomic
@@ -651,8 +731,7 @@ def accept_service_acceptance(acc: PurchaseServiceAcceptance, user=None):
     for line in lines:
         pol = line.purchase_order_line
         if pol.order_id != acc.purchase_order_id:
-            raise ValueError(
-                f"بند أمر الشراء {pol.pk} لا يتبع الأمر {acc.purchase_order.number}.")
+            raise ValueError(f"بند أمر الشراء {pol.pk} لا يتبع الأمر {acc.purchase_order.number}.")
         remaining = pol.quantity - already.get(pol.pk, Decimal("0"))
         if line.quantity_accepted <= 0:
             raise ValueError("الكمية المستلَمة يجب أن تكون أكبر من صفر.")
@@ -660,14 +739,20 @@ def accept_service_acceptance(acc: PurchaseServiceAcceptance, user=None):
             raise ValueError(
                 f"الكمية المستلَمة من {pol.product.name} "
                 f"({line.quantity_accepted}) تتجاوز المتبقي من أمر الشراء "
-                f"({remaining}).")
+                f"({remaining})."
+            )
     acc.status = acc.Status.ACCEPTED
     acc.received_by = user
     acc.save(update_fields=["status", "received_by"])
-    log_action(user=user, company=acc.company, action="approve",
-               resource_type="service_acceptance", object_id=acc.pk,
-               label=acc.number,
-               details={"order": acc.purchase_order.number})
+    log_action(
+        user=user,
+        company=acc.company,
+        action="approve",
+        resource_type="service_acceptance",
+        object_id=acc.pk,
+        label=acc.number,
+        details={"order": acc.purchase_order.number},
+    )
     return acc
 
 
@@ -677,9 +762,15 @@ def cancel_service_acceptance(acc: PurchaseServiceAcceptance, user=None):
         raise ValueError("لا يمكن إلغاء استلام معتمد — سجّل استلامًا جديدًا.")
     acc.status = acc.Status.CANCELLED
     acc.save(update_fields=["status"])
-    log_action(user=user, company=acc.company, action="cancel",
-               resource_type="service_acceptance", object_id=acc.pk,
-               label=acc.number, details={})
+    log_action(
+        user=user,
+        company=acc.company,
+        action="cancel",
+        resource_type="service_acceptance",
+        object_id=acc.pk,
+        label=acc.number,
+        details={},
+    )
     return acc
 
 
@@ -693,14 +784,13 @@ def require_service_acceptance(invoice) -> None:
     if not invoice.purchase_order_id:
         return
     order = invoice.purchase_order
-    acceptances = PurchaseServiceAcceptance.objects.filter(
-        purchase_order=order).exclude(
-            status=PurchaseServiceAcceptance.Status.CANCELLED)
+    acceptances = PurchaseServiceAcceptance.objects.filter(purchase_order=order).exclude(
+        status=PurchaseServiceAcceptance.Status.CANCELLED
+    )
     if not acceptances.exists():
         return
     accepted = accepted_quantities_for_order(order)
-    lines = list(invoice.lines.select_related(
-        "purchase_order_line__product").all())
+    lines = list(invoice.lines.select_related("purchase_order_line__product").all())
     for line in lines:
         if not line.purchase_order_line_id:
             continue
@@ -710,4 +800,5 @@ def require_service_acceptance(invoice) -> None:
             raise ValueError(
                 f"أمر الشراء {order.number} خدمة — يلزم استلام معتمد "
                 f"قبل ترحيل الفاتورة: المستلَم المعتمد من {pol.product.name} "
-                f"({have}) أقل من كمية الفاتورة ({line.quantity}).")
+                f"({have}) أقل من كمية الفاتورة ({line.quantity})."
+            )

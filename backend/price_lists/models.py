@@ -4,6 +4,7 @@
 (عميل/مورّد) أو تُختار صراحةً على المستند؛ والسعر الصريح في البند
 يلغيها دائمًا. البند قد يحدّد حدًا أدنى للكمية وفترة صلاحية.
 """
+
 from decimal import Decimal
 
 from django.db import models
@@ -17,12 +18,17 @@ class PriceList(models.Model):
         PURCHASE = "PURCHASE", "شراء"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="price_lists",
     )
     name = models.CharField("اسم القائمة", max_length=128)
     kind = models.CharField(
-        "النوع", max_length=10, choices=Kind.choices, default=Kind.SALE,
+        "النوع",
+        max_length=10,
+        choices=Kind.choices,
+        default=Kind.SALE,
     )
     is_default = models.BooleanField("الافتراضية", default=False)
     valid_from = models.DateField("صالحة من", null=True, blank=True)
@@ -48,16 +54,22 @@ class PriceList(models.Model):
 
 class PriceListLine(models.Model):
     price_list = models.ForeignKey(
-        PriceList, on_delete=models.CASCADE, verbose_name="القائمة",
+        PriceList,
+        on_delete=models.CASCADE,
+        verbose_name="القائمة",
         related_name="lines",
     )
     product = models.ForeignKey(
-        "retail.Product", on_delete=models.PROTECT, verbose_name="المنتج",
+        "retail.Product",
+        on_delete=models.PROTECT,
+        verbose_name="المنتج",
         related_name="price_list_lines",
     )
     price = models.DecimalField("السعر", **MONEY)
     min_quantity = models.DecimalField(
-        "الحد الأدنى للكمية", max_digits=14, decimal_places=3,
+        "الحد الأدنى للكمية",
+        max_digits=14,
+        decimal_places=3,
         default=Decimal("1"),
     )
     valid_from = models.DateField("صالح من", null=True, blank=True)

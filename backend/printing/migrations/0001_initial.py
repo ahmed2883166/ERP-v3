@@ -5,26 +5,50 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     initial = True
 
     dependencies = [
-        ('core', '0007_fiscalyear_closing_entry'),
+        ("core", "0007_fiscalyear_closing_entry"),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='PrintTemplateSetting',
+            name="PrintTemplateSetting",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('doc_type', models.CharField(choices=[('sales_invoice', 'فاتورة مبيعات'), ('purchase_invoice', 'فاتورة شراء'), ('trial_balance', 'ميزان المراجعة'), ('income_statement', 'قائمة الدخل'), ('balance_sheet', 'الميزانية العمومية'), ('general_ledger', 'دفتر الأستاذ العام'), ('partner_statement', 'كشف حساب شريك'), ('ar_aging', 'أعمار الذمم المدينة'), ('ap_aging', 'أعمار الذمم الدائنة')], max_length=32, verbose_name='نوع المستند')),
-                ('template', models.CharField(default='classic', max_length=16, verbose_name='القالب')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='print_template_settings', to='core.company', verbose_name='الشركة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                (
+                    "doc_type",
+                    models.CharField(
+                        choices=[
+                            ("sales_invoice", "فاتورة مبيعات"),
+                            ("purchase_invoice", "فاتورة شراء"),
+                            ("trial_balance", "ميزان المراجعة"),
+                            ("income_statement", "قائمة الدخل"),
+                            ("balance_sheet", "الميزانية العمومية"),
+                            ("general_ledger", "دفتر الأستاذ العام"),
+                            ("partner_statement", "كشف حساب شريك"),
+                            ("ar_aging", "أعمار الذمم المدينة"),
+                            ("ap_aging", "أعمار الذمم الدائنة"),
+                        ],
+                        max_length=32,
+                        verbose_name="نوع المستند",
+                    ),
+                ),
+                ("template", models.CharField(default="classic", max_length=16, verbose_name="القالب")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="print_template_settings",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'إعداد قالب طباعة',
-                'verbose_name_plural': 'إعدادات قوالب الطباعة',
-                'unique_together': {('company', 'doc_type')},
+                "verbose_name": "إعداد قالب طباعة",
+                "verbose_name_plural": "إعدادات قوالب الطباعة",
+                "unique_together": {("company", "doc_type")},
             },
         ),
     ]

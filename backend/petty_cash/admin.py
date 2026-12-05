@@ -11,8 +11,7 @@ from .models import (
 
 @admin.register(PettyCashFund)
 class PettyCashFundAdmin(admin.ModelAdmin):
-    list_display = ("name", "code", "company", "custodian", "approved_amount",
-                    "status")
+    list_display = ("name", "code", "company", "custodian", "approved_amount", "status")
     list_filter = ("status", "company")
     search_fields = ("name", "code", "custodian__full_name_ar")
 
@@ -32,13 +31,11 @@ class PettyCashSettlementAdmin(admin.ModelAdmin):
 
 @admin.register(PettyCashCount)
 class PettyCashCountAdmin(admin.ModelAdmin):
-    list_display = ("fund", "count_date", "counted_amount", "expected_amount",
-                    "difference")
+    list_display = ("fund", "count_date", "counted_amount", "expected_amount", "difference")
     list_filter = ("fund__company",)
 
 
 @admin.register(PettyCashCustodianHandover)
 class PettyCashCustodianHandoverAdmin(admin.ModelAdmin):
-    list_display = ("fund", "handover_date", "from_employee", "to_employee",
-                    "difference")
+    list_display = ("fund", "handover_date", "from_employee", "to_employee", "difference")
     list_filter = ("fund__company",)

@@ -1,4 +1,5 @@
 """نماذج المشتريات: أمر شراء، فاتورة شراء (استلام)، مرتجع مورّد، دفعة مورّد."""
+
 from decimal import Decimal
 
 from django.conf import settings
@@ -16,36 +17,56 @@ class PurchaseOrder(models.Model):
         CANCELLED = "CANCELLED", "ملغي"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="purchase_orders",
     )
     branch = models.ForeignKey(
-        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع",
+        "core.Branch",
+        on_delete=models.CASCADE,
+        verbose_name="الفرع",
         related_name="purchase_orders",
     )
     supplier = models.ForeignKey(
-        "partners.Supplier", on_delete=models.PROTECT,
-        verbose_name="المورّد", related_name="purchase_orders",
+        "partners.Supplier",
+        on_delete=models.PROTECT,
+        verbose_name="المورّد",
+        related_name="purchase_orders",
     )
     number = models.CharField("رقم الأمر", max_length=32)
     order_date = models.DateField("التاريخ")
     rfq = models.ForeignKey(
-        "SupplierRFQ", on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="طلب عرض الأسعار", related_name="purchase_orders",
+        "SupplierRFQ",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="طلب عرض الأسعار",
+        related_name="purchase_orders",
     )
     price_list = models.ForeignKey(
-        "price_lists.PriceList", on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="قائمة الأسعار", related_name="purchase_orders",
+        "price_lists.PriceList",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="قائمة الأسعار",
+        related_name="purchase_orders",
     )
     status = models.CharField(
-        "الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT,
+        "الحالة",
+        max_length=12,
+        choices=Status.choices,
+        default=Status.DRAFT,
     )
     subtotal = models.DecimalField("الإجمالي قبل الضريبة", **MONEY, default=Decimal("0"))
     tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
     total = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         verbose_name="أنشأها",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
@@ -62,17 +83,19 @@ class PurchaseOrder(models.Model):
 
 class PurchaseOrderLine(models.Model):
     order = models.ForeignKey(
-        PurchaseOrder, on_delete=models.CASCADE, verbose_name="الأمر",
+        PurchaseOrder,
+        on_delete=models.CASCADE,
+        verbose_name="الأمر",
         related_name="lines",
     )
     product = models.ForeignKey(
-        "retail.Product", on_delete=models.PROTECT, verbose_name="المنتج",
+        "retail.Product",
+        on_delete=models.PROTECT,
+        verbose_name="المنتج",
         related_name="purchase_order_lines",
     )
     quantity = models.DecimalField("الكمية المطلوبة", max_digits=14, decimal_places=3)
-    received_quantity = models.DecimalField(
-        "الكمية المستلمة", max_digits=14, decimal_places=3, default=Decimal("0")
-    )
+    received_quantity = models.DecimalField("الكمية المستلمة", max_digits=14, decimal_places=3, default=Decimal("0"))
     unit_cost = models.DecimalField("تكلفة الوحدة", **MONEY)
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
     line_total = models.DecimalField("إجمالي البند", **MONEY, default=Decimal("0"))
@@ -95,31 +118,48 @@ class PurchaseInvoice(models.Model):
         REVERSED = "REVERSED", "معكوسة"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="purchase_invoices",
     )
     branch = models.ForeignKey(
-        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع",
+        "core.Branch",
+        on_delete=models.CASCADE,
+        verbose_name="الفرع",
         related_name="purchase_invoices",
     )
     supplier = models.ForeignKey(
-        "partners.Supplier", on_delete=models.PROTECT,
-        verbose_name="المورّد", related_name="purchase_invoices",
+        "partners.Supplier",
+        on_delete=models.PROTECT,
+        verbose_name="المورّد",
+        related_name="purchase_invoices",
     )
     purchase_order = models.ForeignKey(
-        PurchaseOrder, on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="أمر الشراء", related_name="invoices",
+        PurchaseOrder,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أمر الشراء",
+        related_name="invoices",
     )
     number = models.CharField("رقم الفاتورة", max_length=32)
     invoice_date = models.DateField("التاريخ")
     price_list = models.ForeignKey(
-        "price_lists.PriceList", on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="قائمة الأسعار", related_name="purchase_invoices",
+        "price_lists.PriceList",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="قائمة الأسعار",
+        related_name="purchase_invoices",
     )
     # تاريخ الاستحقاق — من شرط سداد المورّد عند الإنشاء (قابل للتجاوز).
     due_date = models.DateField("تاريخ الاستحقاق", null=True, blank=True)
     status = models.CharField(
-        "الحالة", max_length=10, choices=Status.choices, default=Status.DRAFT,
+        "الحالة",
+        max_length=10,
+        choices=Status.choices,
+        default=Status.DRAFT,
     )
     subtotal = models.DecimalField("الإجمالي قبل الضريبة", **MONEY, default=Decimal("0"))
     tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
@@ -128,34 +168,47 @@ class PurchaseInvoice(models.Model):
     # تُدخل بعملة الفاتورة؛ الإجماليات أعلاه بالعملة الأساسية (ما تراه
     # الدفاتر والتقارير)، وإجماليات *_fc بالعملة الأصلية للعرض.
     currency = models.ForeignKey(
-        "core.Currency", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="العملة", related_name="purchase_invoices",
+        "core.Currency",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="العملة",
+        related_name="purchase_invoices",
     )
-    exchange_rate = models.DecimalField(
-        "سعر الصرف", max_digits=14, decimal_places=6, default=Decimal("1"))
+    exchange_rate = models.DecimalField("سعر الصرف", max_digits=14, decimal_places=6, default=Decimal("1"))
     subtotal_fc = models.DecimalField("الإجمالي قبل الضريبة (عملة أجنبية)", **MONEY, default=Decimal("0"))
     tax_total_fc = models.DecimalField("الضريبة (عملة أجنبية)", **MONEY, default=Decimal("0"))
     total_fc = models.DecimalField("الإجمالي (عملة أجنبية)", **MONEY, default=Decimal("0"))
     # خصم المنبع: نسبة على الصافي قبل الضريبة؛ يخفّض المستحق للمورّد
     # (2000) ويُثبت دائنًا على 2130 «ضريبة خصم منبع مستحقة».
-    wht_rate = models.DecimalField(
-        "نسبة خصم المنبع %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    wht_rate = models.DecimalField("نسبة خصم المنبع %", max_digits=5, decimal_places=2, default=Decimal("0"))
     wht_amount = models.DecimalField("خصم المنبع", **MONEY, default=Decimal("0"))
     wht_amount_fc = models.DecimalField("خصم المنبع (عملة أجنبية)", **MONEY, default=Decimal("0"))
     journal_entry = models.OneToOneField(
-        "accounting.JournalEntry", on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="القيد", related_name="purchase_invoice",
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="القيد",
+        related_name="purchase_invoice",
     )
     # أصل ثابت مرتبط بالفاتورة (اقتناء أصل عبر فاتورة مورّد) — علاقة عادية
     # (FK) لا OneToOne: يجوز لأصل واحد أن ترتبط به عدة فواتير (مثلًا دفعة
     # أولى ثم دفعة أخيرة)، وفاتورة الأصل لا تستلم مخزونًا ولا تُرحّل على 1200.
     asset = models.ForeignKey(
-        "assets.Asset", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="الأصل الثابت", related_name="purchase_invoices",
+        "assets.Asset",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الأصل الثابت",
+        related_name="purchase_invoices",
     )
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         verbose_name="أنشأها",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
@@ -172,16 +225,24 @@ class PurchaseInvoice(models.Model):
 
 class PurchaseInvoiceLine(models.Model):
     invoice = models.ForeignKey(
-        PurchaseInvoice, on_delete=models.CASCADE, verbose_name="الفاتورة",
+        PurchaseInvoice,
+        on_delete=models.CASCADE,
+        verbose_name="الفاتورة",
         related_name="lines",
     )
     product = models.ForeignKey(
-        "retail.Product", on_delete=models.PROTECT, verbose_name="المنتج",
+        "retail.Product",
+        on_delete=models.PROTECT,
+        verbose_name="المنتج",
         related_name="purchase_invoice_lines",
     )
     purchase_order_line = models.ForeignKey(
-        PurchaseOrderLine, on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="بند أمر الشراء", related_name="invoice_lines",
+        PurchaseOrderLine,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="بند أمر الشراء",
+        related_name="invoice_lines",
     )
     quantity = models.DecimalField("الكمية المستلمة", max_digits=14, decimal_places=3)
     unit_cost = models.DecimalField("تكلفة الوحدة", **MONEY)
@@ -189,8 +250,12 @@ class PurchaseInvoiceLine(models.Model):
     # الكود الضريبي المرجعي للبند — يملأ النسبة المخزنة عند الإدخال،
     # لكن النسبة المخزنة تظل مصدر الحقيقة للتقارير والإقرار.
     tax_code = models.ForeignKey(
-        "tax.TaxCode", on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="الكود الضريبي", related_name="purchase_invoice_lines",
+        "tax.TaxCode",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="الكود الضريبي",
+        related_name="purchase_invoice_lines",
     )
     line_total = models.DecimalField("إجمالي البند", **MONEY, default=Decimal("0"))
     # التشغيلة المستلمة (لمنتج متتبع بالتشغيلة): رقمها + صلاحيتها —
@@ -218,36 +283,56 @@ class PurchaseReturn(models.Model):
         REVERSED = "REVERSED", "معكوس"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="purchase_returns",
     )
     branch = models.ForeignKey(
-        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع",
+        "core.Branch",
+        on_delete=models.CASCADE,
+        verbose_name="الفرع",
         related_name="purchase_returns",
     )
     supplier = models.ForeignKey(
-        "partners.Supplier", on_delete=models.PROTECT,
-        verbose_name="المورّد", related_name="purchase_returns",
+        "partners.Supplier",
+        on_delete=models.PROTECT,
+        verbose_name="المورّد",
+        related_name="purchase_returns",
     )
     purchase_invoice = models.ForeignKey(
-        PurchaseInvoice, on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="فاتورة الشراء", related_name="returns",
+        PurchaseInvoice,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="فاتورة الشراء",
+        related_name="returns",
     )
     number = models.CharField("رقم المرتجع", max_length=32)
     return_date = models.DateField("التاريخ")
     status = models.CharField(
-        "الحالة", max_length=10, choices=Status.choices, default=Status.DRAFT,
+        "الحالة",
+        max_length=10,
+        choices=Status.choices,
+        default=Status.DRAFT,
     )
     subtotal = models.DecimalField("الإجمالي قبل الضريبة", **MONEY, default=Decimal("0"))
     tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
     total = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
     journal_entry = models.OneToOneField(
-        "accounting.JournalEntry", on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="القيد", related_name="purchase_return",
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="القيد",
+        related_name="purchase_return",
     )
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         verbose_name="أنشأها",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
@@ -264,16 +349,24 @@ class PurchaseReturn(models.Model):
 
 class PurchaseReturnLine(models.Model):
     purchase_return = models.ForeignKey(
-        PurchaseReturn, on_delete=models.CASCADE, verbose_name="المرتجع",
+        PurchaseReturn,
+        on_delete=models.CASCADE,
+        verbose_name="المرتجع",
         related_name="lines",
     )
     product = models.ForeignKey(
-        "retail.Product", on_delete=models.PROTECT, verbose_name="المنتج",
+        "retail.Product",
+        on_delete=models.PROTECT,
+        verbose_name="المنتج",
         related_name="purchase_return_lines",
     )
     invoice_line = models.ForeignKey(
-        PurchaseInvoiceLine, on_delete=models.SET_NULL, null=True, blank=True,
-        verbose_name="بند فاتورة الشراء", related_name="return_lines",
+        PurchaseInvoiceLine,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="بند فاتورة الشراء",
+        related_name="return_lines",
     )
     quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3)
     unit_cost = models.DecimalField("تكلفة الوحدة (سعر المورّد)", **MONEY)
@@ -284,8 +377,12 @@ class PurchaseReturnLine(models.Model):
     # التشغيلة المرتجعة (افتراضيًا بأقدم صلاحية أولًا)؛ والسيريالات
     # المرتجعة (إلزامية لمنتج متتبع بالسيريال).
     batch = models.ForeignKey(
-        "retail.ProductBatch", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="التشغيلة", related_name="purchase_return_lines",
+        "retail.ProductBatch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="التشغيلة",
+        related_name="purchase_return_lines",
     )
     serial_numbers = models.JSONField("أرقام السيريال المرتجعة", default=list, blank=True)
 
@@ -302,31 +399,46 @@ class SupplierPayment(models.Model):
     """دفعة لمورّد — صرف خزينة مقابل الذمم الدائنة (حساب 2000)."""
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="supplier_payments",
     )
     branch = models.ForeignKey(
-        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع",
+        "core.Branch",
+        on_delete=models.CASCADE,
+        verbose_name="الفرع",
         related_name="supplier_payments",
     )
     supplier = models.ForeignKey(
-        "partners.Supplier", on_delete=models.PROTECT,
-        verbose_name="المورّد", related_name="payments",
+        "partners.Supplier",
+        on_delete=models.PROTECT,
+        verbose_name="المورّد",
+        related_name="payments",
     )
     treasury_account = models.ForeignKey(
-        "treasury.TreasuryAccount", on_delete=models.PROTECT,
-        verbose_name="حساب الخزينة/البنك", related_name="supplier_payments",
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة/البنك",
+        related_name="supplier_payments",
     )
     treasury_transaction = models.OneToOneField(
-        "treasury.TreasuryTransaction", on_delete=models.PROTECT, null=True, blank=True,
-        verbose_name="حركة الخزينة", related_name="supplier_payment",
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حركة الخزينة",
+        related_name="supplier_payment",
     )
     number = models.CharField("رقم الدفعة", max_length=32)
     payment_date = models.DateField("التاريخ")
     amount = models.DecimalField("المبلغ", **MONEY)
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         verbose_name="أنشأها",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
@@ -358,11 +470,15 @@ class SupplierRFQ(models.Model):
         CANCELLED = "CANCELLED", "ملغي"
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="supplier_rfqs",
     )
     branch = models.ForeignKey(
-        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع",
+        "core.Branch",
+        on_delete=models.CASCADE,
+        verbose_name="الفرع",
         related_name="supplier_rfqs",
     )
     number = models.CharField("رقم الطلب", max_length=32)
@@ -370,11 +486,17 @@ class SupplierRFQ(models.Model):
     rfq_date = models.DateField("التاريخ")
     needed_by = models.DateField("مطلوب قبل", null=True, blank=True)
     status = models.CharField(
-        "الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT,
+        "الحالة",
+        max_length=12,
+        choices=Status.choices,
+        default=Status.DRAFT,
     )
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         verbose_name="أنشأها",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
@@ -391,11 +513,15 @@ class SupplierRFQ(models.Model):
 
 class SupplierRFQLine(models.Model):
     rfq = models.ForeignKey(
-        SupplierRFQ, on_delete=models.CASCADE, verbose_name="طلب العرض",
+        SupplierRFQ,
+        on_delete=models.CASCADE,
+        verbose_name="طلب العرض",
         related_name="lines",
     )
     product = models.ForeignKey(
-        "retail.Product", on_delete=models.PROTECT, verbose_name="المنتج",
+        "retail.Product",
+        on_delete=models.PROTECT,
+        verbose_name="المنتج",
         related_name="rfq_lines",
     )
     quantity = models.DecimalField("الكمية المطلوبة", max_digits=14, decimal_places=3)
@@ -418,15 +544,22 @@ class SupplierQuote(models.Model):
         AWARDED = "AWARDED", "فائز"
 
     rfq = models.ForeignKey(
-        SupplierRFQ, on_delete=models.CASCADE, verbose_name="طلب العرض",
+        SupplierRFQ,
+        on_delete=models.CASCADE,
+        verbose_name="طلب العرض",
         related_name="quotes",
     )
     supplier = models.ForeignKey(
-        "partners.Supplier", on_delete=models.PROTECT,
-        verbose_name="المورّد", related_name="quotes",
+        "partners.Supplier",
+        on_delete=models.PROTECT,
+        verbose_name="المورّد",
+        related_name="quotes",
     )
     status = models.CharField(
-        "الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT,
+        "الحالة",
+        max_length=12,
+        choices=Status.choices,
+        default=Status.DRAFT,
     )
     delivery_days = models.PositiveIntegerField("مدة التوريد (أيام)", default=0)
     valid_until = models.DateField("صالح حتى", null=True, blank=True)
@@ -452,11 +585,15 @@ class SupplierQuote(models.Model):
 
 class SupplierQuoteLine(models.Model):
     quote = models.ForeignKey(
-        SupplierQuote, on_delete=models.CASCADE, verbose_name="العرض",
+        SupplierQuote,
+        on_delete=models.CASCADE,
+        verbose_name="العرض",
         related_name="lines",
     )
     rfq_line = models.ForeignKey(
-        SupplierRFQLine, on_delete=models.PROTECT, verbose_name="بند الطلب",
+        SupplierRFQLine,
+        on_delete=models.PROTECT,
+        verbose_name="بند الطلب",
         related_name="quote_lines",
     )
     unit_price = models.DecimalField("سعر الوحدة", **MONEY)
@@ -478,11 +615,15 @@ class PaymentAllocation(models.Model):
     """
 
     payment = models.ForeignKey(
-        SupplierPayment, on_delete=models.CASCADE, verbose_name="الدفعة",
+        SupplierPayment,
+        on_delete=models.CASCADE,
+        verbose_name="الدفعة",
         related_name="allocations",
     )
     invoice = models.ForeignKey(
-        PurchaseInvoice, on_delete=models.PROTECT, verbose_name="الفاتورة",
+        PurchaseInvoice,
+        on_delete=models.PROTECT,
+        verbose_name="الفاتورة",
         related_name="payment_allocations",
     )
     amount = models.DecimalField("المبلغ المخصص", **MONEY)

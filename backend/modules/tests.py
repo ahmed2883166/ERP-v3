@@ -1,4 +1,5 @@
 """اختبارات محرك الموديولات: السجل، التفعيل حسب النشاط، القوائم."""
+
 from django.test import TestCase
 from rest_framework.test import APIClient
 
@@ -24,8 +25,11 @@ def make_company():
     roles = seed_default_roles(company)
     branch = company.branches.filter(is_main=True).first()
     user = User.objects.create_user(
-        username="admin", password="pass1234",
-        role=User.Role.ADMIN, company=company, branch=branch,
+        username="admin",
+        password="pass1234",
+        role=User.Role.ADMIN,
+        company=company,
+        branch=branch,
     )
     assign_role(user, roles["admin"], company, branch)
     return company, user
@@ -36,7 +40,8 @@ class RegistryTests(TestCase):
         # كل تطبيق في MODULE_APPS يحمل MODULE_META بكود مطابق لاسم التطبيق
         self.assertEqual(len(REGISTRY), len(MODULE_APPS))
         self.assertEqual(
-            {m["code"] for m in REGISTRY}, set(MODULE_APPS),
+            {m["code"] for m in REGISTRY},
+            set(MODULE_APPS),
         )
         for entry in REGISTRY:
             self.assertIn("name_ar", entry)
@@ -67,8 +72,7 @@ class ActivationTests(TestCase):
     def test_activate_retail_activity(self):
         activate_activity(self.company, "retail")
         active = set(
-            CompanyModule.objects.filter(company=self.company, is_active=True)
-            .values_list("module__code", flat=True)
+            CompanyModule.objects.filter(company=self.company, is_active=True).values_list("module__code", flat=True)
         )
         self.assertIn("retail", active)
         # الاعتمادات تُفعّل معه (المحاسبة والخزينة والشركاء من النواة أصلًا)
@@ -94,7 +98,8 @@ class ActivationTests(TestCase):
         from modules.services import sync_registry
 
         CompanyModule.objects.filter(
-            company=self.company, module__code="backup",
+            company=self.company,
+            module__code="backup",
         ).delete()
         paths = {m["path"] for m in get_company_menus(self.company)}
         self.assertNotIn("/backup", paths)
@@ -105,11 +110,7 @@ class ActivationTests(TestCase):
     def test_deactivate_activity_module(self):
         activate_module(self.company, "retail")
         deactivate_module(self.company, "retail")
-        self.assertFalse(
-            CompanyModule.objects.get(
-                company=self.company, module__code="retail"
-            ).is_active
-        )
+        self.assertFalse(CompanyModule.objects.get(company=self.company, module__code="retail").is_active)
 
     def test_available_api_lists_restaurant(self):
         resp = self.client.get("/api/modules/available/")

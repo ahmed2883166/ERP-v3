@@ -14,10 +14,30 @@ MODULE_META = {
     "dependencies": ["core"],
     "description_ar": "المشتريات الداخلية — حزمة النواقص العشرة.",
     "menus": [
-        {"key": "purchase-requisitions", "label_ar": "طلبات الشراء الداخلية", "path": "/procurement/requisitions", "icon": "order"},
+        {
+            "key": "purchase-requisitions",
+            "label_ar": "طلبات الشراء الداخلية",
+            "path": "/procurement/requisitions",
+            "icon": "order",
+        },
         {"key": "landed-costs", "label_ar": "التكاليف الإضافية", "path": "/procurement/landed-costs", "icon": "cost"},
-        {"key": "customer-refunds", "label_ar": "استرداد نقدي للعملاء", "path": "/procurement/customer-refunds", "icon": "refund"},
-        {"key": "supplier-refunds", "label_ar": "استرداد نقدي من الموردين", "path": "/procurement/supplier-refunds", "icon": "refund"},
-        {"key": "service-acceptances", "label_ar": "استلام الخدمات", "path": "/procurement/service-acceptances", "icon": "accept"},
+        {
+            "key": "customer-refunds",
+            "label_ar": "استرداد نقدي للعملاء",
+            "path": "/procurement/customer-refunds",
+            "icon": "refund",
+        },
+        {
+            "key": "supplier-refunds",
+            "label_ar": "استرداد نقدي من الموردين",
+            "path": "/procurement/supplier-refunds",
+            "icon": "refund",
+        },
+        {
+            "key": "service-acceptances",
+            "label_ar": "استلام الخدمات",
+            "path": "/procurement/service-acceptances",
+            "icon": "accept",
+        },
     ],
 }

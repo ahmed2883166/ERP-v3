@@ -1,15 +1,24 @@
 """مسلسلات المشتريات الداخلية."""
+
 from decimal import Decimal
 
 from rest_framework import serializers
 
 from .models import (
-    CustomerRefund, LandedCostAllocation, LandedCostDocument, LandedCostLine,
-    PurchaseRequisition, PurchaseRequisitionLine, PurchaseServiceAcceptance,
-    PurchaseServiceAcceptanceLine, SupplierRefund,
+    CustomerRefund,
+    LandedCostAllocation,
+    LandedCostDocument,
+    LandedCostLine,
+    PurchaseRequisition,
+    PurchaseRequisitionLine,
+    PurchaseServiceAcceptance,
+    PurchaseServiceAcceptanceLine,
+    SupplierRefund,
 )
 from .services import (
-    _next_number, customer_refunded_total, supplier_refunded_total,
+    _next_number,
+    customer_refunded_total,
+    supplier_refunded_total,
 )
 
 
@@ -18,37 +27,55 @@ class PurchaseRequisitionLineSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = PurchaseRequisitionLine
-        fields = ["id", "product", "product_name", "quantity",
-                  "estimated_unit_cost", "line_total", "notes"]
+        fields = ["id", "product", "product_name", "quantity", "estimated_unit_cost", "line_total", "notes"]
         read_only_fields = ["line_total"]
 
 
 class PurchaseRequisitionSerializer(serializers.ModelSerializer):
     lines = PurchaseRequisitionLineSerializer(many=True)
-    requester_name = serializers.CharField(
-        source="requester.username", read_only=True)
-    reviewer_name = serializers.CharField(
-        source="reviewer.username", read_only=True)
+    requester_name = serializers.CharField(source="requester.username", read_only=True)
+    reviewer_name = serializers.CharField(source="reviewer.username", read_only=True)
 
     class Meta:
         model = PurchaseRequisition
-        fields = ["id", "company", "branch", "number", "requisition_date",
-                  "department", "purpose", "status", "requester",
-                  "requester_name", "reviewer", "reviewer_name",
-                  "reviewed_at", "converted_rfq", "converted_order",
-                  "total", "notes", "lines", "created_at"]
-        read_only_fields = ["company", "number", "status", "reviewer",
-                            "reviewed_at", "converted_rfq", "converted_order",
-                            "total", "created_at"]
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "number",
+            "requisition_date",
+            "department",
+            "purpose",
+            "status",
+            "requester",
+            "requester_name",
+            "reviewer",
+            "reviewer_name",
+            "reviewed_at",
+            "converted_rfq",
+            "converted_order",
+            "total",
+            "notes",
+            "lines",
+            "created_at",
+        ]
+        read_only_fields = [
+            "company",
+            "number",
+            "status",
+            "reviewer",
+            "reviewed_at",
+            "converted_rfq",
+            "converted_order",
+            "total",
+            "created_at",
+        ]
         # مقدِّم الطلب هو المستخدم الحالي ما لم يُرسَل صراحةً.
         extra_kwargs = {"requester": {"required": False}}
 
     @staticmethod
     def _totals(lines):
-        total = sum(
-            (Decimal(str(d["quantity"])) * Decimal(str(d["estimated_unit_cost"]))
-             for d in lines),
-            Decimal("0"))
+        total = sum((Decimal(str(d["quantity"])) * Decimal(str(d["estimated_unit_cost"])) for d in lines), Decimal("0"))
         return total.quantize(Decimal("0.01"))
 
     def create(self, validated_data):
@@ -56,9 +83,7 @@ class PurchaseRequisitionSerializer(serializers.ModelSerializer):
         request = self.context.get("request")
         if validated_data.get("requester") is None and request is not None:
             validated_data["requester"] = request.user
-        validated_data["number"] = _next_number(
-            validated_data["company"],
-            "requisition")
+        validated_data["number"] = _next_number(validated_data["company"], "requisition")
         req = PurchaseRequisition.objects.create(**validated_data)
         for d in lines_data:
             PurchaseRequisitionLine(requisition=req, **d).save()
@@ -68,8 +93,7 @@ class PurchaseRequisitionSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         if instance.status != PurchaseRequisition.Status.DRAFT:
-            raise serializers.ValidationError(
-                "لا يمكن تعديل طلب بعد تقديمه.")
+            raise serializers.ValidationError("لا يمكن تعديل طلب بعد تقديمه.")
         lines_data = validated_data.pop("lines", None)
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
@@ -90,47 +114,66 @@ class LandedCostLineSerializer(serializers.ModelSerializer):
 
 class LandedCostAllocationSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
-    invoice_line_total = serializers.CharField(
-        source="invoice_line.line_total", read_only=True)
+    invoice_line_total = serializers.CharField(source="invoice_line.line_total", read_only=True)
 
     class Meta:
         model = LandedCostAllocation
-        fields = ["id", "invoice_line", "product", "product_name",
-                  "invoice_line_total", "allocated_amount", "cost_method",
-                  "basis_weight", "remaining_quantity", "consumed_quantity",
-                  "unit_extra", "old_unit_cost", "new_unit_cost"]
+        fields = [
+            "id",
+            "invoice_line",
+            "product",
+            "product_name",
+            "invoice_line_total",
+            "allocated_amount",
+            "cost_method",
+            "basis_weight",
+            "remaining_quantity",
+            "consumed_quantity",
+            "unit_extra",
+            "old_unit_cost",
+            "new_unit_cost",
+        ]
 
 
 class LandedCostDocumentSerializer(serializers.ModelSerializer):
     cost_lines = LandedCostLineSerializer(many=True)
     allocations = LandedCostAllocationSerializer(many=True, read_only=True)
-    invoice_number = serializers.CharField(
-        source="purchase_invoice.number", read_only=True)
-    supplier_name = serializers.CharField(
-        source="supplier.name", read_only=True)
-    journal_number = serializers.CharField(
-        source="journal_entry.number", read_only=True)
+    invoice_number = serializers.CharField(source="purchase_invoice.number", read_only=True)
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+    journal_number = serializers.CharField(source="journal_entry.number", read_only=True)
 
     class Meta:
         model = LandedCostDocument
-        fields = ["id", "company", "branch", "purchase_invoice",
-                  "invoice_number", "supplier", "supplier_name", "number",
-                  "document_date", "allocation_basis", "status",
-                  "total_amount", "journal_entry", "journal_number",
-                  "posted_at", "notes", "cost_lines", "allocations",
-                  "created_at"]
-        read_only_fields = ["company", "number", "status", "total_amount",
-                            "journal_entry", "posted_at", "created_at"]
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "purchase_invoice",
+            "invoice_number",
+            "supplier",
+            "supplier_name",
+            "number",
+            "document_date",
+            "allocation_basis",
+            "status",
+            "total_amount",
+            "journal_entry",
+            "journal_number",
+            "posted_at",
+            "notes",
+            "cost_lines",
+            "allocations",
+            "created_at",
+        ]
+        read_only_fields = ["company", "number", "status", "total_amount", "journal_entry", "posted_at", "created_at"]
         # المستحق له افتراضيًا مورّد فاتورة الشراء.
         extra_kwargs = {"supplier": {"required": False}}
 
     def create(self, validated_data):
         cost_lines = validated_data.pop("cost_lines")
         if validated_data.get("supplier") is None:
-            validated_data["supplier"] = validated_data[
-                "purchase_invoice"].supplier
-        validated_data["number"] = _next_number(
-            validated_data["company"], "landed_cost")
+            validated_data["supplier"] = validated_data["purchase_invoice"].supplier
+        validated_data["number"] = _next_number(validated_data["company"], "landed_cost")
         doc = LandedCostDocument.objects.create(**validated_data)
         total = Decimal("0")
         for d in cost_lines:
@@ -142,8 +185,7 @@ class LandedCostDocumentSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         if instance.status != LandedCostDocument.Status.DRAFT:
-            raise serializers.ValidationError(
-                "لا يمكن تعديل مستند تكاليف بعد ترحيله.")
+            raise serializers.ValidationError("لا يمكن تعديل مستند تكاليف بعد ترحيله.")
         cost_lines = validated_data.pop("cost_lines", None)
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
@@ -159,24 +201,35 @@ class LandedCostDocumentSerializer(serializers.ModelSerializer):
 
 
 class CustomerRefundSerializer(serializers.ModelSerializer):
-    customer_name = serializers.CharField(
-        source="customer.name", read_only=True)
-    receipt_number = serializers.CharField(
-        source="receipt.number", read_only=True)
-    treasury_name = serializers.CharField(
-        source="treasury_account.name", read_only=True)
+    customer_name = serializers.CharField(source="customer.name", read_only=True)
+    receipt_number = serializers.CharField(source="receipt.number", read_only=True)
+    treasury_name = serializers.CharField(source="treasury_account.name", read_only=True)
     journal_number = serializers.SerializerMethodField()
     receipt_remaining = serializers.SerializerMethodField()
 
     class Meta:
         model = CustomerRefund
-        fields = ["id", "company", "branch", "customer", "customer_name",
-                  "receipt", "receipt_number", "receipt_remaining",
-                  "treasury_account", "treasury_name",
-                  "treasury_transaction", "number", "refund_date", "amount",
-                  "status", "journal_number", "notes", "created_at"]
-        read_only_fields = ["company", "number", "status",
-                            "treasury_transaction", "created_at"]
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "customer",
+            "customer_name",
+            "receipt",
+            "receipt_number",
+            "receipt_remaining",
+            "treasury_account",
+            "treasury_name",
+            "treasury_transaction",
+            "number",
+            "refund_date",
+            "amount",
+            "status",
+            "journal_number",
+            "notes",
+            "created_at",
+        ]
+        read_only_fields = ["company", "number", "status", "treasury_transaction", "created_at"]
 
     def get_journal_number(self, obj):
         txn = obj.treasury_transaction
@@ -185,42 +238,50 @@ class CustomerRefundSerializer(serializers.ModelSerializer):
         return None
 
     def get_receipt_remaining(self, obj):
-        remaining = (obj.receipt.amount
-                     - customer_refunded_total(obj.receipt)).quantize(
-                         Decimal("0.01"))
+        remaining = (obj.receipt.amount - customer_refunded_total(obj.receipt)).quantize(Decimal("0.01"))
         return str(remaining)
 
     def create(self, validated_data):
-        validated_data["number"] = _next_number(
-            validated_data["company"], "customer_refund")
+        validated_data["number"] = _next_number(validated_data["company"], "customer_refund")
         return CustomerRefund.objects.create(**validated_data)
 
     def update(self, instance, validated_data):
         if instance.status != CustomerRefund.Status.DRAFT:
-            raise serializers.ValidationError(
-                "لا يمكن تعديل استرداد بعد ترحيله.")
+            raise serializers.ValidationError("لا يمكن تعديل استرداد بعد ترحيله.")
         return super().update(instance, validated_data)
 
 
 class SupplierRefundSerializer(serializers.ModelSerializer):
-    supplier_name = serializers.CharField(
-        source="supplier.name", read_only=True)
-    return_number = serializers.CharField(
-        source="purchase_return.number", read_only=True)
-    treasury_name = serializers.CharField(
-        source="treasury_account.name", read_only=True)
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+    return_number = serializers.CharField(source="purchase_return.number", read_only=True)
+    treasury_name = serializers.CharField(source="treasury_account.name", read_only=True)
     journal_number = serializers.SerializerMethodField()
     return_remaining = serializers.SerializerMethodField()
 
     class Meta:
         model = SupplierRefund
-        fields = ["id", "company", "branch", "supplier", "supplier_name",
-                  "purchase_return", "return_number", "return_remaining",
-                  "method", "treasury_account", "treasury_name",
-                  "treasury_transaction", "number", "refund_date", "amount",
-                  "status", "journal_number", "notes", "created_at"]
-        read_only_fields = ["company", "number", "status",
-                            "treasury_transaction", "created_at"]
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "supplier",
+            "supplier_name",
+            "purchase_return",
+            "return_number",
+            "return_remaining",
+            "method",
+            "treasury_account",
+            "treasury_name",
+            "treasury_transaction",
+            "number",
+            "refund_date",
+            "amount",
+            "status",
+            "journal_number",
+            "notes",
+            "created_at",
+        ]
+        read_only_fields = ["company", "number", "status", "treasury_transaction", "created_at"]
 
     def get_journal_number(self, obj):
         txn = obj.treasury_transaction
@@ -229,66 +290,66 @@ class SupplierRefundSerializer(serializers.ModelSerializer):
         return None
 
     def get_return_remaining(self, obj):
-        remaining = (obj.purchase_return.total
-                     - supplier_refunded_total(obj.purchase_return)).quantize(
-                         Decimal("0.01"))
+        remaining = (obj.purchase_return.total - supplier_refunded_total(obj.purchase_return)).quantize(Decimal("0.01"))
         return str(remaining)
 
     def create(self, validated_data):
-        validated_data["number"] = _next_number(
-            validated_data["company"], "supplier_refund")
+        validated_data["number"] = _next_number(validated_data["company"], "supplier_refund")
         return SupplierRefund.objects.create(**validated_data)
 
     def update(self, instance, validated_data):
         if instance.status != SupplierRefund.Status.DRAFT:
-            raise serializers.ValidationError(
-                "لا يمكن تعديل استرداد بعد ترحيله.")
+            raise serializers.ValidationError("لا يمكن تعديل استرداد بعد ترحيله.")
         return super().update(instance, validated_data)
 
 
 class PurchaseServiceAcceptanceLineSerializer(serializers.ModelSerializer):
-    product_name = serializers.CharField(
-        source="purchase_order_line.product.name", read_only=True)
+    product_name = serializers.CharField(source="purchase_order_line.product.name", read_only=True)
 
     class Meta:
         model = PurchaseServiceAcceptanceLine
-        fields = ["id", "purchase_order_line", "product_name",
-                  "quantity_accepted", "notes"]
+        fields = ["id", "purchase_order_line", "product_name", "quantity_accepted", "notes"]
 
 
 class PurchaseServiceAcceptanceSerializer(serializers.ModelSerializer):
     lines = PurchaseServiceAcceptanceLineSerializer(many=True)
-    supplier_name = serializers.CharField(
-        source="supplier.name", read_only=True)
-    order_number = serializers.CharField(
-        source="purchase_order.number", read_only=True)
-    received_by_name = serializers.CharField(
-        source="received_by.username", read_only=True)
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+    order_number = serializers.CharField(source="purchase_order.number", read_only=True)
+    received_by_name = serializers.CharField(source="received_by.username", read_only=True)
 
     class Meta:
         model = PurchaseServiceAcceptance
-        fields = ["id", "company", "branch", "supplier", "supplier_name",
-                  "purchase_order", "order_number", "number",
-                  "acceptance_date", "status", "received_by",
-                  "received_by_name", "notes", "lines", "created_at"]
-        read_only_fields = ["company", "number", "status", "received_by",
-                            "created_at"]
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "supplier",
+            "supplier_name",
+            "purchase_order",
+            "order_number",
+            "number",
+            "acceptance_date",
+            "status",
+            "received_by",
+            "received_by_name",
+            "notes",
+            "lines",
+            "created_at",
+        ]
+        read_only_fields = ["company", "number", "status", "received_by", "created_at"]
 
     def validate(self, attrs):
-        order = attrs.get("purchase_order") or getattr(
-            self.instance, "purchase_order", None)
+        order = attrs.get("purchase_order") or getattr(self.instance, "purchase_order", None)
         lines = attrs.get("lines") or []
         for d in lines:
             pol = d["purchase_order_line"]
             if order is not None and pol.order_id != order.pk:
-                raise serializers.ValidationError(
-                    f"بند أمر الشراء {pol.pk} لا يتبع الأمر {order.number}.")
+                raise serializers.ValidationError(f"بند أمر الشراء {pol.pk} لا يتبع الأمر {order.number}.")
         return attrs
 
     def create(self, validated_data):
         lines_data = validated_data.pop("lines")
-        validated_data["number"] = _next_number(
-            validated_data["company"], "service_acceptance")
+        validated_data["number"] = _next_number(validated_data["company"], "service_acceptance")
         acc = PurchaseServiceAcceptance.objects.create(**validated_data)
         for d in lines_data:
             PurchaseServiceAcceptanceLine(acceptance=acc, **d).save()
@@ -296,8 +357,7 @@ class PurchaseServiceAcceptanceSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         if instance.status != PurchaseServiceAcceptance.Status.DRAFT:
-            raise serializers.ValidationError(
-                "لا يمكن تعديل استلام بعد اعتماده.")
+            raise serializers.ValidationError("لا يمكن تعديل استلام بعد اعتماده.")
         lines_data = validated_data.pop("lines", None)
         for attr, value in validated_data.items():
             setattr(instance, attr, value)

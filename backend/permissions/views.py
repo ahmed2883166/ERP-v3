@@ -15,9 +15,11 @@ from .services import get_user_permissions
 
 READ = ("permissions", "view")
 EDIT = {
-    "list": READ, "retrieve": READ,
+    "list": READ,
+    "retrieve": READ,
     "create": ("permissions", "create"),
-    "update": ("permissions", "edit"), "partial_update": ("permissions", "edit"),
+    "update": ("permissions", "edit"),
+    "partial_update": ("permissions", "edit"),
     "destroy": ("permissions", "delete"),
 }
 
@@ -54,13 +56,14 @@ class MyPermissionsView(APIView):
 
     def get(self, request):
         company = getattr(request.user, "company", None)
-        roles = [
-            ur.role.code
-            for ur in request.user.user_roles.filter(company=company)
-            .select_related("role")
-        ] if company else []
-        return Response({
-            "roles": roles,
-            "permissions": sorted(get_user_permissions(request.user, company))
-            if company else [],
-        })
+        roles = (
+            [ur.role.code for ur in request.user.user_roles.filter(company=company).select_related("role")]
+            if company
+            else []
+        )
+        return Response(
+            {
+                "roles": roles,
+                "permissions": sorted(get_user_permissions(request.user, company)) if company else [],
+            }
+        )

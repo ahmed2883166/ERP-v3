@@ -28,23 +28,24 @@ class RoleSerializer(serializers.ModelSerializer):
     class Meta:
         model = Role
         fields = [
-            "id", "company", "code", "name_ar", "description",
-            "is_default", "permissions",
+            "id",
+            "company",
+            "code",
+            "name_ar",
+            "description",
+            "is_default",
+            "permissions",
         ]
         read_only_fields = ["company"]
 
     def get_permissions(self, obj):
-        return [rp.permission.code for rp in obj.role_permissions.select_related(
-            "permission__module"
-        )]
+        return [rp.permission.code for rp in obj.role_permissions.select_related("permission__module")]
 
 
 class RoleWriteSerializer(serializers.ModelSerializer):
     """إنشاء/تعديل دور مع قائمة صلاحياته ["accounting:view", ...]."""
 
-    permission_codes = serializers.ListField(
-        child=serializers.CharField(), required=False, write_only=True
-    )
+    permission_codes = serializers.ListField(child=serializers.CharField(), required=False, write_only=True)
 
     class Meta:
         model = Role
@@ -57,9 +58,7 @@ class RoleWriteSerializer(serializers.ModelSerializer):
             if ":" not in code:
                 continue
             module_code, action = code.split(":", 1)
-            perm = Permission.objects.filter(
-                module__code=module_code, action=action
-            ).first()
+            perm = Permission.objects.filter(module__code=module_code, action=action).first()
             if perm is not None:
                 RolePermission.objects.get_or_create(role=role, permission=perm)
 
@@ -87,7 +86,14 @@ class UserRoleSerializer(serializers.ModelSerializer):
     class Meta:
         model = UserRole
         fields = [
-            "id", "user", "username", "role", "role_name",
-            "company", "branch", "branch_name", "assigned_at",
+            "id",
+            "user",
+            "username",
+            "role",
+            "role_name",
+            "company",
+            "branch",
+            "branch_name",
+            "assigned_at",
         ]
         read_only_fields = ["company", "assigned_at"]

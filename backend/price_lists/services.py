@@ -5,6 +5,7 @@
 والتي حدّها الأدنى للكمية ≤ الكمية — وأعلاها حدًا أدنى أولًا
 (سعر الكمية الأكبر يغلب). لا سعر = None (فيستخدم سعر المنتج).
 """
+
 import datetime
 from decimal import Decimal
 
@@ -28,9 +29,9 @@ def price_from_list(price_list, product, on_date=None, quantity=Decimal("1")):
         return None
     quantity = Decimal(str(quantity or "1"))
     line = (
-        _valid_on(PriceListLine.objects.filter(
-            price_list=price_list, product=product,
-            min_quantity__lte=quantity), on_date)
+        _valid_on(
+            PriceListLine.objects.filter(price_list=price_list, product=product, min_quantity__lte=quantity), on_date
+        )
         .order_by("-min_quantity", "id")
         .first()
     )
@@ -40,12 +41,13 @@ def price_from_list(price_list, product, on_date=None, quantity=Decimal("1")):
 def default_price_list(company, kind):
     """القائمة الافتراضية للشركة والنوع (بيع/شراء) — أو None."""
     return PriceList.objects.filter(
-        company=company, kind=kind, is_default=True,
+        company=company,
+        kind=kind,
+        is_default=True,
     ).first()
 
 
-def resolve_price(*, company, kind, product, price_list=None, partner=None,
-                  on_date=None, quantity=Decimal("1")):
+def resolve_price(*, company, kind, product, price_list=None, partner=None, on_date=None, quantity=Decimal("1")):
     """سعر الوحدة من قوائم الأسعار حسب ترتيب الحلّ — أو None.
 
     kind: "SALE" أو "PURCHASE". partner: عميل أو مورّد له price_list.

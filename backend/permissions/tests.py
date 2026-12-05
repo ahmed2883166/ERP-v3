@@ -1,4 +1,5 @@
 """اختبارات الصلاحيات: 403 بدون صلاحية، /me/، وبذرة الأدوار."""
+
 from django.test import TestCase
 from rest_framework.test import APIClient
 
@@ -6,7 +7,7 @@ from accounting.services import seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup
 from modules.services import activate_activity, activate_core_modules
-from permissions.models import Permission, Role, UserRole
+from permissions.models import Permission, Role
 from permissions.services import assign_role, seed_default_roles
 
 
@@ -22,8 +23,11 @@ def make_company():
 
 def make_user(username, role_code, company, branch, roles):
     user = User.objects.create_user(
-        username=username, password="pass1234",
-        role=role_code, company=company, branch=branch,
+        username=username,
+        password="pass1234",
+        role=role_code,
+        company=company,
+        branch=branch,
     )
     assign_role(user, roles[role_code], company, branch)
     return user
@@ -44,9 +48,7 @@ class PermissionTests(TestCase):
 
     def test_default_roles_seeded(self):
         self.assertEqual(Role.objects.filter(company=self.company).count(), 5)
-        self.assertTrue(
-            Role.objects.filter(company=self.company, code="hr").exists()
-        )
+        self.assertTrue(Role.objects.filter(company=self.company, code="hr").exists())
         # بذرة الصلاحيات: كل (موديول × إجراء) موجود
         self.assertTrue(Permission.objects.filter(module__code="retail", action="post").exists())
         self.assertTrue(Permission.objects.filter(module__code="permissions", action="manage").exists())
@@ -57,9 +59,15 @@ class PermissionTests(TestCase):
 
     def test_viewer_cannot_create_product(self):
         client = self._client(self.viewer)
-        resp = client.post("/api/retail/products/", {
-            "name": "صنف", "sku": "X1", "sale_price": "10",
-        }, format="json")
+        resp = client.post(
+            "/api/retail/products/",
+            {
+                "name": "صنف",
+                "sku": "X1",
+                "sale_price": "10",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 403)
 
     def test_viewer_can_read_products(self):
@@ -84,9 +92,15 @@ class PermissionTests(TestCase):
 
     def test_admin_can_create_product(self):
         client = self._client(self.admin)
-        resp = client.post("/api/retail/products/", {
-            "name": "صنف", "sku": "X1", "sale_price": "10",
-        }, format="json")
+        resp = client.post(
+            "/api/retail/products/",
+            {
+                "name": "صنف",
+                "sku": "X1",
+                "sale_price": "10",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
 
     def test_me_endpoint(self):
@@ -106,18 +120,31 @@ class PermissionTests(TestCase):
 
     def test_custom_role(self):
         role = Role.objects.create(
-            company=self.company, code="storekeeper", name_ar="أمين مخزن",
+            company=self.company,
+            code="storekeeper",
+            name_ar="أمين مخزن",
         )
         perm = Permission.objects.get(module__code="retail", action="view")
         role.role_permissions.create(permission=perm)
         user = User.objects.create_user(
-            username="keeper", password="pass1234",
-            role="viewer", company=self.company, branch=self.branch,
+            username="keeper",
+            password="pass1234",
+            role="viewer",
+            company=self.company,
+            branch=self.branch,
         )
         assign_role(user, role, self.company, self.branch)
         client = self._client(user)
         self.assertEqual(client.get("/api/retail/products/").status_code, 200)
         self.assertEqual(client.get("/api/retail/invoices/").status_code, 200)
-        self.assertEqual(client.post("/api/retail/products/", {
-            "name": "x", "sku": "y",
-        }, format="json").status_code, 403)
+        self.assertEqual(
+            client.post(
+                "/api/retail/products/",
+                {
+                    "name": "x",
+                    "sku": "y",
+                },
+                format="json",
+            ).status_code,
+            403,
+        )

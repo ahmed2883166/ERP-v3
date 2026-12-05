@@ -3,8 +3,16 @@ from rest_framework import serializers
 from core.permissions import company_from_request
 
 from .models import (
-    Appointment, InsuranceClaim, LabOrder, Patient, Prescription,
-    PrescriptionLine, Visit, VisitInvoice, VisitInvoiceLine, VisitPayment,
+    Appointment,
+    InsuranceClaim,
+    LabOrder,
+    Patient,
+    Prescription,
+    PrescriptionLine,
+    Visit,
+    VisitInvoice,
+    VisitInvoiceLine,
+    VisitPayment,
 )
 from .services import check_doctor_free
 
@@ -13,11 +21,23 @@ class PatientSerializer(serializers.ModelSerializer):
     class Meta:
         model = Patient
         fields = [
-            "id", "company", "name", "phone", "age", "gender", "address",
-            "date_of_birth", "national_id", "blood_type",
-            "chronic_conditions", "allergies", "insurance_company",
-            "insurance_policy_number", "insurance_coverage_pct",
-            "emergency_contact_name", "emergency_contact_phone",
+            "id",
+            "company",
+            "name",
+            "phone",
+            "age",
+            "gender",
+            "address",
+            "date_of_birth",
+            "national_id",
+            "blood_type",
+            "chronic_conditions",
+            "allergies",
+            "insurance_company",
+            "insurance_policy_number",
+            "insurance_coverage_pct",
+            "emergency_contact_name",
+            "emergency_contact_phone",
             "created_at",
         ]
         read_only_fields = ["company", "created_at"]
@@ -26,38 +46,45 @@ class PatientSerializer(serializers.ModelSerializer):
         if value is None:
             return value
         if value < 0 or value > 100:
-            raise serializers.ValidationError(
-                "نسبة تغطية التأمين يجب أن تكون بين 0 و 100.")
+            raise serializers.ValidationError("نسبة تغطية التأمين يجب أن تكون بين 0 و 100.")
         return value
 
 
 class AppointmentSerializer(serializers.ModelSerializer):
     patient_name = serializers.CharField(source="patient.name", read_only=True)
-    doctor_name = serializers.CharField(
-        source="doctor.full_name_ar", read_only=True)
+    doctor_name = serializers.CharField(source="doctor.full_name_ar", read_only=True)
 
     class Meta:
         model = Appointment
         fields = [
-            "id", "company", "patient", "patient_name", "doctor",
-            "doctor_name", "department", "appointment_date",
-            "duration_minutes", "status", "notes", "created_at",
+            "id",
+            "company",
+            "patient",
+            "patient_name",
+            "doctor",
+            "doctor_name",
+            "department",
+            "appointment_date",
+            "duration_minutes",
+            "status",
+            "notes",
+            "created_at",
         ]
         read_only_fields = ["company", "status", "created_at"]
 
     def validate(self, attrs):
         doctor = attrs.get("doctor") or getattr(self.instance, "doctor", None)
-        start = attrs.get("appointment_date") or getattr(
-            self.instance, "appointment_date", None)
-        duration = attrs.get("duration_minutes") or getattr(
-            self.instance, "duration_minutes", 30)
+        start = attrs.get("appointment_date") or getattr(self.instance, "appointment_date", None)
+        duration = attrs.get("duration_minutes") or getattr(self.instance, "duration_minutes", 30)
         company = getattr(self.instance, "company", None)
         if company is None and self.context.get("request") is not None:
             company = company_from_request(self.context["request"])
         if doctor and start and company:
             try:
                 check_doctor_free(
-                    company=company, doctor=doctor, start=start,
+                    company=company,
+                    doctor=doctor,
+                    start=start,
                     duration_minutes=duration,
                     exclude_id=self.instance.pk if self.instance else None,
                 )
@@ -68,18 +95,32 @@ class AppointmentSerializer(serializers.ModelSerializer):
 
 class VisitSerializer(serializers.ModelSerializer):
     patient_name = serializers.CharField(source="patient.name", read_only=True)
-    doctor_name = serializers.CharField(
-        source="doctor.full_name_ar", read_only=True)
+    doctor_name = serializers.CharField(source="doctor.full_name_ar", read_only=True)
     has_invoice = serializers.SerializerMethodField()
 
     class Meta:
         model = Visit
         fields = [
-            "id", "company", "branch", "number", "patient", "patient_name",
-            "appointment", "doctor", "doctor_name", "visit_date",
-            "diagnosis_code", "diagnosis", "temperature", "pulse",
-            "blood_pressure", "weight_kg", "notes", "status",
-            "has_invoice", "created_at",
+            "id",
+            "company",
+            "branch",
+            "number",
+            "patient",
+            "patient_name",
+            "appointment",
+            "doctor",
+            "doctor_name",
+            "visit_date",
+            "diagnosis_code",
+            "diagnosis",
+            "temperature",
+            "pulse",
+            "blood_pressure",
+            "weight_kg",
+            "notes",
+            "status",
+            "has_invoice",
+            "created_at",
         ]
         read_only_fields = ["company", "number", "status", "created_at"]
 
@@ -88,15 +129,23 @@ class VisitSerializer(serializers.ModelSerializer):
 
 
 class PrescriptionLineSerializer(serializers.ModelSerializer):
-    product_name = serializers.CharField(
-        source="product.name", read_only=True)
+    product_name = serializers.CharField(source="product.name", read_only=True)
 
     class Meta:
         model = PrescriptionLine
         fields = [
-            "id", "prescription", "product", "product_name", "medicine_name",
-            "dosage", "duration", "quantity", "unit_cost", "total_cost",
-            "dispensed", "external",
+            "id",
+            "prescription",
+            "product",
+            "product_name",
+            "medicine_name",
+            "dosage",
+            "duration",
+            "quantity",
+            "unit_cost",
+            "total_cost",
+            "dispensed",
+            "external",
         ]
         extra_kwargs = {
             "prescription": {"required": False},
@@ -107,14 +156,19 @@ class PrescriptionLineSerializer(serializers.ModelSerializer):
 
 class PrescriptionSerializer(serializers.ModelSerializer):
     lines = PrescriptionLineSerializer(many=True, required=False)
-    visit_number = serializers.CharField(
-        source="visit.number", read_only=True)
+    visit_number = serializers.CharField(source="visit.number", read_only=True)
 
     class Meta:
         model = Prescription
         fields = [
-            "id", "company", "visit", "visit_number", "status", "notes",
-            "lines", "created_at",
+            "id",
+            "company",
+            "visit",
+            "visit_number",
+            "status",
+            "notes",
+            "lines",
+            "created_at",
         ]
         read_only_fields = ["company", "status", "created_at"]
 
@@ -127,20 +181,26 @@ class PrescriptionSerializer(serializers.ModelSerializer):
                 line["medicine_name"] = product.name
             if product is None:
                 line["external"] = True
-            PrescriptionLine.objects.create(
-                prescription=prescription, **line)
+            PrescriptionLine.objects.create(prescription=prescription, **line)
         return prescription
 
 
 class LabOrderSerializer(serializers.ModelSerializer):
-    visit_number = serializers.CharField(
-        source="visit.number", read_only=True)
+    visit_number = serializers.CharField(source="visit.number", read_only=True)
 
     class Meta:
         model = LabOrder
         fields = [
-            "id", "company", "visit", "visit_number", "kind", "test_name",
-            "price", "status", "result_text", "attachment_ref",
+            "id",
+            "company",
+            "visit",
+            "visit_number",
+            "kind",
+            "test_name",
+            "price",
+            "status",
+            "result_text",
+            "attachment_ref",
             "created_at",
         ]
         read_only_fields = ["company", "status", "created_at"]
@@ -155,65 +215,109 @@ class VisitInvoiceLineSerializer(serializers.ModelSerializer):
     class Meta:
         model = VisitInvoiceLine
         fields = [
-            "id", "invoice", "kind", "description", "amount",
-            "lab_order", "prescription_line",
+            "id",
+            "invoice",
+            "kind",
+            "description",
+            "amount",
+            "lab_order",
+            "prescription_line",
         ]
         read_only_fields = ["invoice"]
 
 
 class VisitInvoiceSerializer(serializers.ModelSerializer):
     lines = VisitInvoiceLineSerializer(many=True, read_only=True)
-    patient_name = serializers.CharField(
-        source="visit.patient.name", read_only=True)
-    visit_number = serializers.CharField(
-        source="visit.number", read_only=True)
+    patient_name = serializers.CharField(source="visit.patient.name", read_only=True)
+    visit_number = serializers.CharField(source="visit.number", read_only=True)
 
     class Meta:
         model = VisitInvoice
         fields = [
-            "id", "company", "branch", "visit", "visit_number",
-            "patient_name", "number", "invoice_date", "examination_fee",
-            "insurance_coverage_pct", "total_amount", "patient_share",
-            "insurance_share", "journal_entry", "status", "notes",
-            "lines", "created_at",
+            "id",
+            "company",
+            "branch",
+            "visit",
+            "visit_number",
+            "patient_name",
+            "number",
+            "invoice_date",
+            "examination_fee",
+            "insurance_coverage_pct",
+            "total_amount",
+            "patient_share",
+            "insurance_share",
+            "journal_entry",
+            "status",
+            "notes",
+            "lines",
+            "created_at",
         ]
         read_only_fields = [
-            "company", "number", "insurance_coverage_pct", "total_amount",
-            "patient_share", "insurance_share", "journal_entry", "status",
+            "company",
+            "number",
+            "insurance_coverage_pct",
+            "total_amount",
+            "patient_share",
+            "insurance_share",
+            "journal_entry",
+            "status",
             "created_at",
         ]
 
 
 class VisitPaymentSerializer(serializers.ModelSerializer):
-    invoice_number = serializers.CharField(
-        source="invoice.number", read_only=True)
+    invoice_number = serializers.CharField(source="invoice.number", read_only=True)
 
     class Meta:
         model = VisitPayment
         fields = [
-            "id", "company", "branch", "invoice", "invoice_number",
-            "treasury_account", "kind", "payment_date", "amount",
-            "status", "notes", "created_at",
+            "id",
+            "company",
+            "branch",
+            "invoice",
+            "invoice_number",
+            "treasury_account",
+            "kind",
+            "payment_date",
+            "amount",
+            "status",
+            "notes",
+            "created_at",
         ]
         read_only_fields = ["company", "status", "created_at"]
 
 
 class InsuranceClaimSerializer(serializers.ModelSerializer):
-    invoice_number = serializers.CharField(
-        source="invoice.number", read_only=True)
-    patient_name = serializers.CharField(
-        source="invoice.visit.patient.name", read_only=True)
+    invoice_number = serializers.CharField(source="invoice.number", read_only=True)
+    patient_name = serializers.CharField(source="invoice.visit.patient.name", read_only=True)
 
     class Meta:
         model = InsuranceClaim
         fields = [
-            "id", "company", "invoice", "invoice_number", "patient_name",
-            "number", "insurance_company", "policy_number",
-            "claimed_amount", "approved_amount", "status",
-            "submitted_date", "decision_date", "decision_notes",
+            "id",
+            "company",
+            "invoice",
+            "invoice_number",
+            "patient_name",
+            "number",
+            "insurance_company",
+            "policy_number",
+            "claimed_amount",
+            "approved_amount",
+            "status",
+            "submitted_date",
+            "decision_date",
+            "decision_notes",
             "created_at",
         ]
         read_only_fields = [
-            "company", "number", "claimed_amount", "approved_amount",
-            "status", "submitted_date", "decision_date", "created_at",
+            "company",
+            "number",
+            "claimed_amount",
+            "approved_amount",
+            "status",
+            "submitted_date",
+            "decision_date",
+            "created_at",
         ]

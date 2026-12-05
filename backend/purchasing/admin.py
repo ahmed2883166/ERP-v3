@@ -1,8 +1,13 @@
 from django.contrib import admin
 
 from .models import (
-    PurchaseInvoice, PurchaseInvoiceLine, PurchaseOrder, PurchaseOrderLine,
-    PurchaseReturn, PurchaseReturnLine, SupplierPayment,
+    PurchaseInvoice,
+    PurchaseInvoiceLine,
+    PurchaseOrder,
+    PurchaseOrderLine,
+    PurchaseReturn,
+    PurchaseReturnLine,
+    SupplierPayment,
 )
 
 

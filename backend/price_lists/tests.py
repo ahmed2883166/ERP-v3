@@ -1,5 +1,5 @@
-"""اختبارات الحزمة (ب): قوائم الأسعار — حلّ السعر + الافتراضية + الحد الأدنى.
-"""
+"""اختبارات الحزمة (ب): قوائم الأسعار — حلّ السعر + الافتراضية + الحد الأدنى."""
+
 import datetime
 from decimal import Decimal
 
@@ -15,98 +15,103 @@ class PriceListTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
         self.product = Product.objects.create(
-            company=self.company, name="صنف أ", sku="A1",
-            purchase_price=Decimal("50"), sale_price=Decimal("100"),
+            company=self.company,
+            name="صنف أ",
+            sku="A1",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
         self.sale_default = PriceList.objects.create(
-            company=self.company, name="بيع افتراضية",
-            kind=PriceList.Kind.SALE, is_default=True,
+            company=self.company,
+            name="بيع افتراضية",
+            kind=PriceList.Kind.SALE,
+            is_default=True,
         )
         PriceListLine.objects.create(
-            price_list=self.sale_default, product=self.product,
+            price_list=self.sale_default,
+            product=self.product,
             price=Decimal("90"),
         )
 
     def test_default_list_resolves(self):
-        price = resolve_price(
-            company=self.company, kind="SALE", product=self.product)
+        price = resolve_price(company=self.company, kind="SALE", product=self.product)
         self.assertEqual(price, Decimal("90"))
 
     def test_explicit_list_beats_default(self):
         special = PriceList.objects.create(
-            company=self.company, name="عرض خاص",
+            company=self.company,
+            name="عرض خاص",
             kind=PriceList.Kind.SALE,
         )
-        PriceListLine.objects.create(
-            price_list=special, product=self.product, price=Decimal("80"))
-        price = resolve_price(
-            company=self.company, kind="SALE", product=self.product,
-            price_list=special)
+        PriceListLine.objects.create(price_list=special, product=self.product, price=Decimal("80"))
+        price = resolve_price(company=self.company, kind="SALE", product=self.product, price_list=special)
         self.assertEqual(price, Decimal("80"))
 
     def test_partner_list_beats_default(self):
         from partners.services import create_customer_with_opening
+
         partner_list = PriceList.objects.create(
-            company=self.company, name="أسعار العميل",
+            company=self.company,
+            name="أسعار العميل",
             kind=PriceList.Kind.SALE,
         )
-        PriceListLine.objects.create(
-            price_list=partner_list, product=self.product,
-            price=Decimal("85"))
-        customer = create_customer_with_opening(
-            company=self.company, name="عميل", opening_balance=0)
+        PriceListLine.objects.create(price_list=partner_list, product=self.product, price=Decimal("85"))
+        customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
         customer.price_list = partner_list
         customer.save()
-        price = resolve_price(
-            company=self.company, kind="SALE", product=self.product,
-            partner=customer)
+        price = resolve_price(company=self.company, kind="SALE", product=self.product, partner=customer)
         self.assertEqual(price, Decimal("85"))
 
     def test_min_quantity_tier(self):
         PriceListLine.objects.create(
-            price_list=self.sale_default, product=self.product,
-            price=Decimal("70"), min_quantity=Decimal("10"),
+            price_list=self.sale_default,
+            product=self.product,
+            price=Decimal("70"),
+            min_quantity=Decimal("10"),
         )
-        self.assertEqual(
-            price_from_list(self.sale_default, self.product, quantity=Decimal("5")),
-            Decimal("90"))
-        self.assertEqual(
-            price_from_list(self.sale_default, self.product, quantity=Decimal("10")),
-            Decimal("70"))
+        self.assertEqual(price_from_list(self.sale_default, self.product, quantity=Decimal("5")), Decimal("90"))
+        self.assertEqual(price_from_list(self.sale_default, self.product, quantity=Decimal("10")), Decimal("70"))
 
     def test_expired_line_ignored(self):
         old = PriceList.objects.create(
-            company=self.company, name="قديمة", kind=PriceList.Kind.SALE,
+            company=self.company,
+            name="قديمة",
+            kind=PriceList.Kind.SALE,
         )
         PriceListLine.objects.create(
-            price_list=old, product=self.product, price=Decimal("10"),
+            price_list=old,
+            product=self.product,
+            price=Decimal("10"),
             valid_from=datetime.date(2020, 1, 1),
             valid_to=datetime.date(2020, 12, 31),
         )
-        self.assertIsNone(
-            price_from_list(old, self.product, on_date=datetime.date.today()))
+        self.assertIsNone(price_from_list(old, self.product, on_date=datetime.date.today()))
         # والقائمة المنتهية لا تحجب الافتراضية
         self.assertEqual(
-            resolve_price(company=self.company, kind="SALE",
-                          product=self.product, price_list=old),
-            Decimal("90"))
+            resolve_price(company=self.company, kind="SALE", product=self.product, price_list=old), Decimal("90")
+        )
 
     def test_no_list_returns_none(self):
         other = Product.objects.create(
-            company=self.company, name="صنف ب", sku="B1",
-            purchase_price=Decimal("10"), sale_price=Decimal("20"),
+            company=self.company,
+            name="صنف ب",
+            sku="B1",
+            purchase_price=Decimal("10"),
+            sale_price=Decimal("20"),
             tax_rate=Decimal("0"),
         )
-        self.assertIsNone(resolve_price(
-            company=self.company, kind="SALE", product=other))
+        self.assertIsNone(resolve_price(company=self.company, kind="SALE", product=other))
 
     def test_one_default_per_company_kind(self):
         """قيد فريد مشروط: افتراضية واحدة فقط لكل شركة ونوع."""
         from django.db import IntegrityError
+
         with self.assertRaises(IntegrityError):
             PriceList.objects.create(
-                company=self.company, name="ثانية", kind=PriceList.Kind.SALE,
+                company=self.company,
+                name="ثانية",
+                kind=PriceList.Kind.SALE,
                 is_default=True,
             )
 
@@ -114,56 +119,57 @@ class PriceListTests(TestCase):
 class PriceListApiTests(TestCase):
     def setUp(self):
         from rest_framework.test import APIClient
+
         self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.product = Product.objects.create(
-            company=self.company, name="صنف أ", sku="A1",
-            purchase_price=Decimal("50"), sale_price=Decimal("100"),
+            company=self.company,
+            name="صنف أ",
+            sku="A1",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
             tax_rate=Decimal("0"),
         )
         self.plist = PriceList.objects.create(
-            company=self.company, name="بيع", kind=PriceList.Kind.SALE,
+            company=self.company,
+            name="بيع",
+            kind=PriceList.Kind.SALE,
             is_default=True,
         )
 
     def test_add_and_delete_line_via_api(self):
         resp = self.client.post(
             f"/api/price_lists/price-lists/{self.plist.pk}/lines/",
-            {"product": self.product.pk, "price": "88",
-             "min_quantity": "1"},
-            format="json")
+            {"product": self.product.pk, "price": "88", "min_quantity": "1"},
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
         line_id = resp.data["id"]
-        resp = self.client.get(
-            f"/api/price_lists/price-lists/{self.plist.pk}/")
+        resp = self.client.get(f"/api/price_lists/price-lists/{self.plist.pk}/")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(len(resp.data["lines"]), 1)
-        resp = self.client.delete(
-            f"/api/price_lists/price-lists/{self.plist.pk}/lines/{line_id}/")
+        resp = self.client.delete(f"/api/price_lists/price-lists/{self.plist.pk}/lines/{line_id}/")
         self.assertEqual(resp.status_code, 204, resp.content)
-        resp = self.client.get(
-            f"/api/price_lists/price-lists/{self.plist.pk}/")
+        resp = self.client.get(f"/api/price_lists/price-lists/{self.plist.pk}/")
         self.assertEqual(resp.data["lines"], [])
 
     def test_resolve_endpoint(self):
-        PriceListLine.objects.create(
-            price_list=self.plist, product=self.product,
-            price=Decimal("77"))
-        resp = self.client.get(
-            "/api/price_lists/price-lists/resolve/"
-            f"?kind=SALE&product={self.product.pk}")
+        PriceListLine.objects.create(price_list=self.plist, product=self.product, price=Decimal("77"))
+        resp = self.client.get(f"/api/price_lists/price-lists/resolve/?kind=SALE&product={self.product.pk}")
         self.assertEqual(resp.status_code, 200, resp.content)
         # الأسعار تُرجع كسلاسل عشرية بخانتين (اتفاق واجهات المال في البرنامج)
         self.assertEqual(resp.data["price"], "77.00")
         # منتج بلا بند في أي قائمة → price null + سعر المنتج كاحتياطي
         other = Product.objects.create(
-            company=self.company, name="صنف ب", sku="B1",
-            purchase_price=Decimal("10"), sale_price=Decimal("20"),
-            tax_rate=Decimal("0"))
-        resp = self.client.get(
-            "/api/price_lists/price-lists/resolve/"
-            f"?kind=SALE&product={other.pk}")
+            company=self.company,
+            name="صنف ب",
+            sku="B1",
+            purchase_price=Decimal("10"),
+            sale_price=Decimal("20"),
+            tax_rate=Decimal("0"),
+        )
+        resp = self.client.get(f"/api/price_lists/price-lists/resolve/?kind=SALE&product={other.pk}")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertIsNone(resp.data["price"])
         self.assertEqual(resp.data["fallback_price"], "20.00")

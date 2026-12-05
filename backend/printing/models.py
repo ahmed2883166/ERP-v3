@@ -9,7 +9,6 @@
 محرك عرض ثانيًا يختلف عن معاينة المتصفح، فتختلف الورقة عما رآه
 المستخدم. المعاينة والورقة المطبوعة مصدر واحد.
 """
-from decimal import Decimal
 
 from django.db import models
 
@@ -35,13 +34,11 @@ TEMPLATES = {
     ),
     "modern": (
         "عصري بسيط",
-        "ترويسة خفيفة بخط كبير، جدول بلا حدود عمودية، إجماليات "
-        "بخط عريض، وتذييل قصير.",
+        "ترويسة خفيفة بخط كبير، جدول بلا حدود عمودية، إجماليات بخط عريض، وتذييل قصير.",
     ),
     "compact": (
         "مدمج",
-        "ترويسة في سطر واحد، جدول كثيف بخط أصغر، والإجماليات في "
-        "سطر واحد — لطباعة أوراق طويلة في صفحات أقل.",
+        "ترويسة في سطر واحد، جدول كثيف بخط أصغر، والإجماليات في سطر واحد — لطباعة أوراق طويلة في صفحات أقل.",
     ),
 }
 
@@ -52,15 +49,17 @@ class PrintTemplateSetting(models.Model):
     """القالب الافتراضي لنوع مستند في شركة — سطر واحد لكل (شركة، نوع)."""
 
     company = models.ForeignKey(
-        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة",
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
         related_name="print_template_settings",
     )
     doc_type = models.CharField(
-        "نوع المستند", max_length=32,
+        "نوع المستند",
+        max_length=32,
         choices=[(k, v) for k, v in DOC_TYPES],
     )
-    template = models.CharField(
-        "القالب", max_length=16, default=DEFAULT_TEMPLATE)
+    template = models.CharField("القالب", max_length=16, default=DEFAULT_TEMPLATE)
 
     class Meta:
         verbose_name = "إعداد قالب طباعة"

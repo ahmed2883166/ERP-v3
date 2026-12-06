@@ -379,6 +379,12 @@ def post_journal(
         account = raw["account"]
         if isinstance(account, str):
             account = get_account(company, account)
+        # الحساب الممرَّر ككائن يجب أن ينتمي إلى الشركة نفسها: الكود
+        # النصي يبحث داخل الشركة عبر get_account، أما الكائن فيتجاوز
+        # ذلك، وbulk_create لسطور القيد يتجاوز التحقق في save() — فقيد
+        # للشركة A بحساب مملوك للشركة B كان يُحفظ بصمت ويخلط الدفاتر.
+        if isinstance(account, ChartOfAccount) and account.company_id != company.pk:
+            raise ValueError(f"الحساب {account.code} لا ينتمي إلى هذه الشركة.")
         has_base = raw.get("debit") is not None or raw.get("credit") is not None
         has_fc = raw.get("debit_fc") is not None or raw.get("credit_fc") is not None
         debit = Decimal(str(raw.get("debit") or "0"))

@@ -328,6 +328,60 @@ class FxSupplierCarryingTests(FxPartnerStatementTests):
         self.assertEqual(after["closing_balance"], "0.00")
         self.assertEqual(Decimal(after["closing_balance"]), -gl(self.company, "2000"))
 
+    def test_bug046_legacy_payment_without_carrying_derives_from_allocations(self):
+        """BUG-046 (صفوف قديمة): دفعة أُنشئت قبل الإصلاح بلا
+        settled_carrying وبلا رابط قيد يجب أن يخصم الكشف القيمة
+        الدفترية 55,000 المشتقة من التخصيص + إعادة التقييم، لا
+        الأصلية 50,000."""
+        from currency.services import revalue_open_invoices
+
+        invoice = PurchaseInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            number="P-FX-BUG046-LEGACY",
+            invoice_date=self.today,
+            currency=self.usd,
+            exchange_rate=Decimal("40"),
+        )
+        PurchaseInvoiceLine.objects.create(
+            invoice=invoice,
+            product=self.product,
+            quantity=Decimal("10"),
+            unit_cost=Decimal("125"),
+            tax_rate=Decimal("0"),
+        )
+        post_purchase_invoice(invoice, user=self.user)
+        ExchangeRate.objects.filter(company=self.company, currency=self.usd, rate_date=self.settle_day).update(
+            rate=Decimal("44")
+        )
+        revalue_open_invoices(self.company, self.usd, self.settle_day, user=self.user)
+        payment = create_supplier_payment(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            treasury_account=self.cash,
+            payment_date=self.settle_day,
+            amount=Decimal("56000"),
+            allocations=[{"invoice": invoice.pk, "amount": "56000", "amount_fc": "1250"}],
+            user=self.user,
+            confirm_negative_treasury=True,
+        )
+        # محاكاة صف قديم: بلا settled_carrying وبلا رابط قيد.
+        payment.settled_carrying = None
+        payment.save(update_fields=["settled_carrying"])
+        txn = payment.treasury_transaction
+        txn.journal_entry = None
+        txn.save(update_fields=["journal_entry"])
+        self.assertEqual(gl(self.company, "2000"), Decimal("0"))
+        after = self._statement("supplier", self.supplier, self.settle_day)
+        self.assertEqual(after["closing_balance"], "0.00")
+        self.assertEqual(Decimal(after["closing_balance"]), -gl(self.company, "2000"))
+        later_from = self.settle_day + datetime.timedelta(days=1)
+        later_to = later_from + datetime.timedelta(days=30)
+        later = partner_statement(self.company, "supplier", self.supplier, later_from, later_to)
+        self.assertEqual(later["opening_balance"], "0.00")
+
     def test_bug046_customer_receipt_without_journal_link_uses_carrying(self):
         """BUG-046 — الوجه المتماثل للعميل: فاتورة 100$ أُعيد تقييمها
         من 4,000 إلى 4,300 ثم حُصلت 4,300؛ بلا رابط قيد يجب أن يخصم

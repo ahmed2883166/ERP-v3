@@ -185,6 +185,12 @@ def clear_cheque(
     فواتير محددة من الشيك (يُمرَّر للإيصال/الدفعة)؛ ويُضبط
     related_invoice_id على أول فاتورة للعرض.
     """
+    # قفل صف الشيك أولًا: طلبا تحصيل متزامنان يتسلسلان والثاني يرى
+    # الحالة CLEARED فيُرفض — بلا القفل كان كلاهما يقرأ PENDING
+    # ويرحّل قيد تحصيل مستقل. القفل على الصف نفسه ثم تحديث الكائن
+    # الممرَّر (لا استبداله) حتى يرى المتصل الحالة والقيد الجديدين.
+    Cheque.objects.select_for_update().get(pk=cheque.pk)
+    cheque.refresh_from_db()
     if cheque.status not in (Cheque.Status.PENDING, Cheque.Status.DUE):
         raise ValueError(f"لا يمكن تحصيل/صرف شيك حالته {cheque.get_status_display()}.")
     account = treasury_account or cheque.treasury_account
@@ -195,7 +201,13 @@ def clear_cheque(
     if isinstance(clear_date, str):
         from django.utils.dateparse import parse_date
 
-        clear_date = parse_date(clear_date) or datetime.date.today()
+        try:
+            parsed = parse_date(clear_date)
+        except ValueError:
+            parsed = None
+        if parsed is None:
+            raise ValueError(f"تاريخ التحصيل/الصرف غير صالح: {clear_date} — أدخل تاريخًا صحيحًا بصيغة YYYY-MM-DD.")
+        clear_date = parsed
     branch = _resolve_branch(cheque.company, user)
     if branch is None:
         raise ValueError("لا يوجد فرع لإتمام التحصيل/الصرف.")

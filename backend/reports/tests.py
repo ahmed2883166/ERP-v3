@@ -147,6 +147,46 @@ class ReportTests(TestCase):
         self.assertEqual(Decimal(result["buckets"]["31_60"]), Decimal("0.00"))
         self.assertEqual(len(result["customers"]), 1)
 
+    def test_ar_aging_opening_balance_consumed_by_receipt(self):
+        """الرصيد الافتتاحي للعميل يستهلكه التحصيل أولًا: افتتاحي 5000
+        وتحصيل 2000 → الأعمار 3000 في شريحة 90+ وتطابق 1100."""
+        from accounting.services import effective_journal_lines
+
+        cust = create_customer_with_opening(company=self.company, name="عميل افتتاحي", opening_balance=Decimal("5000"))
+        from retail.services import create_customer_receipt
+
+        create_customer_receipt(
+            company=self.company,
+            branch=self.branch,
+            customer=cust,
+            treasury_account=self.cash,
+            receipt_date=self.today,
+            amount=Decimal("2000"),
+            created_by=self.user,
+        )
+        result = ar_aging(self.company, self.today)
+        self.assertEqual(Decimal(result["total"]), Decimal("3000.00"))
+        self.assertEqual(Decimal(result["buckets"]["over_90"]), Decimal("3000.00"))
+        row = [c for c in result["customers"] if c["customer_id"] == cust.pk][0]
+        self.assertEqual(Decimal(row["total"]), Decimal("3000.00"))
+        gl_1100 = sum(
+            (row.debit - row.credit for row in effective_journal_lines(self.company).filter(account__code="1100")),
+            Decimal("0"),
+        )
+        self.assertEqual(gl_1100, Decimal("3000"))
+        # تحصيل باقي الافتتاحي يصفّر الأعمار.
+        create_customer_receipt(
+            company=self.company,
+            branch=self.branch,
+            customer=cust,
+            treasury_account=self.cash,
+            receipt_date=self.today,
+            amount=Decimal("3000"),
+            created_by=self.user,
+        )
+        result = ar_aging(self.company, self.today)
+        self.assertEqual(Decimal(result["total"]), Decimal("0.00"))
+
     def test_sales_by_product(self):
         self._sell(qty="4")
         result = sales_by_product(self.company, self.first, self.today)

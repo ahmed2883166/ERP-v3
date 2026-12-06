@@ -69,3 +69,73 @@ class TreasuryGlReconciliationTests(TestCase):
         row = self._row()
         self.assertEqual(Decimal(row["gl_balance"]), Decimal("1050"))
         self.assertEqual(Decimal(row["difference"]), Decimal("-350"))
+
+
+class TreasuryCrossCompanyTests(TestCase):
+    """قبض/صرف لشركة A بحساب خزينة مملوك لشركة B مرفوض كاملًا: بلا
+    حركة، بلا قيد، بلا تغيير رصيد — والتحقق في post_journal وحده لا
+    يكفي كحارس لأنه يتكلم عن حساب الدليل لا عن حساب الخزينة نفسه."""
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.cash = TreasuryAccount.objects.create(
+            company=self.company,
+            branch=self.branch,
+            name="صندوق",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.company, "1000"),
+        )
+        from accounting.services import seed_default_chart
+        from core.services import create_company_with_setup
+
+        self.other_company = create_company_with_setup(name="شركة أخرى")
+        seed_default_chart(self.other_company)
+        self.foreign_cash = TreasuryAccount.objects.create(
+            company=self.other_company,
+            name="صندوق أجنبي",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.other_company, "1000"),
+            current_balance=Decimal("5000"),
+        )
+        self.today = datetime.date.today()
+
+    def test_receipt_with_foreign_treasury_account_refused_entirely(self):
+        from accounting.models import JournalEntry
+
+        from .models import TreasuryTransaction
+
+        with self.assertRaisesMessage(ValueError, "حساب الخزينة لا ينتمي إلى هذه الشركة"):
+            post_treasury_transaction(
+                company=self.company,
+                treasury_account=self.foreign_cash,
+                kind="RECEIPT",
+                amount=Decimal("1000"),
+                transaction_date=self.today,
+                description="قبض عبر شركات",
+                created_by=self.user,
+            )
+        self.assertEqual(TreasuryTransaction.objects.filter(company=self.company).count(), 0)
+        self.assertEqual(JournalEntry.objects.filter(company=self.company).count(), 0)
+        self.foreign_cash.refresh_from_db()
+        self.assertEqual(self.foreign_cash.current_balance, Decimal("5000"))
+
+    def test_payment_with_foreign_treasury_account_refused_entirely(self):
+        from accounting.models import JournalEntry
+
+        from .models import TreasuryTransaction
+
+        with self.assertRaisesMessage(ValueError, "حساب الخزينة لا ينتمي إلى هذه الشركة"):
+            post_treasury_transaction(
+                company=self.company,
+                treasury_account=self.foreign_cash,
+                kind="PAYMENT",
+                amount=Decimal("1000"),
+                transaction_date=self.today,
+                description="صرف عبر شركات",
+                created_by=self.user,
+                confirm_negative_treasury=True,
+            )
+        self.assertEqual(TreasuryTransaction.objects.filter(company=self.company).count(), 0)
+        self.assertEqual(JournalEntry.objects.filter(company=self.company).count(), 0)
+        self.foreign_cash.refresh_from_db()
+        self.assertEqual(self.foreign_cash.current_balance, Decimal("5000"))

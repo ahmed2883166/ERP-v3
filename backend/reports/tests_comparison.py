@@ -143,6 +143,54 @@ class ComparisonTests(TestCase):
         self.assertEqual(result["closing_cash"], "3000.00")
         self.assertEqual(result["check_difference"], "0.00")
 
+    def test_cash_flow_mixed_journal_split_by_counterpart(self):
+        """قيد مختلط: نقدية مدين 1000 مقابل أصل ثابت 600 + إيراد 400 —
+        يُقسَّم 600 استثمارية و400 تشغيلية لا يُصنَّف كتدفق واحد."""
+        day = datetime.date(self.year, 1, 10)
+        self._post(day, [("1000", "1000", 0), ("1400", 0, "600"), ("4000", 0, "400")])
+        result = cash_flow(self.company, self.jan_from, self.jan_to)
+        self.assertEqual(result["investing"]["inflows"], "600.00")
+        self.assertEqual(result["operating"]["inflows"], "400.00")
+        self.assertEqual(result["investing"]["net"], "600.00")
+        self.assertEqual(result["operating"]["net"], "400.00")
+        self.assertEqual(result["financing"]["net"], "0.00")
+        self.assertEqual(result["net_cash_flow"], "1000.00")
+        self.assertEqual(result["check_difference"], "0.00")
+
+    def test_cash_flow_custom_child_account_inherits_parent_section(self):
+        """حساب مخصص تابع لأصل ثابت (1401 تحت 1400) يُصنَّف استثماريًا،
+        وتابع لرأس المال (3001 تحت 3000) تمويليًا — لا يُستبعدان من
+        قسميهما لمجرد أن كوديهما غير مدرجين في المجموعة الثابتة."""
+        asset_1400 = ChartOfAccount.objects.get(company=self.company, code="1400")
+        equity_3000 = ChartOfAccount.objects.get(company=self.company, code="3000")
+        ChartOfAccount.objects.create(
+            company=self.company, code="1401", name_ar="معدات مخصصة", kind=ChartOfAccount.Kind.ASSET, parent=asset_1400
+        )
+        ChartOfAccount.objects.create(
+            company=self.company,
+            code="3001",
+            name_ar="رأس مال مخصص",
+            kind=ChartOfAccount.Kind.EQUITY,
+            parent=equity_3000,
+        )
+        day = datetime.date(self.year, 1, 10)
+        # الخزينة صفر قبل القيدين، فالترحيل يحتاج تأكيد السالب الصريح.
+        for lines in ([("1401", "800", 0), ("1000", 0, "800")], [("1000", "500", 0), ("3001", 0, "500")]):
+            post_journal(
+                company=self.company,
+                entry_date=day,
+                description="قيد اختبار",
+                lines=[{"account": code, "debit": d, "credit": c} for code, d, c in lines],
+                created_by=self.user,
+                confirm_negative_treasury=True,
+            )
+        result = cash_flow(self.company, self.jan_from, self.jan_to)
+        self.assertEqual(result["investing"]["net"], "-800.00")
+        self.assertEqual(result["financing"]["net"], "500.00")
+        self.assertEqual(result["operating"]["net"], "0.00")
+        self.assertEqual(result["net_cash_flow"], "-300.00")
+        self.assertEqual(result["check_difference"], "0.00")
+
     def test_cash_flow_comparison(self):
         self._cash_scenario()
         self._post(datetime.date(self.prior_year, 1, 5), [("1000", "100", 0), ("4000", 0, "100")])

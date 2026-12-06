@@ -4,7 +4,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
 from rest_framework.test import APIClient
 
 from accounting.models import JournalEntry
@@ -188,6 +188,26 @@ class ChequeTests(TestCase):
         self.bank.refresh_from_db()
         self.assertEqual(self.bank.current_balance, bank_before - Decimal("1000"))
 
+    def test_clear_invalid_clear_date_rejected_not_silently_today(self):
+        """تاريخ تحصيل غير صالح مرفوض برسالة واضحة — لا يسقط بصمت على
+        تاريخ اليوم فيرحّل القيد في فترة خاطئة."""
+        cheque = self._received("1000")
+        with self.assertRaisesMessage(ValueError, "غير صالح"):
+            clear_cheque(cheque, user=self.user, clear_date="2026-13-45")
+        with self.assertRaisesMessage(ValueError, "غير صالح"):
+            clear_cheque(cheque, user=self.user, clear_date="not-a-date")
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.status, Cheque.Status.PENDING)
+        self.assertEqual(JournalEntry.objects.filter(company=self.company).count(), 1)  # قيد فاتورة الشراء فقط
+
+    def test_clear_valid_string_date_used(self):
+        cheque = self._received("1000")
+        clear_cheque(cheque, user=self.user, clear_date=str(self.today))
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.status, Cheque.Status.CLEARED)
+        receipt = CustomerReceipt.objects.get(pk=cheque.clearance_receipt_id)
+        self.assertEqual(receipt.receipt_date, self.today)
+
     def test_clear_refused_for_cleared_or_bounced(self):
         cheque = self._received("1000")
         clear_cheque(cheque, user=self.user)
@@ -323,3 +343,55 @@ class ChequeTests(TestCase):
             format="json",
         )
         self.assertEqual(res.status_code, 403)
+
+
+class ChequeClearanceConcurrencyTests(TransactionTestCase):
+    """تحصيلا شيك متزامنان: واحد فقط ينجح بقيد تحصيل واحد."""
+
+    serialized_rollback = True
+
+    def setUp(self):
+        self.company, self.user = make_company()
+        self.branch = self.company.branches.filter(is_main=True).first()
+        self.bank = TreasuryAccount.objects.create(
+            company=self.company,
+            name="بنك الاختبار",
+            kind=TreasuryAccount.Kind.BANK,
+            account=get_account(self.company, "1010"),
+            opening_balance=Decimal("10000"),
+            current_balance=Decimal("10000"),
+        )
+        self.customer = Customer.objects.create(company=self.company, name="عميل أ", opening_balance=Decimal("5000"))
+        self.today = datetime.date.today()
+        self.cheque = create_cheque(
+            company=self.company,
+            kind=Cheque.Kind.RECEIVED,
+            cheque_number="CH-CONC-1",
+            bank_name="بنك مصر",
+            amount=Decimal("1000"),
+            issue_date=self.today,
+            due_date=self.today + datetime.timedelta(days=30),
+            customer=self.customer,
+            treasury_account=self.bank,
+            created_by=self.user,
+        )
+
+    def test_concurrent_clear_creates_single_journal(self):
+        from contracting.tests_concurrency import run_concurrent
+
+        def attempt():
+            cheque = Cheque.objects.get(pk=self.cheque.pk)
+            return clear_cheque(cheque, user=self.user).pk
+
+        results = run_concurrent(attempt, count=2)
+        oks = [r for r in results if r[0] == "ok"]
+        errs = [r for r in results if r[0] == "err"]
+        self.assertEqual(len(oks), 1, results)
+        self.assertEqual(len(errs), 1, results)
+        self.assertIn("لا يمكن تحصيل/صرف", errs[0][1])
+        self.cheque.refresh_from_db()
+        self.assertEqual(self.cheque.status, Cheque.Status.CLEARED)
+        self.assertEqual(CustomerReceipt.objects.filter(pk=self.cheque.clearance_receipt_id).count(), 1)
+        self.assertEqual(JournalEntry.objects.filter(pk=self.cheque.journal_entry_id).count(), 1)
+        self.bank.refresh_from_db()
+        self.assertEqual(self.bank.current_balance, Decimal("11000"))

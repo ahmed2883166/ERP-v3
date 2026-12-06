@@ -8,7 +8,7 @@ from django.test import TestCase
 
 from accounting.services import effective_journal_lines
 from retail.costing import receive_stock
-from retail.models import Product, SalesReturn, SalesReturnLine, Stock
+from retail.models import Product, SalesInvoice, SalesInvoiceLine, SalesReturn, SalesReturnLine, Stock
 from retail.services import (
     post_sales_invoice,
     post_sales_return,
@@ -86,6 +86,94 @@ class SalesReversalReturnsTests(TestCase):
             tax_rate=Decimal("0"),
         )
         return ret
+
+    def test_posted_return_with_delivered_part_linked_reversal_reconciles(self):
+        """مرتجع معتمد + جزء مسلّم: شراء 10 @ 50 (1200 = 500)، تسليم 6،
+        فاتورة 10، مرتجع 2، ثم العكس المرتبط — 1200 = مخزون 4 × 50،
+        و1210 = مسلّم 6 × 50، و5000 ورصيد العميل صفر."""
+        from partners.services import create_supplier_with_opening
+        from purchasing.models import PurchaseInvoice, PurchaseInvoiceLine
+        from purchasing.services import post_purchase_invoice
+        from retail.models import DeliveryNote, DeliveryNoteLine, SalesOrder, SalesOrderLine
+        from retail.services import post_delivery_note
+
+        # مخزون بقيد شراء حقيقي بدل receive_stock (بلا قيد) حتى تكون
+        # مطابقة 1200/1210 ذات معنى.
+        Stock.objects.filter(branch=self.branch, product=self.product).delete()
+        supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
+        pinv = PurchaseInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=supplier,
+            number="PI-DEL-1",
+            invoice_date=datetime.date.today(),
+        )
+        PurchaseInvoiceLine.objects.create(
+            invoice=pinv, product=self.product, quantity=Decimal("10"), unit_cost=Decimal("50"), tax_rate=Decimal("0")
+        )
+        post_purchase_invoice(pinv, user=self.user)
+        self.assertEqual(gl(self.company, "1200"), Decimal("500"))
+
+        order = SalesOrder.objects.create(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            number="SO-DEL-1",
+            order_date=datetime.date.today(),
+            status=SalesOrder.Status.CONFIRMED,
+        )
+        order_line = SalesOrderLine.objects.create(
+            order=order, product=self.product, quantity=Decimal("10"), unit_price=Decimal("100"), tax_rate=Decimal("0")
+        )
+        note = DeliveryNote.objects.create(
+            company=self.company,
+            branch=self.branch,
+            sales_order=order,
+            number="DN-DEL-1",
+            delivery_date=datetime.date.today(),
+        )
+        DeliveryNoteLine.objects.create(
+            delivery_note=note, order_line=order_line, product=self.product, quantity=Decimal("6")
+        )
+        post_delivery_note(note, created_by=self.user)
+        self.assertEqual(Stock.objects.get(branch=self.branch, product=self.product).quantity, Decimal("4"))
+        self.assertEqual(gl(self.company, "1210"), Decimal("300"))  # 6 × 50 مسلّمة
+        self.assertEqual(gl(self.company, "1200"), Decimal("200"))  # 4 × 50 باقية
+
+        invoice = SalesInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            sales_order=order,
+            number="INV-DEL-1",
+            invoice_date=datetime.date.today(),
+            payment_method=SalesInvoice.PaymentMethod.CREDIT,
+            status=SalesInvoice.Status.APPROVED,
+        )
+        SalesInvoiceLine.objects.create(
+            invoice=invoice,
+            product=self.product,
+            quantity=Decimal("10"),
+            unit_price=Decimal("100"),
+            tax_rate=Decimal("0"),
+        )
+        post_sales_invoice(invoice, created_by=self.user)
+        self.assertEqual(gl(self.company, "1210"), Decimal("0"))  # الجزء المسلّم فُوتر
+        self.assertEqual(gl(self.company, "1200"), Decimal("0"))
+        self.assertEqual(gl(self.company, "5000"), Decimal("500"))  # تكلفة 10 × 50
+
+        ret = self._return(invoice, qty="2")
+        post_sales_return(ret, created_by=self.user)
+        with self.assertRaisesMessage(ValueError, "مرتجع مرحّل"):
+            reverse_sales_invoice(invoice, created_by=self.user)
+        reverse_sales_invoice_and_returns(invoice, created_by=self.user)
+        # المخزون 4 (المسلّم 6 ما زال خارجًا في 1210) والتكلفة صفر.
+        self.assertEqual(Stock.objects.get(branch=self.branch, product=self.product).quantity, Decimal("4"))
+        self.assertEqual(gl(self.company, "1200"), Decimal("200"))
+        self.assertEqual(gl(self.company, "1210"), Decimal("300"))
+        self.assertEqual(gl(self.company, "5000"), Decimal("0"))
+        self.assertEqual(gl(self.company, "1100"), Decimal("0"))
+        self.assertEqual(gl(self.company, "4000"), Decimal("0"))
 
     def test_no_returns_reversal_allowed(self):
         invoice = self._invoice()

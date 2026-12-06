@@ -692,3 +692,45 @@ class StoredBalanceBackdatedTests(StoredBalanceTests):
         self.assertEqual(by_code["1000"]["balance"], Decimal("1700.00"))
         self.assertEqual(by_code["4000"]["balance"], Decimal("-1700.00"))
         self.assertEqual(feb_mar["totals"], {"debit": Decimal("500.00"), "credit": Decimal("500.00")})
+
+
+class CrossCompanyJournalTests(TestCase):
+    """قيد شركة A بحساب كائن مملوك لشركة B مرفوض — bulk_create يتجاوز
+    تحقق save()، فالتحقق الصريح في post_journal هو الحارس الوحيد."""
+
+    def setUp(self):
+        self.company, self.user = make_company()
+        # شركة ثانية بمدير مختلف (make_company تنشئ admin دائمًا).
+        self.other_company = create_company_with_setup(name="شركة أخرى")
+        seed_default_chart(self.other_company)
+        self.today = datetime.date.today()
+
+    def test_account_object_of_other_company_refused(self):
+        foreign_cash = get_account(self.other_company, "1000")
+        own_revenue = get_account(self.company, "4000")
+        with self.assertRaisesMessage(ValueError, "لا ينتمي إلى هذه الشركة"):
+            post_journal(
+                company=self.company,
+                entry_date=self.today,
+                description="قيد عبر شركات",
+                lines=[
+                    {"account": foreign_cash, "debit": Decimal("100"), "credit": Decimal("0")},
+                    {"account": own_revenue, "debit": Decimal("0"), "credit": Decimal("100")},
+                ],
+                created_by=self.user,
+            )
+        self.assertEqual(JournalEntry.objects.filter(company=self.company).count(), 0)
+
+    def test_account_code_of_other_company_resolves_within_own_company(self):
+        own_cash = get_account(self.company, "1000")
+        entry = post_journal(
+            company=self.company,
+            entry_date=self.today,
+            description="قيد بالكود",
+            lines=[
+                {"account": "1000", "debit": Decimal("100"), "credit": Decimal("0")},
+                {"account": "4000", "debit": Decimal("0"), "credit": Decimal("100")},
+            ],
+            created_by=self.user,
+        )
+        self.assertEqual(entry.lines.get(account=own_cash).debit, Decimal("100"))

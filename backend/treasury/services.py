@@ -41,6 +41,11 @@ def post_treasury_transaction(
     amount = Decimal(str(amount))
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
+    # حساب الخزينة يجب أن ينتمي إلى الشركة نفسها: بلا هذا التحقق كان
+    # قبض/صرف لشركة A بحساب خزينة مملوك لشركة B يرحّل قيدًا في A على
+    # حساب دليل B (أو يحدّث رصيد خزينة B) ويخلط دفاتر الشركتين.
+    if treasury_account.company_id != company.pk:
+        raise ValueError("حساب الخزينة لا ينتمي إلى هذه الشركة.")
     if kind == TreasuryTransaction.Kind.RECEIPT:
         counterpart = counterpart_account or get_account(company, "4200")
         lines = [{"account": treasury_account.account, "debit": amount, "credit": Decimal("0")}]

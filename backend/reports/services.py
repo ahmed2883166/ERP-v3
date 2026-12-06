@@ -97,6 +97,33 @@ INVESTING_CODES = {"1400", "1410"}
 FINANCING_CODES = {"3000", "3100", "3200"}
 
 
+def _account_section_map(company):
+    """خريطة كود الحساب ← قسم التدفقات (investing/financing/operating).
+
+    التصنيف هرمي: حساب مخصص تابع لحساب استثماري (مثل 1401 تحت 1400)
+    أو تمويلي (مثل 3001 تحت 3000) يرث قسم أبيه، فلا يُستبعد حساب
+    مخصص من قسمه لمجرد أن كوده غير مدرج في المجموعة الثابتة.
+    """
+    from accounting.models import ChartOfAccount
+
+    accounts = list(ChartOfAccount.objects.filter(company=company).values("code", "parent__code"))
+    parent_of = {a["code"]: a["parent__code"] for a in accounts}
+    section_of = {}
+    for code in parent_of:
+        chain = set()
+        node = code
+        while node:
+            chain.add(node)
+            node = parent_of.get(node)
+        if chain & INVESTING_CODES:
+            section_of[code] = "investing"
+        elif chain & FINANCING_CODES:
+            section_of[code] = "financing"
+        else:
+            section_of[code] = "operating"
+    return section_of
+
+
 def _money(value) -> str:
     return str(Decimal(value or "0").quantize(CENT))
 
@@ -231,12 +258,25 @@ def ar_aging(company, as_of_date) -> dict:
     for ret in returns:
         _allocate(ret.customer_id, ret.total, preferred_invoice_id=ret.sales_invoice_id)
 
+    # التحصيلات تستهلك الرصيد الافتتاحي أولًا (أقدم دين)، ثم الفواتير
+    # FIFO — مرآة منطق مدفوعات الموردين في ap_aging. قبل الإصلاح كان
+    # الرصيد الافتتاحي يُدرج كاملًا في شريحة 90+ رغم التحصيل منه،
+    # فيضخم أعمار العملاء عن 1100.
+    opening_remaining = {}
+    for cust in Customer.objects.filter(company=company, opening_balance__gt=0):
+        opening_remaining[cust.id] = Decimal(cust.opening_balance)
     receipts = CustomerReceipt.objects.filter(
         company=company,
         receipt_date__lte=as_of_date,
     ).order_by("receipt_date", "id")
     for rcpt in receipts:
-        _allocate(rcpt.customer_id, rcpt.amount)
+        remaining = Decimal(rcpt.amount)
+        if rcpt.customer_id in opening_remaining and remaining > 0:
+            take = min(opening_remaining[rcpt.customer_id], remaining)
+            opening_remaining[rcpt.customer_id] -= take
+            remaining -= take
+        if remaining > 0:
+            _allocate(rcpt.customer_id, remaining)
 
     buckets = {"current": Decimal("0"), "31_60": Decimal("0"), "61_90": Decimal("0"), "over_90": Decimal("0")}
     per_customer = {}
@@ -269,16 +309,18 @@ def ar_aging(company, as_of_date) -> dict:
         entry[bucket] += bal
         entry["total"] += bal
 
-    # الرصيد الافتتاحي للعملاء — في شريحة 90+ يومًا.
+    # الرصيد الافتتاحي المتبقي للعملاء — في شريحة 90+ يومًا.
 
-    for cust in Customer.objects.filter(company=company, opening_balance__gt=0):
-        opening = Decimal(cust.opening_balance)
+    for cust_id, opening in opening_remaining.items():
+        if opening <= 0:
+            continue
         buckets["over_90"] += opening
+        cust = Customer.objects.filter(pk=cust_id).first()
         entry = per_customer.setdefault(
-            cust.id,
+            cust_id,
             {
-                "customer_id": cust.id,
-                "customer_name": cust.name,
+                "customer_id": cust_id,
+                "customer_name": cust.name if cust else "",
                 "current": Decimal("0"),
                 "31_60": Decimal("0"),
                 "61_90": Decimal("0"),
@@ -820,11 +862,14 @@ def _cash_balance(company, as_of_date):
 
 def cash_flow(company, date_from, date_to):
     """قائمة التدفقات النقدية — الطريقة المباشرة من القيود الفعّالة:
-    كل سطر على حساب نقدي (1000/1010) يُصنَّف حسب الحساب المقابل في القيد نفسه:
-    - مقابل أصول ثابتة (1400/1410) → استثمارية.
-    - مقابل رأس مال/رصيد افتتاحي (3000/3100) → تمويلية.
+    كل سطر على حساب نقدي (1000/1010/1020 + المربوطة بخزينة) يُوزَّع
+    على أقسام التدفقات بنسبة مبالغ الحسابات المقابلة في القيد نفسه:
+    - مقابل أصول ثابتة (1400/1410 أو حساب مخصص تابع لهما) → استثمارية.
+    - مقابل رأس مال/حقوق ملكية (3000/3100/3200 أو تابع لها) → تمويلية.
     - ما عداهما → تشغيلية (تحصيل عملاء، سداد موردين، رواتب...).
-    قيد تحويل بين حسابي نقدية بلا مقابل آخر يُستبعد (لا تدفق صافي).
+    قيد مختلط (نقدية مقابل أصل ثابت + إيراد مثلًا) يُقسَّم بين القسمين
+    بنسبة المقابلات لا يُصنَّف كتدفق واحد. قيد تحويل بين حسابي نقدية
+    بلا مقابل آخر يُستبعد (لا تدفق صافي).
     التحقق: رصيد أول الفترة + صافي التدفق = رصيد آخر الفترة دائمًا."""
     cash_codes = _cash_codes(company)
     cash_lines = JournalLine.objects.filter(
@@ -840,29 +885,44 @@ def cash_flow(company, date_from, date_to):
     counterparts = (
         JournalLine.objects.filter(entry_id__in=list(by_entry))
         .exclude(account__code__in=cash_codes)
-        .values("entry_id", "account__code")
+        .values("entry_id", "account__code", "debit", "credit")
     )
-    cp_by_entry = defaultdict(set)
+    section_of = _account_section_map(company)
+    cp_by_entry = defaultdict(list)
     for cp in counterparts:
-        cp_by_entry[cp["entry_id"]].add(cp["account__code"])
+        cp_by_entry[cp["entry_id"]].append(cp)
 
     sections = {key: {"inflows": ZERO, "outflows": ZERO} for key in ("operating", "investing", "financing")}
     for entry_id, lines in by_entry.items():
-        cps = cp_by_entry.get(entry_id, set())
+        cps = cp_by_entry.get(entry_id, [])
         if not cps:
             continue  # تحويل نقدية ↔ نقدية
-        if cps & INVESTING_CODES:
-            section = "investing"
-        elif cps & FINANCING_CODES:
-            section = "financing"
-        else:
-            section = "operating"
+        weights = {key: Decimal("0") for key in sections}
+        for cp in cps:
+            amount = abs(Decimal(cp["debit"]) - Decimal(cp["credit"]))
+            weights[section_of.get(cp["account__code"], "operating")] += amount
+        total_weight = sum(weights.values(), Decimal("0"))
+        if total_weight <= 0:
+            continue
         for line in lines:
             net = Decimal(line.debit) - Decimal(line.credit)
-            if net > 0:
-                sections[section]["inflows"] += net
-            elif net < 0:
-                sections[section]["outflows"] += -net
+            if net == 0:
+                continue
+            # توزيع صافي السطر النقدي بنسبة المقابلات، مع تقريب
+            # للقرش وإسناد باقي التقريب لأكبر قسم حتى يبقى المجموع
+            # مساويًا للصافي تمامًا (فيبقى أول + صافي = آخر).
+            shares = {}
+            for key, weight in weights.items():
+                shares[key] = (net * weight / total_weight).quantize(CENT) if weight > 0 else Decimal("0")
+            remainder = net - sum(shares.values(), Decimal("0"))
+            if remainder:
+                biggest = max(weights, key=lambda k: weights[k])
+                shares[biggest] += remainder
+            for key, share in shares.items():
+                if share > 0:
+                    sections[key]["inflows"] += share
+                elif share < 0:
+                    sections[key]["outflows"] += -share
 
     out = {}
     total_net = ZERO
@@ -933,7 +993,10 @@ def _ratio_components(company, date_from, date_to):
     current_assets = _sum_codes(bal, CURRENT_ASSET_CODES)
     inventory = bal.get("1200", ZERO)
     current_liabilities = _sum_codes(bal, LIABILITY_CODES)
-    fixed_net = bal.get("1400", ZERO) + bal.get("1410", ZERO)
+    # صافي الأصول الثابتة: 1400/1410 + أي حساب مخصص تابع لهما، حتى لا
+    # يسقط حساب ثابت مخصص من إجمالي الأصول في النسب المالية.
+    fixed_codes = {code for code, section in _account_section_map(company).items() if section == "investing"}
+    fixed_net = sum((bal.get(code, ZERO) for code in fixed_codes), ZERO)
     total_assets = (current_assets + fixed_net).quantize(CENT)
     total_liabilities = current_liabilities
     total_equity = Decimal(bsd["total_equity"])
@@ -1523,13 +1586,53 @@ def partner_statement(company, partner_type, partner, date_from, date_to) -> dic
                 found = True
         return total if found else None
 
+    def _legacy_settled_carrying(record):
+        """صفوف قديمة بلا settled_carrying (قبل BUG-046): اشتقاق القيمة
+        الدفترية المسددة من التخصيصات + إعادة التقييم حتى تاريخ السداد.
+        لكل تخصيص: المسدد من المستحق الأصلي + نصيبه من فرق إعادة
+        التقييم التراكمي حتى تاريخ السداد، بنسبة المسدد إلى المستحق
+        الأصلي للفاتورة. بلا تخصيصات لا يمكن النسبة إلى فاتورة فيُعاد
+        None ويُستخدم settled_base كما كان."""
+        from accounting.models import JournalEntry
+
+        if hasattr(record, "payment_date"):
+            allocations = list(record.allocations.select_related("invoice").all())
+            record_date = record.payment_date
+            field = "purchase_invoice_id"
+        else:
+            allocations = list(record.allocations.select_related("invoice").all())
+            record_date = record.receipt_date
+            field = "sales_invoice_id"
+        if not allocations:
+            return None
+        total = Decimal("0")
+        for alloc in allocations:
+            base = alloc.settled_base if alloc.settled_base is not None else alloc.amount
+            invoice = alloc.invoice
+            if invoice.currency_id and invoice.currency_id != company.currency_id:
+                owed = (invoice.total - (invoice.wht_amount or Decimal("0"))).quantize(CENT)
+                if owed > 0:
+                    cumulative = FxInvoiceRevaluation.objects.filter(
+                        **{field: invoice.pk},
+                        status=FxInvoiceRevaluation.Status.POSTED,
+                        journal_entry__status=JournalEntry.Status.POSTED,
+                        as_of_date__lte=record_date,
+                    ).aggregate(total=Sum("difference"))["total"] or Decimal("0")
+                    base = (base + (cumulative * base / owed).quantize(CENT)).quantize(CENT)
+            total += base
+        return total.quantize(CENT)
+
     def _settled_amount(record):
         """المبلغ المخصوم من الكشف عند غياب رابط القيد (BUG-046):
-        القيمة الدفترية المسددة أولًا، ثم الأصلية (صفوف قديمة بلا
-        settled_carrying)، ثم النقد. الأصلية وحدها كانت تخصم 50,000
-        لفاتورة دفتريتها 55,000 فيختلف الكشف عن 1100/2000."""
+        القيمة الدفترية المسددة أولًا، ثم المشتقة للصفوف القديمة بلا
+        settled_carrying من التخصيصات وإعادة التقييم، ثم الأصلية، ثم
+        النقد. الأصلية وحدها كانت تخصم 50,000 لفاتورة دفتريتها 55,000
+        فيختلف الكشف عن 1100/2000."""
         if getattr(record, "settled_carrying", None) is not None:
             return record.settled_carrying
+        derived = _legacy_settled_carrying(record)
+        if derived is not None:
+            return derived
         if record.settled_base is not None:
             return record.settled_base
         return record.amount

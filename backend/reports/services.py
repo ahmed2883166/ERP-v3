@@ -1523,6 +1523,17 @@ def partner_statement(company, partner_type, partner, date_from, date_to) -> dic
                 found = True
         return total if found else None
 
+    def _settled_amount(record):
+        """المبلغ المخصوم من الكشف عند غياب رابط القيد (BUG-046):
+        القيمة الدفترية المسددة أولًا، ثم الأصلية (صفوف قديمة بلا
+        settled_carrying)، ثم النقد. الأصلية وحدها كانت تخصم 50,000
+        لفاتورة دفتريتها 55,000 فيختلف الكشف عن 1100/2000."""
+        if getattr(record, "settled_carrying", None) is not None:
+            return record.settled_carrying
+        if record.settled_base is not None:
+            return record.settled_base
+        return record.amount
+
     def _return_net(ret):
         invoice = getattr(ret, "sales_invoice", None) or getattr(ret, "purchase_invoice", None)
         rate = getattr(invoice, "wht_rate", None) if invoice is not None else None
@@ -1552,8 +1563,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to) -> dic
         opening -= sum((_return_net(ret) for ret in returns.filter(return_date__lt=date_from)), Decimal("0"))
         opening -= sum(
             (
-                _gl_amount(rcpt.treasury_transaction, "1100", "credit")
-                or (rcpt.settled_base if rcpt.settled_base is not None else rcpt.amount)
+                _gl_amount(rcpt.treasury_transaction, "1100", "credit") or _settled_amount(rcpt)
                 for rcpt in receipts.filter(receipt_date__lt=date_from)
             ),
             Decimal("0"),
@@ -1574,7 +1584,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to) -> dic
         for rcpt in receipts.filter(receipt_date__gte=date_from, receipt_date__lte=date_to):
             amount = _gl_amount(rcpt.treasury_transaction, "1100", "credit")
             if amount is None:
-                amount = rcpt.settled_base if rcpt.settled_base is not None else rcpt.amount
+                amount = _settled_amount(rcpt)
             events.append((rcpt.receipt_date, 3, "إيصال تحصيل", rcpt.number, Decimal("0"), amount, -amount))
         for rev in FxInvoiceRevaluation.objects.filter(
             company=company,
@@ -1612,8 +1622,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to) -> dic
         opening -= sum((_return_net(ret) for ret in returns.filter(return_date__lt=date_from)), Decimal("0"))
         opening -= sum(
             (
-                _gl_amount(pay.treasury_transaction, "2000", "debit")
-                or (pay.settled_base if pay.settled_base is not None else pay.amount)
+                _gl_amount(pay.treasury_transaction, "2000", "debit") or _settled_amount(pay)
                 for pay in payments.filter(payment_date__lt=date_from)
             ),
             Decimal("0"),
@@ -1634,7 +1643,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to) -> dic
         for pay in payments.filter(payment_date__gte=date_from, payment_date__lte=date_to):
             amount = _gl_amount(pay.treasury_transaction, "2000", "debit")
             if amount is None:
-                amount = pay.settled_base if pay.settled_base is not None else pay.amount
+                amount = _settled_amount(pay)
             events.append((pay.payment_date, 3, "دفعة لمورّد", pay.number, amount, Decimal("0"), -amount))
         for rev in FxInvoiceRevaluation.objects.filter(
             company=company,

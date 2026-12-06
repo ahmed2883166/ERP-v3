@@ -924,6 +924,10 @@ class CustomerReceipt(models.Model):
     # جزء المستحق الأصلي بالأساسي الذي أُقفل فعلًا (يختلف عن النقد
     # المحصّل عند سداد فاتورة أجنبية بفرق عملة محقق). فارغ = amount.
     settled_base = models.DecimalField("المسدد من المستحق الأصلي", null=True, blank=True, **MONEY)
+    # BUG-046: جزء القيمة الدفترية (بعد إعادة التقييم) الذي أُقفل فعلًا —
+    # نظير settled_carrying في دفعة المورّد؛ كشف العميل يخصم هذه القيمة
+    # عند غياب رابط القيد، لا القيمة الأصلية.
+    settled_carrying = models.DecimalField("المسدد من القيمة الدفترية", null=True, blank=True, **MONEY)
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

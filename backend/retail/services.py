@@ -1570,11 +1570,17 @@ def create_customer_receipt(
     if guard_amount > outstanding:
         raise ValueError(f"المبلغ ({amount}) أكبر من المستحق على العميل ({outstanding}).")
     counterpart_lines = None
+    settled_carrying = None
+    if checked_allocations:
+        # BUG-046: نظير دفعة المورّد — القيمة الدفترية المحصلة تُحفظ مع
+        # الإيصال ليخصمها كشف العميل عند غياب رابط القيد.
+        settled_carrying = settled_total
     if any(fx for _inv, _alloc, fx in checked_allocations):
         carrying_total = sum(
             (fx["carrying_settled"] if fx else alloc for _inv, alloc, fx in checked_allocations),
             Decimal("0"),
         )
+        settled_carrying = carrying_total
         gains = sum(
             (fx["realized_signed"] for _inv, _alloc, fx in checked_allocations if fx and fx["realized_signed"] > 0),
             Decimal("0"),
@@ -1615,6 +1621,7 @@ def create_customer_receipt(
         receipt_date=receipt_date,
         amount=amount,
         settled_base=settled_total if checked_allocations else None,
+        settled_carrying=settled_carrying,
         notes=notes,
         created_by=created_by,
     )

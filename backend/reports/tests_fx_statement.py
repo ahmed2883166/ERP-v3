@@ -228,3 +228,132 @@ class FxSupplierCarryingTests(FxPartnerStatementTests):
         self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("0.00"))
         # 5710 = خسارة إعادة التقييم 5,000 + الخسارة المحققة عند السداد 1,000.
         self.assertEqual(gl(self.company, "5710"), Decimal("6000"))
+
+    def test_bug046_revalued_supplier_statement_matches_gl_after_settlement(self):
+        """BUG-046: فاتورة 50,000 أُعيد تقييمها إلى 55,000 ثم سُددت نقدًا 56,000:
+        كشف المورّد يجب أن يخصم القيمة الدفترية 55,000 لا الأصلية 50,000،
+        فيطابق رصيد 2000 (صفر)، وكشف فترة لاحقة يبدأ برصيد افتتاحي صفر."""
+        from currency.services import revalue_open_invoices
+
+        invoice = PurchaseInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            number="P-FX-BUG046",
+            invoice_date=self.today,
+            currency=self.usd,
+            exchange_rate=Decimal("40"),
+        )
+        PurchaseInvoiceLine.objects.create(
+            invoice=invoice,
+            product=self.product,
+            quantity=Decimal("10"),
+            unit_cost=Decimal("125"),
+            tax_rate=Decimal("0"),
+        )
+        post_purchase_invoice(invoice, user=self.user)
+        ExchangeRate.objects.filter(company=self.company, currency=self.usd, rate_date=self.settle_day).update(
+            rate=Decimal("44")
+        )
+        revalue_open_invoices(self.company, self.usd, self.settle_day, user=self.user)
+        self.assertEqual(gl(self.company, "2000"), Decimal("-55000"))
+        create_supplier_payment(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            treasury_account=self.cash,
+            payment_date=self.settle_day,
+            amount=Decimal("56000"),
+            allocations=[{"invoice": invoice.pk, "amount": "56000", "amount_fc": "1250"}],
+            user=self.user,
+            confirm_negative_treasury=True,
+        )
+        self.assertEqual(gl(self.company, "2000"), Decimal("0"))
+        after = self._statement("supplier", self.supplier, self.settle_day)
+        self.assertEqual(after["closing_balance"], "0.00")
+        self.assertEqual(Decimal(after["closing_balance"]), -gl(self.company, "2000"))
+        # كشف فترة تبدأ بعد السداد: الافتتاحي صفر لا 5,000 فرق.
+        later_from = self.settle_day + datetime.timedelta(days=1)
+        later_to = later_from + datetime.timedelta(days=30)
+        later = partner_statement(self.company, "supplier", self.supplier, later_from, later_to)
+        self.assertEqual(later["opening_balance"], "0.00")
+        self.assertEqual(later["closing_balance"], "0.00")
+
+    def test_bug046_statement_without_journal_link_uses_carrying_not_original(self):
+        """BUG-046 (المسار الاحتياطي): حركة الخزينة بلا قيد مرتبط
+        (الحقل nullable — بيانات قديمة/مستوردة) كانت تُسقط الكشف إلى
+        settled_base الأصلي 50,000 بدل القيمة الدفترية 55,000 فيختلف
+        عن 2000 بمقدار فرق إعادة التقييم. يجب أن يخصم الكشف القيمة
+        الدفترية المسددة حتى بلا قيد."""
+        from currency.services import revalue_open_invoices
+
+        invoice = PurchaseInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            number="P-FX-BUG046B",
+            invoice_date=self.today,
+            currency=self.usd,
+            exchange_rate=Decimal("40"),
+        )
+        PurchaseInvoiceLine.objects.create(
+            invoice=invoice,
+            product=self.product,
+            quantity=Decimal("10"),
+            unit_cost=Decimal("125"),
+            tax_rate=Decimal("0"),
+        )
+        post_purchase_invoice(invoice, user=self.user)
+        ExchangeRate.objects.filter(company=self.company, currency=self.usd, rate_date=self.settle_day).update(
+            rate=Decimal("44")
+        )
+        revalue_open_invoices(self.company, self.usd, self.settle_day, user=self.user)
+        payment = create_supplier_payment(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            treasury_account=self.cash,
+            payment_date=self.settle_day,
+            amount=Decimal("56000"),
+            allocations=[{"invoice": invoice.pk, "amount": "56000", "amount_fc": "1250"}],
+            user=self.user,
+            confirm_negative_treasury=True,
+        )
+        # القيد نفسه باقٍ في الدليل (رصيد 2000 صفر)، لكن رابط القيد مفقود.
+        txn = payment.treasury_transaction
+        txn.journal_entry = None
+        txn.save(update_fields=["journal_entry"])
+        self.assertEqual(gl(self.company, "2000"), Decimal("0"))
+        after = self._statement("supplier", self.supplier, self.settle_day)
+        self.assertEqual(after["closing_balance"], "0.00")
+        self.assertEqual(Decimal(after["closing_balance"]), -gl(self.company, "2000"))
+
+    def test_bug046_customer_receipt_without_journal_link_uses_carrying(self):
+        """BUG-046 — الوجه المتماثل للعميل: فاتورة 100$ أُعيد تقييمها
+        من 4,000 إلى 4,300 ثم حُصلت 4,300؛ بلا رابط قيد يجب أن يخصم
+        الكشف 4,300 لا 4,000 فيطابق 1100."""
+        from currency.services import revalue_open_invoices
+
+        invoice = self._sales_invoice("S-FX-BUG046", "100")
+        ExchangeRate.objects.filter(company=self.company, currency=self.usd, rate_date=self.settle_day).update(
+            rate=Decimal("43")
+        )
+        revalue_open_invoices(self.company, self.usd, self.settle_day, user=self.user)
+        self.assertEqual(gl(self.company, "1100"), Decimal("4300"))
+        receipt = create_customer_receipt(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            treasury_account=self.cash,
+            amount=Decimal("4300"),
+            receipt_date=self.settle_day,
+            allocations=[{"invoice": invoice.pk, "amount": "4300", "amount_fc": "100"}],
+            created_by=self.user,
+        )
+        txn = receipt.treasury_transaction
+        txn.journal_entry = None
+        txn.save(update_fields=["journal_entry"])
+        self.assertEqual(gl(self.company, "1100"), Decimal("0"))
+        after = self._statement("customer", self.customer, self.settle_day)
+        self.assertEqual(after["closing_balance"], "0.00")
+        self.assertEqual(Decimal(after["closing_balance"]), gl(self.company, "1100"))

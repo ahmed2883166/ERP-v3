@@ -189,6 +189,121 @@ export function BalanceSheetPage() {
   );
 }
 
+interface EquityMovements {
+  period_profit: number;
+  profit_closing: number;
+  capital_movements: number;
+  revaluation_movements: number;
+  other_movements: number;
+}
+
+interface EquityComponent {
+  key: string;
+  label: string;
+  codes: string[];
+  opening: number;
+  movements: EquityMovements;
+  movement_total: number;
+  closing: number;
+}
+
+interface EquityStatement {
+  components: EquityComponent[];
+  totals: {
+    opening: number;
+    movements: EquityMovements;
+    movement_total: number;
+    closing: number;
+  };
+  total_equity: number;
+  balance_sheet_total_equity: number;
+  check_difference: number;
+}
+
+export function EquityStatementPage() {
+  const { user } = useAuth();
+  const companyId = companyIdOf(user);
+  const p = usePeriod();
+  const rep = useReport<EquityStatement>(
+    `/reports/equity-statement/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}`,
+    [companyId, p.applied.from, p.applied.to],
+  );
+  const movementCells = (m: EquityMovements) => (
+    <>
+      <td>{fmtMoney(m.period_profit)}</td>
+      <td>{fmtMoney(m.profit_closing)}</td>
+      <td>{fmtMoney(m.capital_movements)}</td>
+      <td>{fmtMoney(m.revaluation_movements)}</td>
+      <td>{fmtMoney(m.other_movements)}</td>
+    </>
+  );
+  return (
+    <ReportShell
+      title="قائمة التغيرات في حقوق الملكية"
+      subtitle="رصيد أول الفترة + حركات الفترة = رصيد آخر الفترة لكل مكوّن"
+      filters={<PeriodFilters dateFrom={p.dateFrom} dateTo={p.dateTo} setDateFrom={p.setDateFrom} setDateTo={p.setDateTo} onApply={p.apply} />}
+    >
+      {rep.loading ? (
+        <Loading />
+      ) : rep.error ? (
+        <ErrorBox message={rep.error} />
+      ) : !rep.data ? (
+        <p className="muted">لا توجد بيانات.</p>
+      ) : (
+        <>
+          {Number(rep.data.check_difference) !== 0 ? (
+            <ErrorBox
+              message={`إجمالي حقوق الملكية لا يطابق الميزانية — الفرق ${fmtMoney(rep.data.check_difference)}`}
+            />
+          ) : (
+            <div className="success-box">
+              إجمالي آخر الفترة يطابق إجمالي حقوق الملكية في الميزانية ({fmtMoney(rep.data.balance_sheet_total_equity)}).
+            </div>
+          )}
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>المكوّن</th>
+                  <th>رصيد أول الفترة</th>
+                  <th>صافي ربح الفترة</th>
+                  <th>إقفال الربح في الأرباح المرحلة</th>
+                  <th>حركات رأس المال</th>
+                  <th>حركات إعادة التقييم</th>
+                  <th>حركات أخرى</th>
+                  <th>إجمالي الحركة</th>
+                  <th>رصيد آخر الفترة</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rep.data.components.map((c) => (
+                  <tr key={c.key}>
+                    <td>
+                      {c.label}
+                      {c.codes.length > 0 ? ` (${c.codes.join("، ")})` : ""}
+                    </td>
+                    <td>{fmtMoney(c.opening)}</td>
+                    {movementCells(c.movements)}
+                    <td>{fmtMoney(c.movement_total)}</td>
+                    <td><strong>{fmtMoney(c.closing)}</strong></td>
+                  </tr>
+                ))}
+                <tr>
+                  <td><strong>الإجمالي</strong></td>
+                  <td><strong>{fmtMoney(rep.data.totals.opening)}</strong></td>
+                  {movementCells(rep.data.totals.movements)}
+                  <td><strong>{fmtMoney(rep.data.totals.movement_total)}</strong></td>
+                  <td><strong>{fmtMoney(rep.data.totals.closing)}</strong></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </ReportShell>
+  );
+}
+
 export function ArAgingPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);

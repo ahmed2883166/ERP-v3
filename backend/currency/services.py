@@ -384,8 +384,8 @@ def invoice_revaluation_preview(company: Company, currency: Currency, as_of_date
         .select_related("supplier")
         .order_by("invoice_date", "id")
     )
-    sales_map = sales_invoice_payment_map(company, sales) if sales else {}
-    purchase_map = purchase_invoice_payment_map(company, purchases) if purchases else {}
+    sales_map = sales_invoice_payment_map(company, sales, as_of_date=as_of_date) if sales else {}
+    purchase_map = purchase_invoice_payment_map(company, purchases, as_of_date=as_of_date) if purchases else {}
     # متبقي الفاتورة الأصلي (قبل فروق إعادة التقييم) من مساعد القيمة
     # الدفترية — خريطة السداد نفسها تعرض المتبقي بالقيمة الدفترية.
     from purchasing.services import _invoice_carrying_remaining
@@ -395,7 +395,7 @@ def invoice_revaluation_preview(company: Company, currency: Currency, as_of_date
         from partners.models import Supplier as _Supplier
 
         _supplier = _Supplier.objects.get(pk=_supplier_id)
-        _carrying = _invoice_carrying_remaining(company, _supplier)
+        _carrying = _invoice_carrying_remaining(company, _supplier, as_of_date=as_of_date)
         _carrying.pop("_opening_consumed", None)
         purchase_original.update(_carrying)
 
@@ -418,16 +418,21 @@ def invoice_revaluation_preview(company: Company, currency: Currency, as_of_date
             remaining_fc = _to_cents(owed_fc * remaining_base / owed_base_original)
             if remaining_fc <= 0:
                 continue
-            cumulative = _cumulative_invoice_difference(kind, inv.pk)
+            cumulative = _cumulative_invoice_difference(kind, inv.pk, as_of_date=as_of_date)
             # القيمة الدفترية للمتبقي = الأصلي المتبقي + الفرق التراكمي
             # مطروحًا منه نصيب التسويات السابقة من الفرق — ونصيب
             # المرتجعات السابقة منه (شراء أجنبي): مرتجع خفّض الذمة
             # بقيمته الدفترية فخرج نصيبه من الفرق معه، وإلا عُدّ مرتين.
             from purchasing.services import _returned_revaluation_portion
 
-            returned_portion = _returned_revaluation_portion(inv) if kind == "PURCHASE" else Decimal("0")
+            returned_portion = (
+                _returned_revaluation_portion(inv, as_of_date=as_of_date) if kind == "PURCHASE" else Decimal("0")
+            )
             carrying = _to_cents(
-                remaining_base + cumulative - _settled_revaluation_portion(kind, inv.pk) - returned_portion
+                remaining_base
+                + cumulative
+                - _settled_revaluation_portion(kind, inv.pk, as_of_date=as_of_date)
+                - returned_portion
             )
             target = _to_cents(remaining_fc * rate)
             diff = _to_cents(target - carrying)

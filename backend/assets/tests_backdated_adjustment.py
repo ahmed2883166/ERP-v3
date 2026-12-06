@@ -86,8 +86,11 @@ class BackdatedAdjustmentTests(TestCase):
         self.assertEqual(adj.amount, Decimal("16000"))
         self.assertEqual(gl_balance(self.company, "3210"), Decimal("-16000"))
         asset.refresh_from_db()
-        # التكلفة 136000 − مجمع 10000 = 126000 حاليًا.
-        self.assertEqual(asset.net_book_value, Decimal("126000"))
+        # أقساط أبريل/مايو أُعيد حسابها على الأساس الجديد:
+        # 130000/57 = 2280.70 شهريًا، فالمجمع 6000+4561.40=10561.40
+        # والقيمة الحالية 136000 − 10561.40 = 125438.60.
+        self.assertEqual(asset.accumulated_depreciation, Decimal("10561.40"))
+        self.assertEqual(asset.net_book_value, Decimal("125438.60"))
 
     def test_backdated_impairment_uses_historical_cap(self):
         asset = self._asset()
@@ -96,7 +99,10 @@ class BackdatedAdjustmentTests(TestCase):
         # انخفاض مؤرخ 31 يناير (قيمة تاريخية 118000) بمبلغ 10000.
         record_impairment(asset, amount=Decimal("10000"), event_date=datetime.date(2026, 1, 31), user=self.user)
         asset.refresh_from_db()
-        self.assertEqual(asset.net_book_value, Decimal("106000"))
+        # قسط فبراير أُعيد حسابه على الأساس الجديد: قيمة ما بعد
+        # الاضمحلال 108000 على 59 شهرًا = 1830.51 لا 2000،
+        # فالقيمة الحالية 108000 − 1830.51 = 106169.49.
+        self.assertEqual(asset.net_book_value, Decimal("106169.49"))
         # أكبر من القيمة التاريخية في تاريخه يُرفض.
         with self.assertRaises(ValueError):
             record_impairment(asset, amount=Decimal("200000"), event_date=datetime.date(2026, 1, 31), user=self.user)

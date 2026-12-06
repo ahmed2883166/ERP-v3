@@ -99,6 +99,9 @@ def pre_close_check(company, fiscal_year):
     فاتورة مرفوضة ليست مانعًا: لا تُرحَّل إلا بعد إعادة إرسالها،
     وعندها تعود بانتظار الاعتماد فتمنع الإقفال من جديد؛ وحارس الفترة
     المقفلة يمنع أصلًا أي ترحيل بتاريخ داخل سنة مقفلة.
+    والإهلاك المستحق حتى نهاية السنة ولم يُرحَّل مانع أيضًا: إقفال
+    السنة قبله يجعل ترحيله بعدها مرفوضًا في الفترة المقفلة فيقلّ
+    المصروف ويزيد الربح عن حقيقته — يُشغَّل الإهلاك الشهري أولًا.
     """
     start, end = fiscal_year.start_date, fiscal_year.end_date
     blockers = []
@@ -141,6 +144,7 @@ def pre_close_check(company, fiscal_year):
     from hr.models import PayrollCycle
     from medical.models import VisitInvoice
     from contracting.models import ProgressBilling
+    from assets.services import due_depreciation
 
     pending = list(
         SalesInvoice.objects.filter(
@@ -291,6 +295,31 @@ def pre_close_check(company, fiscal_year):
         },
     )
 
+    # إهلاك مستحق حتى نهاية السنة لم يُرحَّل (كإهلاك ديسمبر المتخطّى):
+    # كل وحدة نشطة مقتناة بدأت خدمتها ومستحقها موجب — أو تعذّر حسابه
+    # لإعداد مكسور فلا يُفترض أنه صفر. المُهلَك بالكامل والمستبعد
+    # والذي لم يدخل الخدمة بعد لا يمنع (انظر assets.due_depreciation).
+    def _depreciation_label(r):
+        label = r["asset_code"]
+        if r["component_code"]:
+            label = f"{label}/{r['component_code']}"
+        name = r["asset_name"]
+        if r["component_name"]:
+            name = f"{name} — {r['component_name']}"
+        if r["error"]:
+            detail = f"{name} — تعذّر حساب الإهلاك المستحق: {r['error']}"
+        else:
+            detail = f"{name} — إهلاك مستحق غير مرحّل: {r['amount']}"
+        return {"label": label, "date": str(end), "detail": detail}
+
+    _block(
+        "depreciation_due",
+        "إهلاك مستحق لم يُرحَّل حتى نهاية السنة — شغّل الإهلاك الشهري أولًا",
+        "/assets/depreciation",
+        due_depreciation(company, end),
+        _depreciation_label,
+    )
+
     return blockers
 
 
@@ -345,8 +374,9 @@ def close_fiscal_year(company, fiscal_year, *, user=None):
     القواعد:
     - سنة مقفلة بالفعل أو لها قيد إقفال: مرفوض.
     - أي مانع من فحص ما قبل الإقفال (قيود مسودة، فواتير/مرتجعات/
-      دورات مرتبات/مستخلصات غير مرحّلة داخل السنة): مرفوض مع قائمة
-      الموانع كاملة — يجب معالجتها أولًا ثم إعادة المحاولة.
+      دورات مرتبات/مستخلصات غير مرحّلة داخل السنة، إهلاك مستحق حتى
+      نهاية السنة لم يُرحَّل): مرفوض مع قائمة الموانع كاملة — يجب
+      معالجتها أولًا ثم إعادة المحاولة.
     - بلا نشاط في الإيرادات/المصروفات: تُغلق السنة بلا قيد إقفال
       (لا شيء لإقفاله)، ويُسجَّل ذلك في سجل التدقيق.
     - يُرحَّل قيد الإقفال أولًا بتاريخ نهاية السنة، ثم تُغلق السنة

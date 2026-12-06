@@ -38,11 +38,10 @@ class _ReportView(APIView):
     permission_map = {"get": ("reports", "view")}
 
     def _branch(self, request):
-        """الفرع النشط للطلب — من ترويسة X-Branch أو ?branch= (أو فرع
-        المستخدم بلا اختيار)؛ None تعني كل فروع الشركة. به تتفق
-        مؤشرات الداش بورد (ميزان/قائمة دخل/أعمار/مبيعات) مع بعضها
-        على نطاق الفرع نفسه بدل أن يعرض بعضها فرعًا والبعض الشركة."""
-        return branch_from_request(request)
+        """نطاق فرع التقرير — اختيار صريح فقط (X-Branch أو ?branch=)؛
+        بلا اختيار None = كل الفروع شاملًا القيود بلا فرع (دلالة
+        «كل الفروع» في الداش بورد)، لا فرع المستخدم الافتراضي."""
+        return branch_from_request(request, explicit_only=True)
 
     def _period(self, request):
         date_from = _parse_date(
@@ -112,6 +111,19 @@ class BalanceSheetView(_ReportView):
                 services.balance_sheet_comparison(company, as_of, compare_year, branch=self._branch(request))
             )
         return Response(services.balance_sheet(company, as_of, branch=self._branch(request)))
+
+
+class EquityStatementView(_ReportView):
+    """قائمة التغيرات في حقوق الملكية — مكوّناتها وحركات الفترة."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        return Response(services.equity_statement(company, date_from, date_to, branch=self._branch(request)))
 
 
 class TrialBalanceComparisonView(_ReportView):

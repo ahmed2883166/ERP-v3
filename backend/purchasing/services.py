@@ -174,7 +174,7 @@ def apply_invoice_currency_totals(invoice: PurchaseInvoice) -> PurchaseInvoice:
 
 
 @transaction.atomic
-def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoice:
+def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacement=False) -> PurchaseInvoice:
     """ترحيل فاتورة شراء: استلام البضاعة + قيد Dr مخزون / Dr ضريبة / Cr مورّد.
 
     فروقات التكلفة المعيارية (STD) تُرحّل على 5100.
@@ -189,15 +189,20 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoic
         # فاتورة أصل بعملة أجنبية: الإجمالي المُدخل بعملة الفاتورة،
         # وتكلفة الأصل والذمة بالأساسي بسعر صرف الفاتورة، والذمة
         # تحمل مبلغها الأجنبي أيضًا لإعادة التقييم/السداد.
-        from assets.services import mark_asset_acquired_by_invoice
+        from assets.models import Asset
+        from assets.services import mark_asset_acquired_by_invoice, sync_asset_cost_from_invoice
 
         if invoice.total is None or Decimal(str(invoice.total)) <= 0:
             raise ValueError("فاتورة الأصل تحتاج إجماليًا أكبر من صفر.")
-        asset = invoice.asset
+        # قفل صف الأصل: مجموع فواتير الاقتناء المرحّلة أساس مزامنة
+        # تكلفة السجل، فلا يترحّل فاتورتان متزامنتان على مجموع قديم.
+        asset = Asset.objects.select_for_update().get(pk=invoice.asset_id)
+        invoice.asset = asset
         if asset.company_id != invoice.company_id or asset.branch_id != invoice.branch_id:
             raise ValueError("الأصل لا يتبع شركة الفاتورة وفرعها.")
         if asset.status != "ACTIVE":
             raise ValueError("الأصل مستبعد — لا يمكن ربط فاتورة شراء به.")
+        is_replacement = asset_replacement or invoice.asset_replacements.exists()
         if invoice.currency_id is not None:
             from currency.services import convert_to_base
 
@@ -206,11 +211,10 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoic
             invoice.subtotal_fc = total_fc
             invoice.total = convert_to_base(total_fc, invoice.exchange_rate)
             invoice.subtotal = invoice.total
-            # تكلفة الأصل بالأساسي بسعر الفاتورة (قبل أي إهلاك).
-            if asset.acquisition_journal_id is None and not asset.depreciations.exists():
-                asset.original_cost = invoice.total
-                asset.base_cost = invoice.total
-                asset.save(update_fields=["original_cost", "base_cost"])
+        # تكلفة السجل = مجموع فواتير الاقتناء المرحّلة بالأساسي
+        # (بما فيها هذه)، فلا ينفصل 1400 عن أساس الإهلاك. فاتورة
+        # استبدال مكوّن مستثناة: تكلفتها دخلت السجل مكوّنًا جديدًا.
+        sync_asset_cost_from_invoice(asset, invoice.total, is_replacement=is_replacement)
         entry = post_journal(
             company=invoice.company,
             entry_date=invoice.invoice_date,
@@ -241,7 +245,8 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoic
         invoice.journal_entry = entry
         invoice.status = PurchaseInvoice.Status.POSTED
         invoice.save(update_fields=["journal_entry", "status", "total", "subtotal", "total_fc", "subtotal_fc"])
-        mark_asset_acquired_by_invoice(asset, entry)
+        if not is_replacement:
+            mark_asset_acquired_by_invoice(asset, entry)
         return invoice
     lines = list(invoice.lines.select_related("product", "tax_code").all())
     if not lines:
@@ -539,9 +544,12 @@ def reverse_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInv
         raise ValueError("فاتورة الشراء بلا قيد.")
     if invoice.asset_id:
         # فاتورة أصل: عكس القيد فقط (بلا مخزون). إن كانت هي قيد اقتناء
-        # الأصل فلا يجوز عكسها بعد ترحيل أي إهلاك عليه.
-        from assets.services import unmark_asset_acquired_by_invoice
+        # الأصل فلا يجوز عكسها بعد ترحيل أي إهلاك عليه، وتكلفة السجل
+        # تعود لمجموع فواتير الاقتناء المتبقية المرحّلة.
+        from assets.services import sync_asset_cost_from_invoice_reversal, unmark_asset_acquired_by_invoice
 
+        is_replacement = invoice.asset_replacements.exists()
+        sync_asset_cost_from_invoice_reversal(invoice.asset, invoice.pk, is_replacement=is_replacement)
         unmark_asset_acquired_by_invoice(invoice.asset, invoice.journal_entry)
         reverse_journal(invoice.journal_entry, created_by=user)
         invoice.status = PurchaseInvoice.Status.REVERSED
@@ -1170,11 +1178,14 @@ PAYMENT_STATUS_REVERSED = "reversed"
 PAYMENT_STATUS_RETURNED = "returned"
 
 
-def purchase_invoice_payment_map(company, invoices):
+def purchase_invoice_payment_map(company, invoices, as_of_date=None):
     """خريطة {معرّف الفاتورة: {payment_status, paid_amount, remaining_amount}}.
 
     تُحسب لكل مورّد مرة واحدة: كل فواتيره المرحّلة (لاكتمال التخصيص
     عبر الصفحات)، ومدفوعاته، ومرتجعاته — فلا استعلامات N+1.
+    as_of_date اختياري: فواتير ومرتجعات ومدفوعات (مخصصة ومجمعة)
+    وإعادة تقييم حتى ذلك التاريخ فقط، فلا تتسرب تسويات لاحقة إلى
+    معاينة تاريخية (إعادة تقييم عملة مثلًا). None = السلوك الحالي.
     """
     from django.db.models import Sum
 
@@ -1186,45 +1197,53 @@ def purchase_invoice_payment_map(company, invoices):
     for inv in invoices:
         by_supplier.setdefault(inv.supplier_id, []).append(inv)
     for supplier_id, requested in by_supplier.items():
-        posted = list(
-            PurchaseInvoice.objects.filter(
-                company=company,
-                supplier_id=supplier_id,
-                status=PurchaseInvoice.Status.POSTED,
-            ).order_by("invoice_date", "id")
-        )
+        posted_qs = PurchaseInvoice.objects.filter(
+            company=company,
+            supplier_id=supplier_id,
+            status=PurchaseInvoice.Status.POSTED,
+        ).order_by("invoice_date", "id")
+        if as_of_date is not None:
+            posted_qs = posted_qs.filter(invoice_date__lte=as_of_date)
+        posted = list(posted_qs)
         # مرتجعات مرحّلة مربوطة بفاتورة تخفّض المستحق عليها.
+        returns_qs = PurchaseReturn.objects.filter(
+            company=company,
+            supplier_id=supplier_id,
+            status=PurchaseReturn.Status.POSTED,
+            purchase_invoice__isnull=False,
+        )
+        if as_of_date is not None:
+            returns_qs = returns_qs.filter(return_date__lte=as_of_date)
         returns = {
             row["purchase_invoice_id"]: row["total"] or Decimal("0")
-            for row in PurchaseReturn.objects.filter(
-                company=company,
-                supplier_id=supplier_id,
-                status=PurchaseReturn.Status.POSTED,
-                purchase_invoice__isnull=False,
-            )
-            .values("purchase_invoice_id")
-            .annotate(total=Sum("total"))
+            for row in returns_qs.values("purchase_invoice_id").annotate(total=Sum("total"))
         }
         # مجمع مدفوعات المورّد (بلا ربط بفاتورة) — يُخصَّص FIFO.
         # المدفوعات تستهلك أولًا الرصيد الافتتاحي (أقدم دين)، مثل جانب
         # العملاء تمامًا — بعد إصلاح supplier_outstanding ليشمله.
         # الدفعات ذات التخصيصات المخزَّنة مستثناة من التجمع (مجموع
         # تخصيصاتها يساوي مبلغها تمامًا)، فلا تُحسب مرتين.
-        allocated_payment_ids = set(
-            PaymentAllocation.objects.filter(
-                payment__company=company,
-                payment__supplier_id=supplier_id,
-            ).values_list("payment_id", flat=True)
+        allocated_qs = PaymentAllocation.objects.filter(
+            payment__company=company,
+            payment__supplier_id=supplier_id,
         )
+        if as_of_date is not None:
+            allocated_qs = allocated_qs.filter(payment__payment_date__lte=as_of_date)
+        allocated_payment_ids = set(allocated_qs.values_list("payment_id", flat=True))
+        pool_qs = (
+            SupplierPayment.objects.filter(
+                company=company,
+                supplier_id=supplier_id,
+            )
+            .exclude(pk__in=allocated_payment_ids)
+            .select_related("treasury_transaction__journal_entry")
+        )
+        if as_of_date is not None:
+            pool_qs = pool_qs.filter(payment_date__lte=as_of_date)
         pool = sum(
             (
                 (p.settled_base if p.settled_base is not None else p.amount)
-                for p in SupplierPayment.objects.filter(
-                    company=company,
-                    supplier_id=supplier_id,
-                )
-                .exclude(pk__in=allocated_payment_ids)
-                .select_related("treasury_transaction__journal_entry")
+                for p in pool_qs
                 if treasury_journal_is_effective(p.treasury_transaction)
             ),
             Decimal("0"),
@@ -1233,15 +1252,15 @@ def purchase_invoice_payment_map(company, invoices):
         from django.db.models import F
         from django.db.models.functions import Coalesce
 
+        stored_qs = PaymentAllocation.objects.filter(
+            invoice__supplier_id=supplier_id,
+            invoice__company=company,
+        ).filter(effective_linked_journal_q("payment__treasury_transaction__journal_entry"))
+        if as_of_date is not None:
+            stored_qs = stored_qs.filter(payment__payment_date__lte=as_of_date)
         stored = {
             row["invoice_id"]: row["total"] or Decimal("0")
-            for row in PaymentAllocation.objects.filter(
-                invoice__supplier_id=supplier_id,
-                invoice__company=company,
-            )
-            .filter(effective_linked_journal_q("payment__treasury_transaction__journal_entry"))
-            .values("invoice_id")
-            .annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
+            for row in stored_qs.values("invoice_id").annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
         }
         opening = Decimal("0")
         supplier = Supplier.objects.filter(pk=supplier_id).first()
@@ -1260,7 +1279,7 @@ def purchase_invoice_payment_map(company, invoices):
             allocated[inv.pk] = (owed, paid_stored + take)
         # المتبقي بالقيمة الدفترية (بعد إعادة التقييم) لا بالأصلي:
         # فاتورة أجنبية أُعيد تقييمها يظهر متبقيها مساويًا لرصيد 2000.
-        carrying = _invoice_carrying_remaining(company, supplier)
+        carrying = _invoice_carrying_remaining(company, supplier, as_of_date=as_of_date)
         for inv in posted:
             owed_carrying, remaining_carrying = carrying.get(inv.pk, (Decimal("0"), Decimal("0"), Decimal("0")))[:2]
             allocated[inv.pk] = (owed_carrying, owed_carrying - remaining_carrying)

@@ -323,11 +323,16 @@ PAYMENT_STATUS_REVERSED = "reversed"
 PAYMENT_STATUS_RETURNED = "returned"
 
 
-def sales_invoice_payment_map(company, invoices):
+def sales_invoice_payment_map(company, invoices, as_of_date=None):
     """خريطة {معرّف الفاتورة: {payment_status, paid_amount, remaining_amount}}.
 
     تُحسب لكل عميل مرة واحدة: كل فواتيره الآجلة المرحّلة (لاكتمال
     التخصيص عبر الصفحات)، وإيصالاته، ومرتجعاته — فلا استعلامات N+1.
+    as_of_date اختياري: فواتير ومرتجعات وتحصيلات (مخصصة ومجمعة)
+    حتى ذلك التاريخ فقط، فلا تتسرب تسويات لاحقة إلى معاينة تاريخية
+    (إعادة تقييم عملة مثلًا). None = السلوك الحالي بلا حد تاريخي.
+    الدفعات المباشرة (SalesPayment) بلا تاريخ مستقل — تنشأ مع ترحيل
+    فاتورتها، فتصفية الفواتير بالتاريخ تصفيها ضمنًا.
     """
     from django.db.models import Sum
 
@@ -340,26 +345,28 @@ def sales_invoice_payment_map(company, invoices):
         by_customer.setdefault(inv.customer_id, []).append(inv)
     for customer_id, requested in by_customer.items():
         # كل الفواتير المرحّلة للعميل (للتخصيص الصحيح مهما كانت الصفحة).
-        posted = list(
-            SalesInvoice.objects.filter(
-                company=company,
-                customer_id=customer_id,
-                status=SalesInvoice.Status.POSTED,
-            ).order_by("invoice_date", "id")
-        )
+        posted_qs = SalesInvoice.objects.filter(
+            company=company,
+            customer_id=customer_id,
+            status=SalesInvoice.Status.POSTED,
+        ).order_by("invoice_date", "id")
+        if as_of_date is not None:
+            posted_qs = posted_qs.filter(invoice_date__lte=as_of_date)
+        posted = list(posted_qs)
         posted_ids = [i.pk for i in posted]
         # المرتجعات المرحّلة المرتبطة بفاتورة — أي مرتجع (آجل أو نقدي)
         # يخفّض المستحق على الفاتورة.
+        returns_qs = SalesReturn.objects.filter(
+            company=company,
+            customer_id=customer_id,
+            status=SalesReturn.Status.POSTED,
+            sales_invoice__isnull=False,
+        )
+        if as_of_date is not None:
+            returns_qs = returns_qs.filter(return_date__lte=as_of_date)
         returns = {
             row["sales_invoice_id"]: row["total"] or Decimal("0")
-            for row in SalesReturn.objects.filter(
-                company=company,
-                customer_id=customer_id,
-                status=SalesReturn.Status.POSTED,
-                sales_invoice__isnull=False,
-            )
-            .values("sales_invoice_id")
-            .annotate(total=Sum("total"))
+            for row in returns_qs.values("sales_invoice_id").annotate(total=Sum("total"))
         }
         # الدفعات المباشرة على الفواتير.
         direct = {
@@ -374,32 +381,40 @@ def sales_invoice_payment_map(company, invoices):
         from django.db.models import F
         from django.db.models.functions import Coalesce
 
+        stored_qs = ReceiptAllocation.objects.filter(invoice_id__in=posted_ids).filter(
+            effective_linked_journal_q("receipt__treasury_transaction__journal_entry")
+        )
+        if as_of_date is not None:
+            stored_qs = stored_qs.filter(receipt__receipt_date__lte=as_of_date)
         stored = {
             row["invoice_id"]: row["total"] or Decimal("0")
-            for row in ReceiptAllocation.objects.filter(invoice_id__in=posted_ids)
-            .filter(effective_linked_journal_q("receipt__treasury_transaction__journal_entry"))
-            .values("invoice_id")
-            .annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
+            for row in stored_qs.values("invoice_id").annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
         }
         # مجمع الإيصالات (بلا ربط بفاتورة) — يُخصَّص FIFO.
         # الإيصالات ذات التخصيصات المخزَّنة مستثناة من التجمع (مجموع
         # تخصيصاتها يساوي مبلغها تمامًا)، فلا تُحسب مرتين.
         # إيصال معكوس قيده مستثنًى من التجمع.
-        allocated_receipt_ids = set(
-            ReceiptAllocation.objects.filter(
-                receipt__company=company,
-                receipt__customer_id=customer_id,
-            ).values_list("receipt_id", flat=True)
+        allocated_qs = ReceiptAllocation.objects.filter(
+            receipt__company=company,
+            receipt__customer_id=customer_id,
         )
+        if as_of_date is not None:
+            allocated_qs = allocated_qs.filter(receipt__receipt_date__lte=as_of_date)
+        allocated_receipt_ids = set(allocated_qs.values_list("receipt_id", flat=True))
+        pool_qs = (
+            CustomerReceipt.objects.filter(
+                company=company,
+                customer_id=customer_id,
+            )
+            .exclude(pk__in=allocated_receipt_ids)
+            .select_related("treasury_transaction__journal_entry")
+        )
+        if as_of_date is not None:
+            pool_qs = pool_qs.filter(receipt_date__lte=as_of_date)
         pool = sum(
             (
                 (r.settled_base if r.settled_base is not None else r.amount)
-                for r in CustomerReceipt.objects.filter(
-                    company=company,
-                    customer_id=customer_id,
-                )
-                .exclude(pk__in=allocated_receipt_ids)
-                .select_related("treasury_transaction__journal_entry")
+                for r in pool_qs
                 if treasury_journal_is_effective(r.treasury_transaction)
             ),
             Decimal("0"),

@@ -21,6 +21,13 @@
     مشتق من الحركات، لا من صف رصيد منفصل.
 النقل بين مخزنين في نفس الفرع مسموح (مخزنان مختلفان)؛ إجمالي الفرع
 لا يتغير، والطبقات تنتقل من مخزن لآخر.
+
+هوية المخزن في تفصيل الشرائح (breakdown): كل شريحة محفوظة تحمل
+`warehouse_id` — مخزن الصرف نفسه (None صريحة = الصف القديم بلا
+مخزن) — فيعود العكس/المرتجع/عكس الخصم إلى المخزن نفسه حتى بلا
+layer_id (AVG/STD/مخزون قديم) أو بعد حذف الطبقة. التفصيلات
+القديمة بلا مفتاح warehouse_id تبقى على السلوك الحالي (المخزن
+الافتراضي) توافقًا للخلف.
 """
 
 from decimal import Decimal
@@ -32,15 +39,27 @@ from .models import Product, Stock, StockCostLayer, StockMovement
 CENT = Decimal("0.01")
 COST4 = Decimal("0.0001")
 
+# قيمة حارسة داخلية: «بلا مخزن قصدًا» (الصف القديم NULL) — مختلفة
+# عن None التي تعني «المخزن الافتراضي للفرع». تُستخدم عند إعادة
+# شريحة breakdown محفوظة warehouse_id=None صراحةً، حتى لا تنحرف
+# الكمية إلى المخزن الافتراضي الذي أُنشئ بعد الصرف.
+_NO_WAREHOUSE = object()
 
-def _resolve_warehouse(company, branch, warehouse=None):
+
+def _resolve_warehouse(company, branch, warehouse=None, *, allow_inactive=False):
     """حلّ المخزن لمسار مخزون: المحدد، وإلا الافتراضي، وإلا None.
 
+    `_NO_WAREHOUSE` تعني الصف القديم بلا مخزن قصدًا فتُعاد None
+    دون الرجوع للافتراضي. `allow_inactive` لعكس حركة سابقة إلى
+    مخزنها الأصلي حتى لو عُطِّل بعد الصرف — العكس تصحيح لا حركة
+    تشغيلية جديدة، وتعطيل المخزن لا يجب أن يمنعه.
     استيراد كسول لتفادي دورة استيراد مع تطبيق warehouses (خدماته
     تستورد محرك التكلفة هذا).
     """
     from warehouses.models import Warehouse
 
+    if warehouse is _NO_WAREHOUSE:
+        return None
     if warehouse is None:
         return Warehouse.objects.filter(
             company=company,
@@ -55,7 +74,7 @@ def _resolve_warehouse(company, branch, warehouse=None):
         warehouse = resolved
     if warehouse.branch_id != branch.pk:
         raise ValueError(f"المخزن {warehouse.code} لا ينتمي إلى الفرع {branch.name}.")
-    if not warehouse.is_active:
+    if not warehouse.is_active and not allow_inactive:
         raise ValueError(f"المخزن {warehouse.code} غير نشط.")
     return warehouse
 
@@ -66,6 +85,20 @@ def _layer_filter(*, company, branch, product, warehouse):
     if warehouse is None:
         return qs.filter(warehouse__isnull=True)
     return qs.filter(warehouse=warehouse)
+
+
+def _breakdown_warehouse_arg(chunk):
+    """وسيط مخزن إعادة شريحة breakdown: (القيمة، هل هي محفوظة؟).
+
+    مفتاح warehouse_id موجود: مخزن الصرف الأصلي بعينه — معرّفه،
+    أو _NO_WAREHOUSE إن كان None صريحة (صف قديم بلا مخزن).
+    المفتاح غائب (تفصيل قديم قبل حفظ المخزن): None أي السلوك
+    الحالي (المخزن الافتراضي) توافقًا للخلف.
+    """
+    if "warehouse_id" not in chunk:
+        return None, False
+    warehouse_id = chunk.get("warehouse_id")
+    return (_NO_WAREHOUSE if warehouse_id is None else warehouse_id), True
 
 
 def resolve_cost_method(company, product) -> str:
@@ -83,13 +116,16 @@ def standard_unit_cost(product: Product) -> Decimal:
 
 
 def _get_stock(company, branch, product, warehouse=None, lock=True) -> Stock:
+    """صف رصيد (فرع، مخزن، منتج) — المخزن هنا محلول سلفًا ودقيق:
+    كائن المخزن نفسه أو None للصف القديم بلا مخزن، بلا رجوع
+    للافتراضي (وإلا انحرف رصيد طبقة قديمة بلا مخزن إليه)."""
     qs = Stock.objects
     if lock:
         qs = qs.select_for_update()
     stock, _ = qs.get_or_create(
         company=company,
         branch=branch,
-        warehouse=_resolve_warehouse(company, branch, warehouse),
+        warehouse=warehouse,
         product=product,
         defaults={"quantity": Decimal("0"), "average_cost": Decimal("0")},
     )
@@ -211,6 +247,7 @@ def receive_stock(
     created_by=None,
     warehouse=None,
     location=None,
+    allow_inactive_warehouse=False,
 ) -> dict:
     """استلام كمية بتكلفة وحدة معروفة.
 
@@ -227,7 +264,7 @@ def receive_stock(
     if unit_cost < 0:
         raise ValueError("تكلفة الاستلام لا يمكن أن تكون سالبة.")
 
-    resolved = _resolve_warehouse(company, branch, warehouse)
+    resolved = _resolve_warehouse(company, branch, warehouse, allow_inactive=allow_inactive_warehouse)
     if location is not None and location.warehouse_id != (resolved.pk if resolved else None):
         raise ValueError("موقع التخزين لا ينتمي إلى مخزن الاستلام.")
     stock = _get_stock(company, branch, product, warehouse=resolved)
@@ -284,19 +321,22 @@ def _consume_detail(
     created_by=None,
     warehouse=None,
     location=None,
+    allow_inactive_warehouse=False,
 ):
     """الاستهلاك الداخلي: يعيد (الإجمالي، قائمة شرائح).
 
-    الشريحة {layer_id, quantity, unit_cost} — layer_id لطبقة FIFO
-    المستهلَكة بعينها (None للمخزون القديم بلا طبقات ولطريقتي
-    AVG/STD)، حتى يستطيع العكس إعادة الطبقات نفسها لا متوسطًا
-    مخلوطًا يغيّر ترتيب FIFO وتكلفة الصرف اللاحق.
+    الشريحة {layer_id, warehouse_id, quantity, unit_cost} —
+    layer_id لطبقة FIFO المستهلَكة بعينها (None للمخزون القديم
+    بلا طبقات ولطريقتي AVG/STD)، وwarehouse_id مخزن الصرف نفسه
+    (None للصف القديم بلا مخزن)، حتى يستطيع العكس إعادة الطبقات
+    نفسها إلى مخزنها لا متوسطًا مخلوطًا في مخزن آخر يغيّر ترتيب
+    FIFO وتكلفة الصرف اللاحق.
     """
     quantity = Decimal(str(quantity))
     if quantity <= 0:
         raise ValueError("كمية الصرف يجب أن تكون أكبر من صفر.")
 
-    resolved = _resolve_warehouse(company, branch, warehouse)
+    resolved = _resolve_warehouse(company, branch, warehouse, allow_inactive=allow_inactive_warehouse)
     if location is not None and location.warehouse_id != (resolved.pk if resolved else None):
         raise ValueError("موقع التخزين لا ينتمي إلى مخزن الصرف.")
     stock = _get_stock(company, branch, product, warehouse=resolved)
@@ -323,22 +363,50 @@ def _consume_detail(
             if remaining <= 0:
                 break
             take = min(layer.quantity, remaining)
-            chunks.append({"layer_id": layer.pk, "quantity": take, "unit_cost": layer.unit_cost})
+            chunks.append(
+                {
+                    "layer_id": layer.pk,
+                    "warehouse_id": layer.warehouse_id,
+                    "quantity": take,
+                    "unit_cost": layer.unit_cost,
+                }
+            )
             total += take * layer.unit_cost
             layer.quantity -= take
             layer.save(update_fields=["quantity"])
             remaining -= take
         if remaining > 0:
             # مخزون بلا طبقات (أُدخل يدويًا قبل نظام الطبقات) — بديل موثّق.
-            chunks.append({"layer_id": None, "quantity": remaining, "unit_cost": product.purchase_price})
+            chunks.append(
+                {
+                    "layer_id": None,
+                    "warehouse_id": resolved.pk if resolved else None,
+                    "quantity": remaining,
+                    "unit_cost": product.purchase_price,
+                }
+            )
             total += remaining * product.purchase_price
     elif method == "AVG":
         unit = stock.average_cost if stock.average_cost > 0 else product.purchase_price
-        chunks.append({"layer_id": None, "quantity": quantity, "unit_cost": unit})
+        chunks.append(
+            {
+                "layer_id": None,
+                "warehouse_id": resolved.pk if resolved else None,
+                "quantity": quantity,
+                "unit_cost": unit,
+            }
+        )
         total = quantity * unit
     else:  # STD
         unit = standard_unit_cost(product)
-        chunks.append({"layer_id": None, "quantity": quantity, "unit_cost": unit})
+        chunks.append(
+            {
+                "layer_id": None,
+                "warehouse_id": resolved.pk if resolved else None,
+                "quantity": quantity,
+                "unit_cost": unit,
+            }
+        )
         total = quantity * unit
 
     total = total.quantize(CENT)
@@ -374,6 +442,7 @@ def consume_stock(
     created_by=None,
     warehouse=None,
     location=None,
+    allow_inactive_warehouse=False,
 ) -> Decimal:
     """صرف كمية — يعيد إجمالي التكلفة (COGS) حسب طريقة المنتج."""
     total, _ = _consume_detail(
@@ -387,6 +456,7 @@ def consume_stock(
         created_by=created_by,
         warehouse=warehouse,
         location=location,
+        allow_inactive_warehouse=allow_inactive_warehouse,
     )
     return total
 
@@ -408,7 +478,9 @@ def consume_stock_detail(
     """صرف كمية مع تفصيل الشرائح المستهلَكة — للعكس الدقيق لاحقًا.
 
     يعيد (الإجمالي، breakdown) حيث breakdown قائمة قابلة للحفظ
-    JSON: [{layer_id, quantity (نص), unit_cost (نص)}].
+    JSON: [{layer_id, warehouse_id, quantity (نص), unit_cost (نص)}]
+    — warehouse_id مخزن الصرف (None للصف القديم بلا مخزن) حتى
+    يعود العكس إليه بعينه حتى بلا طبقة.
     """
     total, chunks = _consume_detail(
         company=company,
@@ -425,6 +497,7 @@ def consume_stock_detail(
     breakdown = [
         {
             "layer_id": chunk["layer_id"],
+            "warehouse_id": chunk["warehouse_id"],
             "quantity": str(chunk["quantity"]),
             "unit_cost": str(chunk["unit_cost"]),
         }
@@ -447,13 +520,16 @@ def restore_stock_layers(
 ):
     """إعادة شرائح مستهلَكة بعينها (عكس صرف): طبقة FIFO المستهلَكة
     تُزاد كميتها كما كانت فيبقى ترتيبها وتكلفتها، لا طبقة جديدة
-    بمتوسط مخلوط. شريحة بلا layer_id (مخزون قديم/AVG/STD) تعود
-    كاستلام بتكلفتها الأصلية عبر receive_stock.
+    بمتوسط مخلوط. شريحة بلا layer_id (مخزون قديم/AVG/STD) أو
+    طبقتها حُذفت تعود كاستلام بتكلفتها الأصلية عبر receive_stock
+    إلى مخزنها المحفوظ warehouse_id بعينه (لا الافتراضي)؛
+    والتفصيل القديم بلا warehouse_id يبقى على السلوك الحالي.
     """
     for chunk in breakdown:
         quantity = Decimal(str(chunk["quantity"]))
         unit_cost = Decimal(str(chunk["unit_cost"]))
         layer_id = chunk.get("layer_id")
+        warehouse_arg, warehouse_stored = _breakdown_warehouse_arg(chunk)
         if layer_id is None:
             receive_stock(
                 company=company,
@@ -465,6 +541,8 @@ def restore_stock_layers(
                 source_type=source_type,
                 source_id=source_id,
                 created_by=created_by,
+                warehouse=warehouse_arg,
+                allow_inactive_warehouse=warehouse_stored,
             )
             continue
         layer = (
@@ -474,7 +552,8 @@ def restore_stock_layers(
         )
         if layer is None:
             # الطبقة حُذفت بعد الصرف — إعادة كطبقة جديدة بتكلفتها
-            # الأصلية خير من فقدان الكمية أو خلطها بمتوسط.
+            # الأصلية في مخزنها المحفوظ خير من فقدان الكمية أو
+            # خلطها بمتوسط أو إيداعها في المخزن الافتراضي.
             receive_stock(
                 company=company,
                 branch=branch,
@@ -485,6 +564,8 @@ def restore_stock_layers(
                 source_type=source_type,
                 source_id=source_id,
                 created_by=created_by,
+                warehouse=warehouse_arg,
+                allow_inactive_warehouse=warehouse_stored,
             )
             continue
         layer.quantity += quantity
@@ -1038,18 +1119,33 @@ def adjust_stock_value(*, company, branch, product, amount, source_type="", sour
     return amount
 
 
+def _chunk_row(chunk):
+    """شريحة breakdown كصف داخلي — warehouse_id يُحمل كما هو إن
+    وُجد مفتاحه (حتى لو None)، ويبقى غائبًا في التفصيلات القديمة
+    حتى لا يتغير معناها عند الإعادة."""
+    row = {
+        "layer_id": chunk.get("layer_id"),
+        "quantity": Decimal(str(chunk["quantity"])),
+        "unit_cost": Decimal(str(chunk["unit_cost"])),
+    }
+    if "warehouse_id" in chunk:
+        row["warehouse_id"] = chunk.get("warehouse_id")
+    return row
+
+
+def _fmt_chunk(row):
+    out = {"layer_id": row["layer_id"], "quantity": str(row["quantity"]), "unit_cost": str(row["unit_cost"])}
+    if "warehouse_id" in row:
+        out["warehouse_id"] = row["warehouse_id"]
+    return out
+
+
 def allocate_breakdown(breakdown, quantity):
     """تقسيم breakdown مستهلَك: (المأخوذ، المتبقي) — الأخذ من آخر
-    الشرائح (أحدث طبقة بِيعت تعود أولًا في المرتجع الجزئي)."""
+    الشرائح (أحدث طبقة بِيعت تعود أولًا في المرتجع الجزئي).
+    warehouse_id ينتقل مع كل جزء كما كان في الشريحة الأصلية."""
     quantity = Decimal(str(quantity))
-    chunks = [
-        {
-            "layer_id": c.get("layer_id"),
-            "quantity": Decimal(str(c["quantity"])),
-            "unit_cost": Decimal(str(c["unit_cost"])),
-        }
-        for c in (breakdown or [])
-    ]
+    chunks = [_chunk_row(c) for c in (breakdown or [])]
     taken = []
     remaining_qty = quantity
     for chunk in reversed(chunks):
@@ -1057,7 +1153,10 @@ def allocate_breakdown(breakdown, quantity):
             break
         take = min(chunk["quantity"], remaining_qty)
         if take > 0:
-            taken.append({"layer_id": chunk["layer_id"], "quantity": take, "unit_cost": chunk["unit_cost"]})
+            taken_row = {"layer_id": chunk["layer_id"], "quantity": take, "unit_cost": chunk["unit_cost"]}
+            if "warehouse_id" in chunk:
+                taken_row["warehouse_id"] = chunk["warehouse_id"]
+            taken.append(taken_row)
             chunk["quantity"] -= take
             remaining_qty -= take
     if remaining_qty > 0:
@@ -1065,38 +1164,34 @@ def allocate_breakdown(breakdown, quantity):
     taken.reverse()
     remaining = [c for c in chunks if c["quantity"] > 0]
 
-    def fmt(rows):
-        return [
-            {"layer_id": r["layer_id"], "quantity": str(r["quantity"]), "unit_cost": str(r["unit_cost"])} for r in rows
-        ]
-
-    return fmt(taken), fmt(remaining)
+    return [_fmt_chunk(r) for r in taken], [_fmt_chunk(r) for r in remaining]
 
 
 def subtract_breakdowns(breakdown, subtractions):
-    """breakdown بعد طرح تخصيصات مرتجعات سابقة (بنفس layer_id/التكلفة)."""
-    chunks = [
-        {
-            "layer_id": c.get("layer_id"),
-            "quantity": Decimal(str(c["quantity"])),
-            "unit_cost": Decimal(str(c["unit_cost"])),
-        }
-        for c in (breakdown or [])
-    ]
+    """breakdown بعد طرح تخصيصات مرتجعات سابقة (بنفس
+    layer_id/التكلفة/المخزن — مخزن غائب في أي طرف يعني تفصيلًا
+    قديمًا فيطابق كما كان، ومخزنان محفوظان مختلفان لا يتطابقان
+    حتى لا يأكل مرتجع مخزنٍ شريحةَ مخزن آخر)."""
+    chunks = [_chunk_row(c) for c in (breakdown or [])]
     for sub in subtractions or []:
         qty = Decimal(str(sub["quantity"]))
         for chunk in chunks:
             if qty <= 0:
                 break
-            if chunk["layer_id"] == sub.get("layer_id") and chunk["unit_cost"] == Decimal(str(sub["unit_cost"])):
+            same_warehouse = (
+                "warehouse_id" not in chunk
+                or "warehouse_id" not in sub
+                or chunk["warehouse_id"] == sub.get("warehouse_id")
+            )
+            if (
+                chunk["layer_id"] == sub.get("layer_id")
+                and chunk["unit_cost"] == Decimal(str(sub["unit_cost"]))
+                and same_warehouse
+            ):
                 take = min(chunk["quantity"], qty)
                 chunk["quantity"] -= take
                 qty -= take
-    return [
-        {"layer_id": c["layer_id"], "quantity": str(c["quantity"]), "unit_cost": str(c["unit_cost"])}
-        for c in chunks
-        if c["quantity"] > 0
-    ]
+    return [_fmt_chunk(c) for c in chunks if c["quantity"] > 0]
 
 
 @transaction.atomic
@@ -1112,12 +1207,15 @@ def consume_stock_layers(
     created_by=None,
 ):
     """خصم شرائح طبقات بعينها (عكس مرتجع أعادها) — لا FIFO عام قد
-    يسحب طبقة أخرى أقدم. شريحة بلا layer_id تُخصم صرفًا عاديًا."""
+    يسحب طبقة أخرى أقدم. شريحة بلا layer_id أو طبقتها حُذفت
+    تُخصم صرفًا عاديًا من مخزنها المحفوظ warehouse_id بعينه
+    (والتفصيل القديم بلا warehouse_id على السلوك الحالي)."""
     total = Decimal("0")
     for chunk in breakdown or []:
         quantity = Decimal(str(chunk["quantity"]))
         unit_cost = Decimal(str(chunk["unit_cost"]))
         layer_id = chunk.get("layer_id")
+        warehouse_arg, warehouse_stored = _breakdown_warehouse_arg(chunk)
         layer = None
         if layer_id is not None:
             layer = (
@@ -1135,6 +1233,8 @@ def consume_stock_layers(
                 source_type=source_type,
                 source_id=source_id,
                 created_by=created_by,
+                warehouse=warehouse_arg,
+                allow_inactive_warehouse=warehouse_stored,
             )
             continue
         if layer.quantity < quantity:

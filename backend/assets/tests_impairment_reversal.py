@@ -163,8 +163,9 @@ class ImpairmentReversalTests(TestCase):
 
     def test_partial_reversal_to_recoverable_value(self):
         # يناير: إهلاك 2000 + اضمحلال 18000 ← 100000. عكس آخر فبراير
-        # بقابلة للاسترداد 110000: قسط فبراير 2000 أولًا (قبل العكس
-        # 98000، افتراضية 116000) فيُعكس 12000 فقط وتصبح القيمة 110000.
+        # بقابلة للاسترداد 110000: قسط فبراير على الأساس المعدَّل
+        # 100000/59 = 1694.92 أولًا (قبل العكس 98305.08، افتراضية
+        # 116000) فيُعكس 11694.92 فقط وتصبح القيمة 110000.
         asset, _ = self._impaired_asset()
         draft = create_impairment_reversal(
             asset,
@@ -172,18 +173,18 @@ class ImpairmentReversalTests(TestCase):
             event_date=datetime.date(2026, 2, 28),
             user=self.user,
         )
-        self.assertEqual(draft.carrying_amount_before, Decimal("98000"))
+        self.assertEqual(draft.carrying_amount_before, Decimal("98305.08"))
         self.assertEqual(draft.hypothetical_book_value, Decimal("116000"))
-        self.assertEqual(draft.reversal_amount, Decimal("12000"))
+        self.assertEqual(draft.reversal_amount, Decimal("11694.92"))
         self.assertFalse(draft.is_capped)
         post_impairment_reversal(draft, user=self.user)
         asset.refresh_from_db()
         self.assertEqual(asset.net_book_value, Decimal("110000"))
         self.assertEqual(asset.accumulated_depreciation, Decimal("10000"))
         self.assertEqual(gl_balance(self.company, "1410"), Decimal("-10000"))
-        self.assertEqual(gl_balance(self.company, "4200"), Decimal("-512000"))  # تمويل + دخل العكس
+        self.assertEqual(gl_balance(self.company, "4200"), Decimal("-511694.92"))  # تمويل + دخل العكس
         # مصروف الإهلاك: قسطا يناير وفبراير + الاضمحلال.
-        self.assertEqual(gl_balance(self.company, "6400"), Decimal("22000"))
+        self.assertEqual(gl_balance(self.company, "6400"), Decimal("21694.92"))
 
     def test_declining_balance_hypothetical_includes_extra_depreciation(self):
         # متناقص: يناير 4000 ثم اضمحلال 16000 ← 100000. قسط فبراير
@@ -214,7 +215,7 @@ class ImpairmentReversalTests(TestCase):
                 user=self.user,
             )
         asset, _ = self._impaired_asset()
-        # قابلة للاسترداد لا تتجاوز القيمة قبل العكس (98000 آخر فبراير).
+        # قابلة للاسترداد لا تتجاوز القيمة قبل العكس (98305.08 آخر فبراير).
         with self.assertRaises(ValueError):
             create_impairment_reversal(
                 asset,
@@ -235,9 +236,9 @@ class ImpairmentReversalTests(TestCase):
         reversed_doc = reverse_impairment_reversal(posted, user=self.user, reversal_date=datetime.date(2026, 3, 1))
         asset.refresh_from_db()
         self.assertEqual(reversed_doc.status, AssetImpairmentReversal.Status.REVERSED)
-        self.assertEqual(asset.net_book_value, Decimal("98000"))
+        self.assertEqual(asset.net_book_value, Decimal("98305.08"))
         self.assertEqual(gl_balance(self.company, "4200"), Decimal("-500000"))  # تمويل الإعداد فقط
-        self.assertEqual(gl_balance(self.company, "1410"), Decimal("-22000"))
+        self.assertEqual(gl_balance(self.company, "1410"), Decimal("-21694.92"))
         # الأثر محفوظ: قيد الإلغاء مربوط بالأصلي والأصلي معكوس لا محذوف.
         self.assertEqual(reversed_doc.reversal_journal.reversal_of_id, posted.journal_entry_id)
         posted.journal_entry.refresh_from_db()
@@ -268,7 +269,7 @@ class ImpairmentReversalTests(TestCase):
             user=self.user,
             component=component,
         )
-        self.assertEqual(draft.reversal_amount, Decimal("12000"))
+        self.assertEqual(draft.reversal_amount, Decimal("11694.92"))
         post_impairment_reversal(draft, user=self.user)
         asset.refresh_from_db()
         component.refresh_from_db()
@@ -289,7 +290,7 @@ class ImpairmentReversalTests(TestCase):
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(resp.data["status"], "DRAFT")
         self.assertEqual(Decimal(resp.data["hypothetical_book_value"]), Decimal("116000"))
-        self.assertEqual(Decimal(resp.data["reversal_amount"]), Decimal("18000"))
+        self.assertEqual(Decimal(resp.data["reversal_amount"]), Decimal("17694.92"))
         self.assertTrue(resp.data["is_capped"])
         reversal_id = resp.data["id"]
 
@@ -313,4 +314,4 @@ class ImpairmentReversalTests(TestCase):
         self.assertEqual(resp.data["status"], "REVERSED")
         self.assertTrue(resp.data["reversal_journal_number"])
         asset.refresh_from_db()
-        self.assertEqual(asset.net_book_value, Decimal("98000"))
+        self.assertEqual(asset.net_book_value, Decimal("98305.08"))

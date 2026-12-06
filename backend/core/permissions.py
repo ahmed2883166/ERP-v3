@@ -25,8 +25,13 @@ def company_from_request(request):
     return user.company
 
 
-def branch_from_request(request):
-    """الفرع النشط للطلب — None تعني كل فروع الشركة."""
+def branch_from_request(request, explicit_only=False):
+    """الفرع النشط للطلب — None تعني كل فروع الشركة.
+
+    explicit_only: للتقارير — بلا اختيار صريح (X-Branch/?branch=)
+    النطاق هو الشركة كلها شاملًا القيود بلا فرع، لا فرع المستخدم
+    الافتراضي؛ وإلا اختفت القيود بلا فرع من تقرير لم يُطلب له فرع.
+    """
     user = request.user
     if not user or not user.is_authenticated:
         return None
@@ -43,7 +48,7 @@ def branch_from_request(request):
         except (TypeError, ValueError):
             return None
         return company.branches.filter(pk=branch_id).first()
-    return getattr(user, "branch", None)
+    return None if explicit_only else getattr(user, "branch", None)
 
 
 class BranchScopedMixin:

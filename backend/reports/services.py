@@ -229,6 +229,183 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
     }
 
 
+# مكوّنات قائمة التغيرات في حقوق الملكية: (المفتاح، الاسم، كود الجذر).
+# الأكواد من الدليل الافتراضي: 3000 رأس المال، 3100 رصيد افتتاحي،
+# 3200 أرباح مرحلة (إليها يُقفل الربح)، 3210 احتياطي إعادة تقييم.
+_EQUITY_COMPONENTS = (
+    ("capital", "رأس المال", "3000"),
+    ("opening_balance", "رصيد افتتاحي", "3100"),
+    ("retained_earnings", "أرباح مرحلة", "3200"),
+    ("revaluation_reserve", "احتياطي إعادة تقييم", "3210"),
+    ("other_equity", "حقوق ملكية أخرى", None),
+    ("current_profit", "صافي ربح الفترة غير المقفل", None),
+)
+_EQUITY_MOVEMENT_KEYS = (
+    "period_profit",
+    "profit_closing",
+    "capital_movements",
+    "revaluation_movements",
+    "other_movements",
+)
+
+
+def _equity_component_map(company):
+    """خريطة كود حساب حقوق الملكية ← مفتاح مكوّنه في القائمة.
+
+    التصنيف هرمي كتصنيف التدفقات: حساب مخصص تابع لجذر (مثل 3001 تحت
+    3000) يرث مكوّن أقرب جدّ له، فإن لم يكن له أب في الدليل رُجع
+    لبادئة الكود (300x رأس مال، 310x افتتاحي، 321x إعادة تقييم قبل
+    320x أرباح مرحلة)، وما عداه «حقوق ملكية أخرى» فلا يسقط أي حساب
+    حقوق ملكية مخصص من القائمة ولا من إجماليها."""
+    root_of = {root: key for key, _label, root in _EQUITY_COMPONENTS if root}
+    accounts = list(ChartOfAccount.objects.filter(company=company).values("code", "parent__code", "kind"))
+    parent_of = {a["code"]: a["parent__code"] for a in accounts}
+    component_of = {}
+    for account in accounts:
+        if account["kind"] != "equity":
+            continue
+        code = account["code"]
+        key = None
+        node, seen = code, set()
+        while node and node not in seen:
+            seen.add(node)
+            if node in root_of:
+                key = root_of[node]
+                break
+            node = parent_of.get(node)
+        if key is None:
+            for prefix, prefix_key in (
+                ("321", "revaluation_reserve"),
+                ("300", "capital"),
+                ("310", "opening_balance"),
+                ("320", "retained_earnings"),
+            ):
+                if code.startswith(prefix):
+                    key = prefix_key
+                    break
+        component_of[code] = key or "other_equity"
+    return component_of
+
+
+def equity_statement(company, date_from, date_to, branch=None) -> dict:
+    """قائمة التغيرات في حقوق الملكية لفترة: لكل مكوّن رصيد أول الفترة
+    + حركاتها = رصيد آخر الفترة.
+
+    المكوّنات: رأس المال (3000) + رصيد افتتاحي (3100) + أرباح مرحلة
+    (3200) + احتياطي إعادة تقييم (3210) + حقوق ملكية أخرى (أي حساب
+    equity مخصص) + صافي ربح الفترة غير المقفل (إيرادات − مصروفات
+    تراكميًا كما في الميزانية). المكوّن الأخير لازم حتى يتطابق إجمالي
+    آخر الفترة مع total_equity في الميزانية في تاريخ نهاية الفترة
+    سواء أُقفل ربح الفترة في 3200 أم لم يُقفل بعد: قبل الإقفال يظهر
+    الربح فيه، وبعده ينتقل بقيد الإقفال (source_type="closing") إلى
+    الأرباح المرحلة فيصفّر هو ويزيد هي بالمبلغ نفسه.
+
+    الحركات مصنفة: صافي ربح الفترة (قائمة الدخل بلا قيود إقفال)،
+    إقفال الربح، حركات رأس المال (زيادات/تخفيضات غير الإقفال على
+    مكوّن رأس المال)، حركات إعادة التقييم، وحركات أخرى (أي قيد
+    حقوق ملكية آخر: توزيعات على 3200، احتياطيات مخصصة...).
+    branch: فرع واحد فقط — الأرصدة والحركات بقيود الفرع وحده (قيد
+    الإقفال السنوي بلا فرع فيظهر في «كل الفروع» فقط، ويبقى ربح
+    الفرع غير مقفل في مكوّنه، فيتطابق الإجمالي مع ميزانية الفرع)."""
+    component_of = _equity_component_map(company)
+    opening_rows = trial_balance(company, date_to=date_from - datetime.timedelta(days=1), branch=branch)["rows"]
+    closing_rows = trial_balance(company, date_to=date_to, branch=branch)["rows"]
+
+    def _component_balances(rows):
+        balances = {key: Decimal("0") for key, _label, _root in _EQUITY_COMPONENTS}
+        for row in rows:
+            if row["kind"] == "equity":
+                key = component_of.get(row["code"], "other_equity")
+                balances[key] += Decimal(row["credit"] or "0") - Decimal(row["debit"] or "0")
+        balances["current_profit"] = _kind_net(rows, "revenue") - _kind_net(rows, "expense")
+        return {key: value.quantize(CENT) for key, value in balances.items()}
+
+    opening = _component_balances(opening_rows)
+    closing = _component_balances(closing_rows)
+
+    movements = {
+        key: {movement: Decimal("0") for movement in _EQUITY_MOVEMENT_KEYS} for key, _label, _root in _EQUITY_COMPONENTS
+    }
+    equity_lines = effective_journal_lines(company).filter(
+        entry__entry_date__gte=date_from,
+        entry__entry_date__lte=date_to,
+        account__kind="equity",
+    )
+    if branch is not None:
+        equity_lines = equity_lines.filter(entry__branch_id=getattr(branch, "pk", branch))
+    grouped = equity_lines.values("account__code", "entry__source_type").annotate(
+        debit=Sum("debit"), credit=Sum("credit")
+    )
+    for row in grouped:
+        key = component_of.get(row["account__code"], "other_equity")
+        net = (row["credit"] or Decimal("0")) - (row["debit"] or Decimal("0"))
+        if row["entry__source_type"] == "closing":
+            movement = "profit_closing"
+        elif key == "capital":
+            movement = "capital_movements"
+        elif key == "revaluation_reserve":
+            movement = "revaluation_movements"
+        else:
+            movement = "other_movements"
+        movements[key][movement] += net
+    # مكوّن الربح غير المقفل: ربح الفترة من قائمة الدخل، وإقفاله هو
+    # الباقي حتى يصل رصيده الافتتاحي إلى الختامي (يساوي سالب ما
+    # رحّله قيد الإقفال إلى الأرباح المرحلة في الحالة المعتادة).
+    period_profit = Decimal(income_statement(company, date_from, date_to, branch=branch)["net_income"])
+    movements["current_profit"]["period_profit"] = period_profit
+    movements["current_profit"]["profit_closing"] = (
+        closing["current_profit"] - opening["current_profit"] - period_profit
+    ).quantize(CENT)
+
+    codes_of = {key: [] for key, _label, _root in _EQUITY_COMPONENTS}
+    for code, key in component_of.items():
+        codes_of[key].append(code)
+
+    components = []
+    totals = {
+        "opening": Decimal("0"),
+        "movements": {movement: Decimal("0") for movement in _EQUITY_MOVEMENT_KEYS},
+        "movement_total": Decimal("0"),
+        "closing": Decimal("0"),
+    }
+    for key, label, _root in _EQUITY_COMPONENTS:
+        movement_total = sum(movements[key].values(), Decimal("0")).quantize(CENT)
+        components.append(
+            {
+                "key": key,
+                "label": label,
+                "codes": sorted(codes_of[key]),
+                "opening": _money(opening[key]),
+                "movements": {m: _money(movements[key][m]) for m in _EQUITY_MOVEMENT_KEYS},
+                "movement_total": _money(movement_total),
+                "closing": _money(closing[key]),
+            }
+        )
+        totals["opening"] += opening[key]
+        totals["movement_total"] += movement_total
+        totals["closing"] += closing[key]
+        for movement in _EQUITY_MOVEMENT_KEYS:
+            totals["movements"][movement] += movements[key][movement]
+
+    balance_sheet_total = Decimal(balance_sheet(company, date_to, branch=branch)["total_equity"])
+    return {
+        "company": company.id,
+        "branch_id": branch.pk if branch else None,
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "components": components,
+        "totals": {
+            "opening": _money(totals["opening"]),
+            "movements": {m: _money(totals["movements"][m]) for m in _EQUITY_MOVEMENT_KEYS},
+            "movement_total": _money(totals["movement_total"]),
+            "closing": _money(totals["closing"]),
+        },
+        "total_equity": _money(totals["closing"]),
+        "balance_sheet_total_equity": _money(balance_sheet_total),
+        "check_difference": _money(totals["closing"] - balance_sheet_total),
+    }
+
+
 def ar_aging(company, as_of_date, branch=None) -> dict:
     """أعمار الذمم المدينة: تحصيلات ومرتجعات تُوزَّع على أقدم الفواتير أولًا (FIFO).
 

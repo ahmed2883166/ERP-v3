@@ -56,6 +56,12 @@ MODULE_META = {
             "icon": "scale",
         },
         {"key": "cash-flow", "label_ar": "التدفقات النقدية", "path": "/reports/cash-flow", "icon": "cash"},
+        {
+            "key": "equity-statement",
+            "label_ar": "التغيرات في حقوق الملكية",
+            "path": "/reports/equity-statement",
+            "icon": "chart",
+        },
         {"key": "ratios", "label_ar": "النسب المالية", "path": "/reports/ratios", "icon": "gauge"},
         # التقارير الضريبية حسب البلد.
         {"key": "payroll-tax", "label_ar": "ضريبة كسب العمل", "path": "/reports/payroll-tax", "icon": "receipt"},

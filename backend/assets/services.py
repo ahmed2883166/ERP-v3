@@ -24,7 +24,7 @@ from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.utils import dateparse, timezone
 
 from accounting.services import get_account, get_or_create_account, post_journal, reverse_journal
@@ -330,6 +330,158 @@ def unmark_asset_acquired_by_invoice(asset: Asset, entry):
     asset.save(update_fields=["acquisition_source", "acquisition_journal"])
 
 
+def _posted_acquisition_invoice_total(asset: Asset, exclude_invoice_id=None) -> Decimal:
+    """مجموع فواتير اقتناء الأصل المرحّلة بالعملة الأساسية.
+
+    فواتير استبدال المكونات مستثناة: تكلفتها دخلت السجل مكوّنًا
+    جديدًا عند الاستبدال، لا تكلفة اقتناء للأصل كله.
+    """
+    from purchasing.models import PurchaseInvoice
+
+    qs = PurchaseInvoice.objects.filter(asset=asset, status=PurchaseInvoice.Status.POSTED).exclude(
+        asset_replacements__isnull=False
+    )
+    if exclude_invoice_id:
+        qs = qs.exclude(pk=exclude_invoice_id)
+    return _q(qs.aggregate(total=Sum("total"))["total"] or ZERO)
+
+
+def _apply_register_cost_delta(asset: Asset, delta: Decimal, *, allow_below_salvage=False):
+    """تطبيق فرق تكلفة على السجل مع صيانة ثابت المكونات.
+
+    الزيادة تُرسمل على الجزء الأساسي؛ والنقص يُخصم منه أولًا ثم من
+    المكونات النشطة بنسبة تكلفتها. نقصٌ ينزل بمكوّن تحت تخريديته
+    يُرفض (إلا عند عكس فاتورة، حيث تُخفَّض التخريدية مع التكلفة).
+    """
+    delta = _q(delta)
+    if delta == 0:
+        return asset
+    if delta > 0:
+        asset.base_cost = _q(Decimal(str(asset.base_cost)) + delta)
+        asset.save(update_fields=["base_cost"])
+        return sync_asset_cost(asset)
+    reduction = -delta
+    components = list(asset.components.filter(status=AssetComponent.Status.ACTIVE).order_by("code"))
+    base_reduction = min(Decimal(str(asset.base_cost)), reduction)
+    remaining = reduction - base_reduction
+    reductions = []
+    if remaining > 0:
+        total_components = sum((c.original_cost for c in components), ZERO)
+        if not components or remaining >= total_components:
+            raise ValueError(
+                "مبلغ فاتورة الأصل لا يكفي لتغطية تكلفة مكوناته المسجلة — "
+                "عدّل تكلفة الأصل ومكوناته في السجل أولًا ثم رحّل الفاتورة."
+            )
+        allocated = ZERO
+        for i, comp in enumerate(components):
+            if i == len(components) - 1:
+                red = remaining - allocated
+            else:
+                red = _q(remaining * comp.original_cost / total_components)
+            red = min(red, comp.original_cost - CENT)
+            reductions.append(red)
+            allocated += red
+        leftover = remaining - allocated
+        for i, comp in enumerate(components):
+            if leftover <= 0:
+                break
+            extra = min(leftover, comp.original_cost - CENT - reductions[i])
+            reductions[i] += extra
+            leftover -= extra
+        if leftover > 0:
+            raise ValueError(
+                "مبلغ فاتورة الأصل لا يكفي لتغطية تكلفة مكوناته المسجلة — "
+                "عدّل تكلفة الأصل ومكوناته في السجل أولًا ثم رحّل الفاتورة."
+            )
+        if not allow_below_salvage:
+            for comp, red in zip(components, reductions, strict=True):
+                if comp.original_cost - red < comp.salvage_value:
+                    raise ValueError(
+                        f"مبلغ فاتورة الأصل ينزل بتكلفة المكوّن {comp.code} تحت قيمته التخريدية — "
+                        "عدّل تكلفة الأصل ومكوناته في السجل أولًا ثم رحّل الفاتورة."
+                    )
+    asset.base_cost = _q(Decimal(str(asset.base_cost)) - base_reduction)
+    asset.save(update_fields=["base_cost"])
+    for comp, red in zip(components, reductions, strict=True):
+        if red:
+            comp.original_cost = _q(comp.original_cost - red)
+            if allow_below_salvage and comp.salvage_value > comp.original_cost:
+                comp.salvage_value = comp.original_cost
+                comp.save(update_fields=["original_cost", "salvage_value"])
+            else:
+                comp.save(update_fields=["original_cost"])
+    sync_asset_cost(asset)
+    if allow_below_salvage and asset.salvage_value > asset.original_cost:
+        asset.salvage_value = asset.original_cost
+        asset.save(update_fields=["salvage_value"])
+    return asset
+
+
+def sync_asset_cost_from_invoice(asset: Asset, invoice_total_base, *, is_replacement=False) -> Asset:
+    """مزامنة تكلفة السجل مع فواتير الاقتناء المرحّلة عند ترحيل فاتورة.
+
+    تكلفة السجل قبل أول فاتورة تقدير مُدخل؛ الفاتورة هي المستند:
+    بعد ترحيلها تصبح تكلفة السجل = مجموع فواتير الاقتناء المرحّلة
+    بالعملة الأساسية (فلا ينفصل دفتر الأستاذ 1400 عن أساس الإهلاك).
+    فاتورة لاحقة بعد إهلاك/تعديل قيمة تُضاف تكلفتها فوق السجل
+    الحالي (الذي يحمل أثر التعديلات) بدل إعادة ضبطه على مجموع
+    الفواتير وحده. فاتورة الاستبدال خارج هذا كله.
+    """
+    if is_replacement:
+        return asset
+    if asset.acquisition_source == Asset.AcquisitionSource.CASH:
+        raise ValueError(
+            "الأصل مُقتنى نقدًا وتكلفته مرحّلة بالفعل — فاتورة شراء له تكرّر رسملة تكلفته؛ "
+            "استبدال مكوّن بفاتورة يكون من شاشة الاستبدال."
+        )
+    invoice_total_base = _q(invoice_total_base)
+    prior_total = _posted_acquisition_invoice_total(asset)
+    has_history = (
+        asset.depreciations.exists()
+        or asset.adjustments.exists()
+        or asset.disposals.exists()
+        or asset.replacements.exists()
+    )
+    if prior_total > 0 and has_history:
+        delta = invoice_total_base
+    else:
+        target = prior_total + invoice_total_base
+        if target < asset.salvage_value:
+            raise ValueError(
+                f"مجموع فواتير اقتناء الأصل ({target}) يقل عن قيمته التخريدية "
+                f"({asset.salvage_value}) — عدّل القيمة التخريدية في السجل أولًا ثم رحّل الفاتورة."
+            )
+        delta = target - Decimal(str(asset.original_cost))
+    return _apply_register_cost_delta(asset, delta)
+
+
+def sync_asset_cost_from_invoice_reversal(asset: Asset, invoice_id, *, is_replacement=False) -> Asset:
+    """إعادة تكلفة السجل إلى مجموع فواتير الاقتناء المتبقية عند عكس فاتورة.
+
+    إن لم يتبقَّ أي فاتورة مرحّلة يبقى السجل كما هو تقديرًا للاقتناء
+    التالي (الأصل غير مُقتنى ولا إهلاك عليه). العكس بعد إهلاك أو
+    تعديل قيمة أو استبدال/استبعاد مرفوض: أساس الإهلاك بُني على
+    تكلفة هذه الفاتورة.
+    """
+    if is_replacement:
+        return asset
+    if (
+        asset.depreciations.exists()
+        or asset.adjustments.exists()
+        or asset.disposals.exists()
+        or asset.replacements.exists()
+    ):
+        raise ValueError(
+            "لا يمكن عكس فاتورة اقتناء الأصل بعد ترحيل إهلاك أو تعديل قيمة أو استبدال/استبعاد عليه — "
+            "أساس الإهلاك بُني على تكلفة الفاتورة."
+        )
+    remaining_total = _posted_acquisition_invoice_total(asset, exclude_invoice_id=invoice_id)
+    if remaining_total == 0:
+        return asset
+    delta = remaining_total - Decimal(str(asset.original_cost))
+    return _apply_register_cost_delta(asset, delta, allow_below_salvage=True)
+
+
 # ---------------------------------------------------------------- إهلاك
 def _last_depreciation_date(asset: Asset, component, up_to):
     """تاريخ آخر قسط مرحّل للوحدة حتى التاريخ المحدد (أو بداية الإهلاك − يوم)."""
@@ -350,65 +502,173 @@ def _last_depreciation_date(asset: Asset, component, up_to):
     return start - timedelta(days=1)
 
 
+def _adjustment_events(asset: Asset, component):
+    """أحداث تعديل قيمة الوحدة مرتبة زمنيًا: اضمحلال/إعادة تقييم/عكس اضمحلال.
+
+    لكل حدث: تاريخه، وأثره النسبي على القيمة الدفترية (`delta`)،
+    والقيمة الدفترية بعده كما سُجلت لحظتها (`snapshot` — أساس معدل
+    الإهلاك المعدَّل)، وهدف مطلق لإعادة التقييم (`target`).
+    """
+    events = []
+    for adj in asset.adjustments.filter(component=component).order_by("event_date", "created_at", "id"):
+        if adj.kind == AssetAdjustment.Kind.IMPAIRMENT:
+            # القيمة التاريخية في تاريخ الحدث تشمل الاضمحلال نفسه.
+            snapshot = _historical_unit_value(asset, component, adj.event_date)[3]
+            events.append(
+                {
+                    "date": adj.event_date,
+                    "created_at": adj.created_at,
+                    "delta": -adj.amount,
+                    "snapshot": snapshot,
+                    "target": None,
+                }
+            )
+        else:
+            up = _is_revaluation_up(adj)
+            events.append(
+                {
+                    "date": adj.event_date,
+                    "created_at": adj.created_at,
+                    "delta": adj.amount if up else -adj.amount,
+                    "snapshot": adj.new_book_value,
+                    "target": adj.new_book_value,
+                }
+            )
+    for rev in asset.impairment_reversals.filter(
+        component=component, status=AssetImpairmentReversal.Status.POSTED
+    ).order_by("event_date", "created_at", "id"):
+        snapshot = rev.carrying_amount_before + rev.reversal_amount
+        events.append(
+            {
+                "date": rev.event_date,
+                "created_at": rev.created_at,
+                "delta": rev.reversal_amount,
+                "snapshot": snapshot,
+                "target": None,
+            }
+        )
+    events.sort(key=lambda e: (e["date"], e["created_at"]))
+    return events
+
+
+def _remaining_life_months(start, life, event_date) -> Decimal:
+    """العمر المتبقي بالشهور (كسري) من تاريخ حدث حتى نهاية العمر الأصلي."""
+    days_in_month = calendar.monthrange(event_date.year, event_date.month)[1]
+    elapsed = Decimal((event_date.year - start.year) * 12 + (event_date.month - start.month)) + Decimal(
+        event_date.day - start.day + 1
+    ) / Decimal(days_in_month)
+    return Decimal(life) - elapsed
+
+
+def _rates_from_book_value(asset, component, book_value, salvage, life, start, event_date):
+    """معدلا الإهلاك المعدَّلان بعد حدث قيمة: (قسط شهري ثابت، قسط وحدة إنتاج).
+
+    الأساس الجديد = القيمة الدفترية بعد الحدث − التخريدية، موزعًا على
+    العمر/الوحدات المتبقية من تاريخ الحدث — لا على العمر الكلي الأصلي.
+    """
+    base = max(ZERO, Decimal(str(book_value)) - Decimal(str(salvage)))
+    remaining_months = _remaining_life_months(start, life, event_date)
+    monthly = base / remaining_months if remaining_months > 0 else base
+    produced = (
+        AssetProduction.objects.filter(asset=asset, component=component, production_date__lte=event_date).aggregate(
+            total=Sum("units")
+        )["total"]
+        or ZERO
+    )
+    remaining_units = _unit_total_units(asset, component) - Decimal(str(produced))
+    per_unit = base / remaining_units if remaining_units > 0 else base
+    return monthly, per_unit
+
+
+def _depreciation_charge(asset: Asset, component, interval_start, interval_end) -> Decimal:
+    """إهلاك وحدة عن فترة [البداية، النهاية] بالمعدلات السارية فيها.
+
+    يمشي مقاطع شهرية مقسومة عند أحداث تعديل القيمة: ما حتى تاريخ
+    الحدث بالمعدل القديم، وما بعده بالمعدل المعدَّل على القيمة
+    الدفترية الجديدة والعمر المتبقي. يُسقَف كل مقطع بالقيمة القابلة
+    للإهلاك المتبقية لحظتها فلا تنزل القيمة عن التخريدية.
+    """
+    _cost_now, salvage, life, start = _unit_params(asset, component)
+    if interval_end < start or interval_end < interval_start:
+        return ZERO
+    interval_start = max(interval_start, start)
+    method = asset.depreciation_method
+    if method == Asset.Method.DECLINING_BALANCE:
+        rate = Decimal(str(asset.declining_rate or "0")) / Decimal("100")
+        if rate <= 0:
+            raise ValueError("معدل الإهلاك المتناقص يجب أن يكون أكبر من صفر.")
+    if method == Asset.Method.UNITS_OF_PRODUCTION and _unit_total_units(asset, component) <= 0:
+        raise ValueError("طريقة وحدات الإنتاج تحتاج إجمالي وحدات متوقعة أكبر من صفر.")
+    events = _adjustment_events(asset, component)
+    cost_at_start, _salv, _acc, book_value = _historical_unit_value(
+        asset, component, interval_start - timedelta(days=1)
+    )
+    prior = [e for e in events if e["date"] < interval_start]
+    if prior:
+        monthly, per_unit = _rates_from_book_value(
+            asset, component, prior[-1]["snapshot"], salvage, life, start, prior[-1]["date"]
+        )
+    else:
+        monthly = (Decimal(str(cost_at_start)) - Decimal(str(salvage))) / Decimal(life)
+        per_unit = (
+            _per_unit_rate(cost_at_start, salvage, _unit_total_units(asset, component))
+            if method == Asset.Method.UNITS_OF_PRODUCTION
+            else ZERO
+        )
+    inside = [e for e in events if interval_start <= e["date"] <= interval_end]
+    total = ZERO
+    cursor = interval_start
+    event_idx = 0
+    while cursor <= interval_end:
+        month_end = date(cursor.year, cursor.month, calendar.monthrange(cursor.year, cursor.month)[1])
+        seg_end = min(month_end, interval_end)
+        if event_idx < len(inside):
+            seg_end = min(seg_end, inside[event_idx]["date"])
+        if seg_end >= cursor:
+            days_in_month = calendar.monthrange(cursor.year, cursor.month)[1]
+            days = (seg_end - cursor).days + 1
+            if method == Asset.Method.UNITS_OF_PRODUCTION:
+                units = (
+                    AssetProduction.objects.filter(
+                        asset=asset,
+                        component=component,
+                        production_date__gte=cursor,
+                        production_date__lte=seg_end,
+                    ).aggregate(total=Sum("units"))["total"]
+                    or ZERO
+                )
+                charge = per_unit * Decimal(str(units))
+            elif method == Asset.Method.DECLINING_BALANCE:
+                charge = book_value * rate / Decimal(life) * Decimal(days) / Decimal(days_in_month)
+            else:
+                charge = monthly * Decimal(days) / Decimal(days_in_month)
+            charge = _q(min(charge, max(ZERO, book_value - Decimal(str(salvage)))))
+            total += charge
+            book_value -= charge
+            cursor = seg_end + timedelta(days=1)
+        while event_idx < len(inside) and inside[event_idx]["date"] < cursor:
+            event = inside[event_idx]
+            book_value = event["target"] if event["target"] is not None else book_value + event["delta"]
+            monthly, per_unit = _rates_from_book_value(
+                asset, component, book_value, salvage, life, start, event["date"]
+            )
+            event_idx += 1
+    return total
+
+
 def _unit_due(asset: Asset, component, up_to):
     """القسط المستحق لوحدة حتى تاريخ ما، من آخر قسط مرحّل حتى ذلك التاريخ.
 
-    يمشي شهرًا بشهر (تناسب الأيام) فيغطي الفترات الفائتة كلها، ويُسقَف
-    بالقيمة القابلة للإهلاك المتبقية.
-    - القسط الثابت: قسط شهري ثابت × نسبة أيام الشهر.
-    - القسط المتناقص: القيمة الدفترية أول الشهر × (المعدل % / العمر
-      بالشهور) × نسبة أيام الشهر — تنقص القيمة الدفترية مع كل مقطع.
-    - وحدات الإنتاج: قسط الوحدة × الوحدات المنتَجة في المقطع.
+    يغطي الفترات الفائتة كلها، وبمعدل معدَّل بعد أي اضمحلال/إعادة
+    تقييم/عكس اضمحلال (القيمة الدفترية الجديدة على العمر المتبقي).
     """
-    _comp, cost, salvage, life, start = next(
-        u for u in asset.units() if (u[0].pk if u[0] else None) == (component.pk if component else None)
-    )
+    _cost, _salvage, _life, start = _unit_params(asset, component)
     if up_to < start:
         return ZERO
     last_date = _last_depreciation_date(asset, component, up_to)
     if up_to <= last_date:
         return ZERO
-    accumulated = asset.accumulated_for_unit(component)
-    remaining = max(ZERO, cost - salvage - accumulated)
-    if remaining <= 0:
-        return ZERO
-    method = asset.depreciation_method
-    if method == Asset.Method.UNITS_OF_PRODUCTION:
-        per_unit = _per_unit_rate(cost, salvage, _unit_total_units(asset, component))
-    elif method == Asset.Method.DECLINING_BALANCE:
-        rate = Decimal(str(asset.declining_rate or "0")) / Decimal("100")
-        if rate <= 0:
-            raise ValueError("معدل الإهلاك المتناقص يجب أن يكون أكبر من صفر.")
-    else:
-        monthly = monthly_amount(cost, salvage, life)
-    total = ZERO
-    # القيمة الدفترية الحالية (للمتناقص) تنقص مع كل مقطع يُحتسب.
-    book_value = Decimal(str(cost)) - accumulated
-    cursor = last_date + timedelta(days=1)
-    while cursor <= up_to:
-        month_end = date(cursor.year, cursor.month, calendar.monthrange(cursor.year, cursor.month)[1])
-        seg_end = min(month_end, up_to)
-        days_in_month = calendar.monthrange(cursor.year, cursor.month)[1]
-        days = (seg_end - cursor).days + 1
-        if method == Asset.Method.UNITS_OF_PRODUCTION:
-            units = (
-                AssetProduction.objects.filter(
-                    asset=asset,
-                    component=component,
-                    production_date__gte=cursor,
-                    production_date__lte=seg_end,
-                ).aggregate(total=Sum("units"))["total"]
-                or ZERO
-            )
-            total += per_unit * Decimal(str(units))
-        elif method == Asset.Method.DECLINING_BALANCE:
-            charge = book_value * rate / Decimal(life) * Decimal(days) / Decimal(days_in_month)
-            total += charge
-            book_value -= charge
-        else:
-            total += monthly * Decimal(days) / Decimal(days_in_month)
-        cursor = seg_end + timedelta(days=1)
-    return min(_q(total), remaining)
+    return _depreciation_charge(asset, component, last_date + timedelta(days=1), up_to)
 
 
 def _post_depreciation(asset: Asset, items, entry_date, description, user, *, is_partial):
@@ -560,6 +820,49 @@ def run_monthly_depreciation(company, year, month, user=None):
         "skipped": skipped,
         "errors": errors,
     }
+
+
+def due_depreciation(company, up_to):
+    """الإهلاك المستحق غير المرحّل حتى تاريخ ما، لكل وحدة على حدة (قراءة فقط).
+
+    نفس أهلية التشغيل الشهري بالضبط حتى يكون كل مستحق هنا قابلًا
+    للتسوية بتشغيل الإهلاك: أصل نشط مقتنًى بدأ إهلاكه، ووحدة (جزء
+    أساسي أو مكوّن نشط) بدأت حتى التاريخ. المستبعد وغير المقتنى
+    والذي لم يدخل الخدمة بعد لا يظهر، والمُهلَك بالكامل مستحقه صفر
+    فلا يظهر. المبلغ هو `_unit_due` نفسه الذي يرحّله التشغيل الشهري
+    (يشمل الشهور الفائتة كلها مسقوفًا بالمتبقي القابل للإهلاك).
+    إعداد مكسور يمنع الحساب (معدل متناقص/وحدات إنتاج صفر) لا يُقرأ
+    «لا مستحق»: يظهر صف بخطئه ومبلغه None — كما يفشل تشغيله الشهري.
+    """
+    up_to = _as_date(up_to, "تاريخ فحص الإهلاك المستحق")
+    assets = Asset.objects.filter(
+        company=company,
+        status=Asset.Status.ACTIVE,
+        acquisition_journal__isnull=False,
+        depreciation_start_date__lte=up_to,
+    ).order_by("code")
+    rows = []
+    for asset in assets:
+        for component, _cost, _salv, _life, start in asset.units():
+            if start > up_to:
+                continue
+            row = {
+                "asset_code": asset.code,
+                "asset_name": asset.name_ar,
+                "component_code": component.code if component else None,
+                "component_name": component.name_ar if component else None,
+                "amount": None,
+                "error": None,
+            }
+            try:
+                amount = _unit_due(asset, component, up_to)
+            except ValueError as exc:
+                # التشغيل الشهري يوقف الأصل كله عند أول خطأ — صف واحد يكفي.
+                rows.append({**row, "error": str(exc)})
+                break
+            if amount > 0:
+                rows.append({**row, "amount": amount})
+    return rows
 
 
 # ---------------------------------------------------------------- استبعاد
@@ -908,7 +1211,7 @@ def replace_component(
             notes=f"فاتورة مكوّن بديل {new_name} للأصل {asset.code}",
             created_by=user,
         )
-        post_purchase_invoice(supplier_invoice, user=user)
+        post_purchase_invoice(supplier_invoice, user=user, asset_replacement=True)
         purchase_journal = supplier_invoice.journal_entry
     else:  # WARRANTY — بلا مقابل نقدي، بالقيمة المقيَّمة صراحةً.
         purchase_journal = post_journal(
@@ -1024,6 +1327,15 @@ def depreciation_schedule(asset: Asset, as_of=None):
             monthly = _per_unit_rate(cost, salvage, _unit_total_units(asset, component))
         else:
             monthly = monthly_amount(cost, salvage, life)
+        if method != Asset.Method.DECLINING_BALANCE:
+            # بعد اضمحلال/إعادة تقييم المعدل على القيمة الدفترية
+            # الجديدة والعمر المتبقي، لا على التكلفة والعمر الكلي.
+            events = [e for e in _adjustment_events(asset, component) if e["date"] <= as_of]
+            if events:
+                revised_monthly, revised_per_unit = _rates_from_book_value(
+                    asset, component, events[-1]["snapshot"], salvage, life, start, events[-1]["date"]
+                )
+                monthly = _q(revised_per_unit) if method == Asset.Method.UNITS_OF_PRODUCTION else _q(revised_monthly)
         # الإسقاط: من اليوم التالي لآخر قسط حتى نفاد المتبقي.
         projection = []
         if method == Asset.Method.UNITS_OF_PRODUCTION:
@@ -1078,7 +1390,12 @@ def depreciation_schedule(asset: Asset, as_of=None):
 
 
 def register_report(company):
-    """تقرير السجل: كل أصل بتكلفته ومجمعه وقيمته الدفترية + الإجماليات."""
+    """تقرير السجل: كل أصل بتكلفته ومجمعه وقيمته الدفترية + الإجماليات.
+
+    الأصل المستبعد يبقى في الصفوف بتاريخه وحالته، لكنه خارج
+    الإجماليات القائمة: قيده أُقفل في دفتر الأستاذ (1400/1410)،
+    فإدخاله في الإجمالي يضخّم التكلفة والقيمة الدفترية عن الدفتر.
+    """
     rows = []
     totals = {"cost": ZERO, "accumulated": ZERO, "net_book_value": ZERO}
     for asset in (
@@ -1103,9 +1420,10 @@ def register_report(company):
                 "is_acquired": asset.is_acquired,
             }
         )
-        totals["cost"] += asset.original_cost
-        totals["accumulated"] += accumulated
-        totals["net_book_value"] += nbv
+        if asset.status != Asset.Status.DISPOSED:
+            totals["cost"] += asset.original_cost
+            totals["accumulated"] += accumulated
+            totals["net_book_value"] += nbv
     return {"rows": rows, "totals": {k: str(v) for k, v in totals.items()}}
 
 
@@ -1227,6 +1545,101 @@ def _check_adjustment_date(asset, component, event_date, label):
         raise ValueError(f"لا يمكن تسجيل {label} بتاريخ {event_date} — الوحدة مستبعَدة منذ {disposal}.")
 
 
+def _check_no_later_value_events(asset, component, event_date, label):
+    """رفض تعديل قيمة مؤرخ قبل أحداث قيمة/استبعاد لاحقة مسجلة فعلًا.
+
+    إعادة حساب أقساط الإهلاك اللاحقة ممكنة ونفعلها، أما تعديل قيمة
+    لاحق (اضمحلال/إعادة تقييم/عكس) أو استبعاد/استبدال لاحق فقد بُني
+    على القيمة قبل هذا التعديل — إدخال تعديل قبله بصمت يفسد أساسه،
+    فيُرفض حتى يُعكس اللاحق أولًا أو يُسجَّل التعديل بتاريخ أحدث.
+    """
+    later_adjustment = asset.adjustments.filter(component=component, event_date__gt=event_date).exists()
+    later_reversal = asset.impairment_reversals.filter(
+        component=component,
+        status=AssetImpairmentReversal.Status.POSTED,
+        event_date__gt=event_date,
+    ).exists()
+    if later_adjustment or later_reversal:
+        raise ValueError(
+            f"لا يمكن تسجيل {label} بتاريخ {event_date} — توجد تعديلات قيمة بتاريخ لاحق "
+            "بُنيت على القيمة الحالية؛ اعكسها أولًا أو سجّل التعديل بتاريخ أحدث منها."
+        )
+    disposal_q = Q(component=component) if component is not None else Q(component__isnull=True)
+    if component is not None:
+        disposal_q |= Q(component__isnull=True)
+    if asset.disposals.filter(disposal_q, disposal_date__gt=event_date).exists():
+        raise ValueError(
+            f"لا يمكن تسجيل {label} بتاريخ {event_date} — الوحدة مستبعَدة بتاريخ لاحق "
+            "وحُسب ربح/خسارة استبعادها على القيمة الحالية."
+        )
+    if (
+        component is not None
+        and asset.replacements.filter(old_component=component, replacement_date__gt=event_date).exists()
+    ):
+        raise ValueError(
+            f"لا يمكن تسجيل {label} بتاريخ {event_date} — المكوّن مستبدَل بتاريخ لاحق "
+            "وحُسبت خسارة تقاعده على القيمة الحالية."
+        )
+
+
+def _recalculate_later_depreciation(asset, component, event_date, user=None):
+    """إعادة حساب أقساط إهلاك الوحدة المرحّلة بعد تاريخ حدث القيمة.
+
+    كل قسط لاحق يُعاد حسابه بالمعدل المعدَّل (القيمة الدفترية بعد
+    الحدث على العمر المتبقي)، والفرق يُرحَّل بقيد تصحيح بتاريخ
+    القسط نفسه (مدين/دائن مصروف الإهلاك مقابل المجمع) فيبقى القيد
+    الأصلي وقيد التصحيح ظاهرين، ويُحدَّث مبلغ سطر القسط فيطابق
+    السجلُّ دفترَ الأستاذ. قسط صار صفرًا يُحذف سطره ويبقى قيد
+    تصحيحه عاكسًا مبلغه كاملًا.
+    """
+    rows = list(
+        AssetDepreciation.objects.filter(asset=asset, component=component, period_date__gt=event_date).order_by(
+            "period_date", "id"
+        )
+    )
+    if not rows:
+        return
+    _cost, _salvage, _life, start = _unit_params(asset, component)
+    previous = (
+        AssetDepreciation.objects.filter(asset=asset, component=component, period_date__lte=event_date)
+        .order_by("-period_date", "-id")
+        .first()
+    )
+    for row in rows:
+        interval_start = previous.period_date + timedelta(days=1) if previous else start
+        correct = _depreciation_charge(asset, component, interval_start, row.period_date)
+        delta = _q(correct - row.amount)
+        if delta != 0:
+            if delta > 0:
+                lines = [
+                    {"account": asset.depreciation_expense_account, "debit": delta, "credit": ZERO},
+                    {"account": asset.accumulated_depreciation_account, "debit": ZERO, "credit": delta},
+                ]
+            else:
+                lines = [
+                    {"account": asset.accumulated_depreciation_account, "debit": -delta, "credit": ZERO},
+                    {"account": asset.depreciation_expense_account, "debit": ZERO, "credit": -delta},
+                ]
+            post_journal(
+                company=asset.company,
+                entry_date=row.period_date,
+                description=(
+                    f"تصحيح إهلاك الأصل {asset.name_ar} عن فترة {row.period_date} بعد تعديل قيمة بتاريخ {event_date}"
+                ),
+                lines=lines,
+                source_type="asset_depreciation_correction",
+                source_id=str(asset.pk),
+                created_by=user,
+                branch=asset.branch,
+            )
+        if correct == 0:
+            row.delete()
+        elif delta != 0:
+            row.amount = correct
+            row.save(update_fields=["amount"])
+        previous = row
+
+
 @transaction.atomic
 def record_impairment(asset: Asset, amount, event_date, user=None, component=None, notes="") -> AssetAdjustment:
     """انخفاض قيمة (اضمحلال): مدين مصروف الإهلاك / دائن مجمع الإهلاك.
@@ -1245,13 +1658,12 @@ def record_impairment(asset: Asset, amount, event_date, user=None, component=Non
     if component is not None and component.asset_id != asset.pk:
         raise ValueError("المكوّن لا يتبع هذا الأصل.")
     _check_adjustment_date(asset, component, event_date, "انخفاض القيمة")
+    _check_no_later_value_events(asset, component, event_date, "انخفاض القيمة")
     _cost, _salv, _acc, historical_nbv = _historical_unit_value(asset, component, event_date)
-    cost, _salv2 = _unit_cost_and_salvage(asset, component)
-    current_nbv = Decimal(str(cost)) - asset.accumulated_for_unit(component)
-    # الحد التاريخي هو الأساس، والحالي سقف حتى لا تسلب القيمة
-    # بفعل إهلاك لاحق مسجل أصلًا.
-    cap = min(historical_nbv, current_nbv)
-    if amount > cap:
+    # الحد هو القيمة التاريخية في تاريخ الحدث فقط: أقساط الإهلاك
+    # اللاحقة المسجلة تُعاد حسابها على الأساس الجديد بعد الاضمحلال،
+    # فلا تكون سقفًا إضافيًا على مبلغه.
+    if amount > historical_nbv:
         raise ValueError(f"مبلغ الانخفاض ({amount}) يتجاوز القيمة الدفترية في تاريخ الحدث ({historical_nbv}).")
     entry = post_journal(
         company=asset.company,
@@ -1276,6 +1688,7 @@ def record_impairment(asset: Asset, amount, event_date, user=None, component=Non
         journal_entry=entry,
         created_by=user,
     )
+    _recalculate_later_depreciation(asset, component, event_date, user=user)
     log_action(
         user=user,
         company=asset.company,
@@ -1310,6 +1723,7 @@ def record_revaluation(
     if component is not None and component.asset_id != asset.pk:
         raise ValueError("المكوّن لا يتبع هذا الأصل.")
     _check_adjustment_date(asset, component, event_date, "إعادة التقييم")
+    _check_no_later_value_events(asset, component, event_date, "إعادة التقييم")
     cost, salvage, _acc, historical_nbv = _historical_unit_value(asset, component, event_date)
     delta = new_book_value - historical_nbv
     if delta == 0:
@@ -1357,6 +1771,7 @@ def record_revaluation(
         journal_entry=entry,
         created_by=user,
     )
+    _recalculate_later_depreciation(asset, component, event_date, user=user)
     log_action(
         user=user,
         company=asset.company,

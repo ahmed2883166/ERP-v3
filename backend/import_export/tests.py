@@ -7,6 +7,7 @@
 
 import io
 import json
+from decimal import Decimal
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
@@ -296,6 +297,27 @@ class PartnersImportTests(ImportExportTestBase):
         c = Customer.objects.get(company=self.company, name="أحمد")
         self.assertEqual(c.phone, "01001112222")
         self.assertEqual(str(c.credit_limit), "5000.00")
+
+    def test_customers_import_with_opening_balance_posts_journal(self):
+        """استيراد عميل برصيد افتتاحي يرحّل قيدًا (1100 مقابل 3100) —
+        الإنشاء المباشر بلا قيد كان يفصل دفتر العميل عن الأستاذ العام."""
+        from accounting.services import effective_journal_lines
+
+        mapping = {"name": 0, "opening_balance": 1}
+        res = self.upload(
+            "customers",
+            ["الاسم", "الرصيد الافتتاحي"],
+            [["أحمد", 5000]],
+            mapping,
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["created"], 1)
+        c = Customer.objects.get(company=self.company, name="أحمد")
+        self.assertEqual(c.opening_balance, Decimal("5000"))
+        lines = effective_journal_lines(self.company).filter(account__code="1100")
+        debit = sum((line.debit for line in lines), Decimal("0"))
+        credit = sum((line.credit for line in lines), Decimal("0"))
+        self.assertEqual(debit - credit, Decimal("5000"))
 
     def test_suppliers_import(self):
         res = self.upload(

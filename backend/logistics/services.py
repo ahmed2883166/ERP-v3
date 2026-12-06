@@ -840,12 +840,6 @@ def create_owner_settlement(
     return settlement
 
 
-def _restore_treasury_balance(account, amount):
-    locked = TreasuryAccount.objects.select_for_update().get(pk=account.pk)
-    locked.current_balance += money(amount)
-    locked.save(update_fields=["current_balance"])
-
-
 @transaction.atomic
 def reverse_owner_settlement(settlement_id, *, actor=None):
     settlement = (
@@ -866,12 +860,12 @@ def reverse_owner_settlement(settlement_id, *, actor=None):
                 "استُخدم لاحقًا في صرف أو مطالبة؛ اعكس الصرف/المطالبة أولًا حتى لا يصبح رصيد 2320 مدينًا."
             )
     if settlement.treasury_transaction_id and settlement.treasury_transaction.journal_entry_id:
+        # reverse_journal يردّ رصيد الخزينة في المعاملة نفسها.
         reverse_journal(
             settlement.treasury_transaction.journal_entry,
             created_by=actor,
             entry_date=settlement.settlement_date,
         )
-        _restore_treasury_balance(settlement.treasury_account, settlement.net_paid)
     if settlement.journal_entry_id:
         reverse_journal(settlement.journal_entry, created_by=actor, entry_date=settlement.settlement_date)
     for deduction in settlement.deductions.all():
@@ -954,8 +948,8 @@ def reverse_insurance_release(release_id, *, actor=None):
     if release.status != InsuranceRelease.Status.POSTED:
         raise ValueError("صرف التأمين/الادخار ليس مرحّلًا.")
     if release.treasury_transaction_id and release.treasury_transaction.journal_entry_id:
+        # reverse_journal يردّ رصيد الخزينة في المعاملة نفسها.
         reverse_journal(release.treasury_transaction.journal_entry, created_by=actor, entry_date=release.release_date)
-        _restore_treasury_balance(release.treasury_account, release.amount)
     release.status = InsuranceRelease.Status.REVERSED
     release.save(update_fields=["status", "updated_at"])
     return release

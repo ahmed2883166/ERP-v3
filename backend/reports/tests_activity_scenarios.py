@@ -249,7 +249,18 @@ class ActivityScenarioBase(TestCase):
         self.assert_money(sheet["net_income"], net)
         self.assert_money(sheet["total_equity"], ctx.opening + Decimal(str(net)))
 
-    def close_and_assert_carry(self, ctx, *, net, assets, liabilities="0"):
+    def close_and_assert_carry(
+        self,
+        ctx,
+        *,
+        net,
+        assets,
+        liabilities="0",
+        revenue="0",
+        cogs="0",
+        project_costs="0",
+        other_expenses="0",
+    ):
         fiscal_year = FiscalYear.objects.get(company=ctx.company, name=str(YEAR))
         self.assertEqual(pre_close_check(ctx.company, fiscal_year), [])
         closed_year, closing_entry = close_fiscal_year(ctx.company, fiscal_year, user=ctx.admin)
@@ -263,9 +274,15 @@ class ActivityScenarioBase(TestCase):
                 self.assert_money(row["balance"], "0")
         self.assert_money(self.gl(ctx.company, "3200"), -Decimal(str(net)))
 
+        # قائمة الدخل بعد الإقفال تعرض أداء السنة الحقيقي كما قبل
+        # الإقفال (قيود الإقفال مستثناة منها)؛ ميزان القيد والميزانية
+        # وحدهما يصفّران الإيراد والمصروف وصافي السنة.
         statement = income_statement(ctx.company, JAN_1, DEC_31)
-        for field in ("revenue", "cogs", "project_costs", "other_expenses", "net_income"):
-            self.assert_money(statement[field], "0")
+        self.assert_money(statement["revenue"], revenue)
+        self.assert_money(statement["cogs"], cogs)
+        self.assert_money(statement["project_costs"], project_costs)
+        self.assert_money(statement["other_expenses"], other_expenses)
+        self.assert_money(statement["net_income"], net)
 
         expected_total_equity = ctx.opening + Decimal(str(net))
         for as_of in (DEC_31, NEXT_JAN_1):
@@ -406,7 +423,7 @@ class RetailTradeScenarioTests(ActivityScenarioBase):
             assets="100393",
             liabilities="-7",
         )
-        self.close_and_assert_carry(ctx, net="400", assets="100393", liabilities="-7")
+        self.close_and_assert_carry(ctx, net="400", assets="100393", liabilities="-7", revenue="800", cogs="400")
 
 
 class ContractingScenarioTests(ActivityScenarioBase):
@@ -521,7 +538,7 @@ class ContractingScenarioTests(ActivityScenarioBase):
             net="25000",
             assets="225000",
         )
-        self.close_and_assert_carry(ctx, net="25000", assets="225000")
+        self.close_and_assert_carry(ctx, net="25000", assets="225000", revenue="40000", project_costs="15000")
 
 
 class AssetsScenarioTests(ActivityScenarioBase):
@@ -590,7 +607,7 @@ class AssetsScenarioTests(ActivityScenarioBase):
             net="-5000",
             assets="195000",
         )
-        self.close_and_assert_carry(ctx, net="-5000", assets="195000")
+        self.close_and_assert_carry(ctx, net="-5000", assets="195000", revenue="16612.90", other_expenses="21612.90")
 
 
 class AccrualsPrepaymentsScenarioTests(ActivityScenarioBase):
@@ -682,7 +699,7 @@ class AccrualsPrepaymentsScenarioTests(ActivityScenarioBase):
             net="-15000",
             assets="85000",
         )
-        self.close_and_assert_carry(ctx, net="-15000", assets="85000")
+        self.close_and_assert_carry(ctx, net="-15000", assets="85000", other_expenses="15000")
 
 
 class HrPayrollScenarioTests(ActivityScenarioBase):
@@ -767,6 +784,7 @@ class HrPayrollScenarioTests(ActivityScenarioBase):
             net="-66262.50",
             assets="153055.46",
             liabilities="19317.96",
+            other_expenses="66262.50",
         )
 
 
@@ -941,7 +959,7 @@ class TransportScenarioTests(ActivityScenarioBase):
             net="700",
             assets="100700",
         )
-        self.close_and_assert_carry(ctx, net="700", assets="100700")
+        self.close_and_assert_carry(ctx, net="700", assets="100700", revenue="10200", other_expenses="9500")
 
 
 class MedicalScenarioTests(ActivityScenarioBase):
@@ -1068,7 +1086,7 @@ class MedicalScenarioTests(ActivityScenarioBase):
             net="450",
             assets="100450",
         )
-        self.close_and_assert_carry(ctx, net="450", assets="100450")
+        self.close_and_assert_carry(ctx, net="450", assets="100450", revenue="550", cogs="100")
 
 
 class ServicesScenarioTests(ActivityScenarioBase):
@@ -1241,7 +1259,7 @@ class ServicesScenarioTests(ActivityScenarioBase):
             net="3790",
             assets="103790",
         )
-        self.close_and_assert_carry(ctx, net="3790", assets="103790")
+        self.close_and_assert_carry(ctx, net="3790", assets="103790", revenue="3940", cogs="150")
 
 
 class GeneralClosingScenarioTests(ActivityScenarioBase):

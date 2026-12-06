@@ -211,12 +211,24 @@ class PrepaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         treasury_account = _treasury_account(request, company)
         if treasury_account is None:
             return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        raw_start = request.data.get("start_month")
+        if not raw_start:
+            return Response(
+                {"detail": "تاريخ بداية المصروف المقدم (start_month) مطلوب."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        start_month = self._parse_date(raw_start)
+        if start_month is None:
+            return Response(
+                {"detail": "تاريخ بداية المصروف المقدم غير صحيح — أدخل التاريخ بصيغة YYYY-MM-DD."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         prep = record_prepayment(
             company=company,
             expense_account=account,
             total_amount=request.data.get("total_amount"),
             months=request.data.get("months"),
-            start_month=self._parse_date(request.data.get("start_month")),
+            start_month=start_month,
             description=request.data.get("description") or "",
             treasury_account=treasury_account,
             record_date=request.data.get("record_date"),

@@ -12,7 +12,13 @@ from django.core.exceptions import ValidationError
 from django.db.models import Count, Sum
 
 from accounting.models import ChartOfAccount, JournalLine
-from accounting.services import EFFECTIVE_STATUSES, effective_journal_lines, trial_balance
+from accounting.services import (
+    EFFECTIVE_STATUSES,
+    effective_journal_lines,
+    effective_linked_journal_q,
+    trial_balance,
+    treasury_journal_is_effective,
+)
 from hr.models import PayrollCycle, TaxTableVersion
 from hr.tax_packs import get_tax_pack, pack_insurance_config
 from partners.models import Customer, Supplier
@@ -142,8 +148,13 @@ def _account_net(rows, codes):
 
 
 def income_statement(company, date_from, date_to) -> dict:
-    """قائمة الدخل لفترة: إيرادات − تكلفة بضاعة − مصروفات = صافي الربح."""
-    rows = trial_balance(company, date_from=date_from, date_to=date_to)["rows"]
+    """قائمة الدخل لفترة: إيرادات − تكلفة بضاعة − مصروفات = صافي الربح.
+
+    قيود الإقفال مستبعدة — وإلا أظهرت القائمة صفرًا بعد إقفال السنة
+    نفسها، مع أن الربح الحقيقي للفترة ثابت (الإقفال يبقى في ميزان
+    المراجعة والميزانية عبر 3200).
+    """
+    rows = trial_balance(company, date_from=date_from, date_to=date_to, exclude_closing=True)["rows"]
     # الإجماليات بحسب النوع حتى لا يسقط حساب إيراد/مصروف مخصص أو
     # منشأ عند الحاجة؛ التصنيفات الفرعية تبقى بمجموعات الأكواد.
     revenue = _kind_net(rows, "revenue")
@@ -265,11 +276,19 @@ def ar_aging(company, as_of_date) -> dict:
     opening_remaining = {}
     for cust in Customer.objects.filter(company=company, opening_balance__gt=0):
         opening_remaining[cust.id] = Decimal(cust.opening_balance)
-    receipts = CustomerReceipt.objects.filter(
-        company=company,
-        receipt_date__lte=as_of_date,
-    ).order_by("receipt_date", "id")
+    receipts = (
+        CustomerReceipt.objects.filter(
+            company=company,
+            receipt_date__lte=as_of_date,
+        )
+        .select_related("treasury_transaction__journal_entry")
+        .order_by("receipt_date", "id")
+    )
     for rcpt in receipts:
+        # إيصال معكوس قيده لا يستهلك الرصيد الافتتاحي ولا الفواتير —
+        # أثره المحاسبي ملغًى فيعود المستحق كما كان.
+        if not treasury_journal_is_effective(rcpt.treasury_transaction):
+            continue
         remaining = Decimal(rcpt.amount)
         if rcpt.customer_id in opening_remaining and remaining > 0:
             take = min(opening_remaining[rcpt.customer_id], remaining)
@@ -411,11 +430,18 @@ def ap_aging(company, as_of_date) -> dict:
     opening_remaining = {}
     for sup in Supplier.objects.filter(company=company, opening_balance__gt=0):
         opening_remaining[sup.id] = Decimal(sup.opening_balance)
-    payments = SupplierPayment.objects.filter(
-        company=company,
-        payment_date__lte=as_of_date,
-    ).order_by("payment_date", "id")
+    payments = (
+        SupplierPayment.objects.filter(
+            company=company,
+            payment_date__lte=as_of_date,
+        )
+        .select_related("treasury_transaction__journal_entry")
+        .order_by("payment_date", "id")
+    )
     for pay in payments:
+        # دفعة معكوس قيدها لا تستهلك الرصيد الافتتاحي ولا الفواتير.
+        if not treasury_journal_is_effective(pay.treasury_transaction):
+            continue
         remaining = Decimal(pay.amount)
         if pay.supplier_id in opening_remaining and remaining > 0:
             take = min(opening_remaining[pay.supplier_id], remaining)
@@ -1568,6 +1594,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to) -> dic
     - إعادة تقييم العملة لكل فاتورة سطر مستقل بفرقها.
     - التحصيل/الدفع بمبلغ سطر الذمم في قيده (القيمة الدفترية
       المسددة)، وفرق العملة المحقق يبقى في 4710/5710 لا في الكشف.
+    - إيصال/دفعة معكوس قيدها مستثناة — أثرها المحاسبي ملغًى.
     بهذا يطابق رصيد الكشف رصيد الدليل دائمًا.
     الرصيد: مدين موجب للعميل، دائن موجب للمورّد.
     """
@@ -1655,8 +1682,10 @@ def partner_statement(company, partner_type, partner, date_from, date_to) -> dic
         returns = SalesReturn.objects.filter(
             company=company, customer=partner, status=SalesReturn.Status.POSTED, treasury_account__isnull=True
         )
-        receipts = CustomerReceipt.objects.filter(company=company, customer=partner).select_related(
-            "treasury_transaction__journal_entry"
+        receipts = (
+            CustomerReceipt.objects.filter(company=company, customer=partner)
+            .filter(effective_linked_journal_q("treasury_transaction__journal_entry"))
+            .select_related("treasury_transaction__journal_entry")
         )
         opening = Decimal(partner.opening_balance or "0")
         opening += sum(
@@ -1714,8 +1743,10 @@ def partner_statement(company, partner_type, partner, date_from, date_to) -> dic
             company=company, supplier=partner, status=PurchaseInvoice.Status.POSTED
         )
         returns = PurchaseReturn.objects.filter(company=company, supplier=partner, status=PurchaseReturn.Status.POSTED)
-        payments = SupplierPayment.objects.filter(company=company, supplier=partner).select_related(
-            "treasury_transaction__journal_entry"
+        payments = (
+            SupplierPayment.objects.filter(company=company, supplier=partner)
+            .filter(effective_linked_journal_q("treasury_transaction__journal_entry"))
+            .select_related("treasury_transaction__journal_entry")
         )
         opening = Decimal(partner.opening_balance or "0")
         opening += sum(

@@ -333,23 +333,31 @@ def _create_row(entity_key, company, values):
             reorder_level=values.get("reorder_level") or Decimal("0"),
         )
     if entity_key == "customers":
-        return Customer.objects.create(
+        # عبر خدمة الشركاء ليُرحَّل قيد الرصيد الافتتاحي (1100 مقابل
+        # 3100) كما في الإنشاء من الواجهة — إنشاء مباشر بلا قيد كان
+        # يفصل دفتر العميل عن الأستاذ العام.
+        from partners.services import create_customer_with_opening
+
+        return create_customer_with_opening(
             company=company,
             name=values["name"],
+            opening_balance=values.get("opening_balance") or Decimal("0"),
             phone=values.get("phone") or "",
             email=values.get("email") or "",
             tax_number=values.get("tax_number") or "",
             credit_limit=values.get("credit_limit") or Decimal("0"),
-            opening_balance=values.get("opening_balance") or Decimal("0"),
         )
     if entity_key == "suppliers":
-        return Supplier.objects.create(
+        # كالعميل: قيد الرصيد الافتتاحي (3100 مقابل 2000).
+        from partners.services import create_supplier_with_opening
+
+        return create_supplier_with_opening(
             company=company,
             name=values["name"],
+            opening_balance=values.get("opening_balance") or Decimal("0"),
             phone=values.get("phone") or "",
             email=values.get("email") or "",
             tax_number=values.get("tax_number") or "",
-            opening_balance=values.get("opening_balance") or Decimal("0"),
         )
     if entity_key == "employees":
         branch = company.branches.filter(is_main=True).first()

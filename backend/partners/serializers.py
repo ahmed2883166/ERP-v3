@@ -18,6 +18,14 @@ class CustomerSerializer(serializers.ModelSerializer):
     outstanding = serializers.SerializerMethodField()
     credit_status = serializers.SerializerMethodField()
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # الرصيد الافتتاحي يُضبط عند الإنشاء فقط؛ تعديله لاحقًا عبر
+        # إجراء «تعديل الرصيد الافتتاحي» بقيد فرق (انظر views.py)،
+        # وإلا انفصل دفتر العميل عن الأستاذ العام (1100).
+        if self.instance is not None:
+            self.fields["opening_balance"].read_only = True
+
     class Meta:
         model = Customer
         fields = [
@@ -61,6 +69,14 @@ class CustomerSerializer(serializers.ModelSerializer):
 
 
 class SupplierSerializer(serializers.ModelSerializer):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # الرصيد الافتتاحي يُضبط عند الإنشاء فقط؛ تعديله لاحقًا عبر
+        # إجراء «تعديل الرصيد الافتتاحي» بقيد فرق (انظر views.py)،
+        # وإلا انفصل دفتر المورّد عن الأستاذ العام (2000).
+        if self.instance is not None:
+            self.fields["opening_balance"].read_only = True
+
     class Meta:
         model = Supplier
         fields = [

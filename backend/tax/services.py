@@ -7,6 +7,7 @@
   (فيوقف تنبيه الفترة)، والتسوية قيد منفصل صريح.
 """
 
+import calendar
 import datetime
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -347,10 +348,24 @@ def vat_preview(company: Company, period_start, period_end) -> dict:
 
 
 def create_vat_return(company: Company, period_start, period_end, user=None) -> VatReturn:
-    """إنشاء إقرار مسودة عن شهر (مفتاح YYYY-MM) — مرفوض إن وُجد إقرار
-    عن الفترة نفسها."""
+    """إنشاء إقرار مسودة عن شهر كامل (مفتاح YYYY-MM) — مرفوض إن وُجد
+    إقرار عن الفترة نفسها.
+
+    الفترة شهر كامل بالضبط: تبدأ أول الشهر وتنتهي آخر يوم من الشهر
+    نفسه. فترة جزئية (مثل 1–15 يناير) كانت تمرّ وتحجز مفتاح 2026-01
+    فتمنع الإقرار الصحيح عن يناير كاملًا عبر منع التكرار.
+    """
+    if period_start is None or period_end is None:
+        raise ValueError("تواريخ فترة الإقرار مطلوبة.")
     if period_start.day != 1:
         raise ValueError("إقرار القيمة المضافة عن شهر كامل — ابدأ من أول الشهر.")
+    last_day = calendar.monthrange(period_start.year, period_start.month)[1]
+    expected_end = datetime.date(period_start.year, period_start.month, last_day)
+    if period_end != expected_end:
+        raise ValueError(
+            "إقرار القيمة المضافة عن شهر كامل — نهاية الفترة يجب أن تكون آخر يوم "
+            f"من الشهر نفسه ({expected_end})، لا {period_end}."
+        )
     preview = vat_preview(company, period_start, period_end)
     from django.db import IntegrityError
 

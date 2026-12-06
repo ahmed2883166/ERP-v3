@@ -22,6 +22,8 @@ from permissions.services import assign_role, seed_default_roles
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
+from .models import Prepayment
+
 
 def gl_balance(company, code):
     lines = effective_journal_lines(company).filter(account__code=code)
@@ -278,3 +280,81 @@ class PrepaymentTests(AccrualsTestBase):
         self.assertEqual(resp.data["status"], "REVERSED")
         self.assertEqual(gl_balance(self.company, "1300"), Decimal("0"))
         self.assertEqual(gl_balance(self.company, "1000"), Decimal("100000"))
+
+
+class PrepaymentStartDateTests(AccrualsTestBase):
+    """تاريخ بداية المصروف المقدم: مفقود أو غير صحيح → 400 برسالة واضحة،
+    بلا قيد وبلا حركة خزينة (كان يفشل بخطأ خادم 500)."""
+
+    def _post_prepayment(self, start_month):
+        payload = {
+            "expense_account": self.exp6000.pk,
+            "total_amount": "12000",
+            "months": 12,
+            "description": "إيجار سنة",
+            "treasury_account": self.cash.pk,
+            "record_date": "2027-01-01",
+        }
+        if start_month is not None:
+            payload["start_month"] = start_month
+        return self.client.post("/api/accruals/prepayments/", payload, format="json")
+
+    def _assert_nothing_posted(self, journals_before, txns_before):
+        from accounting.models import JournalEntry
+
+        self.assertEqual(JournalEntry.objects.filter(company=self.company).count(), journals_before)
+        self.assertEqual(TreasuryTransaction.objects.filter(treasury_account=self.cash).count(), txns_before)
+        self.assertEqual(Prepayment.objects.filter(company=self.company).count(), 0)
+        self.assertEqual(gl_balance(self.company, "1300"), Decimal("0"))
+        self.assertEqual(gl_balance(self.company, "1000"), Decimal("100000"))
+
+    def test_missing_start_month_returns_400(self):
+        from accounting.models import JournalEntry
+
+        journals_before = JournalEntry.objects.filter(company=self.company).count()
+        txns_before = TreasuryTransaction.objects.filter(treasury_account=self.cash).count()
+        resp = self._post_prepayment(None)
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("تاريخ بداية المصروف المقدم", resp.data["detail"])
+        self._assert_nothing_posted(journals_before, txns_before)
+
+    def test_empty_start_month_returns_400(self):
+        from accounting.models import JournalEntry
+
+        journals_before = JournalEntry.objects.filter(company=self.company).count()
+        txns_before = TreasuryTransaction.objects.filter(treasury_account=self.cash).count()
+        resp = self._post_prepayment("")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("تاريخ بداية المصروف المقدم", resp.data["detail"])
+        self._assert_nothing_posted(journals_before, txns_before)
+
+    def test_invalid_start_month_returns_400(self):
+        from accounting.models import JournalEntry
+
+        for bad in ("not-a-date", "2027-13-01", "2027-02-30"):
+            with self.subTest(bad=bad):
+                journals_before = JournalEntry.objects.filter(company=self.company).count()
+                txns_before = TreasuryTransaction.objects.filter(treasury_account=self.cash).count()
+                resp = self._post_prepayment(bad)
+                self.assertEqual(resp.status_code, 400, resp.content)
+                self.assertIn("تاريخ بداية المصروف المقدم", resp.data["detail"])
+                self._assert_nothing_posted(journals_before, txns_before)
+
+    def test_service_rejects_none_start_month(self):
+        from django.core.exceptions import ValidationError
+
+        from accruals.services import record_prepayment
+
+        with self.assertRaises(ValidationError) as ctx:
+            record_prepayment(
+                company=self.company,
+                expense_account=self.exp6000,
+                total_amount="12000",
+                months=12,
+                start_month=None,
+                description="إيجار سنة",
+                treasury_account=self.cash,
+                record_date=datetime.date(2027, 1, 1),
+            )
+        self.assertIn("تاريخ بداية المصروف المقدم", str(ctx.exception))
+        self.assertEqual(Prepayment.objects.filter(company=self.company).count(), 0)

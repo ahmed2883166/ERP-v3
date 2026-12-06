@@ -258,6 +258,10 @@ def record_prepayment(
     _validate_treasury_account(company, treasury_account)
     if not description or not str(description).strip():
         raise ValidationError("بيان المصروف المقدم مطلوب.")
+    if start_month is None:
+        raise ValidationError("تاريخ بداية المصروف المقدم مطلوب.")
+    if not isinstance(start_month, date):
+        raise ValidationError("تاريخ بداية المصروف المقدم غير صحيح.")
     start = start_month.replace(day=1)
     txn = post_treasury_transaction(
         company=company,

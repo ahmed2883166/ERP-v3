@@ -207,3 +207,103 @@ class ClosingTests(TestCase):
         client.force_authenticate(user=viewer)
         resp = client.post(f"/api/core/fiscal-years/{self.fy24.pk}/close/?company={self.company.pk}", {}, format="json")
         self.assertEqual(resp.status_code, 403, resp.content)
+
+
+class YearCycleTests(TestCase):
+    """دورة سنة كاملة: إقفال 2026 ← فتح 2027 ← إعادة فتح 2026 ← إعادة إقفال.
+
+    - افتتاحية 2027 (أصول/خصوم/حقوق ملكية) = إقفال 2026.
+    - الأرباح المرحلة (3200) تشمل ربح 2026 مرة واحدة بالضبط.
+    - إعادة الفتح تعيد نتيجة النشاط دون تكرار، وإعادة الإقفال لا
+      تضاعفها.
+    """
+
+    def setUp(self):
+        self.company, self.user = make_company()
+        self.fy26 = create_fiscal_year(self.company, 2026)
+        self.june26 = datetime.date(2026, 6, 15)
+        self.end26 = datetime.date(2026, 12, 31)
+        self.start27 = datetime.date(2027, 1, 1)
+
+    def _activity_2026(self):
+        # إيراد 250,000 نقدًا − مصروف 50,000 نقدًا = ربح 200,000،
+        # + مخزون 20,000 مقابل مورّدين 20,000.
+        _pl_journal(self.company, self.june26, "250000", "50000")
+        post_journal(
+            company=self.company,
+            entry_date=self.june26,
+            description="مخزون مقابل مورّد",
+            lines=[
+                {"account": "1200", "debit": Decimal("20000")},
+                {"account": "2000", "credit": Decimal("20000")},
+            ],
+        )
+
+    def _tb_cumulative(self, as_of):
+        data = trial_balance(self.company, date_to=as_of)
+        return {r["code"]: Decimal(r["balance"]) for r in data["rows"]}
+
+    def test_full_year_cycle(self):
+        from accounting.closing import close_fiscal_year, reopen_fiscal_year
+        from reports.services import balance_sheet, income_statement
+
+        self._activity_2026()
+        bs_before = balance_sheet(self.company, self.end26)
+        self.assertTrue(bs_before["balanced"], bs_before)
+        self.assertEqual(Decimal(bs_before["assets"]), Decimal("220000.00"))
+        self.assertEqual(Decimal(bs_before["liabilities"]), Decimal("20000.00"))
+        self.assertEqual(Decimal(bs_before["net_income"]), Decimal("200000.00"))
+
+        fy, entry = close_fiscal_year(self.company, self.fy26, user=self.user)
+        self.assertTrue(fy.is_closed)
+        self.assertIsNotNone(entry)
+        closing_bs = balance_sheet(self.company, self.end26)
+        self.assertTrue(closing_bs["balanced"], closing_bs)
+        self.assertEqual(Decimal(closing_bs["assets"]), Decimal("220000.00"))
+        self.assertEqual(Decimal(closing_bs["liabilities"]), Decimal("20000.00"))
+        self.assertEqual(Decimal(closing_bs["equity"]), Decimal("200000.00"))
+        self.assertEqual(Decimal(closing_bs["net_income"]), Decimal("0.00"))
+        # الأرباح المرحلة دائنة بالربح مرة واحدة.
+        self.assertEqual(self._tb_cumulative(self.end26).get("3200"), Decimal("-200000"))
+
+        # فتح 2027: الافتتاحية = إقفال 2026، بلا نشاط بعد.
+        create_fiscal_year(self.company, 2027)
+        opening_bs = balance_sheet(self.company, self.start27)
+        self.assertTrue(opening_bs["balanced"], opening_bs)
+        for key in ("assets", "liabilities", "equity", "total_equity"):
+            self.assertEqual(Decimal(opening_bs[key]), Decimal(closing_bs[key]), key)
+        self.assertEqual(self._tb_cumulative(self.start27).get("3200"), Decimal("-200000"))
+        self.assertEqual(
+            income_statement(self.company, datetime.date(2027, 1, 1), datetime.date(2027, 12, 31))["net_income"],
+            "0.00",
+        )
+
+        # إعادة فتح 2026: نتيجة النشاط تعود دون تكرار.
+        reopen_fiscal_year(self.company, self.fy26, user=self.user)
+        reopened_bs = balance_sheet(self.company, self.end26)
+        self.assertEqual(Decimal(reopened_bs["net_income"]), Decimal("200000.00"))
+        self.assertEqual(Decimal(reopened_bs["equity"]), Decimal("0.00"))
+        self.assertEqual(self._tb_cumulative(self.end26).get("3200", Decimal("0")), Decimal("0"))
+        self.assertEqual(
+            Decimal(income_statement(self.company, datetime.date(2026, 1, 1), self.end26)["net_income"]),
+            Decimal("200000.00"),
+        )
+
+        # إعادة الإقفال: الربح في 3200 مرة واحدة لا مرتين.
+        fy, entry2 = close_fiscal_year(self.company, self.fy26, user=self.user)
+        self.assertTrue(fy.is_closed)
+        self.assertIsNotNone(entry2)
+        self.assertNotEqual(entry2.pk, entry.pk)
+        self.assertEqual(self._tb_cumulative(self.end26).get("3200"), Decimal("-200000"))
+        reclosed_bs = balance_sheet(self.company, self.end26)
+        self.assertTrue(reclosed_bs["balanced"], reclosed_bs)
+        self.assertEqual(Decimal(reclosed_bs["equity"]), Decimal("200000.00"))
+        self.assertEqual(Decimal(reclosed_bs["net_income"]), Decimal("0.00"))
+        self.assertEqual(
+            Decimal(income_statement(self.company, datetime.date(2026, 1, 1), self.end26)["net_income"]),
+            Decimal("200000.00"),
+        )
+        # افتتاحية 2027 بعد إعادة الإقفال لم تتغير.
+        opening_bs2 = balance_sheet(self.company, self.start27)
+        for key in ("assets", "liabilities", "equity", "total_equity"):
+            self.assertEqual(Decimal(opening_bs2[key]), Decimal(closing_bs[key]), key)

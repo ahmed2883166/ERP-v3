@@ -317,16 +317,10 @@ def bounce_cheque(cheque, *, user=None):
     entry = cheque.journal_entry
     if entry is None:
         raise ValueError("الشيك المحصَّل بلا قيد تحصيل — راجع سجل التدقيق.")
+    # reverse_journal يردّ رصيد حساب الخزينة التشغيلي في المعاملة
+    # نفسها (قبض معكوس ينقصه، وصرف معكوس يزيده) — فلا تعديل يدوي
+    # هنا حتى لا يُحدَّث الرصيد مرتين.
     reversal = reverse_journal(entry, created_by=user)
-    # عكس أثر الرصيد الحالي لحساب الخزينة يدويًا (reverse_journal
-    # لا يمسّ current_balance): وارد محصَّل كان زاد البنك فينقص،
-    # وصادر مصروف كان نقص البنك فيزيد.
-    locked = TreasuryAccount.objects.select_for_update().get(pk=cheque.treasury_account_id)
-    if cheque.kind == Cheque.Kind.RECEIVED:
-        locked.current_balance -= cheque.amount
-    else:
-        locked.current_balance += cheque.amount
-    locked.save(update_fields=["current_balance"])
     # حذف إيصال التحصيل/دفعة المورّد حتى يعود المستحق كما كان.
     if cheque.kind == Cheque.Kind.RECEIVED and cheque.clearance_receipt_id:
         from retail.models import CustomerReceipt

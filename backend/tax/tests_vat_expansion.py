@@ -12,6 +12,66 @@ from tax.services import create_vat_return, refresh_vat_return, settle_vat_retur
 from tax.tests import VatReturnTests
 
 
+class VatReturnPeriodValidationTests(TestCase):
+    """فترة الإقرار شهر كامل بالضبط: أول الشهر ← آخر يوم من الشهر نفسه.
+
+    فترة جزئية (1–15 يناير) كانت تمرّ وتحجز مفتاح 2026-01 فيمنع
+    الإقرار الصحيح عن يناير كاملًا؛ ونهاية في شهر آخر كانت تمرّ أيضًا.
+    """
+
+    def setUp(self):
+        VatReturnTests.setUp(self)
+
+    def test_partial_month_rejected_and_full_month_still_creatable(self):
+        with self.assertRaisesMessage(ValueError, "آخر يوم من الشهر نفسه"):
+            create_vat_return(self.company, datetime.date(2026, 1, 1), datetime.date(2026, 1, 15), user=self.user)
+        self.assertEqual(VatReturn.objects.filter(company=self.company).count(), 0)
+        # الفترة الجزئية المرفوضة لم تحجز المفتاح: يناير الكامل يُنشأ.
+        vat = create_vat_return(self.company, datetime.date(2026, 1, 1), datetime.date(2026, 1, 31), user=self.user)
+        self.assertEqual(vat.period_key, "2026-01")
+        self.assertEqual(vat.period_start, datetime.date(2026, 1, 1))
+        self.assertEqual(vat.period_end, datetime.date(2026, 1, 31))
+
+    def test_end_in_different_month_rejected(self):
+        with self.assertRaisesMessage(ValueError, "آخر يوم من الشهر نفسه"):
+            create_vat_return(self.company, datetime.date(2026, 1, 1), datetime.date(2026, 2, 28), user=self.user)
+        self.assertEqual(VatReturn.objects.filter(company=self.company).count(), 0)
+
+    def test_end_one_day_short_rejected(self):
+        with self.assertRaisesMessage(ValueError, "2026-01-31"):
+            create_vat_return(self.company, datetime.date(2026, 1, 1), datetime.date(2026, 1, 30), user=self.user)
+        self.assertEqual(VatReturn.objects.filter(company=self.company).count(), 0)
+
+    def test_february_leap_year_last_day(self):
+        # 2028 سنة كبيسة: آخر فبراير 29 لا 28.
+        with self.assertRaisesMessage(ValueError, "2028-02-29"):
+            create_vat_return(self.company, datetime.date(2028, 2, 1), datetime.date(2028, 2, 28), user=self.user)
+        vat = create_vat_return(self.company, datetime.date(2028, 2, 1), datetime.date(2028, 2, 29), user=self.user)
+        self.assertEqual(vat.period_key, "2028-02")
+
+    def test_start_not_first_still_rejected(self):
+        with self.assertRaisesMessage(ValueError, "أول الشهر"):
+            create_vat_return(self.company, datetime.date(2026, 1, 2), datetime.date(2026, 1, 31), user=self.user)
+        self.assertEqual(VatReturn.objects.filter(company=self.company).count(), 0)
+
+    def test_partial_month_api_returns_400(self):
+        resp = self.client.post(
+            "/api/tax/vat-returns/",
+            {"period_start": "2026-01-01", "period_end": "2026-01-15"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("آخر يوم من الشهر نفسه", resp.data["detail"])
+        self.assertEqual(VatReturn.objects.filter(company=self.company).count(), 0)
+        resp = self.client.post(
+            "/api/tax/vat-returns/",
+            {"period_start": "2026-01-01", "period_end": "2026-01-31"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data["period_key"], "2026-01")
+
+
 class VatReturnExpansionTests(TestCase):
     def setUp(self):
         VatReturnTests.setUp(self)

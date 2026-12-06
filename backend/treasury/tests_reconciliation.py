@@ -27,7 +27,7 @@ class TreasuryGlReconciliationTests(TestCase):
     def _row(self):
         return treasury_reconciliation(self.company)[0]
 
-    def test_receipt_payment_reversal_reconcile_manual_journal_diverges(self):
+    def test_receipt_payment_reversal_reconciles_manual_journal_diverges(self):
         post_treasury_transaction(
             company=self.company,
             treasury_account=self.cash,
@@ -49,12 +49,14 @@ class TreasuryGlReconciliationTests(TestCase):
         row = self._row()
         self.assertTrue(row["reconciled"], row)
         self.assertEqual(Decimal(row["current_balance"]), Decimal("700"))
-        # عكس قيد الصرف يدويًا من الدفاتر: GL يعود 1000 ورصيد
-        # الخزينة يبقى 700 — فرق موثّق يُبلَّغ ولا يُخفى.
+        # عكس قيد الصرف يردّ الدليل والرصيد التشغيلي معًا في معاملة
+        # واحدة: GL يعود 1000 والرصيد يعود 1000 — بلا فرق.
         reverse_journal(payment.journal_entry, created_by=self.user)
         row = self._row()
-        self.assertFalse(row["reconciled"])
-        self.assertEqual(Decimal(row["difference"]), Decimal("-300"))
+        self.assertTrue(row["reconciled"], row)
+        self.assertEqual(Decimal(row["difference"]), Decimal("0"))
+        self.assertEqual(Decimal(row["current_balance"]), Decimal("1000"))
+        self.assertEqual(Decimal(row["gl_balance"]), Decimal("1000"))
         # قيد يدوي مباشر على حساب الخزينة: مصدر الفرق المعروف.
         post_journal(
             company=self.company,
@@ -68,7 +70,115 @@ class TreasuryGlReconciliationTests(TestCase):
         )
         row = self._row()
         self.assertEqual(Decimal(row["gl_balance"]), Decimal("1050"))
-        self.assertEqual(Decimal(row["difference"]), Decimal("-350"))
+        self.assertEqual(Decimal(row["difference"]), Decimal("-50"))
+
+
+class TreasuryReversalBalanceTests(TestCase):
+    """عكس قيد حركة خزينة يردّ الرصيد التشغيلي ذرّيًا مع الدليل،
+    وعكس قيد العكس يعيده؛ وعكس القيد نفسه مرتين مرفوض بلا تحديث
+    مكرر."""
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.cash = TreasuryAccount.objects.create(
+            company=self.company,
+            branch=self.branch,
+            name="صندوق",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.company, "1000"),
+        )
+        self.today = datetime.date.today()
+
+    def _fund(self, amount):
+        post_treasury_transaction(
+            company=self.company,
+            treasury_account=self.cash,
+            kind="RECEIPT",
+            amount=Decimal(amount),
+            transaction_date=self.today,
+            description="تمويل",
+            created_by=self.user,
+        )
+
+    def _row(self):
+        return treasury_reconciliation(self.company)[0]
+
+    def test_receipt_reversal_restores_operating_balance(self):
+        """السيناريو المطلوب: خزينة 20,000، قبض 5,000 ← 25,000،
+        عكس قيد القبض ← الدليل 20,000 والرصيد 20,000 والمطابقة 0."""
+        self._fund("20000")
+        receipt = post_treasury_transaction(
+            company=self.company,
+            treasury_account=self.cash,
+            kind="RECEIPT",
+            amount=Decimal("5000"),
+            transaction_date=self.today,
+            description="قبض",
+            created_by=self.user,
+        )
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("25000"))
+        self.assertEqual(Decimal(self._row()["gl_balance"]), Decimal("25000"))
+        reverse_journal(receipt.journal_entry, created_by=self.user)
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("20000"))
+        row = self._row()
+        self.assertEqual(Decimal(row["gl_balance"]), Decimal("20000"))
+        self.assertEqual(Decimal(row["difference"]), Decimal("0"))
+        self.assertTrue(row["reconciled"], row)
+
+    def test_payment_reversal_restores_operating_balance(self):
+        self._fund("20000")
+        payment = post_treasury_transaction(
+            company=self.company,
+            treasury_account=self.cash,
+            kind="PAYMENT",
+            amount=Decimal("5000"),
+            transaction_date=self.today,
+            description="صرف",
+            created_by=self.user,
+        )
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("15000"))
+        reverse_journal(payment.journal_entry, created_by=self.user)
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("20000"))
+        row = self._row()
+        self.assertEqual(Decimal(row["difference"]), Decimal("0"))
+        self.assertTrue(row["reconciled"], row)
+
+    def test_double_reversal_refused_and_reversal_of_reversal_restores(self):
+        self._fund("20000")
+        receipt = post_treasury_transaction(
+            company=self.company,
+            treasury_account=self.cash,
+            kind="RECEIPT",
+            amount=Decimal("5000"),
+            transaction_date=self.today,
+            description="قبض",
+            created_by=self.user,
+        )
+        reversal = reverse_journal(receipt.journal_entry, created_by=self.user)
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("20000"))
+        # عكس القيد الأصلي مرة ثانية: مرفوض (حالته لم تعد POSTED).
+        receipt.journal_entry.refresh_from_db()
+        with self.assertRaises(ValueError):
+            reverse_journal(receipt.journal_entry, created_by=self.user)
+        # عكس قيد العكس نفسه: يعيد الأثر الأصلي — الدليل والرصيد.
+        reverse_journal(reversal, created_by=self.user)
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("25000"))
+        row = self._row()
+        self.assertEqual(Decimal(row["gl_balance"]), Decimal("25000"))
+        self.assertEqual(Decimal(row["difference"]), Decimal("0"))
+        self.assertTrue(row["reconciled"], row)
+        # وعكس قيد العكس مرة ثانية مرفوض أيضًا.
+        reversal.refresh_from_db()
+        with self.assertRaises(ValueError):
+            reverse_journal(reversal, created_by=self.user)
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("25000"))
 
 
 class TreasuryCrossCompanyTests(TestCase):

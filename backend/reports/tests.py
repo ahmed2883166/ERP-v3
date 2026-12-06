@@ -6,13 +6,16 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from accounting.services import get_account
+from accounting.services import get_account, trial_balance
+from core.services import create_fiscal_year
 from partners.services import create_customer_with_opening
 from purchasing.tests import make_company
 from reports.services import (
     ar_aging,
     balance_sheet,
+    financial_ratios,
     income_statement,
+    income_statement_comparison,
     sales_by_customer,
     sales_by_period,
     sales_by_product,
@@ -344,3 +347,83 @@ class BalanceSheetCompletenessTests(TestCase):
         self.assertEqual(Decimal(result["revenue"]), Decimal("700.00"))
         self.assertEqual(Decimal(result["other_expenses"]), Decimal("200.00"))
         self.assertEqual(Decimal(result["net_income"]), Decimal("500.00"))
+
+
+class IncomeStatementAfterClosingTests(TestCase):
+    """قائمة الدخل بعد الإقفال: الإقفال يصفّر الإيرادات/المصروفات في
+    الأستاذ العام (3200) لكن قائمة الدخل للسنة نفسها تبقى برقم
+    النشاط الحقيقي — قيود الإقفال مستبعدة منها لا من الميزانية."""
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.fy24 = create_fiscal_year(self.company, 2024)
+        self.start = datetime.date(2024, 1, 1)
+        self.end = datetime.date(2024, 12, 31)
+        self.june = datetime.date(2024, 6, 15)
+
+    def _pl(self, revenue="250000", expense="50000"):
+        from accounting.services import post_journal
+
+        if revenue:
+            post_journal(
+                company=self.company,
+                entry_date=self.june,
+                description="إيراد اختبار",
+                lines=[
+                    {"account": "1000", "debit": Decimal(revenue)},
+                    {"account": "4000", "credit": Decimal(revenue)},
+                ],
+            )
+        if expense:
+            post_journal(
+                company=self.company,
+                entry_date=self.june,
+                description="مصروف اختبار",
+                lines=[
+                    {"account": "6000", "debit": Decimal(expense)},
+                    {"account": "1000", "credit": Decimal(expense)},
+                ],
+            )
+
+    def test_income_statement_before_and_after_closing(self):
+        from accounting.closing import close_fiscal_year
+
+        self._pl()
+        before = income_statement(self.company, self.start, self.end)
+        self.assertEqual(Decimal(before["revenue"]), Decimal("250000.00"))
+        self.assertEqual(Decimal(before["net_income"]), Decimal("200000.00"))
+        close_fiscal_year(self.company, self.fy24, user=self.user)
+        after = income_statement(self.company, self.start, self.end)
+        self.assertEqual(Decimal(after["revenue"]), Decimal("250000.00"))
+        self.assertEqual(Decimal(after["other_expenses"]), Decimal("50000.00"))
+        self.assertEqual(Decimal(after["net_income"]), Decimal("200000.00"))
+        # ميزان المراجعة يحتفظ بالإقفال: الإيراد/المصروف صفر، و3200
+        # دائنة بصافي الربح.
+        tb = {
+            r["code"]: Decimal(r["balance"])
+            for r in trial_balance(self.company, date_from=self.start, date_to=self.end)["rows"]
+        }
+        self.assertEqual(tb.get("4000", Decimal("0")), Decimal("0"))
+        self.assertEqual(tb.get("6000", Decimal("0")), Decimal("0"))
+        self.assertEqual(tb.get("3200"), Decimal("-200000"))
+        # الميزانية تحتفظ بالإقفال: متوازنة، حقوق الملكية = الربح،
+        # وصافي ربح الفترة فيها صفر (رحّل إلى 3200).
+        bs = balance_sheet(self.company, self.end)
+        self.assertTrue(bs["balanced"], bs)
+        self.assertEqual(Decimal(bs["equity"]), Decimal("200000.00"))
+        self.assertEqual(Decimal(bs["net_income"]), Decimal("0.00"))
+
+    def test_income_statement_comparison_and_ratios_after_closing(self):
+        from accounting.closing import close_fiscal_year
+
+        self._pl()
+        close_fiscal_year(self.company, self.fy24, user=self.user)
+        comp = income_statement_comparison(self.company, self.start, self.end, 2023)
+        self.assertEqual(Decimal(comp["current"]["revenue"]), Decimal("250000.00"))
+        self.assertEqual(Decimal(comp["current"]["net_income"]), Decimal("200000.00"))
+        self.assertEqual(Decimal(comp["prior"]["net_income"]), Decimal("0.00"))
+        ratios = financial_ratios(self.company, self.start, self.end, 2023)
+        by_key = {r["key"]: r["value"] for r in ratios["ratios"]}
+        self.assertEqual(by_key["net_margin"], "0.8000")
+        self.assertEqual(by_key["gross_margin"], "1.0000")
+        self.assertEqual(Decimal(ratios["components"]["net_income"]), Decimal("200000.00"))

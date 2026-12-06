@@ -6,7 +6,8 @@ from decimal import Decimal
 from django.db import transaction
 from django.utils import timezone
 
-from accounting.services import get_account, post_journal
+from accounting.services import get_account, get_or_create_account, post_journal
+from audit.services import log_action
 from core.models import Company
 
 # شروط السداد الافتراضية لأي شركة جديدة: نقدي + آجل 7/15/30/60 يومًا.
@@ -112,3 +113,120 @@ def create_supplier_with_opening(*, company: Company, name, opening_balance=Deci
             source_id=str(supplier.pk),
         )
     return supplier
+
+
+# ------------------------------------------------- تعديل الرصيد الافتتاحي
+# الرصيد الافتتاحي للقراءة فقط بعد الإنشاء (انظر serializers.py) — أي
+# تعديل لاحق يمرّ من هنا فقط، بقيد فرق (دائن/مدين 1100 أو 2000 مقابل
+# 3100) وسبب محفوظ في سجل التدقيق، فلا ينفصل دفتر الشريك عن الأستاذ
+# العام أبدًا.
+def _parse_new_opening_balance(value) -> Decimal:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        raise ValueError("الرصيد الافتتاحي الجديد مطلوب.")
+    try:
+        return Decimal(str(value))
+    except Exception as exc:
+        raise ValueError("قيمة الرصيد الافتتاحي الجديد غير صحيحة.") from exc
+
+
+@transaction.atomic
+def _adjust_opening_balance(*, partner, kind: str, new_opening_balance, reason, actor=None):
+    """قلب تعديل الرصيد الافتتاحي — مشترك بين العميل والمورّد.
+
+    kind: "customer" (حساب 1100) أو "supplier" (حساب 2000).
+    """
+    from .models import Customer, Supplier
+
+    model = Customer if kind == "customer" else Supplier
+    resource_type = "customer" if kind == "customer" else "supplier"
+    partner_label = "عميل" if kind == "customer" else "مورّد"
+    gl_code = "1100" if kind == "customer" else "2000"
+    locked = model.objects.select_for_update().get(pk=partner.pk)
+    new_balance = _parse_new_opening_balance(new_opening_balance)
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("سبب تعديل الرصيد الافتتاحي مطلوب — يُحفظ في سجل التدقيق.")
+    old_balance = Decimal(str(locked.opening_balance or "0"))
+    diff = (new_balance - old_balance).quantize(Decimal("0.01"))
+    if diff == 0:
+        raise ValueError("الرصيد الافتتاحي الجديد يساوي الحالي — لا يوجد فرق لتعديله.")
+    gl_account = get_or_create_account(locked.company, gl_code)
+    opening_account = get_or_create_account(locked.company, "3100")
+    magnitude = abs(diff)
+    if kind == "customer":
+        # زيادة الرصيد: مدين 1100 / دائن 3100 — نقصه: العكس.
+        lines = (
+            [
+                {"account": gl_account, "debit": magnitude, "credit": Decimal("0")},
+                {"account": opening_account, "debit": Decimal("0"), "credit": magnitude},
+            ]
+            if diff > 0
+            else [
+                {"account": opening_account, "debit": magnitude, "credit": Decimal("0")},
+                {"account": gl_account, "debit": Decimal("0"), "credit": magnitude},
+            ]
+        )
+    else:
+        # زيادة الرصيد: مدين 3100 / دائن 2000 — نقصه: العكس.
+        lines = (
+            [
+                {"account": opening_account, "debit": magnitude, "credit": Decimal("0")},
+                {"account": gl_account, "debit": Decimal("0"), "credit": magnitude},
+            ]
+            if diff > 0
+            else [
+                {"account": gl_account, "debit": magnitude, "credit": Decimal("0")},
+                {"account": opening_account, "debit": Decimal("0"), "credit": magnitude},
+            ]
+        )
+    journal = post_journal(
+        company=locked.company,
+        entry_date=timezone.now().date(),
+        description=f"تعديل رصيد افتتاحي — {partner_label} {locked.name}: {old_balance} ← {new_balance} — {reason}",
+        lines=lines,
+        source_type=f"{resource_type}_opening_adjustment",
+        source_id=str(locked.pk),
+        created_by=actor,
+    )
+    locked.opening_balance = new_balance
+    locked.save(update_fields=["opening_balance"])
+    log_action(
+        user=actor,
+        company=locked.company,
+        action="update",
+        resource_type=resource_type,
+        object_id=locked.pk,
+        label=locked.name,
+        details={
+            "old_opening_balance": str(old_balance),
+            "new_opening_balance": str(new_balance),
+            "difference": str(diff),
+            "reason": reason,
+            "journal": journal.number,
+        },
+    )
+    return locked
+
+
+@transaction.atomic
+def adjust_customer_opening_balance(*, customer, new_opening_balance, reason, actor=None):
+    """تعديل الرصيد الافتتاحي لعميل بقيد فرق على 1100 مقابل 3100."""
+    return _adjust_opening_balance(
+        partner=customer,
+        kind="customer",
+        new_opening_balance=new_opening_balance,
+        reason=reason,
+        actor=actor,
+    )
+
+
+@transaction.atomic
+def adjust_supplier_opening_balance(*, supplier, new_opening_balance, reason, actor=None):
+    """تعديل الرصيد الافتتاحي لمورّد بقيد فرق على 2000 مقابل 3100."""
+    return _adjust_opening_balance(
+        partner=supplier,
+        kind="supplier",
+        new_opening_balance=new_opening_balance,
+        reason=reason,
+        actor=actor,
+    )

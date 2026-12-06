@@ -52,26 +52,6 @@ def _next_number(company, kind: str) -> str:
     return f"{_COUNTER_PREFIX[kind]}-{counter.value:05d}"
 
 
-def _restore_treasury_balance(treasury_account, amount: Decimal) -> None:
-    """إعادة مبلغ لرصيد حساب خزينة (عكس صرف سابق)."""
-    from treasury.models import TreasuryAccount
-
-    locked = TreasuryAccount.objects.select_for_update().get(pk=treasury_account.pk)
-    locked.current_balance += Decimal(str(amount))
-    locked.save(update_fields=["current_balance"])
-
-
-def _deduct_treasury_balance(treasury_account, amount: Decimal) -> None:
-    """خصم مبلغ من رصيد حساب خزينة (عكس قبض سابق) — مرفوض إن لم يكفِ."""
-    from treasury.models import TreasuryAccount
-
-    locked = TreasuryAccount.objects.select_for_update().get(pk=treasury_account.pk)
-    if locked.current_balance < Decimal(str(amount)):
-        raise ValueError("رصيد حساب الخزينة الحالي لا يكفي لعكس هذا الاسترداد — سُحب المبلغ المسترد بعد قبضه.")
-    locked.current_balance -= Decimal(str(amount))
-    locked.save(update_fields=["current_balance"])
-
-
 # ---------------------------------------------------------------------------
 # 3) طلبات الشراء الداخلية
 # ---------------------------------------------------------------------------
@@ -610,8 +590,8 @@ def reverse_customer_refund(ref, user=None):
         raise ValueError("لا يمكن عكس استرداد غير مرحّل.")
     if not ref.treasury_transaction_id or not ref.treasury_transaction.journal_entry_id:
         raise ValueError("الاسترداد بلا حركة خزينة/قيد.")
+    # reverse_journal يردّ رصيد الخزينة في المعاملة نفسها.
     reverse_journal(ref.treasury_transaction.journal_entry, created_by=user)
-    _restore_treasury_balance(ref.treasury_account, ref.amount)
     ref.status = ref.Status.REVERSED
     ref.save(update_fields=["status"])
     log_action(
@@ -685,8 +665,8 @@ def reverse_supplier_refund(ref, user=None):
         raise ValueError("لا يمكن عكس استرداد غير مرحّل.")
     if not ref.treasury_transaction_id or not ref.treasury_transaction.journal_entry_id:
         raise ValueError("الاسترداد بلا حركة خزينة/قيد.")
+    # reverse_journal يردّ رصيد الخزينة في المعاملة نفسها.
     reverse_journal(ref.treasury_transaction.journal_entry, created_by=user)
-    _deduct_treasury_balance(ref.treasury_account, ref.amount)
     ref.status = ref.Status.REVERSED
     ref.save(update_fields=["status"])
     log_action(

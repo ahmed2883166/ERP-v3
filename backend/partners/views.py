@@ -1,6 +1,9 @@
 """واجهات الشركاء: العملاء والموردون (الرصيد الافتتاحي يرحّل قيدًا)."""
 
+from decimal import Decimal, InvalidOperation
+
 from rest_framework import status, viewsets
+from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
@@ -13,10 +16,37 @@ from .serializers import (
     SupplierSerializer,
 )
 from .services import (
+    adjust_customer_opening_balance,
+    adjust_supplier_opening_balance,
     create_customer_with_opening,
     create_supplier_with_opening,
     ensure_default_payment_terms,
 )
+
+
+def _opening_balance_change_error(request, partner):
+    """رفض تعديل الرصيد الافتتاحي الصامت من PUT/PATCH.
+
+    يعيد Response بخطأ 400 إن أُرسل opening_balance بقيمة تختلف عن
+    الحالية؛ إرسال القيمة نفسها (كما تفعل شاشة الشركاء عند التعديل)
+    يمرّ دون أثر. التعديل الحقيقي عبر إجراء adjust-opening-balance.
+    """
+    raw = request.data.get("opening_balance") if hasattr(request.data, "get") else None
+    if raw is None:
+        return None
+    try:
+        new_value = Decimal(str(raw))
+    except (InvalidOperation, ValueError, TypeError):
+        return Response({"detail": "قيمة الرصيد الافتتاحي غير صحيحة."}, status=status.HTTP_400_BAD_REQUEST)
+    if new_value != Decimal(str(partner.opening_balance or "0")):
+        return Response(
+            {
+                "detail": "الرصيد الافتتاحي لا يُعدَّل من هنا — استخدم إجراء «تعديل الرصيد الافتتاحي» "
+                "مع سبب، ليُرحَّل قيد فرق ويُحفظ في سجل التدقيق."
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    return None
 
 
 class PaymentTermViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
@@ -51,7 +81,32 @@ class CustomerViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "create": ("partners", "create"),
         "update": ("partners", "edit"),
         "partial_update": ("partners", "edit"),
+        "adjust_opening_balance": ("partners", "edit"),
     }
+
+    def update(self, request, *args, **kwargs):
+        error = _opening_balance_change_error(request, self.get_object())
+        if error is not None:
+            return error
+        return super().update(request, *args, **kwargs)
+
+    @action(detail=True, methods=["post"], url_path="adjust-opening-balance")
+    def adjust_opening_balance(self, request, pk=None):
+        """تعديل الرصيد الافتتاحي بقيد فرق (1100 مقابل 3100) وسبب موثّق.
+
+        الجسم: {"new_opening_balance": 70000, "reason": "..."}.
+        """
+        customer = self.get_object()
+        try:
+            updated = adjust_customer_opening_balance(
+                customer=customer,
+                new_opening_balance=request.data.get("new_opening_balance"),
+                reason=request.data.get("reason") or "",
+                actor=request.user,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(CustomerSerializer(updated).data)
 
     def create(self, request, *args, **kwargs):
         company = self.get_company()
@@ -91,7 +146,32 @@ class SupplierViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "create": ("partners", "create"),
         "update": ("partners", "edit"),
         "partial_update": ("partners", "edit"),
+        "adjust_opening_balance": ("partners", "edit"),
     }
+
+    def update(self, request, *args, **kwargs):
+        error = _opening_balance_change_error(request, self.get_object())
+        if error is not None:
+            return error
+        return super().update(request, *args, **kwargs)
+
+    @action(detail=True, methods=["post"], url_path="adjust-opening-balance")
+    def adjust_opening_balance(self, request, pk=None):
+        """تعديل الرصيد الافتتاحي بقيد فرق (2000 مقابل 3100) وسبب موثّق.
+
+        الجسم: {"new_opening_balance": 70000, "reason": "..."}.
+        """
+        supplier = self.get_object()
+        try:
+            updated = adjust_supplier_opening_balance(
+                supplier=supplier,
+                new_opening_balance=request.data.get("new_opening_balance"),
+                reason=request.data.get("reason") or "",
+                actor=request.user,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(SupplierSerializer(updated).data)
 
     def create(self, request, *args, **kwargs):
         company = self.get_company()

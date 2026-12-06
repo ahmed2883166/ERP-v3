@@ -73,6 +73,39 @@ def effective_journal_lines(company=None):
     return qs
 
 
+def journal_entry_is_effective(entry) -> bool:
+    """قيد فعّال محاسبيًا: غائب (بيانات قديمة بلا رابط) أو مرحّل.
+
+    قيد معكوس ألغاه قيد العكس فلا أثر له — فالتحصيل/الدفعة المرتبطة
+    به لا تُخصم من المستحق ولا من الكشف ولا من الأعمار (اتفاق
+    effective lines نفسه، كما في _cumulative_invoice_difference).
+    """
+    return entry is None or entry.status == JournalEntry.Status.POSTED
+
+
+def treasury_journal_is_effective(txn) -> bool:
+    """حركة خزينة فعّالة محاسبيًا: بلا حركة/بلا قيد، أو قيدها مرحّل."""
+    if txn is None:
+        return True
+    return journal_entry_is_effective(txn.journal_entry)
+
+
+def effective_linked_journal_q(journal_path: str):
+    """Q لمطابقة سجلٍّ قيده المرتبط فعّال: القيد غائب أو مرحّل.
+
+    journal_path مثال: "treasury_transaction__journal_entry" للإيصال،
+    أو "receipt__treasury_transaction__journal_entry" للتخصيص.
+    """
+    from django.db.models import Q
+
+    parent_path = journal_path.rsplit("__", 1)[0]
+    return (
+        Q(**{f"{parent_path}__isnull": True})
+        | Q(**{f"{journal_path}__isnull": True})
+        | Q(**{f"{journal_path}__status": JournalEntry.Status.POSTED})
+    )
+
+
 # دليل الحسابات الافتراضي لكل شركة جديدة: (الكود، الاسم، النوع)
 DEFAULT_CHART = [
     ("1000", "النقدية بالصندوق", ChartOfAccount.Kind.ASSET),
@@ -537,7 +570,11 @@ def reverse_journal(
     في الأرصدة وقيد العكس يلغيه (المحصلة صفر)؛ فالعكس لا يحذف الأثر
     من التاريخ ولا يقلبه سالبًا مضاعفًا. سجل التدقيق محفوظ: القيدان
     ظاهران ومربوطان عبر reversal_of، والعكس الثاني مرفوض لأن الحالة
-    لم تعد POSTED.
+    لم تعد POSTED. وإن كان القيد — أو القيد الأصلي في سلسلة
+    عكسه — قيدَ حركة خزينة (قبض/صرف) ردّ العكس رصيد حساب
+    الخزينة التشغيلي في المعاملة نفسها، وقلبه عند عكس قيد
+    العكس: قبض مطبَّق يُخصم وقبض ملغًى يُعاد، والعكس للصرف،
+    فلا يعود الدليل وحده ويبقى الرصيد.
 
     entry_date: تاريخ قيد العكس؛ الافتراضي تاريخ القيد الأصلي نفسه
     حتى لا يتشوه شهر لاحق، وتُفحص فترة هذا التاريخ الفعلي لا فترة
@@ -582,6 +619,30 @@ def reverse_journal(
     new_entry.save(update_fields=["reversal_of"])
     entry.status = JournalEntry.Status.REVERSED
     entry.save(update_fields=["status"])
+    # عكس قيد حركة خزينة يردّ رصيد حساب الخزينة التشغيلي في نفس
+    # المعاملة. أثر القيد الأصلي مطبَّق حاليًا إن كان عمق القيد في
+    # سلسلة العكس زوجيًا (الأصل نفسه، أو عكسُ عكسٍ...)، وملغًى إن
+    # كان فرديًا؛ فالعكس يقلب الحالة: قبض مطبَّق يُخصم، وقبض ملغًى
+    # يُعاد، والعكس للصرف. بلا هذا يعود الدليل ولا يعود الرصيد
+    # فيظهر فرق في المطابقة، وعكسُ العكس يعيد الدليل وحده.
+    # كل قيد يُعكس مرة واحدة فقط (حالته تصبح REVERSED) فلا تحديث
+    # مكرر من عكسٍ ثانٍ للقيد نفسه.
+    root = entry
+    depth = 0
+    while root.reversal_of_id is not None:
+        root = root.reversal_of
+        depth += 1
+    txn = getattr(root, "treasury_transaction", None)
+    if txn is not None:
+        from treasury.models import TreasuryAccount, TreasuryTransaction
+
+        locked = TreasuryAccount.objects.select_for_update().get(pk=txn.treasury_account_id)
+        applied = depth % 2 == 0
+        if txn.kind == TreasuryTransaction.Kind.RECEIPT:
+            locked.current_balance += -txn.amount if applied else txn.amount
+        else:
+            locked.current_balance += txn.amount if applied else -txn.amount
+        locked.save(update_fields=["current_balance"])
     log_action(
         user=created_by,
         company=entry.company,
@@ -819,21 +880,30 @@ def _stored_trial_balance(company, date_from, date_to):
     return {"rows": rows, "totals": {"debit": total_debit, "credit": total_credit}}
 
 
-def trial_balance(company: Company, date_from=None, date_to=None):
+def trial_balance(company: Company, date_from=None, date_to=None, exclude_closing=False):
     """ميزان المراجعة: مجاميع المدين/الدائن لكل حساب من القيود الفعّالة
     (مرحّلة + معكوسة يلغيها قيد العكس؛ المسودة مستبعدة).
 
     إن كان النطاق شهرًا كاملًا (أو شهورًا كاملة) وكانت الأرصدة
     الشهرية المخزّنة مكتملة لذلك النطاق، تُستخدم هي بدل الحساب الحي؛
     وإلا يُحسب حيًا من السطور كالمعتاد.
+
+    exclude_closing: استبعاد قيود الإقفال (source_type="closing" —
+    وقيد عكس الإقفال يحمل المصدر نفسه فيُستبعد معه)؛ لقائمة الدخل
+    فقط، فالإقفال يصفّر الإيرادات والمصروفات داخل الفترة وإلا ظهرت
+    القائمة صفرًا بعد الإقفال. ميزان المراجعة والميزانية يحتفظان
+    بقيود الإقفال (3200). مع الاستبعاد يُحسب حيًا دائمًا لأن
+    الأرصدة المخزّنة تشمل الإقفال.
     """
     from django.db.models import Sum
 
-    stored = _stored_trial_balance(company, date_from, date_to)
+    stored = None if exclude_closing else _stored_trial_balance(company, date_from, date_to)
     if stored is not None:
         return stored
 
     lines = effective_journal_lines(company)
+    if exclude_closing:
+        lines = lines.exclude(entry__source_type="closing")
     if date_from:
         lines = lines.filter(entry__entry_date__gte=date_from)
     if date_to:

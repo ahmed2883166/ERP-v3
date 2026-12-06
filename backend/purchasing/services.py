@@ -4,7 +4,13 @@ from decimal import Decimal
 
 from django.db import transaction
 
-from accounting.services import get_account, post_journal, reverse_journal
+from accounting.services import (
+    effective_linked_journal_q,
+    get_account,
+    post_journal,
+    reverse_journal,
+    treasury_journal_is_effective,
+)
 from audit.services import log_action
 from core.services import next_number
 from partners.models import Supplier
@@ -880,6 +886,7 @@ def _invoice_carrying_remaining(company, supplier):
     stored = {
         row["invoice_id"]: row["total"] or Decimal("0")
         for row in PaymentAllocation.objects.filter(invoice__supplier_id=supplier.pk, invoice__company=company)
+        .filter(effective_linked_journal_q("payment__treasury_transaction__journal_entry"))
         .values("invoice_id")
         .annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
     }
@@ -891,7 +898,10 @@ def _invoice_carrying_remaining(company, supplier):
     pool = sum(
         (
             (pay.settled_base if pay.settled_base is not None else pay.amount)
-            for pay in SupplierPayment.objects.filter(company=company, supplier=supplier).exclude(pk__in=allocated_ids)
+            for pay in SupplierPayment.objects.filter(company=company, supplier=supplier)
+            .exclude(pk__in=allocated_ids)
+            .select_related("treasury_transaction__journal_entry")
+            if treasury_journal_is_effective(pay.treasury_transaction)
         ),
         Decimal("0"),
     )
@@ -1015,7 +1025,10 @@ def purchase_invoice_payment_map(company, invoices):
                 for p in SupplierPayment.objects.filter(
                     company=company,
                     supplier_id=supplier_id,
-                ).exclude(pk__in=allocated_payment_ids)
+                )
+                .exclude(pk__in=allocated_payment_ids)
+                .select_related("treasury_transaction__journal_entry")
+                if treasury_journal_is_effective(p.treasury_transaction)
             ),
             Decimal("0"),
         )
@@ -1029,6 +1042,7 @@ def purchase_invoice_payment_map(company, invoices):
                 invoice__supplier_id=supplier_id,
                 invoice__company=company,
             )
+            .filter(effective_linked_journal_q("payment__treasury_transaction__journal_entry"))
             .values("invoice_id")
             .annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
         }
@@ -1119,9 +1133,9 @@ def purchase_invoice_remaining_for_allocation(company, invoice) -> Decimal:
     from django.db.models import F
     from django.db.models.functions import Coalesce
 
-    stored = PaymentAllocation.objects.filter(invoice=invoice).aggregate(
-        total=Sum(Coalesce(F("settled_base"), F("amount")))
-    )["total"] or Decimal("0")
+    stored = PaymentAllocation.objects.filter(invoice=invoice).filter(
+        effective_linked_journal_q("payment__treasury_transaction__journal_entry")
+    ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
     return (owed - returns - stored).quantize(CENT)
 
 

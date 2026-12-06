@@ -178,6 +178,110 @@ class FxPartnerStatementTests(TestCase):
         self.assertEqual(gl(self.company, "5710"), Decimal("300"))
 
 
+class FxPartialSettlementCarryingTests(FxPartnerStatementTests):
+    """إعادة تقييم + تسوية جزئية مخصصة: القيمة الدفترية للجزء المسدد
+    بنسبة حصته من إعادة التقييم، وكشف الشريك والمستحق على الشاشة
+    يطابقان الدليل بعد كل عملية لا بعد الأخيرة فقط."""
+
+    def test_customer_revaluation_then_partial_collection_step_by_step(self):
+        """فاتورة 25,000$ × 40 = 1,000,000؛ إعادة تقييم إلى 42
+        (+50,000)؛ تحصيل جزئي مخصص 5,000$ نقدًا 210,000 (أصلي
+        200,000 + حصة إعادة التقييم 10,000) → المتبقي 840,000."""
+        from currency.services import revalue_open_invoices
+        from retail.services import customer_outstanding, sales_invoice_payment_map
+
+        invoice = self._sales_invoice("S-FX-PART", "25000")
+        # 1) بعد الفاتورة.
+        self.assertEqual(gl(self.company, "1100"), Decimal("1000000"))
+        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("1000000.00"))
+        self.assertEqual(self._statement("customer", self.customer, self.today)["closing_balance"], "1000000.00")
+        # 2) بعد إعادة التقييم إلى 42.
+        ExchangeRate.objects.filter(company=self.company, currency=self.usd, rate_date=self.settle_day).update(
+            rate=Decimal("42")
+        )
+        revalue_open_invoices(self.company, self.usd, self.settle_day, user=self.user)
+        self.assertEqual(gl(self.company, "1100"), Decimal("1050000"))
+        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("1050000.00"))
+        self.assertEqual(self._statement("customer", self.customer, self.settle_day)["closing_balance"], "1050000.00")
+        # 3) بعد تحصيل جزئي مخصص: نقد 210,000 = أصلي 200,000 + حصة 10,000.
+        receipt = create_customer_receipt(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            treasury_account=self.cash,
+            amount=Decimal("210000"),
+            receipt_date=self.settle_day,
+            allocations=[{"invoice": invoice.pk, "amount": "210000", "amount_fc": "5000"}],
+            created_by=self.user,
+        )
+        self.assertEqual(receipt.settled_base, Decimal("200000"))
+        self.assertEqual(receipt.settled_carrying, Decimal("210000"))
+        self.assertEqual(gl(self.company, "1100"), Decimal("840000"))
+        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("840000.00"))
+        self.assertEqual(self._statement("customer", self.customer, self.settle_day)["closing_balance"], "840000.00")
+        # خريطة السداد بالأصلي عمدًا (1,000,000 − 200,000): معاينة
+        # إعادة التقييم والفرق المحقق يعتمدان على هذا المعنى؛
+        # القيمة الدفترية 840,000 مكانها المستحق وكشف الشريك.
+        self.assertEqual(
+            sales_invoice_payment_map(self.company, [invoice])[invoice.pk]["remaining_amount"],
+            Decimal("800000.00"),
+        )
+
+    def test_supplier_revaluation_then_partial_payment_step_by_step(self):
+        """مرآة المورّد: فاتورة 25,000$ × 40 = 1,000,000؛ إعادة تقييم
+        +50,000؛ دفعة جزئية مخصصة 5,000$ نقدًا 210,000 → 840,000."""
+        from currency.services import revalue_open_invoices
+        from purchasing.services import purchase_invoice_payment_map, supplier_outstanding
+
+        invoice = PurchaseInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            number="P-FX-PART",
+            invoice_date=self.today,
+            currency=self.usd,
+            exchange_rate=Decimal("40"),
+        )
+        PurchaseInvoiceLine.objects.create(
+            invoice=invoice,
+            product=self.product,
+            quantity=Decimal("1"),
+            unit_cost=Decimal("25000"),
+            tax_rate=Decimal("0"),
+        )
+        post_purchase_invoice(invoice, user=self.user)
+        self.assertEqual(gl(self.company, "2000"), Decimal("-1000000"))
+        self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("1000000.00"))
+        self.assertEqual(self._statement("supplier", self.supplier, self.today)["closing_balance"], "1000000.00")
+        ExchangeRate.objects.filter(company=self.company, currency=self.usd, rate_date=self.settle_day).update(
+            rate=Decimal("42")
+        )
+        revalue_open_invoices(self.company, self.usd, self.settle_day, user=self.user)
+        self.assertEqual(gl(self.company, "2000"), Decimal("-1050000"))
+        self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("1050000.00"))
+        self.assertEqual(self._statement("supplier", self.supplier, self.settle_day)["closing_balance"], "1050000.00")
+        payment = create_supplier_payment(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            treasury_account=self.cash,
+            payment_date=self.settle_day,
+            amount=Decimal("210000"),
+            allocations=[{"invoice": invoice.pk, "amount": "210000", "amount_fc": "5000"}],
+            user=self.user,
+            confirm_negative_treasury=True,
+        )
+        self.assertEqual(payment.settled_base, Decimal("200000"))
+        self.assertEqual(payment.settled_carrying, Decimal("210000"))
+        self.assertEqual(gl(self.company, "2000"), Decimal("-840000"))
+        self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("840000.00"))
+        self.assertEqual(self._statement("supplier", self.supplier, self.settle_day)["closing_balance"], "840000.00")
+        self.assertEqual(
+            purchase_invoice_payment_map(self.company, [invoice])[invoice.pk]["remaining_amount"],
+            Decimal("840000.00"),
+        )
+
+
 class FxSupplierCarryingTests(FxPartnerStatementTests):
     def test_revalued_supplier_remaining_equals_gl_before_and_after_settlement(self):
         """فاتورة 50,000 أُعيد تقييمها إلى 55,000 ثم سُددت نقدًا 56,000:

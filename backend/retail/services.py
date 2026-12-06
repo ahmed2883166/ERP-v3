@@ -10,7 +10,14 @@ from decimal import Decimal
 from django.db import transaction
 from django.utils import timezone
 
-from accounting.services import get_account, get_or_create_account, post_journal, reverse_journal
+from accounting.services import (
+    effective_linked_journal_q,
+    get_account,
+    get_or_create_account,
+    post_journal,
+    reverse_journal,
+    treasury_journal_is_effective,
+)
 from audit.services import log_action
 from core.models import Company
 
@@ -136,41 +143,119 @@ def compute_invoice_totals(invoice: SalesInvoice) -> SalesInvoice:
     return invoice
 
 
-def customer_outstanding(company, customer) -> Decimal:
-    """رصيد العميل المستحق: افتتاحي + فواتير آجلة مرحّلة − تحصيلات − مرتجعات آجلة."""
-    total = customer.opening_balance or Decimal("0")
-    total += sum(
-        (
-            inv.total - (inv.wht_amount or Decimal("0"))
-            for inv in SalesInvoice.objects.filter(
-                company=company,
-                customer=customer,
-                payment_method=SalesInvoice.PaymentMethod.CREDIT,
-                status=SalesInvoice.Status.POSTED,
-            )
-        ),
-        Decimal("0"),
+def _customer_invoice_carrying_remaining(company, customer):
+    """المتبقي بالقيمة الدفترية لكل فاتورة مبيعات آجلة مرحّلة لعميل —
+    مرآة _invoice_carrying_remaining للموردين.
+
+    فاتورة أجنبية أُعيد تقييمها: المستحق الأصلي + الفرق التراكمي
+    بنسبة المتبقي الأصلي — فالفرق المحقق عند التحصيل لا يبقى في
+    المتبقي. {invoice_id: (owed_carrying, remaining_carrying,
+    remaining_original)} + مفتاح "_opening_consumed".
+    مرتجعات نقدية (treasury_account) لا تخفّض الذمة الآجلة — كما في
+    customer_outstanding — فالمربوط هنا الآجل فقط. إيصالات معكوس
+    قيدها مستثناة: أثرها المحاسبي ملغًى فيعود المستحق كما كان.
+    """
+    from currency.services import _cumulative_invoice_difference
+    from django.db.models import F, Sum
+    from django.db.models.functions import Coalesce
+
+    posted = list(
+        SalesInvoice.objects.filter(
+            company=company,
+            customer=customer,
+            payment_method=SalesInvoice.PaymentMethod.CREDIT,
+            status=SalesInvoice.Status.POSTED,
+        ).order_by("invoice_date", "id")
     )
-    total -= sum(
+    returns = {
+        row["sales_invoice_id"]: row["total"] or Decimal("0")
+        for row in SalesReturn.objects.filter(
+            company=company,
+            customer=customer,
+            status=SalesReturn.Status.POSTED,
+            sales_invoice__isnull=False,
+            treasury_account__isnull=True,
+        )
+        .values("sales_invoice_id")
+        .annotate(total=Sum("total"))
+    }
+    stored = {
+        row["invoice_id"]: row["total"] or Decimal("0")
+        for row in ReceiptAllocation.objects.filter(invoice__customer_id=customer.pk, invoice__company=company)
+        .filter(effective_linked_journal_q("receipt__treasury_transaction__journal_entry"))
+        .values("invoice_id")
+        .annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
+    }
+    allocated_ids = set(
+        ReceiptAllocation.objects.filter(
+            receipt__company=company,
+            receipt__customer_id=customer.pk,
+        ).values_list("receipt_id", flat=True)
+    )
+    pool = sum(
         (
             (r.settled_base if r.settled_base is not None else r.amount)
             for r in CustomerReceipt.objects.filter(company=company, customer=customer)
+            .exclude(pk__in=allocated_ids)
+            .select_related("treasury_transaction__journal_entry")
+            if treasury_journal_is_effective(r.treasury_transaction)
         ),
         Decimal("0"),
     )
-    total -= sum(
-        (
-            ret.total
-            for ret in SalesReturn.objects.filter(
-                company=company,
-                customer=customer,
-                status=SalesReturn.Status.POSTED,
-                treasury_account__isnull=True,
-            )
-        ),
-        Decimal("0"),
-    )
-    return total.quantize(CENT)
+    opening = customer.opening_balance or Decimal("0")
+    opening_consumed = min(opening, pool) if opening > 0 and pool > 0 else Decimal("0")
+    pool -= opening_consumed
+    result = {}
+    for inv in posted:
+        owed_orig = (inv.total - (inv.wht_amount or Decimal("0")) - returns.get(inv.pk, Decimal("0"))).quantize(CENT)
+        settled = stored.get(inv.pk, Decimal("0"))
+        if owed_orig > settled and pool > 0:
+            take = min(owed_orig - settled, pool)
+            pool -= take
+            settled += take
+        remaining_orig = max(Decimal("0"), owed_orig - settled)
+        cumulative = Decimal("0")
+        if inv.currency_id and inv.currency_id != company.currency_id:
+            cumulative = _cumulative_invoice_difference("SALES", inv.pk)
+        adjustment = (
+            (cumulative * remaining_orig / owed_orig).quantize(CENT)
+            if owed_orig > 0 and cumulative != 0
+            else Decimal("0")
+        )
+        result[inv.pk] = (
+            (owed_orig + cumulative).quantize(CENT),
+            (remaining_orig + adjustment).quantize(CENT),
+            remaining_orig,
+        )
+    result["_opening_consumed"] = opening_consumed
+    return result
+
+
+def customer_outstanding(company, customer) -> Decimal:
+    """رصيد العميل المستحق بالقيمة الدفترية: افتتاحي + متبقي الفواتير
+    الآجلة المرحّلة (أصلي + إعادة تقييم) − مرتجعات آجلة بلا فاتورة.
+
+    إيصال معكوس قيده مستثنًى — أثره المحاسبي ملغًى فيعود المستحق
+    كما كان؛ فيطابق المستحق رصيد 1100 وكشف العميل وشاشة الشريك.
+    """
+    from django.db.models import Sum
+
+    posted_credit_ids = SalesInvoice.objects.filter(
+        company=company,
+        customer=customer,
+        payment_method=SalesInvoice.PaymentMethod.CREDIT,
+        status=SalesInvoice.Status.POSTED,
+    ).values("pk")
+    unlinked_returns = SalesReturn.objects.filter(
+        company=company,
+        customer=customer,
+        status=SalesReturn.Status.POSTED,
+        treasury_account__isnull=True,
+    ).exclude(sales_invoice_id__in=posted_credit_ids).aggregate(total=Sum("total"))["total"] or Decimal("0")
+    carrying = _customer_invoice_carrying_remaining(company, customer)
+    opening_consumed = carrying.pop("_opening_consumed", Decimal("0"))
+    remaining = sum((rem for _owed, rem, _orig in carrying.values()), Decimal("0"))
+    return ((customer.opening_balance or Decimal("0")) - opening_consumed + remaining - unlinked_returns).quantize(CENT)
 
 
 # ---------------------------------------------------------------------------
@@ -247,19 +332,22 @@ def sales_invoice_payment_map(company, invoices):
             .annotate(total=Sum("amount"))
         }
         # التخصيصات المخزَّنة (سداد فواتير محددة) — تُحسب كما هي،
-        # ولا تدخل في تجمع FIFO.
+        # ولا تدخل في تجمع FIFO. تخصيصات إيصالات معكوسة قيدها
+        # مستثناة: أثرها المحاسبي ملغًى.
         from django.db.models import F
         from django.db.models.functions import Coalesce
 
         stored = {
             row["invoice_id"]: row["total"] or Decimal("0")
             for row in ReceiptAllocation.objects.filter(invoice_id__in=posted_ids)
+            .filter(effective_linked_journal_q("receipt__treasury_transaction__journal_entry"))
             .values("invoice_id")
             .annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
         }
         # مجمع الإيصالات (بلا ربط بفاتورة) — يُخصَّص FIFO.
         # الإيصالات ذات التخصيصات المخزَّنة مستثناة من التجمع (مجموع
         # تخصيصاتها يساوي مبلغها تمامًا)، فلا تُحسب مرتين.
+        # إيصال معكوس قيده مستثنًى من التجمع.
         allocated_receipt_ids = set(
             ReceiptAllocation.objects.filter(
                 receipt__company=company,
@@ -272,11 +360,15 @@ def sales_invoice_payment_map(company, invoices):
                 for r in CustomerReceipt.objects.filter(
                     company=company,
                     customer_id=customer_id,
-                ).exclude(pk__in=allocated_receipt_ids)
+                )
+                .exclude(pk__in=allocated_receipt_ids)
+                .select_related("treasury_transaction__journal_entry")
+                if treasury_journal_is_effective(r.treasury_transaction)
             ),
             Decimal("0"),
         )
         # الرصيد الافتتاحي أولًا (أقدم دين على العميل).
+        cust = None
         if customer_id is not None:
             from partners.models import Customer
 
@@ -300,6 +392,12 @@ def sales_invoice_payment_map(company, invoices):
             if owed > 0 and paid > owed:
                 paid = owed
             allocated[inv.pk] = (owed, paid if owed > 0 else Decimal("0"))
+        # المتبقي هنا بالأصلي (قبل فروق إعادة التقييم) عمدًا: معاينة
+        # إعادة التقييم وحساب الفرق المحقق يعتمدان على هذا المعنى،
+        # وفاتورة أجنبية يُحصَّل متبقيها الأصلي نقدًا ويذهب الفرق
+        # إلى 4710/5710 عند التحصيل. القيمة الدفترية (المطابقة
+        # لرصيد 1100) مكانها customer_outstanding وكشف الشريك، لا
+        # هذه الخريطة — خلاف خريطة الموردين (بالقيمة الدفترية).
         for inv in requested:
             if inv.status == SalesInvoice.Status.REVERSED:
                 result[inv.pk] = {
@@ -1092,21 +1190,32 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     compute_return_totals(sales_return)
 
     # لا يمكن رد كمية أكبر مما بِيع في بند الفاتورة الأصلي.
+    # BUG-037: قفل بنود الفاتورة الأصلية أولًا — مرتجعان متزامنان
+    # يتسلسلان، والثاني يقرأ المرتجع قبل الأول بعد ترحيله فيُرفض
+    # ما يتجاوز المباع؛ بلا قفل كان كلاهما يقرأ «مرتجع سابق = صفر»
+    # فيمرّان معًا ويُرد أكثر مما بِيع.
     from django.db.models import Sum as _Sum
 
-    from .models import SalesReturnLine
+    from .models import SalesInvoiceLine, SalesReturnLine
 
+    invoice_line_ids = sorted({line.invoice_line_id for line in lines if line.invoice_line_id})
+    locked_invoice_lines = {}
+    if invoice_line_ids:
+        locked_invoice_lines = {
+            row.pk: row for row in SalesInvoiceLine.objects.select_for_update().filter(pk__in=invoice_line_ids)
+        }
     for line in lines:
         if line.invoice_line_id:
+            invoice_line = locked_invoice_lines.get(line.invoice_line_id) or line.invoice_line
             returned_so_far = SalesReturnLine.objects.filter(
                 invoice_line=line.invoice_line,
                 sales_return__status=SalesReturn.Status.POSTED,
             ).aggregate(total=_Sum("quantity"))["total"] or Decimal("0")
-            if returned_so_far + line.quantity > line.invoice_line.quantity:
+            if returned_so_far + line.quantity > invoice_line.quantity:
                 raise ValueError(
                     f"كمية المرتجع من {line.product.name} "
                     f"({returned_so_far + line.quantity}) تتجاوز الكمية المباعة "
-                    f"({line.invoice_line.quantity})."
+                    f"({invoice_line.quantity})."
                 )
 
     cogs_total = Decimal("0")
@@ -1465,9 +1574,9 @@ def invoice_remaining_for_allocation(company, invoice) -> Decimal:
     from django.db.models import F
     from django.db.models.functions import Coalesce
 
-    stored = ReceiptAllocation.objects.filter(invoice=invoice).aggregate(
-        total=Sum(Coalesce(F("settled_base"), F("amount")))
-    )["total"] or Decimal("0")
+    stored = ReceiptAllocation.objects.filter(invoice=invoice).filter(
+        effective_linked_journal_q("receipt__treasury_transaction__journal_entry")
+    ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
     return (owed - returns - direct - stored).quantize(CENT)
 
 

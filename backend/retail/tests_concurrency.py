@@ -119,3 +119,126 @@ class PartnerConcurrencyTests(TransactionTestCase):
         results = run_concurrent(pay)
         self.assertEqual(sorted(kind for kind, _ in results), ["err", "ok"], results)
         self.assertEqual(SupplierPayment.objects.filter(supplier=supplier).count(), 1)
+
+
+class SalesReturnConcurrencyTests(TransactionTestCase):
+    """BUG-037: مرتجعا مبيعات متزامنان على بند واحد لا يردّان أكثر مما بِيع."""
+
+    serialized_rollback = True
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.today = datetime.date.today()
+        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
+        self.service = Product.objects.create(
+            company=self.company,
+            name="خدمة",
+            sku="SVC-R",
+            purchase_price=Decimal("0"),
+            sale_price=Decimal("100"),
+            cost_method="FIFO",
+            is_service=True,
+        )
+
+    def _invoice(self, qty="10"):
+        from retail.models import SalesInvoice, SalesInvoiceLine
+        from retail.services import post_sales_invoice
+
+        invoice = SalesInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            number="S-R-1",
+            invoice_date=self.today,
+            payment_method=SalesInvoice.PaymentMethod.CREDIT,
+            status=SalesInvoice.Status.APPROVED,
+        )
+        SalesInvoiceLine.objects.create(
+            invoice=invoice,
+            product=self.service,
+            quantity=Decimal(qty),
+            unit_price=Decimal("100"),
+            tax_rate=Decimal("0"),
+        )
+        return post_sales_invoice(invoice, created_by=self.user)
+
+    def _draft_return(self, invoice, qty, number):
+        from retail.models import SalesReturn, SalesReturnLine
+
+        ret = SalesReturn.objects.create(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            sales_invoice=invoice,
+            number=number,
+            return_date=self.today,
+        )
+        SalesReturnLine.objects.create(
+            sales_return=ret,
+            product=self.service,
+            invoice_line=invoice.lines.get(),
+            quantity=Decimal(qty),
+            unit_price=Decimal("100"),
+            tax_rate=Decimal("0"),
+        )
+        return ret
+
+    def _post_two_concurrently(self, first_pk, second_pk):
+        """ترحيل مرتجعين في خيطين متوازيين — يعيد [("ok"/"err", ...)]."""
+        import threading
+
+        from django.db import connection
+
+        from retail.models import SalesReturn
+        from retail.services import post_sales_return
+
+        results = []
+
+        def worker(pk):
+            try:
+                results.append(("ok", post_sales_return(SalesReturn.objects.get(pk=pk), created_by=self.user).pk))
+            except Exception as exc:  # noqa: BLE001 - نتيجة الاختبار
+                results.append(("err", str(exc)))
+            finally:
+                connection.close()
+
+        threads = [threading.Thread(target=worker, args=(pk,)) for pk in (first_pk, second_pk)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+        return results
+
+    def test_concurrent_returns_exceeding_sold_only_one_succeeds(self):
+        """بِيع 10 — مرتجعان متزامنان 6 + 6: واحد ينجح والآخر يُرفض."""
+        from accounting.services import effective_journal_lines
+        from retail.models import SalesReturn
+
+        invoice = self._invoice("10")
+        first = self._draft_return(invoice, "6", "SR-C-1")
+        second = self._draft_return(invoice, "6", "SR-C-2")
+        results = self._post_two_concurrently(first.pk, second.pk)
+        self.assertEqual(sorted(kind for kind, _ in results), ["err", "ok"], results)
+        self.assertEqual(
+            SalesReturn.objects.filter(customer=self.customer, status=SalesReturn.Status.POSTED).count(),
+            1,
+        )
+        # المردود 6 × 100 فقط: 1100 = 1000 − 600.
+        lines = effective_journal_lines(self.company).filter(account__code="1100")
+        balance = sum((row.debit - row.credit for row in lines), Decimal("0"))
+        self.assertEqual(balance, Decimal("400"))
+
+    def test_sequential_second_return_over_sold_refused(self):
+        from retail.models import SalesReturn
+        from retail.services import post_sales_return
+
+        invoice = self._invoice("10")
+        first = self._draft_return(invoice, "6", "SR-C-1")
+        second = self._draft_return(invoice, "6", "SR-C-2")
+        post_sales_return(first, created_by=self.user)
+        with self.assertRaisesMessage(ValueError, "تتجاوز الكمية المباعة"):
+            post_sales_return(second, created_by=self.user)
+        self.assertEqual(
+            SalesReturn.objects.filter(customer=self.customer, status=SalesReturn.Status.POSTED).count(),
+            1,
+        )

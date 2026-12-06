@@ -103,6 +103,41 @@ class ClosingTests(TestCase):
         tb = self._tb(2024)
         self.assertEqual(tb.get("3200"), Decimal("300"))  # خسارة مدينة 300
 
+    def test_close_reverse_balance_pl_accounts(self):
+        # fixes9 بند 14: إيراد برصيد مدين (تسوية أكبر من الإيراد)
+        # ومصروف برصيد دائن (استرداد أكبر من المصروف) — الإقفال
+        # يقلب الجانب بدل مبلغ سالب يرفضه post_journal.
+        post_journal(
+            company=self.company,
+            entry_date=self.june,
+            description="تسوية إيراد",
+            lines=[
+                {"account": "4000", "debit": Decimal("300")},
+                {"account": "1000", "credit": Decimal("300")},
+            ],
+            confirm_negative_treasury=True,
+        )
+        post_journal(
+            company=self.company,
+            entry_date=self.june,
+            description="استرداد مصروف",
+            lines=[
+                {"account": "1000", "debit": Decimal("500")},
+                {"account": "6000", "credit": Decimal("500")},
+            ],
+        )
+        fy, entry = close_fiscal_year(self.company, self.fy24, user=self.user)
+        self.assertTrue(fy.is_closed)
+        debit = sum((line.debit for line in entry.lines.all()), Decimal("0"))
+        credit = sum((line.credit for line in entry.lines.all()), Decimal("0"))
+        self.assertEqual(debit, credit)
+        self.assertEqual(debit, Decimal("800"))
+        tb = self._tb(2024)
+        self.assertEqual(tb.get("4000", Decimal("0")), Decimal("0"))
+        self.assertEqual(tb.get("6000", Decimal("0")), Decimal("0"))
+        # صافي: إيراد عكسي −300 − مصروف عكسي (−500) = ربح 200 دائن.
+        self.assertEqual(tb.get("3200"), Decimal("-200"))
+
     def test_double_close_refused(self):
         close_fiscal_year(self.company, self.fy24, user=self.user)
         with self.assertRaises(ValueError):

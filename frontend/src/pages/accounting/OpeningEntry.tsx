@@ -10,6 +10,7 @@ import {
   apiGet,
   apiPost,
   companyIdOf,
+  getActiveBranch,
   fmtMoney,
   type Account,
 } from "../../api";
@@ -112,9 +113,13 @@ export function OpeningEntryPage() {
     }
     setSaving(true);
     try {
+      const activeBranch = getActiveBranch();
       const created = await apiPost<JournalCreated>("/accounting/opening-entry/", {
         company: companyId,
         entry_date: entryDate,
+        // الفرع النشط إن كان محددًا؛ «كل الفروع» = افتتاحي على
+        // مستوى الشركة يظهر في ميزان كل الفروع فقط.
+        branch: activeBranch && activeBranch !== "all" ? Number(activeBranch) : null,
         lines,
       });
       setNote(`تم ترحيل القيد الافتتاحي ${created.number}.`);

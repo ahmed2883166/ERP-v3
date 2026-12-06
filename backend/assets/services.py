@@ -1164,6 +1164,69 @@ def _apply_cost_change(asset: Asset, component, delta: Decimal):
     sync_asset_cost(asset)
 
 
+def _historical_unit_value(asset, component, event_date):
+    """(تكلفة الوحدة، مجمعها، قيمتها الدفترية) كما في تاريخ الحدث.
+
+    تُبنى القيمة التاريخية من الأحداث حتى التاريخ فقط، متجاهلة
+    إهلاكًا/تعديلات لاحقة مسجلة فعلًا: التكلفة الحالية تُرجَع
+    بطرح فروق إعادة التقييم اللاحقة للتاريخ، والمجمع يجمع الإهلاك
+    والانخفاضات حتى التاريخ ناقص عكسات الاضمحلال حتى التاريخ.
+    هكذا إعادة تقييم مؤرخة مارس بعد ترحيل إهلاك أبريل/مايو تُحسب
+    على قيمة مارس لا على القيمة الحالية المتأثرة بهما.
+    """
+    cost, salvage = _unit_cost_and_salvage(asset, component)
+    cost = Decimal(str(cost))
+    for adj in asset.adjustments.filter(
+        component=component,
+        kind=AssetAdjustment.Kind.REVALUATION,
+        event_date__gt=event_date,
+    ):
+        delta = _q(adj.amount) if _is_revaluation_up(adj) else -_q(adj.amount)
+        cost -= delta
+    accumulated = (
+        asset.depreciations.filter(component=component, period_date__lte=event_date).aggregate(total=Sum("amount"))[
+            "total"
+        ]
+        or ZERO
+    )
+    accumulated += (
+        asset.adjustments.filter(
+            component=component,
+            kind=AssetAdjustment.Kind.IMPAIRMENT,
+            event_date__lte=event_date,
+        ).aggregate(total=Sum("amount"))["total"]
+        or ZERO
+    )
+    accumulated -= (
+        asset.impairment_reversals.filter(
+            component=component,
+            status=AssetImpairmentReversal.Status.POSTED,
+            event_date__lte=event_date,
+        ).aggregate(total=Sum("reversal_amount"))["total"]
+        or ZERO
+    )
+    accumulated = _q(accumulated)
+    return cost, salvage, accumulated, _q(cost - accumulated)
+
+
+def _check_adjustment_date(asset, component, event_date, label):
+    """رفض ما يكسر التسلسل فعلًا فقط: قبل الاقتناء/بداية إهلاك
+    الوحدة، أو على/بعد استبعادها. ما عدا ذلك يُحسب تاريخيًا."""
+    start = asset.depreciation_start_date
+    if component is not None and component.depreciation_start_date:
+        start = component.depreciation_start_date
+    if event_date < asset.acquisition_date or event_date < start:
+        raise ValueError(f"تاريخ {label} ({event_date}) يسبق اقتناء الأصل/بداية إهلاكه ({start}).")
+    disposal = (
+        asset.disposals.filter(component=component, disposal_date__lte=event_date)
+        .order_by("disposal_date")
+        .values_list("disposal_date", flat=True)
+        .first()
+    )
+    if disposal:
+        raise ValueError(f"لا يمكن تسجيل {label} بتاريخ {event_date} — الوحدة مستبعَدة منذ {disposal}.")
+
+
 @transaction.atomic
 def record_impairment(asset: Asset, amount, event_date, user=None, component=None, notes="") -> AssetAdjustment:
     """انخفاض قيمة (اضمحلال): مدين مصروف الإهلاك / دائن مجمع الإهلاك.
@@ -1181,10 +1244,15 @@ def record_impairment(asset: Asset, amount, event_date, user=None, component=Non
     event_date = _as_date(event_date, "تاريخ الانخفاض")
     if component is not None and component.asset_id != asset.pk:
         raise ValueError("المكوّن لا يتبع هذا الأصل.")
-    cost, _salv = _unit_cost_and_salvage(asset, component)
-    nbv = Decimal(str(cost)) - asset.accumulated_for_unit(component)
-    if amount > nbv:
-        raise ValueError(f"مبلغ الانخفاض ({amount}) يتجاوز القيمة الدفترية ({nbv}).")
+    _check_adjustment_date(asset, component, event_date, "انخفاض القيمة")
+    _cost, _salv, _acc, historical_nbv = _historical_unit_value(asset, component, event_date)
+    cost, _salv2 = _unit_cost_and_salvage(asset, component)
+    current_nbv = Decimal(str(cost)) - asset.accumulated_for_unit(component)
+    # الحد التاريخي هو الأساس، والحالي سقف حتى لا تسلب القيمة
+    # بفعل إهلاك لاحق مسجل أصلًا.
+    cap = min(historical_nbv, current_nbv)
+    if amount > cap:
+        raise ValueError(f"مبلغ الانخفاض ({amount}) يتجاوز القيمة الدفترية في تاريخ الحدث ({historical_nbv}).")
     entry = post_journal(
         company=asset.company,
         entry_date=event_date,
@@ -1241,11 +1309,11 @@ def record_revaluation(
     event_date = _as_date(event_date, "تاريخ إعادة التقييم")
     if component is not None and component.asset_id != asset.pk:
         raise ValueError("المكوّن لا يتبع هذا الأصل.")
-    cost, salvage = _unit_cost_and_salvage(asset, component)
-    current_nbv = Decimal(str(cost)) - asset.accumulated_for_unit(component)
-    delta = new_book_value - current_nbv
+    _check_adjustment_date(asset, component, event_date, "إعادة التقييم")
+    cost, salvage, _acc, historical_nbv = _historical_unit_value(asset, component, event_date)
+    delta = new_book_value - historical_nbv
     if delta == 0:
-        raise ValueError("القيمة الجديدة تساوي القيمة الدفترية الحالية.")
+        raise ValueError("القيمة الجديدة تساوي القيمة الدفترية في تاريخ الحدث.")
     surplus_account = get_or_create_account(asset.company, ACCT_REVALUATION_SURPLUS)
     if delta > 0:
         lines = [
@@ -1255,7 +1323,7 @@ def record_revaluation(
     else:
         decrease = -delta
         # رصيد الاحتياطي = صافي زيادات إعادة التقييم السابقة للوحدة.
-        surplus = _revaluation_surplus(asset, component)
+        surplus = _revaluation_surplus(asset, component, as_of=event_date)
         from_surplus = min(decrease, max(surplus, ZERO))
         from_expense = decrease - from_surplus
         lines = []
@@ -1301,10 +1369,13 @@ def record_revaluation(
     return adjustment
 
 
-def _revaluation_surplus(asset: Asset, component) -> Decimal:
+def _revaluation_surplus(asset: Asset, component, as_of=None) -> Decimal:
     """رصيد احتياطي إعادة التقييم للوحدة = صافي زياداتها ناقص نقصانها
-    (لا يقل عن صفر — الاحتياطي لا يسلب)."""
+    (لا يقل عن صفر — الاحتياطي لا يسلب). as_of يقصره على ما حتى
+    تاريخ الحدث عند إعادة تقييم مؤرخة في الماضي."""
     rows = AssetAdjustment.objects.filter(asset=asset, component=component, kind=AssetAdjustment.Kind.REVALUATION)
+    if as_of is not None:
+        rows = rows.filter(event_date__lte=as_of)
     total = ZERO
     for row in rows:
         # الزيادة تُسجَّل بمبلغ موجب والفرق موجب؛ النقص يُحسب من الفرق.

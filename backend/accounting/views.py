@@ -189,8 +189,17 @@ class OpeningEntryView(APIView):
                     "credit": raw.get("credit") or "0",
                 }
             )
+        branch = None
+        raw_branch = request.data.get("branch")
+        if raw_branch not in (None, "", "all"):
+            try:
+                branch = company.branches.filter(pk=int(raw_branch)).first()
+            except (TypeError, ValueError):
+                branch = None
+            if branch is None:
+                return Response({"detail": "الفرع غير موجود في هذه الشركة."}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            entry = post_opening_entry(company, lines, entry_date, user=request.user)
+            entry = post_opening_entry(company, lines, entry_date, user=request.user, branch=branch)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(JournalEntrySerializer(entry).data, status=status.HTTP_201_CREATED)

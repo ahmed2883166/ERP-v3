@@ -151,8 +151,10 @@ class CashFlowView(_ReportView):
         if err:
             return err
         if compare_year is not None:
-            return Response(services.cash_flow_comparison(company, date_from, date_to, compare_year))
-        return Response(services.cash_flow(company, date_from, date_to))
+            return Response(
+                services.cash_flow_comparison(company, date_from, date_to, compare_year, branch=self._branch(request))
+            )
+        return Response(services.cash_flow(company, date_from, date_to, branch=self._branch(request)))
 
 
 class RatiosView(_ReportView):
@@ -194,7 +196,7 @@ class ApAgingView(_ReportView):
         as_of = _parse_date(request.query_params.get("as_of"), datetime.date.today())
         if as_of is None:
             return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(services.ap_aging(company, as_of))
+        return Response(services.ap_aging(company, as_of, branch=self._branch(request)))
 
 
 class SalesByProductView(_ReportView):
@@ -312,7 +314,7 @@ class GeneralLedgerView(_ReportView):
         account = ChartOfAccount.objects.filter(company=company, code=code).first()
         if account is None:
             return Response({"detail": "الحساب غير موجود."}, status=status.HTTP_404_NOT_FOUND)
-        return Response(services.general_ledger(company, account, date_from, date_to))
+        return Response(services.general_ledger(company, account, date_from, date_to, branch=self._branch(request)))
 
 
 class PartnerStatementView(_ReportView):
@@ -340,7 +342,9 @@ class PartnerStatementView(_ReportView):
         partner = model.objects.filter(company=company, pk=partner_id).first()
         if partner is None:
             return Response({"detail": "الشريك غير موجود."}, status=status.HTTP_404_NOT_FOUND)
-        return Response(services.partner_statement(company, partner_type, partner, date_from, date_to))
+        return Response(
+            services.partner_statement(company, partner_type, partner, date_from, date_to, branch=self._branch(request))
+        )
 
 
 class AnalyticalExpensesView(_ReportView):

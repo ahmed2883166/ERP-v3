@@ -908,6 +908,59 @@ class InsuranceClaimTests(MedicalBase):
         self.assertEqual(resp.data["approved_amount"], "385.00")
         self._collect(posted["id"], "INSURANCE", "385")
 
+    def test_resubmission_approval_below_collected_refused(self):
+        # fixes9 بند 10: مطالبة 385 اعتُمد منها 200 وحُصِّلت، ثم
+        # اعتراض وإعادة تقديم واعتماد 100 فقط — القرار يُرفض صراحة
+        # حتى تُرد الزيادة، وذمة التأمين 1120 لا تصبح سالبة أبدًا.
+        from accounting.services import effective_journal_lines
+        from medical.models import InsuranceClaim
+        from medical.services import insurance_outstanding
+        from medical.models import VisitInvoice
+
+        _, posted, _ = self._full_visit()
+        claim = self._submit(posted["id"])
+        self.client.post(
+            f"/api/medical/insurance-claims/{claim['id']}/decide/",
+            {"decision": "PARTIALLY_APPROVED", "approved_amount": "200"},
+            format="json",
+        )
+        payment = self._collect(posted["id"], "INSURANCE", "200")
+        self.client.post(f"/api/medical/insurance-claims/{claim['id']}/dispute/", {}, format="json")
+        resp = self.client.post(f"/api/medical/insurance-claims/{claim['id']}/resubmit/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+
+        resp = self.client.post(
+            f"/api/medical/insurance-claims/{claim['id']}/decide/",
+            {"decision": "PARTIALLY_APPROVED", "approved_amount": "100"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("200", str(resp.data))
+        self.assertIn("100", str(resp.data))
+        claim_obj = InsuranceClaim.objects.get(pk=claim["id"])
+        self.assertEqual(claim_obj.status, InsuranceClaim.Status.SUBMITTED)
+        self.assertIsNone(claim_obj.approved_amount)
+        # 1120 = 185 (385 − تحصيل 200) — موجب، لا سالب.
+        lines = effective_journal_lines(self.company).filter(account__code="1120")
+        balance_1120 = sum((line.debit - line.credit for line in lines), Decimal("0"))
+        self.assertEqual(balance_1120, Decimal("185"))
+
+        # بعد عكس التحصيل (رد الزيادة) يُسجَّل القرار ويطابق الدليل:
+        # اعتماد 100 → مرفوض 285 على المريض، و1120 = 100 مستحق.
+        resp = self.client.post(f"/api/medical/visit-payments/{payment['id']}/reverse/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        resp = self.client.post(
+            f"/api/medical/insurance-claims/{claim['id']}/decide/",
+            {"decision": "PARTIALLY_APPROVED", "approved_amount": "100"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        lines = effective_journal_lines(self.company).filter(account__code="1120")
+        balance_1120 = sum((line.debit - line.credit for line in lines), Decimal("0"))
+        self.assertEqual(balance_1120, Decimal("100"))
+        invoice = VisitInvoice.objects.get(pk=posted["id"])
+        self.assertEqual(insurance_outstanding(invoice), Decimal("100"))
+
 
 class PermissionTests(MedicalBase):
     def test_viewer_cannot_post_invoice(self):

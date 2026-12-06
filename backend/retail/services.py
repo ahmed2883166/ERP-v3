@@ -22,12 +22,17 @@ from audit.services import log_action
 from core.models import Company
 
 from .costing import (
+    allocate_breakdown,
     apply_nrv_write_down,
     consume_stock,
+    consume_stock_detail,
+    consume_stock_layers,
     current_unit_cost,
     receive_stock,
     restore_nrv_write_down,
     restore_stock,
+    restore_stock_layers,
+    subtract_breakdowns,
     transfer_stock,
 )
 from .models import (
@@ -46,6 +51,7 @@ from .models import (
     SalesPayment,
     SalesQuotation,
     SalesReturn,
+    SalesReturnLine,
     Stock,
     StockAdjustment,
     StockCountLine,
@@ -768,7 +774,7 @@ def post_sales_invoice(
                         f"عدد السيريالات للمنتج {line.product.name} "
                         f"({len(serial_rows)}) لا يساوي الكمية ({qty_to_consume})."
                     )
-            cogs = consume_stock(
+            cogs, breakdown = consume_stock_detail(
                 company=invoice.company,
                 branch=invoice.branch,
                 product=line.product,
@@ -780,6 +786,7 @@ def post_sales_invoice(
                 warehouse=warehouse,
                 location=location,
             )
+            line.layer_breakdown = breakdown
             line_consumed_cogs = cogs
             if tracking == Product.TrackingMode.BATCH:
                 consume_batch(line.batch, qty_to_consume)
@@ -790,7 +797,7 @@ def post_sales_invoice(
         line.cogs_amount = line_cogs
         line.delivered_quantity = line_delivered_qty
         line.delivered_cogs = line_delivered_cogs
-        line.save(update_fields=["unit_cost", "cogs_amount", "delivered_quantity", "delivered_cogs"])
+        line.save(update_fields=["unit_cost", "cogs_amount", "delivered_quantity", "delivered_cogs", "layer_breakdown"])
         cogs_total += line_cogs
         consumed_cogs_total += line_consumed_cogs
         delivered_cogs_total += line_delivered_cogs
@@ -1039,18 +1046,37 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInv
         restore_warehouse = _movement_warehouse(
             invoice.company, line.product, "sales_invoice", invoice.number, kind=StockMovement.Kind.SALE
         )
-        restore_stock(
-            company=invoice.company,
-            branch=invoice.branch,
-            product=line.product,
-            quantity=restore_qty,
-            unit_cost=unit_cost,
-            kind=StockMovement.Kind.SALES_RETURN,
-            source_type="sales_invoice_reverse",
-            source_id=invoice.number,
-            created_by=created_by,
-            warehouse=restore_warehouse,
-        )
+        if line.layer_breakdown:
+            returned_allocations = []
+            for rl in SalesReturnLine.objects.filter(invoice_line=line, sales_return__status=SalesReturn.Status.POSTED):
+                returned_allocations.extend(rl.layer_breakdown or [])
+            remaining_breakdown = subtract_breakdowns(line.layer_breakdown, returned_allocations)
+            # المتبقي بعد مرتجعات مرحّلة قد يقل عن restore_qty إن
+            # رُدّ جزء؛ نعيد الشرائح المتبقية بعينها فقط.
+            if remaining_breakdown:
+                restore_stock_layers(
+                    company=invoice.company,
+                    branch=invoice.branch,
+                    product=line.product,
+                    breakdown=remaining_breakdown,
+                    kind=StockMovement.Kind.SALES_RETURN,
+                    source_type="sales_invoice_reverse",
+                    source_id=invoice.number,
+                    created_by=created_by,
+                )
+        else:
+            restore_stock(
+                company=invoice.company,
+                branch=invoice.branch,
+                product=line.product,
+                quantity=restore_qty,
+                unit_cost=unit_cost,
+                kind=StockMovement.Kind.SALES_RETURN,
+                source_type="sales_invoice_reverse",
+                source_id=invoice.number,
+                created_by=created_by,
+                warehouse=restore_warehouse,
+            )
         tracking = line.product.tracking_mode
         if tracking == Product.TrackingMode.BATCH and line.batch_id:
             batch = ProductBatch.objects.select_for_update().get(pk=line.batch_id)
@@ -1270,18 +1296,46 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                 line.invoice_line.invoice.number,
                 kind=StockMovement.Kind.SALE,
             )
-        restore_stock(
-            company=sales_return.company,
-            branch=sales_return.branch,
-            product=line.product,
-            quantity=line.quantity,
-            unit_cost=line.unit_cost,
-            kind=StockMovement.Kind.SALES_RETURN,
-            source_type="sales_return",
-            source_id=sales_return.number,
-            created_by=created_by,
-            warehouse=restore_warehouse,
-        )
+        # مرتجع جزئي: تخصيص دقيق من شرائح طبقات البيع الأصلية
+        # (بعد طرح مرتجعات مرحّلة سابقة) وإعادتها بعينها.
+        exact_cogs = None
+        if line.invoice_line_id and line.invoice_line.layer_breakdown:
+            prior = []
+            for rl in SalesReturnLine.objects.filter(
+                invoice_line=line.invoice_line, sales_return__status=SalesReturn.Status.POSTED
+            ).exclude(pk=line.pk):
+                prior.extend(rl.layer_breakdown or [])
+            available = subtract_breakdowns(line.invoice_line.layer_breakdown, prior)
+            available_qty = sum((Decimal(str(c["quantity"])) for c in available), Decimal("0"))
+            if available_qty >= line.quantity:
+                taken, _remaining = allocate_breakdown(available, line.quantity)
+                line.layer_breakdown = taken
+                exact_cogs = sum(
+                    (Decimal(str(c["quantity"])) * Decimal(str(c["unit_cost"])) for c in taken), Decimal("0")
+                ).quantize(CENT)
+                restore_stock_layers(
+                    company=sales_return.company,
+                    branch=sales_return.branch,
+                    product=line.product,
+                    breakdown=taken,
+                    kind=StockMovement.Kind.SALES_RETURN,
+                    source_type="sales_return",
+                    source_id=sales_return.number,
+                    created_by=created_by,
+                )
+        if exact_cogs is None:
+            restore_stock(
+                company=sales_return.company,
+                branch=sales_return.branch,
+                product=line.product,
+                quantity=line.quantity,
+                unit_cost=line.unit_cost,
+                kind=StockMovement.Kind.SALES_RETURN,
+                source_type="sales_return",
+                source_id=sales_return.number,
+                created_by=created_by,
+                warehouse=restore_warehouse,
+            )
         # إعادة التشغيلة/السيريال — التشغيلة الافتراضية من بند الفاتورة
         # الأصلي، والسيريال إلزامي لمنتج متتبع بالسيريال.
         from .tracking import return_serials
@@ -1305,8 +1359,12 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
             return_serials(
                 company=sales_return.company, branch=sales_return.branch, product=line.product, serial_numbers=numbers
             )
-        line.cogs_amount = (line.quantity * line.unit_cost).quantize(CENT)
-        line.save(update_fields=["unit_cost", "cogs_amount"])
+        if exact_cogs is not None:
+            line.cogs_amount = exact_cogs
+            line.unit_cost = (exact_cogs / line.quantity).quantize(Decimal("0.0001")) if line.quantity else Decimal("0")
+        else:
+            line.cogs_amount = (line.quantity * line.unit_cost).quantize(CENT)
+        line.save(update_fields=["unit_cost", "cogs_amount", "layer_breakdown"])
         cogs_total += line.cogs_amount
 
     company = sales_return.company
@@ -1398,17 +1456,29 @@ def reverse_sales_return(sales_return: SalesReturn, *, created_by=None) -> Sales
             sales_return.number,
             kind=StockMovement.Kind.SALES_RETURN,
         )
-        consume_stock(
-            company=sales_return.company,
-            branch=sales_return.branch,
-            product=line.product,
-            quantity=line.quantity,
-            kind=StockMovement.Kind.SALES_RETURN,
-            source_type="sales_return_reverse",
-            source_id=sales_return.number,
-            created_by=created_by,
-            warehouse=return_warehouse,
-        )
+        if line.layer_breakdown:
+            consume_stock_layers(
+                company=sales_return.company,
+                branch=sales_return.branch,
+                product=line.product,
+                breakdown=line.layer_breakdown,
+                kind=StockMovement.Kind.SALES_RETURN,
+                source_type="sales_return_reverse",
+                source_id=sales_return.number,
+                created_by=created_by,
+            )
+        else:
+            consume_stock(
+                company=sales_return.company,
+                branch=sales_return.branch,
+                product=line.product,
+                quantity=line.quantity,
+                kind=StockMovement.Kind.SALES_RETURN,
+                source_type="sales_return_reverse",
+                source_id=sales_return.number,
+                created_by=created_by,
+                warehouse=return_warehouse,
+            )
         # عكس التتبع: خصم التشغيلة مجددًا، والسيريالات إلى مباعة.
         from .tracking import consume_batch, sell_serials, validate_serials_for_sale
 
@@ -1696,11 +1766,15 @@ def create_customer_receipt(
     amount = Decimal(str(amount))
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
+    if branch is not None and treasury_account.branch_id is not None and branch.pk != treasury_account.branch_id:
+        raise ValueError("فرع الإيصال لا يطابق فرع حساب الخزينة — اختر خزينة من نفس الفرع.")
     # RISK-011: قفل صف العميل — تحصيلان متزامنان يتسلسلان والثاني
     # يرى المستحق بعد الأول فيُرفض ما يتجاوز المتبقي.
     from partners.models import Customer as _Customer
 
     customer = _Customer.objects.select_for_update().get(pk=customer.pk)
+    if customer.company_id != company.pk:
+        raise ValueError("العميل لا يتبع هذه الشركة — لا يمكن تسجيل تحصيل له عليها.")
     receipt_date = receipt_date or datetime.date.today()
     checked_allocations = _validate_allocations(company, customer, allocations, amount, receipt_date=receipt_date)
     settled_total = sum(
@@ -2189,7 +2263,7 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
                 raise ValueError(
                     f"عدد السيريالات للمنتج {line.product.name} ({len(serial_rows)}) لا يساوي الكمية ({line.quantity})."
                 )
-        cogs = consume_stock(
+        cogs, breakdown = consume_stock_detail(
             company=note.company,
             branch=note.branch,
             product=line.product,
@@ -2201,8 +2275,9 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
             warehouse=warehouse,
             location=location,
         )
+        line.layer_breakdown = breakdown
         line.unit_cost = (cogs / line.quantity).quantize(Decimal("0.0001")) if line.quantity else Decimal("0")
-        line.save(update_fields=["unit_cost"])
+        line.save(update_fields=["unit_cost", "layer_breakdown"])
         if tracking == Product.TrackingMode.BATCH:
             consume_batch(line.batch, line.quantity)
         elif tracking == Product.TrackingMode.SERIAL:
@@ -2268,18 +2343,30 @@ def cancel_delivery_note(note: DeliveryNote, *, created_by=None) -> DeliveryNote
         delivery_warehouse = _movement_warehouse(
             note.company, line.product, "delivery_note", note.number, kind=StockMovement.Kind.DELIVERY
         )
-        restore_stock(
-            company=note.company,
-            branch=note.branch,
-            product=line.product,
-            quantity=line.quantity,
-            unit_cost=line.unit_cost,
-            kind=StockMovement.Kind.DELIVERY,
-            source_type="delivery_note_cancel",
-            source_id=note.number,
-            created_by=created_by,
-            warehouse=delivery_warehouse,
-        )
+        if line.layer_breakdown:
+            restore_stock_layers(
+                company=note.company,
+                branch=note.branch,
+                product=line.product,
+                breakdown=line.layer_breakdown,
+                kind=StockMovement.Kind.DELIVERY,
+                source_type="delivery_note_cancel",
+                source_id=note.number,
+                created_by=created_by,
+            )
+        else:
+            restore_stock(
+                company=note.company,
+                branch=note.branch,
+                product=line.product,
+                quantity=line.quantity,
+                unit_cost=line.unit_cost,
+                kind=StockMovement.Kind.DELIVERY,
+                source_type="delivery_note_cancel",
+                source_id=note.number,
+                created_by=created_by,
+                warehouse=delivery_warehouse,
+            )
         tracking = line.product.tracking_mode
         if tracking == Product.TrackingMode.BATCH and line.batch_id:
             batch = ProductBatch.objects.select_for_update().get(pk=line.batch_id)

@@ -390,7 +390,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     }
 
 
-def ap_aging(company, as_of_date) -> dict:
+def ap_aging(company, as_of_date, branch=None) -> dict:
     """أعمار الذمم الدائنة — مرآة أعمار الذمم المدينة لجانب الموردين.
 
     مدفوعات المورّد تُخصَّص على أقدم الفواتير أولًا (FIFO) بعد استهلاك
@@ -402,6 +402,7 @@ def ap_aging(company, as_of_date) -> dict:
             company=company,
             status=PurchaseInvoice.Status.POSTED,
             invoice_date__lte=as_of_date,
+            **({"branch": branch} if branch is not None else {}),
         )
         .select_related("supplier")
         .order_by("invoice_date", "id")
@@ -411,13 +412,16 @@ def ap_aging(company, as_of_date) -> dict:
     from purchasing.services import _invoice_carrying_remaining
 
     partner_ids = {inv.supplier_id for inv in invoices}
-    partner_ids |= set(Supplier.objects.filter(company=company, opening_balance__gt=0).values_list("pk", flat=True))
+    if branch is None:
+        partner_ids |= set(Supplier.objects.filter(company=company, opening_balance__gt=0).values_list("pk", flat=True))
     balances = {}
     opening_remaining = {}
     for sup in Supplier.objects.filter(company=company, pk__in=partner_ids):
-        carrying = _invoice_carrying_remaining(company, sup, as_of_date=as_of_date)
+        carrying = _invoice_carrying_remaining(company, sup, as_of_date=as_of_date, branch=branch)
         opening_consumed = carrying.pop("_opening_consumed", Decimal("0"))
-        opening_remaining[sup.pk] = (sup.opening_balance or Decimal("0")) - opening_consumed
+        opening_remaining[sup.pk] = (
+            (sup.opening_balance or Decimal("0")) - opening_consumed if branch is None else Decimal("0")
+        )
         for inv_id, (_owed, remaining_carrying, _orig) in carrying.items():
             balances[inv_id] = remaining_carrying
     for inv in invoices:
@@ -449,6 +453,7 @@ def ap_aging(company, as_of_date) -> dict:
         status=PurchaseReturn.Status.POSTED,
         return_date__lte=as_of_date,
         purchase_invoice__isnull=True,
+        **({"branch": branch} if branch is not None else {}),
     ).order_by("return_date", "id")
     for ret in returns:
         _allocate(ret.supplier_id, ret.total)
@@ -732,9 +737,10 @@ def dashboard_summary(company, branch=None) -> dict:
     branch: فرع واحد فقط — كل الأرقام المُصفّاة بفرع (ميزان، قائمة
     دخل، أعمار، مبيعات، مخزون، خزينة، فواتير زيارات، مواعيد عبر
     فرع الطبيب) تتفق على الفرع نفسه؛ None تعني كل الفروع.
-    استثناءان موثّقان: عدد المنتجات/العملاء على مستوى الشركة
-    (لا فرع لهما في النموذج)، ومستخلصات المقاولات على مستوى
-    الشركة (ProgressBilling بلا فرع).
+    استثناء موثّق: عدد المنتجات/العملاء على مستوى الشركة (لا فرع
+    لهما في النموذج). مستخلصات المقاولات تتبع فرع مشروعها
+    (Project.branch)؛ مشروع بلا فرع يظهر في «كل الفروع» فقط —
+    نفس سياسة القيود بلا فرع (افتتاحي عام/قيود قديمة).
     """
     import calendar
 
@@ -802,8 +808,13 @@ def dashboard_summary(company, branch=None) -> dict:
             }
         )
 
+    # إجمالي الخزينة = الحسابات النشطة فقط؛ حساب معطَّل برصيد قديم
+    # لا يضخّم مؤشر اللوحة.
     treasury_total = sum(
-        (Decimal(a.current_balance) for a in TreasuryAccount.objects.filter(company=company, **bfilter)),
+        (
+            Decimal(a.current_balance)
+            for a in TreasuryAccount.objects.filter(company=company, is_active=True, **bfilter)
+        ),
         Decimal("0"),
     )
 
@@ -826,7 +837,12 @@ def dashboard_summary(company, branch=None) -> dict:
     contracting_month = None
     if "contracting" in active:
         billings = list(
-            ProgressBilling.objects.filter(company=company, billing_date__gte=month_start, billing_date__lte=today)
+            ProgressBilling.objects.filter(
+                company=company,
+                billing_date__gte=month_start,
+                billing_date__lte=today,
+                **({"project__branch": branch} if branch is not None else {}),
+            )
         )
         month_total = sum(
             (Decimal(b.amount) for b in billings if b.status in ("SUBMITTED", "APPROVED", "PAID")),
@@ -849,7 +865,11 @@ def dashboard_summary(company, branch=None) -> dict:
         "counts": {
             "products": Product.objects.filter(company=company).count(),
             "customers": Customer.objects.filter(company=company).count(),
-            "invoices": SalesInvoice.objects.filter(company=company, **bfilter).count(),
+            # عدّاد الفواتير = المرحّلة فقط؛ المسودة والمعكوسة ليست
+            # فواتير فعلية فلا تدخل المؤشر.
+            "invoices": SalesInvoice.objects.filter(
+                company=company, status=SalesInvoice.Status.POSTED, **bfilter
+            ).count(),
         },
         "treasury_total": _money(treasury_total),
         "trial_balance_totals": {
@@ -921,10 +941,10 @@ def _cmp(current, prior):
     }
 
 
-def _balance_map(company, date_from=None, date_to=None):
+def _balance_map(company, date_from=None, date_to=None, branch=None):
     """رصيد موقَّع لكل حساب (موجب دائمًا في اتجاه طبيعة الحساب):
     الأصول/المصروفات = مدين − دائن، الخصوم/حقوق الملكية/الإيرادات = دائن − مدين."""
-    rows = trial_balance(company, date_from=date_from, date_to=date_to)["rows"]
+    rows = trial_balance(company, date_from=date_from, date_to=date_to, branch=branch)["rows"]
     out = {}
     for row in rows:
         signed = Decimal(row["balance"])
@@ -1055,13 +1075,14 @@ def _cash_codes(company):
     return CASH_CODES | set(linked)
 
 
-def _cash_balance(company, as_of_date):
+def _cash_balance(company, as_of_date, branch=None):
     """رصيد النقدية التراكمي حتى تاريخ — من القيود المرحّلة، شاملًا
-    حسابات الخزينة المخصصة."""
-    return _sum_codes(_balance_map(company, date_to=as_of_date), _cash_codes(company))
+    حسابات الخزينة المخصصة. branch يقصره على قيود الفرع (نفس نطاق
+    ميزان مراجعة الفرع)؛ None = كل الفروع شاملًا بلا فرع."""
+    return _sum_codes(_balance_map(company, date_to=as_of_date, branch=branch), _cash_codes(company))
 
 
-def cash_flow(company, date_from, date_to):
+def cash_flow(company, date_from, date_to, branch=None):
     """قائمة التدفقات النقدية — الطريقة المباشرة من القيود الفعّالة:
     كل سطر على حساب نقدي (1000/1010/1020 + المربوطة بخزينة) يُوزَّع
     على أقسام التدفقات بنسبة مبالغ الحسابات المقابلة في القيد نفسه:
@@ -1071,7 +1092,10 @@ def cash_flow(company, date_from, date_to):
     قيد مختلط (نقدية مقابل أصل ثابت + إيراد مثلًا) يُقسَّم بين القسمين
     بنسبة المقابلات لا يُصنَّف كتدفق واحد. قيد تحويل بين حسابي نقدية
     بلا مقابل آخر يُستبعد (لا تدفق صافي).
-    التحقق: رصيد أول الفترة + صافي التدفق = رصيد آخر الفترة دائمًا."""
+    التحقق: رصيد أول الفترة + صافي التدفق = رصيد آخر الفترة دائمًا.
+    branch: قصر التدفقات وأرصدة أول/آخر الفترة على قيود الفرع
+    (نفس نطاق ميزان مراجعة الفرع)؛ القيود بلا فرع تظهر في
+    «كل الفروع» (None) فقط."""
     cash_codes = _cash_codes(company)
     cash_lines = JournalLine.objects.filter(
         entry__company=company,
@@ -1079,6 +1103,7 @@ def cash_flow(company, date_from, date_to):
         entry__entry_date__gte=date_from,
         entry__entry_date__lte=date_to,
         account__code__in=cash_codes,
+        **({"entry__branch": branch} if branch is not None else {}),
     ).select_related("entry")
     by_entry = defaultdict(list)
     for line in cash_lines:
@@ -1135,10 +1160,11 @@ def cash_flow(company, date_from, date_to):
             "outflows": _money(vals["outflows"]),
             "net": _money(net),
         }
-    opening = _cash_balance(company, date_from - datetime.timedelta(days=1))
-    closing = _cash_balance(company, date_to)
+    opening = _cash_balance(company, date_from - datetime.timedelta(days=1), branch=branch)
+    closing = _cash_balance(company, date_to, branch=branch)
     return {
         "company": company.id,
+        "branch_id": branch.pk if branch else None,
         "date_from": str(date_from),
         "date_to": str(date_to),
         "method": "المباشرة — من القيود المرحّلة على حسابات النقدية (1000، 1010)",
@@ -1152,12 +1178,12 @@ def cash_flow(company, date_from, date_to):
     }
 
 
-def cash_flow_comparison(company, date_from, date_to, compare_year):
-    """التدفقات النقدية مع سنة المقارنة."""
+def cash_flow_comparison(company, date_from, date_to, compare_year, branch=None):
+    """التدفقات النقدية مع سنة المقارنة — بنطاق الفرع نفسه للسنتين."""
     prior_from = _replace_year(date_from, compare_year)
     prior_to = _replace_year(date_to, compare_year)
-    current = cash_flow(company, date_from, date_to)
-    prior = cash_flow(company, prior_from, prior_to)
+    current = cash_flow(company, date_from, date_to, branch=branch)
+    prior = cash_flow(company, prior_from, prior_to, branch=branch)
     keys = ("operating", "investing", "financing")
     comparison = {key: _cmp(current[key]["net"], prior[key]["net"]) for key in keys}
     comparison["net_cash_flow"] = _cmp(current["net_cash_flow"], prior["net_cash_flow"])
@@ -1809,15 +1835,20 @@ def _signed_balance(kind, debit, credit):
     return net.quantize(CENT)
 
 
-def general_ledger(company, account, date_from, date_to) -> dict:
+def general_ledger(company, account, date_from, date_to, branch=None) -> dict:
     """دفتر الأستاذ العام لحساب واحد: رصيد افتتاحي + حركات مرتبة زمنيًا
     مع رصيد متحرك بعد كل سطر + مجاميع + رصيد ختامي.
 
     القاعدة: القيود الفعّالة فقط (مرحّلة + معكوسة يلغيها قيد العكس،
     عبر effective_journal_lines)؛ المسودة مستبعدة. الرصيد في الاتجاه
     الطبيعي للحساب، والختامي = الافتتاحي + صافي الفترة.
+    branch: قصر الافتتاحي والحركات على قيود الفرع نفسه فيطابق
+    الختامي رصيد الحساب في ميزان مراجعة الفرع؛ بلا فرع (None)
+    كل القيود شاملًا بلا فرع.
     """
     base = effective_journal_lines(company).filter(account=account)
+    if branch is not None:
+        base = base.filter(entry__branch=branch)
     opening = sum(
         (
             _signed_balance(account.kind, line.debit, line.credit)
@@ -1852,6 +1883,7 @@ def general_ledger(company, account, date_from, date_to) -> dict:
         )
     return {
         "company": company.id,
+        "branch_id": branch.pk if branch else None,
         "account": account.code,
         "account_name": account.name_ar,
         "kind": account.kind,
@@ -1864,7 +1896,7 @@ def general_ledger(company, account, date_from, date_to) -> dict:
     }
 
 
-def partner_statement(company, partner_type, partner, date_from, date_to) -> dict:
+def partner_statement(company, partner_type, partner, date_from, date_to, branch=None) -> dict:
     """دفتر الأستاذ المساعد — كشف حساب عميل أو مورّد.
 
     المبالغ بالقيمة الدفترية في حساب الذمم (1100/2000) لا بالنقد:
@@ -1875,6 +1907,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to) -> dic
     - إيصال/دفعة معكوس قيدها مستثناة — أثرها المحاسبي ملغًى.
     بهذا يطابق رصيد الكشف رصيد الدليل دائمًا.
     الرصيد: مدين موجب للعميل، دائن موجب للمورّد.
+    branch: فرع واحد — مستندات ذلك الفرع فقط، والرصيد الافتتاحي
+    (بلا فرع) يظهر في «كل الفروع» فقط.
     """
     from currency.models import FxInvoiceRevaluation
 
@@ -1956,16 +1990,23 @@ def partner_statement(company, partner_type, partner, date_from, date_to) -> dic
             customer=partner,
             payment_method=SalesInvoice.PaymentMethod.CREDIT,
             status=SalesInvoice.Status.POSTED,
+            **({"branch": branch} if branch is not None else {}),
         )
         returns = SalesReturn.objects.filter(
-            company=company, customer=partner, status=SalesReturn.Status.POSTED, treasury_account__isnull=True
+            company=company,
+            customer=partner,
+            status=SalesReturn.Status.POSTED,
+            treasury_account__isnull=True,
+            **({"branch": branch} if branch is not None else {}),
         )
         receipts = (
-            CustomerReceipt.objects.filter(company=company, customer=partner)
+            CustomerReceipt.objects.filter(
+                company=company, customer=partner, **({"branch": branch} if branch is not None else {})
+            )
             .filter(effective_linked_journal_q("treasury_transaction__journal_entry"))
             .select_related("treasury_transaction__journal_entry")
         )
-        opening = Decimal(partner.opening_balance or "0")
+        opening = Decimal(partner.opening_balance or "0") if branch is None else Decimal("0")
         opening += sum(
             ((inv.total - (inv.wht_amount or Decimal("0"))) for inv in invoices.filter(invoice_date__lt=date_from)),
             Decimal("0"),
@@ -1982,6 +2023,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to) -> dic
             company=company,
             invoice_kind="SALES",
             sales_invoice__customer=partner,
+            **({"sales_invoice__branch": branch} if branch is not None else {}),
             status=FxInvoiceRevaluation.Status.POSTED,
             as_of_date__lt=date_from,
         ).aggregate(total=Sum("difference"))["total"] or Decimal("0")
@@ -2000,6 +2042,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to) -> dic
             company=company,
             invoice_kind="SALES",
             sales_invoice__customer=partner,
+            **({"sales_invoice__branch": branch} if branch is not None else {}),
             status=FxInvoiceRevaluation.Status.POSTED,
             as_of_date__gte=date_from,
             as_of_date__lte=date_to,
@@ -2018,15 +2061,25 @@ def partner_statement(company, partner_type, partner, date_from, date_to) -> dic
             )
     else:
         invoices = PurchaseInvoice.objects.filter(
-            company=company, supplier=partner, status=PurchaseInvoice.Status.POSTED
+            company=company,
+            supplier=partner,
+            status=PurchaseInvoice.Status.POSTED,
+            **({"branch": branch} if branch is not None else {}),
         )
-        returns = PurchaseReturn.objects.filter(company=company, supplier=partner, status=PurchaseReturn.Status.POSTED)
+        returns = PurchaseReturn.objects.filter(
+            company=company,
+            supplier=partner,
+            status=PurchaseReturn.Status.POSTED,
+            **({"branch": branch} if branch is not None else {}),
+        )
         payments = (
-            SupplierPayment.objects.filter(company=company, supplier=partner)
+            SupplierPayment.objects.filter(
+                company=company, supplier=partner, **({"branch": branch} if branch is not None else {})
+            )
             .filter(effective_linked_journal_q("treasury_transaction__journal_entry"))
             .select_related("treasury_transaction__journal_entry")
         )
-        opening = Decimal(partner.opening_balance or "0")
+        opening = Decimal(partner.opening_balance or "0") if branch is None else Decimal("0")
         opening += sum(
             ((inv.total - (inv.wht_amount or Decimal("0"))) for inv in invoices.filter(invoice_date__lt=date_from)),
             Decimal("0"),
@@ -2043,6 +2096,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to) -> dic
             company=company,
             invoice_kind="PURCHASE",
             purchase_invoice__supplier=partner,
+            **({"purchase_invoice__branch": branch} if branch is not None else {}),
             status=FxInvoiceRevaluation.Status.POSTED,
             as_of_date__lt=date_from,
         ).aggregate(total=Sum("difference"))["total"] or Decimal("0")
@@ -2061,6 +2115,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to) -> dic
             company=company,
             invoice_kind="PURCHASE",
             purchase_invoice__supplier=partner,
+            **({"purchase_invoice__branch": branch} if branch is not None else {}),
             status=FxInvoiceRevaluation.Status.POSTED,
             as_of_date__gte=date_from,
             as_of_date__lte=date_to,

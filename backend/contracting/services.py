@@ -12,7 +12,7 @@ from django.db.models import Sum
 from django.utils import timezone
 
 from accounting.services import get_or_create_account, post_journal, reverse_journal
-from retail.costing import consume_stock, restore_stock
+from retail.costing import consume_stock_detail, restore_stock, restore_stock_layers
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
@@ -146,7 +146,7 @@ def approve_subcontractor_certificate(certificate_id, actor=None) -> Subcontract
     SubcontractorContract.objects.select_for_update().get(pk=contract_id)
     certificate = (
         SubcontractorCertificate.objects.select_for_update()
-        .select_related("company", "contract")
+        .select_related("company", "contract", "contract__project")
         .get(pk=certificate_id)
     )
     if certificate.status != SubcontractorCertificate.Status.DRAFT:
@@ -168,6 +168,8 @@ def approve_subcontractor_certificate(certificate_id, actor=None) -> Subcontract
         source_type="subcontractor_certificate",
         source_id=certificate.pk,
         created_by=actor,
+        # الشهادة بلا فرع خاص بها — قيدها يتبع فرع مشروع العقد.
+        branch=certificate.contract.project.branch,
     )
     certificate.journal_entry = entry
     certificate.status = SubcontractorCertificate.Status.APPROVED
@@ -456,6 +458,7 @@ def approve_billing(billing_id, actor=None) -> ProgressBilling:
         source_type="progress_billing",
         source_id=billing.pk,
         created_by=actor,
+        branch=billing.project.branch,
     )
     billing.amount = gross
     billing.retention_amount = retention
@@ -585,6 +588,7 @@ def release_retention(billing_id, amount, release_date=None, actor=None) -> Rete
         ProgressBilling.objects.select_for_update()
         .select_related(
             "company",
+            "project",
         )
         .get(pk=billing_id)
     )
@@ -610,6 +614,7 @@ def release_retention(billing_id, amount, release_date=None, actor=None) -> Rete
         source_type="retention_release",
         source_id=billing.pk,
         created_by=actor,
+        branch=billing.project.branch,
     )
     release = RetentionRelease.objects.create(
         company=billing.company,
@@ -673,7 +678,7 @@ def post_material_issue(issue_id, actor=None) -> MaterialIssue:
         raise ValueError("لا يمكن ترحيل صرفية ليست مسودة.")
     if issue.quantity <= 0:
         raise ValueError("الكمية يجب أن تكون أكبر من صفر.")
-    total_cost = consume_stock(
+    total_cost, breakdown = consume_stock_detail(
         company=issue.company,
         branch=issue.branch,
         product=issue.product,
@@ -700,15 +705,18 @@ def post_material_issue(issue_id, actor=None) -> MaterialIssue:
     unit_cost = _money(total_cost / issue.quantity if issue.quantity else Decimal("0"))
     issue.unit_cost = unit_cost
     issue.total_cost = total_cost
+    issue.layer_breakdown = breakdown
     issue.journal_entry = entry
     issue.status = MaterialIssue.Status.POSTED
-    issue.save(update_fields=("unit_cost", "total_cost", "journal_entry", "status"))
+    issue.save(update_fields=("unit_cost", "total_cost", "layer_breakdown", "journal_entry", "status"))
     return issue
 
 
 @transaction.atomic
 def reverse_material_issue(issue_id, actor=None) -> MaterialIssue:
-    """عكس صرفية مواد: إعادة الكمية للمخزون بنفس التكلفة + عكس القيد."""
+    """عكس صرفية مواد: إعادة شرائح الطبقات المستهلَكة بعينها
+    (لا متوسط مخلوط يغيّر FIFO اللاحق) + عكس القيد. صرفية قديمة
+    بلا تفصيل محفوظ تعود بالمتوسط كما كان."""
     issue = (
         MaterialIssue.objects.select_for_update()
         .select_related(
@@ -723,17 +731,29 @@ def reverse_material_issue(issue_id, actor=None) -> MaterialIssue:
         raise ValueError("لا يوجد صرفية مرحّلة لعكسها.")
     if issue.journal_entry is None:
         raise ValueError("الصرفية بلا قيد مرحّل.")
-    restore_stock(
-        company=issue.company,
-        branch=issue.branch,
-        product=issue.product,
-        quantity=issue.quantity,
-        unit_cost=issue.unit_cost,
-        kind="PROJECT_ISSUE",
-        source_type="material_issue",
-        source_id=issue.pk,
-        created_by=actor,
-    )
+    if issue.layer_breakdown:
+        restore_stock_layers(
+            company=issue.company,
+            branch=issue.branch,
+            product=issue.product,
+            breakdown=issue.layer_breakdown,
+            kind="PROJECT_ISSUE",
+            source_type="material_issue",
+            source_id=issue.pk,
+            created_by=actor,
+        )
+    else:
+        restore_stock(
+            company=issue.company,
+            branch=issue.branch,
+            product=issue.product,
+            quantity=issue.quantity,
+            unit_cost=issue.unit_cost,
+            kind="PROJECT_ISSUE",
+            source_type="material_issue",
+            source_id=issue.pk,
+            created_by=actor,
+        )
     reverse_journal(issue.journal_entry, created_by=actor)
     issue.status = MaterialIssue.Status.REVERSED
     issue.save(update_fields=("status",))

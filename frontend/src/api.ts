@@ -1750,6 +1750,8 @@ export function fmtDate(d: string | null | undefined): string {
 export interface ContractingProject {
   id: number;
   company?: number;
+  branch?: number | null;
+  branch_name?: string | null;
   name: string;
   client?: number | null;
   client_name?: string;

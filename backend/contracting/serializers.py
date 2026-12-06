@@ -20,12 +20,15 @@ from .models import (
 
 class ProjectSerializer(serializers.ModelSerializer):
     client_name = serializers.CharField(source="client.name", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True, default=None)
 
     class Meta:
         model = Project
         fields = [
             "id",
             "company",
+            "branch",
+            "branch_name",
             "name",
             "client",
             "client_name",
@@ -36,6 +39,17 @@ class ProjectSerializer(serializers.ModelSerializer):
             "status",
         ]
         read_only_fields = ["company"]
+
+    def validate(self, attrs):
+        branch = attrs.get("branch", getattr(self.instance, "branch", None))
+        if branch is not None:
+            company = getattr(self.instance, "company", None)
+            if company is None:
+                request = self.context.get("request")
+                company = getattr(getattr(request, "user", None), "company", None)
+            if company is not None and branch.company_id != company.pk:
+                raise serializers.ValidationError({"branch": "الفرع يجب أن يتبع نفس الشركة."})
+        return attrs
 
 
 class ContractSerializer(serializers.ModelSerializer):

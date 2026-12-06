@@ -679,7 +679,16 @@ def decide_insurance_claim(claim_id, decision, approved_amount=None, notes="", a
     """قرار على مطالبة مقدَّمة: اعتماد كلي / جزئي / رفض.
 
     الجزء المرفوض يعود ذمة على المريض بقيد إعادة تصنيف
-    (مدين 1100 / دائن 1120) — لا شطب صامت. الاعتماد الكلي بلا قيد."""
+    (مدين 1100 / دائن 1120) — لا شطب صامت. الاعتماد الكلي بلا قيد.
+
+    بعد إعادة تقديم قد يكون المحصَّل من التأمين أكبر من الاعتماد
+    الجديد (مثال: مطالبة 385 اعتُمد منها 200 وحُصِّلت، ثم بعد
+    الاعتراض اعتُمد 100 فقط) — تسجيل القرار كما هو كان سيجعل
+    ذمة التأمين 1120 سالبة بصمت. لذلك يُرفض قرارٌ معتمَدُه أقل
+    من المحصَّل فعلًا، حتى يُعكس تحصيل الزيادة (ردّها للتأمين)
+    أولًا ثم يُسجَّل القرار — لا ذمة سالبة ولا التزام ردّ يتيم
+    بلا مسار تسوية.
+    """
     claim = (
         InsuranceClaim.objects.select_for_update()
         .select_related(
@@ -707,6 +716,17 @@ def decide_insurance_claim(claim_id, decision, approved_amount=None, notes="", a
         approved = _money(approved_amount)
         if approved <= 0 or approved >= claimed:
             raise ValueError("المبلغ المعتمَد جزئيًا يجب أن يكون أكبر من صفر وأقل من المطالَب به.")
+    collected = claim.invoice.payments.filter(
+        kind=VisitPayment.Kind.INSURANCE,
+        status=VisitPayment.Status.POSTED,
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    collected = _money(collected)
+    if approved < collected:
+        raise ValueError(
+            f"المبلغ المعتمَد الجديد ({approved}) أقل من المحصَّل فعلًا من التأمين "
+            f"({collected}) — الزيادة ({_money(collected - approved)}) يجب ردّها "
+            "أولًا بعكس تحصيلها، ثم تسجيل القرار، حتى لا تصبح ذمة التأمين سالبة."
+        )
     rejected = _money(claimed - approved)
     if rejected > 0:
         accounts = _accounts(claim.company)

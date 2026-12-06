@@ -15,6 +15,7 @@ from audit.services import log_action
 from core.services import next_number
 from partners.models import Supplier
 from retail.costing import (
+    adjust_stock_value,
     consume_stock,
     receive_stock,
     remove_receipt_layers,
@@ -81,6 +82,17 @@ def split_tax_totals(lines) -> dict:
         "recoverable": recoverable.quantize(CENT),
         "non_recoverable": non_recoverable.quantize(CENT),
     }
+
+
+def line_non_recoverable_tax(line) -> Decimal:
+    """ضريبة البند غير القابلة للاسترداد (بعملة الفاتورة) أو صفر."""
+    code = getattr(line, "tax_code", None)
+    if code is None:
+        code = getattr(getattr(line, "invoice_line", None), "tax_code", None)
+    if code is None or code.is_recoverable:
+        return Decimal("0")
+    net = (line.quantity * line.unit_cost).quantize(CENT)
+    return (net * line.tax_rate / Decimal("100")).quantize(CENT)
 
 
 def refresh_order_receipt_status(order: PurchaseOrder) -> None:
@@ -322,17 +334,35 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoic
     inventory_value = Decimal("0")
     variance_total = Decimal("0")
     grni_clearing = Decimal("0")
+    nonrec_applied_to_stock = Decimal("0")
     for line in lines:
         if grn is not None:
             # لا استلام مخزون هنا: القيمة التي دخلت 2020 عند إذن
             # الاستلام (تكلفة الإذن × الكمية المفوترة) هي ما يُقفل.
             grni_clearing += (line.quantity * line.goods_receipt_line.unit_cost).quantize(CENT)
+            # الضريبة غير القابلة للاسترداد تكلفة: تُضاف لقيمة
+            # طبقة/متوسط الاستلام حتى يساوي دفتر المخزون 1200.
+            line_nonrec = line_non_recoverable_tax(line)
+            if line_nonrec > 0:
+                nonrec_applied_to_stock += adjust_stock_value(
+                    company=invoice.company,
+                    branch=invoice.branch,
+                    product=line.product,
+                    amount=line_nonrec,
+                    source_type="goods_receipt_line",
+                    source_id=str(line.goods_receipt_line_id),
+                )
             continue
         # تكلفة المخزون بالعملة الأساسية دائمًا: سعر الوحدة في البند
         # بعملة الفاتورة، فيُحوَّل قبل الاستلام.
         from currency.services import convert_to_base
 
         unit_cost_base = convert_to_base(line.unit_cost, invoice.exchange_rate)
+        # الضريبة غير القابلة للاسترداد جزء من تكلفة الوحدة في
+        # الطبقة/المتوسط (لا سطر 1200 منفصل بلا أثر دفتري).
+        line_nonrec_base = convert_to_base(line_non_recoverable_tax(line), invoice.exchange_rate)
+        if line_nonrec_base > 0 and line.quantity > 0:
+            unit_cost_base = (unit_cost_base + line_nonrec_base / line.quantity).quantize(Decimal("0.0001"))
         result = receive_stock(
             company=invoice.company,
             branch=invoice.branch,
@@ -404,16 +434,20 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoic
                 "credit_fc": Decimal("0"),
             }
         )
-    if nonrec_base > 0:
-        entry_lines.append(
-            {
-                "account": get_account(invoice.company, "1200"),
-                "debit": nonrec_base,
-                "credit": Decimal("0"),
-                "debit_fc": tax_split_fc["non_recoverable"],
-                "credit_fc": Decimal("0"),
-            }
-        )
+    if nonrec_base > 0 and grn is not None:
+        # بإذن استلام: ما طُبّق على الطبقات/المتوسط مدين 1200،
+        # وما لم يجد مخزونًا متبقيًا (بيع قبل الفاتورة/STD) مصروف
+        # فرق تكلفة 5100 — لا مخزون وهمي.
+        applied = min(nonrec_applied_to_stock, nonrec_base).quantize(CENT)
+        if applied > 0:
+            entry_lines.append(
+                {"account": get_account(invoice.company, "1200"), "debit": applied, "credit": Decimal("0")}
+            )
+        unapplied = (nonrec_base - applied).quantize(CENT)
+        if unapplied > 0:
+            entry_lines.append(
+                {"account": get_account(invoice.company, "5100"), "debit": unapplied, "credit": Decimal("0")}
+            )
     if variance_total > 0:
         entry_lines.append(
             {"account": get_account(invoice.company, "5100"), "debit": variance_total, "credit": Decimal("0")}
@@ -674,6 +708,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     removed_total = Decimal("0")
     std_diff = Decimal("0")
     other_diff = Decimal("0")
+    nonrec_shortfall = Decimal("0")
     for line in lines:
         invoice_line = _return_invoice_line(pr, line)
         method = resolve_cost_method(pr.company, line.product)
@@ -687,6 +722,15 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 source_type, source_id = "purchase_invoice_line", str(invoice_line.pk)
                 # طبقة الاستلام بالأساسي: سعر بند الفاتورة الأجنبي × سعرها.
                 receipt_unit_cost = invoice_line.unit_cost * rate
+            # تكلفة الاستلام شاملة الضريبة غير القابلة للاسترداد
+            # للوحدة — الطبقة/المتوسط يحملانها منذ fixes9.
+            nonrec_per_unit = Decimal("0")
+            inv_code = getattr(invoice_line, "tax_code", None)
+            if inv_code is not None and not inv_code.is_recoverable:
+                nonrec_per_unit = (invoice_line.unit_cost * invoice_line.tax_rate / Decimal("100") * rate).quantize(
+                    Decimal("0.0001")
+                )
+            receipt_unit_cost = receipt_unit_cost + nonrec_per_unit
             unit_cost = standard_unit_cost(line.product) if method == "STD" else receipt_unit_cost
             removed = remove_receipt_layers(
                 company=pr.company,
@@ -720,10 +764,19 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         line.save(update_fields=["removed_cost"])
         removed_total += removed
         line_subtotal = (line.quantity * line.unit_cost * rate).quantize(CENT)
+        line_nonrec = (line_non_recoverable_tax(line) * rate).quantize(CENT)
+        # المتوقع إزالته = الصافي + غير القابلة للاسترداد (داخلة
+        # في الطبقة). طبقة قديمة بلا ضريبة: النقص يُعكَس من 1200
+        # صراحة حتى لا يبقى رصيد وهمي، والباقي فرق عادي.
+        expected_removed = line_subtotal + line_nonrec
+        shortfall = Decimal("0")
+        if method != "STD" and expected_removed > removed:
+            shortfall = min(line_nonrec, expected_removed - removed)
+            nonrec_shortfall += shortfall
         if method == "STD":
-            std_diff += line_subtotal - removed
+            std_diff += expected_removed - removed
         elif not is_fc:
-            other_diff += line_subtotal - removed
+            other_diff += expected_removed - removed - shortfall
         # تتبع التشغيلة/السيريال عند الارتجاع — التشغيلة إلزامية
         # لمنتج متتبع بها (حتى يُعاد إليها عند عكس المرتجع)،
         # والسيريالات إلزامية لمنتج متتبع بها.
@@ -805,18 +858,22 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 "credit": return_rec_base,
             }
         )
-    if return_nonrec_base > 0:
+    # غير القابلة للاسترداد داخل removed_total أصلًا (طبقة شاملة)؛
+    # لا يُعكَس من 1200 إلا نقص طبقة قديمة لم تحملها.
+    if nonrec_shortfall > 0:
         entry_lines.append(
             {
                 "account": get_account(pr.company, "1200"),
                 "debit": Decimal("0"),
-                "credit": return_nonrec_base,
+                "credit": nonrec_shortfall.quantize(CENT),
             }
         )
     if is_fc:
         # فرق العملة المحقق: القيمة الدفترية للذمة مقابل المخزون
         # والضريبة المزالين بسعر الفاتورة الأصلي.
-        fx_diff = (ap_debit + wht_return_base - removed_total - totals["tax_total"] - std_diff).quantize(CENT)
+        fx_diff = (ap_debit + wht_return_base - removed_total - nonrec_shortfall - return_rec_base - std_diff).quantize(
+            CENT
+        )
         if fx_diff > 0:
             entry_lines.append({"account": get_account(pr.company, "4710"), "debit": Decimal("0"), "credit": fx_diff})
         elif fx_diff < 0:
@@ -959,7 +1016,7 @@ def _returned_revaluation_portion(invoice, as_of_date=None) -> Decimal:
     return total
 
 
-def _invoice_carrying_remaining(company, supplier, as_of_date=None):
+def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None):
     """المتبقي بالقيمة الدفترية لكل فاتورة شراء مرحّلة لمورّد.
 
     فاتورة أجنبية أُعيد تقييمها: المستحق الأصلي + الفرق التراكمي
@@ -974,13 +1031,20 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None):
 
     posted = list(
         PurchaseInvoice.objects.filter(
-            company=company, supplier=supplier, status=PurchaseInvoice.Status.POSTED
+            company=company,
+            supplier=supplier,
+            status=PurchaseInvoice.Status.POSTED,
+            **({"branch": branch} if branch is not None else {}),
         ).order_by("invoice_date", "id")
     )
     if as_of_date is not None:
         posted = [inv for inv in posted if inv.invoice_date <= as_of_date]
     returns_qs = PurchaseReturn.objects.filter(
-        company=company, supplier=supplier, status=PurchaseReturn.Status.POSTED, purchase_invoice__isnull=False
+        company=company,
+        supplier=supplier,
+        status=PurchaseReturn.Status.POSTED,
+        purchase_invoice__isnull=False,
+        **({"branch": branch} if branch is not None else {}),
     )
     if as_of_date is not None:
         returns_qs = returns_qs.filter(return_date__lte=as_of_date)
@@ -988,21 +1052,29 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None):
         row["purchase_invoice_id"]: row["total"] or Decimal("0")
         for row in returns_qs.values("purchase_invoice_id").annotate(total=Sum("total"))
     }
-    stored_qs = PaymentAllocation.objects.filter(invoice__supplier_id=supplier.pk, invoice__company=company).filter(
-        effective_linked_journal_q("payment__treasury_transaction__journal_entry")
-    )
+    stored_qs = PaymentAllocation.objects.filter(
+        invoice__supplier_id=supplier.pk,
+        invoice__company=company,
+        **({"payment__branch": branch} if branch is not None else {}),
+    ).filter(effective_linked_journal_q("payment__treasury_transaction__journal_entry"))
     if as_of_date is not None:
         stored_qs = stored_qs.filter(payment__payment_date__lte=as_of_date)
     stored = {
         row["invoice_id"]: row["total"] or Decimal("0")
         for row in stored_qs.values("invoice_id").annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
     }
-    allocated_qs = PaymentAllocation.objects.filter(payment__company=company, payment__supplier_id=supplier.pk)
+    allocated_qs = PaymentAllocation.objects.filter(
+        payment__company=company,
+        payment__supplier_id=supplier.pk,
+        **({"payment__branch": branch} if branch is not None else {}),
+    )
     if as_of_date is not None:
         allocated_qs = allocated_qs.filter(payment__payment_date__lte=as_of_date)
     allocated_ids = set(allocated_qs.values_list("payment_id", flat=True))
     pool_qs = (
-        SupplierPayment.objects.filter(company=company, supplier=supplier)
+        SupplierPayment.objects.filter(
+            company=company, supplier=supplier, **({"branch": branch} if branch is not None else {})
+        )
         .exclude(pk__in=allocated_ids)
         .select_related("treasury_transaction__journal_entry")
     )
@@ -1017,7 +1089,8 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None):
         Decimal("0"),
     )
     opening = supplier.opening_balance or Decimal("0")
-    opening_consumed = min(opening, pool) if opening > 0 and pool > 0 else Decimal("0")
+    # الرصيد الافتتاحي بلا فرع: لا يُستهلك في نطاق فرع واحد.
+    opening_consumed = min(opening, pool) if branch is None and opening > 0 and pool > 0 else Decimal("0")
     pool -= opening_consumed
     result = {}
     for inv in posted:
@@ -1342,11 +1415,17 @@ def create_supplier_payment(
     amount = Decimal(str(amount))
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
+    # فرع الدفعة يجب أن يطابق فرع الخزينة: القيد يرحل بفرع
+    # الخزينة، فاختلافهما يفرّق الدفعة عن قيدها في تقارير الفروع.
+    if branch is not None and treasury_account.branch_id is not None and branch.pk != treasury_account.branch_id:
+        raise ValueError("فرع الدفعة لا يطابق فرع حساب الخزينة — اختر خزينة من نفس الفرع.")
     # RISK-011: قفل صف المورّد — دفعتان متزامنتان تتسلسلان والثانية
     # ترى المستحق بعد الأولى فتُرفض الزيادة عن المتبقي.
     from partners.models import Supplier as _Supplier
 
     supplier = _Supplier.objects.select_for_update().get(pk=supplier.pk)
+    if supplier.company_id != company.pk:
+        raise ValueError("المورّد لا يتبع هذه الشركة — لا يمكن تسجيل دفعة له عليها.")
     checked_allocations = _validate_payment_allocations(
         company, supplier, allocations, amount, payment_date=payment_date
     )

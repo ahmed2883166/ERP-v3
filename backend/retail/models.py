@@ -468,6 +468,7 @@ class SalesInvoiceLine(models.Model):
         "الكمية المُسلَّمة من البند", max_digits=14, decimal_places=3, default=Decimal("0")
     )
     delivered_cogs = models.DecimalField("تكلفة الجزء المُسلَّم", **MONEY, default=Decimal("0"))
+    layer_breakdown = models.JSONField("تفصيل طبقات التكلفة المستهلَكة", default=list, blank=True)
     # التشغيلة التي صُرف منها هذا البند (لمنتج متتبع بالتشغيلة) — يُحدَّد
     # عند إنشاء الفاتورة، ويُتحقق منه عند الترحيل (كمية كافية + غير منتهٍ).
     batch = models.ForeignKey(
@@ -857,6 +858,7 @@ class SalesReturnLine(models.Model):
     # تكلفة الوحدة التي عاد بها المخزون (من بند الفاتورة الأصلي).
     unit_cost = models.DecimalField("تكلفة الوحدة", max_digits=14, decimal_places=4, default=Decimal("0"))
     cogs_amount = models.DecimalField("التكلفة المستردة", **MONEY, default=Decimal("0"))
+    layer_breakdown = models.JSONField("تفصيل طبقات التكلفة المستردة", default=list, blank=True)
     # التشغيلة التي يُعاد إليها هذا البند (افتراضيًا تشغيلة بند الفاتورة
     # الأصلي)؛ والسيريالات المُعادة (إلزامية لمنتج متتبع بالسيريال).
     batch = models.ForeignKey(
@@ -1496,6 +1498,7 @@ class DeliveryNoteLine(models.Model):
     )
     serial_numbers = models.JSONField("أرقام السيريال المُسلَّمة", default=list, blank=True)
     unit_cost = models.DecimalField("تكلفة الوحدة الفعلية", max_digits=14, decimal_places=4, default=Decimal("0"))
+    layer_breakdown = models.JSONField("تفصيل طبقات التكلفة المستهلَكة", default=list, blank=True)
 
     class Meta:
         verbose_name = "بند إذن تسليم"

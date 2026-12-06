@@ -39,6 +39,17 @@ class Project(models.Model):
         verbose_name="الشركة",
         related_name="projects",
     )
+    # فرع المشروع: قيود المستخلصات وشهادات مقاولي الباطن والإفراج
+    # عن المحجوز تُنسب إليه فتظهر في ميزان مراجعة الفرع. بلا فرع =
+    # على مستوى الشركة (تظهر في «كل الفروع» فقط) — سياسة موثّقة.
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="projects",
+    )
     name = models.CharField("اسم المشروع", max_length=255)
     client = models.ForeignKey(
         "partners.Customer",
@@ -666,6 +677,9 @@ class MaterialIssue(models.Model):
         related_name="material_issues",
     )
     quantity = models.DecimalField("الكمية", **QTY)
+    # شرائح الطبقات المستهلَكة عند الترحيل [{layer_id, quantity,
+    # unit_cost}] — العكس يعيد الطبقات بعينها لا متوسطًا مخلوطًا.
+    layer_breakdown = models.JSONField("تفصيل طبقات التكلفة", default=list, blank=True)
     unit_cost = models.DecimalField("تكلفة الوحدة", max_digits=15, decimal_places=4, default=Decimal("0"))
     total_cost = models.DecimalField("إجمالي التكلفة", max_digits=15, decimal_places=2, default=Decimal("0"))
     issue_date = models.DateField("التاريخ")

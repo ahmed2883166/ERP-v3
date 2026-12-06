@@ -128,6 +128,33 @@ class MaterialIssueTests(TestCase):
         original = JournalEntry.objects.get(pk=posted.data["journal_entry"])
         self.assertEqual(original.status, JournalEntry.Status.REVERSED)
 
+    def test_reverse_issue_restores_exact_layers(self):
+        # fixes9 بند 11: طبقتان 10×50 + 10×70، صرف 12 = 640، عكس،
+        # ثم صرف 12 ثانية يجب أن يكلّف 640 بعينها — لا متوسط مخلوط
+        # 53.33 يغيّر ترتيب FIFO.
+        from retail.models import StockCostLayer
+
+        product = self._product("أسمنت 3", "FIFO")
+        receive_stock(company=self.company, branch=self.branch, product=product, quantity=10, unit_cost=Decimal("50"))
+        receive_stock(company=self.company, branch=self.branch, product=product, quantity=10, unit_cost=Decimal("70"))
+        layers_before = list(
+            StockCostLayer.objects.filter(product=product).order_by("id").values_list("id", "quantity", "unit_cost")
+        )
+        issue = self._issue(product.pk, "12")
+        posted = self.client.post(f"/api/contracting/material-issues/{issue['id']}/post/", {}, format="json")
+        self.assertEqual(posted.data["total_cost"], "640.00")
+        rev = self.client.post(f"/api/contracting/material-issues/{issue['id']}/reverse/", {}, format="json")
+        self.assertEqual(rev.status_code, 200, rev.content)
+        layers_after = list(
+            StockCostLayer.objects.filter(product=product).order_by("id").values_list("id", "quantity", "unit_cost")
+        )
+        self.assertEqual(layers_after, layers_before)
+        stock = Stock.objects.get(company=self.company, branch=self.branch, product=product)
+        self.assertEqual(stock.quantity, Decimal("20"))
+        issue2 = self._issue(product.pk, "12")
+        posted2 = self.client.post(f"/api/contracting/material-issues/{issue2['id']}/post/", {}, format="json")
+        self.assertEqual(posted2.data["total_cost"], "640.00")
+
 
 class ProjectPnLTests(TestCase):
     def setUp(self):

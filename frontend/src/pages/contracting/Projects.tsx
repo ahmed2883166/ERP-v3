@@ -16,6 +16,7 @@ import {
 
 interface ProjectForm {
   name: string;
+  branch: string;
   client: string;
   location: string;
   start_date: string;
@@ -26,6 +27,7 @@ interface ProjectForm {
 
 const EMPTY_FORM: ProjectForm = {
   name: "",
+  branch: "",
   client: "",
   location: "",
   start_date: today(),
@@ -39,7 +41,7 @@ export default function ProjectsPage() {
   const canCreate = hasPerm("contracting:create");
   const canEdit = hasPerm("contracting:edit");
   const canDelete = hasPerm("contracting:delete");
-  const { companyId, customers } = useContractingLookups();
+  const { companyId, customers, branches } = useContractingLookups();
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -68,6 +70,7 @@ export default function ProjectsPage() {
     setEditing(p);
     setForm({
       name: p.name,
+      branch: p.branch ? String(p.branch) : "",
       client: p.client ? String(p.client) : "",
       location: p.location ?? "",
       start_date: p.start_date ?? "",
@@ -86,6 +89,7 @@ export default function ProjectsPage() {
     try {
       const body = {
         name: form.name,
+        branch: form.branch ? Number(form.branch) : null,
         client: form.client ? Number(form.client) : null,
         location: form.location || "",
         start_date: form.start_date || null,
@@ -125,6 +129,15 @@ export default function ProjectsPage() {
             <label className="field">
               <span>اسم المشروع *</span>
               <input value={form.name} onChange={(e) => setF("name", e.target.value)} required />
+            </label>
+            <label className="field">
+              <span>الفرع</span>
+              <select value={form.branch} onChange={(e) => setF("branch", e.target.value)}>
+                <option value="">— على مستوى الشركة —</option>
+                {(branches.data ?? []).map((b) => (
+                  <option key={b.id} value={String(b.id)}>{b.name}</option>
+                ))}
+              </select>
             </label>
             <label className="field">
               <span>العميل</span>

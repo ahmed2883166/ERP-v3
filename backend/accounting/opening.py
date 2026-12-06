@@ -16,6 +16,10 @@
 - قيد افتتاحي واحد لكل شركة: إن وُجد قيد مرحّل بمصدر
   `opening_entry` يُرفض قيد ثانٍ (يمكن عكس الأول بالقيد العادي
   ثم إدخال قيد جديد).
+- الفرع اختياري: بلا فرع يكون الافتتاحي على مستوى الشركة ويظهر
+  في ميزان «كل الفروع» فقط (ميزان فرع منفرد يستبعد القيود بلا
+  فرع)؛ وبتمرير فرع يُنسب إليه فيظهر في ميزانه. الواجهة ترسل
+  الفرع النشط إن كان محددًا، و«كل الفروع» تعني بلا فرع.
 """
 
 from decimal import Decimal
@@ -55,6 +59,9 @@ def opening_entry_status(company) -> dict:
         "already_posted": entry is not None,
         "journal_number": entry.number if entry else None,
         "journal_id": entry.pk if entry else None,
+        "branch_id": entry.branch_id if entry else None,
+        "branch_note_ar": "الافتتاحي بلا فرع على مستوى الشركة ويظهر في "
+        "ميزان كل الفروع فقط؛ أرسل branch لنسبته إلى فرع محدد.",
         "excluded_codes": sorted(EXCLUDED_OPENING_CODES),
         "covered": {
             "customers_opening": str(customers_total),
@@ -68,11 +75,12 @@ def opening_entry_status(company) -> dict:
 
 
 @transaction.atomic
-def post_opening_entry(company, lines, entry_date, user=None) -> JournalEntry:
+def post_opening_entry(company, lines, entry_date, user=None, branch=None) -> JournalEntry:
     """ترحيل القيد الافتتاحي العام (متوازن، يتضمن 3100، مرة واحدة).
 
     lines: قائمة {account (كائن أو كود), debit, credit} — تُقبل
     سطور 3100 ضمنها (فرق الموازنة الذي حسبته الواجهة).
+    branch: اختياري — None يعني على مستوى الشركة (كل الفروع فقط).
     """
     if JournalEntry.objects.filter(
         company=company,
@@ -127,4 +135,5 @@ def post_opening_entry(company, lines, entry_date, user=None) -> JournalEntry:
         source_type="opening_entry",
         source_id="",
         created_by=user,
+        branch=branch,
     )

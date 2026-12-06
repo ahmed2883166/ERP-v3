@@ -74,6 +74,22 @@ def _pl_balances(company, fiscal_year):
     return rows, net.quantize(CENT)
 
 
+def _closing_sides(row):
+    """(مدين الحساب، دائن الحساب) لقيد إقفال صف P&L — بلا مبالغ سالبة.
+
+    رصيد عكسي (إيراد مدين من تسويات، أو مصروف دائن من استردادات
+    أكبر من المصروف) يُقفل بقلب الجانب: إيراد عكسي يُقفل دائنًا
+    ومصروف عكسي يُقفل مدينًا، والطرف المقابل أرباح مرحلة بالجانب
+    المعاكس دائمًا. تمرير المبلغ السالب كما هو كان يجعل post_journal
+    يرفض الإقفال كله.
+    """
+    amount = abs(row["balance"])
+    account_debit = (row["kind"] == ChartOfAccount.Kind.REVENUE) == (row["balance"] > 0)
+    if account_debit:
+        return amount, ZERO
+    return ZERO, amount
+
+
 def pre_close_check(company, fiscal_year):
     """قائمة موانع الإقفال: كل مستند غير مرحّل/غير معتمد داخل السنة.
 
@@ -293,28 +309,17 @@ def preview_close(company, fiscal_year):
     rows, net = _pl_balances(company, fiscal_year)
     closing_lines = []
     for row in rows:
-        # إقفال الحساب: عكس رصيده — إيراد دائن يُقفل مدينًا، ومصروف
-        # مدين يُقفل دائنًا؛ والطرف المقابل أرباح مرحلة (3200).
-        if row["kind"] == ChartOfAccount.Kind.REVENUE:
-            closing_lines.append(
-                {
-                    "code": row["code"],
-                    "name": row["name"],
-                    "kind": row["kind"],
-                    "debit": row["balance"],
-                    "credit": ZERO,
-                }
-            )
-        else:
-            closing_lines.append(
-                {
-                    "code": row["code"],
-                    "name": row["name"],
-                    "kind": row["kind"],
-                    "debit": ZERO,
-                    "credit": row["balance"],
-                }
-            )
+        # إقفال الحساب بعكس رصيده الفعلي — الرصيد العكسي يقلب الجانب.
+        debit, credit = _closing_sides(row)
+        closing_lines.append(
+            {
+                "code": row["code"],
+                "name": row["name"],
+                "kind": row["kind"],
+                "debit": debit,
+                "credit": credit,
+            }
+        )
     total_debit = sum((l["debit"] for l in closing_lines), ZERO).quantize(CENT)
     total_credit = sum((l["credit"] for l in closing_lines), ZERO).quantize(CENT)
     return {
@@ -347,6 +352,10 @@ def close_fiscal_year(company, fiscal_year, *, user=None):
     - يُرحَّل قيد الإقفال أولًا بتاريخ نهاية السنة، ثم تُغلق السنة
       وفتراتها — فإن فشل الترحيل لا تُغلق السنة.
     """
+    # قفل صف السنة وإعادة قراءته قبل الفحص: إقفالان متزامنان
+    # يتسلسلان، والثاني يرى is_closed محدَّثة فيُرفض بدل قيد ثانٍ.
+    type(fiscal_year).objects.select_for_update().get(pk=fiscal_year.pk)
+    fiscal_year.refresh_from_db()
     if fiscal_year.company_id != company.pk:
         raise ValueError("السنة المالية لا تنتمي إلى هذه الشركة.")
     if fiscal_year.is_closed:
@@ -364,14 +373,9 @@ def close_fiscal_year(company, fiscal_year, *, user=None):
         lines = []
         for row in rows:
             account = row["code"]
-            if row["kind"] == ChartOfAccount.Kind.REVENUE:
-                # إيراد دائن: مدين الحساب، دائن أرباح مرحلة.
-                lines.append({"account": account, "debit": row["balance"], "credit": ZERO})
-                lines.append({"account": retained, "debit": ZERO, "credit": row["balance"]})
-            else:
-                # مصروف مدين: دائن الحساب، مدين أرباح مرحلة.
-                lines.append({"account": retained, "debit": row["balance"], "credit": ZERO})
-                lines.append({"account": account, "debit": ZERO, "credit": row["balance"]})
+            debit, credit = _closing_sides(row)
+            lines.append({"account": account, "debit": debit, "credit": credit})
+            lines.append({"account": retained, "debit": credit, "credit": debit})
         entry = post_journal(
             company=company,
             entry_date=fiscal_year.end_date,
@@ -412,6 +416,9 @@ def reopen_fiscal_year(company, fiscal_year, *, user=None):
     المعاملة كلها وتبقى السنة مقفلة.
     سنة أُغلقت بلا نشاط (بلا قيد إقفال) تُفتح بلا عكس — بقلب العلم فقط.
     """
+    # نفس قفل الإقفال: إعادة فتح متزامنة تتسلسل والثانية تُرفض.
+    type(fiscal_year).objects.select_for_update().get(pk=fiscal_year.pk)
+    fiscal_year.refresh_from_db()
     if fiscal_year.company_id != company.pk:
         raise ValueError("السنة المالية لا تنتمي إلى هذه الشركة.")
     if not fiscal_year.is_closed:

@@ -547,7 +547,23 @@ def _adjustment_events(asset: Asset, component):
                 "target": None,
             }
         )
-    events.sort(key=lambda e: (e["date"], e["created_at"]))
+    if component is None:
+        # رسملة إضافية بفاتورة لاحقة: القيمة الدفترية بعدها = قيمتها
+        # التاريخية قبل الفاتورة + مبلغها، ومنها يُشتق معدل الإهلاك
+        # اللاحق — فلا يُهلك مبلغ أبريل بأثر رجعي على يناير-مارس،
+        # ولا يبقى خارج أساس الإهلاك بعد أبريل.
+        for invoice_date, total in _additional_capitalization_invoices(asset):
+            snapshot = _historical_unit_value(asset, None, invoice_date - timedelta(days=1))[3] + total
+            events.append(
+                {
+                    "date": invoice_date,
+                    "created_at": None,
+                    "delta": total,
+                    "snapshot": snapshot,
+                    "target": snapshot,
+                }
+            )
+    events.sort(key=lambda e: (e["date"], e["created_at"] is not None, e["created_at"]))
     return events
 
 
@@ -1301,6 +1317,208 @@ def replace_component(
     return replacement
 
 
+# ---------------------------------------------------------------- عكس الاستبعاد/الاستبدال
+def _check_no_later_unit_movements(asset, component, event_date, label):
+    """منع عكس استبعاد/استبدال بُنيت عليه حركات لاحقة.
+
+    إهلاك/تعديل قيمة/عكس اضمحلال/استبعاد/استبدال لاحق على الوحدة
+    نفسها يعني أن الحالة الجديدة صارت أساسًا لحركات أخرى — تُعكس
+    تلك أولًا ثم يُعكس هذا المستند.
+    """
+    later = (
+        asset.depreciations.filter(component=component, period_date__gt=event_date).exists()
+        or asset.adjustments.filter(component=component, event_date__gt=event_date).exists()
+        or asset.impairment_reversals.filter(
+            component=component, status=AssetImpairmentReversal.Status.POSTED, event_date__gt=event_date
+        ).exists()
+        or asset.disposals.filter(
+            component=component, disposal_date__gt=event_date, reversal_journal__isnull=True
+        ).exists()
+    )
+    if component is not None:
+        later = (
+            later
+            or asset.replacements.filter(
+                Q(old_component=component) | Q(new_component=component),
+                replacement_date__gt=event_date,
+            ).exists()
+        )
+    if later:
+        raise ValueError(
+            f"لا يمكن عكس {label} — توجد حركات لاحقة بُنيت على الحالة الجديدة؛ اعكسها أولًا ثم اعكس هذا المستند."
+        )
+
+
+@transaction.atomic
+def reverse_disposal(disposal: AssetDisposal, user=None) -> AssetDisposal:
+    """عكس استبعاد أصل/مكوّن بقيد عكسي وإعادة الحالة كما كانت.
+
+    المستند الأصلي يبقى مربوطًا بقيد العكس (تدقيق)، وحركة الخزينة
+    للمتحصلات يُردّ رصيدها عبر reverse_journal في المعاملة نفسها.
+    القسط الجزئي المرحّل حتى تاريخ الاستبعاد يبقى — فهو إهلاك
+    مستحق فعلًا حتى ذلك التاريخ.
+    """
+    disposal = AssetDisposal.objects.select_for_update().get(pk=disposal.pk)
+    asset = Asset.objects.select_for_update().get(pk=disposal.asset_id)
+    if disposal.is_reversed:
+        raise ValueError("هذا الاستبعاد معكوس بالفعل.")
+    component = disposal.component
+    if component is not None:
+        component = AssetComponent.objects.select_for_update().get(pk=component.pk)
+        if component.status != AssetComponent.Status.DISPOSED:
+            raise ValueError("المكوّن ليس في حالة استبعاد — لا يمكن عكس استبعاده.")
+        if asset.status == Asset.Status.DISPOSED and asset.disposal_journal_id is not None:
+            raise ValueError("الأصل مستبعد كله — اعكس استبعاده الكلي أولًا ثم اعكس استبعاد المكوّن.")
+        _check_no_later_unit_movements(asset, component, disposal.disposal_date, "استبعاد المكوّن")
+    else:
+        if asset.status != Asset.Status.DISPOSED:
+            raise ValueError("الأصل ليس في حالة استبعاد — لا يمكن عكس استبعاده.")
+        _check_no_later_unit_movements(asset, None, disposal.disposal_date, "استبعاد الأصل")
+        for comp in asset.components.all():
+            _check_no_later_unit_movements(asset, comp, disposal.disposal_date, "استبعاد الأصل")
+    reversal = reverse_journal(disposal.journal_entry, created_by=user)
+    if component is not None:
+        component.status = AssetComponent.Status.ACTIVE
+        component.disposed_at = None
+        component.save(update_fields=["status", "disposed_at"])
+        if asset.status == Asset.Status.DISPOSED and asset.disposal_journal_id is None:
+            # أُغلق تلقائيًا لفراغه (maybe_retire_empty_asset) لا باستبعاد كلي.
+            asset.status = Asset.Status.ACTIVE
+            asset.disposed_at = None
+            asset.save(update_fields=["status", "disposed_at"])
+        sync_asset_cost(asset)
+    else:
+        # المكونات التي أغلقها هذا الاستبعاد وحده تعود نشطة؛ مكوّن
+        # استُبعد منفردًا قبلها (له مستند استبعاد غير معكوس) يبقى.
+        individually_disposed = set(
+            asset.disposals.filter(component__isnull=False, reversal_journal__isnull=True).values_list(
+                "component_id", flat=True
+            )
+        )
+        asset.components.filter(status=AssetComponent.Status.DISPOSED).exclude(pk__in=individually_disposed).update(
+            status=AssetComponent.Status.ACTIVE, disposed_at=None
+        )
+        asset.status = Asset.Status.ACTIVE
+        asset.disposed_at = None
+        asset.disposal_proceeds = None
+        asset.disposal_journal = None
+        asset.save(update_fields=["status", "disposed_at", "disposal_proceeds", "disposal_journal"])
+        sync_asset_cost(asset)
+    disposal.reversal_journal = reversal
+    disposal.reversed_at = timezone.now()
+    disposal.reversed_by = user
+    disposal.save(update_fields=["reversal_journal", "reversed_at", "reversed_by"])
+    log_action(
+        user=user,
+        company=asset.company,
+        action="reverse",
+        resource_type="asset",
+        object_id=asset.pk,
+        label=f"{asset.code} — {asset.name_ar} (عكس استبعاد)",
+        details={"disposal": disposal.pk, "proceeds": str(disposal.proceeds)},
+    )
+    return disposal
+
+
+@transaction.atomic
+def reverse_replacement(replacement: AssetReplacement, user=None) -> AssetReplacement:
+    """عكس استبدال مكوّن: عكس قيدي الشراء والتقاعد وإعادة الحالة.
+
+    المستند الأصلي وقيوده يبقون للتدقيق (الحالة REVERSED وقيود العكس
+    مربوطة به)، والمكوّن القديم يعود نشطًا والجديد يُلغى (DISPOSED
+    بتاريخ الاستبدال فلا يدخل إجماليات السجل)، وتكلفة السجل تُزامَن
+    فتعود مطابقة لحسابي 1400/1410. رجل الشراء: نقدي/ضمان بعكس قيده
+    (رصيد الخزينة يعود عبر ربط حركة الخزينة بقيدها)، وفاتورة مورّد
+    بعكس الفاتورة نفسها.
+
+    يُرفض العكس إذا بُنيت حركات لاحقة على الحالة الجديدة — إهلاك أو
+    تعديل قيمة أو إنتاج على المكوّن الجديد، أو استبعاده/استبداله، أو
+    سداد فاتورة المورّد، أو استبعاد الأصل — حتى تُعكس تلك الحركات
+    أولًا. عكس قيدي الاستبدال منفردين من دفتر اليومية مرفوض ضمنيًا:
+    إن لم يعودا مرحّلين رُفض العكس هنا حتى لا تنفصل الحالة عن الدفتر.
+    """
+    replacement = AssetReplacement.objects.select_for_update().get(pk=replacement.pk)
+    asset = Asset.objects.select_for_update().get(pk=replacement.asset_id)
+    old = AssetComponent.objects.select_for_update().get(pk=replacement.old_component_id)
+    new = AssetComponent.objects.select_for_update().get(pk=replacement.new_component_id)
+    if replacement.status == AssetReplacement.Status.REVERSED:
+        raise ValueError("الاستبدال معكوس بالفعل.")
+    if asset.status != Asset.Status.ACTIVE or not asset.is_acquired:
+        raise ValueError("لا يمكن عكس الاستبدال: الأصل غير نشط أو مستبعد — اعكس الاستبعاد أولًا.")
+    if old.status != AssetComponent.Status.REPLACED:
+        raise ValueError("لا يمكن عكس الاستبدال: حالة المكوّن القديم تغيّرت بعد الاستبدال.")
+    if new.status != AssetComponent.Status.ACTIVE:
+        raise ValueError("لا يمكن عكس الاستبدال: المكوّن الجديد مستبعد أو مستبدَل — اعكس حركته أولًا.")
+    later = []
+    if AssetDepreciation.objects.filter(asset=asset, component=new).exists():
+        later.append("إهلاك مرحّل على المكوّن الجديد")
+    if AssetAdjustment.objects.filter(asset=asset, component=new).exists():
+        later.append("تعديل قيمة على المكوّن الجديد")
+    if AssetProduction.objects.filter(asset=asset, component=new).exists():
+        later.append("إنتاج مسجل على المكوّن الجديد")
+    if later:
+        raise ValueError(
+            "لا يمكن عكس الاستبدال لوجود حركات لاحقة على الحالة الجديدة (" + "، ".join(later) + ") — اعكسها أولًا."
+        )
+    for journal, label in (
+        (replacement.purchase_journal, "قيد الشراء"),
+        (replacement.retirement_journal, "قيد التقاعد"),
+    ):
+        if journal is None or journal.status != journal.Status.POSTED:
+            raise ValueError(f"لا يمكن عكس الاستبدال: {label} غير مرحّل (عُكس منفردًا؟).")
+    supplier_invoice = replacement.supplier_invoice
+    if supplier_invoice is not None:
+        if supplier_invoice.status != supplier_invoice.Status.POSTED:
+            raise ValueError("لا يمكن عكس الاستبدال: فاتورة المورّد غير مرحّلة.")
+        if supplier_invoice.payment_allocations.exists():
+            raise ValueError("لا يمكن عكس الاستبدال: فاتورة المورّد مسددة جزئيًا أو كليًا — اعكس السداد أولًا.")
+
+    # عكس التقاعد أولًا ثم الشراء: تعود تكلفة القديم ومجمعه، ثم تُلغى
+    # رسملة الجديد ومقابلها (خزينة/موردون/إيراد ضمان).
+    retirement_reversal = reverse_journal(replacement.retirement_journal, created_by=user)
+    if supplier_invoice is not None:
+        from purchasing.services import reverse_purchase_invoice
+
+        reverse_purchase_invoice(supplier_invoice, user=user)
+        purchase_reversal = supplier_invoice.journal_entry.reversals.get()
+    else:
+        purchase_reversal = reverse_journal(replacement.purchase_journal, created_by=user)
+
+    old.status = AssetComponent.Status.ACTIVE
+    old.disposed_at = None
+    old.save(update_fields=["status", "disposed_at"])
+    new.status = AssetComponent.Status.DISPOSED
+    new.disposed_at = replacement.replacement_date
+    new.save(update_fields=["status", "disposed_at"])
+    sync_asset_cost(asset)
+    asset.check_cost_consistent()
+
+    replacement.status = AssetReplacement.Status.REVERSED
+    replacement.purchase_reversal_journal = purchase_reversal
+    replacement.retirement_reversal_journal = retirement_reversal
+    replacement.reversed_by = user
+    replacement.reversed_at = timezone.now()
+    replacement.save(
+        update_fields=[
+            "status",
+            "purchase_reversal_journal",
+            "retirement_reversal_journal",
+            "reversed_by",
+            "reversed_at",
+        ]
+    )
+    log_action(
+        user=user,
+        company=asset.company,
+        action="reverse",
+        resource_type="asset_replacement",
+        object_id=replacement.pk,
+        label=f"{asset.code}: {old.code} ← {new.code}",
+        details={"new_cost": str(replacement.new_cost), "replacement_date": str(replacement.replacement_date)},
+    )
+    return replacement
+
+
 # ---------------------------------------------------------------- تقارير
 def depreciation_schedule(asset: Asset, as_of=None):
     """جدول الإهلاك لأصل: لكل وحدة التكلفة والقسط الشهري والمجمع والمتبقي
@@ -1404,7 +1622,9 @@ def register_report(company):
         .prefetch_related("components", "depreciations")
     ):
         accumulated = asset.accumulated_depreciation
-        nbv = asset.original_cost - accumulated
+        # المستبعد قيمته الدفترية صفر (أُقفل في الدفتر) — لا تكلفته
+        # الأصلية، خاصة أصلًا مكوّنًا بالكامل استُبعدت كل مكوناته.
+        nbv = asset.net_book_value
         rows.append(
             {
                 "id": asset.id,
@@ -1482,13 +1702,47 @@ def _apply_cost_change(asset: Asset, component, delta: Decimal):
     sync_asset_cost(asset)
 
 
+def _additional_capitalization_invoices(asset: Asset):
+    """فواتير اقتناء لاحقة رسملت تكلفة إضافية فوق أساس قائم.
+
+    الفاتورة الأولى (وما يليها قبل أي إهلاك/تعديل قيمة) هي تكلفة
+    الاقتناء نفسها؛ أما فاتورة لاحقة بعد ترحيل إهلاك أو تعديل قيمة
+    بتاريخ أسبق منها فقد أُضيفت فوق السجل الحالي، فلا تدخل في
+    القيمة التاريخية لأي حدث يسبق تاريخها. تُرجع [(التاريخ، الإجمالي)]
+    مرتبة زمنيًا، وفواتير استبدال المكونات مستثناة دائمًا.
+    """
+    from purchasing.models import PurchaseInvoice
+
+    invoices = list(
+        PurchaseInvoice.objects.filter(asset=asset, status=PurchaseInvoice.Status.POSTED)
+        .exclude(asset_replacements__isnull=False)
+        .order_by("invoice_date", "id")
+    )
+    if len(invoices) < 2:
+        return []
+    result = []
+    for invoice in invoices[1:]:
+        has_prior_history = (
+            asset.depreciations.filter(period_date__lt=invoice.invoice_date).exists()
+            or asset.adjustments.filter(event_date__lt=invoice.invoice_date).exists()
+            or asset.impairment_reversals.filter(
+                status=AssetImpairmentReversal.Status.POSTED, event_date__lt=invoice.invoice_date
+            ).exists()
+        )
+        if has_prior_history:
+            result.append((invoice.invoice_date, _q(invoice.total)))
+    return result
+
+
 def _historical_unit_value(asset, component, event_date):
     """(تكلفة الوحدة، مجمعها، قيمتها الدفترية) كما في تاريخ الحدث.
 
     تُبنى القيمة التاريخية من الأحداث حتى التاريخ فقط، متجاهلة
     إهلاكًا/تعديلات لاحقة مسجلة فعلًا: التكلفة الحالية تُرجَع
-    بطرح فروق إعادة التقييم اللاحقة للتاريخ، والمجمع يجمع الإهلاك
-    والانخفاضات حتى التاريخ ناقص عكسات الاضمحلال حتى التاريخ.
+    بطرح فروق إعادة التقييم اللاحقة للتاريخ وفواتير الاقتناء
+    الإضافية اللاحقة له (فاتورة أبريل لا تدخل في قيمة مارس)،
+    والمجمع يجمع الإهلاك والانخفاضات حتى التاريخ ناقص عكسات
+    الاضمحلال حتى التاريخ.
     هكذا إعادة تقييم مؤرخة مارس بعد ترحيل إهلاك أبريل/مايو تُحسب
     على قيمة مارس لا على القيمة الحالية المتأثرة بهما.
     """
@@ -1501,6 +1755,13 @@ def _historical_unit_value(asset, component, event_date):
     ):
         delta = _q(adj.amount) if _is_revaluation_up(adj) else -_q(adj.amount)
         cost -= delta
+    if component is None:
+        # الرسملة الإضافية تُضاف للجزء الأساسي دائمًا (انظر
+        # _apply_register_cost_delta) فلا تمس تكلفة المكونات.
+        for invoice_date, total in _additional_capitalization_invoices(asset):
+            if invoice_date > event_date:
+                cost -= total
+    cost = max(ZERO, cost)
     accumulated = (
         asset.depreciations.filter(component=component, period_date__lte=event_date).aggregate(total=Sum("amount"))[
             "total"
@@ -1536,7 +1797,7 @@ def _check_adjustment_date(asset, component, event_date, label):
     if event_date < asset.acquisition_date or event_date < start:
         raise ValueError(f"تاريخ {label} ({event_date}) يسبق اقتناء الأصل/بداية إهلاكه ({start}).")
     disposal = (
-        asset.disposals.filter(component=component, disposal_date__lte=event_date)
+        asset.disposals.filter(component=component, disposal_date__lte=event_date, reversal_journal__isnull=True)
         .order_by("disposal_date")
         .values_list("disposal_date", flat=True)
         .first()
@@ -1567,7 +1828,7 @@ def _check_no_later_value_events(asset, component, event_date, label):
     disposal_q = Q(component=component) if component is not None else Q(component__isnull=True)
     if component is not None:
         disposal_q |= Q(component__isnull=True)
-    if asset.disposals.filter(disposal_q, disposal_date__gt=event_date).exists():
+    if asset.disposals.filter(disposal_q, disposal_date__gt=event_date, reversal_journal__isnull=True).exists():
         raise ValueError(
             f"لا يمكن تسجيل {label} بتاريخ {event_date} — الوحدة مستبعَدة بتاريخ لاحق "
             "وحُسب ربح/خسارة استبعادها على القيمة الحالية."

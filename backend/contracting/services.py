@@ -503,7 +503,24 @@ def collect_billing(
     amount = _money(amount)
     # RISK-012: قفل صف المستخلص وإعادة قراءته — تحصيلان متزامنان
     # يتسلسلان، والثاني يرى المستحق بعد الأول فيُرفض الزائد.
-    billing = ProgressBilling.objects.select_for_update(of=("self",)).get(pk=billing.pk)
+    billing = ProgressBilling.objects.select_for_update(of=("self",)).select_related("project").get(pk=billing.pk)
+    # فرع التحصيل: يتبع الشركة، ويتسق مع فرع المشروع وفرع الخزينة —
+    # بلا هذا كان تحصيل بفرع شركة أخرى أو فرع مختلف عن المشروع يمرّ
+    # فيظهر التحصيل في فرع وقيده/مستخلصه في فرع آخر.
+    if billing.company_id != company.pk:
+        raise ValueError("المستخلص لا يتبع هذه الشركة.")
+    if branch is None:
+        branch = billing.project.branch
+    if branch is None:
+        raise ValueError("فرع التحصيل مطلوب — حدّد فرعًا للتحصيل أو للمشروع.")
+    if branch.company_id != company.pk:
+        raise ValueError("فرع التحصيل لا يتبع هذه الشركة.")
+    if billing.project.branch_id is not None and branch.pk != billing.project.branch_id:
+        raise ValueError("فرع التحصيل لا يطابق فرع المشروع — حصّل من فرع المشروع.")
+    if treasury_account.company_id != company.pk:
+        raise ValueError("حساب الخزينة لا ينتمي إلى هذه الشركة.")
+    if treasury_account.branch_id is not None and treasury_account.branch_id != branch.pk:
+        raise ValueError("فرع التحصيل لا يطابق فرع حساب الخزينة — اختر خزينة من نفس الفرع.")
     if billing.status not in (
         ProgressBilling.Status.APPROVED,
         ProgressBilling.Status.PAID,

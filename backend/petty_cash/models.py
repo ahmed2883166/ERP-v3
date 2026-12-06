@@ -125,6 +125,28 @@ class PettyCashFund(models.Model):
         """رصيد الصندوق = تمويل − مصروفات + إعادة تعبئة + فروقات جرد."""
         return self.funded_total - self.spent_total + self.adjustments_total
 
+    def balance_as_of(self, as_of_date) -> Decimal:
+        """رصيد الصندوق كما في تاريخ معيّن — الحركات الفعّالة حتى
+        التاريخ فقط: تمويل أولي بتاريخ حركته، تسويات ومصروفات
+        مرحّلة وفروقات جرد بتاريخها لا بعده. جرد مؤرخ 10 يناير لا
+        يقارن بمصروف 15 يناير فينشأ فرق وهمي."""
+        funding_date = None
+        if self.funding_transaction_id is not None:
+            funding_date = self.funding_transaction.transaction_date
+        if funding_date is None:
+            funding_date = self.created_at.date()
+        total = self.initial_funding_amount if funding_date <= as_of_date else Decimal("0")
+        total += self.settlements.filter(
+            status=PettyCashSettlement.Status.POSTED, settlement_date__lte=as_of_date
+        ).aggregate(total=Sum("replenishment_amount"))["total"] or Decimal("0")
+        total -= self.expenses.filter(status=PettyCashExpense.Status.POSTED, expense_date__lte=as_of_date).aggregate(
+            total=Sum("amount")
+        )["total"] or Decimal("0")
+        total += self.counts.filter(count_date__lte=as_of_date).aggregate(total=Sum("difference"))["total"] or Decimal(
+            "0"
+        )
+        return total
+
     @property
     def replenishment_needed(self) -> Decimal:
         """ما يلزم لإعادة الصندوق إلى المبلغ المعتمد."""

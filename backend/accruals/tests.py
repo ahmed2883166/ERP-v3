@@ -358,3 +358,71 @@ class PrepaymentStartDateTests(AccrualsTestBase):
             )
         self.assertIn("تاريخ بداية المصروف المقدم", str(ctx.exception))
         self.assertEqual(Prepayment.objects.filter(company=self.company).count(), 0)
+
+
+class PrepaymentBeforeRecordDateTests(AccrualsTestBase):
+    """لا استهلاك قبل شهر التسجيل: بداية الجدول لا تسبق شهر record_date،
+    ولو وُجد سجل قديم ببداية سابقة يُرفض قسط الشهر السابق للتسجيل."""
+
+    def _post(self, start, record):
+        return self.client.post(
+            "/api/accruals/prepayments/",
+            {
+                "expense_account": self.exp6000.pk,
+                "total_amount": "12000",
+                "months": 12,
+                "start_month": start,
+                "description": "إيجار سنة",
+                "treasury_account": self.cash.pk,
+                "record_date": record,
+            },
+            format="json",
+        )
+
+    def test_start_month_before_record_month_refused_nothing_posted(self):
+        resp = self._post("2026-12-01", "2027-01-15")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("قبل شهر تاريخ التسجيل", str(resp.data))
+        self.assertEqual(Prepayment.objects.filter(company=self.company).count(), 0)
+        self.assertEqual(gl_balance(self.company, "1300"), Decimal("0"))
+        self.assertEqual(gl_balance(self.company, "1000"), Decimal("100000"))
+
+    def test_start_same_month_as_record_allowed_and_amortizes(self):
+        # نفس الشهر مسموح ولو كان يوم البداية قبل يوم الدفع.
+        resp = self._post("2027-01-01", "2027-01-15")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(self._amortize(resp.data["id"], 2027, 1).status_code, 201)
+
+    def test_amortize_month_before_record_month_refused_legacy_row(self):
+        data = self._record_prepayment(start="2027-01-01", date="2027-01-01")
+        # سجل قديم: تاريخ التسجيل بعد شهر البداية.
+        Prepayment.objects.filter(pk=data["id"]).update(record_date=datetime.date(2027, 2, 15))
+        resp = self._amortize(data["id"], 2027, 1)
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("قبل شهر تسجيل المصروف المقدم", str(resp.data))
+        self.assertEqual(gl_balance(self.company, "6000"), Decimal("0"))
+        # شهر التسجيل نفسه يُستهلك عاديًا، وتشغيل الشهر السابق يُتخطّى.
+        run = self.client.post("/api/accruals/amortization-runs/", {"year": 2027, "month": 1}, format="json")
+        self.assertEqual(run.status_code, 200, run.content)
+        self.assertEqual(run.data["posted"], [])
+        self.assertEqual(run.data["skipped"][0]["reason"], "الشهر قبل شهر تسجيل المقدم")
+        self.assertEqual(self._amortize(data["id"], 2027, 2).status_code, 201)
+
+    def test_service_rejects_start_before_record_with_string_dates(self):
+        from django.core.exceptions import ValidationError
+
+        from accruals.services import record_prepayment
+
+        with self.assertRaises(ValidationError) as ctx:
+            record_prepayment(
+                company=self.company,
+                expense_account=self.exp6000,
+                total_amount="12000",
+                months=12,
+                start_month="2026-12-01",
+                description="إيجار سنة",
+                treasury_account=self.cash,
+                record_date="2027-01-01",
+            )
+        self.assertIn("قبل شهر تاريخ التسجيل", str(ctx.exception))
+        self.assertEqual(Prepayment.objects.filter(company=self.company).count(), 0)

@@ -341,7 +341,8 @@ def count_fund(fund, *, counted_amount, count_date=None, notes="", created_by=No
     if counted < 0:
         raise ValidationError("المبلغ المعدود لا يمكن أن يكون سالبًا.")
     count_date = count_date or timezone.now().date()
-    expected = locked.current_balance
+    # المتوقع كما في تاريخ الجرد — حركات بعده لا تدخل المقارنة.
+    expected = locked.balance_as_of(count_date)
     difference = counted - expected
     adjustment_journal = None
     if difference < 0:
@@ -414,7 +415,7 @@ def handover_fund(
     if counted < 0:
         raise ValidationError("المبلغ المعدود لا يمكن أن يكون سالبًا.")
     handover_date = handover_date or timezone.now().date()
-    expected = locked.current_balance
+    expected = locked.balance_as_of(handover_date)
     handover = PettyCashCustodianHandover.objects.create(
         fund=locked,
         company=locked.company,

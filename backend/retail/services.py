@@ -36,6 +36,8 @@ from .costing import (
     transfer_stock,
 )
 from .models import (
+    CustomerAdvance,
+    CustomerAdvanceRecognition,
     CustomerReceipt,
     DeliveryNote,
     InventoryValuationAssessment,
@@ -708,6 +710,8 @@ def post_sales_invoice(
     warehouse/location (اختياريان): المخزن/الموقع الذي يُصرف منه؛
     المفقود يُحلّ إلى المخزن الافتراضي للفرع (محرك التكلفة).
     """
+    if invoice.branch_id is not None and invoice.branch.company_id != invoice.company_id:
+        raise ValueError("فرع الفاتورة لا يتبع شركة الفاتورة — اختر فرعًا من فروعها.")
     if pos:
         if invoice.status != SalesInvoice.Status.DRAFT:
             raise ValueError("لا يمكن ترحيل فاتورة ليست مسودة.")
@@ -1781,6 +1785,10 @@ def create_customer_receipt(
     amount = Decimal(str(amount))
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
+    # فرع الإيصال يجب أن يتبع الشركة نفسها — خزينة مشتركة بلا فرع
+    # لا تحجب فرعًا من شركة أخرى، فالفحص صريح هنا لا عبر الخزينة.
+    if branch is not None and branch.company_id != company.pk:
+        raise ValueError("فرع الإيصال لا يتبع هذه الشركة — اختر فرعًا من فروعها.")
     if branch is not None and treasury_account.branch_id is not None and branch.pk != treasury_account.branch_id:
         raise ValueError("فرع الإيصال لا يطابق فرع حساب الخزينة — اختر خزينة من نفس الفرع.")
     # RISK-011: قفل صف العميل — تحصيلان متزامنان يتسلسلان والثاني
@@ -1901,6 +1909,9 @@ def post_stock_transfer(
     if not lines:
         raise ValueError("التحويل بلا بنود.")
     for line in lines:
+        if line.product.company_id != transfer.company_id:
+            raise ValueError(f"المنتج {line.product.name} لا ينتمي إلى شركة التحويل.")
+    for line in lines:
         total = transfer_stock(
             company=transfer.company,
             from_branch=transfer.from_branch,
@@ -1920,34 +1931,36 @@ def post_stock_transfer(
         tracking = line.product.tracking_mode
         if tracking == Product.TrackingMode.BATCH:
             if line.batch_id:
-                from .tracking import consume_batch, get_or_create_batch
+                from .tracking import consume_batch
 
                 consume_batch(line.batch, line.quantity)
-                dest = get_or_create_batch(
+                from .tracking import receive_batch
+
+                receive_batch(
                     company=transfer.company,
                     branch=transfer.to_branch,
                     product=line.product,
                     batch_number=line.batch.batch_number,
                     expiry_date=line.batch.expiry_date,
+                    quantity=line.quantity,
+                    unit_cost=line.batch.unit_cost,
                 )
-                dest.quantity += line.quantity
-                dest.save(update_fields=["quantity"])
             else:
                 consumed = consume_batch_fifo(
                     company=transfer.company, branch=transfer.from_branch, product=line.product, quantity=line.quantity
                 )
                 for batch, qty in consumed:
-                    from .tracking import get_or_create_batch
+                    from .tracking import receive_batch
 
-                    dest = get_or_create_batch(
+                    receive_batch(
                         company=transfer.company,
                         branch=transfer.to_branch,
                         product=line.product,
                         batch_number=batch.batch_number,
                         expiry_date=batch.expiry_date,
+                        quantity=qty,
+                        unit_cost=batch.unit_cost,
                     )
-                    dest.quantity += qty
-                    dest.save(update_fields=["quantity"])
         elif tracking == Product.TrackingMode.SERIAL:
             move_serials(
                 to_branch=transfer.to_branch,
@@ -2508,7 +2521,12 @@ def count_session_variances(session: StockCountSession) -> list:
         if line.counted_quantity is None:
             continue
         diff = line.counted_quantity - line.system_quantity
-        unit_cost = current_unit_cost(session.company, session.branch, line.product)
+        # بند تشغيلة: تكلفة التشغيلة الفعلية؛ والقديمة بلا تكلفة
+        # محفوظة (صفر) ترجع لتكلفة المنتج الحالية كبديل موثق.
+        if line.batch_id and line.batch.unit_cost > 0:
+            unit_cost = line.batch.unit_cost
+        else:
+            unit_cost = current_unit_cost(session.company, session.branch, line.product)
         rows.append(
             {
                 "line_id": line.pk,
@@ -2741,6 +2759,8 @@ def ship_stock_transfer(transfer: StockTransfer, *, created_by=None, shipped_dat
             raise ValueError("تحويل داخل الفرع نفسه يحتاج مخزنين مختلفين للمصدر والوجهة.")
 
     for line in lines:
+        if line.product.company_id != transfer.company_id:
+            raise ValueError(f"المنتج {line.product.name} لا ينتمي إلى شركة التحويل.")
         if line.quantity <= 0:
             raise ValueError(f"كمية بند {line.product.name} يجب أن تكون أكبر من صفر.")
         total = transfer_stock(
@@ -2774,6 +2794,7 @@ def ship_stock_transfer(transfer: StockTransfer, *, created_by=None, shipped_dat
                     "batch_number": batch.batch_number,
                     "expiry_date": batch.expiry_date.isoformat() if batch.expiry_date else None,
                     "quantity": str(qty),
+                    "unit_cost": str(batch.unit_cost),
                     "received_quantity": "0",
                 }
                 for batch, qty in consumed
@@ -2922,8 +2943,6 @@ def receive_stock_transfer(
         tracking = line.product.tracking_mode
         received_serials = []
         if tracking == Product.TrackingMode.BATCH:
-            from .tracking import get_or_create_batch
-
             shipped_batches = [dict(item) for item in (line.shipped_batches or [])]
             remaining_qty = qty
             for item in shipped_batches:
@@ -2934,15 +2953,17 @@ def receive_stock_transfer(
                     continue
                 take = min(item_remaining, remaining_qty)
                 expiry = item.get("expiry_date")
-                dest = get_or_create_batch(
+                from .tracking import receive_batch
+
+                receive_batch(
                     company=transfer.company,
                     branch=transfer.to_branch,
                     product=line.product,
                     batch_number=item["batch_number"],
                     expiry_date=datetime.date.fromisoformat(expiry) if expiry else None,
+                    quantity=take,
+                    unit_cost=Decimal(str(item.get("unit_cost") or "0")),
                 )
-                dest.quantity += take
-                dest.save(update_fields=["quantity"])
                 item["received_quantity"] = str(Decimal(str(item.get("received_quantity", "0"))) + take)
                 remaining_qty -= take
             if remaining_qty > 0:
@@ -3124,3 +3145,182 @@ def reverse_nrv_assessment(
         details={"adjustment": str(assessment.adjustment_amount)},
     )
     return assessment
+
+
+# ---------------------------------------------------------------------------
+# دفعات مقدمة من العملاء (إيراد مقدم — التزام 2140)
+# ---------------------------------------------------------------------------
+
+DEFERRED_REVENUE_CODE = "2140"
+
+
+def _advance_status(advance) -> str:
+    if advance.recognized_amount <= 0:
+        return CustomerAdvance.Status.OPEN
+    if advance.recognized_amount >= advance.amount:
+        return CustomerAdvance.Status.RECOGNIZED
+    return CustomerAdvance.Status.PARTIALLY_RECOGNIZED
+
+
+@transaction.atomic
+def create_customer_advance(
+    *,
+    company,
+    branch,
+    customer,
+    treasury_account,
+    amount,
+    advance_date=None,
+    notes="",
+    created_by=None,
+    confirm_negative_treasury=None,
+) -> CustomerAdvance:
+    """دفعة مقدمة قبل الفاتورة: قبض خزينة مقابل التزام إيراد مقدم 2140.
+
+    لا تمس ذمم العميل (1100) ولا الإيراد — الالتزام يبقى حتى
+    الاعتراف بالإيراد عند استحقاقه عبر recognize_customer_advance.
+    """
+    from treasury.services import post_treasury_transaction
+
+    amount = Decimal(str(amount))
+    if amount <= 0:
+        raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
+    if branch is None or branch.company_id != company.pk:
+        raise ValueError("الفرع لا ينتمي إلى هذه الشركة.")
+    if treasury_account.company_id != company.pk:
+        raise ValueError("حساب الخزينة لا ينتمي إلى هذه الشركة.")
+    if treasury_account.branch_id is not None and branch.pk != treasury_account.branch_id:
+        raise ValueError("فرع الدفعة المقدمة لا يطابق فرع حساب الخزينة — اختر خزينة من نفس الفرع.")
+    from partners.models import Customer as _Customer
+
+    customer = _Customer.objects.select_for_update().get(pk=customer.pk)
+    if customer.company_id != company.pk:
+        raise ValueError("العميل لا يتبع هذه الشركة — لا يمكن تسجيل دفعة مقدمة له عليها.")
+    advance_date = advance_date or datetime.date.today()
+    # ترقيم تحت قفل صف الشركة حتى لا يتكرر الرقم عند التزامن.
+    Company.objects.select_for_update().get(pk=company.pk)
+    seq = CustomerAdvance.objects.filter(company=company).count() + 1
+    number = f"ADV-{seq:05d}"
+    while CustomerAdvance.objects.filter(company=company, number=number).exists():
+        seq += 1
+        number = f"ADV-{seq:05d}"
+    txn = post_treasury_transaction(
+        company=company,
+        treasury_account=treasury_account,
+        kind="RECEIPT",
+        amount=amount,
+        transaction_date=advance_date,
+        description=f"دفعة مقدمة من العميل {customer.name} — {number}",
+        counterpart_account=get_or_create_account(company, DEFERRED_REVENUE_CODE),
+        created_by=created_by,
+        confirm_negative_treasury=confirm_negative_treasury,
+    )
+    return CustomerAdvance.objects.create(
+        company=company,
+        branch=branch,
+        customer=customer,
+        treasury_account=treasury_account,
+        treasury_transaction=txn,
+        number=number,
+        advance_date=advance_date,
+        amount=amount,
+        notes=notes,
+        created_by=created_by,
+    )
+
+
+@transaction.atomic
+def recognize_customer_advance(
+    advance,
+    *,
+    amount,
+    recognition_date=None,
+    revenue_account_code="4000",
+    notes="",
+    created_by=None,
+) -> CustomerAdvanceRecognition:
+    """نقل جزء/كل الالتزام إلى الإيراد عند استحقاقه: مدين 2140 / دائن إيراد."""
+    amount = Decimal(str(amount))
+    if amount <= 0:
+        raise ValueError("مبلغ الاعتراف يجب أن يكون أكبر من صفر.")
+    advance = CustomerAdvance.objects.select_for_update().get(pk=advance.pk)
+    if advance.status == CustomerAdvance.Status.REVERSED:
+        raise ValueError("الدفعة المقدمة معكوسة — لا يمكن الاعتراف بإيراد منها.")
+    remaining = advance.amount - advance.recognized_amount
+    if amount > remaining:
+        raise ValueError(f"مبلغ الاعتراف ({amount}) أكبر من المتبقي من الدفعة المقدمة ({remaining}).")
+    recognition_date = recognition_date or datetime.date.today()
+    if recognition_date < advance.advance_date:
+        raise ValueError("تاريخ الاعتراف بالإيراد لا يسبق تاريخ الدفعة المقدمة.")
+    revenue_account = get_or_create_account(advance.company, revenue_account_code)
+    if revenue_account.kind != revenue_account.Kind.REVENUE:
+        raise ValueError(f"الحساب {revenue_account_code} ليس حساب إيراد.")
+    entry = post_journal(
+        company=advance.company,
+        entry_date=recognition_date,
+        description=f"اعتراف بإيراد دفعة مقدمة {advance.number} — {advance.customer.name}",
+        lines=[
+            {
+                "account": get_or_create_account(advance.company, DEFERRED_REVENUE_CODE),
+                "debit": amount,
+                "credit": Decimal("0"),
+            },
+            {"account": revenue_account, "debit": Decimal("0"), "credit": amount},
+        ],
+        source_type="customer_advance_recognition",
+        source_id=advance.number,
+        created_by=created_by,
+        branch=advance.branch,
+    )
+    recognition = CustomerAdvanceRecognition.objects.create(
+        advance=advance,
+        amount=amount,
+        recognition_date=recognition_date,
+        revenue_account_code=revenue_account_code,
+        journal_entry=entry,
+        notes=notes,
+        created_by=created_by,
+    )
+    advance.recognized_amount += amount
+    advance.status = _advance_status(advance)
+    advance.save(update_fields=["recognized_amount", "status"])
+    return recognition
+
+
+@transaction.atomic
+def reverse_customer_advance_recognition(recognition, *, created_by=None) -> CustomerAdvanceRecognition:
+    """عكس اعتراف: قيد عكسي يعيد المبلغ إلى التزام الإيراد المقدم."""
+    recognition = CustomerAdvanceRecognition.objects.select_for_update().get(pk=recognition.pk)
+    if recognition.reversed:
+        raise ValueError("الاعتراف معكوس بالفعل.")
+    advance = CustomerAdvance.objects.select_for_update().get(pk=recognition.advance_id)
+    if advance.status == CustomerAdvance.Status.REVERSED:
+        raise ValueError("الدفعة المقدمة معكوسة — لا يمكن عكس اعتراف منها.")
+    if recognition.journal_entry_id:
+        reverse_journal(recognition.journal_entry, created_by=created_by)
+    recognition.reversed = True
+    recognition.save(update_fields=["reversed"])
+    advance.recognized_amount -= recognition.amount
+    advance.status = _advance_status(advance)
+    advance.save(update_fields=["recognized_amount", "status"])
+    return recognition
+
+
+@transaction.atomic
+def reverse_customer_advance(advance, *, created_by=None, confirm_negative_treasury=None) -> CustomerAdvance:
+    """عكس الدفعة المقدمة نفسها: عكس قيد القبض ورد رصيد الخزينة.
+
+    يُرفض إن وُجد اعتراف قائم بالإيراد — اعكس الاعترافات أولًا حتى
+    لا يبقى إيراد معترف به بلا التزام يقابله.
+    """
+    advance = CustomerAdvance.objects.select_for_update().get(pk=advance.pk)
+    if advance.status == CustomerAdvance.Status.REVERSED:
+        raise ValueError("الدفعة المقدمة معكوسة بالفعل.")
+    if advance.recognized_amount > 0:
+        raise ValueError("توجد اعترافات إيراد قائمة على الدفعة — اعكسها أولًا ثم اعكس الدفعة.")
+    txn = advance.treasury_transaction
+    if txn is not None and txn.journal_entry_id:
+        reverse_journal(txn.journal_entry, created_by=created_by, confirm_negative_treasury=confirm_negative_treasury)
+    advance.status = CustomerAdvance.Status.REVERSED
+    advance.save(update_fields=["status"])
+    return advance

@@ -127,10 +127,10 @@ class CustodyViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse_issue(self, request, pk=None):
-        """عكس صرف عهدة لم تُسوَّ بعد (حركة خزينة مقابلة + حذف السجل)."""
+        """عكس صرف عهدة لم تُسوَّ بعد (يبقى السجل REVERSED مربوطًا بالعكس)."""
         custody = self.get_object()
-        reverse_issue(custody.pk, actor=request.user)
-        return Response({"detail": "تم عكس صرف العهدة."})
+        custody = reverse_issue(custody.pk, actor=request.user)
+        return Response(self.get_serializer(custody).data)
 
 
 class CustodySettlementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):

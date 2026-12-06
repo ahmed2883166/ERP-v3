@@ -3,6 +3,7 @@ from rest_framework.routers import DefaultRouter
 
 from .views import (
     CategoryViewSet,
+    CustomerAdvanceViewSet,
     CustomerReceiptViewSet,
     DeliveryNoteViewSet,
     InventoryValuationAssessmentViewSet,
@@ -35,6 +36,7 @@ router.register("quotations", SalesQuotationViewSet)
 router.register("orders", SalesOrderViewSet)
 router.register("returns", SalesReturnViewSet)
 router.register("customer-receipts", CustomerReceiptViewSet)
+router.register("customer-advances", CustomerAdvanceViewSet)
 router.register("transfers", StockTransferViewSet)
 router.register("adjustments", StockAdjustmentViewSet)
 router.register("pos-sessions", PosSessionViewSet)

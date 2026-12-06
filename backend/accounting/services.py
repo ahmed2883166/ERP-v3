@@ -153,6 +153,7 @@ DEFAULT_CHART = [
     # حسابات العملات الأجنبية وخصم المنبع (الحزمة أ — النواة المحاسبية).
     ("1140", "ضريبة خصم منبع مدينة", ChartOfAccount.Kind.ASSET),
     ("2130", "ضريبة خصم منبع مستحقة", ChartOfAccount.Kind.LIABILITY),
+    ("2140", "إيرادات مقدمة من العملاء", ChartOfAccount.Kind.LIABILITY),
     ("4710", "أرباح فروق عملة", ChartOfAccount.Kind.REVENUE),
     ("5710", "خسائر فروق عملة", ChartOfAccount.Kind.EXPENSE),
     # بضاعة مسلّمة لم تُفوتر بعد (الحزمة ب — أذونات التسليم).
@@ -217,6 +218,7 @@ _KNOWN_ACCOUNTS = {
     "3210": ("احتياطي إعادة تقييم", ChartOfAccount.Kind.EQUITY),
     "1140": ("ضريبة خصم منبع مدينة", ChartOfAccount.Kind.ASSET),
     "2130": ("ضريبة خصم منبع مستحقة", ChartOfAccount.Kind.LIABILITY),
+    "2140": ("إيرادات مقدمة من العملاء", ChartOfAccount.Kind.LIABILITY),
     "4710": ("أرباح فروق عملة", ChartOfAccount.Kind.REVENUE),
     "5710": ("خسائر فروق عملة", ChartOfAccount.Kind.EXPENSE),
     "1210": ("بضاعة مسلّمة لم تُفوتر", ChartOfAccount.Kind.ASSET),
@@ -670,6 +672,7 @@ def reverse_journal(
     return new_entry
 
 
+@transaction.atomic
 def recompute_period_balances(company, year, month):
     """إعادة حساب الأرصدة الشهرية المخزّنة لحسابات الشركة في شهر معيّن.
 
@@ -678,12 +681,22 @@ def recompute_period_balances(company, year, month):
     opening + debit − credit. تُحفظ صفوف الحسابات ذات النشاط فقط؛
     ويُحذف صف حساب لم يعد له نشاط في الشهر.
     تعيد عدد الصفوف المحفوظة.
+
+    قفل استشاري على (الشركة، الشهر) قبل القراءة: ترحيلان متزامنان
+    في الشهر نفسه يتسلسلان، فالثاني ينتظر التزام الأول ثم يعيد
+    الحساب رائيًا قيود الطرفين — بلا القفل كان الثاني يكتب تجميعًا
+    لا يرى قيد الأول غير الملتزم فيضيع من الرصيد المخزّن رغم أن
+    القيد محفوظ، ويظهر ميزان المراجعة المخزّن بقيمة خاطئة.
     """
     import calendar
 
+    from django.db import connection
     from django.db.models import Sum
 
     from .models import AccountPeriodBalance
+
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)", [company.pk, year * 100 + month])
 
     month_start = date(year, month, 1)
     month_end = date(year, month, calendar.monthrange(year, month)[1])

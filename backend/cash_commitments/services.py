@@ -254,11 +254,11 @@ def monthly_planning(company, year=None):
         status__in=(CashCommitment.Status.OPEN, CashCommitment.Status.PARTIALLY_PAID),
     )
     overdue_base = sum((c.remaining_base for c in overdue_qs), ZERO)
-    # رصيد النقدية المتاح: مجموع أرصدة حسابات الخزينة النقدية النشطة.
+    # رصيد النقدية المتاح: مجموع أرصدة الصناديق والبنوك النشطة معًا.
     cash_available = (
-        TreasuryAccount.objects.filter(company=company, is_active=True, kind=TreasuryAccount.Kind.CASH).aggregate(
-            total=Sum("current_balance")
-        )["total"]
+        TreasuryAccount.objects.filter(
+            company=company, is_active=True, kind__in=(TreasuryAccount.Kind.CASH, TreasuryAccount.Kind.BANK)
+        ).aggregate(total=Sum("current_balance"))["total"]
         or ZERO
     )
     total_due = sum((m["due_base"] for m in months), ZERO)

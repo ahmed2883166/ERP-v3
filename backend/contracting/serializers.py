@@ -363,6 +363,23 @@ class BillingCollectionSerializer(serializers.ModelSerializer):
             "status",
         ]
 
+    def validate(self, attrs):
+        # نفس ضوابط الخدمة مبكرًا: فرع التحصيل يتبع شركة المستخلص
+        # ويطابق فرع المشروع وفرع الخزينة (إن حُددا).
+        billing = attrs.get("billing") or getattr(self.instance, "billing", None)
+        branch = attrs.get("branch") or getattr(self.instance, "branch", None)
+        treasury = attrs.get("treasury_account") or getattr(self.instance, "treasury_account", None)
+        if billing is not None and branch is not None:
+            if branch.company_id != billing.company_id:
+                raise serializers.ValidationError("فرع التحصيل لا يتبع شركة المستخلص.")
+            project_branch_id = billing.project.branch_id
+            if project_branch_id is not None and branch.pk != project_branch_id:
+                raise serializers.ValidationError("فرع التحصيل لا يطابق فرع المشروع.")
+        if branch is not None and treasury is not None and treasury.branch_id is not None:
+            if treasury.branch_id != branch.pk:
+                raise serializers.ValidationError("فرع التحصيل لا يطابق فرع حساب الخزينة.")
+        return attrs
+
 
 class RetentionReleaseSerializer(serializers.ModelSerializer):
     billing_number = serializers.CharField(source="billing.number", read_only=True)

@@ -185,6 +185,19 @@ def warehouse_stock_summary(*, company, warehouse):
     return rows
 
 
+def _add_batch_quantity(batch, quantity, unit_cost):
+    """إضافة كمية لتشغيلة وجهة مع حمل تكلفة تشغيلة المصدر (مرجحة)."""
+    quantity = Decimal(str(quantity))
+    unit_cost = Decimal(str(unit_cost or "0"))
+    new_quantity = batch.quantity + quantity
+    if unit_cost > 0 and new_quantity > 0:
+        batch.unit_cost = ((batch.quantity * batch.unit_cost + quantity * unit_cost) / new_quantity).quantize(
+            Decimal("0.0001")
+        )
+    batch.quantity = new_quantity
+    batch.save(update_fields=["quantity", "unit_cost"])
+
+
 @transaction.atomic
 def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> WarehouseTransfer:
     """ترحيل تحويل مخازن: نقل الكمية والتكلفة بين المخزنين (بلا قيد).
@@ -204,6 +217,9 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
     lines = list(transfer.lines.select_related("product").all())
     if not lines:
         raise ValueError("التحويل بلا بنود.")
+    for line in lines:
+        if line.product.company_id != transfer.company_id:
+            raise ValueError(f"المنتج {line.product.name} لا ينتمي إلى شركة التحويل.")
     cross_branch = transfer.to_warehouse.branch_id != transfer.from_warehouse.branch_id
     for line in lines:
         total = transfer_stock(
@@ -238,8 +254,7 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
                         batch_number=line.batch.batch_number,
                         expiry_date=line.batch.expiry_date,
                     )
-                    dest.quantity += line.quantity
-                    dest.save(update_fields=["quantity"])
+                    _add_batch_quantity(dest, line.quantity, line.batch.unit_cost)
                 else:
                     consumed = consume_batch_fifo(
                         company=transfer.company,
@@ -255,8 +270,7 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
                             batch_number=batch.batch_number,
                             expiry_date=batch.expiry_date,
                         )
-                        dest.quantity += qty
-                        dest.save(update_fields=["quantity"])
+                        _add_batch_quantity(dest, qty, batch.unit_cost)
             elif tracking == Product.TrackingMode.SERIAL:
                 move_serials(
                     to_branch=transfer.to_warehouse.branch,

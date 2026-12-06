@@ -15,6 +15,8 @@ from permissions.services import user_has_permission
 
 from .models import (
     Category,
+    CustomerAdvance,
+    CustomerAdvanceRecognition,
     CustomerReceipt,
     DeliveryNote,
     InventoryValuationAssessment,
@@ -36,6 +38,7 @@ from .models import (
 )
 from .serializers import (
     CategorySerializer,
+    CustomerAdvanceSerializer,
     CustomerReceiptSerializer,
     DeliveryNoteSerializer,
     InventoryValuationAssessmentSerializer,
@@ -1212,3 +1215,95 @@ class InventoryValuationAssessmentViewSet(CompanyScopedMixin, BranchScopedMixin,
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(assessment).data)
+
+
+class CustomerAdvanceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """دفعات مقدمة من العملاء: إنشاء + اعتراف بالإيراد + عكس."""
+
+    queryset = (
+        CustomerAdvance.objects.select_related("customer", "branch", "treasury_account")
+        .prefetch_related("recognitions")
+        .all()
+    )
+    serializer_class = CustomerAdvanceSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "customer__name"]
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "recognize": ("retail", "post"),
+        "reverse": ("retail", "post"),
+        "reverse_recognition": ("retail", "post"),
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        return filter_by_date_range(qs, self.request, "advance_date")
+
+    def perform_create(self, serializer):
+        company = self.get_company()
+        advance = serializer.save(company=company)
+        log_action(
+            user=self.request.user,
+            company=company,
+            action="create",
+            resource_type="customer_advance",
+            object_id=advance.pk,
+            label=advance.number,
+            details={"amount": str(advance.amount), "customer": advance.customer.name},
+        )
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            self.perform_create(serializer)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        headers = self.get_success_headers(serializer.data)
+        return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+
+    @action(detail=True, methods=["post"])
+    def recognize(self, request, pk=None):
+        from .services import recognize_customer_advance
+
+        advance = self.get_object()
+        try:
+            recognize_customer_advance(
+                advance,
+                amount=request.data.get("amount"),
+                recognition_date=request.data.get("recognition_date") or None,
+                revenue_account_code=request.data.get("revenue_account_code") or "4000",
+                notes=request.data.get("notes", ""),
+                created_by=request.user,
+            )
+        except (ValueError, TypeError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        from .services import reverse_customer_advance
+
+        advance = self.get_object()
+        try:
+            reverse_customer_advance(advance, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["post"], url_path="recognitions/(?P<recognition_id>[0-9]+)/reverse")
+    def reverse_recognition(self, request, pk=None, recognition_id=None):
+        from .services import reverse_customer_advance_recognition
+
+        advance = self.get_object()
+        recognition = CustomerAdvanceRecognition.objects.filter(pk=recognition_id, advance=advance).first()
+        if recognition is None:
+            return Response({"detail": "الاعتراف غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            reverse_customer_advance_recognition(recognition, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)

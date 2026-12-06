@@ -36,16 +36,37 @@ OPENING_EQUITY_CODE = "3100"
 CENT = Decimal("0.01")
 
 
+def _active_opening_entry(company):
+    """القيد الافتتاحي الفعّال حاليًا أو None.
+
+    قيد العكس يرث source_type، فمجرد وجود POSTED بمصدر
+    opening_entry لا يعني افتتاحيًا قائمًا: بعد عكس الافتتاحي
+    يصبح الأصل REVERSED وقيد العكس POSTED لكن المحصلة صفر
+    ويجوز إدخال افتتاحي جديد؛ وبعد عكس العكس تعود المحصلة
+    قائمة فيُرفض الجديد. الحسم بزوجية عمق سلسلة العكس من
+    الجذر (reversal_of فارغ): عمق زوجي = قائم، فردي = ملغًى.
+    """
+    roots = JournalEntry.objects.filter(
+        company=company, source_type="opening_entry", reversal_of__isnull=True
+    ).order_by("id")
+    for root in roots:
+        entry, depth = root, 0
+        while True:
+            nxt = JournalEntry.objects.filter(reversal_of=entry).order_by("id").first()
+            if nxt is None:
+                break
+            entry, depth = nxt, depth + 1
+        if entry.status == JournalEntry.Status.POSTED and depth % 2 == 0:
+            return entry
+    return None
+
+
 def opening_entry_status(company) -> dict:
     """حالة القيد الافتتاحي + المجاميع المغطاة بتدفقات أخرى."""
     from partners.models import Customer, Supplier
     from treasury.models import TreasuryAccount
 
-    entry = JournalEntry.objects.filter(
-        company=company,
-        source_type="opening_entry",
-        status=JournalEntry.Status.POSTED,
-    ).first()
+    entry = _active_opening_entry(company)
     customers_total = Customer.objects.filter(company=company).aggregate(total=dj_models.Sum("opening_balance"))[
         "total"
     ] or Decimal("0")
@@ -82,11 +103,7 @@ def post_opening_entry(company, lines, entry_date, user=None, branch=None) -> Jo
     سطور 3100 ضمنها (فرق الموازنة الذي حسبته الواجهة).
     branch: اختياري — None يعني على مستوى الشركة (كل الفروع فقط).
     """
-    if JournalEntry.objects.filter(
-        company=company,
-        source_type="opening_entry",
-        status=JournalEntry.Status.POSTED,
-    ).exists():
+    if _active_opening_entry(company) is not None:
         raise ValueError("يوجد قيد افتتاحي مرحّل بالفعل — اعكس القيد القديم أولًا إن أردت إدخال قيد افتتاحي جديد.")
     if not lines:
         raise ValueError("القيد الافتتاحي يحتاج سطرًا واحدًا على الأقل.")
@@ -107,6 +124,12 @@ def post_opening_entry(company, lines, entry_date, user=None, branch=None) -> Jo
                 f"الحساب {account.code} ({account.name_ar}) مغطى بتدفق "
                 "افتتاحي آخر (عميل/مورّد/خزينة) — لا يُدخل في القيد "
                 "الافتتاحي العام حتى لا يُرحَّل مرتين."
+            )
+        if account.kind in (ChartOfAccount.Kind.REVENUE, ChartOfAccount.Kind.EXPENSE):
+            raise ValueError(
+                f"الحساب {account.code} ({account.name_ar}) حساب "
+                "إيراد/مصروف — الأرصدة الافتتاحية للميزانية فقط، "
+                "ولا تُدخل حسابات قائمة الدخل في القيد الافتتاحي العام."
             )
         if account.code == OPENING_EQUITY_CODE:
             has_equity = True

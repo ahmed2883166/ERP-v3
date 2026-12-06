@@ -337,14 +337,27 @@ class Asset(models.Model):
 
         سطور إهلاك مكوّن مستبعد لا تُحتسب هنا لأن قيد استبعاده أقفل مجمعه
         في دفتر الأستاذ؛ الاحتفاظ بها في السجل للتاريخ فقط.
+        الأصل المستبعد كله استثناء تاريخي: وحداته كلها مستبعدة فتكون
+        units() فارغة، وبلا هذا الفرع يظهر مجمعه صفرًا وقيمته
+        الدفترية مساوية لتكلفته الأصلية رغم إقفال حساباته في الدفتر؛
+        فيُجمع مجمع كل الوحدات (الأساسي + كل المكونات) للتاريخ.
         """
         total = Decimal("0")
+        if self.status == self.Status.DISPOSED:
+            total += self.accumulated_for_unit(None)
+            for component in self.components.all():
+                total += self.accumulated_for_unit(component)
+            return total
         for component, _cost, _salv, _life, _start in self.units():
             total += self.accumulated_for_unit(component)
         return total
 
     @property
     def net_book_value(self):
+        # المستبعد أُقفل في الدفتر (1400/1410) — قيمته الدفترية صفر
+        # مهما بقيت تكلفته التاريخية في السجل.
+        if self.status == self.Status.DISPOSED:
+            return Decimal("0")
         return self.original_cost - self.accumulated_depreciation
 
     @property
@@ -519,6 +532,25 @@ class AssetDisposal(models.Model):
         verbose_name="قيد الاستبعاد",
         related_name="asset_disposals",
     )
+    # عكس الاستبعاد: يبقى المستند الأصلي ويُربط بقيد العكس وتاريخه
+    # ومنفّذه لأغراض التدقيق — لا حذف ولا إعادة كتابة للتاريخ.
+    reversal_journal = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد عكس الاستبعاد",
+        related_name="asset_disposal_reversals",
+    )
+    reversed_at = models.DateTimeField("تاريخ عكس الاستبعاد", null=True, blank=True)
+    reversed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="عكسه",
+        related_name="asset_disposal_reversals",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -532,6 +564,10 @@ class AssetDisposal(models.Model):
         verbose_name = "استبعاد أصل"
         verbose_name_plural = "استبعادات الأصول"
         ordering = ["-disposal_date", "-id"]
+
+    @property
+    def is_reversed(self):
+        return self.reversal_journal_id is not None
 
     def __str__(self):
         unit = self.component.code if self.component else "الأصل كله"
@@ -549,6 +585,39 @@ class AssetReplacement(models.Model):
         CASH = "CASH", "نقدي (خزينة/بنك)"
         SUPPLIER_INVOICE = "SUPPLIER_INVOICE", "فاتورة مورّد (آجلة)"
         WARRANTY = "WARRANTY", "ضمان (بلا مقابل نقدي)"
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.POSTED)
+    # عكس الاستبدال: المستند الأصلي وقيوده يبقون للتدقيق، وقيود العكس
+    # مربوطة هنا (رجل الشراء ورجل التقاعد كلٌّ بقيد عكسه).
+    purchase_reversal_journal = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد عكس الشراء",
+        related_name="asset_replacement_purchase_reversals",
+    )
+    retirement_reversal_journal = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد عكس التقاعد",
+        related_name="asset_replacement_retirement_reversals",
+    )
+    reversed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="عكسه",
+        related_name="asset_replacement_reversals",
+    )
+    reversed_at = models.DateTimeField("تاريخ العكس", null=True, blank=True)
 
     asset = models.ForeignKey(
         Asset,

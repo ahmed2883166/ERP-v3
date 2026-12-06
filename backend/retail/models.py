@@ -1301,6 +1301,9 @@ class ProductBatch(models.Model):
     batch_number = models.CharField("رقم التشغيلة", max_length=64)
     expiry_date = models.DateField("تاريخ الصلاحية", null=True, blank=True)
     quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3, default=Decimal("0"))
+    # تكلفة وحدة التشغيلة الفعلية (متوسط مرجح عند تكرار الاستلام بنفس
+    # الرقم) — أساس قيمة فرق الجرد للتشغيلة، لا متوسط المنتج العام.
+    unit_cost = models.DecimalField("تكلفة الوحدة", max_digits=14, decimal_places=4, default=Decimal("0"))
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
     class Meta:
@@ -1835,3 +1838,99 @@ class StockTransferReceiptLine(models.Model):
     class Meta:
         verbose_name = "بند استلام تحويل مخزون"
         verbose_name_plural = "بنود استلامات تحويلات المخزون"
+
+
+class CustomerAdvance(models.Model):
+    """دفعة مقدمة من عميل قبل وجود فاتورة — التزام إيراد مقدم (2140).
+
+    مستند مستقل: النقدية مدين مقابل التزام الإيراد المقدم دائن،
+    ولا يمس ذمم العميل (1100) ولا الإيراد. عند استحقاق الإيراد
+    يُنقل الالتزام إلى حساب الإيراد عبر سجلات الاعتراف
+    (CustomerAdvanceRecognition) جزئيًا أو كليًا.
+    """
+
+    class Status(models.TextChoices):
+        OPEN = "OPEN", "مفتوحة"
+        PARTIALLY_RECOGNIZED = "PARTIALLY_RECOGNIZED", "معترف بها جزئيًا"
+        RECOGNIZED = "RECOGNIZED", "معترف بها بالكامل"
+        REVERSED = "REVERSED", "معكوسة"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة", related_name="customer_advances"
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع", related_name="customer_advances"
+    )
+    customer = models.ForeignKey(
+        "partners.Customer", on_delete=models.PROTECT, verbose_name="العميل", related_name="advances"
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة/البنك",
+        related_name="customer_advances",
+    )
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حركة الخزينة",
+        related_name="customer_advance",
+    )
+    number = models.CharField("رقم الدفعة المقدمة", max_length=32)
+    advance_date = models.DateField("التاريخ")
+    amount = models.DecimalField("المبلغ", **MONEY)
+    recognized_amount = models.DecimalField("المعترف به إيرادًا", default=Decimal("0"), **MONEY)
+    status = models.CharField("الحالة", max_length=24, choices=Status.choices, default=Status.OPEN)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="أنشأها"
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "دفعة مقدمة من عميل"
+        verbose_name_plural = "الدفعات المقدمة من العملاء"
+        unique_together = [("company", "number")]
+        ordering = ["-advance_date", "-id"]
+
+    def __str__(self):
+        return f"{self.number} — {self.amount}"
+
+    @property
+    def remaining_amount(self):
+        return self.amount - self.recognized_amount
+
+
+class CustomerAdvanceRecognition(models.Model):
+    """اعتراف بإيراد من دفعة مقدمة: مدين 2140 / دائن حساب الإيراد."""
+
+    advance = models.ForeignKey(
+        CustomerAdvance, on_delete=models.PROTECT, verbose_name="الدفعة المقدمة", related_name="recognitions"
+    )
+    amount = models.DecimalField("المبلغ", **MONEY)
+    recognition_date = models.DateField("تاريخ الاعتراف")
+    revenue_account_code = models.CharField("حساب الإيراد", max_length=16, default="4000")
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="القيد",
+        related_name="advance_recognition",
+    )
+    reversed = models.BooleanField("معكوس", default=False)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="أنشأها"
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "اعتراف بإيراد دفعة مقدمة"
+        verbose_name_plural = "اعترافات إيراد الدفعات المقدمة"
+        ordering = ["-recognition_date", "-id"]
+
+    def __str__(self):
+        return f"{self.advance.number} — {self.amount}"

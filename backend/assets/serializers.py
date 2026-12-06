@@ -333,6 +333,8 @@ class AssetDisposalSerializer(serializers.ModelSerializer):
             "loss",
             "journal_entry",
             "journal_number",
+            "reversal_journal",
+            "reversed_at",
             "created_at",
         ]
         read_only_fields = fields
@@ -366,6 +368,10 @@ class AssetReplacementSerializer(serializers.ModelSerializer):
             "purchase_journal_number",
             "retirement_journal",
             "retirement_journal_number",
+            "status",
+            "purchase_reversal_journal",
+            "retirement_reversal_journal",
+            "reversed_at",
             "created_at",
         ]
         read_only_fields = fields

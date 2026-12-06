@@ -72,10 +72,20 @@ class CustodySerializer(serializers.ModelSerializer):
             "status",
             "issue_transaction",
             "issue_journal",
+            "reversal_transaction",
+            "reversal_journal",
             "remaining_balance",
             "covered_amount",
             "payable_to_employee",
             "settlements",
             "created_at",
         ]
-        read_only_fields = ["company", "status", "issue_transaction", "issue_journal", "created_at"]
+        read_only_fields = [
+            "company",
+            "status",
+            "issue_transaction",
+            "issue_journal",
+            "reversal_transaction",
+            "reversal_journal",
+            "created_at",
+        ]

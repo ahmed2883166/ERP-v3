@@ -165,7 +165,23 @@ class CustodyIssueTests(CustodyTestBase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(gl_balance(self.company, "1160"), Decimal("0"))
         self.assertEqual(gl_balance(self.company, "1000"), Decimal("100000"))
-        self.assertEqual(self.client.get(f"/api/custody/custodies/{data['id']}/").status_code, 404)
+        # السجل لا يُحذف: يبقى REVERSED مربوطًا بحركة/قيد العكس.
+        self.assertEqual(resp.data["status"], "REVERSED")
+        self.assertIsNotNone(resp.data["reversal_transaction"])
+        self.assertIsNotNone(resp.data["reversal_journal"])
+        detail = self.client.get(f"/api/custody/custodies/{data['id']}/")
+        self.assertEqual(detail.status_code, 200, detail.content)
+        self.assertEqual(detail.data["status"], "REVERSED")
+        self.assertEqual(detail.data["remaining_balance"], "0.00")
+        custody = Custody.objects.get(pk=data["id"])
+        self.assertEqual(custody.reversal_transaction.kind, TreasuryTransaction.Kind.RECEIPT)
+        self.assertEqual(custody.reversal_transaction.amount, Decimal("5000"))
+        self.assertEqual(custody.reversal_journal_id, custody.reversal_transaction.journal_entry_id)
+        # عكس ثانٍ وتسوية المعكوسة مرفوضان، وعهدة جديدة لنفس الموظف مسموحة.
+        resp2 = self.client.post(f"/api/custody/custodies/{data['id']}/reverse_issue/", {}, format="json")
+        self.assertEqual(resp2.status_code, 400, resp2.content)
+        self.assertEqual(self._settle(data["id"], [self._line("6000", "100")]).status_code, 400)
+        self._issue(amount="1000")
 
     def test_chart_has_1160_and_backfill(self):
         self.assertTrue(get_account(self.company, "1160").name_ar == "عهد الموظفين")

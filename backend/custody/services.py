@@ -14,7 +14,7 @@
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from accounting.models import JournalEntry
@@ -24,6 +24,7 @@ from accounting.services import (
     reverse_journal,
 )
 from audit.services import log_action
+from hr.models import Employee
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
@@ -71,6 +72,10 @@ def issue_custody(*, company, employee, amount, purpose, treasury_account, issue
     if employee is None or employee.company_id != company.pk:
         raise ValidationError("الموظف غير موجود في هذه الشركة.")
     _validate_treasury_account(company, treasury_account)
+    # قفل صف الموظف: صرفان متزامنان لنفس الموظف يتسلسلان هنا، فيرى
+    # الثاني عهدة الأول المفتوحة ويرفضها الفحص التالي. والقيد الفريد
+    # المشروط في قاعدة البيانات خط دفاع أخير لو تجاوز مسارٌ القفل.
+    employee = Employee.objects.select_for_update().get(pk=employee.pk)
     if Custody.objects.filter(
         company=company, employee=employee, status__in=[Custody.Status.OPEN, Custody.Status.PARTIALLY_SETTLED]
     ).exists():
@@ -87,17 +92,23 @@ def issue_custody(*, company, employee, amount, purpose, treasury_account, issue
         counterpart_account=custody_account,
         created_by=created_by,
     )
-    custody = Custody.objects.create(
-        company=company,
-        employee=employee,
-        amount=amount,
-        purpose=str(purpose).strip(),
-        issue_date=issue_date,
-        treasury_account=treasury_account,
-        issue_transaction=txn,
-        issue_journal=txn.journal_entry,
-        created_by=created_by,
-    )
+    try:
+        with transaction.atomic():
+            custody = Custody.objects.create(
+                company=company,
+                employee=employee,
+                amount=amount,
+                purpose=str(purpose).strip(),
+                issue_date=issue_date,
+                treasury_account=treasury_account,
+                issue_transaction=txn,
+                issue_journal=txn.journal_entry,
+                created_by=created_by,
+            )
+    except IntegrityError as exc:
+        raise ValidationError(
+            f"للموظف {employee.full_name_ar} عهدة مفتوحة بالفعل — سوِّها أو أغلقها قبل صرف عهدة جديدة."
+        ) from exc
     log_action(
         user=created_by,
         company=company,
@@ -121,6 +132,8 @@ def settle_custody(
     locked = Custody.objects.select_for_update().get(pk=custody.pk)
     if locked.status == Custody.Status.CLOSED:
         raise ValidationError("لا يمكن تسوية عهدة مغلقة.")
+    if locked.status == Custody.Status.REVERSED:
+        raise ValidationError("لا يمكن تسوية عهدة معكوسة.")
     settlement_date = settlement_date or timezone.now().date()
     returned = _money(returned_amount or ZERO)
     if returned < 0:
@@ -252,6 +265,8 @@ def reverse_settlement(settlement_id, *, actor=None) -> CustodySettlement:
     if settlement.status != CustodySettlement.Status.POSTED:
         raise ValidationError("هذه التسوية معكوسة بالفعل.")
     custody = Custody.objects.select_for_update().get(pk=settlement.custody_id)
+    if custody.status == Custody.Status.REVERSED:
+        raise ValidationError("العهدة معكوسة — لا يمكن عكس تسويتها.")
 
     if settlement.expense_journal is not None:
         if settlement.expense_journal.status != JournalEntry.Status.POSTED:
@@ -298,10 +313,12 @@ def reverse_settlement(settlement_id, *, actor=None) -> CustodySettlement:
 
 
 @transaction.atomic
-def reverse_issue(custody_id, *, actor=None):
+def reverse_issue(custody_id, *, actor=None) -> Custody:
     """عكس صرف عهدة لم تُسوَّ بعد: حركة خزينة مقابلة (قبض) تعيد المبلغ
-    للخزينة، ثم يُحذف سجل العهدة نفسه (قيده معكوس لا محذوف)."""
+    للخزينة، ويبقى سجل العهدة REVERSED مربوطًا بحركة/قيد العكس (لا حذف)."""
     custody = Custody.objects.select_for_update().get(pk=custody_id)
+    if custody.status == Custody.Status.REVERSED:
+        raise ValidationError("صرف هذه العهدة معكوس بالفعل.")
     if custody.status != Custody.Status.OPEN:
         raise ValidationError("لا يمكن عكس صرف عهدة بدأت تسويتها.")
     if custody.settlements.exists():
@@ -311,7 +328,7 @@ def reverse_issue(custody_id, *, actor=None):
         raise ValidationError("العهدة بلا حركة صرف مرحّلة؛ راجع المستندات.")
     if txn.journal_entry.status != JournalEntry.Status.POSTED:
         raise ValidationError("قيد صرف العهدة ليس مرحّلًا؛ راجع المستندات.")
-    post_treasury_transaction(
+    reversal_txn = post_treasury_transaction(
         company=custody.company,
         treasury_account=txn.treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
@@ -321,13 +338,16 @@ def reverse_issue(custody_id, *, actor=None):
         counterpart_account=get_or_create_account(custody.company, "1160"),
         created_by=actor,
     )
-    custody.delete()
+    custody.status = Custody.Status.REVERSED
+    custody.reversal_transaction = reversal_txn
+    custody.reversal_journal = reversal_txn.journal_entry
+    custody.save(update_fields=["status", "reversal_transaction", "reversal_journal"])
     log_action(
         user=actor,
         company=custody.company,
         action="reverse",
         resource_type="custody",
-        object_id=custody_id,
+        object_id=custody.pk,
         label=f"عهدة {custody.employee.full_name_ar}",
     )
-    return True
+    return custody

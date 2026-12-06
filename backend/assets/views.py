@@ -67,7 +67,9 @@ from .services import (
     record_revaluation,
     register_report,
     replace_component,
+    reverse_disposal,
     reverse_impairment_reversal,
+    reverse_replacement,
     resolve_physical_line,
     run_monthly_depreciation,
     seed_asset_categories,
@@ -378,15 +380,29 @@ class AssetDepreciationViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet
 class AssetDisposalViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     queryset = AssetDisposal.objects.select_related("asset", "component", "journal_entry")
     serializer_class = AssetDisposalSerializer
-    permission_map = {"list": READ, "retrieve": READ}
+    permission_map = {"list": READ, "retrieve": READ, "reverse": ("assets", "reverse")}
     company_field = "asset__company"
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس الاستبعاد بقيد عكسي وإعادة حالة الأصل/المكوّن."""
+        disposal = reverse_disposal(self.get_object(), user=request.user)
+        return Response(AssetDisposalSerializer(disposal).data)
 
 
 class AssetReplacementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     queryset = AssetReplacement.objects.select_related("asset", "old_component", "new_component")
     serializer_class = AssetReplacementSerializer
-    permission_map = {"list": READ, "retrieve": READ}
+    permission_map = {"list": READ, "retrieve": READ, "reverse": ("assets", "edit")}
     company_field = "asset__company"
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس الاستبدال: عكس قيدي الشراء والتقاعد وإعادة المكوّن القديم."""
+        replacement = reverse_replacement(self.get_object(), user=request.user)
+        return Response(AssetReplacementSerializer(replacement).data)
 
 
 class AssetAdjustmentViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):

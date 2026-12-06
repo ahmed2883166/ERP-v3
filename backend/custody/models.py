@@ -22,6 +22,7 @@ class Custody(models.Model):
         OPEN = "OPEN", "مفتوحة"
         PARTIALLY_SETTLED = "PARTIALLY_SETTLED", "مسددة جزئيًا"
         CLOSED = "CLOSED", "مغلقة"
+        REVERSED = "REVERSED", "معكوسة"
 
     company = models.ForeignKey(
         "core.Company",
@@ -61,6 +62,23 @@ class Custody(models.Model):
         verbose_name="قيد الصرف",
         related_name="custody_issues",
     )
+    # عكس الصرف لا يحذف السجل: يبقى REVERSED مربوطًا بحركة/قيد العكس.
+    reversal_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حركة عكس الصرف",
+        related_name="custody_issue_reversal",
+    )
+    reversal_journal = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد عكس الصرف",
+        related_name="custody_issue_reversals",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -76,6 +94,13 @@ class Custody(models.Model):
         ordering = ["-issue_date", "-id"]
         constraints = [
             models.CheckConstraint(condition=Q(amount__gt=0), name="ck_custody_amount_positive"),
+            # عهدة مفتوحة واحدة لكل موظف في الشركة — حماية قاعدة بيانات
+            # ضد صرفين متزامنين يجتازان فحص الخدمة معًا.
+            models.UniqueConstraint(
+                fields=["company", "employee"],
+                condition=Q(status__in=["OPEN", "PARTIALLY_SETTLED"]),
+                name="uq_custody_one_open_per_employee",
+            ),
         ]
 
     def __str__(self):
@@ -91,7 +116,9 @@ class Custody(models.Model):
 
     @property
     def remaining_balance(self) -> Decimal:
-        """المتبقي من العهدة بلا تسوية."""
+        """المتبقي من العهدة بلا تسوية (المعكوسة رُدّ مبلغها كاملًا)."""
+        if self.status == self.Status.REVERSED:
+            return Decimal("0")
         return self.amount - self.covered_amount
 
     @property

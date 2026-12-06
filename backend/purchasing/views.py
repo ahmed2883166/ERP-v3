@@ -40,6 +40,7 @@ from .services import (
     reverse_goods_receipt,
     reverse_purchase_invoice,
     reverse_purchase_return,
+    reverse_supplier_payment,
     rfq_comparison,
     supplier_outstanding,
 )
@@ -219,6 +220,7 @@ class SupplierPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "partial_update": ("purchasing", "edit"),
         "destroy": ("purchasing", "delete"),
         "outstanding": ("purchasing", "view"),
+        "reverse": ("purchasing", "post"),
     }
     http_method_names = ["get", "post", "delete", "head", "options"]
 
@@ -252,7 +254,15 @@ class SupplierPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         serializer.instance = payment
 
     def perform_destroy(self, instance):
-        raise ValueError("لا يمكن حذف دفعة مورّد مسجلة — سجّل مرتجعًا أو قيدًا عكسيًا.")
+        raise ValueError("لا يمكن حذف دفعة مورّد مسجلة — اعكسها بإجراء العكس.")
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        try:
+            reverse_supplier_payment(self.get_object(), user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
 
     @action(detail=False, methods=["get"])
     def outstanding(self, request):

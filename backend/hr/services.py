@@ -406,8 +406,30 @@ def calculate_payroll_cycle(cycle_id, actor=None):
             Decimal("0.00") if unpaid_leave_employee else money(effective_basic_salary * payable_days / daily_divisor)
         )
         earnings = basic_amount
-        overtime_hours = attendance.aggregate(total=Sum("overtime_hours"))["total"] or Decimal("0")
-        friday_days = Decimal(attendance.filter(friday_worked=True).count())
+        # الإضافي وبدل الجمعة مقابل حضور فعلي فقط: لا غياب ولا إجازة
+        # (ولو معتمدة مدفوعة) ولا عطلة، و«عمل الجمعة» لا يُحتسب إلا
+        # في تاريخ جمعة فعلًا وبحالة حضور — حتى لو سُجّل خلاف ذلك.
+        approved_leave_dates = set()
+        for leave_start, leave_end in LeaveRequest.objects.filter(
+            employee=employee,
+            status=LeaveRequest.Status.APPROVED,
+            start_date__lte=employment_end,
+            end_date__gte=employment_start,
+        ).values_list("start_date", "end_date"):
+            day = max(leave_start, employment_start)
+            final_day = min(leave_end, employment_end)
+            while day <= final_day:
+                approved_leave_dates.add(day)
+                day += timedelta(days=1)
+        actual_attendance = [
+            record
+            for record in attendance
+            if record.status == AttendanceRecord.Status.PRESENT and record.work_date not in approved_leave_dates
+        ]
+        overtime_hours = sum((record.overtime_hours for record in actual_attendance), Decimal("0"))
+        friday_days = Decimal(
+            sum(1 for record in actual_attendance if record.friday_worked and record.work_date.weekday() == 4)
+        )
         deductions = Decimal("0")
         employer_share = Decimal("0")
         taxable_base = basic_amount
@@ -640,9 +662,19 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 status__in=(LoanInstallment.Status.DUE, LoanInstallment.Status.PARTIAL),
             ).select_related("loan")
         )
-        for installment in installments:
+        deducted_by_loan = {}
+        for installment in installments.order_by("due_date", "id"):
             remaining = money(installment.amount - installment.paid_amount)
+            # لا خصم يتجاوز الرصيد المستحق للسلفة أبدًا — ولو تجاوزته
+            # الأقساط المستحقة مجتمعة في هذه الدورة.
+            outstanding_left = money(
+                installment.loan.outstanding_balance - deducted_by_loan.get(installment.loan_id, Decimal("0"))
+            )
+            remaining = min(remaining, max(Decimal("0.00"), outstanding_left))
             if remaining > 0:
+                deducted_by_loan[installment.loan_id] = (
+                    deducted_by_loan.get(installment.loan_id, Decimal("0")) + remaining
+                )
                 deductions += remaining
                 lines.append(
                     (
@@ -1009,6 +1041,10 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None):
                 remaining = money(installment.amount - installment.paid_amount)
                 if line.amount > remaining:
                     raise ValidationError("قيمة قسط السلفة المرحّل تتجاوز الرصيد المستحق.")
+                loan = EmployeeLoan.objects.select_for_update().get(pk=installment.loan_id)
+                installment.loan = loan
+                if line.amount > money(loan.outstanding_balance):
+                    raise ValidationError("خصم السلفة يتجاوز رصيدها المستحق؛ راجع التسوية قبل الصرف.")
                 installment.paid_amount = money(installment.paid_amount + line.amount)
                 installment.status = (
                     LoanInstallment.Status.PAID
@@ -1427,23 +1463,55 @@ def seed_company_hr_defaults(company):
 
 @transaction.atomic
 def change_employee_salary(employee, new_salary, effective_date, change_type, reason="", actor=None):
-    """تغيير الراتب الأساسي عبر سجل تاريخي — الطريق الوحيد المعتمد."""
-    new_salary = Decimal(str(new_salary))
-    if new_salary < 0:
-        raise ValidationError("الراتب الجديد لا يمكن أن يكون سالبًا.")
-    from .models import EmployeeSalaryHistory
+    """تغيير الراتب الأساسي عبر سجل تاريخي — الطريق الوحيد المعتمد.
 
-    history = EmployeeSalaryHistory.objects.create(
+    السجل append-only ومرتّب بتاريخ السريان: الراتب السابق هو الساري
+    في اليوم السابق للسريان (لا الراتب الحالي في بطاقة الموظف، فقد
+    يكون لتغيير مستقبلي)، ولا يُقبل تغيير بتاريخ يساوي/يسبق آخر تغيير
+    مسجل حتى لا يفسد تسلسل «السابق/الجديد» أو تتغير مرتبات فترات
+    سابقة بصمت. التصحيح التاريخي يكون بتغيير جديد لاحق موثّق السبب.
+    """
+    try:
+        new_salary = Decimal(str(new_salary))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValidationError("الراتب الجديد غير صالح.") from exc
+    if not new_salary.is_finite() or new_salary < 0:
+        raise ValidationError("الراتب الجديد لا يمكن أن يكون سالبًا.")
+    if isinstance(effective_date, str):
+        try:
+            effective_date = date.fromisoformat(effective_date)
+        except ValueError as exc:
+            raise ValidationError("تاريخ سريان تغيير الراتب غير صالح.") from exc
+    if not isinstance(effective_date, date):
+        raise ValidationError("تاريخ سريان تغيير الراتب غير صالح.")
+    # قفل الموظف يمنع تغييرين متزامنين من قراءة «آخر تغيير» نفسه.
+    employee = Employee.objects.select_for_update().get(pk=employee.pk)
+    hire_date = employee.hire_date
+    if isinstance(hire_date, str):
+        hire_date = date.fromisoformat(hire_date)
+    if effective_date < hire_date:
+        raise ValidationError("تاريخ سريان تغيير الراتب يسبق تاريخ التعيين.")
+    latest = employee.salary_history.order_by("-effective_date", "-id").first()
+    if latest and effective_date <= latest.effective_date:
+        raise ValidationError(
+            "يوجد تغيير راتب مسجل بسريان لاحق أو مساوٍ لهذا التاريخ؛ "
+            "لا يُدخل تغيير تاريخي متعارض — سجّل تصحيحًا جديدًا بتاريخ لاحق."
+        )
+    previous_salary = money(salary_for_date(employee, effective_date - timedelta(days=1)))
+    history = EmployeeSalaryHistory(
         employee=employee,
         effective_date=effective_date,
-        previous_salary=employee.basic_salary,
-        new_salary=new_salary,
+        previous_salary=previous_salary,
+        new_salary=money(new_salary),
         change_type=change_type,
         reason=reason,
         changed_by=actor,
     )
+    # لا full_clean هنا: واجهة API الحالية تقبل change_type="raise"
+    # رغم أنه ليس ضمن choices النموذج، وتغيير ذلك خارج نطاق الإصلاح.
+    history.save()
     employee._salary_history_update = True
-    employee.basic_salary = new_salary
+    employee.basic_salary = history.new_salary
     employee.save(update_fields=["basic_salary", "updated_at"])
     return history
 
@@ -1455,6 +1523,15 @@ def disburse_loan(loan, treasury_account, actor=None, confirm_negative_treasury=
     loan = EmployeeLoan.objects.select_for_update().select_related("company", "employee").get(pk=loan.pk)
     if loan.disbursement_transaction_id:
         raise ValidationError("تم صرف هذه السلفة من قبل.")
+    principal = money(loan.principal)
+    installment_amount = money(loan.installment_amount)
+    if principal <= 0 or installment_amount <= 0 or loan.installment_count < 1:
+        raise ValidationError("أصل السلفة وقيمة القسط وعدد الأقساط يجب أن تكون موجبة.")
+    # الأقساط الأولى بقيمة القسط، والأخير يأخذ الباقي — المجموع = الأصل
+    # تمامًا ولو لم يقبل القسمة. باقٍ غير موجب = قيمة قسط مبالغ فيها.
+    last_installment = money(principal - installment_amount * (loan.installment_count - 1))
+    if last_installment <= 0:
+        raise ValidationError("قيمة القسط × (عدد الأقساط − 1) تتجاوز أصل السلفة؛ راجع قيمة القسط أو عدد الأقساط.")
     accounts = _payroll_accounts(loan.company)
     receivable = loan.receivable_account or accounts["loan_receivable"]
     txn = post_treasury_transaction(
@@ -1480,15 +1557,14 @@ def disburse_loan(loan, treasury_account, actor=None, confirm_negative_treasury=
             "outstanding_balance",
         )
     )
-    installment_amount = money(loan.installment_amount)
     due = loan.issue_date
     created = []
-    for _ in range(loan.installment_count):
+    for index in range(loan.installment_count):
         created.append(
             LoanInstallment.objects.create(
                 loan=loan,
                 due_date=due,
-                amount=installment_amount,
+                amount=last_installment if index == loan.installment_count - 1 else installment_amount,
             )
         )
         # القسط التالي بعد شهر — أول الشهر التالي لتاريخ الاستحقاق.
@@ -1508,33 +1584,84 @@ def leave_policy_for(company):
     return policy
 
 
-def leave_balance(employee, year=None):
-    """رصيد إجازات الموظف في سنة: الاستحقاق − المعتمد، لكل نوع.
+def _leave_working_days(employee, start_date, end_date):
+    """أيام العمل الفعلية في فترة إجازة.
 
-    المعتمد = مجموع أيام طلبات الإجازة المعتمدة في السنة (حسب النوع).
-    الطلبات قيد المراجعة والمرفوضة لا تُخصم.
+    الجمعة هي يوم الراحة الأسبوعي المعروف في النظام (عملها له بدل
+    خاص)، وأي يوم مسجل «عطلة» في الحضور لا يُخصم من رصيد الإجازة.
+    لا نفترض السبت راحة بلا سياسة شركة مسجلة بذلك.
     """
-    from .models import LeaveRequest
-
-    year = year or date.today().year
-    policy = leave_policy_for(employee.company)
-    used = {
-        row["kind"]: row["total"] or Decimal("0")
-        for row in LeaveRequest.objects.filter(
+    if end_date < start_date:
+        return Decimal("0")
+    holidays = set(
+        AttendanceRecord.objects.filter(
             employee=employee,
-            status=LeaveRequest.Status.APPROVED,
-            start_date__year=year,
-        )
-        .values("kind")
-        .annotate(total=Sum("days"))
-    }
+            status=AttendanceRecord.Status.HOLIDAY,
+            work_date__range=(start_date, end_date),
+        ).values_list("work_date", flat=True)
+    )
+    days = Decimal("0")
+    current = start_date
+    while current <= end_date:
+        if current.weekday() != 4 and current not in holidays:  # 4 = الجمعة
+            days += Decimal("1")
+        current += timedelta(days=1)
+    return days
+
+
+def _approved_leave_days(employee, kind, period_start, period_end):
+    """أيام إجازة معتمدة موزعة على تقاطع فترتها الفعلية مع الفترة المطلوبة.
+
+    ``days`` المسجل قد يكون جزئيًا (نصف يوم مثلًا) فيوزَّع تناسبيًا
+    على أيام العمل في الطلب كله، لكنه لا يتجاوز أيام العمل الفعلية
+    إن أُدخل بعدّ تقويمي. وبذلك لا تُخصم أيام بعد تاريخ التقرير أو
+    نهاية الخدمة، وتتقسم الإجازة العابرة لنهاية السنة بين السنتين.
+    """
+    if period_end < period_start:
+        return Decimal("0")
+    requests = LeaveRequest.objects.filter(
+        employee=employee,
+        kind=kind,
+        status=LeaveRequest.Status.APPROVED,
+        start_date__lte=period_end,
+        end_date__gte=period_start,
+    )
+    total = Decimal("0")
+    for request in requests:
+        request_working_days = _leave_working_days(employee, request.start_date, request.end_date)
+        if request_working_days <= 0:
+            continue
+        segment_start = max(request.start_date, period_start)
+        segment_end = min(request.end_date, period_end)
+        segment_working_days = _leave_working_days(employee, segment_start, segment_end)
+        recorded_days = min(Decimal(str(request.days)), request_working_days)
+        total += recorded_days * segment_working_days / request_working_days
+    return total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def leave_balance(employee, year=None, as_of_date=None):
+    """رصيد إجازات الموظف في سنة حتى تاريخ التقرير: الاستحقاق − المعتمد.
+
+    المعتمد يوزَّع على أيام العمل داخل السنة وحتى ``as_of_date`` فقط؛
+    الافتراضي اليوم للسنة الجارية ونهاية السنة لغيرها. الطلبات قيد
+    المراجعة والمرفوضة لا تُخصم.
+    """
+    year = year or date.today().year
+    period_start = date(year, 1, 1)
+    period_end = date(year, 12, 31)
+    if as_of_date is None:
+        as_of_date = min(period_end, date.today()) if year == date.today().year else period_end
+    elif isinstance(as_of_date, str):
+        as_of_date = date.fromisoformat(as_of_date)
+    period_end = min(period_end, as_of_date)
+    policy = leave_policy_for(employee.company)
     result = {}
     for kind, entitlement in (
         ("annual", policy.annual_days),
         ("sick", policy.sick_days),
         ("emergency", policy.emergency_days),
     ):
-        used_days = used.get(kind, Decimal("0"))
+        used_days = _approved_leave_days(employee, kind, period_start, period_end)
         # تطبيع لرقمين عشريين دائمًا: قيمة الاستحقاق تأتي int (21) عند
         # إنشاء السياسة في الذاكرة أول مرة، وDecimal (21.00) بعد قراءتها
         # من قاعدة البيانات — والواجهة يجب أن تعيد الشكل نفسه دائمًا.
@@ -1550,15 +1677,18 @@ def leave_balance(employee, year=None):
 
 def accumulated_annual_leave(employee, end_date=None) -> Decimal:
     """رصيد الإجازة السنوية المتراكم عبر سنوات الخدمة (BUG-013):
-    استحقاق كل سنة خدمة كاملة/جزئية تناسبيًا − كل المعتمد منذ التعيين.
+    استحقاق كل سنة خدمة كاملة/جزئية تناسبيًا − المعتمد بأيام العمل
+    منذ التعيين وحتى تاريخ نهاية الخدمة/التقرير فقط.
     رصيد السنة الواحدة (leave_balance) لا يكفي لبدل نهاية الخدمة."""
-    from .models import LeaveRequest
-
     end_date = end_date or date.today()
+    if isinstance(end_date, str):
+        end_date = date.fromisoformat(end_date)
     policy = leave_policy_for(employee.company)
     hire = employee.hire_date
     if isinstance(hire, str):
         hire = date.fromisoformat(hire)
+    if end_date < hire:
+        return Decimal("0.00")
     full_years = end_date.year - hire.year - ((end_date.month, end_date.day) < (hire.month, hire.day))
     try:
         anniversary = hire.replace(year=hire.year + full_years)
@@ -1566,13 +1696,8 @@ def accumulated_annual_leave(employee, end_date=None) -> Decimal:
         anniversary = hire.replace(year=hire.year + full_years, day=28)
     years = Decimal(max(0, full_years)) + Decimal(max(0, (end_date - anniversary).days)) / Decimal("365.25")
     entitled = Decimal(str(policy.annual_days)) * years
-    used = LeaveRequest.objects.filter(
-        employee=employee,
-        kind="annual",
-        status=LeaveRequest.Status.APPROVED,
-        start_date__lte=end_date,
-    ).aggregate(total=Sum("days"))["total"] or Decimal("0")
-    return max(Decimal("0"), entitled - Decimal(str(used))).quantize(Decimal("0.01"))
+    used = _approved_leave_days(employee, "annual", hire, end_date)
+    return max(Decimal("0"), entitled - used).quantize(Decimal("0.01"))
 
 
 def end_of_service_amount(employee, end_date=None, salary=None) -> dict:
@@ -2062,6 +2187,8 @@ def post_eos_settlement(settlement_id, actor=None):
         raise ValidationError("خصم السلف في التسوية لا يطابق أرصدة السلف الحالية؛ أعد إنشاء التسوية.")
     settlement.previous_employee_status = employee.status
     settlement.previous_employment_status = employee.employment_status
+    settlement.previous_termination_date = employee.termination_date
+    settlement.previous_pension_date = employee.pension_date
     settlement.loan_allocation = allocation
     settlement.journal_entry = entry
     settlement.status = EndOfServiceSettlement.Status.POSTED
@@ -2071,6 +2198,8 @@ def post_eos_settlement(settlement_id, actor=None):
         update_fields=(
             "previous_employee_status",
             "previous_employment_status",
+            "previous_termination_date",
+            "previous_pension_date",
             "loan_allocation",
             "journal_entry",
             "status",
@@ -2182,9 +2311,10 @@ def reverse_eos_settlement(settlement_id, actor=None):
     employee = Employee.objects.select_for_update().get(pk=settlement.employee_id)
     employee.status = settlement.previous_employee_status or Employee.Status.ACTIVE
     employee.employment_status = settlement.previous_employment_status or Employee.EmploymentStatus.PERMANENT
-    employee.termination_date = None
-    if settlement.reason == EndOfServiceSettlement.Reason.RETIREMENT:
-        employee.pension_date = None
+    # إعادة التاريخين من لقطة ما قبل الترحيل كما كانا — لا تصفير:
+    # قد يكونان مسجلين أصلًا قبل التسوية.
+    employee.termination_date = settlement.previous_termination_date
+    employee.pension_date = settlement.previous_pension_date
     employee.save(update_fields=("status", "employment_status", "termination_date", "pension_date", "updated_at"))
     settlement.reversal_journal_entry = reversal
     settlement.status = EndOfServiceSettlement.Status.REVERSED
@@ -2529,9 +2659,16 @@ def reverse_business_trip(trip_id, actor=None):
 
 @transaction.atomic
 def record_insurance_event(employee, *, action, event_date, insurance_wage=None, notes="", actor=None):
-    """تسجيل حدث تأميني بلقطة أجر، وتحديث ملف الموظف حسب الإجراء."""
-    from .models import EmployeeInsuranceEvent
+    """تسجيل حدث تأميني بلقطة أجر، وتحديث ملف الموظف حسب الإجراء.
 
+    الحدث المسجَّل متأخرًا بتاريخ سابق لا يغيّر الحالة الحالية إذا وُجد
+    حدث أحدث منه: الحالة الحالية تتبع أحدث حدث بتاريخه، لا آخر حدث
+    أُدخل. الحدث القديم يُحفظ في السجل التاريخي فقط.
+    """
+    from .models import Employee, EmployeeInsuranceEvent
+
+    # قفل صف الموظف حتى لا يتسابق حدثان على الحالة الحالية.
+    employee = Employee.objects.select_for_update().get(pk=employee.pk)
     wage = money(insurance_wage) if insurance_wage is not None else money(employee.insurance_wage)
     event = EmployeeInsuranceEvent(
         employee=employee,
@@ -2543,10 +2680,14 @@ def record_insurance_event(employee, *, action, event_date, insurance_wage=None,
     )
     event.full_clean()
     event.save()
-    if action in (EmployeeInsuranceEvent.Action.ENROLL, EmployeeInsuranceEvent.Action.RESUME):
-        employee.is_insured = True
-        employee.insurance_wage = wage
-    elif action == EmployeeInsuranceEvent.Action.WAGE_CHANGE:
+    has_later_event = employee.insurance_events.filter(event_date__gt=event_date).exists()
+    if has_later_event:
+        return event
+    if action in (
+        EmployeeInsuranceEvent.Action.ENROLL,
+        EmployeeInsuranceEvent.Action.RESUME,
+        EmployeeInsuranceEvent.Action.WAGE_CHANGE,
+    ):
         employee.is_insured = True
         employee.insurance_wage = wage
     elif action in (EmployeeInsuranceEvent.Action.SUSPEND, EmployeeInsuranceEvent.Action.TERMINATE):

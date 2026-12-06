@@ -10,7 +10,7 @@
 """
 
 import calendar
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
@@ -44,6 +44,20 @@ def _money(value) -> Decimal:
         return Decimal(str(value))
     except Exception as exc:
         raise ValidationError("المبلغ غير صحيح.") from exc
+
+
+def _as_date(value, label):
+    """تاريخ كائنًا أو نصًا ISO — غير ذلك خطأ عربي واضح (لا 500)."""
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            return date.fromisoformat(value.strip()[:10])
+        except ValueError:
+            pass
+    raise ValidationError(f"{label} غير صحيح.")
 
 
 def _validate_treasury_account(company, treasury_account):
@@ -258,11 +272,19 @@ def record_prepayment(
     _validate_treasury_account(company, treasury_account)
     if not description or not str(description).strip():
         raise ValidationError("بيان المصروف المقدم مطلوب.")
-    if start_month is None:
+    if start_month is None or (isinstance(start_month, str) and not start_month.strip()):
         raise ValidationError("تاريخ بداية المصروف المقدم مطلوب.")
-    if not isinstance(start_month, date):
-        raise ValidationError("تاريخ بداية المصروف المقدم غير صحيح.")
-    start = start_month.replace(day=1)
+    start = _as_date(start_month, "تاريخ بداية المصروف المقدم").replace(day=1)
+    if record_date is None or (isinstance(record_date, str) and not record_date.strip()):
+        raise ValidationError("تاريخ تسجيل المصروف المقدم مطلوب.")
+    record_date = _as_date(record_date, "تاريخ تسجيل المصروف المقدم")
+    # لا استهلاك قبل شهر التسجيل/الدفع: بداية الجدول لا تسبق شهر record_date
+    # (نفس الشهر مسموح ولو كان يوم البداية قبل يوم الدفع).
+    if start < record_date.replace(day=1):
+        raise ValidationError(
+            f"شهر بداية المصروف المقدم ({start:%Y-%m}) قبل شهر تاريخ التسجيل "
+            f"({record_date:%Y-%m}) — لا يمكن استهلاك مصروف مقدم قبل شهر تسجيله."
+        )
     txn = post_treasury_transaction(
         company=company,
         treasury_account=treasury_account,
@@ -319,6 +341,12 @@ def amortize_prepayment(prepayment, year, month, *, created_by=None) -> Amortiza
         raise ValidationError("السنة أو الشهر غير صحيح.") from exc
     if not 1 <= month <= 12:
         raise ValidationError("الشهر يجب أن يكون بين 1 و 12.")
+    # حتى لو سُجّل المقدم قديمًا ببداية سابقة لتاريخ التسجيل: لا قسط
+    # لشهر قبل شهر record_date (القيد يسبق حركة الدفع).
+    if (year, month) < (locked.record_date.year, locked.record_date.month):
+        raise ValidationError(
+            f"لا يمكن استهلاك شهر {year}-{month:02d} قبل شهر تسجيل المصروف المقدم ({locked.record_date:%Y-%m})."
+        )
     index = locked.index_for_month(year, month)
     if index is None:
         raise ValidationError(f"هذا الشهر خارج مدة المصروف المقدم ({locked.start_month} + {locked.months} شهر).")
@@ -382,6 +410,9 @@ def run_amortization(company, year, month, user=None):
         try:
             with transaction.atomic():
                 locked = Prepayment.objects.select_for_update().get(pk=prep.pk)
+                if (int(year), int(month)) < (locked.record_date.year, locked.record_date.month):
+                    skipped.append({"prepayment": locked.id, "reason": "الشهر قبل شهر تسجيل المقدم"})
+                    continue
                 if locked.index_for_month(int(year), int(month)) is None:
                     skipped.append({"prepayment": locked.id, "reason": "الشهر خارج مدة المقدم"})
                     continue

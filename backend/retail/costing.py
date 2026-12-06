@@ -1074,7 +1074,7 @@ def restore_nrv_write_down(*, company, branch, product, snapshot, nrv_per_unit) 
 
 
 @transaction.atomic
-def adjust_stock_value(*, company, branch, product, amount, source_type="", source_id="", warehouse=None):
+def adjust_stock_value(*, company, branch, product, amount, source_type="", source_id="", warehouse=None, detail=False):
     """رفع قيمة مخزون قائم بمبلغ (ضريبة غير قابلة للاسترداد أُضيفت
     بفاتورة لاحقة للاستلام) حتى يساوي دفترُ المخزون حسابَ 1200.
 
@@ -1082,22 +1082,29 @@ def adjust_stock_value(*, company, branch, product, amount, source_type="", sour
     على كميتها المتبقية؛ AVG: يُرفع المتوسط على الكمية الحالية؛
     STD: لا تعديل (الفرق فرق تكلفة على 5100 عند المستدعي).
     يعيد المبلغ المطبَّق فعلًا؛ الباقي (لا مخزون متبقٍ) على
-    المستدعي ترحيله مصروفًا لا مخزونًا.
+    المستدعي ترحيله مصروفًا لا مخزونًا. مع detail=True يعيد
+    {"applied", "quantity"} — الكمية التي وُزّع عليها المبلغ
+    وقت التعديل، حتى يحسب المرتجع نصيبه الفعلي لا الأصلي.
     """
     amount = Decimal(str(amount)).quantize(CENT)
+
+    def _result(applied, quantity=Decimal("0")):
+        return {"applied": applied, "quantity": quantity} if detail else applied
+
     if amount <= 0:
-        return Decimal("0")
+        return _result(Decimal("0"))
     method = resolve_cost_method(company, product)
     if method == "STD":
-        return Decimal("0")
+        return _result(Decimal("0"))
     resolved = _resolve_warehouse(company, branch, warehouse)
     stock = _get_stock(company, branch, product, warehouse=resolved)
     if stock.quantity <= 0:
-        return Decimal("0")
+        return _result(Decimal("0"))
     if method == "AVG":
+        distributed_over = stock.quantity
         stock.average_cost = (stock.average_cost + amount / stock.quantity).quantize(COST4)
         stock.save(update_fields=["average_cost"])
-        return amount
+        return _result(amount, distributed_over)
     layers = list(
         _layer_filter(company=company, branch=branch, product=product, warehouse=resolved)
         .select_for_update()
@@ -1112,11 +1119,12 @@ def adjust_stock_value(*, company, branch, product, amount, source_type="", sour
             .order_by("created_at", "id")[:1]
         )
     if not layers:
-        return Decimal("0")
+        return _result(Decimal("0"))
     layer = layers[0]
+    distributed_over = layer.quantity
     layer.unit_cost = (layer.unit_cost + amount / layer.quantity).quantize(COST4)
     layer.save(update_fields=["unit_cost"])
-    return amount
+    return _result(amount, distributed_over)
 
 
 def _chunk_row(chunk):

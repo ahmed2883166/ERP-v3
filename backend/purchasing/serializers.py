@@ -514,6 +514,8 @@ class SupplierPaymentSerializer(serializers.ModelSerializer):
             "treasury_account",
             "treasury_name",
             "treasury_transaction",
+            "status",
+            "reversal_entry",
             "number",
             "payment_date",
             "amount",
@@ -522,7 +524,7 @@ class SupplierPaymentSerializer(serializers.ModelSerializer):
             "allocations",
             "allocations_input",
         ]
-        read_only_fields = ["company", "number", "treasury_transaction", "created_at"]
+        read_only_fields = ["company", "number", "treasury_transaction", "status", "reversal_entry", "created_at"]
 
 
 # ---------------------------------------------------------------------------

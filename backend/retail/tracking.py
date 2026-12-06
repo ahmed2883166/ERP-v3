@@ -64,8 +64,12 @@ def get_or_create_batch(*, company, branch, product, batch_number, expiry_date=N
     return batch
 
 
-def receive_batch(*, company, branch, product, batch_number, expiry_date, quantity, created_by=None):
-    """إضافة كمية مستلمة إلى تشغيلة (تنشئها إن لم توجد)."""
+def receive_batch(*, company, branch, product, batch_number, expiry_date, quantity, unit_cost=None, created_by=None):
+    """إضافة كمية مستلمة إلى تشغيلة (تنشئها إن لم توجد).
+
+    unit_cost: تكلفة وحدة الاستلام الفعلية؛ تُدمج بمتوسط مرجح مع
+    رصيد التشغيلة القائم حتى تعكس قيمة فرق جردها تكلفتها هي.
+    """
     quantity = Decimal(str(quantity))
     if quantity <= 0:
         raise ValueError("كمية التشغيلة يجب أن تكون أكبر من صفر.")
@@ -74,8 +78,15 @@ def receive_batch(*, company, branch, product, batch_number, expiry_date, quanti
     )
     if expiry_date is not None and batch.expiry_date is None:
         batch.expiry_date = expiry_date
+    if unit_cost is not None:
+        unit_cost = Decimal(str(unit_cost))
+        new_quantity = batch.quantity + quantity
+        if new_quantity > 0:
+            batch.unit_cost = ((batch.quantity * batch.unit_cost + quantity * unit_cost) / new_quantity).quantize(
+                Decimal("0.0001")
+            )
     batch.quantity += quantity
-    batch.save(update_fields=["quantity", "expiry_date"])
+    batch.save(update_fields=["quantity", "expiry_date", "unit_cost"])
     return batch
 
 

@@ -282,6 +282,18 @@ class PurchaseInvoiceLine(models.Model):
         related_name="purchase_invoice_lines",
     )
     line_total = models.DecimalField("إجمالي البند", **MONEY, default=Decimal("0"))
+    # الضريبة غير القابلة للاسترداد المطبَّقة فعليًا على المخزون عند
+    # الترحيل (بالعملة الأساسية) والكمية التي وُزّعت عليها وقتها —
+    # بفاتورة إذن استلام بعد بيع جزئي تُوزَّع على المتبقي فقط، فلا
+    # يساوي نصيب وحدة المرتجع ضريبة الوحدة الأصلية. None = بند قديم
+    # قبل الحفظ (يُرجع عندها للضريبة الأصلية للوحدة)، وصفر = لم
+    # يُطبَّق شيء على مخزون (بيع كامل قبل الفاتورة/STD).
+    nonrec_tax_applied_to_stock = models.DecimalField(
+        "ضريبة غير قابلة مطبقة على المخزون", **MONEY, null=True, blank=True
+    )
+    nonrec_tax_applied_quantity = models.DecimalField(
+        "كمية توزيع الضريبة غير القابلة", max_digits=14, decimal_places=3, null=True, blank=True
+    )
     # التشغيلة المستلمة (لمنتج متتبع بالتشغيلة): رقمها + صلاحيتها —
     # تُنشأ/تُزاد عند ترحيل الفاتورة. والسيريالات المستلمة (لمنتج متتبع
     # بالسيريال): قائمة أرقام بعدد الكمية.
@@ -421,6 +433,20 @@ class PurchaseReturnLine(models.Model):
 
 class SupplierPayment(models.Model):
     """دفعة لمورّد — صرف خزينة مقابل الذمم الدائنة (حساب 2000)."""
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّلة"
+        REVERSED = "REVERSED", "معكوسة"
+
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.POSTED)
+    reversal_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد العكس",
+        related_name="reversed_supplier_payments",
+    )
 
     company = models.ForeignKey(
         "core.Company",

@@ -531,6 +531,12 @@ class AttendanceRecord(models.Model):
         super().clean()
         if self.worked_hours < 0 or self.overtime_hours < 0:
             raise ValidationError("ساعات العمل لا يمكن أن تكون سالبة.")
+        # الإضافي وبدل الجمعة مقابل حضور فعلي فقط: غياب/إجازة/عطلة
+        # لا تولّد إضافيًا، و«عمل الجمعة» لا يصح إلا جمعةً بحضور فعلي.
+        if self.overtime_hours > 0 and self.status != self.Status.PRESENT:
+            raise ValidationError({"overtime_hours": "الساعات الإضافية لحضور فعلي فقط."})
+        if self.friday_worked and (self.status != self.Status.PRESENT or self.work_date.weekday() != 4):
+            raise ValidationError({"friday_worked": "عمل الجمعة يتطلب تاريخ جمعة وحضورًا فعليًا."})
 
 
 class LeaveRequest(models.Model):
@@ -1518,6 +1524,10 @@ class EndOfServiceSettlement(CompanyScopedModel):
     # لقطات لعكس الترحيل بأمانة (إعادة حالة الموظف والسلف كما كانت).
     previous_employee_status = models.CharField(max_length=16, blank=True)
     previous_employment_status = models.CharField(max_length=24, blank=True)
+    # لقطتا التاريخين قبل الترحيل: العكس يعيدهما كما كانا (قد يكونان
+    # مسجلين من قبل) بدل تصفيرهما.
+    previous_termination_date = models.DateField(null=True, blank=True)
+    previous_pension_date = models.DateField(null=True, blank=True)
     loan_allocation = models.JSONField("توزيع خصم السلف", default=list, blank=True)
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(

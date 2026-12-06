@@ -11,7 +11,7 @@ from decimal import Decimal
 from django.core.exceptions import ValidationError
 from django.db.models import Count, Sum
 
-from accounting.models import ChartOfAccount, JournalLine
+from accounting.models import ChartOfAccount, JournalEntry, JournalLine
 from accounting.services import (
     EFFECTIVE_STATUSES,
     effective_journal_lines,
@@ -101,6 +101,9 @@ CASH_CODES = {"1000", "1010", "1020"}
 # تصنيف التدفقات النقدية حسب الحساب المقابل في القيد.
 INVESTING_CODES = {"1400", "1410"}
 FINANCING_CODES = {"3000", "3100", "3200"}
+# حسابات قروض: سحبها وسداد أصلها تمويلي لا تشغيلي، ولو لم تكن في
+# الدليل الافتراضي (تُنشأ مخصصة مثل 2400 «قروض بنكية»).
+FINANCING_LIABILITY_CODES = {"2400", "2500"}
 
 
 def _account_section_map(company):
@@ -112,10 +115,11 @@ def _account_section_map(company):
     """
     from accounting.models import ChartOfAccount
 
-    accounts = list(ChartOfAccount.objects.filter(company=company).values("code", "parent__code"))
+    accounts = list(ChartOfAccount.objects.filter(company=company).values("code", "parent__code", "name_ar", "kind"))
     parent_of = {a["code"]: a["parent__code"] for a in accounts}
     section_of = {}
-    for code in parent_of:
+    for a in accounts:
+        code = a["code"]
         chain = set()
         node = code
         while node:
@@ -123,11 +127,94 @@ def _account_section_map(company):
             node = parent_of.get(node)
         if chain & INVESTING_CODES:
             section_of[code] = "investing"
-        elif chain & FINANCING_CODES:
+        elif chain & FINANCING_CODES or chain & FINANCING_LIABILITY_CODES:
+            section_of[code] = "financing"
+        elif a["kind"] == "liability" and "قرض" in (a["name_ar"] or ""):
             section_of[code] = "financing"
         else:
             section_of[code] = "operating"
     return section_of
+
+
+def _origin_weights(company, cash_codes, section_of, date_to, branch=None):
+    """أوزان أقسام التدفقات لسطور المقابل التي تُسوّي رصيدًا قائمًا.
+
+    سداد موردين (مدين 2000 مقابل نقدية) لا يُصنَّف من حساب السداد
+    وحده: أصل الالتزام هو الحاكم — شراء أصل ثابت آجل (مدين 1400
+    دائن 2000) ثم السداد تدفق استثماري، وشراء مخزون آجل تشغيلي.
+    لذلك تُبنى «شرائح أصل» FIFO لكل حساب مقابل تشغيلي: شريحة عند
+    نشأة الرصيد (دائن التزام/مدين أصل في قيد بلا نقدية) مصنفة
+    بنسبة مقابلات قيد النشأة، وتُستهلك عند التسوية (نقدية أو غيرها)
+    بترتيب النشأة. ما لا شريحة له (رصيد افتتاحي مثلًا) يبقى تشغيليًا.
+    يعيد {(entry_id, code): {section: amount}} لسطور التسوية النقدية.
+    """
+    from collections import deque
+
+    kinds = dict(ChartOfAccount.objects.filter(company=company).values_list("code", "kind"))
+    branch_q = {"entry__branch": branch} if branch is not None else {}
+    lines = (
+        JournalLine.objects.filter(
+            entry__company=company,
+            entry__status__in=EFFECTIVE_STATUSES,
+            entry__entry_date__lte=date_to,
+            **branch_q,
+        )
+        .values("entry_id", "entry__entry_date", "account__code", "debit", "credit")
+        .order_by("entry__entry_date", "entry_id", "id")
+    )
+    by_entry = defaultdict(list)
+    for line in lines:
+        by_entry[line["entry_id"]].append(line)
+    lots = defaultdict(deque)  # code -> deque[[section, remaining]]
+    result = {}
+    for entry_id in sorted(by_entry, key=lambda e: (by_entry[e][0]["entry__entry_date"], e)):
+        entry_lines = by_entry[entry_id]
+        has_cash = any(l["account__code"] in cash_codes for l in entry_lines)
+        for line in entry_lines:
+            code = line["account__code"]
+            if code in cash_codes or section_of.get(code, "operating") != "operating":
+                continue
+            kind = kinds.get(code)
+            if kind not in ("liability", "asset"):
+                continue
+            debit, credit = Decimal(line["debit"]), Decimal(line["credit"])
+            # نشأة: دائن التزام أو مدين أصل، في قيد بلا نقدية.
+            created = credit if kind == "liability" else debit
+            settled = debit if kind == "liability" else credit
+            if created > 0 and not has_cash:
+                # مقابلات النشأة: الطرف الآخر من القيد عدا النقدية والحساب نفسه.
+                others = [l for l in entry_lines if l["account__code"] not in cash_codes and l["account__code"] != code]
+                weights = defaultdict(Decimal)
+                for other in others:
+                    amount = Decimal(other["debit"]) if kind == "liability" else Decimal(other["credit"])
+                    if amount > 0:
+                        weights[section_of.get(other["account__code"], "operating")] += amount
+                total = sum(weights.values(), Decimal("0"))
+                if total <= 0:
+                    lots[code].append(["operating", created])
+                else:
+                    for section, weight in weights.items():
+                        lots[code].append([section, created * weight / total])
+            if settled > 0:
+                remaining = settled
+                consumed = defaultdict(Decimal)
+                while remaining > 0 and lots[code]:
+                    section, available = lots[code][0]
+                    take = min(available, remaining)
+                    consumed[section] += take
+                    remaining -= take
+                    if take == available:
+                        lots[code].popleft()
+                    else:
+                        lots[code][0][1] = available - take
+                if remaining > 0:
+                    consumed["operating"] += remaining
+                if has_cash:
+                    key = (entry_id, code)
+                    merged = result.setdefault(key, defaultdict(Decimal))
+                    for section, amount in consumed.items():
+                        merged[section] += amount
+    return result
 
 
 def _money(value) -> str:
@@ -406,6 +493,31 @@ def equity_statement(company, date_from, date_to, branch=None) -> dict:
     }
 
 
+def _opening_effective_date(company, source_type, partner):
+    """تاريخ سريان الرصيد الافتتاحي للشريك: تاريخ قيد الافتتاح
+    (customer_opening/supplier_opening) إن وُجد، وإلا تاريخ إنشاء
+    الشريك. تقرير أعمار بتاريخ سابق للسريان لا يُظهر الرصيد —
+    عميل أُنشئ في ديسمبر برصيد 50,000 لا يظهر في تقرير يونيو."""
+    entry_date = (
+        JournalEntry.objects.filter(company=company, source_type=source_type, source_id=str(partner.pk))
+        .order_by("entry_date", "id")
+        .values_list("entry_date", flat=True)
+        .first()
+    )
+    if entry_date is not None:
+        return entry_date
+    created = getattr(partner, "created_at", None)
+    return created.date() if created else None
+
+
+def _opening_remaining_as_of(company, source_type, partner, as_of_date, opening_consumed):
+    """الرصيد الافتتاحي المتبقي كما في تاريخ التقرير — صفر قبل السريان."""
+    effective = _opening_effective_date(company, source_type, partner)
+    if effective is not None and as_of_date < effective:
+        return Decimal("0")
+    return (partner.opening_balance or Decimal("0")) - opening_consumed
+
+
 def ar_aging(company, as_of_date, branch=None) -> dict:
     """أعمار الذمم المدينة: تحصيلات ومرتجعات تُوزَّع على أقدم الفواتير أولًا (FIFO).
 
@@ -438,9 +550,12 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     for cust in Customer.objects.filter(company=company, pk__in=partner_ids):
         carrying = _customer_invoice_carrying_remaining(company, cust, as_of_date=as_of_date, branch=branch)
         opening_consumed = carrying.pop("_opening_consumed", Decimal("0"))
-        # الرصيد الافتتاحي بلا فرع: يظهر في «كل الفروع» فقط.
+        # الرصيد الافتتاحي بلا فرع: يظهر في «كل الفروع» فقط،
+        # ولا يظهر في تقرير سابق لتاريخ سريانه.
         opening_remaining[cust.pk] = (
-            (cust.opening_balance or Decimal("0")) - opening_consumed if branch is None else Decimal("0")
+            _opening_remaining_as_of(company, "customer_opening", cust, as_of_date, opening_consumed)
+            if branch is None
+            else Decimal("0")
         )
         for inv_id, (_owed, remaining_carrying, _orig) in carrying.items():
             balances[inv_id] = remaining_carrying
@@ -597,7 +712,9 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
         carrying = _invoice_carrying_remaining(company, sup, as_of_date=as_of_date, branch=branch)
         opening_consumed = carrying.pop("_opening_consumed", Decimal("0"))
         opening_remaining[sup.pk] = (
-            (sup.opening_balance or Decimal("0")) - opening_consumed if branch is None else Decimal("0")
+            _opening_remaining_as_of(company, "supplier_opening", sup, as_of_date, opening_consumed)
+            if branch is None
+            else Decimal("0")
         )
         for inv_id, (_owed, remaining_carrying, _orig) in carrying.items():
             balances[inv_id] = remaining_carrying
@@ -1264,7 +1381,11 @@ def cash_flow(company, date_from, date_to, branch=None):
     كل سطر على حساب نقدي (1000/1010/1020 + المربوطة بخزينة) يُوزَّع
     على أقسام التدفقات بنسبة مبالغ الحسابات المقابلة في القيد نفسه:
     - مقابل أصول ثابتة (1400/1410 أو حساب مخصص تابع لهما) → استثمارية.
-    - مقابل رأس مال/حقوق ملكية (3000/3100/3200 أو تابع لها) → تمويلية.
+    - مقابل رأس مال/حقوق ملكية (3000/3100/3200 أو تابع لها) أو
+      حساب قرض (2400/2500 أو التزام باسمه «قرض») → تمويلية.
+    - تسوية رصيد قائم (سداد موردين/تحصيل عملاء) تُصنَّف بأصل
+      الرصيد لا بحساب التسوية: سداد ثمن أصل ثابت اشُتري آجلًا
+      استثماري، وسداد ثمن مخزون آجل تشغيلي (شرائح أصل FIFO).
     - ما عداهما → تشغيلية (تحصيل عملاء، سداد موردين، رواتب...).
     قيد مختلط (نقدية مقابل أصل ثابت + إيراد مثلًا) يُقسَّم بين القسمين
     بنسبة المقابلات لا يُصنَّف كتدفق واحد. قيد تحويل بين حسابي نقدية
@@ -1291,6 +1412,7 @@ def cash_flow(company, date_from, date_to, branch=None):
         .values("entry_id", "account__code", "debit", "credit")
     )
     section_of = _account_section_map(company)
+    origin = _origin_weights(company, cash_codes, section_of, date_to, branch=branch)
     cp_by_entry = defaultdict(list)
     for cp in counterparts:
         cp_by_entry[cp["entry_id"]].append(cp)
@@ -1303,7 +1425,15 @@ def cash_flow(company, date_from, date_to, branch=None):
         weights = {key: Decimal("0") for key in sections}
         for cp in cps:
             amount = abs(Decimal(cp["debit"]) - Decimal(cp["credit"]))
-            weights[section_of.get(cp["account__code"], "operating")] += amount
+            # سطر تسوية رصيد قائم: يُوزَّع بأصل الرصيد لا بحساب السداد
+            # (سداد ثمن أصل آجل استثماري ولو كان المقابل 2000).
+            origin_weights = origin.get((entry_id, cp["account__code"]))
+            if origin_weights:
+                origin_total = sum(origin_weights.values(), Decimal("0"))
+                for section, weight in origin_weights.items():
+                    weights[section] += amount * weight / origin_total if origin_total > 0 else Decimal("0")
+            else:
+                weights[section_of.get(cp["account__code"], "operating")] += amount
         total_weight = sum(weights.values(), Decimal("0"))
         if total_weight <= 0:
             continue
@@ -1416,9 +1546,27 @@ def _ratio_components(company, date_from, date_to):
             node = _parents.get(node)
         return True
 
+    def _root_and_descendants(roots):
+        """مجموع أرصدة جذور وحساباتها التابعة في أي عمق (مثل 1101 تحت
+        1100 و2002 تحت 2001 تحت 2000) — الحساب المخصص لا يسقط من
+        مكوّن النسبة لمجرد أن كوده ليس كود الجذر نفسه."""
+        total = ZERO
+        for code, balance in bal.items():
+            node, seen = code, set()
+            while node and node not in seen:
+                if node in roots:
+                    total += balance
+                    break
+                seen.add(node)
+                node = _parents.get(node)
+        return total
+
     current_assets = sum((bal.get(code, ZERO) for code in bal if _is_current_asset(code)), ZERO)
-    inventory = bal.get("1200", ZERO)
-    current_liabilities = _sum_codes(bal, LIABILITY_CODES)
+    inventory = _root_and_descendants({"1200"})
+    # الخصوم المتداولة بحسب النوع لا بقائمة أكواد ثابتة: أي حساب خصوم
+    # مخصص (فرعي مثل 2001 أو جذر جديد مثل 2400) يدخل، فيتفق المكوّن
+    # مع خصوم الميزانية المحسوبة بالنوع نفسه.
+    current_liabilities = sum((bal.get(code, ZERO) for code in bal if _kinds.get(code) == "liability"), ZERO)
     # صافي الأصول الثابتة: 1400/1410 + أي حساب مخصص تابع لهما، حتى لا
     # يسقط حساب ثابت مخصص من إجمالي الأصول في النسب المالية.
     fixed_codes = {code for code, section in _account_section_map(company).items() if section == "investing"}
@@ -1437,8 +1585,8 @@ def _ratio_components(company, date_from, date_to):
         "gross_profit": Decimal(isd["gross_profit"]),
         "net_income": Decimal(isd["net_income"]),
         "cogs": Decimal(isd["cogs"]),
-        "receivables": bal.get("1100", ZERO) + bal.get("1120", ZERO),
-        "payables": bal.get("2000", ZERO),
+        "receivables": _root_and_descendants({"1100", "1120"}),
+        "payables": _root_and_descendants({"2000"}),
     }
 
 

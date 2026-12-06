@@ -9,6 +9,8 @@ from core.permissions import default_branch_for_create
 
 from .models import (
     Category,
+    CustomerAdvance,
+    CustomerAdvanceRecognition,
     CustomerReceipt,
     DeliveryNote,
     DeliveryNoteLine,
@@ -1486,3 +1488,65 @@ class StockTransferReceiptSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = fields
+
+
+class CustomerAdvanceRecognitionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CustomerAdvanceRecognition
+        fields = ["id", "amount", "recognition_date", "revenue_account_code", "reversed", "notes", "created_at"]
+        read_only_fields = fields
+
+
+class CustomerAdvanceSerializer(serializers.ModelSerializer):
+    customer_name = serializers.CharField(source="customer.name", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
+    remaining_amount = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
+    recognitions = CustomerAdvanceRecognitionSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = CustomerAdvance
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "branch_name",
+            "customer",
+            "customer_name",
+            "treasury_account",
+            "treasury_account_name",
+            "treasury_transaction",
+            "number",
+            "advance_date",
+            "amount",
+            "recognized_amount",
+            "remaining_amount",
+            "status",
+            "notes",
+            "created_at",
+            "recognitions",
+        ]
+        read_only_fields = [
+            "company",
+            "number",
+            "treasury_transaction",
+            "recognized_amount",
+            "status",
+            "created_at",
+            "recognitions",
+        ]
+
+    def create(self, validated_data):
+        from .services import create_customer_advance
+
+        company = validated_data.pop("company", None) or self.context["request"].user.company
+        return create_customer_advance(
+            company=company,
+            branch=validated_data["branch"],
+            customer=validated_data["customer"],
+            treasury_account=validated_data["treasury_account"],
+            amount=validated_data["amount"],
+            advance_date=validated_data.get("advance_date"),
+            notes=validated_data.get("notes", ""),
+            created_by=self.context["request"].user,
+        )

@@ -334,3 +334,79 @@ class BranchPurchasePolicyTests(TestCase):
         )
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(resp.data["allowed_supplier_names"], ["مورّد مسموح"])
+
+
+class GrnWarehouseReturnTests(GoodsReceiptTests):
+    def test_return_from_non_default_grn_warehouse(self):
+        """GRN إلى مخزن غير افتراضي + مرتجع: طبقة المخزن نفسه تُخصم،
+        لا المخزن الافتراضي (كان يفشل لعدم وجود الطبقة هناك)."""
+        from purchasing.models import PurchaseReturn, PurchaseReturnLine
+        from purchasing.services import post_purchase_return
+        from retail.models import StockCostLayer
+        from warehouses.models import Warehouse
+
+        other = Warehouse.objects.create(
+            company=self.company, branch=self.branch, code="WH-2", name="مخزن ثانٍ", is_default=False
+        )
+        order = self._approved_order()
+        grn = self._create_grn(order, "10")
+        grn.warehouse = other
+        grn.save(update_fields=["warehouse"])
+        post_goods_receipt(grn, user=self.user)
+        grl = grn.lines.get()
+        resp = self.client.post(
+            "/api/purchasing/invoices/",
+            {
+                "branch": self.branch.pk,
+                "supplier": self.supplier.pk,
+                "purchase_order": order.pk,
+                "goods_receipt": grn.pk,
+                "invoice_date": self.today,
+                "lines": [
+                    {
+                        "product": self.product.pk,
+                        "purchase_order_line": order.lines.get().pk,
+                        "goods_receipt_line": grl.pk,
+                        "quantity": "10",
+                        "unit_cost": "50",
+                        "tax_rate": "0",
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        invoice = PurchaseInvoice.objects.get(pk=resp.data["id"])
+        post_purchase_invoice(invoice, user=self.user)
+        pr = PurchaseReturn.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            purchase_invoice=invoice,
+            number="PR-GRN-WH",
+            return_date=datetime.date.today(),
+        )
+        PurchaseReturnLine.objects.create(
+            purchase_return=pr,
+            product=self.product,
+            invoice_line=invoice.lines.get(),
+            quantity=Decimal("4"),
+            unit_cost=Decimal("50"),
+            tax_rate=Decimal("0"),
+        )
+        post_purchase_return(pr, user=self.user)
+        self.assertEqual(
+            Stock.objects.get(company=self.company, branch=self.branch, warehouse=other, product=self.product).quantity,
+            Decimal("6"),
+        )
+        self.assertEqual(
+            StockCostLayer.objects.get(
+                company=self.company, branch=self.branch, warehouse=other, product=self.product
+            ).quantity,
+            Decimal("6"),
+        )
+        # المخزن الافتراضي لم يمسّه المرتجع.
+        default_stock = Stock.objects.filter(
+            company=self.company, branch=self.branch, product=self.product, warehouse__is_default=True
+        ).first()
+        self.assertTrue(default_stock is None or default_stock.quantity == 0)

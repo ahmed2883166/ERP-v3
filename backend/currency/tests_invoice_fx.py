@@ -249,7 +249,9 @@ class RealizedFxSettlementTests(TestCase):
         self.assertEqual(allocation.settled_base, Decimal("4000"))
         self.assertEqual(payment.settled_base, Decimal("4000"))
         remaining = purchase_invoice_payment_map(self.company, [invoice])[invoice.pk]["remaining_amount"]
-        self.assertEqual(remaining, Decimal("4000"))
+        # المتبقي بالقيمة الدفترية بعد إعادة التقييم: 100$ المتبقية × 42
+        # = 4200 (رصيد 2000 في الدفتر)، لا 4000 بالسعر الأصلي.
+        self.assertEqual(remaining, Decimal("4200"))
 
     def test_customer_receipt_realized_gain(self):
         from retail.services import create_customer_receipt, sales_invoice_payment_map

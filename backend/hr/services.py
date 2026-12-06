@@ -959,7 +959,11 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None):
     if cycle.status != PayrollCycle.Status.POSTED:
         raise ValidationError("يجب ترحيل استحقاق المرتبات محاسبيًا قبل الصرف.")
     postings = list(cycle.postings.filter(is_current=True).select_related("branch").order_by("branch__name"))
-    if not postings or any(item.payment_treasury_transaction_id for item in postings):
+    # إعادة الصرف مسموحة بعد عكس كامل للصرف السابق (كل فرع له عكس)؛
+    # صرف قائم بلا عكس يمنع الصرف المزدوج.
+    if not postings or any(
+        item.payment_treasury_transaction_id and not item.payment_reversal_transaction_id for item in postings
+    ):
         raise ValidationError("لا توجد قيود مرتبات جاهزة للصرف أو تم الصرف من قبل.")
     posting_branch_ids = [item.branch_id for item in postings]
     if len(posting_branch_ids) != len(set(posting_branch_ids)):
@@ -989,7 +993,10 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None):
         )
         posting.payment_treasury_transaction = txn
         posting.payment_journal_entry = txn.journal_entry
-        posting.save(update_fields=("payment_treasury_transaction", "payment_journal_entry"))
+        posting.payment_reversal_transaction = None
+        posting.save(
+            update_fields=("payment_treasury_transaction", "payment_journal_entry", "payment_reversal_transaction")
+        )
         for result in results.prefetch_related("lines"):
             for line in result.lines.filter(
                 code_snapshot__startswith="LOAN-",
@@ -1443,6 +1450,8 @@ def change_employee_salary(employee, new_salary, effective_date, change_type, re
 @transaction.atomic
 def disburse_loan(loan, treasury_account, actor=None, confirm_negative_treasury=None):
     """صرف سلفة من الخزينة: مدين 1150 / دائن الخزينة + إنشاء الأقساط."""
+    # قفل صف السلفة وإعادة القراءة: صرفان متزامنان لا ينشئان حركتين.
+    loan = EmployeeLoan.objects.select_for_update().select_related("company", "employee").get(pk=loan.pk)
     if loan.disbursement_transaction_id:
         raise ValidationError("تم صرف هذه السلفة من قبل.")
     accounts = _payroll_accounts(loan.company)
@@ -1536,6 +1545,33 @@ def leave_balance(employee, year=None):
             "remaining": str(max(Decimal("0"), entitlement - used_days)),
         }
     return {"employee": employee.pk, "year": year, "balances": result}
+
+
+def accumulated_annual_leave(employee, end_date=None) -> Decimal:
+    """رصيد الإجازة السنوية المتراكم عبر سنوات الخدمة (BUG-013):
+    استحقاق كل سنة خدمة كاملة/جزئية تناسبيًا − كل المعتمد منذ التعيين.
+    رصيد السنة الواحدة (leave_balance) لا يكفي لبدل نهاية الخدمة."""
+    from .models import LeaveRequest
+
+    end_date = end_date or date.today()
+    policy = leave_policy_for(employee.company)
+    hire = employee.hire_date
+    if isinstance(hire, str):
+        hire = date.fromisoformat(hire)
+    full_years = end_date.year - hire.year - ((end_date.month, end_date.day) < (hire.month, hire.day))
+    try:
+        anniversary = hire.replace(year=hire.year + full_years)
+    except ValueError:
+        anniversary = hire.replace(year=hire.year + full_years, day=28)
+    years = Decimal(max(0, full_years)) + Decimal(max(0, (end_date - anniversary).days)) / Decimal("365.25")
+    entitled = Decimal(str(policy.annual_days)) * years
+    used = LeaveRequest.objects.filter(
+        employee=employee,
+        kind="annual",
+        status=LeaveRequest.Status.APPROVED,
+        start_date__lte=end_date,
+    ).aggregate(total=Sum("days"))["total"] or Decimal("0")
+    return max(Decimal("0"), entitled - Decimal(str(used))).quantize(Decimal("0.01"))
 
 
 def end_of_service_amount(employee, end_date=None, salary=None) -> dict:
@@ -1879,8 +1915,8 @@ def create_eos_settlement(
     salary = money(salary_for_date(employee, termination_date))
     calc = end_of_service_amount(employee, end_date=termination_date, salary=salary)
     if unused_leave_days is None:
-        balance = leave_balance(employee, year=termination_date.year)
-        unused_leave_days = Decimal(balance["balances"]["annual"]["remaining"])
+        # BUG-013: المتراكم عبر سنوات الخدمة، لا رصيد سنة الإنهاء فقط.
+        unused_leave_days = accumulated_annual_leave(employee, end_date=termination_date)
     unused_leave_days = Decimal(str(unused_leave_days))
     if unused_leave_days < 0:
         raise ValidationError("أيام الإجازة غير المستخدمة لا يمكن أن تكون سالبة.")

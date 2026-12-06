@@ -25,6 +25,7 @@ from retail.models import (
     SalesReturn,
     Stock,
 )
+from treasury.models import TreasuryAccount
 
 CENT = Decimal("0.01")
 
@@ -804,9 +805,17 @@ def trial_balance_comparison(company, date_from, date_to, compare_year):
     }
 
 
+def _cash_codes(company):
+    """أكواد النقدية: الثابتة + أي حساب دليل مربوط بحساب خزينة للشركة
+    (حساب نقدية مخصص مثل 1020 أو غيره يدخل التدفقات والرصيد)."""
+    linked = TreasuryAccount.objects.filter(company=company).values_list("account__code", flat=True)
+    return CASH_CODES | set(linked)
+
+
 def _cash_balance(company, as_of_date):
-    """رصيد النقدية (1000 + 1010) التراكمي حتى تاريخ — من القيود المرحّلة."""
-    return _sum_codes(_balance_map(company, date_to=as_of_date), CASH_CODES)
+    """رصيد النقدية التراكمي حتى تاريخ — من القيود المرحّلة، شاملًا
+    حسابات الخزينة المخصصة."""
+    return _sum_codes(_balance_map(company, date_to=as_of_date), _cash_codes(company))
 
 
 def cash_flow(company, date_from, date_to):
@@ -817,19 +826,20 @@ def cash_flow(company, date_from, date_to):
     - ما عداهما → تشغيلية (تحصيل عملاء، سداد موردين، رواتب...).
     قيد تحويل بين حسابي نقدية بلا مقابل آخر يُستبعد (لا تدفق صافي).
     التحقق: رصيد أول الفترة + صافي التدفق = رصيد آخر الفترة دائمًا."""
+    cash_codes = _cash_codes(company)
     cash_lines = JournalLine.objects.filter(
         entry__company=company,
         entry__status__in=EFFECTIVE_STATUSES,
         entry__entry_date__gte=date_from,
         entry__entry_date__lte=date_to,
-        account__code__in=CASH_CODES,
+        account__code__in=cash_codes,
     ).select_related("entry")
     by_entry = defaultdict(list)
     for line in cash_lines:
         by_entry[line.entry_id].append(line)
     counterparts = (
         JournalLine.objects.filter(entry_id__in=list(by_entry))
-        .exclude(account__code__in=CASH_CODES)
+        .exclude(account__code__in=cash_codes)
         .values("entry_id", "account__code")
     )
     cp_by_entry = defaultdict(set)
@@ -1490,126 +1500,162 @@ def general_ledger(company, account, date_from, date_to) -> dict:
 def partner_statement(company, partner_type, partner, date_from, date_to) -> dict:
     """دفتر الأستاذ المساعد — كشف حساب عميل أو مورّد.
 
-    المصادر هي نفسها التي يبني عليها أعمار الذمم ورصيد العميل/المورّد
-    المستحق (customer_outstanding / supplier_outstanding):
-    - العميل: الرصيد الافتتاحي + فواتير آجلة مرحّلة − مرتجعات آجلة
-      (بلا خزينة) − إيصالات التحصيل. فواتير النقد/البنك لا تمسّ 1100
-      أصلًا فلا تظهر هنا.
-    - المورّد: الرصيد الافتتاحي + فواتير شراء مرحّلة − مرتجعات مرحّلة
-      − مدفوعات المورّد.
-    الرصيد: مدين موجب للعميل (مستحق عليه)، دائن موجب للمورّد (مستحق له).
+    المبالغ بالقيمة الدفترية في حساب الذمم (1100/2000) لا بالنقد:
+    - الفاتورة بصافي خصم المنبع (total − wht).
+    - إعادة تقييم العملة لكل فاتورة سطر مستقل بفرقها.
+    - التحصيل/الدفع بمبلغ سطر الذمم في قيده (القيمة الدفترية
+      المسددة)، وفرق العملة المحقق يبقى في 4710/5710 لا في الكشف.
+    بهذا يطابق رصيد الكشف رصيد الدليل دائمًا.
+    الرصيد: مدين موجب للعميل، دائن موجب للمورّد.
     """
-    events = []  # (date, order, type_ar, number, debit, credit, delta)
+    from currency.models import FxInvoiceRevaluation
 
-    def _sum(qs, field):
-        return qs.aggregate(total=Sum(field))["total"] or Decimal("0")
+    events = []
+
+    def _gl_amount(txn, code, side):
+        if txn is None or not txn.journal_entry_id:
+            return None
+        total = Decimal("0")
+        found = False
+        for line in txn.journal_entry.lines.select_related("account"):
+            if line.account.code == code:
+                total += getattr(line, side)
+                found = True
+        return total if found else None
+
+    def _return_net(ret):
+        invoice = getattr(ret, "sales_invoice", None) or getattr(ret, "purchase_invoice", None)
+        rate = getattr(invoice, "wht_rate", None) if invoice is not None else None
+        if rate:
+            net_sales = ret.subtotal - getattr(ret, "discount_total", Decimal("0"))
+            return ret.total - (net_sales * rate / Decimal("100")).quantize(CENT)
+        return ret.total
 
     if partner_type == "customer":
-        opening = Decimal(partner.opening_balance or "0")
-        opening += _sum(
-            SalesInvoice.objects.filter(
-                company=company,
-                customer=partner,
-                payment_method=SalesInvoice.PaymentMethod.CREDIT,
-                status=SalesInvoice.Status.POSTED,
-                invoice_date__lt=date_from,
-            ),
-            "total",
-        )
-        opening -= _sum(
-            SalesReturn.objects.filter(
-                company=company,
-                customer=partner,
-                status=SalesReturn.Status.POSTED,
-                treasury_account__isnull=True,
-                return_date__lt=date_from,
-            ),
-            "total",
-        )
-        opening -= _sum(
-            CustomerReceipt.objects.filter(
-                company=company,
-                customer=partner,
-                receipt_date__lt=date_from,
-            ),
-            "amount",
-        )
-        for inv in SalesInvoice.objects.filter(
+        invoices = SalesInvoice.objects.filter(
             company=company,
             customer=partner,
             payment_method=SalesInvoice.PaymentMethod.CREDIT,
             status=SalesInvoice.Status.POSTED,
-            invoice_date__gte=date_from,
-            invoice_date__lte=date_to,
-        ):
-            events.append((inv.invoice_date, 1, "فاتورة مبيعات", inv.number, inv.total, Decimal("0"), inv.total))
-        for ret in SalesReturn.objects.filter(
-            company=company,
-            customer=partner,
-            status=SalesReturn.Status.POSTED,
-            treasury_account__isnull=True,
-            return_date__gte=date_from,
-            return_date__lte=date_to,
-        ):
-            events.append((ret.return_date, 2, "مرتجع مبيعات", ret.number, Decimal("0"), ret.total, -ret.total))
-        for rcpt in CustomerReceipt.objects.filter(
-            company=company,
-            customer=partner,
-            receipt_date__gte=date_from,
-            receipt_date__lte=date_to,
-        ):
-            events.append((rcpt.receipt_date, 3, "إيصال تحصيل", rcpt.number, Decimal("0"), rcpt.amount, -rcpt.amount))
-    else:
+        )
+        returns = SalesReturn.objects.filter(
+            company=company, customer=partner, status=SalesReturn.Status.POSTED, treasury_account__isnull=True
+        )
+        receipts = CustomerReceipt.objects.filter(company=company, customer=partner).select_related(
+            "treasury_transaction__journal_entry"
+        )
         opening = Decimal(partner.opening_balance or "0")
-        opening += _sum(
-            PurchaseInvoice.objects.filter(
-                company=company,
-                supplier=partner,
-                status=PurchaseInvoice.Status.POSTED,
-                invoice_date__lt=date_from,
-            ),
-            "total",
+        opening += sum(
+            ((inv.total - (inv.wht_amount or Decimal("0"))) for inv in invoices.filter(invoice_date__lt=date_from)),
+            Decimal("0"),
         )
-        opening -= _sum(
-            PurchaseReturn.objects.filter(
-                company=company,
-                supplier=partner,
-                status=PurchaseReturn.Status.POSTED,
-                return_date__lt=date_from,
+        opening -= sum((_return_net(ret) for ret in returns.filter(return_date__lt=date_from)), Decimal("0"))
+        opening -= sum(
+            (
+                _gl_amount(rcpt.treasury_transaction, "1100", "credit")
+                or (rcpt.settled_base if rcpt.settled_base is not None else rcpt.amount)
+                for rcpt in receipts.filter(receipt_date__lt=date_from)
             ),
-            "total",
+            Decimal("0"),
         )
-        opening -= _sum(
-            SupplierPayment.objects.filter(
-                company=company,
-                supplier=partner,
-                payment_date__lt=date_from,
+        opening += FxInvoiceRevaluation.objects.filter(
+            company=company,
+            invoice_kind="SALES",
+            sales_invoice__customer=partner,
+            status=FxInvoiceRevaluation.Status.POSTED,
+            as_of_date__lt=date_from,
+        ).aggregate(total=Sum("difference"))["total"] or Decimal("0")
+        for inv in invoices.filter(invoice_date__gte=date_from, invoice_date__lte=date_to):
+            amount = inv.total - (inv.wht_amount or Decimal("0"))
+            events.append((inv.invoice_date, 1, "فاتورة مبيعات", inv.number, amount, Decimal("0"), amount))
+        for ret in returns.filter(return_date__gte=date_from, return_date__lte=date_to):
+            amount = _return_net(ret)
+            events.append((ret.return_date, 2, "مرتجع مبيعات", ret.number, Decimal("0"), amount, -amount))
+        for rcpt in receipts.filter(receipt_date__gte=date_from, receipt_date__lte=date_to):
+            amount = _gl_amount(rcpt.treasury_transaction, "1100", "credit")
+            if amount is None:
+                amount = rcpt.settled_base if rcpt.settled_base is not None else rcpt.amount
+            events.append((rcpt.receipt_date, 3, "إيصال تحصيل", rcpt.number, Decimal("0"), amount, -amount))
+        for rev in FxInvoiceRevaluation.objects.filter(
+            company=company,
+            invoice_kind="SALES",
+            sales_invoice__customer=partner,
+            status=FxInvoiceRevaluation.Status.POSTED,
+            as_of_date__gte=date_from,
+            as_of_date__lte=date_to,
+        ).select_related("sales_invoice"):
+            diff = rev.difference
+            events.append(
+                (
+                    rev.as_of_date,
+                    4,
+                    "إعادة تقييم عملة",
+                    rev.sales_invoice.number if rev.sales_invoice else "",
+                    diff if diff > 0 else Decimal("0"),
+                    -diff if diff < 0 else Decimal("0"),
+                    diff,
+                )
+            )
+    else:
+        invoices = PurchaseInvoice.objects.filter(
+            company=company, supplier=partner, status=PurchaseInvoice.Status.POSTED
+        )
+        returns = PurchaseReturn.objects.filter(company=company, supplier=partner, status=PurchaseReturn.Status.POSTED)
+        payments = SupplierPayment.objects.filter(company=company, supplier=partner).select_related(
+            "treasury_transaction__journal_entry"
+        )
+        opening = Decimal(partner.opening_balance or "0")
+        opening += sum(
+            ((inv.total - (inv.wht_amount or Decimal("0"))) for inv in invoices.filter(invoice_date__lt=date_from)),
+            Decimal("0"),
+        )
+        opening -= sum((_return_net(ret) for ret in returns.filter(return_date__lt=date_from)), Decimal("0"))
+        opening -= sum(
+            (
+                _gl_amount(pay.treasury_transaction, "2000", "debit")
+                or (pay.settled_base if pay.settled_base is not None else pay.amount)
+                for pay in payments.filter(payment_date__lt=date_from)
             ),
-            "amount",
+            Decimal("0"),
         )
-        for inv in PurchaseInvoice.objects.filter(
+        opening += FxInvoiceRevaluation.objects.filter(
             company=company,
-            supplier=partner,
-            status=PurchaseInvoice.Status.POSTED,
-            invoice_date__gte=date_from,
-            invoice_date__lte=date_to,
-        ):
-            events.append((inv.invoice_date, 1, "فاتورة شراء", inv.number, Decimal("0"), inv.total, inv.total))
-        for ret in PurchaseReturn.objects.filter(
+            invoice_kind="PURCHASE",
+            purchase_invoice__supplier=partner,
+            status=FxInvoiceRevaluation.Status.POSTED,
+            as_of_date__lt=date_from,
+        ).aggregate(total=Sum("difference"))["total"] or Decimal("0")
+        for inv in invoices.filter(invoice_date__gte=date_from, invoice_date__lte=date_to):
+            amount = inv.total - (inv.wht_amount or Decimal("0"))
+            events.append((inv.invoice_date, 1, "فاتورة شراء", inv.number, Decimal("0"), amount, amount))
+        for ret in returns.filter(return_date__gte=date_from, return_date__lte=date_to):
+            amount = _return_net(ret)
+            events.append((ret.return_date, 2, "مرتجع مورّد", ret.number, amount, Decimal("0"), -amount))
+        for pay in payments.filter(payment_date__gte=date_from, payment_date__lte=date_to):
+            amount = _gl_amount(pay.treasury_transaction, "2000", "debit")
+            if amount is None:
+                amount = pay.settled_base if pay.settled_base is not None else pay.amount
+            events.append((pay.payment_date, 3, "دفعة لمورّد", pay.number, amount, Decimal("0"), -amount))
+        for rev in FxInvoiceRevaluation.objects.filter(
             company=company,
-            supplier=partner,
-            status=PurchaseReturn.Status.POSTED,
-            return_date__gte=date_from,
-            return_date__lte=date_to,
-        ):
-            events.append((ret.return_date, 2, "مرتجع مورّد", ret.number, ret.total, Decimal("0"), -ret.total))
-        for pay in SupplierPayment.objects.filter(
-            company=company,
-            supplier=partner,
-            payment_date__gte=date_from,
-            payment_date__lte=date_to,
-        ):
-            events.append((pay.payment_date, 3, "دفعة لمورّد", pay.number, pay.amount, Decimal("0"), -pay.amount))
+            invoice_kind="PURCHASE",
+            purchase_invoice__supplier=partner,
+            status=FxInvoiceRevaluation.Status.POSTED,
+            as_of_date__gte=date_from,
+            as_of_date__lte=date_to,
+        ).select_related("purchase_invoice"):
+            diff = rev.difference
+            events.append(
+                (
+                    rev.as_of_date,
+                    4,
+                    "إعادة تقييم عملة",
+                    rev.purchase_invoice.number if rev.purchase_invoice else "",
+                    -diff if diff < 0 else Decimal("0"),
+                    diff if diff > 0 else Decimal("0"),
+                    diff,
+                )
+            )
 
     opening = opening.quantize(CENT)
     running = opening

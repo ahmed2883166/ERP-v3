@@ -841,6 +841,31 @@ def delete_sales_invoice_draft(invoice, *, created_by=None):
     invoice.delete()
 
 
+def _invoice_returns_policy(invoice: SalesInvoice):
+    """سياسة عكس فاتورة بيع لها مرتجعات (موثقة):
+
+    - بلا مرتجعات: العكس المباشر مسموح.
+    - مرتجع مسودة: مرفوض — رحّل المرتجع أو احذفه أولًا (وإلا عكس
+      الفاتورة قيود مرتجع لم تُرحَّل بعد).
+    - مرتجع مرحّل: العكس المباشر مرفوض — اعكس المرتجع أولًا
+      (reverse_sales_return) أو استخدم المسار المرتبط
+      reverse_sales_invoice_and_returns الذي يعكس المرتجعات ثم الفاتورة.
+    """
+    returns = list(invoice.returns.all())
+    draft = [r for r in returns if r.status == SalesReturn.Status.DRAFT]
+    if draft:
+        numbers = ", ".join(r.number for r in draft)
+        raise ValueError(f"الفاتورة بها مرتجع مسودة ({numbers}) — رحّل المرتجع أو احذفه أولًا قبل عكس الفاتورة.")
+    posted = [r for r in returns if r.status == SalesReturn.Status.POSTED]
+    if posted:
+        numbers = ", ".join(r.number for r in posted)
+        raise ValueError(
+            f"الفاتورة بها مرتجع مرحّل ({numbers}) — العكس المباشر مرفوض؛ "
+            "اعكس المرتجع أولًا (عكس المرتجع) أو استخدم المسار المرتبط الذي يعكس المرتجعات ثم الفاتورة."
+        )
+    return returns
+
+
 @transaction.atomic
 def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInvoice:
     """عكس فاتورة مرحّلة: إعادة المخزون بتكلفته الأصلية + عكس القيد.
@@ -849,11 +874,15 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInv
     العميل) — فقط يُنقَّص من «المسلَّم المُفوتر» في الأمر، فيعود
     رصيده في 1210 بعكس القيد. والجزء غير المسلَّم يُعاد للمخزون
     (وتُعاد تشغيلته/سيريالاته) كالمعتاد.
+
+    سياسة المرتجعات: انظر _invoice_returns_policy — مرتجع مسودة أو
+    مرحّل يمنع العكس المباشر.
     """
     if invoice.status != SalesInvoice.Status.POSTED:
         raise ValueError("لا يمكن عكس فاتورة غير مرحّلة.")
     if invoice.journal_entry is None:
         raise ValueError("الفاتورة بلا قيد لعكسه.")
+    _invoice_returns_policy(invoice)
     from .tracking import return_serials
 
     for line in invoice.lines.select_related("product").all():
@@ -928,6 +957,25 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInv
         details={"total": str(invoice.total)},
     )
     return invoice
+
+
+@transaction.atomic
+def reverse_sales_invoice_and_returns(invoice: SalesInvoice, *, created_by=None) -> SalesInvoice:
+    """المسار المرتبط لعكس فاتورة بها مرتجعات مرحّلة: يعكس كل مرتجع
+    مرحّل أولًا (فيعيد المخزون والقيود لحال ما قبل المرتجع)، ثم يعكس
+    الفاتورة نفسها — فيتصفّر أثر 1200/1210/5000 ورصيد العميل 1100.
+    مرتجع مسودة يرفض المسار كله (رحّله أو احذفه أولًا)."""
+    if invoice.status != SalesInvoice.Status.POSTED:
+        raise ValueError("لا يمكن عكس فاتورة غير مرحّلة.")
+    returns = list(invoice.returns.all())
+    draft = [r for r in returns if r.status == SalesReturn.Status.DRAFT]
+    if draft:
+        numbers = ", ".join(r.number for r in draft)
+        raise ValueError(f"الفاتورة بها مرتجع مسودة ({numbers}) — رحّل المرتجع أو احذفه أولًا قبل العكس المرتبط.")
+    for sales_return in sorted(returns, key=lambda r: r.pk, reverse=True):
+        if sales_return.status == SalesReturn.Status.POSTED:
+            reverse_sales_return(sales_return, created_by=created_by)
+    return reverse_sales_invoice(invoice, created_by=created_by)
 
 
 @transaction.atomic
@@ -1122,6 +1170,12 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
 
     company = sales_return.company
     net_sales = sales_return.subtotal - sales_return.discount_total
+    # BUG-018: مرتجع فاتورة عليها خصم منبع — جزء الخصم يُعكس دائنًا
+    # على 1140، والمردود للعميل/الخزينة هو الصافي بعد الخصم فقط.
+    wht_return = Decimal("0")
+    if sales_return.sales_invoice_id and (sales_return.sales_invoice.wht_rate or Decimal("0")) > 0:
+        wht_return = (net_sales * sales_return.sales_invoice.wht_rate / Decimal("100")).quantize(CENT)
+    refund_total = sales_return.total - wht_return
     journal_lines = [
         {"account": get_account(company, "4000"), "debit": net_sales, "credit": Decimal("0")},
     ]
@@ -1134,15 +1188,15 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         from treasury.models import TreasuryAccount
 
         locked = TreasuryAccount.objects.select_for_update().get(pk=sales_return.treasury_account.pk)
-        if locked.current_balance < sales_return.total:
+        if locked.current_balance < refund_total:
             raise ValueError("رصيد حساب الخزينة لا يكفي لرد المبلغ.")
-        journal_lines.append({"account": locked.account, "debit": Decimal("0"), "credit": sales_return.total})
+        journal_lines.append({"account": locked.account, "debit": Decimal("0"), "credit": refund_total})
     elif sales_return.customer is not None:
-        journal_lines.append(
-            {"account": get_account(company, "1100"), "debit": Decimal("0"), "credit": sales_return.total}
-        )
+        journal_lines.append({"account": get_account(company, "1100"), "debit": Decimal("0"), "credit": refund_total})
     else:
         raise ValueError("المرتجع يحتاج عميلًا أو حساب خزينة لرد المبلغ.")
+    if wht_return > 0:
+        journal_lines.append({"account": get_account(company, "1140"), "debit": Decimal("0"), "credit": wht_return})
     if cogs_total > 0:
         journal_lines.append({"account": get_account(company, "1200"), "debit": cogs_total, "credit": Decimal("0")})
         journal_lines.append({"account": get_account(company, "5000"), "debit": Decimal("0"), "credit": cogs_total})
@@ -1158,7 +1212,7 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     )
     if sales_return.treasury_account is not None:
         locked = TreasuryAccount.objects.select_for_update().get(pk=sales_return.treasury_account.pk)
-        locked.current_balance -= sales_return.total
+        locked.current_balance -= refund_total
         locked.save(update_fields=["current_balance"])
     sales_return.journal_entry = entry
     sales_return.status = SalesReturn.Status.POSTED
@@ -1238,7 +1292,11 @@ def reverse_sales_return(sales_return: SalesReturn, *, created_by=None) -> Sales
         from treasury.models import TreasuryAccount
 
         locked = TreasuryAccount.objects.select_for_update().get(pk=sales_return.treasury_account.pk)
-        locked.current_balance += sales_return.total
+        _wht = Decimal("0")
+        if sales_return.sales_invoice_id and (sales_return.sales_invoice.wht_rate or Decimal("0")) > 0:
+            _net = sales_return.subtotal - sales_return.discount_total
+            _wht = (_net * sales_return.sales_invoice.wht_rate / Decimal("100")).quantize(CENT)
+        locked.current_balance += sales_return.total - _wht
         locked.save(update_fields=["current_balance"])
     reverse_journal(sales_return.journal_entry, created_by=created_by)
     sales_return.status = SalesReturn.Status.REVERSED
@@ -1496,6 +1554,11 @@ def create_customer_receipt(
     amount = Decimal(str(amount))
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
+    # RISK-011: قفل صف العميل — تحصيلان متزامنان يتسلسلان والثاني
+    # يرى المستحق بعد الأول فيُرفض ما يتجاوز المتبقي.
+    from partners.models import Customer as _Customer
+
+    customer = _Customer.objects.select_for_update().get(pk=customer.pk)
     receipt_date = receipt_date or datetime.date.today()
     checked_allocations = _validate_allocations(company, customer, allocations, amount, receipt_date=receipt_date)
     settled_total = sum(

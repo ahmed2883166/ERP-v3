@@ -911,6 +911,11 @@ def release_insurance(*, company, branch, owner, amount, release_date, treasury_
     amount = money(amount)
     if amount <= 0:
         raise ValueError("مبلغ صرف التأمين/الادخار يجب أن يكون أكبر من صفر.")
+    # RISK-013: قفل صف صاحب العربية — صرفان متزامنان يتسلسلان
+    # والثاني يرى الرصيد بعد الأول فيُرفض ما يتجاوز المتبقي.
+    from partners.models import Supplier as _Supplier
+
+    owner = _Supplier.objects.select_for_update().get(pk=owner.pk)
     balance = insurance_balance(owner, company)
     if amount > balance:
         raise ValueError(f"رصيد التأمين/الادخار ({balance}) لا يكفي للصرف ({amount}).")

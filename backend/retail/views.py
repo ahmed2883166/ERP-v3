@@ -493,6 +493,18 @@ class SalesInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(invoice).data)
 
+    @action(detail=True, methods=["post"], url_path="reverse-with-returns")
+    def reverse_with_returns(self, request, pk=None):
+        """عكس فاتورة مع مرتجعاتها المرحّلة في مسار واحد."""
+        from .services import reverse_sales_invoice_and_returns
+
+        invoice = self.get_object()
+        try:
+            reverse_sales_invoice_and_returns(invoice, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(invoice).data)
+
     @action(detail=True, methods=["get"])
     def receipt(self, request, pk=None):
         """بيانات إيصال الطباعة: الفاتورة + البنود + الدفعات + الشركة."""

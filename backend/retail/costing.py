@@ -178,10 +178,15 @@ def stock_value(company, branch, product, warehouse=None) -> Decimal:
         else:
             # بلا مخزن محدد: كل طبقات الفرع (كل مخازنه + القديمة).
             layers = StockCostLayer.objects.filter(company=company, branch=branch, product=product, quantity__gt=0)
+        layered_qty = Decimal("0")
         for layer in layers:
             total += layer.quantity * layer.unit_cost
-        if total == 0:
-            total = sum((s.quantity for s in stocks), Decimal("0")) * product.purchase_price
+            layered_qty += layer.quantity
+        # مخزون قديم بلا طبقات (legacy): الكمية غير المغطاة تُقيَّم
+        # بسعر الشراء — القاعدة الموثقة للبديل — وإلا سقطت من القيمة.
+        uncovered = sum((s.quantity for s in stocks), Decimal("0")) - layered_qty
+        if uncovered > 0:
+            total += uncovered * product.purchase_price
         return total.quantize(CENT)
     if method == "AVG":
         total = Decimal("0")

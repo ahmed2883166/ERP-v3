@@ -526,3 +526,17 @@ class AllocationTests(BundleBBase):
         )
         resp = self.client.get(f"/api/retail/invoices/{inv1['id']}/")
         self.assertEqual(resp.data["payment_status"], "paid")
+
+
+class BatchExpiryConflictTests(TrackingTests):
+    def test_rereceipt_same_batch_number_different_expiry_refused(self):
+        first = self._receive_batch(self.batch_product, "B-100", "10", datetime.date(2026, 12, 31))
+        with self.assertRaisesMessage(ValueError, "تاريخ صلاحية"):
+            self._receive_batch(self.batch_product, "B-100", "5", datetime.date(2027, 12, 31))
+        first.refresh_from_db()
+        self.assertEqual(first.quantity, Decimal("10"))
+        self.assertEqual(first.expiry_date, datetime.date(2026, 12, 31))
+        # نفس الرقم ونفس التاريخ ما زال مقبولًا ويُضاف للتشغيلة.
+        again = self._receive_batch(self.batch_product, "B-100", "5", datetime.date(2026, 12, 31))
+        self.assertEqual(again.pk, first.pk)
+        self.assertEqual(again.quantity, Decimal("15"))

@@ -668,3 +668,27 @@ class NegativeTreasuryWarningTests(TestCase):
             object_id=txn.pk,
         )
         self.assertEqual(audit.user, self.user)
+
+
+class StoredBalanceBackdatedTests(StoredBalanceTests):
+    def test_backdated_january_journal_updates_february_opening(self):
+        """قيد يناير رجعي بعد استخراج فبراير–مارس: ميزان فبراير وحده
+        يجب أن يطابق الدفتر العام قبل القيد وبعده."""
+        # رصيد يناير + حركة مارس فقط.
+        self._post(datetime.date(2026, 1, 10), self.cash, self.revenue, 1000)
+        self._post(datetime.date(2026, 3, 5), self.cash, self.revenue, 500)
+        trial_balance(self.company, date_from=datetime.date(2026, 2, 1), date_to=datetime.date(2026, 3, 31))
+        # قيد رجعي في يناير بعد الاستخراج.
+        self._post(datetime.date(2026, 1, 20), self.cash, self.revenue, 200)
+        feb_after = trial_balance(self.company, date_from=datetime.date(2026, 2, 1), date_to=datetime.date(2026, 2, 28))
+        # ميزان فبراير وحده: لا حركة فيه، لكن رصيده الافتتاحي 1200
+        # (رصيد الدفتر العام) يظهر في balance.
+        by_code = {row["code"]: row for row in feb_after["rows"]}
+        self.assertEqual(by_code["1000"]["balance"], Decimal("1200.00"))
+        self.assertEqual(by_code["4000"]["balance"], Decimal("-1200.00"))
+        # وميزان فبراير–مارس: افتتاح 1200 + حركة مارس 500 = 1700.
+        feb_mar = trial_balance(self.company, date_from=datetime.date(2026, 2, 1), date_to=datetime.date(2026, 3, 31))
+        by_code = {row["code"]: row for row in feb_mar["rows"]}
+        self.assertEqual(by_code["1000"]["balance"], Decimal("1700.00"))
+        self.assertEqual(by_code["4000"]["balance"], Decimal("-1700.00"))
+        self.assertEqual(feb_mar["totals"], {"debit": Decimal("500.00"), "credit": Decimal("500.00")})

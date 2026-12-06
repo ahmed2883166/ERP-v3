@@ -240,3 +240,43 @@ class CostingJournalTests(TestCase):
         self.assertEqual(lines["1200"][0], Decimal("550.00"))
         self.assertEqual(lines["5100"][0], Decimal("150.00"))
         self.assertEqual(lines["2000"][1], Decimal("700.00"))
+
+
+class StockValueLegacyTests(CostingMethodTests):
+    def test_fifo_mixed_layered_and_legacy_stock_vs_gl_1200(self):
+        """100 وحدة: 60 مطبَّقة بـ 6,000 + 40 قديمة بلا طبقات بـ 80
+        → القيمة الصحيحة 9,200 وتطابق رصيد حساب المخزون 1200."""
+        from accounting.services import get_account, post_journal
+
+        product = self.products["FIFO"]
+        product.purchase_price = Decimal("80")
+        product.save(update_fields=["purchase_price"])
+        _receive(self.company, self.branch, product, 60, 100)
+        stock = Stock.objects.get(company=self.company, branch=self.branch, product=product)
+        Stock.objects.filter(pk=stock.pk).update(quantity=Decimal("100"))  # 40 وحدة قديمة بلا طبقات
+        self.assertEqual(stock_value(self.company, self.branch, product), Decimal("9200.00"))
+        post_journal(
+            company=self.company,
+            entry_date=self.today,
+            description="رصيد افتتاحي مخزون",
+            lines=[
+                {"account": get_account(self.company, "1200"), "debit": Decimal("9200"), "credit": Decimal("0")},
+                {"account": get_account(self.company, "3000"), "debit": Decimal("0"), "credit": Decimal("9200")},
+            ],
+            created_by=self.user,
+            confirm_negative_treasury=True,
+        )
+        from accounting.models import JournalLine
+        from django.db.models import Sum
+
+        gl_1200 = JournalLine.objects.filter(
+            entry__company=self.company, account=get_account(self.company, "1200")
+        ).aggregate(net=Sum("debit") - Sum("credit"))["net"] or Decimal("0")
+        self.assertEqual(gl_1200, stock_value(self.company, self.branch, product))
+
+    def test_fifo_all_legacy_stock_valued_at_purchase_price(self):
+        product = self.products["FIFO"]
+        product.purchase_price = Decimal("80")
+        product.save(update_fields=["purchase_price"])
+        Stock.objects.create(company=self.company, branch=self.branch, product=product, quantity=Decimal("40"))
+        self.assertEqual(stock_value(self.company, self.branch, product), Decimal("3200.00"))

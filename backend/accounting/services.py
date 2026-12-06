@@ -621,13 +621,18 @@ def recompute_period_balances(company, year, month):
         .values("account__id")
         .annotate(debit=Sum("debit"), credit=Sum("credit"))
     )
-    active_ids = set()
+    # حسابات بلا حركة في الشهر لكن برصيد افتتاحي غير صفر تُحفظ أيضًا:
+    # وإلا اختفى شهر فبراير مثلًا من الميزان المخزّن فعاد الحساب الحي
+    # بلا افتتاح، واختلف عن الدفتر العام.
+    month_totals = {
+        row["account__id"]: (row["debit"] or Decimal("0"), row["credit"] or Decimal("0")) for row in month_rows
+    }
+    active_ids = set(month_totals) | {
+        account_id for account_id, opening_value in opening_by_account.items() if opening_value != 0
+    }
     saved = 0
-    for row in month_rows:
-        account_id = row["account__id"]
-        active_ids.add(account_id)
-        debit = row["debit"] or Decimal("0")
-        credit = row["credit"] or Decimal("0")
+    for account_id in sorted(active_ids):
+        debit, credit = month_totals.get(account_id, (Decimal("0"), Decimal("0")))
         opening_value = opening_by_account.get(account_id, Decimal("0"))
         AccountPeriodBalance.objects.update_or_create(
             company=company,
@@ -661,7 +666,31 @@ def recompute_balances_for_entry(entry):
     entry_date = entry.entry_date
     if isinstance(entry_date, str):
         entry_date = date.fromisoformat(entry_date)
-    recompute_period_balances(entry.company, entry_date.year, entry_date.month)
+    # قيد رجعي يغيّر رصيد الافتتاح المخزّن لكل الشهور التالية: أعد حساب
+    # شهر القيد وكل شهر بعده حتى آخر شهر فيه صفوف مخزّنة أو قيود فعّالة،
+    # وإلا بقي ميزان فبراير مثلًا برصيد افتتاح قديم بعد قيد يناير.
+    from .models import AccountPeriodBalance
+
+    company = entry.company
+    latest = (
+        effective_journal_lines(company)
+        .values_list("entry__entry_date__year", "entry__entry_date__month")
+        .order_by("-entry__entry_date__year", "-entry__entry_date__month")
+        .first()
+    )
+    stored_latest = (
+        AccountPeriodBalance.objects.filter(company=company)
+        .values_list("year", "month")
+        .order_by("-year", "-month")
+        .first()
+    )
+    last = max(filter(None, [latest, stored_latest]), default=(entry_date.year, entry_date.month))
+    year, month = entry_date.year, entry_date.month
+    while (year, month) <= last:
+        recompute_period_balances(company, year, month)
+        month += 1
+        if month == 13:
+            year, month = year + 1, 1
 
 
 def recompute_all_balances(company):

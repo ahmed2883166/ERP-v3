@@ -472,17 +472,20 @@ def reset_password(request):
     if confirm_password is not None and confirm_password != new_password:
         return Response({"detail": "تأكيد كلمة المرور غير مطابق."}, status=status.HTTP_400_BAD_REQUEST)
     token_hash = hashlib.sha256(raw_token.encode()).hexdigest() if raw_token else ""
-    reset = (
-        PasswordResetToken.objects.select_related("user")
-        .filter(token_hash=token_hash, used_at__isnull=True, expires_at__gt=timezone.now())
-        .first()
-    )
-    if reset is None:
-        return Response(
-            {"detail": "رابط إعادة التعيين غير صالح أو منتهي الصلاحية. اطلب رابطًا جديدًا أو راجع مدير النظام."},
-            status=status.HTTP_400_BAD_REQUEST,
-        )
     with transaction.atomic():
+        # RISK-018: قفل صف الرمز داخل المعاملة — طلبان متزامنان بالرمز
+        # نفسه يتسلسلان والثاني يرى used_at فيُرفض.
+        reset = (
+            PasswordResetToken.objects.select_for_update(of=("self",))
+            .select_related("user")
+            .filter(token_hash=token_hash, used_at__isnull=True, expires_at__gt=timezone.now())
+            .first()
+        )
+        if reset is None:
+            return Response(
+                {"detail": "رابط إعادة التعيين غير صالح أو منتهي الصلاحية. اطلب رابطًا جديدًا أو راجع مدير النظام."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         user = reset.user
         user.set_password(new_password)
         user.save(update_fields=["password"])

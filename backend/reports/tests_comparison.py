@@ -10,10 +10,11 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from accounting.models import JournalEntry, JournalLine
+from accounting.models import ChartOfAccount, JournalEntry, JournalLine
 from accounting.services import get_account, post_journal, reverse_journal
 from core.services import create_fiscal_year
 from purchasing.tests import make_company
+from treasury.models import TreasuryAccount
 from reports.services import (
     balance_sheet,
     balance_sheet_comparison,
@@ -96,12 +97,16 @@ class ComparisonTests(TestCase):
         self._post(datetime.date(self.prior_year, 1, 10), [("1000", "700", 0), ("3000", 0, "700")])
         result = trial_balance_comparison(self.company, self.jan_from, self.jan_to, self.prior_year)
         rows = {r["code"]: r for r in result["rows"]}
-        self.assertEqual(rows["1000"]["balance"], "1000.00")
+        # رصيد ميزان يناير تراكمي (افتتاحي + حركة الشهر): قيد السنة
+        # السابقة (700) رُحّل بعد قيد السنة الحالية، فأُعيد حساب
+        # افتتاح يناير الحالي — الرصيد 1700 لا 1000 (كان اعتمادًا على
+        # الافتتاح القديم قبل إصلاح الأرصدة المخزّنة الرجعية).
+        self.assertEqual(rows["1000"]["balance"], "1700.00")
         self.assertEqual(rows["1000"]["prior_balance"], "700.00")
-        self.assertEqual(rows["1000"]["variance"], "300.00")
-        self.assertEqual(rows["3000"]["balance"], "-1000.00")
+        self.assertEqual(rows["1000"]["variance"], "1000.00")
+        self.assertEqual(rows["3000"]["balance"], "-1700.00")
         self.assertEqual(rows["3000"]["prior_balance"], "-700.00")
-        self.assertEqual(rows["3000"]["variance"], "-300.00")
+        self.assertEqual(rows["3000"]["variance"], "-1000.00")
         self.assertEqual(result["totals"]["debit"], "1000.00")
         self.assertEqual(result["totals"]["prior_debit"], "700.00")
 
@@ -124,6 +129,18 @@ class ComparisonTests(TestCase):
         self.assertEqual(result["opening_cash"], "2000.00")
         self.assertEqual(result["closing_cash"], "1500.00")
         # التحقق الذاتي: أول + صافي = آخر.
+        self.assertEqual(result["check_difference"], "0.00")
+
+    def test_cash_flow_includes_treasury_linked_custom_cash_account(self):
+        custom = ChartOfAccount.objects.create(
+            company=self.company, code="1030", name_ar="نقدية مخصصة", kind=ChartOfAccount.Kind.ASSET
+        )
+        TreasuryAccount.objects.create(company=self.company, name="خزينة مخصصة", account=custom)
+        self._post(datetime.date(self.year, 1, 5), [("1030", "5000", 0), ("1100", 0, "5000")])
+        self._post(datetime.date(self.year, 1, 6), [("2000", "2000", 0), ("1030", 0, "2000")])
+        result = cash_flow(self.company, self.jan_from, self.jan_to)
+        self.assertEqual(result["net_cash_flow"], "3000.00")
+        self.assertEqual(result["closing_cash"], "3000.00")
         self.assertEqual(result["check_difference"], "0.00")
 
     def test_cash_flow_comparison(self):

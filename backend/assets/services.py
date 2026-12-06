@@ -310,6 +310,20 @@ def unmark_asset_acquired_by_invoice(asset: Asset, entry):
         return
     if asset.depreciations.exists():
         raise ValueError("لا يمكن عكس فاتورة اقتناء الأصل بعد ترحيل إهلاك عليه.")
+    # BUG-017: فواتير اقتناء أخرى مرحّلة للأصل نفسه تُبقيه مُقتنًى —
+    # ننقل مؤشر قيد الاقتناء لأقدم فاتورة مرحّلة متبقية بدل مسحه.
+    from purchasing.models import PurchaseInvoice
+
+    other = (
+        PurchaseInvoice.objects.filter(asset=asset, status=PurchaseInvoice.Status.POSTED)
+        .exclude(journal_entry=entry)
+        .order_by("invoice_date", "id")
+        .first()
+    )
+    if other is not None and other.journal_entry_id:
+        asset.acquisition_journal = other.journal_entry
+        asset.save(update_fields=["acquisition_source", "acquisition_journal"])
+        return
     asset.acquisition_source = Asset.AcquisitionSource.NONE
     asset.acquisition_journal = None
     asset.save(update_fields=["acquisition_source", "acquisition_journal"])

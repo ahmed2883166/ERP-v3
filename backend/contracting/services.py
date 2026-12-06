@@ -281,17 +281,31 @@ def approve_billing(billing_id, actor=None) -> ProgressBilling:
     lines = list(billing.lines.select_related("boq_item"))
     if not lines:
         raise ValueError("المستخلص بلا سطور — أضف كميات منفَّذة أولًا.")
+    # RISK-014: قفل بنود المقايسة قبل فحص الكمية — اعتمادان متزامنان
+    # على البند نفسه يتسلسلان فلا يتجاوز مجموع المعتمد قيمة البند.
+    from .models import BOQItem
+
+    list(BOQItem.objects.select_for_update().filter(pk__in=[line.boq_item_id for line in lines]).order_by("pk"))
     if billing.retention_rate < 0 or billing.retention_rate > 100:
         raise ValueError("نسبة محجوز الضمان يجب أن تكون بين 0 و 100.")
+    # تجميع سطور البند نفسه داخل المستخلص: سطران 60+60 على بند 100
+    # يجب أن يُرفضا معًا ولو مرّ كل سطر وحده.
+    qty_by_item = {}
     for line in lines:
         if line.executed_quantity <= 0:
             raise ValueError("الكمية المنفَّذة يجب أن تكون أكبر من صفر.")
-        other = _executed_qty_other(billing, line.boq_item)
-        if other + line.executed_quantity > line.boq_item.quantity:
+        qty_by_item[line.boq_item_id] = qty_by_item.get(line.boq_item_id, Decimal("0")) + line.executed_quantity
+    seen_items = {}
+    for line in lines:
+        seen_items[line.boq_item_id] = line.boq_item
+    for item_id, billing_qty in qty_by_item.items():
+        boq_item = seen_items[item_id]
+        other = _executed_qty_other(billing, boq_item)
+        if other + billing_qty > boq_item.quantity:
             raise ValueError(
-                f"الكمية المنفَّذة من البند {line.boq_item.code} "
-                f"({other + line.executed_quantity}) تتجاوز كمية المقايسة "
-                f"({line.boq_item.quantity})."
+                f"الكمية المنفَّذة من البند {boq_item.code} "
+                f"({other + billing_qty}) تتجاوز كمية المقايسة "
+                f"({boq_item.quantity})."
             )
     gross = billing_gross(billing)
     if gross <= 0:
@@ -353,6 +367,9 @@ def collect_billing(
 ) -> BillingCollection:
     """تحصيل من مستخلص عبر الخزينة — مرفوض عند تجاوز المستحق."""
     amount = _money(amount)
+    # RISK-012: قفل صف المستخلص وإعادة قراءته — تحصيلان متزامنان
+    # يتسلسلان، والثاني يرى المستحق بعد الأول فيُرفض الزائد.
+    billing = ProgressBilling.objects.select_for_update(of=("self",)).get(pk=billing.pk)
     if billing.status not in (
         ProgressBilling.Status.APPROVED,
         ProgressBilling.Status.PAID,

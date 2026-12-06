@@ -392,6 +392,9 @@ def zakat_components_from_books(company, as_of):
 
 @transaction.atomic
 def approve_zakat(obj: ZakatReturn, user=None):
+    # BUG-039: قفل صف الإقرار وإعادة قراءته — اعتمادان متزامنان
+    # لا ينشئان قيدي استحقاق.
+    obj = ZakatReturn.objects.select_for_update().select_related("company").get(pk=obj.pk)
     if obj.company.country != "SA":
         raise ValueError("ضريبة الزكاة للشركات السعودية فقط.")
     if obj.status != ZakatReturn.Status.DRAFT:
@@ -419,6 +422,8 @@ def approve_zakat(obj: ZakatReturn, user=None):
 
 @transaction.atomic
 def pay_zakat(obj: ZakatReturn, treasury_account, user=None):
+    # BUG-039: قفل صف الإقرار — سدادان متزامنان لا يخصمان الخزينة مرتين.
+    obj = ZakatReturn.objects.select_for_update().select_related("company").get(pk=obj.pk)
     if obj.status != ZakatReturn.Status.APPROVED:
         raise ValueError("اعتمد الإقرار قبل السداد.")
     if treasury_account.company_id != obj.company_id:

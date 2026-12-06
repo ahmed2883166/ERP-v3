@@ -352,20 +352,32 @@ def create_vat_return(company: Company, period_start, period_end, user=None) -> 
     if period_start.day != 1:
         raise ValueError("إقرار القيمة المضافة عن شهر كامل — ابدأ من أول الشهر.")
     preview = vat_preview(company, period_start, period_end)
-    obj, created = VatReturn.objects.get_or_create(
-        company=company,
-        period_key=preview["period_key"],
-        defaults={
-            "period_start": period_start,
-            "period_end": period_end,
-            "output_tax": Decimal(preview["output_tax"]),
-            "input_tax": Decimal(preview["input_tax"]),
-            "net_payable": Decimal(preview["net_payable"]),
-            "created_by": user,
-        },
-    )
+    from django.db import IntegrityError
+
+    try:
+        with transaction.atomic():
+            obj, created = VatReturn.objects.get_or_create(
+                company=company,
+                period_key=preview["period_key"],
+                defaults={
+                    "period_start": period_start,
+                    "period_end": period_end,
+                    "output_tax": Decimal(preview["output_tax"]),
+                    "input_tax": Decimal(preview["input_tax"]),
+                    "net_payable": Decimal(preview["net_payable"]),
+                    "created_by": user,
+                },
+            )
+    except IntegrityError:
+        # إنشاءان متزامنان للفترة نفسها: فاز أحدهما بقيد الوحدة
+        # (company, period_key) — الثاني يأخذ المسار البديل لا نسخة ثانية.
+        obj = VatReturn.objects.filter(company=company, period_key=preview["period_key"]).first()
+        created = False
     if not created:
-        raise ValueError(f"يوجد إقرار بالفعل عن {preview['period_key']} (حالته: {obj.get_status_display()}).")
+        raise ValueError(
+            f"يوجد إقرار بالفعل عن {preview['period_key']} (حالته: {obj.get_status_display()}). "
+            "عدّله من شاشة الإقرارات (تحديث المسودة) أو قدّمه إن كان مسودة — لا يُنشأ إقرار ثانٍ لنفس الفترة."
+        )
     return obj
 
 

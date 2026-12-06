@@ -352,6 +352,18 @@ def invoice_revaluation_preview(company: Company, currency: Currency, as_of_date
     )
     sales_map = sales_invoice_payment_map(company, sales) if sales else {}
     purchase_map = purchase_invoice_payment_map(company, purchases) if purchases else {}
+    # متبقي الفاتورة الأصلي (قبل فروق إعادة التقييم) من مساعد القيمة
+    # الدفترية — خريطة السداد نفسها تعرض المتبقي بالقيمة الدفترية.
+    from purchasing.services import _invoice_carrying_remaining
+
+    purchase_original = {}
+    for _supplier_id in {inv.supplier_id for inv in purchases}:
+        from partners.models import Supplier as _Supplier
+
+        _supplier = _Supplier.objects.get(pk=_supplier_id)
+        _carrying = _invoice_carrying_remaining(company, _supplier)
+        _carrying.pop("_opening_consumed", None)
+        purchase_original.update(_carrying)
 
     details = []
     for kind, invoices, pay_map, partner_attr in (
@@ -359,7 +371,10 @@ def invoice_revaluation_preview(company: Company, currency: Currency, as_of_date
         ("PURCHASE", purchases, purchase_map, "supplier"),
     ):
         for inv in invoices:
-            remaining_base = pay_map.get(inv.pk, {}).get("remaining_amount", Decimal("0"))
+            if kind == "PURCHASE":
+                remaining_base = purchase_original.get(inv.pk, (Decimal("0"), Decimal("0"), Decimal("0")))[2]
+            else:
+                remaining_base = pay_map.get(inv.pk, {}).get("remaining_amount", Decimal("0"))
             if remaining_base <= 0:
                 continue
             owed_base_original = _to_cents(inv.total - (inv.wht_amount or Decimal("0")))

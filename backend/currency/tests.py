@@ -280,7 +280,7 @@ class ForeignInvoiceTests(TestCase):
         self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("52865.00"))
 
     def test_fc_purchase_return_supported(self):
-        # مرتجع فاتورة دولارية مدعوم بالقيمة الدفترية (كان مرفوضًا).
+        # مرتجع فاتورة دولارية مدعوم: يُرحَّل بقيمته الدفترية مع فرق العملة.
         resp = self.client.post("/api/purchasing/invoices/", self._purchase_body(currency=self.usd.pk), format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
         inv_id = resp.data["id"]

@@ -288,10 +288,14 @@ def compute_summary(recon):
 
 
 def _require_draft(recon):
-    # الحالة من قاعدة البيانات لا من كائن قديم في الذاكرة.
-    if recon.pk:
-        recon.refresh_from_db(fields=["status"])
-    if recon.status != BankReconciliation.Status.DRAFT:
+    # الحالة من قاعدة البيانات لا من النسخة المحمّلة: نسخة قديمة
+    # (قبل الإكمال) يجب ألا تفتح مطابقة مقفلة.
+    status = (
+        BankReconciliation.objects.filter(pk=recon.pk).values_list("status", flat=True).first()
+        if recon.pk
+        else recon.status
+    )
+    if status != BankReconciliation.Status.DRAFT:
         raise ValueError("المطابقة مكتملة ومقفلة — أعد فتحها أولًا للتعديل.")
 
 

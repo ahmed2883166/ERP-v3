@@ -40,6 +40,12 @@ def _clean_serials(raw):
 
 
 def get_or_create_batch(*, company, branch, product, batch_number, expiry_date=None):
+    """تشغيلة برقمها — القاعدة: رقم التشغيلة + تاريخ الصلاحية هوية واحدة.
+
+    استلام برقم موجود لكن بتاريخ صلاحية مختلف مرفوض (لا تُضاف الكمية
+    لتشغيلة قديمة ولا يُستبدل تاريخها) — استخدم رقم تشغيلة مختلفًا
+    للكمية بتاريخ الصلاحية الجديد.
+    """
     batch, _ = ProductBatch.objects.get_or_create(
         company=company,
         branch=branch,
@@ -47,6 +53,14 @@ def get_or_create_batch(*, company, branch, product, batch_number, expiry_date=N
         batch_number=batch_number,
         defaults={"expiry_date": expiry_date, "quantity": Decimal("0")},
     )
+    if expiry_date is not None and batch.expiry_date is not None and batch.expiry_date != expiry_date:
+        raise ValueError(
+            f"التشغيلة {batch_number} مسجلة بتاريخ صلاحية {batch.expiry_date} "
+            f"وليس {expiry_date} — استخدم رقم تشغيلة مختلفًا للكمية الجديدة."
+        )
+    if expiry_date is not None and batch.expiry_date is None:
+        batch.expiry_date = expiry_date
+        batch.save(update_fields=["expiry_date"])
     return batch
 
 

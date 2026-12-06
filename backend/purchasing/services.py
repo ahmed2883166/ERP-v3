@@ -577,6 +577,14 @@ def _return_invoice_line(pr, line):
 
 
 @transaction.atomic
+def _grn_warehouse(invoice_line):
+    """مخزن إذن الاستلام الذي استلم بند الفاتورة — أو None إن لم يُستلم بإذن."""
+    grl = invoice_line.goods_receipt_line if invoice_line is not None else None
+    if grl is None:
+        return None
+    return grl.goods_receipt.warehouse
+
+
 def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     """ترحيل مرتجع مورّد: خصم المخزون وتخفيض الذمم بسعر الفاتورة.
 
@@ -592,7 +600,9 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     """
     if pr.status != PurchaseReturn.Status.DRAFT:
         raise ValueError("المرتجع ليس في حالة مسودة.")
-    lines = list(pr.lines.select_related("product", "invoice_line").all())
+    lines = list(
+        pr.lines.select_related("product", "invoice_line", "invoice_line__goods_receipt_line__goods_receipt").all()
+    )
     if not lines:
         raise ValueError("المرتجع بلا بنود.")
     # مرتجع فاتورة أجنبية: بنود المرتجع بعملة الفاتورة؛ الإجماليات
@@ -633,6 +643,9 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 source_type=source_type,
                 source_id=source_id,
                 created_by=user,
+                # مخزن الإذن لا الافتراضي: طبقة الاستلام في مخزن الإذن،
+                # والمتوسط يُخصم من مخزنه لا من مخزن آخر.
+                warehouse=_grn_warehouse(invoice_line),
                 insufficient_layer_message=(
                     f"الكمية المتبقية في طبقة فاتورة الشراء من {line.product.name} "
                     f"لا تكفي لمرتجع {line.quantity} — صُرف جزء منها بالفعل، "
@@ -685,6 +698,11 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     ap_debit = totals["total"]
     wht_return_base = Decimal("0")
     wht_return_fc = Decimal("0")
+    if invoice is not None and not is_fc and (invoice.wht_rate or Decimal("0")) > 0:
+        # BUG-019: مرتجع محلي بخصم منبع — الذمة تُخفَّض بصافي ما كان
+        # مستحقًا للمورّد، وجزء الخصم يُعكس مدينًا على 2130.
+        wht_return_base = (totals["subtotal"] * invoice.wht_rate / Decimal("100")).quantize(CENT)
+        ap_debit = totals["total"] - wht_return_base
     if is_fc:
         from currency.services import _cumulative_invoice_difference
 
@@ -779,7 +797,9 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         raise ValueError("المرتجع بلا قيد.")
     from retail.costing import restore_stock
 
-    lines = list(pr.lines.select_related("product", "invoice_line").all())
+    lines = list(
+        pr.lines.select_related("product", "invoice_line", "invoice_line__goods_receipt_line__goods_receipt").all()
+    )
     for line in lines:
         invoice_line = _return_invoice_line(pr, line)
         unit_cost = line.removed_cost / line.quantity if line.quantity else Decimal("0")
@@ -797,6 +817,7 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 source_type=source_type,
                 source_id=source_id,
                 created_by=user,
+                warehouse=_grn_warehouse(invoice_line),
             )
         else:
             restore_stock(
@@ -832,36 +853,95 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
 
 
 # ------------------------------------------------------------ مدفوعات الموردين
+def _invoice_carrying_remaining(company, supplier):
+    """المتبقي بالقيمة الدفترية لكل فاتورة شراء مرحّلة لمورّد.
+
+    فاتورة أجنبية أُعيد تقييمها: المستحق الأصلي + الفرق التراكمي
+    بنسبة المتبقي الأصلي — فالفرق المحقق عند السداد لا يبقى في
+    المتبقي. {invoice_id: (owed_carrying, remaining_carrying)}.
+    """
+    from currency.services import _cumulative_invoice_difference
+    from django.db.models import F, Sum
+    from django.db.models.functions import Coalesce
+
+    posted = list(
+        PurchaseInvoice.objects.filter(
+            company=company, supplier=supplier, status=PurchaseInvoice.Status.POSTED
+        ).order_by("invoice_date", "id")
+    )
+    returns = {
+        row["purchase_invoice_id"]: row["total"] or Decimal("0")
+        for row in PurchaseReturn.objects.filter(
+            company=company, supplier=supplier, status=PurchaseReturn.Status.POSTED, purchase_invoice__isnull=False
+        )
+        .values("purchase_invoice_id")
+        .annotate(total=Sum("total"))
+    }
+    stored = {
+        row["invoice_id"]: row["total"] or Decimal("0")
+        for row in PaymentAllocation.objects.filter(invoice__supplier_id=supplier.pk, invoice__company=company)
+        .values("invoice_id")
+        .annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
+    }
+    allocated_ids = set(
+        PaymentAllocation.objects.filter(payment__company=company, payment__supplier_id=supplier.pk).values_list(
+            "payment_id", flat=True
+        )
+    )
+    pool = sum(
+        (
+            (pay.settled_base if pay.settled_base is not None else pay.amount)
+            for pay in SupplierPayment.objects.filter(company=company, supplier=supplier).exclude(pk__in=allocated_ids)
+        ),
+        Decimal("0"),
+    )
+    opening = supplier.opening_balance or Decimal("0")
+    opening_consumed = min(opening, pool) if opening > 0 and pool > 0 else Decimal("0")
+    pool -= opening_consumed
+    result = {}
+    for inv in posted:
+        owed_orig = (inv.total - (inv.wht_amount or Decimal("0")) - returns.get(inv.pk, Decimal("0"))).quantize(CENT)
+        settled = stored.get(inv.pk, Decimal("0"))
+        if owed_orig > settled and pool > 0:
+            take = min(owed_orig - settled, pool)
+            pool -= take
+            settled += take
+        remaining_orig = max(Decimal("0"), owed_orig - settled)
+        cumulative = Decimal("0")
+        if inv.currency_id and inv.currency_id != company.currency_id:
+            cumulative = _cumulative_invoice_difference("PURCHASE", inv.pk)
+        adjustment = (
+            (cumulative * remaining_orig / owed_orig).quantize(CENT)
+            if owed_orig > 0 and cumulative != 0
+            else Decimal("0")
+        )
+        result[inv.pk] = (
+            (owed_orig + cumulative).quantize(CENT),
+            (remaining_orig + adjustment).quantize(CENT),
+            remaining_orig,
+        )
+    result["_opening_consumed"] = opening_consumed
+    return result
+
+
 def supplier_outstanding(company, supplier) -> Decimal:
     """الرصيد المستحق لمورّد: افتتاحي + فواتير مرحّلة − مرتجعات مرحّلة − مدفوعات.
 
     يضم الرصيد الافتتاحي مثل جانب العملاء تمامًا (كان مستثنًى خطأً،
     فكان حارس الدفع يرفض سدادًا مشروعًا مقابل الرصيد الافتتاحي).
     """
+    # المستحق = الافتتاحي + مجموع المتبقي بالقيمة الدفترية لكل فاتورة
+    # (أصلي + فروق إعادة تقييم غير محققة) — فيطابق رصيد 2000 في الدفتر.
+    # مرتجعات بلا فاتورة مربوطة تخصم من أول فاتورة مفتوحة ضمن المتبقي.
     from django.db.models import Sum
 
-    agg = PurchaseInvoice.objects.filter(
-        company=company,
-        supplier=supplier,
-        status=PurchaseInvoice.Status.POSTED,
-    ).aggregate(total=Sum("total"), wht=Sum("wht_amount"))
-    invoices = agg["total"] or Decimal("0")
-    # خصم المنبع يخفّض المستحق للمورّد (يُسدد به لمصلحة الضرائب).
-    invoices -= agg["wht"] or Decimal("0")
-    returns = PurchaseReturn.objects.filter(
-        company=company,
-        supplier=supplier,
-        status=PurchaseReturn.Status.POSTED,
+    unlinked_returns = PurchaseReturn.objects.filter(
+        company=company, supplier=supplier, status=PurchaseReturn.Status.POSTED, purchase_invoice__isnull=True
     ).aggregate(total=Sum("total"))["total"] or Decimal("0")
-    from django.db.models import F
-    from django.db.models.functions import Coalesce
-
-    # المسدد من المستحق الأصلي (يختلف عن النقد عند فرق عملة محقق).
-    paid = SupplierPayment.objects.filter(
-        company=company,
-        supplier=supplier,
-    ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
-    return (supplier.opening_balance + invoices - returns - paid).quantize(CENT)
+    carrying = _invoice_carrying_remaining(company, supplier)
+    opening_consumed = carrying.pop("_opening_consumed", Decimal("0"))
+    remaining = sum((rem for _owed, rem, _orig in carrying.values()), Decimal("0"))
+    return (supplier.opening_balance - opening_consumed + remaining - unlinked_returns).quantize(CENT)
 
 
 # ---------------------------------------------------------------------------
@@ -967,6 +1047,14 @@ def purchase_invoice_payment_map(company, invoices):
                 take = min(owed - paid_stored, pool)
                 pool -= take
             allocated[inv.pk] = (owed, paid_stored + take)
+        # المتبقي بالقيمة الدفترية (بعد إعادة التقييم) لا بالأصلي:
+        # فاتورة أجنبية أُعيد تقييمها يظهر متبقيها مساويًا لرصيد 2000.
+        carrying = _invoice_carrying_remaining(company, supplier)
+        for inv in posted:
+            owed_carrying, remaining_carrying = carrying.get(inv.pk, (Decimal("0"), Decimal("0"), Decimal("0")))[:2]
+            allocated[inv.pk] = (owed_carrying, owed_carrying - remaining_carrying)
+        # ملاحظة: _invoice_carrying_remaining يعيد أيضًا مفتاح
+        # "_opening_consumed" — لا يخص فاتورة ولا يدخل allocated.
         for inv in requested:
             if inv.status == PurchaseInvoice.Status.REVERSED:
                 result[inv.pk] = {
@@ -1116,6 +1204,11 @@ def create_supplier_payment(
     amount = Decimal(str(amount))
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
+    # RISK-011: قفل صف المورّد — دفعتان متزامنتان تتسلسلان والثانية
+    # ترى المستحق بعد الأولى فتُرفض الزيادة عن المتبقي.
+    from partners.models import Supplier as _Supplier
+
+    supplier = _Supplier.objects.select_for_update().get(pk=supplier.pk)
     checked_allocations = _validate_payment_allocations(
         company, supplier, allocations, amount, payment_date=payment_date
     )

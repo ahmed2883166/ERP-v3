@@ -39,6 +39,8 @@ interface SalesTaxData {
     purchase_invoices: number;
     purchase_subtotal: string;
     purchase_tax: string;
+    purchase_tax_recoverable?: string;
+    purchase_tax_non_recoverable?: string;
     purchase_returns: number;
     purchase_returns_tax: string;
     net_input_tax: string;
@@ -159,6 +161,14 @@ export function SalesTaxPage() {
                     <td>—</td>
                     <td>− {fmtMoney(report.input.purchase_returns_tax)}</td>
                   </tr>
+                  {report.input.purchase_tax_non_recoverable &&
+                    Number(report.input.purchase_tax_non_recoverable) !== 0 && (
+                      <tr>
+                        <td>منها: ضريبة غير قابلة للاسترداد (تكلفة، لا تدخل الإقرار)</td>
+                        <td colSpan={2}>—</td>
+                        <td>{fmtMoney(report.input.purchase_tax_non_recoverable)}</td>
+                      </tr>
+                    )}
                   <tr>
                     <td>
                       <strong>صافي ضريبة المدخلات</strong>

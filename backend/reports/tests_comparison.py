@@ -294,7 +294,13 @@ class ComparisonTests(TestCase):
         resp = self.client.get("/api/reports/ratios/", base)
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(len(resp.data["ratios"]), 11)
-        resp = self.client.get("/api/reports/income-statement/", {**base, "compare_year": str(self.prior_year)})
+        # القيود بلا فرع (على مستوى الشركة) — تُطلب المقارنة صراحة
+        # بكل الفروع، فبلا ترويسة يكون النطاق فرع المستخدم.
+        resp = self.client.get(
+            "/api/reports/income-statement/",
+            {**base, "compare_year": str(self.prior_year)},
+            HTTP_X_BRANCH="all",
+        )
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertIn("comparison", resp.data)
         self.assertEqual(resp.data["comparison"]["revenue"]["current"], "1000.00")

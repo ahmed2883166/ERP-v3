@@ -143,6 +143,23 @@ if _database_config.get("ENGINE") != "django.db.backends.postgresql":
     raise ImproperlyConfigured("DATABASE_URL يجب أن يشير إلى PostgreSQL — لا يُقبل أي محرك قواعد بيانات آخر.")
 DATABASES = {"default": _database_config}
 
+# اختبارات متوازية: استثناء التطبيقات المزروعة عبر post_migrate من
+# تسلسل قاعدة اختبار TransactionTestCase — وإلا يتصادم إعادة إنشاء
+# صفوفها المزروعة بعد تفريغ مثبَّط (serialized_rollback) مع صفوف
+# اللقطة على قيد فريد فيصطدم التشغيل المتوازي بـ UniqueViolation
+# في deserialize_db_from_string. الآلية: تفريغ صنف عادي يُعيد إطلاق
+# post_migrate فيعيد بذر الصفوف بمفاتيح جديدة، ثم تفريغ صنف
+# serialized_rollback يمنع post_migrate، فيحاول التفريغ التالي
+# إدراج صف اللقطة (مفتاح قديم) بينما يعيش صف بالكود نفسه (مفتاح
+# جديد) — contenttypes (إنشاء كسول)، auth (الأذونات تشير إلى مفاتيح
+# أنواع المحتوى فلا يُستثنى أحدهما وحده)، modules (سجل الموديولات
+# وأنواع الأنشطة — sync_registry)، permissions (الصلاحيات المزروعة —
+# seed_permissions، وتستدعي sync_registry). لا يستخدم الكود نموذج
+# Permission/Group من django.contrib.auth (الأذونات والأدوار مخصصة
+# في core)، وصفوف modules/permissions تُعاد بذرها عبر post_migrate
+# بعد أي تفريغ غير مثبَّط، فلا أثر وظيفي للاستثناء.
+TEST_NON_SERIALIZED_APPS = ["django.contrib.contenttypes", "django.contrib.auth", "modules", "permissions"]
+
 AUTH_USER_MODEL = "core.User"
 
 AUTH_PASSWORD_VALIDATORS = [

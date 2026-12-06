@@ -288,12 +288,14 @@ def revalue_currency(company: Company, currency: Currency, as_of_date, user=None
 # التحصيلات/الدفعات مسجلة بالأساسي بلا مبلغ أجنبي لكل دفعة.
 
 
-def _cumulative_invoice_difference(kind, invoice_id):
+def _cumulative_invoice_difference(kind, invoice_id, as_of_date=None):
     """مجموع فروق إعادة تقييم مرحّلة غير معكوسة لفاتورة واحدة.
 
     يُستبعد الصف إن عُكس قيده من شاشة القيود مباشرة (حالة القيد
     REVERSED) حتى لو بقيت حالة الصف POSTED — الأرصدة الفعّالة هي
-    الحكم (اتفاق effective lines)."""
+    الحكم (اتفاق effective lines). as_of_date اختياري: فرق إعادة
+    التقييم حتى ذلك التاريخ فقط (لتقارير الأعمار حتى تاريخ).
+    """
     from accounting.models import JournalEntry
 
     from .models import FxInvoiceRevaluation
@@ -304,10 +306,12 @@ def _cumulative_invoice_difference(kind, invoice_id):
         status=FxInvoiceRevaluation.Status.POSTED,
         journal_entry__status=JournalEntry.Status.POSTED,
     )
+    if as_of_date is not None:
+        rows = rows.filter(as_of_date__lte=as_of_date)
     return _to_cents(sum((r.difference for r in rows), Decimal("0")))
 
 
-def _settled_revaluation_portion(kind, invoice_id):
+def _settled_revaluation_portion(kind, invoice_id, as_of_date=None):
     """جزء فروق إعادة التقييم الذي خرج مع تحصيلات/دفعات سابقة على الفاتورة.
 
     كل تخصيص مخزَّن يحفظ القيمة الدفترية المسددة (carrying_settled)
@@ -316,15 +320,20 @@ def _settled_revaluation_portion(kind, invoice_id):
     القيمة الدفترية للمتبقي — وإلا عُدَّ الفرق المسدَّد مرتين: مرة في
     التحصيل ومرة في إعادة التقييم التالية (أو في التحصيل التالي).
     الصفوف القديمة بلا carrying_settled تُستبعد (سلوك ما قبل الإصلاح).
+    as_of_date اختياري: تخصيصات إيصال/دفعة حتى ذلك التاريخ فقط.
     """
     if kind == "SALES":
         from retail.models import ReceiptAllocation
 
         rows = ReceiptAllocation.objects.filter(invoice_id=invoice_id)
+        if as_of_date is not None:
+            rows = rows.filter(receipt__receipt_date__lte=as_of_date)
     else:
         from purchasing.models import PaymentAllocation
 
         rows = PaymentAllocation.objects.filter(invoice_id=invoice_id)
+        if as_of_date is not None:
+            rows = rows.filter(payment__payment_date__lte=as_of_date)
     total = Decimal("0")
     for row in rows:
         if row.carrying_settled is not None and row.settled_base is not None:
@@ -411,8 +420,15 @@ def invoice_revaluation_preview(company: Company, currency: Currency, as_of_date
                 continue
             cumulative = _cumulative_invoice_difference(kind, inv.pk)
             # القيمة الدفترية للمتبقي = الأصلي المتبقي + الفرق التراكمي
-            # مطروحًا منه نصيب التسويات السابقة من الفرق.
-            carrying = _to_cents(remaining_base + cumulative - _settled_revaluation_portion(kind, inv.pk))
+            # مطروحًا منه نصيب التسويات السابقة من الفرق — ونصيب
+            # المرتجعات السابقة منه (شراء أجنبي): مرتجع خفّض الذمة
+            # بقيمته الدفترية فخرج نصيبه من الفرق معه، وإلا عُدّ مرتين.
+            from purchasing.services import _returned_revaluation_portion
+
+            returned_portion = _returned_revaluation_portion(inv) if kind == "PURCHASE" else Decimal("0")
+            carrying = _to_cents(
+                remaining_base + cumulative - _settled_revaluation_portion(kind, inv.pk) - returned_portion
+            )
             target = _to_cents(remaining_fc * rate)
             diff = _to_cents(target - carrying)
             partner = getattr(inv, partner_attr, None)
@@ -495,6 +511,17 @@ def revalue_open_invoices(company: Company, currency: Currency, as_of_date, user
                         {"account": gain, "debit": Decimal("0"), "credit": amount},
                     ]
                 )
+            # فرع الفاتورة المعاد تقييمها — حتى يبقى ميزان الفرع
+            # متفقًا مع كشف الفرع بعد إعادة التقييم (الفاتورة نفسها
+            # بفرعها، والفرق بلا فرع كان سيُسقط من ميزان الفرع).
+            if kind == "SALES":
+                from retail.models import SalesInvoice as _SI
+
+                inv_branch = _SI.objects.filter(pk=d["invoice_id"]).values_list("branch_id", flat=True).first()
+            else:
+                from purchasing.models import PurchaseInvoice as _PI
+
+                inv_branch = _PI.objects.filter(pk=d["invoice_id"]).values_list("branch_id", flat=True).first()
             entry = post_journal(
                 company=company,
                 entry_date=as_of_date,
@@ -506,6 +533,7 @@ def revalue_open_invoices(company: Company, currency: Currency, as_of_date, user
                 source_type="fx_invoice_revaluation",
                 source_id=f"{kind}:{d['invoice_id']}:{as_of_date}",
                 created_by=user,
+                branch=inv_branch,
             )
             row = FxInvoiceRevaluation.objects.create(
                 company=company,

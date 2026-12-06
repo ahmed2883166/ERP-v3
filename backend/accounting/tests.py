@@ -163,7 +163,9 @@ class JournalTests(TestCase):
                 {"account": self.revenue, "debit": Decimal("0"), "credit": Decimal("1000")},
             ],
         )
-        resp = self.client.get("/api/accounting/trial-balance/")
+        # القيد بلا فرع (على مستوى الشركة) — يُطلب الميزان صراحة
+        # بكل الفروع، فبلا ترويسة يكون النطاق فرع المستخدم.
+        resp = self.client.get("/api/accounting/trial-balance/", HTTP_X_BRANCH="all")
         self.assertEqual(resp.status_code, 200, resp.content)
         rows = {r["code"]: r for r in resp.data["rows"]}
         self.assertEqual(Decimal(rows["1000"]["debit"]), Decimal("1000"))

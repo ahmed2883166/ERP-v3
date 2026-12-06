@@ -923,6 +923,7 @@ def post_payroll_cycle(cycle_id, actor=None):
             source_type="payroll",
             source_id=str(cycle.pk),
             created_by=actor,
+            branch=branch_id,
         )
         from core.models import Branch
 
@@ -2010,6 +2011,7 @@ def post_eos_settlement(settlement_id, actor=None):
         source_type="eos_settlement",
         source_id=str(settlement.pk),
         created_by=actor,
+        branch=employee.branch,
     )
     # تصفية السلف بمقدار الخصم: أقدم الأقساط أولًا، مع لقطة للعكس.
     allocation = []
@@ -2372,6 +2374,7 @@ def settle_business_trip(trip_id, actual_amount=None, actor=None):
             source_type="business_trip",
             source_id=str(trip.pk),
             created_by=actor,
+            branch=trip.employee.branch,
         )
         trip.settlement_journal_entry = entry
     trip.actual_amount = actual

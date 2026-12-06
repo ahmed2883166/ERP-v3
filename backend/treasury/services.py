@@ -95,6 +95,7 @@ def post_treasury_transaction(
         source_type="treasury_transaction",
         created_by=created_by,
         confirm_negative_treasury=confirm_negative_treasury,
+        branch=treasury_account.branch,
     )
     txn = TreasuryTransaction.objects.create(
         company=company,

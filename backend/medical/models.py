@@ -275,6 +275,13 @@ class PrescriptionLine(models.Model):
     quantity = models.DecimalField("الكمية", **QTY, default=Decimal("1"))
     unit_cost = models.DecimalField("تكلفة الوحدة عند الصرف", **MONEY, default=Decimal("0"))
     total_cost = models.DecimalField("إجمالي التكلفة عند الصرف", **MONEY, default=Decimal("0"))
+    unit_sale_price = models.DecimalField(
+        "سعر البيع عند الصرف",
+        **MONEY,
+        null=True,
+        blank=True,
+        help_text="سعر بيع الوحدة وقت الصرف — تُفوتر به الروشتة وإن تغيّر سعر المنتج بعدها؛ فارغ للسطور المصروفة قبل إضافة الحقل.",
+    )
     dispensed = models.BooleanField("تم الصرف من المخزون", default=False)
     external = models.BooleanField("دواء خارجي (يشتريه المريض من الخارج)", default=False)
 

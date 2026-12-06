@@ -60,6 +60,18 @@ class JournalEntry(models.Model):
         verbose_name="الشركة",
         related_name="journal_entries",
     )
+    # الفرع صاحب القيد — يُملأ من مستند المصدر عند الترحيل؛ قيود
+    # قديمة/يدوية بلا فرع (NULL) تظهر في «كل الفروع» فقط، لا في
+    # ميزان فرع واحد، حتى لا تُحسب مرتين. ميزان المراجعة والتقارير
+    # تُصفّى بهذا الحقل عند اختيار فرع واحد.
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="journal_entries",
+    )
     number = models.CharField("رقم القيد", max_length=32)
     entry_date = models.DateField("تاريخ القيد")
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.POSTED)

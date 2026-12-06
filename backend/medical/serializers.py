@@ -144,6 +144,7 @@ class PrescriptionLineSerializer(serializers.ModelSerializer):
             "quantity",
             "unit_cost",
             "total_cost",
+            "unit_sale_price",
             "dispensed",
             "external",
         ]

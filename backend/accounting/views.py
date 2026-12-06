@@ -11,7 +11,7 @@ from rest_framework.views import APIView
 from core.cache_utils import TRIAL_BALANCE_TTL, trial_balance_cache_key
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.models import Company
-from core.permissions import CompanyScopedMixin, company_from_request
+from core.permissions import CompanyScopedMixin, branch_from_request, company_from_request
 
 from .models import ChartOfAccount, JournalEntry
 from .opening import opening_entry_status, post_opening_entry
@@ -92,6 +92,10 @@ class JournalEntryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 source_type=data.get("source_type") or "",
                 source_id=data.get("source_id") or "",
                 created_by=request.user,
+                # القيد اليدوي يُنسب للفرع النشط (أو فرع المستخدم بلا
+                # اختيار) حتى يظهر في ميزان/تقارير الفرع نفسه؛ اختيار
+                # «كل الفروع» يجعله قيدًا على مستوى الشركة (بلا فرع).
+                branch=branch_from_request(request),
             )
         except (ValueError, ChartOfAccount.DoesNotExist, CostCenter.DoesNotExist) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -126,10 +130,14 @@ class TrialBalanceView(APIView):
 
         date_from = request.query_params.get("date_from")
         date_to = request.query_params.get("date_to")
-        key = trial_balance_cache_key(company.pk, date_from, date_to)
+        # نطاق الفرع: من ترويسة X-Branch أو ?branch= (أو فرع المستخدم
+        # بلا اختيار) — فيتفق ميزان المراجعة مع باقي مؤشرات الداش بورد
+        # المُصفّاة بالفرع نفسه؛ None تعني كل فروع الشركة.
+        branch = branch_from_request(request)
+        key = trial_balance_cache_key(company.pk, date_from, date_to, branch.pk if branch else None)
         result = cache.get(key)
         if result is None:
-            result = trial_balance(company, date_from=date_from, date_to=date_to)
+            result = trial_balance(company, date_from=date_from, date_to=date_to, branch=branch)
             cache.set(key, result, TRIAL_BALANCE_TTL)
         return Response(result)
 

@@ -35,7 +35,15 @@ def _to_cents(value: Decimal) -> Decimal:
 
 
 def seed_tax_codes(company: Company):
-    """بذر الأكواد الضريبية المصرية القياسية للشركة (مرة واحدة)."""
+    """بذر الأكواد الضريبية المصرية القياسية للشركة (مرة واحدة).
+
+    مصر فقط: شركة غير مصرية لا تُبذر لها أكواد مصرية — لا أكواد
+    افتراضية لدولتها في الكود الحالي، فتُرجع الموجود (فارغ غالبًا).
+    صفوف مصرية بُذرت سابقًا لشركة غير مصرية لا تُحذف هنا (قد ترتبط
+    بها فواتير) — يُراجَع تنظيفها يدويًا إن لزم.
+    """
+    if company.country != Company.Country.EGYPT:
+        return TaxCode.objects.filter(company=company, is_active=True)
     existing = set(TaxCode.objects.filter(company=company).values_list("code", flat=True))
     to_create = [
         TaxCode(company=company, code=code, name=name, rate=rate, category=category, is_recoverable=recoverable)
@@ -184,9 +192,17 @@ def vat_by_code(company: Company, period_start, period_end) -> dict:
     )
     input_ = _code_breakdown(company, period_start, period_end, PurchaseInvoice, "lines", "invoice_date", None)
     sales_ret = _posted_tax_totals(SalesReturn, company, period_start, period_end, "return_date")
-    purch_ret = _posted_tax_totals(PurchaseReturn, company, period_start, period_end, "return_date")
+    # ضريبة المدخلات القابلة للاسترداد فقط (مرآة sales_tax): غير
+    # القابلة تكلفة على 1200 لا على 2100، فلا تدخل صافي الإقرار —
+    # وإلا ظهرت 190 بدل 140 في مثال 140 + 50. التفصيلة حسب الكود
+    # تُبقي كل الأكواد للشفافية مع علامة is_recoverable لكل صف.
+    from reports.services import _purchase_tax_split
+
+    purch_split = _purchase_tax_split(PurchaseInvoice, company, period_start, period_end, "invoice_date")
+    purch_ret_split = _purchase_tax_split(PurchaseReturn, company, period_start, period_end, "return_date")
     output_tax = Decimal(output["total_tax"]) - sales_ret["tax"]
-    input_tax = Decimal(input_["total_tax"]) - purch_ret["tax"]
+    input_tax = purch_split["recoverable"] - purch_ret_split["recoverable"]
+    input_nonrec = purch_split["non_recoverable"] - purch_ret_split["non_recoverable"]
     return {
         "output": {
             **output,
@@ -196,20 +212,29 @@ def vat_by_code(company: Company, period_start, period_end) -> dict:
         },
         "input": {
             **input_,
-            "returns_base": str(_to_cents(purch_ret["subtotal"])),
-            "returns_tax": str(_to_cents(purch_ret["tax"])),
+            "returns_base": str(_to_cents(purch_ret_split["subtotal"])),
+            "returns_tax": str(_to_cents(purch_ret_split["recoverable"])),
+            "returns_tax_non_recoverable": str(_to_cents(purch_ret_split["non_recoverable"])),
+            "non_recoverable_tax": str(_to_cents(input_nonrec)),
             "net_tax": str(_to_cents(input_tax)),
         },
         "net_payable": str(_to_cents(output_tax - input_tax)),
         "note_ar": "الأساس والضريبة لكل كود من النسبة المخزنة على بنود "
         "الفواتير المرحّلة؛ سطور بلا كود في صف «بدون كود "
-        "ضريبي»؛ المرتجعات سطر تسوية (بنودها بلا كود).",
+        "ضريبي»؛ المرتجعات سطر تسوية (بنودها بلا كود). صافي "
+        "المدخلات القابلة للاسترداد فقط؛ غير القابلة تكلفة.",
     }
 
 
 # ---------------------------------------------------------------- خصم المنبع
 def seed_wht_rates(company: Company):
-    """بذر نسب خصم المنبع المصرية القياسية للشركة (مرة واحدة)."""
+    """بذر نسب خصم المنبع المصرية القياسية للشركة (مرة واحدة).
+
+    مصر فقط — انظر seed_tax_codes: شركة غير مصرية لا تُبذر لها نسب
+    مصرية، وتُرجع الموجود فقط.
+    """
+    if company.country != Company.Country.EGYPT:
+        return WithholdingTaxRate.objects.filter(company=company, is_active=True)
     existing = set(WithholdingTaxRate.objects.filter(company=company).values_list("name", flat=True))
     to_create = [
         WithholdingTaxRate(company=company, name=name, rate=rate)
@@ -497,6 +522,9 @@ def settle_vat_return(vat_return: VatReturn, *, treasury_account, user=None):
         source_type="vat_settlement",
         source_id=str(vat_return.pk),
         created_by=user,
+        # قيد التسوية يحرّك خزينة فرع بعينه، فيُنسب لفرعها حتى
+        # يظهر في ميزان الفرع نفسه لا في «كل الفروع» فقط.
+        branch=treasury_account.branch,
     )
     # تحديث رصيد الخزينة النقدي كما في باقي حركات الخزينة:
     # دفعنا (net>0) فينقص الرصيد، واسترددنا (net<0) فيزيد.

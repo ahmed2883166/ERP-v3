@@ -290,6 +290,7 @@ def transition_waybill(waybill_id, target, *, actor=None, delivery_date=None):
                     source_type="waybill_owner_entitlement",
                     source_id=str(waybill.pk),
                     created_by=actor,
+                    branch=waybill.branch,
                 )
     waybill.status = target
     waybill.save()
@@ -334,6 +335,7 @@ def recognize_waybill_costs_for_invoice(invoice, *, actor=None):
             source_type="waybill_cost_recognition",
             source_id=str(waybill.pk),
             created_by=actor,
+            branch=waybill.branch,
         )
         waybill.save(update_fields=["cost_recognition_journal", "updated_at"])
     return waybills
@@ -520,6 +522,7 @@ def approve_claim(claim_id, *, actor=None):
             source_type="owner_claim_insurance",
             source_id=str(claim.pk),
             created_by=actor,
+            branch=claim.branch,
         )
         claim.amount_applied = claim.amount
         claim.status = OwnerClaim.Status.SETTLED
@@ -791,6 +794,7 @@ def create_owner_settlement(
             source_type="owner_settlement_deductions",
             source_id=str(settlement.pk),
             created_by=actor,
+            branch=settlement.branch,
         )
         settlement.save(update_fields=["journal_entry", "updated_at"])
 
@@ -1030,9 +1034,10 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
             },
         )
         paid = payments.get(invoice.pk, {}).get("paid_amount", ZERO)
-        row["invoiced"] += invoice.total
+        net_total = invoice.total - (invoice.wht_amount or ZERO)
+        row["invoiced"] += net_total
         row["collected"] += paid
-        row["outstanding"] += max(invoice.total - paid, ZERO)
+        row["outstanding"] += max(net_total - paid, ZERO)
 
     owners = {}
     for wb in waybills:

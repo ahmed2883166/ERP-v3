@@ -182,6 +182,7 @@ def settle_custody(
             source_type="custody_settlement",
             source_id=str(locked.pk),
             created_by=created_by,
+            branch=locked.employee.branch,
         )
 
     return_txn = None

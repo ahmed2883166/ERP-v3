@@ -7,6 +7,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.models import Company
+from core.permissions import branch_from_request
 
 # ملاحظة: ModulePermission كلاس افتراضي في REST_FRAMEWORK — يكفي تعريف
 # permission_map على كل View لفرض (الموديول:الإجراء).
@@ -35,6 +36,13 @@ def _parse_date(value, default):
 
 class _ReportView(APIView):
     permission_map = {"get": ("reports", "view")}
+
+    def _branch(self, request):
+        """الفرع النشط للطلب — من ترويسة X-Branch أو ?branch= (أو فرع
+        المستخدم بلا اختيار)؛ None تعني كل فروع الشركة. به تتفق
+        مؤشرات الداش بورد (ميزان/قائمة دخل/أعمار/مبيعات) مع بعضها
+        على نطاق الفرع نفسه بدل أن يعرض بعضها فرعًا والبعض الشركة."""
+        return branch_from_request(request)
 
     def _period(self, request):
         date_from = _parse_date(
@@ -80,8 +88,12 @@ class IncomeStatementView(_ReportView):
         if err:
             return err
         if compare_year is not None:
-            return Response(services.income_statement_comparison(company, date_from, date_to, compare_year))
-        return Response(services.income_statement(company, date_from, date_to))
+            return Response(
+                services.income_statement_comparison(
+                    company, date_from, date_to, compare_year, branch=self._branch(request)
+                )
+            )
+        return Response(services.income_statement(company, date_from, date_to, branch=self._branch(request)))
 
 
 class BalanceSheetView(_ReportView):
@@ -96,8 +108,10 @@ class BalanceSheetView(_ReportView):
         if err:
             return err
         if compare_year is not None:
-            return Response(services.balance_sheet_comparison(company, as_of, compare_year))
-        return Response(services.balance_sheet(company, as_of))
+            return Response(
+                services.balance_sheet_comparison(company, as_of, compare_year, branch=self._branch(request))
+            )
+        return Response(services.balance_sheet(company, as_of, branch=self._branch(request)))
 
 
 class TrialBalanceComparisonView(_ReportView):
@@ -118,7 +132,9 @@ class TrialBalanceComparisonView(_ReportView):
             return err
         if compare_year is None:
             compare_year = date_to.year - 1
-        return Response(services.trial_balance_comparison(company, date_from, date_to, compare_year))
+        return Response(
+            services.trial_balance_comparison(company, date_from, date_to, compare_year, branch=self._branch(request))
+        )
 
 
 class CashFlowView(_ReportView):
@@ -165,7 +181,7 @@ class ArAgingView(_ReportView):
         as_of = _parse_date(request.query_params.get("as_of"), datetime.date.today())
         if as_of is None:
             return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(services.ar_aging(company, as_of))
+        return Response(services.ar_aging(company, as_of, branch=self._branch(request)))
 
 
 class ApAgingView(_ReportView):
@@ -189,7 +205,7 @@ class SalesByProductView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        return Response(services.sales_by_product(company, date_from, date_to))
+        return Response(services.sales_by_product(company, date_from, date_to, branch=self._branch(request)))
 
 
 class SalesByCustomerView(_ReportView):
@@ -214,7 +230,9 @@ class SalesByPeriodView(_ReportView):
         group = request.query_params.get("group", "month")
         if group not in ("day", "month"):
             return Response({"detail": "group يجب أن تكون day أو month."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(services.sales_by_period(company, date_from, date_to, group=group))
+        return Response(
+            services.sales_by_period(company, date_from, date_to, group=group, branch=self._branch(request))
+        )
 
 
 class StockReportView(_ReportView):
@@ -222,8 +240,19 @@ class StockReportView(_ReportView):
         company, err = _get_company(request)
         if err:
             return err
-        branch_id = request.query_params.get("branch") or None
-        return Response(services.stock_report(company, branch_id=branch_id))
+        branch = self._branch(request)
+        return Response(services.stock_report(company, branch_id=branch.pk if branch else None))
+
+
+class DashboardSummaryView(_ReportView):
+    """ملخص لوحة التحكم — أعداد وإجماليات فقط من الخادم، بلا تحميل
+    قوائم كاملة في المتصفح. الفرع من الترويسة/?branch= كغيره."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        return Response(services.dashboard_summary(company, branch=self._branch(request)))
 
 
 class PayrollTaxView(_ReportView):

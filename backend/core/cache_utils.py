@@ -29,8 +29,8 @@ def bump_company_cache_version(company_id):
         cache.set(_version_key(company_id), 1, None)
 
 
-def trial_balance_cache_key(company_id, date_from, date_to):
-    return f"erp-v3:tb:{company_id}:v{company_cache_version(company_id)}:{date_from}:{date_to}"
+def trial_balance_cache_key(company_id, date_from, date_to, branch_id=None):
+    return f"erp-v3:tb:{company_id}:v{company_cache_version(company_id)}:{date_from}:{date_to}:b{branch_id or 'all'}"
 
 
 def alerts_cache_key(company_id):

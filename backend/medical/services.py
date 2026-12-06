@@ -294,8 +294,11 @@ def dispense_prescription(prescription_id, actor=None) -> Prescription:
         unit = _money(cost / line.quantity if line.quantity else Decimal("0"))
         line.unit_cost = unit
         line.total_cost = cost
+        # سعر البيع وقت الصرف — تُفوتر الروشتة به وإن تغيّر سعر المنتج
+        # قبل إصدار الفاتورة.
+        line.unit_sale_price = _money(line.product.sale_price)
         line.dispensed = True
-        line.save(update_fields=("unit_cost", "total_cost", "dispensed"))
+        line.save(update_fields=("unit_cost", "total_cost", "unit_sale_price", "dispensed"))
         total_cost += cost
     if total_cost > 0:
         post_journal(
@@ -309,6 +312,7 @@ def dispense_prescription(prescription_id, actor=None) -> Prescription:
             source_type="prescription_dispense",
             source_id=rx.pk,
             created_by=actor,
+            branch=visit.branch,
         )
     has_external = any(l.external or not l.product_id for l in lines)
     rx.status = Prescription.Status.PARTIAL if has_external else Prescription.Status.DISPENSED
@@ -404,7 +408,10 @@ def create_visit_invoice(*, company, branch, visit, invoice_date, examination_fe
     rx = getattr(visit, "prescription", None)
     if rx is not None:
         for line in rx.lines.filter(dispensed=True).order_by("id"):
-            price = _money(line.quantity * line.product.sale_price)
+            # سعر البيع المخزَّن وقت الصرف؛ سطر قديم بلا سعر مخزَّن
+            # (صُرف قبل إضافة الحقل) يعود لسعر المنتج الحالي.
+            sale_price = line.unit_sale_price if line.unit_sale_price is not None else line.product.sale_price
+            price = _money(line.quantity * sale_price)
             VisitInvoiceLine.objects.create(
                 invoice=invoice,
                 kind=VisitInvoiceLine.Kind.MEDICINE,
@@ -459,6 +466,7 @@ def post_visit_invoice(invoice_id, actor=None) -> VisitInvoice:
         source_type="visit_invoice",
         source_id=invoice.pk,
         created_by=actor,
+        branch=invoice.branch,
     )
     invoice.total_amount = total
     invoice.patient_share = patient_share
@@ -713,6 +721,7 @@ def decide_insurance_claim(claim_id, decision, approved_amount=None, notes="", a
             source_type="insurance_claim_rejection",
             source_id=claim.pk,
             created_by=actor,
+            branch=claim.invoice.branch,
         )
         claim.journal_entry = entry
         invoice = claim.invoice

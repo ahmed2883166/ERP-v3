@@ -277,7 +277,20 @@ class PurchaseInvoiceSerializer(serializers.ModelSerializer):
         return str(self._payment(obj)["remaining_amount"])
 
     def validate(self, attrs):
-        return default_branch_for_create(self, attrs)
+        attrs = default_branch_for_create(self, attrs)
+        company = attrs.get("company")
+        if company is None and self.instance is not None:
+            company = self.instance.company
+        if company is None:
+            from core.permissions import company_from_request
+
+            company = company_from_request(self.context["request"])
+        if company is not None:
+            for line in attrs.get("lines", []):
+                tax_code = line.get("tax_code")
+                if tax_code is not None and tax_code.company_id != company.pk:
+                    raise serializers.ValidationError("الكود الضريبي لا ينتمي إلى هذه الشركة.")
+        return attrs
 
     def create(self, validated_data):
         _check_purchase_policy(validated_data["company"], validated_data.get("branch"), validated_data.get("supplier"))

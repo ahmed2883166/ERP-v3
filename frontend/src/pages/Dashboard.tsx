@@ -5,47 +5,42 @@ import {
   fmtMoney,
   type AlertsResponse,
   type ArAging,
-  type Invoice,
-  type MedicalAppointment,
-  type MenuItem,
-  type Partner,
-  type Product,
-  type ProgressBilling,
-  type SalesByPeriodRow,
   type SalesByProductRow,
   type StockReportRow,
-  type TreasuryAccount,
-  type TrialBalance,
-  type VisitInvoice,
 } from "../api";
 import { useAuth } from "../auth";
 import { Link } from "react-router-dom";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 
-/** قائمة الدخل كما ترجعها الـ API فعلًا (الأرقام نصوص). */
-interface IncomeStmt {
-  revenue: number | string;
-  cogs: number | string;
-  project_costs?: number | string;
-  standard_cost_variance: number | string;
-  stock_difference: number | string;
-  other_expenses: number | string;
-  net_income: number | string;
+/** رقم آمن من قيمة قد تكون نصًا (المبالغ من الـAPI نصوص). */
+function num(v: number | string | null | undefined): number {
+  const n = Number(v ?? 0);
+  return Number.isFinite(n) ? n : 0;
 }
 
-interface SalesByPeriod {
-  rows: SalesByPeriodRow[];
-  total: number | string;
-}
-
-interface SalesByProduct {
-  rows: SalesByProductRow[];
-  total_revenue: number | string;
-}
-
-interface StockReport {
-  rows: StockReportRow[];
-  total_value: number | string;
+/** ملخص لوحة التحكم كما يرجعه /reports/dashboard-summary/ — أرقام
+    جاهزة فقط، بلا قوائم كاملة (المبالغ نصوص). */
+interface DashboardSummary {
+  counts: { products: number; customers: number; invoices: number };
+  treasury_total: number | string;
+  trial_balance_totals: { debit: number | string; credit: number | string };
+  today_revenue: number | string;
+  month_revenue: number | string;
+  month_expenses: number | string;
+  month_net: number | string;
+  ar_total: number | string;
+  ar_buckets: ArAging["buckets"];
+  chart: { key: string; label: string; revenue: number | string; expenses: number | string }[];
+  active: { retail: boolean; medical: boolean; contracting: boolean };
+  top_products: SalesByProductRow[];
+  low_stock: StockReportRow[];
+  today_retail_sales: { total: number | string; count: number };
+  medical_today: { appointments: number; visit_revenue: number | string } | null;
+  contracting_month: {
+    billings: number | string;
+    open_amount: number | string;
+    open_count: number;
+  } | null;
 }
 
 interface MonthPoint {
@@ -76,75 +71,6 @@ interface DashData {
     openAmount: number;
     openCount: number;
   } | null;
-}
-
-const AR_MONTHS = [
-  "يناير",
-  "فبراير",
-  "مارس",
-  "أبريل",
-  "مايو",
-  "يونيو",
-  "يوليو",
-  "أغسطس",
-  "سبتمبر",
-  "أكتوبر",
-  "نوفمبر",
-  "ديسمبر",
-];
-
-/** رقم من قيمة قد تكون نصًا (الـ API يرجع المبالغ نصوصًا). */
-function num(v: number | string | null | undefined): number {
-  const n = typeof v === "string" ? parseFloat(v) : v;
-  return n == null || Number.isNaN(n) ? 0 : n;
-}
-
-/** تاريخ YYYY-MM-DD بمكوّنات محلية (بلا إزاحة UTC). */
-function isoLocal(d: Date): string {
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${d.getFullYear()}-${m}-${day}`;
-}
-
-/** آخر 6 أشهر: 5 أشهر كاملة + الشهر الحالي حتى اليوم. */
-function last6Months(): { key: string; label: string; from: string; to: string }[] {
-  const now = new Date();
-  const out: { key: string; label: string; from: string; to: string }[] = [];
-  for (let i = 5; i >= 0; i--) {
-    const first = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    const last =
-      i === 0
-        ? now
-        : new Date(now.getFullYear(), now.getMonth() - i + 1, 0);
-    out.push({
-      key: `${first.getFullYear()}-${String(first.getMonth() + 1).padStart(2, "0")}`,
-      label: `${AR_MONTHS[first.getMonth()]} ${first.getFullYear()}`,
-      from: isoLocal(first),
-      to: isoLocal(last),
-    });
-  }
-  return out;
-}
-
-/** إجمالي المصروفات من قائمة دخل شهر: تكلفة + تكاليف مشاريع + فروق + مصروفات أخرى. */
-function expensesOf(s: IncomeStmt | null): number {
-  if (!s) return 0;
-  return (
-    num(s.cogs) +
-    num(s.project_costs) +
-    num(s.standard_cost_variance) +
-    num(s.stock_difference) +
-    num(s.other_expenses)
-  );
-}
-
-/** أي فشل في طلب واحد لا يوقف باقي اللوحة — يرجع null لذلك القسم. */
-async function safe<T>(p: Promise<T>): Promise<T | null> {
-  try {
-    return await p;
-  } catch {
-    return null;
-  }
 }
 
 /** بطاقة التنبيهات — جرس الالتزامات: أهم 3 تنبيهات + رابط للمركز. */
@@ -468,172 +394,56 @@ export default function DashboardPage() {
   useEffect(() => {
     if (!companyId) return;
     let alive = true;
-    const todayStr = isoLocal(new Date());
-    const monthStartStr = isoLocal(
-      new Date(new Date().getFullYear(), new Date().getMonth(), 1),
-    );
-    const months = last6Months();
-    const stmt = (from: string, to: string) =>
-      apiGet<IncomeStmt>(
-        `/reports/income-statement/?company=${companyId}&date_from=${from}&date_to=${to}`,
-      );
     (async () => {
       setLoading(true);
       setError(null);
       try {
-        // المرحلة 1 — كلها بالتوازي: النواة + ما يحدد الأنشطة المفعّلة.
-        const [
-          products,
-          customers,
-          invoices,
-          accounts,
-          tb,
-          menus,
-          aging,
-          todayStmt,
-          ...monthStmts
-        ] = await Promise.all([
-          safe(apiGet<Product[]>(`/retail/products/?company=${companyId}`)),
-          safe(apiGet<Partner[]>(`/partners/customers/?company=${companyId}`)),
-          safe(apiGet<Invoice[]>(`/retail/invoices/?company=${companyId}`)),
-          safe(
-            apiGet<TreasuryAccount[]>(`/treasury/accounts/?company=${companyId}`),
-          ),
-          safe(
-            apiGet<TrialBalance>(`/accounting/trial-balance/?company=${companyId}`),
-          ),
-          safe(apiGet<MenuItem[]>(`/modules/my-menus/?company=${companyId}`)),
-          safe(apiGet<ArAging>(`/reports/ar-aging/?company=${companyId}`)),
-          safe(stmt(todayStr, todayStr)),
-          ...months.map((m) => safe(stmt(m.from, m.to))),
-        ]);
+        // طلب واحد فقط: كل أرقام اللوحة ملخّصة على الخادم (بلا تحميل
+        // قوائم كاملة). الفرع النشط يُرسل كترويسة X-Branch مع الطلب،
+        // فيصفّي الخادم كل المؤشرات على الفرع نفسه.
+        const summary = await apiGet<DashboardSummary>(
+          `/reports/dashboard-summary/?company=${companyId}`,
+        );
         if (!alive) return;
-        const active = new Set((menus ?? []).map((m) => m.module ?? ""));
-        const isRetail = active.has("retail");
-        const isMedical = active.has("medical");
-        const isContracting = active.has("contracting");
-
-        // المرحلة 2 — فقط للأنشطة المفعّلة فعلًا، بالتوازي.
-        const [stockRep, topProd, todaySales, appts, visitInvs, billings] =
-          await Promise.all([
-            isRetail
-              ? safe(apiGet<StockReport>(`/reports/stock/?company=${companyId}`))
-              : Promise.resolve(null),
-            isRetail
-              ? safe(
-                  apiGet<SalesByProduct>(
-                    `/reports/sales-by-product/?company=${companyId}&date_from=${monthStartStr}&date_to=${todayStr}`,
-                  ),
-                )
-              : Promise.resolve(null),
-            isRetail
-              ? safe(
-                  apiGet<SalesByPeriod>(
-                    `/reports/sales-by-period/?company=${companyId}&group=day&date_from=${todayStr}&date_to=${todayStr}`,
-                  ),
-                )
-              : Promise.resolve(null),
-            isMedical
-              ? safe(
-                  apiGet<MedicalAppointment[]>(
-                    `/medical/appointments/?company=${companyId}`,
-                  ),
-                )
-              : Promise.resolve(null),
-            isMedical
-              ? safe(
-                  apiGet<VisitInvoice[]>(
-                    `/medical/visit-invoices/?company=${companyId}`,
-                  ),
-                )
-              : Promise.resolve(null),
-            isContracting
-              ? safe(
-                  apiGet<ProgressBilling[]>(
-                    `/contracting/billings/?company=${companyId}`,
-                  ),
-                )
-              : Promise.resolve(null),
-          ]);
-        if (!alive) return;
-
-        const monthStmt = monthStmts[months.length - 1] ?? null;
-        const chart: MonthPoint[] = months.map((m, i) => ({
-          key: m.key,
-          label: m.label,
-          revenue: num(monthStmts[i]?.revenue),
-          expenses: expensesOf(monthStmts[i] ?? null),
-        }));
-        const lowStock = stockRep
-          ? stockRep.rows.filter((r) => r.low_stock)
-          : null;
-        const medicalToday =
-          isMedical && appts !== null && visitInvs !== null
-            ? {
-                appointments: appts.filter(
-                  (a) =>
-                    a.appointment_date.slice(0, 10) === todayStr &&
-                    a.status !== "CANCELLED",
-                ).length,
-                visitRevenue: visitInvs
-                  .filter(
-                    (v) =>
-                      v.invoice_date === todayStr && v.status === "POSTED",
-                  )
-                  .reduce((s, v) => s + num(v.total_amount), 0),
-              }
-            : null;
-        const contractingMonth =
-          isContracting && billings !== null
-            ? {
-                billings: billings
-                  .filter(
-                    (b) =>
-                      b.billing_date >= monthStartStr &&
-                      b.billing_date <= todayStr &&
-                      ["SUBMITTED", "APPROVED", "PAID"].includes(b.status ?? ""),
-                  )
-                  .reduce((s, b) => s + num(b.amount), 0),
-                openAmount: billings
-                  .filter((b) => ["SUBMITTED", "APPROVED"].includes(b.status ?? ""))
-                  .reduce((s, b) => s + num(b.outstanding), 0),
-                openCount: billings.filter(
-                  (b) =>
-                    ["SUBMITTED", "APPROVED"].includes(b.status ?? "") &&
-                    num(b.outstanding) > 0,
-                ).length,
-              }
-            : null;
-
         setData({
-          counts: {
-            products: products?.length ?? 0,
-            customers: customers?.length ?? 0,
-            invoices: invoices?.length ?? 0,
+          counts: summary.counts,
+          treasuryTotal: num(summary.treasury_total),
+          tbTotals: {
+            debit: num(summary.trial_balance_totals.debit),
+            credit: num(summary.trial_balance_totals.credit),
           },
-          treasuryTotal: (accounts ?? []).reduce(
-            (s, a) => s + num(a.current_balance ?? 0),
-            0,
-          ),
-          tbTotals: tb ? tb.totals : null,
-          todayRevenue: todayStmt ? num(todayStmt.revenue) : null,
-          monthRevenue: monthStmt ? num(monthStmt.revenue) : null,
-          monthExpenses: monthStmt ? expensesOf(monthStmt) : null,
-          monthNet: monthStmt ? num(monthStmt.net_income) : null,
-          arTotal: aging ? num(aging.total) : null,
-          arBuckets: aging ? aging.buckets : null,
-          chart,
-          active: { retail: isRetail, medical: isMedical, contracting: isContracting },
-          topProducts: topProd ? topProd.rows.slice(0, 5) : null,
-          lowStock,
-          todayRetailSales: todaySales
+          todayRevenue: num(summary.today_revenue),
+          monthRevenue: num(summary.month_revenue),
+          monthExpenses: num(summary.month_expenses),
+          monthNet: num(summary.month_net),
+          arTotal: num(summary.ar_total),
+          arBuckets: summary.ar_buckets,
+          chart: summary.chart.map((m) => ({
+            key: m.key,
+            label: m.label,
+            revenue: num(m.revenue),
+            expenses: num(m.expenses),
+          })),
+          active: summary.active,
+          topProducts: summary.top_products,
+          lowStock: summary.low_stock,
+          todayRetailSales: {
+            total: num(summary.today_retail_sales.total),
+            count: summary.today_retail_sales.count,
+          },
+          medicalToday: summary.medical_today
             ? {
-                total: num(todaySales.total),
-                count: todaySales.rows.reduce((s, r) => s + num(r.count), 0),
+                appointments: summary.medical_today.appointments,
+                visitRevenue: num(summary.medical_today.visit_revenue),
               }
             : null,
-          medicalToday,
-          contractingMonth,
+          contractingMonth: summary.contracting_month
+            ? {
+                billings: num(summary.contracting_month.billings),
+                openAmount: num(summary.contracting_month.open_amount),
+                openCount: summary.contracting_month.open_count,
+              }
+            : null,
         });
       } catch (e) {
         if (alive)

@@ -235,6 +235,7 @@ def consume_order_materials(order_id, actor=None, material_ids=None, issue_date=
                 source_type="service_material_issue",
                 source_id=str(material.pk),
                 created_by=actor,
+                branch=order.branch,
             )
         material.consumed = True
         material.consumed_at = timezone.now()

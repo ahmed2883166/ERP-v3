@@ -224,6 +224,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoic
             created_by=user,
             currency=invoice.currency,
             exchange_rate=invoice.exchange_rate,
+            branch=invoice.branch,
         )
         invoice.journal_entry = entry
         invoice.status = PurchaseInvoice.Status.POSTED
@@ -452,6 +453,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoic
         exchange_rate=invoice.exchange_rate,
         source_type="purchase_invoice",
         source_id=str(invoice.pk),
+        branch=invoice.branch,
     )
     invoice.journal_entry = entry
     invoice.status = PurchaseInvoice.Status.POSTED
@@ -756,18 +758,21 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         wht_return_base = (totals["subtotal"] * invoice.wht_rate / Decimal("100")).quantize(CENT)
         ap_debit = totals["total"] - wht_return_base
     if is_fc:
-        from currency.services import _cumulative_invoice_difference
-
-        owed_fc = invoice.total_fc - (invoice.wht_amount_fc or Decimal("0"))
+        # الذمة تُخفَّض بالقيمة الدفترية للمتبقي (لا بالقيمة الدفترية
+        # الكاملة للفاتورة): جزء من فرق إعادة التقييم خرج مع التسويات
+        # السابقة، فتوزيع الفرق الكامل على الفاتورة الأصلية يضخّم
+        # المدين — نفس صنف إصلاح المبيعات في fixes6.
+        _owed_c, remaining_carrying, remaining_orig = _invoice_carrying_remaining(pr.company, invoice.supplier)[
+            invoice.pk
+        ]
         wht_return_fc = (totals_fc["subtotal"] * (invoice.wht_rate or Decimal("0")) / Decimal("100")).quantize(CENT)
         wht_return_base = (wht_return_fc * rate).quantize(CENT)
         return_owed_fc = totals_fc["total"] - wht_return_fc
-        carrying_owed = (
-            invoice.total
-            - (invoice.wht_amount or Decimal("0"))
-            + _cumulative_invoice_difference("PURCHASE", invoice.pk)
+        # المتبقي بالأجنبي = المتبقي الأصلي (بسعر الفاتورة الأصلي) / السعر.
+        remaining_fc = (remaining_orig / rate).quantize(CENT) if rate > 0 else Decimal("0")
+        ap_debit = (
+            (remaining_carrying * return_owed_fc / remaining_fc).quantize(CENT) if remaining_fc > 0 else totals["total"]
         )
-        ap_debit = (carrying_owed * return_owed_fc / owed_fc).quantize(CENT) if owed_fc > 0 else totals["total"]
     entry_lines = [
         {
             "account": get_account(pr.company, "2000"),
@@ -839,6 +844,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         exchange_rate=(ap_debit / (totals_fc["total"] - wht_return_fc))
         if is_fc and (totals_fc["total"] - wht_return_fc) > 0
         else (rate if is_fc else None),
+        branch=pr.branch,
     )
     pr.journal_entry = entry
     pr.status = PurchaseReturn.Status.POSTED
@@ -919,12 +925,48 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
 
 
 # ------------------------------------------------------------ مدفوعات الموردين
-def _invoice_carrying_remaining(company, supplier):
+def _returned_revaluation_portion(invoice, as_of_date=None) -> Decimal:
+    """نصيب مرتجعات فاتورة شراء أجنبية السابقة من فروق إعادة التقييم.
+
+    كل مرتجع مرحّل خفّض الذمة بقيمته الدفترية (مدين 2000 في قيده)،
+    لا بصافيها الأصلي — الفرق بينهما هو نصيب المرتجع من فرق إعادة
+    التقييم، وقد خرج مع المرتجع فلا يبقى في القيمة الدفترية للمتبقي
+    ولا في معاينة إعادة التقييم التالية. مرتجع معكوس يُستبعد (حالته
+    REVERSED أو قيد غير مرحّل). as_of_date اختياري: مرتجعات حتى
+    ذلك التاريخ فقط.
+    """
+    from accounting.models import JournalEntry, JournalLine
+    from django.db.models import Sum
+
+    if invoice.currency_id is None or invoice.currency_id == invoice.company.currency_id:
+        return Decimal("0")
+    wht_rate = invoice.wht_rate or Decimal("0")
+    returns = PurchaseReturn.objects.filter(
+        company=invoice.company,
+        purchase_invoice=invoice,
+        status=PurchaseReturn.Status.POSTED,
+        journal_entry__status=JournalEntry.Status.POSTED,
+    )
+    if as_of_date is not None:
+        returns = returns.filter(return_date__lte=as_of_date)
+    total = Decimal("0")
+    for pr in returns:
+        ap_debit = JournalLine.objects.filter(entry=pr.journal_entry, account__code="2000").aggregate(
+            total=Sum("debit")
+        )["total"] or Decimal("0")
+        wht_return_base = (pr.subtotal * wht_rate / Decimal("100")).quantize(CENT)
+        total += (ap_debit - (pr.total - wht_return_base)).quantize(CENT)
+    return total
+
+
+def _invoice_carrying_remaining(company, supplier, as_of_date=None):
     """المتبقي بالقيمة الدفترية لكل فاتورة شراء مرحّلة لمورّد.
 
     فاتورة أجنبية أُعيد تقييمها: المستحق الأصلي + الفرق التراكمي
     مطروحًا منه نصيب التسويات السابقة من الفرق — فالفرق المحقق عند
     السداد لا يبقى في المتبقي. {invoice_id: (owed_carrying, remaining_carrying)}.
+    as_of_date اختياري: فواتير ومرتجعات ومدفوعات وإعادة تقييم حتى
+    ذلك التاريخ فقط (لتقارير الأعمار حتى تاريخ).
     """
     from currency.services import _cumulative_invoice_difference
     from django.db.models import F, Sum
@@ -935,32 +977,41 @@ def _invoice_carrying_remaining(company, supplier):
             company=company, supplier=supplier, status=PurchaseInvoice.Status.POSTED
         ).order_by("invoice_date", "id")
     )
+    if as_of_date is not None:
+        posted = [inv for inv in posted if inv.invoice_date <= as_of_date]
+    returns_qs = PurchaseReturn.objects.filter(
+        company=company, supplier=supplier, status=PurchaseReturn.Status.POSTED, purchase_invoice__isnull=False
+    )
+    if as_of_date is not None:
+        returns_qs = returns_qs.filter(return_date__lte=as_of_date)
     returns = {
         row["purchase_invoice_id"]: row["total"] or Decimal("0")
-        for row in PurchaseReturn.objects.filter(
-            company=company, supplier=supplier, status=PurchaseReturn.Status.POSTED, purchase_invoice__isnull=False
-        )
-        .values("purchase_invoice_id")
-        .annotate(total=Sum("total"))
+        for row in returns_qs.values("purchase_invoice_id").annotate(total=Sum("total"))
     }
+    stored_qs = PaymentAllocation.objects.filter(invoice__supplier_id=supplier.pk, invoice__company=company).filter(
+        effective_linked_journal_q("payment__treasury_transaction__journal_entry")
+    )
+    if as_of_date is not None:
+        stored_qs = stored_qs.filter(payment__payment_date__lte=as_of_date)
     stored = {
         row["invoice_id"]: row["total"] or Decimal("0")
-        for row in PaymentAllocation.objects.filter(invoice__supplier_id=supplier.pk, invoice__company=company)
-        .filter(effective_linked_journal_q("payment__treasury_transaction__journal_entry"))
-        .values("invoice_id")
-        .annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
+        for row in stored_qs.values("invoice_id").annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
     }
-    allocated_ids = set(
-        PaymentAllocation.objects.filter(payment__company=company, payment__supplier_id=supplier.pk).values_list(
-            "payment_id", flat=True
-        )
+    allocated_qs = PaymentAllocation.objects.filter(payment__company=company, payment__supplier_id=supplier.pk)
+    if as_of_date is not None:
+        allocated_qs = allocated_qs.filter(payment__payment_date__lte=as_of_date)
+    allocated_ids = set(allocated_qs.values_list("payment_id", flat=True))
+    pool_qs = (
+        SupplierPayment.objects.filter(company=company, supplier=supplier)
+        .exclude(pk__in=allocated_ids)
+        .select_related("treasury_transaction__journal_entry")
     )
+    if as_of_date is not None:
+        pool_qs = pool_qs.filter(payment_date__lte=as_of_date)
     pool = sum(
         (
             (pay.settled_base if pay.settled_base is not None else pay.amount)
-            for pay in SupplierPayment.objects.filter(company=company, supplier=supplier)
-            .exclude(pk__in=allocated_ids)
-            .select_related("treasury_transaction__journal_entry")
+            for pay in pool_qs
             if treasury_journal_is_effective(pay.treasury_transaction)
         ),
         Decimal("0"),
@@ -979,19 +1030,23 @@ def _invoice_carrying_remaining(company, supplier):
         remaining_orig = max(Decimal("0"), owed_orig - settled)
         cumulative = Decimal("0")
         if inv.currency_id and inv.currency_id != company.currency_id:
-            cumulative = _cumulative_invoice_difference("PURCHASE", inv.pk)
+            cumulative = _cumulative_invoice_difference("PURCHASE", inv.pk, as_of_date=as_of_date)
         settled_portion = Decimal("0")
+        returned_portion = Decimal("0")
         if inv.currency_id and inv.currency_id != company.currency_id:
             from currency.services import _settled_revaluation_portion
 
-            settled_portion = _settled_revaluation_portion("PURCHASE", inv.pk)
+            settled_portion = _settled_revaluation_portion("PURCHASE", inv.pk, as_of_date=as_of_date)
+            returned_portion = _returned_revaluation_portion(inv, as_of_date=as_of_date)
         # القيمة الدفترية للمتبقي = الأصلي المتبقي + الفرق التراكمي
         # مطروحًا منه نصيب التسويات السابقة من الفرق. الجزء المسدَّد
         # من تجمع بلا تخصيص (FIFO) لا يُعرف نصيبه بدقة فيُوزَّع الفرق
         # المتبقي بنسبة المتبقي الأصلي إلى غير المسدد من التخصيصات.
         unsettled_base = owed_orig - stored.get(inv.pk, Decimal("0"))
-        if owed_orig > 0 and cumulative - settled_portion != 0 and unsettled_base > 0:
-            adjustment = ((cumulative - settled_portion) * remaining_orig / unsettled_base).quantize(CENT)
+        if owed_orig > 0 and cumulative - settled_portion - returned_portion != 0 and unsettled_base > 0:
+            adjustment = ((cumulative - settled_portion - returned_portion) * remaining_orig / unsettled_base).quantize(
+                CENT
+            )
         else:
             adjustment = Decimal("0")
         result[inv.pk] = (
@@ -1666,6 +1721,7 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
         source_type="goods_receipt",
         source_id=str(grn.pk),
         created_by=user,
+        branch=grn.branch,
     )
     grn.journal_entry = entry
     grn.status = GoodsReceiptNote.Status.POSTED

@@ -40,6 +40,12 @@ function PartnerSection({
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // تعديل الرصيد الافتتاحي (إجراء مستقل بقيد فرق + سبب) — لا يمر عبر
+  // حفظ التعديل العادي، لأن الخلفية ترفض تغيير الرصيد الافتتاحي
+  // من PUT/PATCH بخطأ 400.
+  const [newOpeningBalance, setNewOpeningBalance] = useState("");
+  const [adjustReason, setAdjustReason] = useState("");
+  const [adjusting, setAdjusting] = useState(false);
 
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
@@ -67,6 +73,8 @@ function PartnerSection({
     setDiscountFixed("");
     setPaymentTerm("");
     setEditingId(null);
+    setNewOpeningBalance("");
+    setAdjustReason("");
   };
 
   const startEdit = (p: Partner) => {
@@ -80,6 +88,30 @@ function PartnerSection({
     setDiscountFixed(p.discount_fixed != null ? String(p.discount_fixed) : "");
     setPaymentTerm(p.payment_term ? String(p.payment_term) : "");
     setFormError(null);
+    setNewOpeningBalance("");
+    setAdjustReason("");
+  };
+
+  const adjustOpeningBalance = async () => {
+    if (!editingId) return;
+    if (!newOpeningBalance || !adjustReason.trim()) {
+      setFormError("أدخل الرصيد الافتتاحي الجديد وسبب التعديل.");
+      return;
+    }
+    setFormError(null);
+    setAdjusting(true);
+    try {
+      await apiPost<Partner>(`${endpoint}${editingId}/adjust-opening-balance/?company=${companyId}`, {
+        new_opening_balance: Number(newOpeningBalance),
+        reason: adjustReason.trim(),
+      });
+      resetForm();
+      list.setData(await apiGet<Partner[]>(listUrl()));
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر تعديل الرصيد الافتتاحي");
+    } finally {
+      setAdjusting(false);
+    }
   };
 
   const removePartner = async (p: Partner) => {
@@ -106,9 +138,14 @@ function PartnerSection({
         name,
         phone: phone || null,
         email: email || null,
-        opening_balance: openingBalance ? Number(openingBalance) : 0,
         payment_term: paymentTerm ? Number(paymentTerm) : null,
       };
+      // الرصيد الافتتاحي يُرسَل عند الإنشاء فقط؛ في التعديل يُستبعد
+      // تمامًا (إرساله بقيمة مختلفة ترفضه الخلفية 400)، والتعديل
+      // الحقيقي عبر إجراء «تعديل الرصيد الافتتاحي» أدناه.
+      if (!editingId) {
+        payload.opening_balance = openingBalance ? Number(openingBalance) : 0;
+      }
       if (isCustomer) {
         payload.credit_limit = creditLimit ? Number(creditLimit) : 0;
         payload.discount_percent = discountPercent ? Number(discountPercent) : 0;
@@ -146,7 +183,17 @@ function PartnerSection({
         </label>
         <label className="field">
           <span>الرصيد الافتتاحي</span>
-          <input type="number" step="0.01" value={openingBalance} onChange={(e) => setOpeningBalance(e.target.value)} />
+          <input
+            type="number"
+            step="0.01"
+            value={openingBalance}
+            onChange={(e) => setOpeningBalance(e.target.value)}
+            disabled={editingId !== null}
+            title={editingId !== null ? "الرصيد الافتتاحي لا يُعدَّل من هنا — استخدم «تعديل الرصيد الافتتاحي» أدناه مع سبب." : undefined}
+          />
+          {editingId !== null && (
+            <small className="muted">للقراءة فقط عند التعديل — غيّره من «تعديل الرصيد الافتتاحي» أدناه.</small>
+          )}
         </label>
         <label className="field">
           <span>شرط السداد</span>
@@ -185,6 +232,38 @@ function PartnerSection({
             </button>
           )}
         </div>
+        {editingId && canEdit && (
+          <div className="form-grid" aria-label="تعديل الرصيد الافتتاحي">
+            <label className="field">
+              <span>الرصيد الافتتاحي الجديد</span>
+              <input
+                type="number"
+                step="0.01"
+                value={newOpeningBalance}
+                onChange={(e) => setNewOpeningBalance(e.target.value)}
+                placeholder="مثال: 70000"
+              />
+            </label>
+            <label className="field">
+              <span>سبب التعديل *</span>
+              <input
+                value={adjustReason}
+                onChange={(e) => setAdjustReason(e.target.value)}
+                placeholder="يُحفظ في سجل التدقيق مع قيد الفرق"
+              />
+            </label>
+            <div className="form-actions">
+              <button
+                className="btn btn-outline-secondary"
+                type="button"
+                disabled={adjusting || !newOpeningBalance || !adjustReason.trim()}
+                onClick={() => void adjustOpeningBalance()}
+              >
+                {adjusting ? "جارٍ التعديل…" : "تعديل الرصيد الافتتاحي"}
+              </button>
+            </div>
+          </div>
+        )}
       </form>
       )}
       <ErrorBox message={formError} />

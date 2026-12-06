@@ -112,6 +112,8 @@ def create_subcontractor_certificate(
 ) -> SubcontractorCertificate:
     """إنشاء مسودة شهادة أعمال — الاعتماد هو ما يرحّل قيد الاستحقاق."""
     amount = _money(amount)
+    if contract.company_id != company.pk:
+        raise ValueError("العقد لا ينتمي إلى هذه الشركة.")
     if contract.status != SubcontractorContract.Status.ACTIVE:
         raise ValueError("لا يمكن إصدار شهادة على عقد مقاول باطن غير ساري.")
     if amount <= 0:
@@ -134,7 +136,14 @@ def approve_subcontractor_certificate(certificate_id, actor=None) -> Subcontract
 
     التكلفة تُعترف بها هنا (أساس الاستحقاق) لا عند الدفع؛ والدفعة
     المرتبطة بالشهادة بعد ذلك تسدّد الذمة فقط.
+
+    التزامن: يُقفل صف العقد أولًا ثم صف الشهادة — فحص المستحق يقرأ
+    إذن حالةً محدَّثة ولا يعتمد اعتمادان متزامنان على العقد نفسه.
+    (قفل العقد صريح هنا؛ قفل الشهادة بـ select_related كان يقفل
+    صفوف العقد/الشركة المضمومة ضمنيًا، لكن الاعتماد على ذلك هش.)
     """
+    contract_id = SubcontractorCertificate.objects.values_list("contract_id", flat=True).get(pk=certificate_id)
+    SubcontractorContract.objects.select_for_update().get(pk=contract_id)
     certificate = (
         SubcontractorCertificate.objects.select_for_update()
         .select_related("company", "contract")
@@ -189,25 +198,35 @@ def create_subcontractor_payment(
     الذمة إلى محجوز الضمان (مدين 2000 / دائن 2300) — بلا ازدواج."""
     amount = _money(amount)
     retention_held = _money(retention_held)
-    if contract.status != SubcontractorContract.Status.ACTIVE:
-        raise ValueError("لا يمكن الدفع على عقد مقاول باطن غير ساري.")
+    if contract.company_id != company.pk:
+        raise ValueError("العقد لا ينتمي إلى هذه الشركة.")
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
     if retention_held < 0:
         raise ValueError("المحجوز لا يمكن أن يكون سالبًا.")
     certified = amount + retention_held
+    # التزامن: قفل صف العقد أولًا ثم صف الشهادة (إن وُجدت) — وبنفس
+    # الترتيب في الاعتماد، فلا جمود متبادل. كل فحوص المستحق/المتبقي
+    # بعد القفلين تقرأ صفوفًا محدَّثة، فلا تتجاوز دفعتان متزامنتان
+    # الشهادة أو العقد.
+    locked_contract = (
+        SubcontractorContract.objects.select_for_update().select_related("subcontractor").get(pk=contract.pk)
+    )
+    if locked_contract.status != SubcontractorContract.Status.ACTIVE:
+        raise ValueError("لا يمكن الدفع على عقد مقاول باطن غير ساري.")
     if certificate is not None:
-        if certificate.contract_id != contract.pk:
+        locked_certificate = SubcontractorCertificate.objects.select_for_update().get(pk=certificate.pk)
+        if locked_certificate.contract_id != locked_contract.pk:
             raise ValueError("الشهادة لا تنتمي إلى هذا العقد.")
-        if certificate.status != SubcontractorCertificate.Status.APPROVED:
+        if locked_certificate.status != SubcontractorCertificate.Status.APPROVED:
             raise ValueError("لا يمكن الدفع على شهادة غير معتمَدة.")
-        remaining = _money(certificate.amount - certificate_paid_total(certificate))
+        remaining = _money(locked_certificate.amount - certificate_paid_total(locked_certificate))
         if certified > remaining:
             raise ValueError(f"المبلغ المعتمَد ({certified}) يتجاوز المتبقي من الشهادة ({remaining}).")
         counterpart = get_or_create_account(company, "2000")
         retention_debit = get_or_create_account(company, "2000")
     else:
-        outstanding = subcontractor_outstanding(company, contract)
+        outstanding = subcontractor_outstanding(company, locked_contract)
         if certified > outstanding:
             raise ValueError(f"المبلغ المعتمَد ({certified}) يتجاوز المستحق للعقد ({outstanding}).")
         counterpart = get_or_create_account(company, "6300")
@@ -234,6 +253,7 @@ def create_subcontractor_payment(
             ],
             source_type="subcontractor_payment_retention",
             created_by=user,
+            branch=branch,
         )
     payment = SubcontractorPayment.objects.create(
         company=company,
@@ -301,6 +321,7 @@ def reverse_subcontractor_payment(payment_id, actor=None) -> SubcontractorPaymen
             ],
             source_type="subcontractor_payment_retention_reversal",
             created_by=actor,
+            branch=payment.branch,
         )
     payment.reversal_transaction = counter
     payment.status = SubcontractorPayment.Status.REVERSED
@@ -674,6 +695,7 @@ def post_material_issue(issue_id, actor=None) -> MaterialIssue:
         source_type="material_issue",
         source_id=issue.pk,
         created_by=actor,
+        branch=issue.branch,
     )
     unit_cost = _money(total_cost / issue.quantity if issue.quantity else Decimal("0"))
     issue.unit_cost = unit_cost

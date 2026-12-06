@@ -442,6 +442,7 @@ def pay_zakat(obj: ZakatReturn, treasury_account, user=None):
             source_type="zakat_payment",
             source_id=str(obj.pk),
             created_by=user,
+            branch=treasury_account.branch,
         )
         # الرصيد من الصف المقفل — الكائن الممرَّر قد يكون قديمًا (RISK-001).
         locked = treasury_account.__class__.objects.select_for_update().get(pk=treasury_account.pk)

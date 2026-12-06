@@ -6,6 +6,7 @@ from .views import (
     ArAgingView,
     BalanceSheetView,
     CashFlowView,
+    DashboardSummaryView,
     GeneralLedgerView,
     IncomeStatementView,
     PartnerStatementView,
@@ -26,6 +27,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path("dashboard-summary/", DashboardSummaryView.as_view(), name="dashboard-summary"),
     path("income-statement/", IncomeStatementView.as_view(), name="income-statement"),
     path("balance-sheet/", BalanceSheetView.as_view(), name="balance-sheet"),
     path("ar-aging/", ArAgingView.as_view(), name="ar-aging"),

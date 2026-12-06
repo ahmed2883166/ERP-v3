@@ -143,66 +143,90 @@ def compute_invoice_totals(invoice: SalesInvoice) -> SalesInvoice:
     return invoice
 
 
-def _customer_invoice_carrying_remaining(company, customer):
+def _customer_invoice_carrying_remaining(company, customer, as_of_date=None, branch=None):
     """المتبقي بالقيمة الدفترية لكل فاتورة مبيعات آجلة مرحّلة لعميل —
     مرآة _invoice_carrying_remaining للموردين.
 
     فاتورة أجنبية أُعيد تقييمها: المستحق الأصلي + الفرق التراكمي
-    بنسبة المتبقي الأصلي — فالفرق المحقق عند التحصيل لا يبقى في
-    المتبقي. {invoice_id: (owed_carrying, remaining_carrying,
+    مطروحًا منه نصيب التسويات السابقة من الفرق — فالفرق المحقق عند
+    التحصيل لا يبقى في المتبقي. {invoice_id: (owed_carrying, remaining_carrying,
     remaining_original)} + مفتاح "_opening_consumed".
     مرتجعات نقدية (treasury_account) لا تخفّض الذمة الآجلة — كما في
     customer_outstanding — فالمربوط هنا الآجل فقط. إيصالات معكوس
     قيدها مستثناة: أثرها المحاسبي ملغًى فيعود المستحق كما كان.
+    as_of_date اختياري: فواتير ومرتجعات وتحصيلات وإعادة تقييم حتى
+    ذلك التاريخ فقط (لتقارير الأعمار حتى تاريخ).
+    branch اختياري: فرع واحد فقط — تُصفّى الفواتير والمرتجعات
+    والتحصيلات بفرعها، والرصيد الافتتاحي (بلا فرع) لا يُستهلك.
     """
-    from currency.services import _cumulative_invoice_difference
+    from currency.services import _cumulative_invoice_difference, _settled_revaluation_portion
     from django.db.models import F, Sum
     from django.db.models.functions import Coalesce
 
-    posted = list(
-        SalesInvoice.objects.filter(
-            company=company,
-            customer=customer,
-            payment_method=SalesInvoice.PaymentMethod.CREDIT,
-            status=SalesInvoice.Status.POSTED,
-        ).order_by("invoice_date", "id")
+    posted_qs = SalesInvoice.objects.filter(
+        company=company,
+        customer=customer,
+        payment_method=SalesInvoice.PaymentMethod.CREDIT,
+        status=SalesInvoice.Status.POSTED,
+    ).order_by("invoice_date", "id")
+    if as_of_date is not None:
+        posted_qs = posted_qs.filter(invoice_date__lte=as_of_date)
+    if branch is not None:
+        posted_qs = posted_qs.filter(branch=branch)
+    posted = list(posted_qs)
+    returns_qs = SalesReturn.objects.filter(
+        company=company,
+        customer=customer,
+        status=SalesReturn.Status.POSTED,
+        sales_invoice__isnull=False,
+        treasury_account__isnull=True,
     )
+    if as_of_date is not None:
+        returns_qs = returns_qs.filter(return_date__lte=as_of_date)
+    if branch is not None:
+        returns_qs = returns_qs.filter(branch=branch)
     returns = {
         row["sales_invoice_id"]: row["total"] or Decimal("0")
-        for row in SalesReturn.objects.filter(
-            company=company,
-            customer=customer,
-            status=SalesReturn.Status.POSTED,
-            sales_invoice__isnull=False,
-            treasury_account__isnull=True,
-        )
-        .values("sales_invoice_id")
-        .annotate(total=Sum("total"))
+        for row in returns_qs.values("sales_invoice_id").annotate(total=Sum("total"))
     }
+    stored_qs = ReceiptAllocation.objects.filter(invoice__customer_id=customer.pk, invoice__company=company).filter(
+        effective_linked_journal_q("receipt__treasury_transaction__journal_entry")
+    )
+    if as_of_date is not None:
+        stored_qs = stored_qs.filter(receipt__receipt_date__lte=as_of_date)
+    if branch is not None:
+        stored_qs = stored_qs.filter(invoice__branch=branch)
     stored = {
         row["invoice_id"]: row["total"] or Decimal("0")
-        for row in ReceiptAllocation.objects.filter(invoice__customer_id=customer.pk, invoice__company=company)
-        .filter(effective_linked_journal_q("receipt__treasury_transaction__journal_entry"))
-        .values("invoice_id")
-        .annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
+        for row in stored_qs.values("invoice_id").annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
     }
-    allocated_ids = set(
-        ReceiptAllocation.objects.filter(
-            receipt__company=company,
-            receipt__customer_id=customer.pk,
-        ).values_list("receipt_id", flat=True)
+    allocated_qs = ReceiptAllocation.objects.filter(
+        receipt__company=company,
+        receipt__customer_id=customer.pk,
     )
+    if as_of_date is not None:
+        allocated_qs = allocated_qs.filter(receipt__receipt_date__lte=as_of_date)
+    if branch is not None:
+        allocated_qs = allocated_qs.filter(receipt__branch=branch)
+    allocated_ids = set(allocated_qs.values_list("receipt_id", flat=True))
+    pool_qs = (
+        CustomerReceipt.objects.filter(company=company, customer=customer)
+        .exclude(pk__in=allocated_ids)
+        .select_related("treasury_transaction__journal_entry")
+    )
+    if as_of_date is not None:
+        pool_qs = pool_qs.filter(receipt_date__lte=as_of_date)
+    if branch is not None:
+        pool_qs = pool_qs.filter(branch=branch)
     pool = sum(
         (
             (r.settled_base if r.settled_base is not None else r.amount)
-            for r in CustomerReceipt.objects.filter(company=company, customer=customer)
-            .exclude(pk__in=allocated_ids)
-            .select_related("treasury_transaction__journal_entry")
+            for r in pool_qs
             if treasury_journal_is_effective(r.treasury_transaction)
         ),
         Decimal("0"),
     )
-    opening = customer.opening_balance or Decimal("0")
+    opening = (customer.opening_balance or Decimal("0")) if branch is None else Decimal("0")
     opening_consumed = min(opening, pool) if opening > 0 and pool > 0 else Decimal("0")
     pool -= opening_consumed
     result = {}
@@ -215,11 +239,18 @@ def _customer_invoice_carrying_remaining(company, customer):
             settled += take
         remaining_orig = max(Decimal("0"), owed_orig - settled)
         cumulative = Decimal("0")
+        settled_portion = Decimal("0")
         if inv.currency_id and inv.currency_id != company.currency_id:
-            cumulative = _cumulative_invoice_difference("SALES", inv.pk)
+            cumulative = _cumulative_invoice_difference("SALES", inv.pk, as_of_date=as_of_date)
+            settled_portion = _settled_revaluation_portion("SALES", inv.pk, as_of_date=as_of_date)
+        # نصيب التسويات من الفرق يُطرح — كما في جانب الموردين تمامًا:
+        # توزيع الفرق الكامل بنسبة المتبقي كان يخطئ حين يُحصَّل جزء
+        # قبل إعادة التقييم (التحصيل حينها بلا فرق، فيبقى الفرق كله
+        # للمتبقي لا نصفه).
+        unsettled_base = owed_orig - stored.get(inv.pk, Decimal("0"))
         adjustment = (
-            (cumulative * remaining_orig / owed_orig).quantize(CENT)
-            if owed_orig > 0 and cumulative != 0
+            ((cumulative - settled_portion) * remaining_orig / unsettled_base).quantize(CENT)
+            if owed_orig > 0 and cumulative - settled_portion != 0 and unsettled_base > 0
             else Decimal("0")
         )
         result[inv.pk] = (
@@ -839,6 +870,7 @@ def post_sales_invoice(
         created_by=created_by,
         currency=invoice.currency,
         exchange_rate=invoice.exchange_rate,
+        branch=invoice.branch,
     )
     # تحديث أرصدة الخزينة النقدية/البنكية — القيد وحده لا يكفي،
     # فرفض الدفع عند عدم كفاية الرصيد يعتمد على current_balance.
@@ -1318,6 +1350,7 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         source_type="sales_return",
         source_id=str(sales_return.pk),
         created_by=created_by,
+        branch=sales_return.branch,
     )
     if sales_return.treasury_account is not None:
         locked = TreasuryAccount.objects.select_for_update().get(pk=sales_return.treasury_account.pk)
@@ -1985,6 +2018,7 @@ def post_stock_adjustment(
             source_type="stock_adjustment",
             source_id=str(adjustment.pk),
             created_by=created_by,
+            branch=adjustment.branch,
         )
         adjustment.journal_entry = entry
     adjustment.status = StockAdjustment.Status.POSTED
@@ -2188,6 +2222,7 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
         source_type="delivery_note",
         source_id=str(note.pk),
         created_by=created_by,
+        branch=note.branch,
     )
     note.journal_entry = entry
     note.status = DeliveryNote.Status.POSTED
@@ -2921,6 +2956,7 @@ def post_nrv_assessment(assessment: InventoryValuationAssessment, *, created_by=
         source_type="nrv_assessment",
         source_id=str(assessment.pk),
         created_by=created_by,
+        branch=assessment.branch,
     )
     assessment.quantity = result["quantity"]
     assessment.book_value_before = result["book_value_before"]

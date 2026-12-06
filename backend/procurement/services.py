@@ -430,6 +430,7 @@ def post_landed_cost(doc, user=None):
         created_by=user,
         source_type="landed_cost",
         source_id=str(doc.pk),
+        branch=doc.branch,
     )
     doc.journal_entry = entry
     doc.status = doc.Status.POSTED

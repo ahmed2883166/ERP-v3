@@ -216,6 +216,7 @@ def acquire_asset_cash(asset: Asset, treasury_account_id, user=None) -> Asset:
         source_type="asset_acquisition",
         source_id=str(asset.pk),
         created_by=user,
+        branch=asset.branch,
     )
     txn = TreasuryTransaction.objects.create(
         company=asset.company,
@@ -429,6 +430,7 @@ def _post_depreciation(asset: Asset, items, entry_date, description, user, *, is
         source_type="asset_depreciation",
         source_id=str(asset.pk),
         created_by=user,
+        branch=asset.branch,
     )
     for component, amount, period_date in items:
         AssetDepreciation.objects.create(
@@ -609,6 +611,7 @@ def _disposal_journal(
         source_type="asset_disposal",
         source_id=str(asset.pk),
         created_by=user,
+        branch=asset.branch,
     )
 
 
@@ -865,6 +868,7 @@ def replace_component(
             source_type="asset_replacement_purchase",
             source_id=str(asset.pk),
             created_by=user,
+            branch=asset.branch,
         )
         TreasuryTransaction.objects.create(
             company=asset.company,
@@ -918,6 +922,7 @@ def replace_component(
             source_type="asset_replacement_warranty",
             source_id=str(asset.pk),
             created_by=user,
+            branch=asset.branch,
         )
 
     # 3) رجل تقاعد القديم: مجمعه + خسارته (قيمته الدفترية) / تكلفته.
@@ -956,6 +961,7 @@ def replace_component(
         source_type="asset_replacement_retirement",
         source_id=str(asset.pk),
         created_by=user,
+        branch=asset.branch,
     )
 
     # 4) تبديل المكونات ومزامنة تكلفة الأصل.
@@ -1190,6 +1196,7 @@ def record_impairment(asset: Asset, amount, event_date, user=None, component=Non
         source_type="asset_impairment",
         source_id=str(asset.pk),
         created_by=user,
+        branch=asset.branch,
     )
     adjustment = AssetAdjustment.objects.create(
         asset=asset,
@@ -1268,6 +1275,7 @@ def record_revaluation(
         source_type="asset_revaluation",
         source_id=str(asset.pk),
         created_by=user,
+        branch=asset.branch,
     )
     _apply_cost_change(asset, component, delta)
     adjustment = AssetAdjustment.objects.create(
@@ -1543,6 +1551,7 @@ def post_impairment_reversal(reversal: AssetImpairmentReversal, user=None) -> As
         source_type="asset_impairment_reversal",
         source_id=str(reversal.pk),
         created_by=user,
+        branch=asset.branch,
     )
     reversal.carrying_amount_before = snapshot["carrying_amount_before"]
     reversal.hypothetical_book_value = snapshot["hypothetical_book_value"]

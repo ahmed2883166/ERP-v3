@@ -9,7 +9,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
 
-from core.models import Company, Currency, Period
+from core.models import Branch, Company, Currency, Period
 
 from audit.services import log_action
 from core.cache_utils import bump_company_cache_version
@@ -347,6 +347,7 @@ def post_journal(
     exchange_rate=None,
     confirm_negative_treasury=None,
     check_negative_treasury=True,
+    branch=None,
 ) -> JournalEntry:
     """ترحيل قيد متوازن. lines: قائمة dicts فيها account (كائن أو كود) وdebit وcredit
     وcost_center اختياري (كائن أو معرّف أو غائب).
@@ -374,6 +375,18 @@ def post_journal(
     if not lines:
         raise ValueError("القيد يحتاج سطرًا واحدًا على الأقل.")
     _check_period_open(company, entry_date)
+    # الفرع صاحب القيد (اختياري): كائن أو معرّف، ويجب أن ينتمي
+    # إلى الشركة نفسها — به تُصفّى ميزان المراجعة والتقارير عند
+    # اختيار فرع واحد، فيتفق مؤشر الداش بورد مع ميزان الفرع.
+    if branch is not None and not isinstance(branch, Branch):
+        from core.models import Branch as _Branch
+
+        try:
+            branch = _Branch.objects.get(pk=branch, company=company)
+        except _Branch.DoesNotExist:
+            raise ValueError("الفرع غير موجود في هذه الشركة.") from None
+    elif isinstance(branch, Branch) and branch.company_id != company.pk:
+        raise ValueError("الفرع لا ينتمي إلى هذه الشركة.")
 
     # --- العملة والسعر ---
     if currency is None:
@@ -495,6 +508,7 @@ def post_journal(
 
     entry = JournalEntry.objects.create(
         company=company,
+        branch=branch,
         number=number,
         entry_date=entry_date,
         status=JournalEntry.Status.POSTED,
@@ -614,6 +628,7 @@ def reverse_journal(
         currency=entry.currency,
         exchange_rate=entry.exchange_rate,
         confirm_negative_treasury=confirm_negative_treasury,
+        branch=entry.branch,
     )
     new_entry.reversal_of = entry
     new_entry.save(update_fields=["reversal_of"])
@@ -880,13 +895,17 @@ def _stored_trial_balance(company, date_from, date_to):
     return {"rows": rows, "totals": {"debit": total_debit, "credit": total_credit}}
 
 
-def trial_balance(company: Company, date_from=None, date_to=None, exclude_closing=False):
+def trial_balance(company: Company, date_from=None, date_to=None, exclude_closing=False, branch=None):
     """ميزان المراجعة: مجاميع المدين/الدائن لكل حساب من القيود الفعّالة
     (مرحّلة + معكوسة يلغيها قيد العكس؛ المسودة مستبعدة).
 
     إن كان النطاق شهرًا كاملًا (أو شهورًا كاملة) وكانت الأرصدة
     الشهرية المخزّنة مكتملة لذلك النطاق، تُستخدم هي بدل الحساب الحي؛
     وإلا يُحسب حيًا من السطور كالمعتاد.
+
+    branch: فرع واحد فقط — قيود بلا فرع (قديمة/يدوية) لا تدخل
+    ميزان فرع واحد، فتظهر في «كل الفروع» فقط. مع فرع تُحسب حيًا
+    دائمًا لأن الأرصدة المخزّنة على مستوى الشركة لا الفرع.
 
     exclude_closing: استبعاد قيود الإقفال (source_type="closing" —
     وقيد عكس الإقفال يحمل المصدر نفسه فيُستبعد معه)؛ لقائمة الدخل
@@ -897,11 +916,13 @@ def trial_balance(company: Company, date_from=None, date_to=None, exclude_closin
     """
     from django.db.models import Sum
 
-    stored = None if exclude_closing else _stored_trial_balance(company, date_from, date_to)
+    stored = None if (exclude_closing or branch is not None) else _stored_trial_balance(company, date_from, date_to)
     if stored is not None:
         return stored
 
     lines = effective_journal_lines(company)
+    if branch is not None:
+        lines = lines.filter(entry__branch_id=getattr(branch, "pk", branch))
     if exclude_closing:
         lines = lines.exclude(entry__source_type="closing")
     if date_from:

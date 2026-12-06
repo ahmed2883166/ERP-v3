@@ -17,7 +17,6 @@ from accounting.services import (
     effective_journal_lines,
     effective_linked_journal_q,
     trial_balance,
-    treasury_journal_is_effective,
 )
 from hr.models import PayrollCycle, TaxTableVersion
 from hr.tax_packs import get_tax_pack, pack_insurance_config
@@ -26,6 +25,7 @@ from purchasing.models import PurchaseInvoice, PurchaseReturn, SupplierPayment
 from retail.costing import stock_value
 from retail.models import (
     CustomerReceipt,
+    Product,
     SalesInvoice,
     SalesInvoiceLine,
     SalesReturn,
@@ -147,14 +147,16 @@ def _account_net(rows, codes):
     return total.quantize(CENT)
 
 
-def income_statement(company, date_from, date_to) -> dict:
+def income_statement(company, date_from, date_to, branch=None) -> dict:
     """قائمة الدخل لفترة: إيرادات − تكلفة بضاعة − مصروفات = صافي الربح.
 
     قيود الإقفال مستبعدة — وإلا أظهرت القائمة صفرًا بعد إقفال السنة
     نفسها، مع أن الربح الحقيقي للفترة ثابت (الإقفال يبقى في ميزان
     المراجعة والميزانية عبر 3200).
+    branch: فرع واحد فقط — تُصفّى قيود الفترة بفرعها، فيتفق إيراد
+    الداش بورد مع ميزان الفرع نفسه.
     """
-    rows = trial_balance(company, date_from=date_from, date_to=date_to, exclude_closing=True)["rows"]
+    rows = trial_balance(company, date_from=date_from, date_to=date_to, exclude_closing=True, branch=branch)["rows"]
     # الإجماليات بحسب النوع حتى لا يسقط حساب إيراد/مصروف مخصص أو
     # منشأ عند الحاجة؛ التصنيفات الفرعية تبقى بمجموعات الأكواد.
     revenue = _kind_net(rows, "revenue")
@@ -195,15 +197,16 @@ def _kind_net(rows, kind):
     return total.quantize(CENT)
 
 
-def balance_sheet(company, as_of_date) -> dict:
+def balance_sheet(company, as_of_date, branch=None) -> dict:
     """الميزانية في تاريخ: أصول = خصوم + حقوق ملكية + صافي ربح كل الفترات.
 
     الإجماليات بحسب نوع الحساب لا بمجموعات أكواد، حتى تدخل الأرباح
     المرحلة (3200) بعد الإقفال والمصروفات المستحقة (2120) وبضاعة
     مستلمة لم تُفوتر (2020) والتأمين المحتجَز (2320) وفروق العملة
     (4710/5710) وأي حساب منشأ عند الحاجة — فتتوازن الميزانية دائمًا.
+    branch: فرع واحد فقط — تُصفّى القيود بفرعها.
     """
-    rows = trial_balance(company, date_to=as_of_date)["rows"]
+    rows = trial_balance(company, date_to=as_of_date, branch=branch)["rows"]
     assets = _kind_net(rows, "asset")
     liabilities = _kind_net(rows, "liability")
     equity = _kind_net(rows, "equity")
@@ -226,21 +229,46 @@ def balance_sheet(company, as_of_date) -> dict:
     }
 
 
-def ar_aging(company, as_of_date) -> dict:
+def ar_aging(company, as_of_date, branch=None) -> dict:
     """أعمار الذمم المدينة: تحصيلات ومرتجعات تُوزَّع على أقدم الفواتير أولًا (FIFO).
 
     الرصيد الافتتاحي للعميل يُدرج في شريحة 90+ يومًا.
+    branch: فرع واحد فقط — تُصفّى الفواتير والمرتجعات والإيصالات
+    بفرعها؛ الرصيد الافتتاحي على مستوى الشركة بلا فرع فيُستبعد من
+    أعمار فرع واحد ويظهر في «كل الفروع» فقط.
     """
     invoices = list(
         SalesInvoice.objects.filter(
             company=company,
             status=SalesInvoice.Status.POSTED,
             invoice_date__lte=as_of_date,
+            **({"branch": branch} if branch is not None else {}),
         )
         .select_related("customer")
         .order_by("invoice_date", "id")
     )
-    balances = {inv.id: Decimal(inv.total) for inv in invoices}
+    # الأرصدة بالقيمة الدفترية (لا بالنقد): مساعد القيمة الدفترية
+    # يطابق 1100 — فاتورة أجنبية أُعيد تقييمها ثم حُصّل جزء منها
+    # يبقى متبقيها بقيمته الدفترية لا بأصليها ناقص النقد. فواتير
+    # النقد لا تدخل 1100 أصلًا فيستبعدها المساعد (آجل فقط).
+    from retail.services import _customer_invoice_carrying_remaining
+
+    partner_ids = {inv.customer_id for inv in invoices}
+    if branch is None:
+        partner_ids |= set(Customer.objects.filter(company=company, opening_balance__gt=0).values_list("pk", flat=True))
+    balances = {}
+    opening_remaining = {}
+    for cust in Customer.objects.filter(company=company, pk__in=partner_ids):
+        carrying = _customer_invoice_carrying_remaining(company, cust, as_of_date=as_of_date, branch=branch)
+        opening_consumed = carrying.pop("_opening_consumed", Decimal("0"))
+        # الرصيد الافتتاحي بلا فرع: يظهر في «كل الفروع» فقط.
+        opening_remaining[cust.pk] = (
+            (cust.opening_balance or Decimal("0")) - opening_consumed if branch is None else Decimal("0")
+        )
+        for inv_id, (_owed, remaining_carrying, _orig) in carrying.items():
+            balances[inv_id] = remaining_carrying
+    for inv in invoices:
+        balances.setdefault(inv.id, Decimal("0"))
 
     def _allocate(customer_id, amount, preferred_invoice_id=None):
         remaining = Decimal(amount)
@@ -261,41 +289,22 @@ def ar_aging(company, as_of_date) -> dict:
                     break
         return remaining
 
+    # مرتجعات بلا فاتورة مربوطة تُوزَّع FIFO على فواتير العميل (بقيمتها
+    # الدفترية)؛ المربوطة بفاتورة خصمها المساعد أصلًا من مستحقها.
     returns = SalesReturn.objects.filter(
         company=company,
         status=SalesReturn.Status.POSTED,
         return_date__lte=as_of_date,
+        sales_invoice__isnull=True,
+        **({"branch": branch} if branch is not None else {}),
     ).order_by("return_date", "id")
     for ret in returns:
-        _allocate(ret.customer_id, ret.total, preferred_invoice_id=ret.sales_invoice_id)
+        _allocate(ret.customer_id, ret.total)
 
-    # التحصيلات تستهلك الرصيد الافتتاحي أولًا (أقدم دين)، ثم الفواتير
-    # FIFO — مرآة منطق مدفوعات الموردين في ap_aging. قبل الإصلاح كان
-    # الرصيد الافتتاحي يُدرج كاملًا في شريحة 90+ رغم التحصيل منه،
-    # فيضخم أعمار العملاء عن 1100.
-    opening_remaining = {}
-    for cust in Customer.objects.filter(company=company, opening_balance__gt=0):
-        opening_remaining[cust.id] = Decimal(cust.opening_balance)
-    receipts = (
-        CustomerReceipt.objects.filter(
-            company=company,
-            receipt_date__lte=as_of_date,
-        )
-        .select_related("treasury_transaction__journal_entry")
-        .order_by("receipt_date", "id")
-    )
-    for rcpt in receipts:
-        # إيصال معكوس قيده لا يستهلك الرصيد الافتتاحي ولا الفواتير —
-        # أثره المحاسبي ملغًى فيعود المستحق كما كان.
-        if not treasury_journal_is_effective(rcpt.treasury_transaction):
-            continue
-        remaining = Decimal(rcpt.amount)
-        if rcpt.customer_id in opening_remaining and remaining > 0:
-            take = min(opening_remaining[rcpt.customer_id], remaining)
-            opening_remaining[rcpt.customer_id] -= take
-            remaining -= take
-        if remaining > 0:
-            _allocate(rcpt.customer_id, remaining)
+    # التحصيلات استهلكها مساعد القيمة الدفترية أصلًا (مخصصة على
+    # فواتيرها + تجمع FIFO بعد الرصيد الافتتاحي، ومصفّاة بفرعها
+    # عند تحديد فرع) — لا تُخصم هنا مرة ثانية، وبمبالغها النقدية
+    # خاصةً لا بقيمتها الدفترية.
 
     buckets = {"current": Decimal("0"), "31_60": Decimal("0"), "61_90": Decimal("0"), "over_90": Decimal("0")}
     per_customer = {}
@@ -397,7 +406,22 @@ def ap_aging(company, as_of_date) -> dict:
         .select_related("supplier")
         .order_by("invoice_date", "id")
     )
-    balances = {inv.id: Decimal(inv.total) for inv in invoices}
+    # الأرصدة بالقيمة الدفترية (لا بالنقد) — مرآة ar_aging: مساعد
+    # القيمة الدفترية يطابق 2000.
+    from purchasing.services import _invoice_carrying_remaining
+
+    partner_ids = {inv.supplier_id for inv in invoices}
+    partner_ids |= set(Supplier.objects.filter(company=company, opening_balance__gt=0).values_list("pk", flat=True))
+    balances = {}
+    opening_remaining = {}
+    for sup in Supplier.objects.filter(company=company, pk__in=partner_ids):
+        carrying = _invoice_carrying_remaining(company, sup, as_of_date=as_of_date)
+        opening_consumed = carrying.pop("_opening_consumed", Decimal("0"))
+        opening_remaining[sup.pk] = (sup.opening_balance or Decimal("0")) - opening_consumed
+        for inv_id, (_owed, remaining_carrying, _orig) in carrying.items():
+            balances[inv_id] = remaining_carrying
+    for inv in invoices:
+        balances.setdefault(inv.id, Decimal("0"))
 
     def _allocate(supplier_id, amount, preferred_invoice_id=None):
         remaining = Decimal(amount)
@@ -418,37 +442,20 @@ def ap_aging(company, as_of_date) -> dict:
                     break
         return remaining
 
+    # مرتجعات بلا فاتورة مربوطة تُوزَّع FIFO على فواتير المورّد؛
+    # المربوطة بفاتورة خصمها المساعد أصلًا من مستحقها.
     returns = PurchaseReturn.objects.filter(
         company=company,
         status=PurchaseReturn.Status.POSTED,
         return_date__lte=as_of_date,
+        purchase_invoice__isnull=True,
     ).order_by("return_date", "id")
     for ret in returns:
-        _allocate(ret.supplier_id, ret.total, preferred_invoice_id=ret.purchase_invoice_id)
+        _allocate(ret.supplier_id, ret.total)
 
-    # المدفوعات تستهلك الرصيد الافتتاحي أولًا، ثم الفواتير FIFO.
-    opening_remaining = {}
-    for sup in Supplier.objects.filter(company=company, opening_balance__gt=0):
-        opening_remaining[sup.id] = Decimal(sup.opening_balance)
-    payments = (
-        SupplierPayment.objects.filter(
-            company=company,
-            payment_date__lte=as_of_date,
-        )
-        .select_related("treasury_transaction__journal_entry")
-        .order_by("payment_date", "id")
-    )
-    for pay in payments:
-        # دفعة معكوس قيدها لا تستهلك الرصيد الافتتاحي ولا الفواتير.
-        if not treasury_journal_is_effective(pay.treasury_transaction):
-            continue
-        remaining = Decimal(pay.amount)
-        if pay.supplier_id in opening_remaining and remaining > 0:
-            take = min(opening_remaining[pay.supplier_id], remaining)
-            opening_remaining[pay.supplier_id] -= take
-            remaining -= take
-        if remaining > 0:
-            _allocate(pay.supplier_id, remaining)
+    # المدفوعات استهلكها مساعد القيمة الدفترية أصلًا (مخصصة على
+    # فواتيرها + تجمع FIFO بعد الرصيد الافتتاحي) — لا تُخصم هنا
+    # مرة ثانية، وبمبالغها النقدية خاصةً لا بقيمتها الدفترية.
 
     buckets = {"current": Decimal("0"), "31_60": Decimal("0"), "61_90": Decimal("0"), "over_90": Decimal("0")}
     per_supplier = {}
@@ -532,7 +539,7 @@ def ap_aging(company, as_of_date) -> dict:
     }
 
 
-def sales_by_product(company, date_from, date_to) -> dict:
+def sales_by_product(company, date_from, date_to, branch=None) -> dict:
     """المبيعات حسب المنتج من بنود الفواتير المرحّلة (مطروحًا منها المرتجعات)."""
     lines = (
         SalesInvoiceLine.objects.filter(
@@ -540,6 +547,7 @@ def sales_by_product(company, date_from, date_to) -> dict:
             invoice__status=SalesInvoice.Status.POSTED,
             invoice__invoice_date__gte=date_from,
             invoice__invoice_date__lte=date_to,
+            **({"invoice__branch": branch} if branch is not None else {}),
         )
         .values("product__id", "product__name", "product__sku")
         .annotate(
@@ -558,6 +566,7 @@ def sales_by_product(company, date_from, date_to) -> dict:
             sales_return__status=SalesReturn.Status.POSTED,
             sales_return__return_date__gte=date_from,
             sales_return__return_date__lte=date_to,
+            **({"sales_return__branch": branch} if branch is not None else {}),
         )
         .values("product__id")
         .annotate(
@@ -647,13 +656,14 @@ def sales_by_customer(company, date_from, date_to) -> dict:
     }
 
 
-def sales_by_period(company, date_from, date_to, group="month") -> dict:
+def sales_by_period(company, date_from, date_to, group="month", branch=None) -> dict:
     """المبيعات حسب الفترة (يوم/شهر) من الفواتير المرحّلة."""
     invoices = SalesInvoice.objects.filter(
         company=company,
         status=SalesInvoice.Status.POSTED,
         invoice_date__gte=date_from,
         invoice_date__lte=date_to,
+        **({"branch": branch} if branch is not None else {}),
     ).order_by("invoice_date")
     buckets = {}
     for inv in invoices:
@@ -710,6 +720,171 @@ def stock_report(company, branch_id=None) -> dict:
     }
 
 
+def dashboard_summary(company, branch=None) -> dict:
+    """ملخص لوحة التحكم — أعداد وإجماليات فقط، بلا تحميل قوائم كاملة.
+
+    كانت اللوحة تحمّل قوائم المنتجات والعملاء وفواتير البيع كاملةً
+    (ومواعيد المرضى وفواتير الزيارات والمستخلصات) ثم تعدّ وتفلتر
+    في المتصفح — فيبطئ مع عشرات آلاف السجلات ويستهلك الذاكرة.
+    هنا تُحسب كل الأرقام على الخادم بتجميعات SQL، وتُرجع الواجهة
+    الأرقام الجاهزة فقط.
+
+    branch: فرع واحد فقط — كل الأرقام المُصفّاة بفرع (ميزان، قائمة
+    دخل، أعمار، مبيعات، مخزون، خزينة، فواتير زيارات، مواعيد عبر
+    فرع الطبيب) تتفق على الفرع نفسه؛ None تعني كل الفروع.
+    استثناءان موثّقان: عدد المنتجات/العملاء على مستوى الشركة
+    (لا فرع لهما في النموذج)، ومستخلصات المقاولات على مستوى
+    الشركة (ProgressBilling بلا فرع).
+    """
+    import calendar
+
+    from contracting.models import ProgressBilling
+    from contracting.services import billing_outstanding
+    from medical.models import Appointment, VisitInvoice
+    from modules.services import get_active_modules
+
+    today = datetime.date.today()
+    month_start = today.replace(day=1)
+    bfilter = {"branch": branch} if branch is not None else {}
+    active = {m.code for m in get_active_modules(company)}
+
+    tb = trial_balance(company, branch=branch)
+    today_stmt = income_statement(company, today, today, branch=branch)
+    month_stmt = income_statement(company, month_start, today, branch=branch)
+    aging = ar_aging(company, today, branch=branch)
+    stock = stock_report(company, branch_id=branch.pk if branch else None)
+    top = sales_by_product(company, month_start, today, branch=branch)
+    today_sales = sales_by_period(company, today, today, group="day", branch=branch)
+
+    # الرسم الشهري: آخر 6 أشهر (5 كاملة + الحالي حتى اليوم).
+    ar_months = [
+        "يناير",
+        "فبراير",
+        "مارس",
+        "أبريل",
+        "مايو",
+        "يونيو",
+        "يوليو",
+        "أغسطس",
+        "سبتمبر",
+        "أكتوبر",
+        "نوفمبر",
+        "ديسمبر",
+    ]
+    chart = []
+    for i in range(5, -1, -1):
+        first = datetime.date(today.year, today.month, 1)
+        # تراجع i شهرًا عن أول الشهر الحالي.
+        y, m = first.year, first.month - i
+        while m <= 0:
+            m += 12
+            y -= 1
+        start = datetime.date(y, m, 1)
+        if i == 0:
+            end = today
+        else:
+            end = datetime.date(y, m, calendar.monthrange(y, m)[1])
+        stmt = income_statement(company, start, end, branch=branch)
+        rev = Decimal(stmt["revenue"])
+        exp = (
+            Decimal(stmt["cogs"])
+            + Decimal(stmt["project_costs"])
+            + Decimal(stmt["standard_cost_variance"])
+            + Decimal(stmt["stock_difference"])
+            + Decimal(stmt["other_expenses"])
+        )
+        chart.append(
+            {
+                "key": f"{y}-{m:02d}",
+                "label": f"{ar_months[m - 1]} {y}",
+                "revenue": _money(rev),
+                "expenses": _money(exp),
+            }
+        )
+
+    treasury_total = sum(
+        (Decimal(a.current_balance) for a in TreasuryAccount.objects.filter(company=company, **bfilter)),
+        Decimal("0"),
+    )
+
+    medical_today = None
+    if "medical" in active:
+        appts = Appointment.objects.filter(
+            company=company,
+            appointment_date__date=today,
+            **({"doctor__branch": branch} if branch is not None else {}),
+        ).exclude(status="CANCELLED")
+        visit_rev = sum(
+            (
+                Decimal(v.total_amount)
+                for v in VisitInvoice.objects.filter(company=company, invoice_date=today, status="POSTED", **bfilter)
+            ),
+            Decimal("0"),
+        )
+        medical_today = {"appointments": appts.count(), "visit_revenue": _money(visit_rev)}
+
+    contracting_month = None
+    if "contracting" in active:
+        billings = list(
+            ProgressBilling.objects.filter(company=company, billing_date__gte=month_start, billing_date__lte=today)
+        )
+        month_total = sum(
+            (Decimal(b.amount) for b in billings if b.status in ("SUBMITTED", "APPROVED", "PAID")),
+            Decimal("0"),
+        )
+        open_billings = [b for b in billings if b.status in ("SUBMITTED", "APPROVED")]
+        open_total = sum((billing_outstanding(b) for b in open_billings), Decimal("0"))
+        open_count = sum(1 for b in open_billings if billing_outstanding(b) > 0)
+        contracting_month = {
+            "billings": _money(month_total),
+            "open_amount": _money(open_total),
+            "open_count": open_count,
+        }
+
+    today_sales_total = Decimal(today_sales["total"])
+    today_sales_count = sum(Decimal(r["count"]) for r in today_sales["rows"])
+    return {
+        "company": company.id,
+        "branch_id": branch.pk if branch else None,
+        "counts": {
+            "products": Product.objects.filter(company=company).count(),
+            "customers": Customer.objects.filter(company=company).count(),
+            "invoices": SalesInvoice.objects.filter(company=company, **bfilter).count(),
+        },
+        "treasury_total": _money(treasury_total),
+        "trial_balance_totals": {
+            "debit": _money(tb["totals"]["debit"]),
+            "credit": _money(tb["totals"]["credit"]),
+        },
+        "today_revenue": _money(today_stmt["revenue"]),
+        "month_revenue": _money(month_stmt["revenue"]),
+        "month_expenses": _money(
+            Decimal(month_stmt["cogs"])
+            + Decimal(month_stmt["project_costs"])
+            + Decimal(month_stmt["standard_cost_variance"])
+            + Decimal(month_stmt["stock_difference"])
+            + Decimal(month_stmt["other_expenses"])
+        ),
+        "month_net": _money(month_stmt["net_income"]),
+        "ar_total": _money(aging["total"]),
+        "ar_buckets": aging["buckets"],
+        "chart": chart,
+        "active": {
+            "retail": "retail" in active,
+            "medical": "medical" in active,
+            "contracting": "contracting" in active,
+        },
+        "top_products": top["rows"][:5],
+        "low_stock": [r for r in stock["rows"] if r["low_stock"]],
+        "today_retail_sales": {
+            "total": _money(today_sales_total),
+            "count": int(today_sales_count),
+        },
+        "medical_today": medical_today,
+        "contracting_month": contracting_month,
+    }
+
+
 # ---------------------------------------------------------------------------
 # المرحلة 7 — القوائم المالية بسنة المقارنة + النسب المالية (من النواة).
 #
@@ -763,12 +938,12 @@ def _sum_codes(balances, codes):
     return sum((balances.get(code, ZERO) for code in codes), ZERO).quantize(CENT)
 
 
-def income_statement_comparison(company, date_from, date_to, compare_year):
+def income_statement_comparison(company, date_from, date_to, compare_year, branch=None):
     """قائمة الدخل مع سنة المقارنة: نفس الفترة في سنة المقارنة."""
     prior_from = _replace_year(date_from, compare_year)
     prior_to = _replace_year(date_to, compare_year)
-    current = income_statement(company, date_from, date_to)
-    prior = income_statement(company, prior_from, prior_to)
+    current = income_statement(company, date_from, date_to, branch=branch)
+    prior = income_statement(company, prior_from, prior_to, branch=branch)
     keys = (
         "revenue",
         "cogs",
@@ -792,11 +967,11 @@ def income_statement_comparison(company, date_from, date_to, compare_year):
     }
 
 
-def balance_sheet_comparison(company, as_of_date, compare_year):
+def balance_sheet_comparison(company, as_of_date, compare_year, branch=None):
     """الميزانية مع سنة المقارنة: نفس التاريخ في سنة المقارنة."""
     prior_as_of = _replace_year(as_of_date, compare_year)
-    current = balance_sheet(company, as_of_date)
-    prior = balance_sheet(company, prior_as_of)
+    current = balance_sheet(company, as_of_date, branch=branch)
+    prior = balance_sheet(company, prior_as_of, branch=branch)
     keys = ("assets", "liabilities", "equity", "net_income", "total_equity", "difference")
     return {
         "company": company.id,
@@ -809,12 +984,12 @@ def balance_sheet_comparison(company, as_of_date, compare_year):
     }
 
 
-def trial_balance_comparison(company, date_from, date_to, compare_year):
+def trial_balance_comparison(company, date_from, date_to, compare_year, branch=None):
     """ميزان المراجعة مع سنة المقارنة: كل حساب بسطريه الحالي والسابق + الفرق."""
     prior_from = _replace_year(date_from, compare_year) if date_from else None
     prior_to = _replace_year(date_to, compare_year) if date_to else None
-    cur = trial_balance(company, date_from=date_from, date_to=date_to)
-    pri = trial_balance(company, date_from=prior_from, date_to=prior_to)
+    cur = trial_balance(company, date_from=date_from, date_to=date_to, branch=branch)
+    pri = trial_balance(company, date_from=prior_from, date_to=prior_to, branch=branch)
     pri_by_code = {r["code"]: r for r in pri["rows"]}
     seen = set()
     rows = []
@@ -1016,7 +1191,29 @@ def _ratio_components(company, date_from, date_to):
     isd = income_statement(company, date_from, date_to)
     bsd = balance_sheet(company, date_to)
     bal = _balance_map(company, date_to=date_to)
-    current_assets = _sum_codes(bal, CURRENT_ASSET_CODES)
+    # الأصول المتداولة: كل حساب أصل (kind) ليس تحت 1400/1410 — أي
+    # حساب مخصص تحت 1100 (مثل 1101) يدخل، وحساب مخصص تحت 1400
+    # (مثل 1401) يبقى ثابتًا. CURRENT_ASSET_CODES ثابتٌ مقصودًا
+    # (اختبار تصنيف الحسابات يعتمد عليه) فلا يُعدَّل؛ التصنيف هنا
+    # هرمي من نوع الحساب وسلسلة أبيه.
+    from accounting.models import ChartOfAccount as _CoA
+
+    _parents = {
+        a["code"]: a["parent__code"] for a in _CoA.objects.filter(company=company).values("code", "parent__code")
+    }
+    _kinds = {a["code"]: a["kind"] for a in _CoA.objects.filter(company=company).values("code", "kind")}
+
+    def _is_current_asset(code):
+        if _kinds.get(code) != "asset":
+            return False
+        node = code
+        while node:
+            if node in INVESTING_CODES:
+                return False
+            node = _parents.get(node)
+        return True
+
+    current_assets = sum((bal.get(code, ZERO) for code in bal if _is_current_asset(code)), ZERO)
     inventory = bal.get("1200", ZERO)
     current_liabilities = _sum_codes(bal, LIABILITY_CODES)
     # صافي الأصول الثابتة: 1400/1410 + أي حساب مخصص تابع لهما، حتى لا
@@ -1431,8 +1628,51 @@ def _posted_tax_totals(model, company, date_from, date_to, date_field):
     }
 
 
+def _purchase_tax_split(model, company, date_from, date_to, date_field):
+    """ضريبة مشتريات/مرتجعات مرحّلة مقسّمة (بالعملة الأساسية).
+
+    القابلة للاسترداد فقط تدخل ضريبة المدخلات في الإقرار؛ غير
+    القابلة (مثل ضريبة جدول 5%) تكلفة مرسملة على 1200 لا على
+    2100، فلا تظهر في الإقرار. الحساب مرآة قيد الترحيل نفسه:
+    غير القابلة = split_tax_totals(البنود) × سعر الصرف، والقابلة
+    = tax_total المخزّن − غير القابلة — فيطابق الإقرار رصيد 2100
+    بالمليم. بند بلا كود أو بكود قابل للاسترداد → قابلة (قديم).
+    """
+    if model is PurchaseReturn:
+        # مرتجع: لا tax_code على سطوره — الضريبة من سطر الفاتورة الأصلية.
+        prefetch = ["lines__invoice_line__tax_code", "purchase_invoice"]
+    else:
+        prefetch = ["lines__tax_code"]
+    docs = list(
+        model.objects.filter(
+            company=company,
+            status="POSTED",
+            **{f"{date_field}__gte": date_from, f"{date_field}__lte": date_to},
+        ).prefetch_related(*prefetch)
+    )
+    subtotal = Decimal("0")
+    recoverable = Decimal("0")
+    non_recoverable = Decimal("0")
+    for doc in docs:
+        split = _purchase_tax_split_for_doc(doc, model)
+        recoverable += split["recoverable"]
+        non_recoverable += split["non_recoverable"]
+        subtotal += Decimal(doc.subtotal)
+    return {
+        "count": len(docs),
+        "subtotal": subtotal.quantize(CENT),
+        "tax": (recoverable + non_recoverable).quantize(CENT),
+        "recoverable": recoverable.quantize(CENT),
+        "non_recoverable": non_recoverable.quantize(CENT),
+    }
+
+
 def _sales_tax_monthly(company, date_from, date_to):
-    """ضريبة المخرجات/المدخلات شهريًا — المرتجع يُحسب في شهر تاريخه."""
+    """ضريبة المخرجات/المدخلات شهريًا — المرتجع يُحسب في شهر تاريخه.
+
+    ضريبة المدخلات هنا القابلة للاسترداد فقط (مرآة sales_tax)،
+    فتطابق الشهور الإقرار؛ غير القابلة تكلفة لا مدخلات.
+    """
     months = {}
 
     def add(model, date_field, sign, key):
@@ -1458,8 +1698,23 @@ def _sales_tax_monthly(company, date_from, date_to):
 
     add(SalesInvoice, "invoice_date", 1, "output_tax")
     add(SalesReturn, "return_date", -1, "output_tax")
-    add(PurchaseInvoice, "invoice_date", 1, "input_tax")
-    add(PurchaseReturn, "return_date", -1, "input_tax")
+    # المدخلات شهريًا من التقسيم لكل مستند (قابلة فقط).
+    from purchasing.models import PurchaseInvoice as _PI
+    from purchasing.models import PurchaseReturn as _PR
+
+    for model, date_field, sign in ((_PI, "invoice_date", 1), (_PR, "return_date", -1)):
+        # الفاتورة: tax_code على سطورها؛ المرتجع: من سطر الفاتورة الأصلية
+        # (سطور المرتجع بلا tax_code).
+        prefetch = ["lines__tax_code"] if model is _PI else ["lines__invoice_line__tax_code", "purchase_invoice"]
+        for doc in model.objects.filter(
+            company=company,
+            status="POSTED",
+            **{f"{date_field}__gte": date_from, f"{date_field}__lte": date_to},
+        ).prefetch_related(*prefetch):
+            month = getattr(doc, date_field).strftime("%Y-%m")
+            bucket = months.setdefault(month, {"output_tax": Decimal("0"), "input_tax": Decimal("0")})
+            split = _purchase_tax_split_for_doc(doc, model)
+            bucket["input_tax"] += sign * split["recoverable"]
     return [
         {
             "month": month,
@@ -1471,21 +1726,40 @@ def _sales_tax_monthly(company, date_from, date_to):
     ]
 
 
+def _purchase_tax_split_for_doc(doc, model):
+    """تقسيم ضريبة مستند شراء واحد (فاتورة/مرتجع) — بالأساسي."""
+    from purchasing.services import split_tax_totals
+
+    if model is PurchaseReturn and getattr(doc, "purchase_invoice_id", None):
+        rate = Decimal(str(doc.purchase_invoice.exchange_rate))
+    else:
+        rate = Decimal(str(getattr(doc, "exchange_rate", None) or "1"))
+    split = split_tax_totals(list(doc.lines.all()))
+    nonrec = (split["non_recoverable"] * rate).quantize(CENT)
+    return {
+        "recoverable": (Decimal(doc.tax_total) - nonrec).quantize(CENT),
+        "non_recoverable": nonrec,
+    }
+
+
 def sales_tax(company, date_from, date_to) -> dict:
     """ملخص ضريبة المبيعات والمشتريات — من الضريبة المخزنة على الفواتير
     المرحّلة فقط (مسودة/معكوسة تُستبعد؛ المعكوسة أُلغي أثرها بقيد عكسي).
 
     ضريبة المخرجات = ضريبة فواتير المبيعات − ضريبة مرتجعات المبيعات.
-    ضريبة المدخلات = ضريبة فواتير الشراء − ضريبة مرتجعات الموردين.
+    ضريبة المدخلات = ضريبة فواتير الشراء − ضريبة مرتجعات الموردين،
+    والقابلة للاسترداد منها فقط — غير القابلة (مثل ضريبة جدول 5%)
+    تكلفة مرسملة على المخزون (1200) لا على ضريبة المدخلات (2100)،
+    فالإقرار يعرض 140 لا 190 في مثال 140 + 50، ويطابق رصيد 2100.
     الصافي المستحق = المخرجات − المدخلات (سالب = رصيد دائن مرحّل).
     النسب من بنود الفواتير نفسها — لا يوجد معدل ضريبة موحد في النظام.
     """
     sales = _posted_tax_totals(SalesInvoice, company, date_from, date_to, "invoice_date")
     sales_ret = _posted_tax_totals(SalesReturn, company, date_from, date_to, "return_date")
-    purch = _posted_tax_totals(PurchaseInvoice, company, date_from, date_to, "invoice_date")
-    purch_ret = _posted_tax_totals(PurchaseReturn, company, date_from, date_to, "return_date")
+    purch = _purchase_tax_split(PurchaseInvoice, company, date_from, date_to, "invoice_date")
+    purch_ret = _purchase_tax_split(PurchaseReturn, company, date_from, date_to, "return_date")
     output_tax = sales["tax"] - sales_ret["tax"]
-    input_tax = purch["tax"] - purch_ret["tax"]
+    input_tax = purch["recoverable"] - purch_ret["recoverable"]
     net = output_tax - input_tax
     return {
         "company": company.id,
@@ -1494,7 +1768,8 @@ def sales_tax(company, date_from, date_to) -> dict:
         "date_from": str(date_from),
         "date_to": str(date_to),
         "note_ar": "الضريبة من واقع الفواتير المرحّلة فقط؛ نسبتها من بنود "
-        "كل فاتورة (لا يوجد معدل ضريبة موحد في النظام).",
+        "كل فاتورة (لا يوجد معدل ضريبة موحد في النظام). ضريبة المدخلات "
+        "القابلة للاسترداد فقط؛ غير القابلة تكلفة لا تدخل الإقرار.",
         "output": {
             "sales_invoices": sales["count"],
             "sales_subtotal": _money(sales["subtotal"]),
@@ -1507,8 +1782,11 @@ def sales_tax(company, date_from, date_to) -> dict:
             "purchase_invoices": purch["count"],
             "purchase_subtotal": _money(purch["subtotal"]),
             "purchase_tax": _money(purch["tax"]),
+            "purchase_tax_recoverable": _money(purch["recoverable"]),
+            "purchase_tax_non_recoverable": _money(purch["non_recoverable"]),
             "purchase_returns": purch_ret["count"],
-            "purchase_returns_tax": _money(purch_ret["tax"]),
+            "purchase_returns_tax": _money(purch_ret["recoverable"]),
+            "purchase_returns_tax_non_recoverable": _money(purch_ret["non_recoverable"]),
             "net_input_tax": _money(input_tax),
         },
         "net_payable": _money(net),

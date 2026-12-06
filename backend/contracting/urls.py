@@ -11,6 +11,7 @@ from .views import (
     ProgressBillingViewSet,
     ProjectViewSet,
     RetentionReleaseViewSet,
+    SubcontractorCertificateViewSet,
     SubcontractorContractLineViewSet,
     SubcontractorContractViewSet,
     SubcontractorPaymentViewSet,
@@ -27,6 +28,7 @@ router.register(
     "subcontractor-contract-lines", SubcontractorContractLineViewSet, basename="subcontractor-contract-line"
 )
 router.register("subcontractor-payments", SubcontractorPaymentViewSet, basename="subcontractor-payment")
+router.register("subcontractor-certificates", SubcontractorCertificateViewSet, basename="subcontractor-certificate")
 router.register("billings", ProgressBillingViewSet, basename="billing")
 router.register("billing-lines", BillingLineViewSet, basename="billing-line")
 router.register("billing-collections", BillingCollectionViewSet, basename="billing-collection")

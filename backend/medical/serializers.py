@@ -309,6 +309,8 @@ class InsuranceClaimSerializer(serializers.ModelSerializer):
             "submitted_date",
             "decision_date",
             "decision_notes",
+            "resubmission_count",
+            "settlement_date",
             "created_at",
         ]
         read_only_fields = [

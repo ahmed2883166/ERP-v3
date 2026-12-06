@@ -207,10 +207,18 @@ class MedicalBase(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         return resp.data
 
+    def _record_result(self, lab_id, result="طبيعي"):
+        resp = self.client.post(
+            f"/api/medical/lab-orders/{lab_id}/record_result/", {"result_text": result}, format="json"
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        return resp.data
+
     def _full_visit(self, fee="200", lab_price="150"):
-        """زيارة كاملة: فحص + روشتة مصروفة + فاتورة مرحّلة."""
+        """زيارة كاملة: فحص بنتيجة جاهزة + روشتة مصروفة + فاتورة مرحّلة."""
         visit = self._make_visit()
-        self._make_lab(visit["id"], price=lab_price)
+        lab = self._make_lab(visit["id"], price=lab_price)
+        self._record_result(lab["id"])
         product = self._make_product()
         rx = self._make_prescription(visit["id"], product)
         self._dispense(rx["id"])
@@ -508,6 +516,31 @@ class VisitInvoiceTests(MedicalBase):
         self.assertEqual(lines["1120"], (Decimal("385"), Decimal("0")))
         self.assertEqual(lines["4310"], (Decimal("0"), Decimal("550")))
 
+    def test_ordered_lab_without_result_is_not_billed(self):
+        # سياسة الفوترة: المحاسبة عند تنفيذ الفحص لا عند طلبه —
+        # فحص مطلوب بلا نتيجة لا يدخل الفاتورة.
+        visit = self._make_visit()
+        self._make_lab(visit["id"], price="500")
+        product = self._make_product()
+        rx = self._make_prescription(visit["id"], product)
+        self._dispense(rx["id"])
+        invoice = self._make_invoice(visit["id"], fee="200")
+        posted = self._post_invoice(invoice["id"])
+        # كشف 200 + دواء 200 فقط؛ التحليل 500 خارج الفاتورة.
+        self.assertEqual(posted["total_amount"], "400.00")
+        kinds = [l["kind"] for l in posted["lines"]]
+        self.assertEqual(kinds, ["EXAMINATION", "MEDICINE"])
+
+    def test_result_ready_lab_is_billed(self):
+        visit = self._make_visit()
+        lab = self._make_lab(visit["id"], price="500")
+        self._record_result(lab["id"])
+        invoice = self._make_invoice(visit["id"], fee="200")
+        posted = self._post_invoice(invoice["id"])
+        self.assertEqual(posted["total_amount"], "700.00")
+        kinds = [l["kind"] for l in posted["lines"]]
+        self.assertEqual(kinds, ["EXAMINATION", "LAB"])
+
     def test_no_double_billing(self):
         visit = self._make_visit()
         self._make_invoice(visit["id"])
@@ -780,6 +813,100 @@ class InsuranceClaimTests(MedicalBase):
         mine = [c for c in claims if c["invoice"] == posted["id"]]
         self.assertEqual(len(mine), 1)
         self.assertEqual(mine[0]["number"], "CLM-00001")
+
+    def _collect(self, invoice_id, kind, amount):
+        resp = self.client.post(
+            f"/api/medical/visit-invoices/{invoice_id}/collect/",
+            {
+                "branch": self.branch.pk,
+                "treasury_account": self.cash.pk,
+                "kind": kind,
+                "payment_date": self.today,
+                "amount": amount,
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        return resp.data
+
+    def test_settle_after_full_collection(self):
+        _, posted, _ = self._full_visit()
+        claim = self._submit(posted["id"])
+        self.client.post(
+            f"/api/medical/insurance-claims/{claim['id']}/decide/", {"decision": "APPROVED"}, format="json"
+        )
+        # التسوية مرفوضة قبل اكتمال التحصيل.
+        resp = self.client.post(f"/api/medical/insurance-claims/{claim['id']}/settle/", {}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self._collect(posted["id"], "INSURANCE", "385")
+        self._collect(posted["id"], "PATIENT", "165")
+        resp = self.client.post(f"/api/medical/insurance-claims/{claim['id']}/settle/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["status"], "SETTLED")
+        self.assertEqual(resp.data["settlement_date"], self.today)
+
+    def test_reject_resubmit_reapprove_restores_shares(self):
+        # مثال المراجعة: اعتماد 8000 وتحصيله ثم عكس التحصيل يعيد
+        # المستحق 8000 — هنا بنفس الآلية على 385: رفض ثم إعادة
+        # تقديم ثم اعتماد كامل وتحصيل.
+        _, posted, _ = self._full_visit()
+        claim = self._submit(posted["id"])
+        self.client.post(
+            f"/api/medical/insurance-claims/{claim['id']}/decide/",
+            {"decision": "REJECTED", "decision_notes": "خارج التغطية"},
+            format="json",
+        )
+        invoice_now = self.client.get(f"/api/medical/visit-invoices/{posted['id']}/").data
+        self.assertEqual(invoice_now["patient_share"], "550.00")
+        self.assertEqual(invoice_now["insurance_share"], "0.00")
+        resp = self.client.post(f"/api/medical/insurance-claims/{claim['id']}/resubmit/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["status"], "SUBMITTED")
+        self.assertEqual(resp.data["resubmission_count"], 1)
+        # الحصص عادت كما قبل الرفض، وقيد إعادة التصنيف معكوس.
+        invoice_now = self.client.get(f"/api/medical/visit-invoices/{posted['id']}/").data
+        self.assertEqual(invoice_now["patient_share"], "165.00")
+        self.assertEqual(invoice_now["insurance_share"], "385.00")
+        from medical.models import InsuranceClaim
+
+        claim_obj = InsuranceClaim.objects.get(pk=claim["id"])
+        self.assertIsNone(claim_obj.journal_entry)
+        resp = self.client.post(
+            f"/api/medical/insurance-claims/{claim['id']}/decide/", {"decision": "APPROVED"}, format="json"
+        )
+        self.assertEqual(resp.data["status"], "APPROVED")
+        self._collect(posted["id"], "INSURANCE", "385")
+        resp = self.client.post(f"/api/medical/insurance-claims/{claim['id']}/settle/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+
+    def test_dispute_partial_then_resubmit_and_full_approve(self):
+        _, posted, _ = self._full_visit()
+        claim = self._submit(posted["id"])
+        self.client.post(
+            f"/api/medical/insurance-claims/{claim['id']}/decide/",
+            {"decision": "PARTIALLY_APPROVED", "approved_amount": "200"},
+            format="json",
+        )
+        resp = self.client.post(
+            f"/api/medical/insurance-claims/{claim['id']}/dispute/",
+            {"decision_notes": "الاعتراض على المبلغ المعتمَد"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["status"], "DISPUTED")
+        resp = self.client.post(f"/api/medical/insurance-claims/{claim['id']}/resubmit/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["resubmission_count"], 1)
+        # إعادة التقديم عكست قيد إعادة التصنيف الجزئي (185).
+        invoice_now = self.client.get(f"/api/medical/visit-invoices/{posted['id']}/").data
+        self.assertEqual(invoice_now["patient_share"], "165.00")
+        self.assertEqual(invoice_now["insurance_share"], "385.00")
+        resp = self.client.post(
+            f"/api/medical/insurance-claims/{claim['id']}/decide/", {"decision": "APPROVED"}, format="json"
+        )
+        self.assertEqual(resp.data["status"], "APPROVED")
+        self.assertEqual(resp.data["approved_amount"], "385.00")
+        self._collect(posted["id"], "INSURANCE", "385")
 
 
 class PermissionTests(MedicalBase):

@@ -47,11 +47,14 @@ from .services import (
     create_visit_invoice,
     decide_insurance_claim,
     dispense_prescription,
+    dispute_insurance_claim,
     mark_no_show,
     post_visit_invoice,
     record_lab_result,
+    resubmit_insurance_claim,
     reverse_visit_invoice,
     reverse_visit_payment,
+    settle_insurance_claim,
     submit_insurance_claim,
 )
 
@@ -453,6 +456,9 @@ class InsuranceClaimViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "partial_update": ("medical", "edit"),
         "destroy": ("medical", "delete"),
         "decide": ("medical", "approve"),
+        "dispute": ("medical", "approve"),
+        "resubmit": ("medical", "post"),
+        "settle": ("medical", "approve"),
     }
     http_method_names = ["get", "post", "delete", "head", "options"]
 
@@ -476,4 +482,26 @@ class InsuranceClaimViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             notes=request.data.get("decision_notes", ""),
             actor=request.user,
         )
+        return Response(self.get_serializer(claim).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def dispute(self, request, pk=None):
+        claim = dispute_insurance_claim(
+            pk,
+            notes=request.data.get("decision_notes", ""),
+            actor=request.user,
+        )
+        return Response(self.get_serializer(claim).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def resubmit(self, request, pk=None):
+        claim = resubmit_insurance_claim(pk, actor=request.user)
+        return Response(self.get_serializer(claim).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def settle(self, request, pk=None):
+        claim = settle_insurance_claim(pk, actor=request.user)
         return Response(self.get_serializer(claim).data)

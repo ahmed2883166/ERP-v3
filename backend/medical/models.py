@@ -528,6 +528,8 @@ class InsuranceClaim(models.Model):
         APPROVED = "APPROVED", "معتمَدة"
         PARTIALLY_APPROVED = "PARTIALLY_APPROVED", "معتمَدة جزئيًا"
         REJECTED = "REJECTED", "مرفوضة"
+        DISPUTED = "DISPUTED", "معترَض عليها"
+        SETTLED = "SETTLED", "مسوَّاة"
 
     company = models.ForeignKey(
         "core.Company",
@@ -550,6 +552,9 @@ class InsuranceClaim(models.Model):
     submitted_date = models.DateField("تاريخ التقديم", null=True, blank=True)
     decision_date = models.DateField("تاريخ القرار", null=True, blank=True)
     decision_notes = models.TextField("ملاحظات القرار", blank=True)
+    # دورة المتابعة بعد القرار: عدد مرات إعادة التقديم + تاريخ التسوية.
+    resubmission_count = models.PositiveIntegerField("عدد مرات إعادة التقديم", default=0)
+    settlement_date = models.DateField("تاريخ التسوية", null=True, blank=True)
     journal_entry = models.OneToOneField(
         "accounting.JournalEntry",
         on_delete=models.PROTECT,

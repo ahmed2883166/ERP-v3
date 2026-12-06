@@ -295,3 +295,226 @@ class ProjectPnLTests(TestCase):
         self.assertEqual(data["contract_value"], Decimal("100000.00"))
         self.assertEqual(data["billed_pct"], Decimal("50.00"))
         self.assertEqual(data["budget_variance"], Decimal("73360.00"))
+
+
+class AccrualSubcontractorTests(TestCase):
+    """تكلفة مقاول الباطن على أساس الاستحقاق: الأعمال المعتمَدة
+    (شهادات) لا المدفوع نقدًا فقط."""
+
+    def setUp(self):
+        self.company, self.branch, self.user, self.roles = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
+        self.supplier = create_supplier_with_opening(company=self.company, name="مقاول", opening_balance=0)
+        self.cash = TreasuryAccount.objects.create(
+            company=self.company,
+            name="الصندوق",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.company, "1000"),
+            current_balance=Decimal("200000"),
+        )
+        self.today = str(datetime.date.today())
+        project = self.client.post(
+            "/api/contracting/projects/",
+            {"name": "برج استحقاق", "client": self.customer.pk, "budget": "800000", "status": "ACTIVE"},
+            format="json",
+        )
+        self.project_id = project.data["id"]
+        self.client.post(
+            "/api/contracting/contracts/",
+            {
+                "project": self.project_id,
+                "number": "C-1",
+                "title": "عقد",
+                "amount": "1000000",
+                "retention_rate": "10",
+                "status": "ACTIVE",
+            },
+            format="json",
+        )
+        boq = self.client.post(
+            "/api/contracting/boq-items/",
+            {
+                "project": self.project_id,
+                "code": "B1",
+                "description": "خرسانة",
+                "unit": "م3",
+                "quantity": "500",
+                "unit_price": "1000",
+            },
+            format="json",
+        )
+        self.boq_id = boq.data["id"]
+        self.product = Product.objects.create(
+            company=self.company,
+            name="أسمنت",
+            sku="CEM",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
+            cost_method="FIFO",
+        )
+        receive_stock(
+            company=self.company, branch=self.branch, product=self.product, quantity=3000, unit_cost=Decimal("50")
+        )
+
+    def _report(self):
+        resp = self.client.get(f"/api/contracting/projects/{self.project_id}/cost_report/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        return resp.data
+
+    def test_accrual_pnl_uses_approved_works_not_cash_paid(self):
+        # مستخلص معتمَد 500×1000 = 500,000.
+        billing = self.client.post(
+            "/api/contracting/billings/",
+            {
+                "project": self.project_id,
+                "billing_date": self.today,
+                "retention_rate": "10",
+                "lines": [{"boq_item": self.boq_id, "executed_quantity": "500", "unit_price": "1000"}],
+            },
+            format="json",
+        )
+        self.assertEqual(billing.status_code, 201, billing.content)
+        approved = self.client.post(f"/api/contracting/billings/{billing.data['id']}/approve/", {}, format="json")
+        self.assertEqual(approved.status_code, 200, approved.content)
+        # مواد 3000 وحدة × 50 = 150,000.
+        issue = self.client.post(
+            "/api/contracting/material-issues/",
+            {
+                "branch": self.branch.pk,
+                "project": self.project_id,
+                "product": self.product.pk,
+                "quantity": "3000",
+                "issue_date": self.today,
+            },
+            format="json",
+        )
+        self.assertEqual(issue.status_code, 201, issue.content)
+        posted = self.client.post(f"/api/contracting/material-issues/{issue.data['id']}/post/", {}, format="json")
+        self.assertEqual(posted.status_code, 200, posted.content)
+        # مصروف مباشر 50,000.
+        expense = self.client.post(
+            "/api/contracting/direct-expenses/",
+            {
+                "branch": self.branch.pk,
+                "project": self.project_id,
+                "treasury_account": self.cash.pk,
+                "description": "نقل",
+                "amount": "50000",
+                "expense_date": self.today,
+                "confirm_negative_treasury": True,
+            },
+            format="json",
+        )
+        self.assertEqual(expense.status_code, 201, expense.content)
+        # مقاول باطن: عقد ثم شهادة أعمال معتمَدة 200,000.
+        sub = self.client.post(
+            "/api/contracting/subcontractors/",
+            {"name": "مقاول حدادة", "supplier": self.supplier.pk},
+            format="json",
+        )
+        contract = self.client.post(
+            "/api/contracting/subcontractor-contracts/",
+            {
+                "subcontractor": sub.data["id"],
+                "project": self.project_id,
+                "number": "SC-1",
+                "title": "حدادة",
+                "amount": "500000",
+                "retention_rate": "5",
+                "status": "ACTIVE",
+            },
+            format="json",
+        )
+        self.assertEqual(contract.status_code, 201, contract.content)
+        cert = self.client.post(
+            "/api/contracting/subcontractor-certificates/",
+            {
+                "contract": contract.data["id"],
+                "certificate_date": self.today,
+                "amount": "200000",
+            },
+            format="json",
+        )
+        self.assertEqual(cert.status_code, 201, cert.content)
+        approved_cert = self.client.post(
+            f"/api/contracting/subcontractor-certificates/{cert.data['id']}/approve/", {}, format="json"
+        )
+        self.assertEqual(approved_cert.status_code, 200, approved_cert.content)
+        # التكلفة قبل أي دفع: 150,000 + 50,000 + 200,000 = 400,000.
+        data = self._report()
+        self.assertEqual(data["revenue"], Decimal("500000.00"))
+        self.assertEqual(data["subcontractor_cost"], Decimal("200000.00"))
+        self.assertEqual(data["total_cost"], Decimal("400000.00"))
+        self.assertEqual(data["gross_profit"], Decimal("100000.00"))
+        # دفعة 100,000 مرتبطة بالشهادة: تسدّد الذمة فقط، لا تغيّر التكلفة.
+        payment = self.client.post(
+            "/api/contracting/subcontractor-payments/",
+            {
+                "branch": self.branch.pk,
+                "contract": contract.data["id"],
+                "certificate": cert.data["id"],
+                "treasury_account": self.cash.pk,
+                "payment_date": self.today,
+                "amount": "100000",
+                "retention_held": "0",
+                "confirm_negative_treasury": True,
+            },
+            format="json",
+        )
+        self.assertEqual(payment.status_code, 201, payment.content)
+        data = self._report()
+        self.assertEqual(data["subcontractor_cost"], Decimal("200000.00"))
+        self.assertEqual(data["total_cost"], Decimal("400000.00"))
+        self.assertEqual(data["gross_profit"], Decimal("100000.00"))
+        # الأستاذ: 6300 مدين 400,000؛ و2000 دائن بالمتبقي 100,000.
+        from accounting.services import effective_journal_lines
+
+        def gl(code):
+            rows = effective_journal_lines(self.company).filter(account__code=code)
+            return sum((r.debit - r.credit for r in rows), Decimal("0"))
+
+        self.assertEqual(gl("6300"), Decimal("400000"))
+        self.assertEqual(gl("2000"), Decimal("-100000"))
+
+    def test_payment_beyond_certificate_rejected(self):
+        sub = self.client.post(
+            "/api/contracting/subcontractors/",
+            {"name": "مقاول حدادة", "supplier": self.supplier.pk},
+            format="json",
+        )
+        contract = self.client.post(
+            "/api/contracting/subcontractor-contracts/",
+            {
+                "subcontractor": sub.data["id"],
+                "project": self.project_id,
+                "number": "SC-1",
+                "title": "حدادة",
+                "amount": "500000",
+                "retention_rate": "5",
+                "status": "ACTIVE",
+            },
+            format="json",
+        )
+        cert = self.client.post(
+            "/api/contracting/subcontractor-certificates/",
+            {"contract": contract.data["id"], "certificate_date": self.today, "amount": "50000"},
+            format="json",
+        )
+        self.client.post(f"/api/contracting/subcontractor-certificates/{cert.data['id']}/approve/", {}, format="json")
+        payment = self.client.post(
+            "/api/contracting/subcontractor-payments/",
+            {
+                "branch": self.branch.pk,
+                "contract": contract.data["id"],
+                "certificate": cert.data["id"],
+                "treasury_account": self.cash.pk,
+                "payment_date": self.today,
+                "amount": "60000",
+                "retention_held": "0",
+                "confirm_negative_treasury": True,
+            },
+            format="json",
+        )
+        self.assertEqual(payment.status_code, 400, payment.content)

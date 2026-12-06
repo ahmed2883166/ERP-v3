@@ -532,3 +532,122 @@ class VatByCodeTests(TestCase):
         self.assertEqual(rows[0]["name"], "بدون كود ضريبي")
         self.assertEqual(rows[0]["tax"], "140.00")
         self.assertEqual(preview["input_tax"], "140.00")
+
+
+class NonRecoverableTaxTests(TestCase):
+    """ضريبة غير قابلة للاسترداد (ضريبة جدول) تكلفة لا ضريبة مدخلات."""
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.today = datetime.date.today()
+        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد اختبار", opening_balance=0)
+        self.product_a = Product.objects.create(
+            company=self.company,
+            name="صنف أ",
+            sku="A1",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
+            cost_method="FIFO",
+        )
+        self.product_b = Product.objects.create(
+            company=self.company,
+            name="صنف ب",
+            sku="B1",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
+            cost_method="FIFO",
+        )
+        codes = seed_tax_codes(self.company)
+        self.code_14 = next(c for c in codes if c.code == "VAT-14")
+        self.code_schedule = next(c for c in codes if c.code == "VAT-5-SCHEDULE")
+
+    def _journal_lines(self, entry_id):
+        from accounting.models import JournalEntry
+        from accounting.services import effective_journal_lines
+
+        entry = JournalEntry.objects.get(pk=entry_id)
+        out = {}
+        for line in effective_journal_lines(self.company).filter(entry=entry):
+            debit, credit = out.get(line.account.code, (Decimal("0"), Decimal("0")))
+            out[line.account.code] = (debit + line.debit, credit + line.credit)
+        return out
+
+    def test_non_recoverable_tax_capitalized_to_inventory(self):
+        # بضاعة 1000 (10×100) بضريبة 14% قابلة للاسترداد = 140،
+        # وبضاعة 1000 (1×1000) بضريبة جدول 5% غير قابلة = 50.
+        body = {
+            "branch": self.branch.pk,
+            "supplier": self.supplier.pk,
+            "invoice_date": str(self.today),
+            "lines": [
+                {"product": self.product_a.pk, "quantity": "10", "unit_cost": "100", "tax_code": self.code_14.pk},
+                {
+                    "product": self.product_b.pk,
+                    "quantity": "1",
+                    "unit_cost": "1000",
+                    "tax_code": self.code_schedule.pk,
+                },
+            ],
+        }
+        resp = self.client.post("/api/purchasing/invoices/", body, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        resp = self.client.post(f"/api/purchasing/invoices/{resp.data['id']}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["tax_total"], "190.00")
+        lines = self._journal_lines(resp.data["journal_entry"])
+        # 2100 تحمّل 140 فقط (القابلة للاسترداد)؛ والـ50 غير القابلة
+        # رُسملت على المخزون: 1200 = 2000 + 50.
+        self.assertEqual(lines["2100"], (Decimal("140"), Decimal("0")))
+        self.assertEqual(lines["1200"], (Decimal("2050"), Decimal("0")))
+        self.assertEqual(lines["2000"], (Decimal("0"), Decimal("2190")))
+
+    def test_return_reverses_non_recoverable_from_inventory(self):
+        body = {
+            "branch": self.branch.pk,
+            "supplier": self.supplier.pk,
+            "invoice_date": str(self.today),
+            "lines": [
+                {"product": self.product_a.pk, "quantity": "10", "unit_cost": "100", "tax_code": self.code_14.pk},
+                {
+                    "product": self.product_b.pk,
+                    "quantity": "1",
+                    "unit_cost": "1000",
+                    "tax_code": self.code_schedule.pk,
+                },
+            ],
+        }
+        resp = self.client.post("/api/purchasing/invoices/", body, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        invoice_id = resp.data["id"]
+        resp = self.client.post(f"/api/purchasing/invoices/{invoice_id}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        invoice_line_b = resp.data["lines"][1]
+        ret = self.client.post(
+            "/api/purchasing/returns/",
+            {
+                "branch": self.branch.pk,
+                "supplier": self.supplier.pk,
+                "purchase_invoice": invoice_id,
+                "return_date": str(self.today),
+                "lines": [
+                    {
+                        "product": self.product_b.pk,
+                        "quantity": "1",
+                        "unit_cost": "1000",
+                        "tax_rate": "5",
+                        "invoice_line": invoice_line_b["id"],
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(ret.status_code, 201, ret.content)
+        resp = self.client.post(f"/api/purchasing/returns/{ret.data['id']}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        lines = self._journal_lines(resp.data["journal_entry"])
+        # المرتجع يعكس الـ50 غير القابلة من 1200 لا من 2100،
+        # و2100 لا تظهر أصلًا في قيد هذا المرتجع.
+        self.assertEqual(lines["1200"], (Decimal("0"), Decimal("1050")))
+        self.assertNotIn("2100", lines)

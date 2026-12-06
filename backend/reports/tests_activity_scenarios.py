@@ -1011,12 +1011,14 @@ class MedicalScenarioTests(ActivityScenarioBase):
             },
             status=201,
         )
-        self.post_ok(
+        lab = self.post_ok(
             ctx,
             "/api/medical/lab-orders/",
             {"visit": visit["id"], "kind": "LAB", "test_name": "تحليل", "price": "150"},
             status=201,
         )
+        # سياسة الفوترة: لا يُفوتر إلا التحليل المنفَّذ (RESULT_READY).
+        self.post_ok(ctx, f"/api/medical/lab-orders/{lab['id']}/record_result/", {"result_text": "طبيعي"})
         prescription = self.post_ok(
             ctx,
             "/api/medical/prescriptions/",

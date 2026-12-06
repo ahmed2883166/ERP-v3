@@ -55,6 +55,34 @@ def compute_totals(lines) -> dict:
     }
 
 
+def split_tax_totals(lines) -> dict:
+    """تقسيم ضريبة بنود الشراء إلى قابلة للاسترداد وغير قابلة للاسترداد.
+
+    البنود بعملة الفاتورة؛ الناتج بنفس العملة. بند بلا كود ضريبي أو
+    بكود قابل للاسترداد → قابلة للاسترداد (السلوك القديم). بند بكود
+    غير قابل للاسترداد (مثال: ضريبة جدول 5%) → ضريبته تكلفة لا
+    تدخل ضريبة المدخلات القابلة للخصم (2100)، بل تُرسمل على
+    المخزون (1200) عند ترحيل الفاتورة وتُعكَس منه عند المرتجع.
+    لبنود المرتجع يُؤخذ الكود من بند الفاتورة الأصلية.
+    """
+    recoverable = Decimal("0")
+    non_recoverable = Decimal("0")
+    for line in lines:
+        net = (line.quantity * line.unit_cost).quantize(CENT)
+        tax = (net * line.tax_rate / Decimal("100")).quantize(CENT)
+        code = getattr(line, "tax_code", None)
+        if code is None:
+            code = getattr(getattr(line, "invoice_line", None), "tax_code", None)
+        if code is not None and not code.is_recoverable:
+            non_recoverable += tax
+        else:
+            recoverable += tax
+    return {
+        "recoverable": recoverable.quantize(CENT),
+        "non_recoverable": non_recoverable.quantize(CENT),
+    }
+
+
 def refresh_order_receipt_status(order: PurchaseOrder) -> None:
     lines = list(order.lines.all())
     if not lines:
@@ -202,7 +230,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoic
         invoice.save(update_fields=["journal_entry", "status", "total", "subtotal", "total_fc", "subtotal_fc"])
         mark_asset_acquired_by_invoice(asset, entry)
         return invoice
-    lines = list(invoice.lines.select_related("product").all())
+    lines = list(invoice.lines.select_related("product", "tax_code").all())
     if not lines:
         raise ValueError("فاتورة الشراء بلا بنود.")
     # إذن استلام مرتبط: البضاعة في المخزون أصلًا — الفاتورة تُقفل
@@ -359,13 +387,29 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoic
         entry_lines = [
             {"account": get_account(invoice.company, "1200"), "debit": inventory_value, "credit": Decimal("0")},
         ]
+    # الضريبة غير القابلة للاسترداد تكلفة لا ضريبة مدخلات: تُرسمل
+    # على المخزون (1200)، ولا تدخل 2100 إلا القابلة للاسترداد.
+    tax_split_fc = split_tax_totals(lines)
+    rate = Decimal(str(invoice.exchange_rate)) if invoice.exchange_rate else Decimal("1")
+    nonrec_base = (tax_split_fc["non_recoverable"] * rate).quantize(CENT)
+    rec_base = (totals["tax_total"] - nonrec_base).quantize(CENT)
     if totals["tax_total"] > 0:
         entry_lines.append(
             {
                 "account": get_account(invoice.company, "2100"),
-                "debit": totals["tax_total"],
+                "debit": rec_base,
                 "credit": Decimal("0"),
-                "debit_fc": invoice.tax_total_fc,
+                "debit_fc": tax_split_fc["recoverable"],
+                "credit_fc": Decimal("0"),
+            }
+        )
+    if nonrec_base > 0:
+        entry_lines.append(
+            {
+                "account": get_account(invoice.company, "1200"),
+                "debit": nonrec_base,
+                "credit": Decimal("0"),
+                "debit_fc": tax_split_fc["non_recoverable"],
                 "credit_fc": Decimal("0"),
             }
         )
@@ -607,7 +651,9 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     if pr.status != PurchaseReturn.Status.DRAFT:
         raise ValueError("المرتجع ليس في حالة مسودة.")
     lines = list(
-        pr.lines.select_related("product", "invoice_line", "invoice_line__goods_receipt_line__goods_receipt").all()
+        pr.lines.select_related(
+            "product", "invoice_line", "invoice_line__tax_code", "invoice_line__goods_receipt_line__goods_receipt"
+        ).all()
     )
     if not lines:
         raise ValueError("المرتجع بلا بنود.")
@@ -740,12 +786,26 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             }
         )
     entry_lines.append({"account": get_account(pr.company, "1200"), "debit": Decimal("0"), "credit": removed_total})
-    if totals["tax_total"] > 0:
+    # الضريبة المرتجعة تُقسَّم مثل الفاتورة: القابلة للاسترداد تُعكَس
+    # من 2100، وغير القابلة للاسترداد (كانت مرسملة على 1200) تُعكَس
+    # من 1200 — لا من 2100.
+    return_tax_split = split_tax_totals(lines)
+    return_nonrec_base = (return_tax_split["non_recoverable"] * rate).quantize(CENT)
+    return_rec_base = (totals["tax_total"] - return_nonrec_base).quantize(CENT)
+    if return_rec_base > 0:
         entry_lines.append(
             {
                 "account": get_account(pr.company, "2100"),
                 "debit": Decimal("0"),
-                "credit": totals["tax_total"],
+                "credit": return_rec_base,
+            }
+        )
+    if return_nonrec_base > 0:
+        entry_lines.append(
+            {
+                "account": get_account(pr.company, "1200"),
+                "debit": Decimal("0"),
+                "credit": return_nonrec_base,
             }
         )
     if is_fc:
@@ -863,8 +923,8 @@ def _invoice_carrying_remaining(company, supplier):
     """المتبقي بالقيمة الدفترية لكل فاتورة شراء مرحّلة لمورّد.
 
     فاتورة أجنبية أُعيد تقييمها: المستحق الأصلي + الفرق التراكمي
-    بنسبة المتبقي الأصلي — فالفرق المحقق عند السداد لا يبقى في
-    المتبقي. {invoice_id: (owed_carrying, remaining_carrying)}.
+    مطروحًا منه نصيب التسويات السابقة من الفرق — فالفرق المحقق عند
+    السداد لا يبقى في المتبقي. {invoice_id: (owed_carrying, remaining_carrying)}.
     """
     from currency.services import _cumulative_invoice_difference
     from django.db.models import F, Sum
@@ -920,11 +980,20 @@ def _invoice_carrying_remaining(company, supplier):
         cumulative = Decimal("0")
         if inv.currency_id and inv.currency_id != company.currency_id:
             cumulative = _cumulative_invoice_difference("PURCHASE", inv.pk)
-        adjustment = (
-            (cumulative * remaining_orig / owed_orig).quantize(CENT)
-            if owed_orig > 0 and cumulative != 0
-            else Decimal("0")
-        )
+        settled_portion = Decimal("0")
+        if inv.currency_id and inv.currency_id != company.currency_id:
+            from currency.services import _settled_revaluation_portion
+
+            settled_portion = _settled_revaluation_portion("PURCHASE", inv.pk)
+        # القيمة الدفترية للمتبقي = الأصلي المتبقي + الفرق التراكمي
+        # مطروحًا منه نصيب التسويات السابقة من الفرق. الجزء المسدَّد
+        # من تجمع بلا تخصيص (FIFO) لا يُعرف نصيبه بدقة فيُوزَّع الفرق
+        # المتبقي بنسبة المتبقي الأصلي إلى غير المسدد من التخصيصات.
+        unsettled_base = owed_orig - stored.get(inv.pk, Decimal("0"))
+        if owed_orig > 0 and cumulative - settled_portion != 0 and unsettled_base > 0:
+            adjustment = ((cumulative - settled_portion) * remaining_orig / unsettled_base).quantize(CENT)
+        else:
+            adjustment = Decimal("0")
         result[inv.pk] = (
             (owed_orig + cumulative).quantize(CENT),
             (remaining_orig + adjustment).quantize(CENT),
@@ -1296,6 +1365,7 @@ def create_supplier_payment(
             amount=alloc_amount,
             amount_fc=fx["fc_settled"] if fx else None,
             settled_base=fx["settled_original_base"] if fx else None,
+            carrying_settled=fx["carrying_settled"] if fx else None,
         )
     log_action(
         user=user,

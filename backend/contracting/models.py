@@ -267,6 +267,64 @@ class SubcontractorContractLine(models.Model):
         return f"{self.description} — {self.total}"
 
 
+class SubcontractorCertificate(models.Model):
+    """شهادة أعمال معتمَدة لمقاول باطن — أساس الاستحقاق لتكلفة المشروع.
+
+    قبل هذه الشهادة كانت تكلفة مقاول الباطن تُعترف بها عند الدفع
+    فقط، فيظهر ربح المشروع مضخَّمًا ما دامت الأعمال المعتمَدة لم
+    تُدفع بعد. الاعتماد يرحّل قيد استحقاق (مدين 6300 / دائن 2000)،
+    والدفعة المرتبطة بالشهادة تسدّد الذمة (مدين 2000 / دائن الخزينة)
+    فلا ازدواج في التكلفة.
+    """
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        APPROVED = "APPROVED", "معتمَدة"
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="subcontractor_certificates",
+    )
+    contract = models.ForeignKey(
+        SubcontractorContract,
+        on_delete=models.CASCADE,
+        verbose_name="العقد",
+        related_name="certificates",
+    )
+    number = models.CharField("رقم الشهادة", max_length=64)
+    certificate_date = models.DateField("تاريخ الشهادة")
+    amount = models.DecimalField("قيمة الأعمال المعتمَدة", **MONEY)
+    notes = models.TextField("ملاحظات", blank=True)
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
+    journal_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="قيد الاستحقاق",
+        related_name="subcontractor_certificates",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "شهادة أعمال مقاول باطن"
+        verbose_name_plural = "شهادات أعمال مقاولي الباطن"
+        unique_together = [("company", "number")]
+        ordering = ["-id"]
+
+    def __str__(self):
+        return f"{self.number} — {self.amount}"
+
+
 class SubcontractorPayment(models.Model):
     """دفعة لمقاول باطن عبر الخزينة — تكلفة مشروع (6300) تُعترف بها عند الدفع."""
 
@@ -305,6 +363,14 @@ class SubcontractorPayment(models.Model):
         blank=True,
         verbose_name="حركة الخزينة",
         related_name="subcontractor_payments",
+    )
+    certificate = models.ForeignKey(
+        SubcontractorCertificate,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="شهادة الأعمال المرتبطة",
+        related_name="payments",
     )
     reversal_transaction = models.ForeignKey(
         "treasury.TreasuryTransaction",

@@ -24,6 +24,7 @@ from .models import (
     MaterialIssue,
     ProgressBilling,
     RetentionRelease,
+    SubcontractorCertificate,
     SubcontractorContract,
     SubcontractorPayment,
 )
@@ -69,17 +70,100 @@ def _money(value) -> Decimal:
 # ---------------------------------------------------------------------------
 
 
-def subcontractor_outstanding(company, contract: SubcontractorContract) -> Decimal:
-    """المستحق لعقد مقاول باطن = قيمة العقد − المعتمَد في المدفوعات المرحّلة."""
+def approved_certificates_total(contract: SubcontractorContract) -> Decimal:
+    """إجمالي شهادات الأعمال المعتمَدة على عقد (أساس الاستحقاق)."""
+    total = SubcontractorCertificate.objects.filter(
+        contract=contract,
+        status=SubcontractorCertificate.Status.APPROVED,
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    return _money(total)
+
+
+def _unlinked_payments_total(contract: SubcontractorContract) -> Decimal:
+    """مدفوعات مرحّلة بلا شهادة — تكلفتها تُعترف بها عند الدفع."""
     paid = SubcontractorPayment.objects.filter(
         contract=contract,
         status=SubcontractorPayment.Status.POSTED,
-    ).aggregate(
-        cash=Sum("amount"),
-        held=Sum("retention_held"),
-    )
-    certified = (paid["cash"] or Decimal("0")) + (paid["held"] or Decimal("0"))
+        certificate__isnull=True,
+    ).aggregate(cash=Sum("amount"), held=Sum("retention_held"))
+    return _money((paid["cash"] or Decimal("0")) + (paid["held"] or Decimal("0")))
+
+
+def certificate_paid_total(certificate: SubcontractorCertificate) -> Decimal:
+    """المسدَّد من شهادة (نقدي + محجوز) من دفعات مرحّلة مرتبطة بها."""
+    paid = SubcontractorPayment.objects.filter(
+        certificate=certificate,
+        status=SubcontractorPayment.Status.POSTED,
+    ).aggregate(cash=Sum("amount"), held=Sum("retention_held"))
+    return _money((paid["cash"] or Decimal("0")) + (paid["held"] or Decimal("0")))
+
+
+def subcontractor_outstanding(company, contract: SubcontractorContract) -> Decimal:
+    """المستحق لعقد مقاول باطن = قيمة العقد − المعتمَد (شهادات معتمَدة
+    + مدفوعات بلا شهادة). الدفعات المرتبطة بشهادة جزء من الشهادة
+    نفسها فلا تُحسب مرتين."""
+    certified = approved_certificates_total(contract) + _unlinked_payments_total(contract)
     return _money(contract.amount - certified)
+
+
+@transaction.atomic
+def create_subcontractor_certificate(
+    *, company, contract, certificate_date, amount, notes="", user=None
+) -> SubcontractorCertificate:
+    """إنشاء مسودة شهادة أعمال — الاعتماد هو ما يرحّل قيد الاستحقاق."""
+    amount = _money(amount)
+    if contract.status != SubcontractorContract.Status.ACTIVE:
+        raise ValueError("لا يمكن إصدار شهادة على عقد مقاول باطن غير ساري.")
+    if amount <= 0:
+        raise ValueError("قيمة الشهادة يجب أن تكون أكبر من صفر.")
+    certificate = SubcontractorCertificate.objects.create(
+        company=company,
+        contract=contract,
+        number=_next_number(company, "subcontractor_certificate_counter", "SCT"),
+        certificate_date=certificate_date,
+        amount=amount,
+        notes=notes,
+        created_by=user,
+    )
+    return certificate
+
+
+@transaction.atomic
+def approve_subcontractor_certificate(certificate_id, actor=None) -> SubcontractorCertificate:
+    """اعتماد شهادة أعمال: قيد استحقاق مدين 6300 / دائن 2000.
+
+    التكلفة تُعترف بها هنا (أساس الاستحقاق) لا عند الدفع؛ والدفعة
+    المرتبطة بالشهادة بعد ذلك تسدّد الذمة فقط.
+    """
+    certificate = (
+        SubcontractorCertificate.objects.select_for_update()
+        .select_related("company", "contract")
+        .get(pk=certificate_id)
+    )
+    if certificate.status != SubcontractorCertificate.Status.DRAFT:
+        raise ValueError("الشهادة ليست مسودة.")
+    if certificate.amount > subcontractor_outstanding(certificate.company, certificate.contract):
+        raise ValueError(
+            f"قيمة الشهادة ({certificate.amount}) تتجاوز المستحق للعقد "
+            f"({subcontractor_outstanding(certificate.company, certificate.contract)})."
+        )
+    accounts = _accounts(certificate.company)
+    entry = post_journal(
+        company=certificate.company,
+        entry_date=certificate.certificate_date,
+        description=f"استحقاق أعمال مقاول باطن — شهادة {certificate.number} عقد {certificate.contract.number}",
+        lines=[
+            {"account": accounts["project_cost"], "debit": certificate.amount, "credit": Decimal("0")},
+            {"account": accounts["payable"], "debit": Decimal("0"), "credit": certificate.amount},
+        ],
+        source_type="subcontractor_certificate",
+        source_id=certificate.pk,
+        created_by=actor,
+    )
+    certificate.journal_entry = entry
+    certificate.status = SubcontractorCertificate.Status.APPROVED
+    certificate.save(update_fields=("journal_entry", "status"))
+    return certificate
 
 
 @transaction.atomic
@@ -94,12 +178,15 @@ def create_subcontractor_payment(
     retention_held=Decimal("0"),
     notes="",
     user=None,
+    certificate=None,
 ) -> SubcontractorPayment:
     """دفعة لمقاول باطن عبر الخزينة — مرفوضة عند تجاوز المستحق أو عدم كفاية
-    الرصيد. القيد: مدين تكاليف المشاريع (6300) بالمعتمَد / دائن الخزينة
-    بالنقدي + دائن محجوز ضمان مقاولي الباطن (2300) بالمحجوز. لا يُستخدم
-    حساب الموردين (2000) هنا لأن الاعتماد لا ينشئ ذمة دائنة سابقة — التكلفة
-    تُعترف بها عند الدفع."""
+    الرصيد. بلا شهادة: القيد مدين تكاليف المشاريع (6300) بالمعتمَد /
+    دائن الخزينة بالنقدي + دائن محجوز ضمان مقاولي الباطن (2300)
+    بالمحجوز؛ لأن الاعتماد لا ينشئ ذمة دائنة سابقة — التكلفة تُعترف
+    بها عند الدفع. مع شهادة معتمَدة: التكلفة معترف بها أصلًا بقيد
+    الاستحقاق، فالدفعة تسدّد الذمة (مدين 2000) والمحجوز يُنقل من
+    الذمة إلى محجوز الضمان (مدين 2000 / دائن 2300) — بلا ازدواج."""
     amount = _money(amount)
     retention_held = _money(retention_held)
     if contract.status != SubcontractorContract.Status.ACTIVE:
@@ -109,16 +196,29 @@ def create_subcontractor_payment(
     if retention_held < 0:
         raise ValueError("المحجوز لا يمكن أن يكون سالبًا.")
     certified = amount + retention_held
-    outstanding = subcontractor_outstanding(company, contract)
-    if certified > outstanding:
-        raise ValueError(f"المبلغ المعتمَد ({certified}) يتجاوز المستحق للعقد ({outstanding}).")
+    if certificate is not None:
+        if certificate.contract_id != contract.pk:
+            raise ValueError("الشهادة لا تنتمي إلى هذا العقد.")
+        if certificate.status != SubcontractorCertificate.Status.APPROVED:
+            raise ValueError("لا يمكن الدفع على شهادة غير معتمَدة.")
+        remaining = _money(certificate.amount - certificate_paid_total(certificate))
+        if certified > remaining:
+            raise ValueError(f"المبلغ المعتمَد ({certified}) يتجاوز المتبقي من الشهادة ({remaining}).")
+        counterpart = get_or_create_account(company, "2000")
+        retention_debit = get_or_create_account(company, "2000")
+    else:
+        outstanding = subcontractor_outstanding(company, contract)
+        if certified > outstanding:
+            raise ValueError(f"المبلغ المعتمَد ({certified}) يتجاوز المستحق للعقد ({outstanding}).")
+        counterpart = get_or_create_account(company, "6300")
+        retention_debit = get_or_create_account(company, "6300")
     txn = post_treasury_transaction(
         company=company,
         treasury_account=treasury_account,
         kind="PAYMENT",
         amount=amount,
         transaction_date=payment_date,
-        counterpart_account=get_or_create_account(company, "6300"),
+        counterpart_account=counterpart,
         description=f"دفعة لمقاول الباطن {contract.subcontractor.name} — عقد {contract.number}",
         created_by=user,
     )
@@ -129,7 +229,7 @@ def create_subcontractor_payment(
             entry_date=payment_date,
             description=f"محجوز ضمان من دفعة مقاول الباطن — عقد {contract.number}",
             lines=[
-                {"account": accounts["project_cost"], "debit": retention_held, "credit": Decimal("0")},
+                {"account": retention_debit, "debit": retention_held, "credit": Decimal("0")},
                 {"account": accounts["retention_payable"], "debit": Decimal("0"), "credit": retention_held},
             ],
             source_type="subcontractor_payment_retention",
@@ -141,6 +241,7 @@ def create_subcontractor_payment(
         contract=contract,
         treasury_account=treasury_account,
         treasury_transaction=txn,
+        certificate=certificate,
         number=_next_number(company, "subcontractor_payment_counter", "SCP"),
         payment_date=payment_date,
         amount=amount,
@@ -169,25 +270,34 @@ def reverse_subcontractor_payment(payment_id, actor=None) -> SubcontractorPaymen
     txn = payment.treasury_transaction
     if txn is None or txn.journal_entry.status != "POSTED":
         raise ValueError("الدفعة مرتبطة بقيد غير مرحّل؛ راجع المستندات.")
+    # دفعة مرتبطة بشهادة سدّدت ذمة (2000)؛ دفعة بلا شهادة اعترفت
+    # بتكلفة (6300) — العكس يعكس الطرف نفسه.
+    counterpart_code = "2000" if payment.certificate_id else "6300"
     counter = post_treasury_transaction(
         company=payment.company,
         treasury_account=payment.treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=payment.amount,
-        transaction_date=timezone.now().date(),
-        description=f"عكس دفعة مقاول باطن {payment.number}",
-        counterpart_account=get_or_create_account(payment.company, "6300"),
+        # تاريخ العكس الافتراضي = تاريخ الدفعة الأصلية (سياسة المشروع:
+        # العكس بتاريخ القيد الأصلي) — لا تاريخ اليوم.
+        transaction_date=payment.payment_date,
+        description=f"عكس دفعة مقاول باطن {payment.number} بتاريخ {payment.payment_date}",
+        counterpart_account=get_or_create_account(payment.company, counterpart_code),
         created_by=actor,
     )
     if payment.retention_held > 0:
         accounts = _accounts(payment.company)
         post_journal(
             company=payment.company,
-            entry_date=timezone.now().date(),
-            description=f"عكس محجوز ضمان دفعة مقاول الباطن {payment.number}",
+            entry_date=payment.payment_date,
+            description=f"عكس محجوز ضمان دفعة مقاول الباطن {payment.number} بتاريخ {payment.payment_date}",
             lines=[
                 {"account": accounts["retention_payable"], "debit": payment.retention_held, "credit": Decimal("0")},
-                {"account": accounts["project_cost"], "debit": Decimal("0"), "credit": payment.retention_held},
+                {
+                    "account": get_or_create_account(payment.company, counterpart_code),
+                    "debit": Decimal("0"),
+                    "credit": payment.retention_held,
+                },
             ],
             source_type="subcontractor_payment_retention_reversal",
             created_by=actor,
@@ -699,11 +809,19 @@ def project_cost_report(project) -> dict:
         project=project,
         status=DirectExpense.Status.POSTED,
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
-    sub_payments = SubcontractorPayment.objects.filter(
+    # أساس الاستحقاق: تكلفة مقاول الباطن = الأعمال المعتمَدة
+    # (شهادات) + مدفوعات بلا شهادة (تُعترف بها عند الدفع). الدفعات
+    # المرتبطة بشهادة جزء من الشهادة فلا تُحسب مرتين.
+    certified = SubcontractorCertificate.objects.filter(
+        contract__project=project,
+        status=SubcontractorCertificate.Status.APPROVED,
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    unlinked = SubcontractorPayment.objects.filter(
         contract__project=project,
         status=SubcontractorPayment.Status.POSTED,
+        certificate__isnull=True,
     ).aggregate(cash=Sum("amount"), held=Sum("retention_held"))
-    subcontractor = (sub_payments["cash"] or Decimal("0")) + (sub_payments["held"] or Decimal("0"))
+    subcontractor = _money(certified) + _money((unlinked["cash"] or Decimal("0")) + (unlinked["held"] or Decimal("0")))
     total_cost = _money(materials + direct + subcontractor)
     gross_profit = _money(revenue - total_cost)
     margin = _money(gross_profit * Decimal("100") / revenue if revenue > 0 else Decimal("0"))
@@ -727,6 +845,7 @@ def project_cost_report(project) -> dict:
         "materials_cost": _money(materials),
         "direct_expenses": _money(direct),
         "subcontractor_cost": _money(subcontractor),
+        "subcontractor_certified": _money(certified),
         "total_cost": total_cost,
         "gross_profit": gross_profit,
         "margin_pct": margin,

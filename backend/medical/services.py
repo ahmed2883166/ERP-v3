@@ -390,9 +390,10 @@ def create_visit_invoice(*, company, branch, visit, invoice_date, examination_fe
         description="رسوم الكشف",
         amount=examination_fee,
     )
-    for order in visit.lab_orders.filter(status__in=(LabOrder.Status.ORDERED, LabOrder.Status.RESULT_READY)).order_by(
-        "id"
-    ):
+    # سياسة الفوترة: المحاسبة عند تنفيذ الفحص لا عند طلبه — تُفوتر
+    # الفحوصات ذات النتيجة الجاهزة فقط؛ المطلوب ولم تظهر نتيجته بعد
+    # لا يدخل الفاتورة حتى تُسجَّل نتيجته.
+    for order in visit.lab_orders.filter(status=LabOrder.Status.RESULT_READY).order_by("id"):
         VisitInvoiceLine.objects.create(
             invoice=invoice,
             kind=(VisitInvoiceLine.Kind.LAB if order.kind == LabOrder.Kind.LAB else VisitInvoiceLine.Kind.RADIOLOGY),
@@ -731,4 +732,85 @@ def decide_insurance_claim(claim_id, decision, approved_amount=None, notes="", a
             "journal_entry",
         )
     )
+    return claim
+
+
+# ---------------------------------------------------------------------------
+# دورة متابعة المطالبة بعد القرار: اعتراض / إعادة تقديم / تسوية
+# ---------------------------------------------------------------------------
+
+
+@transaction.atomic
+def dispute_insurance_claim(claim_id, notes="", actor=None) -> InsuranceClaim:
+    """الاعتراض على قرار المطالبة (اعتماد جزئي/رفض/تعديل قرار التأمين)
+    — ينقلها إلى حالة مستقلة DISPUTED بدل بقائها على القرار القديم."""
+    claim = InsuranceClaim.objects.select_for_update().get(pk=claim_id)
+    if claim.status not in (
+        InsuranceClaim.Status.APPROVED,
+        InsuranceClaim.Status.PARTIALLY_APPROVED,
+        InsuranceClaim.Status.REJECTED,
+    ):
+        raise ValueError("لا يمكن الاعتراض على مطالبة في هذه الحالة.")
+    claim.status = InsuranceClaim.Status.DISPUTED
+    if notes:
+        claim.decision_notes = notes
+    claim.save(update_fields=("status", "decision_notes"))
+    return claim
+
+
+@transaction.atomic
+def resubmit_insurance_claim(claim_id, actor=None) -> InsuranceClaim:
+    """إعادة تقديم مطالبة مرفوضة أو معترَض عليها — تعود SUBMITTED
+    ليُبت فيها من جديد. المطالبة كان جزءها المرفوض قد أُعيد تصنيفه
+    على المريض بقيد (رفض كامل أو اعتماد جزئي)؛ إعادة التقديم تعكس
+    ذلك القيد وتعيد الحصص (مريض/تأمين) إلى ما كانت عليه قبل القرار،
+    فالقرار الجديد يبدأ من المبلغ المطالَب به كاملًا بلا ازدواج."""
+    claim = InsuranceClaim.objects.select_for_update().select_related("company", "invoice").get(pk=claim_id)
+    if claim.status not in (InsuranceClaim.Status.REJECTED, InsuranceClaim.Status.DISPUTED):
+        raise ValueError("لا يمكن إعادة تقديم مطالبة ليست مرفوضة أو معترَضًا عليها.")
+    if claim.journal_entry_id:
+        entry = claim.journal_entry
+        if entry.status == "POSTED":
+            rejected = _money(claim.claimed_amount - (claim.approved_amount or Decimal("0")))
+            reverse_journal(entry, created_by=actor)
+            invoice = claim.invoice
+            invoice.patient_share = _money(invoice.patient_share - rejected)
+            invoice.insurance_share = _money(invoice.insurance_share + rejected)
+            invoice.save(update_fields=("patient_share", "insurance_share"))
+        claim.journal_entry = None
+    claim.approved_amount = None
+    claim.decision_date = None
+    claim.decision_notes = ""
+    claim.status = InsuranceClaim.Status.SUBMITTED
+    claim.submitted_date = timezone.now().date()
+    claim.resubmission_count = (claim.resubmission_count or 0) + 1
+    claim.save(
+        update_fields=(
+            "approved_amount",
+            "decision_date",
+            "decision_notes",
+            "status",
+            "submitted_date",
+            "resubmission_count",
+            "journal_entry",
+        )
+    )
+    return claim
+
+
+@transaction.atomic
+def settle_insurance_claim(claim_id, actor=None) -> InsuranceClaim:
+    """تسوية مطالبة معتمَدة بعد اكتمال تحصيل المستحق التأميني —
+    حالة مستقلة SETTLED تغلق دورة المتابعة."""
+    claim = InsuranceClaim.objects.select_for_update().select_related("invoice").get(pk=claim_id)
+    if claim.status not in (
+        InsuranceClaim.Status.APPROVED,
+        InsuranceClaim.Status.PARTIALLY_APPROVED,
+    ):
+        raise ValueError("لا يمكن تسوية مطالبة غير معتمَدة.")
+    if insurance_outstanding(claim.invoice) != Decimal("0"):
+        raise ValueError("لا يمكن تسوية المطالبة قبل تحصيل المستحق التأميني كاملًا.")
+    claim.status = InsuranceClaim.Status.SETTLED
+    claim.settlement_date = timezone.now().date()
+    claim.save(update_fields=("status", "settlement_date"))
     return claim

@@ -663,6 +663,10 @@ class PaymentAllocation(models.Model):
     # بالأساسي الذي أُقفل (amount هو النقد المدفوع بالأساسي).
     amount_fc = models.DecimalField("المبلغ الأجنبي المسدد", null=True, blank=True, **MONEY)
     settled_base = models.DecimalField("المسدد من المستحق الأصلي", null=True, blank=True, **MONEY)
+    # القيمة الدفترية للجزء المسدد (بعد إعادة التقييم)؛ الفرق عن
+    # settled_base هو نصيب التخصيص من فروق إعادة التقييم، ويُطرح من
+    # الفرق التراكمي عند حساب القيمة الدفترية للمتبقي.
+    carrying_settled = models.DecimalField("القيمة الدفترية المسددة", null=True, blank=True, **MONEY)
 
     class Meta:
         verbose_name = "تخصيص دفعة مورّد"

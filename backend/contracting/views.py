@@ -24,6 +24,7 @@ from .models import (
     Project,
     RetentionRelease,
     Subcontractor,
+    SubcontractorCertificate,
     SubcontractorContract,
     SubcontractorContractLine,
     SubcontractorPayment,
@@ -38,6 +39,7 @@ from .serializers import (
     ProgressBillingSerializer,
     ProjectSerializer,
     RetentionReleaseSerializer,
+    SubcontractorCertificateSerializer,
     SubcontractorContractLineSerializer,
     SubcontractorContractSerializer,
     SubcontractorPaymentSerializer,
@@ -46,8 +48,10 @@ from .serializers import (
 from .services import (
     _next_number,
     approve_billing,
+    approve_subcontractor_certificate,
     collect_billing,
     create_direct_expense,
+    create_subcontractor_certificate,
     create_subcontractor_payment,
     post_material_issue,
     project_cost_report,
@@ -196,6 +200,7 @@ class SubcontractorPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             retention_held=serializer.validated_data.get("retention_held", 0),
             notes=serializer.validated_data.get("notes", ""),
             user=self.request.user,
+            certificate=serializer.validated_data.get("certificate"),
         )
         serializer.instance = payment
 
@@ -207,6 +212,51 @@ class SubcontractorPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def reverse(self, request, pk=None):
         payment = reverse_subcontractor_payment(pk, actor=request.user)
         return Response(self.get_serializer(payment).data)
+
+
+class SubcontractorCertificateViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = SubcontractorCertificate.objects.select_related("contract").all()
+    serializer_class = SubcontractorCertificateSerializer
+    permission_map = {
+        "list": C_READ,
+        "retrieve": C_READ,
+        "create": ("contracting", "post"),
+        "update": ("contracting", "edit"),
+        "partial_update": ("contracting", "edit"),
+        "destroy": ("contracting", "delete"),
+        "approve": ("contracting", "post"),
+    }
+    http_method_names = ["get", "post", "delete", "head", "options"]
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            self.perform_create(serializer)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        headers = self.get_success_headers(serializer.data)
+        return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+
+    def perform_create(self, serializer):
+        certificate = create_subcontractor_certificate(
+            company=self.get_company(),
+            contract=serializer.validated_data["contract"],
+            certificate_date=serializer.validated_data["certificate_date"],
+            amount=serializer.validated_data["amount"],
+            notes=serializer.validated_data.get("notes", ""),
+            user=self.request.user,
+        )
+        serializer.instance = certificate
+
+    def perform_destroy(self, instance):
+        raise DRFValidationError("لا يمكن حذف شهادة أعمال مسجلة — الشهادة المعتمَدة لها قيد استحقاق.")
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def approve(self, request, pk=None):
+        certificate = approve_subcontractor_certificate(pk, actor=request.user)
+        return Response(self.get_serializer(certificate).data)
 
 
 class ProgressBillingViewSet(CompanyScopedMixin, viewsets.ModelViewSet):

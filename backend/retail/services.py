@@ -1741,6 +1741,7 @@ def create_customer_receipt(
             amount=alloc_amount,
             amount_fc=fx["fc_settled"] if fx else None,
             settled_base=fx["settled_original_base"] if fx else None,
+            carrying_settled=fx["carrying_settled"] if fx else None,
         )
     return receipt
 

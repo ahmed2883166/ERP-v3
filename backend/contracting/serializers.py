@@ -11,6 +11,7 @@ from .models import (
     Project,
     RetentionRelease,
     Subcontractor,
+    SubcontractorCertificate,
     SubcontractorContract,
     SubcontractorContractLine,
     SubcontractorPayment,
@@ -182,6 +183,7 @@ class SubcontractorPaymentSerializer(serializers.ModelSerializer):
             "contract",
             "contract_number",
             "subcontractor_name",
+            "certificate",
             "treasury_account",
             "treasury_transaction",
             "reversal_transaction",
@@ -200,6 +202,26 @@ class SubcontractorPaymentSerializer(serializers.ModelSerializer):
             "number",
             "status",
         ]
+
+
+class SubcontractorCertificateSerializer(serializers.ModelSerializer):
+    contract_number = serializers.CharField(source="contract.number", read_only=True)
+
+    class Meta:
+        model = SubcontractorCertificate
+        fields = [
+            "id",
+            "company",
+            "contract",
+            "contract_number",
+            "number",
+            "certificate_date",
+            "amount",
+            "notes",
+            "status",
+            "journal_entry",
+        ]
+        read_only_fields = ["company", "number", "status", "journal_entry"]
 
 
 class BillingLineSerializer(serializers.ModelSerializer):

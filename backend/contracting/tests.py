@@ -405,6 +405,32 @@ class SubcontractorFlowTests(TestCase):
         self.assertEqual(by_code.get("6300", Decimal("0")), Decimal("0"))
         self.assertEqual(by_code.get("2300", Decimal("0")), Decimal("0"))
 
+    def test_reverse_payment_uses_original_payment_date(self):
+        # تاريخ العكس الافتراضي = تاريخ الدفعة الأصلية لا تاريخ اليوم.
+        past = str(datetime.date.today() - datetime.timedelta(days=10))
+        resp = self.client.post(
+            "/api/contracting/subcontractor-payments/",
+            {
+                "branch": self.branch.pk,
+                "contract": self.contract_id,
+                "treasury_account": self.cash.pk,
+                "payment_date": past,
+                "amount": "20000",
+                "retention_held": "2000",
+                "confirm_negative_treasury": True,
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        rev = self.client.post(f"/api/contracting/subcontractor-payments/{resp.data['id']}/reverse/", {}, format="json")
+        self.assertEqual(rev.status_code, 200, rev.content)
+        from treasury.models import TreasuryTransaction
+
+        counter = TreasuryTransaction.objects.get(pk=rev.data["reversal_transaction"])
+        self.assertEqual(str(counter.transaction_date), past)
+        entry = counter.journal_entry
+        self.assertEqual(str(entry.entry_date), past)
+
     def test_delete_payment_refused(self):
         resp = self._pay("10000")
         deleted = self.client.delete(f"/api/contracting/subcontractor-payments/{resp.data['id']}/")

@@ -307,6 +307,31 @@ def _cumulative_invoice_difference(kind, invoice_id):
     return _to_cents(sum((r.difference for r in rows), Decimal("0")))
 
 
+def _settled_revaluation_portion(kind, invoice_id):
+    """جزء فروق إعادة التقييم الذي خرج مع تحصيلات/دفعات سابقة على الفاتورة.
+
+    كل تخصيص مخزَّن يحفظ القيمة الدفترية المسددة (carrying_settled)
+    وجزء المستحق الأصلي المسدد (settled_base)؛ الفرق بينهما هو نصيب
+    التخصيص من فروق إعادة التقييم. يُطرح من الفرق التراكمي عند حساب
+    القيمة الدفترية للمتبقي — وإلا عُدَّ الفرق المسدَّد مرتين: مرة في
+    التحصيل ومرة في إعادة التقييم التالية (أو في التحصيل التالي).
+    الصفوف القديمة بلا carrying_settled تُستبعد (سلوك ما قبل الإصلاح).
+    """
+    if kind == "SALES":
+        from retail.models import ReceiptAllocation
+
+        rows = ReceiptAllocation.objects.filter(invoice_id=invoice_id)
+    else:
+        from purchasing.models import PaymentAllocation
+
+        rows = PaymentAllocation.objects.filter(invoice_id=invoice_id)
+    total = Decimal("0")
+    for row in rows:
+        if row.carrying_settled is not None and row.settled_base is not None:
+            total += row.carrying_settled - row.settled_base
+    return _to_cents(total)
+
+
 def invoice_revaluation_preview(company: Company, currency: Currency, as_of_date):
     """معاينة إعادة تقييم كل فاتورة مفتوحة بعملة أجنبية — بلا ترحيل."""
     if currency.pk == company.currency_id:
@@ -385,7 +410,9 @@ def invoice_revaluation_preview(company: Company, currency: Currency, as_of_date
             if remaining_fc <= 0:
                 continue
             cumulative = _cumulative_invoice_difference(kind, inv.pk)
-            carrying = _to_cents(remaining_base + cumulative)
+            # القيمة الدفترية للمتبقي = الأصلي المتبقي + الفرق التراكمي
+            # مطروحًا منه نصيب التسويات السابقة من الفرق.
+            carrying = _to_cents(remaining_base + cumulative - _settled_revaluation_portion(kind, inv.pk))
             target = _to_cents(remaining_fc * rate)
             diff = _to_cents(target - carrying)
             partner = getattr(inv, partner_attr, None)
@@ -606,7 +633,7 @@ def settled_invoice_fx(
         )
     fc_settled = min(fc_settled, remaining_fc)
     cumulative = _cumulative_invoice_difference(kind, invoice.pk)
-    carrying_before = _to_cents(remaining_base_original + cumulative)
+    carrying_before = _to_cents(remaining_base_original + cumulative - _settled_revaluation_portion(kind, invoice.pk))
     if fc_settled == remaining_fc:
         carrying_settled = carrying_before
         settled_original_base = remaining_base_original

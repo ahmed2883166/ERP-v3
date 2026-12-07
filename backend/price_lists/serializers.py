@@ -2,10 +2,12 @@ from decimal import Decimal
 
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from .models import PriceList, PriceListLine
 
 
-class PriceListLineSerializer(serializers.ModelSerializer):
+class PriceListLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
 
     class Meta:
@@ -21,7 +23,7 @@ class PriceListLineSerializer(serializers.ModelSerializer):
         ]
 
 
-class PriceListSerializer(serializers.ModelSerializer):
+class PriceListSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     lines = PriceListLineSerializer(many=True, required=False)
 
     class Meta:
@@ -40,7 +42,7 @@ class PriceListSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ["company", "created_at"]
 
-    def _company(self, attrs):
+    def _company_from_attrs(self, attrs):
         company = attrs.get("company")
         if company is not None:
             return company
@@ -57,7 +59,7 @@ class PriceListSerializer(serializers.ModelSerializer):
         attrs = super().validate(attrs)
         lines = attrs.get("lines") or []
         if lines:
-            company = self._company(attrs)
+            company = self._company_from_attrs(attrs)
             if company is not None:
                 for line in lines:
                     if line["product"].company_id != company.pk:

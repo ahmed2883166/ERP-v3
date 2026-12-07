@@ -113,7 +113,7 @@ def create_cheque(
     ).exists():
         raise ValueError("رقم الشيك مكرر لنفس النوع في هذه الشركة.")
     if related_invoice_id is not None:
-        _validate_invoice_link(kind, related_invoice_id)
+        _validate_invoice_link(kind, related_invoice_id, company=company)
     cheque = Cheque.objects.create(
         company=company,
         kind=kind,
@@ -146,17 +146,17 @@ def create_cheque(
     return cheque
 
 
-def _validate_invoice_link(kind, invoice_id):
+def _validate_invoice_link(kind, invoice_id, *, company):
     """الفاتورة المرتبطة موجودة وفي الشركة نفسها (استيراد كسول حتى لا
     يرتبط موديول النواة بموديولات النشاط عند التحميل)."""
     if kind == Cheque.Kind.RECEIVED:
         from retail.models import SalesInvoice
 
-        exists = SalesInvoice.objects.filter(pk=invoice_id).exists()
+        exists = SalesInvoice.objects.filter(pk=invoice_id, company=company).exists()
     else:
         from purchasing.models import PurchaseInvoice
 
-        exists = PurchaseInvoice.objects.filter(pk=invoice_id).exists()
+        exists = PurchaseInvoice.objects.filter(pk=invoice_id, company=company).exists()
     if not exists:
         raise ValueError("الفاتورة المرتبطة غير موجودة.")
 
@@ -298,6 +298,10 @@ def bounce_cheque(cheque, *, user=None):
       الرصيد الحالي لحساب البنك يدويًا. الشيك + سجل التدقيق يحفظان
       الأثر — الارتداد لا يشطب دينًا بصمت.
     """
+    # قفل صف الشيك وإعادة قراءته قبل فحص الحالة (نمط clear_cheque):
+    # ارتداد متزامن مع تحصيل/ارتداد آخر يتسلسل ويرى الحالة الجديدة.
+    Cheque.objects.select_for_update().get(pk=cheque.pk)
+    cheque.refresh_from_db()
     if cheque.status in (Cheque.Status.PENDING, Cheque.Status.DUE):
         cheque.status = Cheque.Status.BOUNCED
         cheque.bounced_at = timezone.now()
@@ -370,6 +374,9 @@ def bounce_cheque(cheque, *, user=None):
 @transaction.atomic
 def cancel_cheque(cheque, *, user=None):
     """إلغاء شيك بانتظار الاستحقاق أو مستحق — بلا أي قيد."""
+    # قفل صف الشيك وإعادة قراءته قبل فحص الحالة (نمط clear_cheque).
+    Cheque.objects.select_for_update().get(pk=cheque.pk)
+    cheque.refresh_from_db()
     if cheque.status not in (Cheque.Status.PENDING, Cheque.Status.DUE):
         raise ValueError(f"لا يمكن إلغاء شيك حالته {cheque.get_status_display()}.")
     cheque.status = Cheque.Status.CANCELLED

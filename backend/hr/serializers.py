@@ -6,6 +6,8 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from django.db.models import Q
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from .models import (
     AttendanceRecord,
     Department,
@@ -46,7 +48,7 @@ from .models import (
 )
 
 
-class ValidatedModelSerializer(serializers.ModelSerializer):
+class ValidatedModelSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     """ModelSerializer يستدعي full_clean() قبل الحفظ — تحقق النموذج
     (بما فيه القيود الفريدة) يصل للعميل كـ 400."""
 
@@ -186,7 +188,7 @@ class EmployeeContractSerializer(ValidatedModelSerializer):
         read_only_fields = ["created_at"]
 
 
-class EmployeeSalaryHistorySerializer(serializers.ModelSerializer):
+class EmployeeSalaryHistorySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = EmployeeSalaryHistory
         fields = [
@@ -349,7 +351,7 @@ class LeaveRequestSerializer(ValidatedModelSerializer):
         return attrs
 
 
-class LoanInstallmentSerializer(serializers.ModelSerializer):
+class LoanInstallmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = LoanInstallment
         fields = [
@@ -404,7 +406,7 @@ class EmployeeLoanSerializer(ValidatedModelSerializer):
         return super().create(validated_data)
 
 
-class TaxTableSerializer(serializers.ModelSerializer):
+class TaxTableSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = TaxTable
         fields = ["id", "code", "country", "name_ar", "law_reference"]
@@ -565,7 +567,7 @@ class PayrollRuleSetSerializer(ValidatedModelSerializer):
         return attrs
 
 
-class PayrollResultLineSerializer(serializers.ModelSerializer):
+class PayrollResultLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = PayrollResultLine
         fields = [
@@ -580,7 +582,7 @@ class PayrollResultLineSerializer(serializers.ModelSerializer):
         ]
 
 
-class PayrollResultSerializer(serializers.ModelSerializer):
+class PayrollResultSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True)
     employee_code = serializers.CharField(source="employee.code", read_only=True)
     lines = PayrollResultLineSerializer(many=True, read_only=True)
@@ -604,7 +606,7 @@ class PayrollResultSerializer(serializers.ModelSerializer):
         ]
 
 
-class PayrollPostingSerializer(serializers.ModelSerializer):
+class PayrollPostingSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     branch_name = serializers.CharField(source="branch.name", read_only=True)
 
     class Meta:
@@ -746,14 +748,14 @@ class PayrollLiabilitySettlementSerializer(ValidatedModelSerializer):
         ]
 
 
-class LeavePolicySerializer(serializers.ModelSerializer):
+class LeavePolicySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = LeavePolicy
         fields = ["id", "company", "annual_days", "sick_days", "emergency_days"]
         read_only_fields = ["company"]
 
 
-class EmployeeBonusSerializer(serializers.ModelSerializer):
+class EmployeeBonusSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = EmployeeBonus
         # الشركة عبر الموظف — لا حقل company في النموذج.
@@ -768,7 +770,7 @@ class EmployeeBonusSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class EmployeeDisciplinarySerializer(serializers.ModelSerializer):
+class EmployeeDisciplinarySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = EmployeeDisciplinary
         # الشركة عبر الموظف — لا حقل company في النموذج.
@@ -907,7 +909,7 @@ class RecruitmentOfferSerializer(ValidatedModelSerializer):
         read_only_fields = ["status", "employee", "created_at", "decided_at"]
 
 
-class SalaryIncreaseLineSerializer(serializers.ModelSerializer):
+class SalaryIncreaseLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True)
     employee_code = serializers.CharField(source="employee.code", read_only=True)
 
@@ -1075,7 +1077,15 @@ class BonusRunSerializer(ValidatedModelSerializer):
             "lines",
             "created_at",
         ]
-        read_only_fields = ["company", "status", "payroll_cycle", "created_by", "approved_by", "approved_at", "created_at"]
+        read_only_fields = [
+            "company",
+            "status",
+            "payroll_cycle",
+            "created_by",
+            "approved_by",
+            "approved_at",
+            "created_at",
+        ]
 
     def get_total_amount(self, obj):
         return str(sum((line.amount for line in obj.lines.all()), Decimal("0")))

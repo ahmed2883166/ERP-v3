@@ -11,7 +11,7 @@ from rest_framework.views import APIView
 from core.cache_utils import TRIAL_BALANCE_TTL, trial_balance_cache_key
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.models import Company
-from core.permissions import CompanyScopedMixin, branch_from_request, company_from_request
+from core.permissions import BranchScopedMixin, CompanyScopedMixin, branch_from_request, company_from_request
 
 from .models import ChartOfAccount, JournalEntry
 from .opening import opening_entry_status, post_opening_entry
@@ -38,7 +38,7 @@ class ChartOfAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     }
 
 
-class JournalEntryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class JournalEntryViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = JournalEntry.objects.select_related("company").prefetch_related("lines__account")
     serializer_class = JournalEntrySerializer
     filter_backends = [SearchFilter]
@@ -55,7 +55,7 @@ class JournalEntryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         qs = super().get_queryset()
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "entry_date")
-        return qs
+        return self.apply_branch_filter(qs)
 
     def create(self, request, *args, **kwargs):
         """قيد يدوي — يمر عبر post_journal (متوازن + فترة مفتوحة)."""

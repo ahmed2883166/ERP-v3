@@ -2,6 +2,8 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from core.permissions import default_branch_for_create
 
 from .models import ServiceBillingCycle, ServiceContract, ServiceOrder, ServiceWorkOrderMaterial
@@ -36,7 +38,7 @@ def _normalize_checklist(value):
     return normalized
 
 
-class ServiceContractSerializer(serializers.ModelSerializer):
+class ServiceContractSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
@@ -113,7 +115,7 @@ class ServiceContractSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class ServiceWorkOrderMaterialSerializer(serializers.ModelSerializer):
+class ServiceWorkOrderMaterialSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
     product_sku = serializers.CharField(source="product.sku", read_only=True)
     warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
@@ -193,7 +195,7 @@ class ServiceWorkOrderMaterialSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class ServiceOrderSerializer(serializers.ModelSerializer):
+class ServiceOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     contract_title = serializers.CharField(source="contract.title", read_only=True)
@@ -325,8 +327,11 @@ class ServiceOrderSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({"customer": "عميل أمر الشغل يجب أن يطابق عميل العقد."})
             if branch is not None and contract.branch_id and branch.pk != contract.branch_id:
                 raise serializers.ValidationError({"branch": "فرع أمر الشغل يجب أن يطابق فرع العقد."})
-            if self.instance is None and contract.status == ServiceContract.Status.CANCELLED:
-                raise serializers.ValidationError({"contract": "لا يمكن إنشاء أمر شغل على عقد ملغي."})
+            contract_changed = self.instance is not None and contract.pk != self.instance.contract_id
+            if (self.instance is None or contract_changed) and contract.status != ServiceContract.Status.ACTIVE:
+                raise serializers.ValidationError(
+                    {"contract": "لا يمكن إنشاء أمر شغل إلا على عقد نشط — فعّل العقد أولًا."}
+                )
         if technician is not None and branch is not None and technician.branch_id not in (None, branch.pk):
             raise serializers.ValidationError({"technician": "الفني يجب أن يتبع نفس فرع أمر الشغل."})
         if self.instance is not None and self.instance.status in (
@@ -355,7 +360,7 @@ class ServiceOrderSerializer(serializers.ModelSerializer):
         return order
 
 
-class ServiceBillingCycleSerializer(serializers.ModelSerializer):
+class ServiceBillingCycleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     contract_title = serializers.CharField(source="contract.title", read_only=True)
     customer_name = serializers.CharField(source="contract.customer.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)

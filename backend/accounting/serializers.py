@@ -1,16 +1,37 @@
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from .models import ChartOfAccount, JournalEntry, JournalLine
 
 
-class ChartOfAccountSerializer(serializers.ModelSerializer):
+class ChartOfAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    def _company(self):
+        if self.instance is not None:
+            return self.instance.company
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if user is not None and getattr(user, "is_superuser", False):
+            cid = request.query_params.get("company") or request.data.get("company")
+            if cid:
+                from core.models import Company
+
+                return Company.objects.filter(pk=cid).first()
+        return getattr(user, "company", None)
+
+    def validate_parent(self, value):
+        company = self._company()
+        if value is not None and company is not None and value.company_id != company.pk:
+            raise serializers.ValidationError("الحساب الأب من شركة أخرى.")
+        return value
+
     class Meta:
         model = ChartOfAccount
         fields = ["id", "company", "code", "name_ar", "name_en", "kind", "parent", "is_active"]
         read_only_fields = ["company"]
 
 
-class JournalLineSerializer(serializers.ModelSerializer):
+class JournalLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     account_code = serializers.CharField(source="account.code", read_only=True)
     account_name = serializers.CharField(source="account.name_ar", read_only=True)
     cost_center_code = serializers.CharField(source="cost_center.code", read_only=True)
@@ -34,7 +55,7 @@ class JournalLineSerializer(serializers.ModelSerializer):
         ]
 
 
-class JournalEntrySerializer(serializers.ModelSerializer):
+class JournalEntrySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     lines = JournalLineSerializer(many=True, read_only=True)
     total_debit = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     total_credit = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)

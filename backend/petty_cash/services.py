@@ -306,7 +306,15 @@ def settle_fund(
 
 @transaction.atomic
 def reverse_settlement(settlement_id, *, actor=None) -> PettyCashSettlement:
-    """عكس تسوية صندوق: حركة خزينة مقابلة (قبض) تعيد المبلغ للخزينة."""
+    """عكس تسوية صندوق: حركة خزينة مقابلة (قبض) تعيد المبلغ للخزينة.
+
+    يُرفض العكس إن كان رصيد الصندوق الحالي أقل من مبلغ إعادة التعبئة
+    (صُرف جزء منها بعد التسوية) حتى لا يصير رصيد الصندوق سالبًا.
+    يُقفل صف الصندوق قبل فحص الرصيد ويبقى مقفلًا حتى نهاية العكس،
+    فيتسلسل مع الصرف والتسوية والجرد على الصندوق نفسه.
+    """
+    fund_id = PettyCashSettlement.objects.values_list("fund_id", flat=True).get(pk=settlement_id)
+    locked_fund = PettyCashFund.objects.select_for_update().get(pk=fund_id)
     settlement = (
         PettyCashSettlement.objects.select_for_update(of=("self",))
         .select_related("fund", "company", "transaction", "transaction__journal_entry")
@@ -317,6 +325,12 @@ def reverse_settlement(settlement_id, *, actor=None) -> PettyCashSettlement:
     txn = settlement.transaction
     if txn is None or txn.journal_entry is None or txn.journal_entry.status != JournalEntry.Status.POSTED:
         raise ValidationError("التسوية بلا حركة خزينة مرحّلة؛ راجع المستندات.")
+    balance = locked_fund.current_balance
+    if balance < settlement.replenishment_amount:
+        raise ValidationError(
+            f"رصيد الصندوق ({balance}) أقل من مبلغ إعادة التعبئة ({settlement.replenishment_amount}) "
+            "— لا يمكن عكسها حتى يعود الرصيد كافيًا."
+        )
     reversal_txn = post_treasury_transaction(
         company=settlement.company,
         treasury_account=txn.treasury_account,

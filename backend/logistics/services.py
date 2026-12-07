@@ -462,6 +462,17 @@ def insurance_balance(owner, company=None) -> Decimal:
     return money(withheld - released - claimed)
 
 
+def _lock_owner(owner_id):
+    """قفل موحّد على صف صاحب العربية لكل عملية تخصم من رصيد تأمينه.
+
+    الصرف واعتماد المطالبة وعكس التسوية تتسلسل على هذا القفل، فالثاني
+    يقرأ الرصيد بعد التزام الأول ولا يتجاوز مجموع الخصم المتاح.
+    """
+    from partners.models import Supplier
+
+    return Supplier.objects.select_for_update().get(pk=owner_id)
+
+
 def _claim_destination_account(company, claim):
     return get_or_create_account(company, "2120" if claim.destination == OwnerClaim.Destination.SHIPPER else "4200")
 
@@ -479,6 +490,7 @@ def approve_claim(claim_id, *, actor=None):
     if claim.amount <= 0 or not claim.reason.strip():
         raise ValueError("المطالبة تحتاج مبلغًا موجبًا وسببًا موثقًا.")
     if claim.deduction_source == OwnerClaim.Source.INSURANCE:
+        claim.owner = _lock_owner(claim.owner_id)
         balance = insurance_balance(claim.owner, claim.company)
         if claim.amount > balance:
             raise ValueError(f"رصيد التأمين/الادخار ({balance}) لا يكفي لهذه المطالبة ({claim.amount}).")
@@ -826,6 +838,7 @@ def reverse_owner_settlement(settlement_id, *, actor=None):
     if settlement.status != OwnerSettlement.Status.POSTED:
         raise ValueError("التسوية ليست مرحّلة.")
     if settlement.withholding_total > 0:
+        settlement.owner = _lock_owner(settlement.owner_id)
         remaining_insurance = money(
             insurance_balance(settlement.owner, settlement.company) - settlement.withholding_total
         )
@@ -880,11 +893,9 @@ def release_insurance(*, company, branch, owner, amount, release_date, treasury_
     amount = money(amount)
     if amount <= 0:
         raise ValueError("مبلغ صرف التأمين/الادخار يجب أن يكون أكبر من صفر.")
-    # RISK-013: قفل صف صاحب العربية — صرفان متزامنان يتسلسلان
-    # والثاني يرى الرصيد بعد الأول فيُرفض ما يتجاوز المتبقي.
-    from partners.models import Supplier as _Supplier
-
-    owner = _Supplier.objects.select_for_update().get(pk=owner.pk)
+    # RISK-013: نفس قفل صاحب العربية الموحّد — العمليات المتزامنة
+    # تتسلسل والثانية ترى الرصيد بعد الأولى فيُرفض ما يتجاوز المتبقي.
+    owner = _lock_owner(owner.pk)
     balance = insurance_balance(owner, company)
     if amount > balance:
         raise ValueError(f"رصيد التأمين/الادخار ({balance}) لا يكفي للصرف ({amount}).")
@@ -922,6 +933,7 @@ def reverse_insurance_release(release_id, *, actor=None):
     )
     if release.status != InsuranceRelease.Status.POSTED:
         raise ValueError("صرف التأمين/الادخار ليس مرحّلًا.")
+    _lock_owner(release.owner_id)
     if release.treasury_transaction_id and release.treasury_transaction.journal_entry_id:
         # reverse_journal يردّ رصيد الخزينة في المعاملة نفسها.
         reverse_journal(release.treasury_transaction.journal_entry, created_by=actor, entry_date=release.release_date)

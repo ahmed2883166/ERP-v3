@@ -86,6 +86,8 @@ def complete_contract(contract_id, actor=None) -> ServiceContract:
         raise ValueError("لا يمكن إكمال عقد ليس نشطًا.")
     if contract.orders.filter(status__in=OPEN_ORDER_STATUSES).exists():
         raise ValueError("العقد له أوامر شغل مفتوحة — أنهِها أو ألغِها أولًا.")
+    if contract.billing_mode == ServiceContract.BillingMode.MONTHLY and contract.end_date is None:
+        raise ValueError("عقد الاشتراك الشهري يحتاج تاريخ انتهاء قبل الإكمال حتى لا تُولَّد فواتير بعده.")
     contract.status = ServiceContract.Status.COMPLETED
     contract.save(update_fields=["status", "updated_at"])
     _log(actor, contract.company, "complete", "service_contract", contract, contract.title)
@@ -508,6 +510,8 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
         raise ValueError("العقد ليس اشتراكًا شهريًا.")
     if contract.status not in (ServiceContract.Status.ACTIVE, ServiceContract.Status.COMPLETED):
         raise ValueError("لا يمكن فوترة عقد ليس نشطًا أو مكتملًا.")
+    if contract.status == ServiceContract.Status.COMPLETED and contract.end_date is None:
+        raise ValueError("عقد مكتمل بلا تاريخ انتهاء — لا تُولَّد له فواتير اشتراك.")
     if contract.customer_id is None or contract.branch_id is None or contract.start_date is None:
         raise ValueError("العقد يحتاج عميلًا وفرعًا وتاريخ بدء قبل الفوترة.")
     period_day = period_day or datetime.date.today()
@@ -648,12 +652,17 @@ def generate_due_invoices(*, company=None, as_of=None, actor=None) -> dict:
     as_of = as_of or datetime.date.today()
     if isinstance(as_of, str):
         as_of = datetime.date.fromisoformat(as_of)
-    qs = ServiceContract.objects.filter(
-        billing_mode=ServiceContract.BillingMode.MONTHLY,
-        status__in=(ServiceContract.Status.ACTIVE, ServiceContract.Status.COMPLETED),
-        start_date__isnull=False,
-        start_date__lte=as_of,
-    ).order_by("id")
+    qs = (
+        ServiceContract.objects.filter(
+            billing_mode=ServiceContract.BillingMode.MONTHLY,
+            start_date__isnull=False,
+            start_date__lte=as_of,
+        )
+        .filter(
+            Q(status=ServiceContract.Status.ACTIVE) | Q(status=ServiceContract.Status.COMPLETED, end_date__isnull=False)
+        )
+        .order_by("id")
+    )
     if company is not None:
         qs = qs.filter(company=company)
     created, existing, errors = [], 0, []

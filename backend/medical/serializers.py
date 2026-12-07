@@ -1,5 +1,7 @@
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from core.permissions import company_from_request
 
 from .models import (
@@ -17,7 +19,7 @@ from .models import (
 from .services import check_doctor_free
 
 
-class PatientSerializer(serializers.ModelSerializer):
+class PatientSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = Patient
         fields = [
@@ -50,7 +52,7 @@ class PatientSerializer(serializers.ModelSerializer):
         return value
 
 
-class AppointmentSerializer(serializers.ModelSerializer):
+class AppointmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     patient_name = serializers.CharField(source="patient.name", read_only=True)
     doctor_name = serializers.CharField(source="doctor.full_name_ar", read_only=True)
 
@@ -93,7 +95,7 @@ class AppointmentSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class VisitSerializer(serializers.ModelSerializer):
+class VisitSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     patient_name = serializers.CharField(source="patient.name", read_only=True)
     doctor_name = serializers.CharField(source="doctor.full_name_ar", read_only=True)
     has_invoice = serializers.SerializerMethodField()
@@ -128,7 +130,7 @@ class VisitSerializer(serializers.ModelSerializer):
         return hasattr(obj, "invoice")
 
 
-class PrescriptionLineSerializer(serializers.ModelSerializer):
+class PrescriptionLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
 
     class Meta:
@@ -154,8 +156,15 @@ class PrescriptionLineSerializer(serializers.ModelSerializer):
         }
         read_only_fields = ["unit_cost", "total_cost", "dispensed"]
 
+    def validate(self, attrs):
+        product = attrs.get("product", getattr(self.instance, "product", None))
+        external = attrs.get("external", getattr(self.instance, "external", False))
+        if product is not None and external:
+            raise serializers.ValidationError("الدواء الخارجي لا يرتبط بمنتج من المخزون — ألغِ «خارجي» أو احذف المنتج.")
+        return attrs
 
-class PrescriptionSerializer(serializers.ModelSerializer):
+
+class PrescriptionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     lines = PrescriptionLineSerializer(many=True, required=False)
     visit_number = serializers.CharField(source="visit.number", read_only=True)
 
@@ -186,7 +195,7 @@ class PrescriptionSerializer(serializers.ModelSerializer):
         return prescription
 
 
-class LabOrderSerializer(serializers.ModelSerializer):
+class LabOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     visit_number = serializers.CharField(source="visit.number", read_only=True)
 
     class Meta:
@@ -212,7 +221,7 @@ class LabOrderSerializer(serializers.ModelSerializer):
         return value
 
 
-class VisitInvoiceLineSerializer(serializers.ModelSerializer):
+class VisitInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = VisitInvoiceLine
         fields = [
@@ -227,7 +236,7 @@ class VisitInvoiceLineSerializer(serializers.ModelSerializer):
         read_only_fields = ["invoice"]
 
 
-class VisitInvoiceSerializer(serializers.ModelSerializer):
+class VisitInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     lines = VisitInvoiceLineSerializer(many=True, read_only=True)
     patient_name = serializers.CharField(source="visit.patient.name", read_only=True)
     visit_number = serializers.CharField(source="visit.number", read_only=True)
@@ -267,7 +276,7 @@ class VisitInvoiceSerializer(serializers.ModelSerializer):
         ]
 
 
-class VisitPaymentSerializer(serializers.ModelSerializer):
+class VisitPaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     invoice_number = serializers.CharField(source="invoice.number", read_only=True)
 
     class Meta:
@@ -310,7 +319,7 @@ class VisitPaymentSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class InsuranceClaimSerializer(serializers.ModelSerializer):
+class InsuranceClaimSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     invoice_number = serializers.CharField(source="invoice.number", read_only=True)
     patient_name = serializers.CharField(source="invoice.visit.patient.name", read_only=True)
 

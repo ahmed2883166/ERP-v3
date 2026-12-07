@@ -33,6 +33,36 @@ class LoanDisbursementDateTests(HrTestBase):
         loan.refresh_from_db()
         self.assertEqual(loan.issue_date, datetime.date(2027, 1, 1))
 
+    def test_installments_start_from_disbursement_date_not_issue_date(self):
+        # إصدار 1 يناير وصرف فعلي 15 مارس: أول قسط 15 مارس لا 1 يناير،
+        # فلا تظهر أقساط مستحقة قبل استلام الموظف السلفة.
+        emp = self._employee()
+        self._fund("100000")
+        loan = EmployeeLoan.objects.create(
+            employee=emp,
+            company=self.company,
+            reference="L-INST-DATE",
+            issue_date=datetime.date(2027, 1, 1),
+            principal=Decimal("3000"),
+            installment_count=3,
+            installment_amount=Decimal("1000"),
+            outstanding_balance=Decimal("3000"),
+        )
+        _txn, created = disburse_loan(
+            loan,
+            self.cash,
+            actor=self.user,
+            disbursement_date=datetime.date(2027, 3, 15),
+        )
+        self.assertEqual(
+            [row.due_date for row in created],
+            [
+                datetime.date(2027, 3, 15),
+                datetime.date(2027, 4, 15),
+                datetime.date(2027, 5, 15),
+            ],
+        )
+
 
 class ApprovedLeaveEditTests(HrTestBase):
     def _leave(self, status=LeaveRequest.Status.APPROVED):

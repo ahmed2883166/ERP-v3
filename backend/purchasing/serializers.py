@@ -4,6 +4,8 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from core.permissions import default_branch_for_create
 from core.services import next_number
 
@@ -49,7 +51,7 @@ def _check_purchase_policy(company, branch, supplier):
         raise serializers.ValidationError(str(exc)) from exc
 
 
-class PurchaseOrderLineSerializer(serializers.ModelSerializer):
+class PurchaseOrderLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
 
     class Meta:
@@ -69,7 +71,7 @@ class PurchaseOrderLineSerializer(serializers.ModelSerializer):
         extra_kwargs = {"unit_cost": {"required": False}}
 
 
-class PurchaseOrderSerializer(serializers.ModelSerializer):
+class PurchaseOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     lines = PurchaseOrderLineSerializer(many=True)
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
@@ -156,7 +158,7 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
         return instance
 
 
-class PurchaseInvoiceLineSerializer(serializers.ModelSerializer):
+class PurchaseInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
     tax_code_name = serializers.CharField(source="tax_code.name", read_only=True)
     quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.0001"))
@@ -199,7 +201,7 @@ class PurchaseInvoiceLineSerializer(serializers.ModelSerializer):
         return super().to_internal_value(data)
 
 
-class PurchaseInvoiceSerializer(serializers.ModelSerializer):
+class PurchaseInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     lines = PurchaseInvoiceLineSerializer(many=True)
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
@@ -405,7 +407,7 @@ class PurchaseInvoiceSerializer(serializers.ModelSerializer):
         return instance
 
 
-class PurchaseReturnLineSerializer(serializers.ModelSerializer):
+class PurchaseReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
 
     class Meta:
@@ -426,7 +428,7 @@ class PurchaseReturnLineSerializer(serializers.ModelSerializer):
         read_only_fields = ["line_total", "removed_cost"]
 
 
-class PurchaseReturnSerializer(serializers.ModelSerializer):
+class PurchaseReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     lines = PurchaseReturnLineSerializer(many=True)
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
@@ -502,7 +504,7 @@ class PurchaseReturnSerializer(serializers.ModelSerializer):
         return instance
 
 
-class PaymentAllocationSerializer(serializers.ModelSerializer):
+class PaymentAllocationSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     invoice_number = serializers.CharField(source="invoice.number", read_only=True)
 
     class Meta:
@@ -511,7 +513,7 @@ class PaymentAllocationSerializer(serializers.ModelSerializer):
         read_only_fields = ["payment"]
 
 
-class SupplierPaymentSerializer(serializers.ModelSerializer):
+class SupplierPaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     treasury_name = serializers.CharField(source="treasury_account.name", read_only=True)
@@ -554,7 +556,7 @@ class SupplierPaymentSerializer(serializers.ModelSerializer):
 # ---------------------------------------------------------------------------
 
 
-class SupplierRFQLineSerializer(serializers.ModelSerializer):
+class SupplierRFQLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
 
     class Meta:
@@ -563,7 +565,7 @@ class SupplierRFQLineSerializer(serializers.ModelSerializer):
         read_only_fields = ["rfq"]
 
 
-class SupplierRFQSerializer(serializers.ModelSerializer):
+class SupplierRFQSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     lines = SupplierRFQLineSerializer(many=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     quotes_count = serializers.IntegerField(source="quotes.count", read_only=True)
@@ -611,7 +613,7 @@ class SupplierRFQSerializer(serializers.ModelSerializer):
         return instance
 
 
-class SupplierQuoteLineSerializer(serializers.ModelSerializer):
+class SupplierQuoteLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     rfq_line_product = serializers.CharField(source="rfq_line.product.name", read_only=True)
     line_total = serializers.SerializerMethodField()
 
@@ -624,7 +626,7 @@ class SupplierQuoteLineSerializer(serializers.ModelSerializer):
         return str((obj.unit_price * obj.rfq_line.quantity).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
-class SupplierQuoteSerializer(serializers.ModelSerializer):
+class SupplierQuoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     lines = SupplierQuoteLineSerializer(many=True)
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     rfq_number = serializers.CharField(source="rfq.number", read_only=True)
@@ -681,7 +683,7 @@ class SupplierQuoteSerializer(serializers.ModelSerializer):
 # ---------------------------------------------------------------------------
 
 
-class GoodsReceiptLineSerializer(serializers.ModelSerializer):
+class GoodsReceiptLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
     uninvoiced_quantity = serializers.DecimalField(max_digits=14, decimal_places=3, read_only=True)
 
@@ -705,7 +707,7 @@ class GoodsReceiptLineSerializer(serializers.ModelSerializer):
         extra_kwargs = {"product": {"required": False}, "unit_cost": {"required": False}}
 
 
-class GoodsReceiptNoteSerializer(serializers.ModelSerializer):
+class GoodsReceiptNoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     lines = GoodsReceiptLineSerializer(many=True)
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
@@ -797,7 +799,7 @@ class GoodsReceiptNoteSerializer(serializers.ModelSerializer):
         return instance
 
 
-class BranchPurchasePolicySerializer(serializers.ModelSerializer):
+class BranchPurchasePolicySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     allowed_supplier_names = serializers.SerializerMethodField()
 
@@ -823,7 +825,7 @@ class BranchPurchasePolicySerializer(serializers.ModelSerializer):
         return [supplier.name for supplier in obj.allowed_suppliers.all()]
 
 
-class SupplierAdvanceConsumptionSerializer(serializers.ModelSerializer):
+class SupplierAdvanceConsumptionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     invoice_number = serializers.CharField(source="invoice.number", read_only=True)
 
     class Meta:
@@ -832,7 +834,7 @@ class SupplierAdvanceConsumptionSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class SupplierAdvanceSerializer(serializers.ModelSerializer):
+class SupplierAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)

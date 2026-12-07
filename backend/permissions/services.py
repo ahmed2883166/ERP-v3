@@ -143,38 +143,31 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("price_lists", "view"),
         ("price_lists", "create"),
         ("price_lists", "edit"),
-        ("price_lists", "delete"),
         ("attachments", "view"),
         ("attachments", "create"),
-        ("attachments", "delete"),
         ("petty_cash", "view"),
         ("petty_cash", "create"),
         ("petty_cash", "edit"),
-        ("petty_cash", "delete"),
         ("petty_cash", "post"),
         ("petty_cash", "reverse"),
         ("cash_commitments", "view"),
         ("cash_commitments", "create"),
         ("cash_commitments", "edit"),
-        ("cash_commitments", "delete"),
         ("cash_commitments", "post"),
         ("cash_commitments", "reverse"),
         ("procurement", "view"),
         ("procurement", "create"),
         ("procurement", "edit"),
-        ("procurement", "delete"),
         ("procurement", "post"),
         ("procurement", "reverse"),
         ("procurement", "approve"),
         ("warehouses", "view"),
         ("warehouses", "create"),
         ("warehouses", "edit"),
-        ("warehouses", "delete"),
         ("warehouses", "post"),
         ("approvals", "view"),
         ("approvals", "create"),
         ("approvals", "edit"),
-        ("approvals", "delete"),
         ("approvals", "approve"),
         ("import_export", "view"),
         ("import_export", "create"),
@@ -288,7 +281,17 @@ def seed_default_roles(company):
 
 
 def assign_role(user, role, company, branch=None):
-    """إسناد دور لمستخدم داخل شركة (وفرع اختياري)."""
+    """إسناد دور لمستخدم داخل شركة (وفرع اختياري).
+
+    حدود الشركة صارمة: الدور والمستخدم والفرع يجب أن ينتموا كلهم
+    لشركة الإسناد نفسها، وإلا رُفض الإسناد.
+    """
+    if role.company_id != company.pk:
+        raise ValueError("الدور من شركة أخرى — لا يُسند داخل هذه الشركة.")
+    if getattr(user, "company_id", None) != company.pk:
+        raise ValueError("المستخدم من شركة أخرى — لا يُسند له دور داخل هذه الشركة.")
+    if branch is not None and branch.company_id != company.pk:
+        raise ValueError("الفرع من شركة أخرى — لا يُسند داخل هذه الشركة.")
     obj, _ = UserRole.objects.get_or_create(
         user=user,
         role=role,
@@ -302,12 +305,31 @@ def get_user_permissions(user, company):
     """مجموعة أكواد الصلاحيات "module:action" لمستخدم داخل شركة."""
     if user.is_superuser:
         return {p.code for p in Permission.objects.select_related("module")}
-    role_ids = UserRole.objects.filter(user=user, company=company).values_list("role_id", flat=True)
+    assignments = UserRole.objects.filter(user=user, company=company)
+    # حدود الشركة: لا تُحتسب إلا إسنادات يطابق فيها الدور والمستخدم
+    # والفرع (إن وُجد) شركةَ الإسناد — دور إداري من شركة أخرى مسند
+    # هنا بالخطأ أو بالتلاعب لا يمنح أي صلاحية.
+    from django.db.models import Q
+
+    role_ids = list(
+        assignments.filter(
+            role__company=company,
+            user__company=company,
+        )
+        .filter(Q(branch__isnull=True) | Q(branch__company=company))
+        .values_list("role_id", flat=True)
+    )
     if role_ids:
         return {
             rp.permission.code
             for rp in RolePermission.objects.filter(role_id__in=role_ids).select_related("permission__module")
         }
+    if assignments.exists():
+        # إسنادات موجودة لكنها كلها عابرة لحدود الشركة: لا صلاحيات،
+        # ولا سقوط لحقل الدور القديم فيمنح ما مُنع.
+        return set()
+    if getattr(user, "company_id", None) != company.pk:
+        return set()
     # احتياطي: حقل الدور القديم على المستخدم
     legacy = (getattr(user, "role", "") or "").lower()
     if legacy == "admin":

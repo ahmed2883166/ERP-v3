@@ -346,7 +346,7 @@ PAYMENT_STATUS_REVERSED = "reversed"
 PAYMENT_STATUS_RETURNED = "returned"
 
 
-def sales_invoice_payment_map(company, invoices, as_of_date=None):
+def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None):
     """خريطة {معرّف الفاتورة: {payment_status, paid_amount, remaining_amount, excess_amount}}.
 
     تُحسب لكل عميل مرة واحدة: كل فواتيره الآجلة المرحّلة (لاكتمال
@@ -375,6 +375,8 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None):
         ).order_by("invoice_date", "id")
         if as_of_date is not None:
             posted_qs = posted_qs.filter(invoice_date__lte=as_of_date)
+        if branch is not None:
+            posted_qs = posted_qs.filter(branch=branch)
         posted = list(posted_qs)
         posted_ids = [i.pk for i in posted]
         # المرتجعات المرحّلة المرتبطة بفاتورة — أي مرتجع (آجل أو نقدي)
@@ -387,6 +389,8 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None):
         )
         if as_of_date is not None:
             returns_qs = returns_qs.filter(return_date__lte=as_of_date)
+        if branch is not None:
+            returns_qs = returns_qs.filter(branch=branch)
         returns = {
             row["sales_invoice_id"]: row["total"] or Decimal("0")
             for row in returns_qs.values("sales_invoice_id").annotate(total=Sum("total"))
@@ -409,6 +413,8 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None):
         )
         if as_of_date is not None:
             stored_qs = stored_qs.filter(receipt__receipt_date__lte=as_of_date)
+        if branch is not None:
+            stored_qs = stored_qs.filter(invoice__branch=branch)
         stored = {
             row["invoice_id"]: row["total"] or Decimal("0")
             for row in stored_qs.values("invoice_id").annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
@@ -423,6 +429,8 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None):
         )
         if as_of_date is not None:
             allocated_qs = allocated_qs.filter(receipt__receipt_date__lte=as_of_date)
+        if branch is not None:
+            allocated_qs = allocated_qs.filter(receipt__branch=branch)
         allocated_receipt_ids = set(allocated_qs.values_list("receipt_id", flat=True))
         pool_qs = (
             CustomerReceipt.objects.filter(
@@ -434,6 +442,8 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None):
         )
         if as_of_date is not None:
             pool_qs = pool_qs.filter(receipt_date__lte=as_of_date)
+        if branch is not None:
+            pool_qs = pool_qs.filter(branch=branch)
         pool = sum(
             (
                 (r.settled_base if r.settled_base is not None else r.amount)
@@ -447,8 +457,8 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None):
         if customer_id is not None:
             from partners.models import Customer
 
-            cust = Customer.objects.filter(pk=customer_id).first()
-            opening_balance = (cust.opening_balance or Decimal("0")) if cust else Decimal("0")
+            cust = Customer.objects.filter(company=company, pk=customer_id).first()
+            opening_balance = (cust.opening_balance or Decimal("0")) if cust and branch is None else Decimal("0")
         else:
             opening_balance = Decimal("0")
         pool -= min(pool, opening_balance)
@@ -463,6 +473,8 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None):
         )
         if as_of_date is not None:
             unlinked_qs = unlinked_qs.filter(return_date__lte=as_of_date)
+        if branch is not None:
+            unlinked_qs = unlinked_qs.filter(branch=branch)
         pool_returns = unlinked_qs.aggregate(total=Sum("total"))["total"] or Decimal("0")
         # التخصيص: الأقدم أولًا، بما لا يتجاوز المتبقي على كل فاتورة.
         allocated = {}
@@ -628,9 +640,7 @@ def approve_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
     if invoice.status != SalesInvoice.Status.PENDING_APPROVAL:
         raise ValueError("لا يمكن اعتماد فاتورة ليست بانتظار الاعتماد.")
     _require_approver(user, invoice.company)
-    assert_not_self_approval(
-        invoice.company_id, invoice.created_by_id, user, "لا يجوز أن يعتمد منشئ الفاتورة فاتورته."
-    )
+    assert_not_self_approval(invoice.company_id, invoice.created_by_id, user, "لا يجوز أن يعتمد منشئ الفاتورة فاتورته.")
     invoice.status = SalesInvoice.Status.APPROVED
     invoice.approved_by = user
     invoice.approved_at = timezone.now()
@@ -719,8 +729,14 @@ def check_credit_limit(invoice: SalesInvoice, *, allow_over_limit=False) -> None
     """
     if invoice.payment_method != SalesInvoice.PaymentMethod.CREDIT:
         return
-    customer = invoice.customer
-    if customer is None or not customer.credit_limit:
+    if invoice.customer_id is None:
+        return
+    # قفل صف العميل قبل حساب المستحق: فاتورتان آجلتان متزامنتان
+    # تتسلسلان على العميل، والثانية تحسب بعد ترحيل الأولى.
+    from partners.models import Customer
+
+    customer = Customer.objects.select_for_update().get(pk=invoice.customer_id)
+    if not customer.credit_limit:
         return
     outstanding = customer_outstanding(invoice.company, customer)
     new_total = outstanding + invoice.total
@@ -1387,6 +1403,9 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     الكمية تعود إلى نفس المخزن الذي صُرفت منه عند البيع (من حركة البيع
     الأصلية)؛ warehouse الصريح يتقدم عليها، والمفقود يُحلّ إلى الافتراضي.
     """
+    locked = SalesReturn.objects.select_for_update().get(pk=sales_return.pk)
+    sales_return.__dict__.update(locked.__dict__)
+    sales_return._state.fields_cache.clear()
     if sales_return.status != SalesReturn.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل مرتجع ليس مسودة.")
     # مرتجع فاتورة بعملة أجنبية غير مدعوم بعد: أسعار بنود المرتجع
@@ -2063,6 +2082,11 @@ def post_stock_transfer(
     المفقود يُحلّ إلى الافتراضي لكل فرع. نفس الفرع مسموح فقط
     بمخزنين مختلفين (انظر محرك التكلفة).
     """
+    # قفل صف التحويل قبل فحص الحالة: ترحيلان متزامنان يتسلسلان،
+    # والثاني يرى الحالة بعد الأول فيُرفض.
+    locked = StockTransfer.objects.select_for_update().get(pk=transfer.pk)
+    transfer.__dict__.update(locked.__dict__)
+    transfer._state.fields_cache.clear()
     if transfer.status != StockTransfer.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل تحويل ليس مسودة.")
     # مخزنا المستند المحفوظان إن لم يُمرَّرا صراحةً.
@@ -2239,6 +2263,9 @@ def post_stock_adjustment(
     مخازنه (انظر _consume_branch_shortage)، والزيادة تُستلم في
     المخزن الافتراضي. بمخزن محدد فالنطاق ذلك المخزن فقط.
     """
+    locked = StockAdjustment.objects.select_for_update().get(pk=adjustment.pk)
+    adjustment.__dict__.update(locked.__dict__)
+    adjustment._state.fields_cache.clear()
     if adjustment.status != StockAdjustment.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل تسوية ليست مسودة.")
     lines = list(adjustment.lines.select_related("product", "batch").all())
@@ -2886,6 +2913,9 @@ def approve_count_session(session: StockCountSession, *, created_by=None) -> Sto
     تشغيلة واحدة من عدة تشغيلات يحرّك الإجمالي بفرقها فقط ولا
     يمسّ باقي التشغيلات. بنود بلا فرق لا تدخل التسوية.
     """
+    locked = StockCountSession.objects.select_for_update().get(pk=session.pk)
+    session.__dict__.update(locked.__dict__)
+    session._state.fields_cache.clear()
     if session.status != StockCountSession.Status.REVIEW:
         raise ValueError("لا يمكن اعتماد جلسة ليست بانتظار المراجعة.")
     assert_not_self_approval(session.company_id, session.created_by_id, created_by)
@@ -3415,6 +3445,11 @@ def receive_stock_transfer(
 @transaction.atomic
 def post_nrv_assessment(assessment: InventoryValuationAssessment, *, created_by=None) -> InventoryValuationAssessment:
     """ترحيل تقييم NRV: تخفيض الطبقات/المتوسط + قيد Dr 5200 / Cr 1200."""
+    # قفل صف التقييم قبل فحص الحالة: ترحيلان متزامنان يتسلسلان،
+    # والثاني يرى الحالة بعد الأول فيُرفض.
+    locked = InventoryValuationAssessment.objects.select_for_update().get(pk=assessment.pk)
+    assessment.__dict__.update(locked.__dict__)
+    assessment._state.fields_cache.clear()
     if assessment.status != InventoryValuationAssessment.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل تقييم NRV ليس مسودة.")
     if assessment.product.company_id != assessment.company_id:

@@ -102,7 +102,7 @@ class VatReturnExpansionTests(TestCase):
         self.assertEqual(vat.net_payable, Decimal("0.00"))
         submit_vat_return(vat, user=self.user)
         with self.assertRaises(ValueError):
-            settle_vat_return(vat, treasury_account=self.cash, user=self.user)
+            settle_vat_return(vat, treasury_account=self.cash, settlement_date=end, user=self.user)
 
     def test_draft_refresh_picks_late_invoice_submitted_unchanged(self):
         start, end = self._period(0)
@@ -137,12 +137,12 @@ class VatReturnExpansionTests(TestCase):
         start, end = self._period(0)
         vat = create_vat_return(self.company, start, end, user=self.user)
         submit_vat_return(vat, user=self.user)
-        settle_vat_return(vat, treasury_account=self.cash, user=self.user)
+        settle_vat_return(vat, treasury_account=self.cash, settlement_date=end, user=self.user)
         vat.refresh_from_db()
-        # قيد التسوية بتاريخ نهاية الفترة لا بتاريخ اليوم (fixes18).
+        # قيد التسوية بتاريخ التسوية الفعلي الممرَّر (هنا نهاية الفترة).
         self.assertEqual(vat.settlement_entry.entry_date, end)
         with self.assertRaises(ValueError):
-            settle_vat_return(vat, treasury_account=self.cash, user=self.user)
+            settle_vat_return(vat, treasury_account=self.cash, settlement_date=end, user=self.user)
         self.assertTrue(AuditLog.objects.filter(resource_type="vat_return", object_id=vat.pk, action="submit").exists())
         self.assertTrue(AuditLog.objects.filter(resource_type="vat_return", object_id=vat.pk, action="post").exists())
         # إقرار فترة تالية مسترد يُسوّى مستقلًا (تسويات متعددة عبر الفترات).
@@ -155,11 +155,11 @@ class VatReturnExpansionTests(TestCase):
             status=VatReturn.Status.SUBMITTED,
             net_payable=Decimal("-50"),
         )
-        # قيد التسوية بتاريخ نهاية فترة الإقرار، فقد تقع في سنة مالية
-        # تالية (ديسمبر ← يناير) لا فترات لها بعد — تُنشأ سنتها أولًا
-        # كما يحدث فعليًا قبل تسوية إقرار تلك السنة.
+        # تاريخ التسوية الفعلي هنا نهاية الفترة التالية، فقد يقع في
+        # سنة مالية تالية (ديسمبر ← يناير) لا فترات لها بعد — تُنشأ
+        # سنتها أولًا كما يحدث فعليًا قبل تسوية إقرار تلك السنة.
         create_fiscal_year(self.company, end2.year)
-        settle_vat_return(vat2, treasury_account=self.cash, user=self.user)
+        settle_vat_return(vat2, treasury_account=self.cash, settlement_date=end2, user=self.user)
         vat2.refresh_from_db()
         self.assertIsNotNone(vat2.settlement_entry)
         self.assertEqual(vat2.settlement_entry.entry_date, end2)

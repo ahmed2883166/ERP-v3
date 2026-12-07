@@ -3,13 +3,75 @@ from rest_framework import serializers
 from .models import Branch, Company, Currency, FiscalYear, Period, User
 
 
-class CurrencySerializer(serializers.ModelSerializer):
+class CompanyScopedRelatedFieldsMixin:
+    """يضيّق كل حقل مرجعي إلى موديل يحمل company إلى شركة الطلب.
+
+    حدود الشركة (بند 11 + ملحقا 119 حقلًا و76 زوجًا): بلا هذا
+    التضييق يقبل المسلسل مفتاح مستند من شركة أخرى لمجرد وجوده،
+    فيرتبط مستند شركة بمستند شركة ثانية. التضييق على الاستعلام
+    يجعل المفتاح الأجنبي «غير موجود» عند التحقق، وvalidate أدناه
+    فحص صريح ثانٍ لأي قيمة وصلت من مسار لا يمر بالاستعلام
+    (كائنات متداخلة). بلا طلب في السياق (استدعاء داخلي) لا
+    تضييق — الخدمات تفحص الشركة صراحة في مساراتها.
+    """
+
+    def _company(self):
+        # شركة المستند نفسه عند التعديل أولى من شركة الطلب،
+        # وسياق company الصريح (تحقنه بعض الواجهات) قبل الطلب.
+        instance = getattr(self, "instance", None)
+        company = getattr(instance, "company", None)
+        if company is not None:
+            return company
+        company = self.context.get("company")
+        if company is not None:
+            return company
+        request = self.context.get("request")
+        if request is None:
+            return None
+        if not hasattr(request, "query_params"):
+            # طلب Django خام (لا DRF) — شركة المستخدم مباشرة.
+            return getattr(getattr(request, "user", None), "company", None)
+        from .permissions import company_from_request
+
+        return company_from_request(request)
+
+    def get_fields(self):
+        fields = super().get_fields()
+        company = self._company()
+        if company is None:
+            return fields
+        for field in fields.values():
+            # حقل مرجعي مفرد، أو متعدد عبر child_relation.
+            target = getattr(field, "child_relation", field)
+            qs = getattr(target, "queryset", None)
+            if qs is None or not hasattr(qs.model, "company"):
+                continue
+            target.queryset = qs.filter(company=company)
+        return fields
+
+    def run_validation(self, data=serializers.empty):
+        # run_validation لا validate: مسلسلات كثيرة تعرّف validate
+        # خاصة بها فتتجاوز فحص المزيج لو كان فيها.
+        attrs = super().run_validation(data)
+        company = self._company()
+        if company is None:
+            return attrs
+        for name, value in attrs.items():
+            values = value if isinstance(value, (list, tuple)) else [value]
+            for item in values:
+                item_company_id = getattr(item, "company_id", None)
+                if item_company_id is not None and item_company_id != company.pk:
+                    raise serializers.ValidationError({name: "هذا المرجع تابع لشركة أخرى."})
+        return attrs
+
+
+class CurrencySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = Currency
         fields = ["id", "code", "name_ar", "name_en", "symbol"]
 
 
-class CompanySerializer(serializers.ModelSerializer):
+class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     currency_code = serializers.CharField(source="currency.code", read_only=True)
 
     class Meta:
@@ -32,14 +94,14 @@ class CompanySerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "created_at"]
 
 
-class BranchSerializer(serializers.ModelSerializer):
+class BranchSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = Branch
         fields = ["id", "company", "name", "address", "phone", "is_main"]
         read_only_fields = ["company"]
 
 
-class UserSerializer(serializers.ModelSerializer):
+class UserSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     company_name = serializers.CharField(source="company.name", read_only=True)
 
     class Meta:
@@ -61,7 +123,7 @@ class UserSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "company"]
 
 
-class UserCreateSerializer(serializers.ModelSerializer):
+class UserCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     password = serializers.CharField(write_only=True, min_length=6)
 
     class Meta:
@@ -88,7 +150,7 @@ class UserCreateSerializer(serializers.ModelSerializer):
         return user
 
 
-class FiscalYearSerializer(serializers.ModelSerializer):
+class FiscalYearSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     closing_entry_number = serializers.CharField(source="closing_entry.number", read_only=True)
 
     class Meta:
@@ -129,7 +191,7 @@ class FiscalYearSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class PeriodSerializer(serializers.ModelSerializer):
+class PeriodSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = Period
         fields = ["id", "fiscal_year", "name", "start_date", "end_date", "is_closed"]

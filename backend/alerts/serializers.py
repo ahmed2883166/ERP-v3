@@ -1,16 +1,18 @@
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from .models import TaxFilingRecord, TaxFilingSetting
 
 
-class TaxFilingSettingSerializer(serializers.ModelSerializer):
+class TaxFilingSettingSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = TaxFilingSetting
         fields = ["id", "company", "frequency", "due_day", "enabled", "updated_at"]
         read_only_fields = ["company", "updated_at"]
 
 
-class TaxFilingRecordSerializer(serializers.ModelSerializer):
+class TaxFilingRecordSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     filed_by_name = serializers.CharField(source="filed_by.username", read_only=True, default="")
 
     class Meta:

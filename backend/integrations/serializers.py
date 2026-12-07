@@ -1,5 +1,7 @@
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from .models import (
     AttendanceSettings,
     EInvoiceRecord,
@@ -10,7 +12,7 @@ from .models import (
 )
 
 
-class IntegrationSettingsSerializer(serializers.ModelSerializer):
+class IntegrationSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     # الأسرار للكتابة فقط — لا تُعاد في أي رد، ويُعرف وجودها بعلم فقط.
     client_secret = serializers.CharField(write_only=True, required=False, allow_blank=True)
     certificate = serializers.CharField(write_only=True, required=False, allow_blank=True)
@@ -60,7 +62,7 @@ class IntegrationSettingsSerializer(serializers.ModelSerializer):
         return super().update(instance, validated_data)
 
 
-class EInvoiceRecordSerializer(serializers.ModelSerializer):
+class EInvoiceRecordSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     invoice_number = serializers.CharField(source="sales_invoice.number", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
 
@@ -88,7 +90,7 @@ class EInvoiceRecordSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class EInvoiceSubmissionSerializer(serializers.ModelSerializer):
+class EInvoiceSubmissionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = EInvoiceSubmission
         fields = [
@@ -106,7 +108,7 @@ class EInvoiceSubmissionSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class ZakatReturnSerializer(serializers.ModelSerializer):
+class ZakatReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     status_display = serializers.CharField(source="get_status_display", read_only=True)
 
     class Meta:
@@ -135,14 +137,14 @@ class ZakatReturnSerializer(serializers.ModelSerializer):
         read_only_fields = ["company", "base", "amount", "status", "journal_entry", "payment_entry", "created_at"]
 
 
-class AttendanceSettingsSerializer(serializers.ModelSerializer):
+class AttendanceSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = AttendanceSettings
         fields = ["id", "company", "shift_start", "shift_end", "grace_minutes", "early_grace_minutes", "updated_at"]
         read_only_fields = ["company", "updated_at"]
 
 
-class RawPunchSerializer(serializers.ModelSerializer):
+class RawPunchSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True, default=None)
     matched = serializers.BooleanField(read_only=True)
 

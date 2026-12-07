@@ -212,7 +212,7 @@ class PurchaseReturnViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mode
         return Response(self.get_serializer(self.get_object()).data)
 
 
-class SupplierPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class SupplierPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = SupplierPayment.objects.select_related("supplier", "branch", "treasury_account").all()
     serializer_class = SupplierPaymentSerializer
     filter_backends = [SearchFilter]
@@ -232,7 +232,7 @@ class SupplierPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def get_queryset(self):
         qs = super().get_queryset()
         qs = filter_by_date_range(qs, self.request, "payment_date")
-        return qs
+        return self.apply_branch_filter(qs)
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)

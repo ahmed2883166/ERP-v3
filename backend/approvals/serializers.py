@@ -1,9 +1,11 @@
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from .models import DiscountApprovalPolicy, FinancialApprovalRequest
 
 
-class DiscountApprovalPolicySerializer(serializers.ModelSerializer):
+class DiscountApprovalPolicySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = DiscountApprovalPolicy
         fields = [
@@ -45,7 +47,7 @@ class DiscountApprovalPolicySerializer(serializers.ModelSerializer):
         return attrs
 
 
-class FinancialApprovalRequestSerializer(serializers.ModelSerializer):
+class FinancialApprovalRequestSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     requested_by_name = serializers.SerializerMethodField()
     approved_by_name = serializers.SerializerMethodField()
 

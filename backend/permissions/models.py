@@ -1,6 +1,7 @@
 """نماذج الصلاحيات: الدور، الصلاحية (موديول + إجراء)، الربط بينهما، وإسناد الأدوار."""
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 
 
@@ -131,3 +132,16 @@ class UserRole(models.Model):
 
     def __str__(self):
         return f"{self.user.username} — {self.role.name_ar} ({self.company.name})"
+
+    def clean(self):
+        """حدود الشركة: الدور والمستخدم والفرع من شركة الإسناد نفسها."""
+        super().clean()
+        errors = {}
+        if self.role_id and self.company_id and self.role.company_id != self.company_id:
+            errors["role"] = "الدور من شركة أخرى — لا يُسند داخل هذه الشركة."
+        if self.user_id and self.company_id and self.user.company_id != self.company_id:
+            errors["user"] = "المستخدم من شركة أخرى — لا يُسند له دور داخل هذه الشركة."
+        if self.branch_id and self.company_id and self.branch.company_id != self.company_id:
+            errors["branch"] = "الفرع من شركة أخرى — لا يُسند داخل هذه الشركة."
+        if errors:
+            raise ValidationError(errors)

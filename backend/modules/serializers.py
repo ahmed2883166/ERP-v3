@@ -1,15 +1,17 @@
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from .models import ActivityType, Module
 
 
-class ActivityTypeSerializer(serializers.ModelSerializer):
+class ActivityTypeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = ActivityType
         fields = ["code", "name_ar", "name_en", "description_ar"]
 
 
-class ModuleSerializer(serializers.ModelSerializer):
+class ModuleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     activity_code = serializers.CharField(source="activity.code", read_only=True)
     is_active = serializers.SerializerMethodField()
 

@@ -33,7 +33,15 @@ class LoanDueDateMonthEndTests(HrTestBase):
             installment_amount=Decimal("1000"),
             outstanding_balance=Decimal("4000"),
         )
-        _txn, created = disburse_loan(loan, self.cash, actor=self.user, confirm_negative_treasury=True)
+        # الأقساط تبدأ من تاريخ الصرف الفعلي؛ هنا الصرف في تاريخ الإصدار نفسه
+        # حتى يختبر تقييد نهاية الشهر من ذلك اليوم.
+        _txn, created = disburse_loan(
+            loan,
+            self.cash,
+            actor=self.user,
+            confirm_negative_treasury=True,
+            disbursement_date=issue_date,
+        )
         return [row.due_date for row in created]
 
     def test_january_31_clamps_february_and_restores_march(self):

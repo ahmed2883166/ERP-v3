@@ -129,7 +129,13 @@ def seed_asset_categories(company):
 
 def resolve_asset_accounts(company, category=None, explicit=None):
     """حسابات الأصل الخمسة: صريح > حسابات الفئة > حسابات النظام الافتراضية."""
+    # حدود الشركة: فئة أو حساب صريح من شركة أخرى لا يُربط بأصل هنا.
+    if category is not None and getattr(category, "company_id", None) != company.pk:
+        raise ValueError("فئة الأصل تابعة لشركة أخرى.")
     explicit = explicit or {}
+    for field, account in explicit.items():
+        if account is not None and getattr(account, "company_id", None) != company.pk:
+            raise ValueError(f"الحساب {field} تابع لشركة أخرى.")
     result = {}
     for field, code in (
         ("asset_account", ACCT_ASSET),
@@ -144,6 +150,8 @@ def resolve_asset_accounts(company, category=None, explicit=None):
             result[field] = getattr(category, field)
         else:
             result[field] = get_or_create_account(company, code)
+        if getattr(result[field], "company_id", None) != company.pk:
+            raise ValueError(f"الحساب {field} تابع لشركة أخرى.")
     return result
 
 

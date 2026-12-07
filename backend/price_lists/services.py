@@ -1,7 +1,8 @@
 """حلّ السعر من قوائم الأسعار.
 
 ترتيب الحلّ: قائمة صريحة على المستند → قائمة الشريك → القائمة
-الافتراضية للنوع. داخل القائمة: بنود المنتج الصالحة في التاريخ،
+الافتراضية للنوع. القائمة نفسها يجب أن تكون صالحة في التاريخ
+(valid_from/valid_to عليها)، وداخلها: بنود المنتج الصالحة في التاريخ،
 والتي حدّها الأدنى للكمية ≤ الكمية — وأعلاها حدًا أدنى أولًا
 (سعر الكمية الأكبر يغلب). لا سعر = None (فيستخدم سعر المنتج).
 """
@@ -26,6 +27,13 @@ def _valid_on(qs, on_date):
 def price_from_list(price_list, product, on_date=None, quantity=Decimal("1")):
     """سعر منتج من قائمة واحدة — None إن لم يوجد بند صالح."""
     if price_list is None or product is None:
+        return None
+    # صلاحية القائمة الأم نفسها قبل صلاحية البند: قائمة انتهت في
+    # 30 نوفمبر لا تُسعّر فاتورة 8 ديسمبر ولو كان البند بلا انتهاء.
+    effective_date = on_date if on_date is not None else datetime.date.today()
+    if price_list.valid_from is not None and price_list.valid_from > effective_date:
+        return None
+    if price_list.valid_to is not None and price_list.valid_to < effective_date:
         return None
     quantity = Decimal(str(quantity or "1"))
     line = (

@@ -1,17 +1,19 @@
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from core.models import Currency
 
 from .models import ExchangeRate, FxInvoiceRevaluation
 
 
-class CurrencySerializer(serializers.ModelSerializer):
+class CurrencySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = Currency
         fields = ["id", "code", "name_ar", "name_en", "symbol"]
 
 
-class ExchangeRateSerializer(serializers.ModelSerializer):
+class ExchangeRateSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     currency_code = serializers.CharField(source="currency.code", read_only=True)
     currency_name = serializers.CharField(source="currency.name_ar", read_only=True)
 
@@ -21,7 +23,7 @@ class ExchangeRateSerializer(serializers.ModelSerializer):
         read_only_fields = ["company", "created_at"]
 
 
-class FxInvoiceRevaluationSerializer(serializers.ModelSerializer):
+class FxInvoiceRevaluationSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     currency_code = serializers.CharField(source="currency.code", read_only=True)
     invoice_number = serializers.SerializerMethodField()
     journal_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)

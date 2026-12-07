@@ -19,6 +19,7 @@
 from decimal import Decimal
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 
 MONEY = {"max_digits": 15, "decimal_places": 2}
@@ -289,6 +290,17 @@ class PrescriptionLine(models.Model):
         verbose_name = "سطر روشتة"
         verbose_name_plural = "سطور الروشتات"
         ordering = ["id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(product__isnull=True) | models.Q(external=False),
+                name="prescription_line_external_has_no_product",
+            )
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.product_id and self.external:
+            raise ValidationError("الدواء الخارجي لا يرتبط بمنتج من المخزون — ألغِ «خارجي» أو احذف المنتج.")
 
     def __str__(self):
         return f"{self.medicine_name} × {self.quantity}"

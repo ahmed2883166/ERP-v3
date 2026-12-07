@@ -102,6 +102,9 @@ def pre_close_check(company, fiscal_year):
     والإهلاك المستحق حتى نهاية السنة ولم يُرحَّل مانع أيضًا: إقفال
     السنة قبله يجعل ترحيله بعدها مرفوضًا في الفترة المقفلة فيقلّ
     المصروف ويزيد الربح عن حقيقته — يُشغَّل الإهلاك الشهري أولًا.
+    وكذلك أقساط استهلاك المصروفات المقدمة المستحقة حتى نهاية السنة
+    ولم تُرحَّل: إقفال السنة قبلها يبقي المصروف أقل والأصل المقدم
+    أعلى من حقيقتهما ويضخّم الربح — تُرحَّل الأقساط أولًا.
     """
     start, end = fiscal_year.start_date, fiscal_year.end_date
     blockers = []
@@ -144,19 +147,24 @@ def pre_close_check(company, fiscal_year):
     from hr.models import PayrollCycle
     from medical.models import VisitInvoice
     from contracting.models import ProgressBilling
+    from accruals.services import due_prepayment_amortization
     from assets.services import due_depreciation
 
     pending = list(
         SalesInvoice.objects.filter(
             company=company,
-            status__in=[SalesInvoice.Status.DRAFT, SalesInvoice.Status.PENDING_APPROVAL],
+            status__in=[
+                SalesInvoice.Status.DRAFT,
+                SalesInvoice.Status.PENDING_APPROVAL,
+                SalesInvoice.Status.APPROVED,
+            ],
             invoice_date__gte=start,
             invoice_date__lte=end,
         ).order_by("invoice_date", "id")
     )
     _block(
         "sales_invoices",
-        "فواتير مبيعات غير مرحّلة (مسودة أو بانتظار الاعتماد)",
+        "فواتير مبيعات غير مرحّلة (مسودة أو بانتظار الاعتماد أو معتمدة)",
         "/retail/invoices",
         pending,
         lambda i: {
@@ -235,8 +243,10 @@ def pre_close_check(company, fiscal_year):
                 PayrollCycle.Status.REVIEW,
                 PayrollCycle.Status.APPROVED,
             ],
+            # تداخل لا احتواء: دورة 15 ديسمبر–15 يناير تمس السنة
+            # المنتهية 31 ديسمبر وإن انتهت في السنة التالية.
+            period_start__lte=end,
             period_end__gte=start,
-            period_end__lte=end,
         ).order_by("period_start", "id")
     )
     _block(
@@ -320,6 +330,153 @@ def pre_close_check(company, fiscal_year):
         _depreciation_label,
     )
 
+    # أقساط استهلاك مصروفات مقدمة مستحقة حتى نهاية السنة لم تُرحَّل
+    # (كتأمين أو إيجار سنة لم تُستهلك أقساطه): إقفال السنة قبلها
+    # يرفض ترحيلها بعدها في الفترة المقفلة فيقلّ المصروف ويزيد
+    # الأصل المقدم والربح عن حقيقتهم — تُرحَّل الأقساط أولًا.
+    _block(
+        "prepayment_amortization_due",
+        "استهلاك مصروفات مقدمة مستحق لم يُرحَّل حتى نهاية السنة — رحّل الأقساط أولًا",
+        "/prepaid",
+        due_prepayment_amortization(company, end),
+        lambda r: {
+            "label": r["description"],
+            "date": str(r["last_due_date"]),
+            "detail": (
+                f"{r['months']} قسطًا مستحقًا غير مرحّل من {r['first_due_date']} "
+                f"حتى {r['last_due_date']} — المجموع: {r['amount']}"
+            ),
+        },
+    )
+
+    # مستندات مخزون/أصول مسودة أو مفتوحة داخل السنة: ترحيلها بعد
+    # الإقفال مرفوض في الفترة المقفلة، فتضيع فروقها من السنة.
+    from assets.models import AssetImpairmentReversal
+    from purchasing.models import GoodsReceiptNote
+    from retail.models import (
+        InventoryValuationAssessment,
+        StockAdjustment,
+        StockCountSession,
+    )
+
+    adjustments = list(
+        StockAdjustment.objects.filter(
+            company=company,
+            status=StockAdjustment.Status.DRAFT,
+            adjustment_date__gte=start,
+            adjustment_date__lte=end,
+        )
+        .select_related("branch")
+        .order_by("adjustment_date", "id")
+    )
+    _block(
+        "stock_adjustments",
+        "تسويات مخزون مسودة غير مرحّلة",
+        "/retail/adjustments",
+        adjustments,
+        lambda a: {
+            "label": a.number,
+            "date": str(a.adjustment_date),
+            "detail": a.branch.name if a.branch else "",
+        },
+    )
+
+    counts = list(
+        StockCountSession.objects.filter(
+            company=company,
+            status__in=[StockCountSession.Status.COUNTING, StockCountSession.Status.REVIEW],
+            count_date__gte=start,
+            count_date__lte=end,
+        )
+        .select_related("branch")
+        .order_by("count_date", "id")
+    )
+    _block(
+        "stock_count_sessions",
+        "جلسات جرد لم تُستكمل (جارٍ العدّ أو بانتظار المراجعة)",
+        "/retail/stock-counts",
+        counts,
+        lambda s: {
+            "label": s.number,
+            "date": str(s.count_date),
+            "detail": f"{s.branch.name if s.branch else ''} — {s.get_status_display()}",
+        },
+    )
+
+    def _nrv_label(a):
+        write_down = a.adjustment_amount or (a.book_value_before - a.book_value_after)
+        detail = f"{a.product.name if a.product else ''} — {a.branch.name if a.branch else ''}"
+        if write_down:
+            detail += f" — تخفيض متوقع: {write_down}"
+        else:
+            detail += f" — صافي قيمة بيعية للوحدة: {a.nrv_per_unit}"
+        return {"label": a.number, "date": str(a.assessment_date), "detail": detail}
+
+    nrvs = list(
+        InventoryValuationAssessment.objects.filter(
+            company=company,
+            status=InventoryValuationAssessment.Status.DRAFT,
+            assessment_date__gte=start,
+            assessment_date__lte=end,
+        )
+        .select_related("branch", "product")
+        .order_by("assessment_date", "id")
+    )
+    _block(
+        "nrv_assessments",
+        "تقييمات مخزون (NRV) مسودة غير مرحّلة",
+        "/retail/nrv-assessments",
+        nrvs,
+        _nrv_label,
+    )
+
+    receipts = list(
+        GoodsReceiptNote.objects.filter(
+            company=company,
+            status=GoodsReceiptNote.Status.DRAFT,
+            receipt_date__gte=start,
+            receipt_date__lte=end,
+        )
+        .select_related("branch", "supplier")
+        .order_by("receipt_date", "id")
+    )
+    _block(
+        "goods_receipts",
+        "أذون استلام بضاعة مسودة غير مرحّلة",
+        "/purchasing/goods-receipts",
+        receipts,
+        lambda g: {
+            "label": g.number,
+            "date": str(g.receipt_date),
+            "detail": f"{g.supplier.name if g.supplier else ''} — {g.branch.name if g.branch else ''}",
+        },
+    )
+
+    reversals = list(
+        AssetImpairmentReversal.objects.filter(
+            asset__company=company,
+            status=AssetImpairmentReversal.Status.DRAFT,
+            event_date__gte=start,
+            event_date__lte=end,
+        )
+        .select_related("asset", "asset__branch")
+        .order_by("event_date", "id")
+    )
+    _block(
+        "asset_impairment_reversals",
+        "مسودات عكس اضمحلال أصول غير مرحّلة",
+        "/assets/register",
+        reversals,
+        lambda r: {
+            "label": r.asset.code if r.asset else str(r.pk),
+            "date": str(r.event_date),
+            "detail": (
+                f"{r.asset.name_ar if r.asset else ''} — "
+                f"{r.asset.branch.name if r.asset and r.asset.branch else ''} — {r.reversal_amount}"
+            ),
+        },
+    )
+
     return blockers
 
 
@@ -374,8 +531,9 @@ def close_fiscal_year(company, fiscal_year, *, user=None):
     القواعد:
     - سنة مقفلة بالفعل أو لها قيد إقفال: مرفوض.
     - أي مانع من فحص ما قبل الإقفال (قيود مسودة، فواتير/مرتجعات/
-      دورات مرتبات/مستخلصات غير مرحّلة داخل السنة، إهلاك مستحق حتى
-      نهاية السنة لم يُرحَّل): مرفوض مع قائمة الموانع كاملة — يجب
+      دورات مرتبات/مستخلصات غير مرحّلة داخل السنة، إهلاك أو استهلاك
+      مصروفات مقدمة مستحق حتى نهاية السنة لم يُرحَّل): مرفوض مع
+      قائمة الموانع كاملة — يجب
       معالجتها أولًا ثم إعادة المحاولة.
     - بلا نشاط في الإيرادات/المصروفات: تُغلق السنة بلا قيد إقفال
       (لا شيء لإقفاله)، ويُسجَّل ذلك في سجل التدقيق.
@@ -453,8 +611,11 @@ def reopen_fiscal_year(company, fiscal_year, *, user=None, period=None):
     بالترتيب العكسي (الأحدث أولًا) وإلا اختلطت أرصدة الإقفال.
     A4: تُفتح فقط الفترات التي أغلقها إقفال السنة نفسه؛ الفترة
     المغلقة قبلها يدويًا تبقى مغلقة. وإن حُدِّدت فترة مطلوبة
-    (period) تُفتح هي وحدها. سنة قديمة بلا علامات: تُفتح فترة
-    نهاية السنة المطلوبة لعكس قيد الإقفال فقط، لا كل الفترات.
+    (period) تُفتح هي وحدها بشرط أن يكون إقفال السنة هو من أغلقها
+    (closed_by_year_close) — الفترة المغلقة يدويًا لا تُفتح من هنا
+    وتحتاج إجراءً صريحًا مستقلًا لفتحها. سنة قديمة بلا علامات:
+    تُفتح فترة نهاية السنة المطلوبة لعكس قيد الإقفال فقط، لا كل
+    الفترات.
     يُعكس قيد الإقفال بتاريخ نهاية السنة نفسها حتى تلغي أرصدة
     الإيرادات والمصروفات داخل السنة نفسها.
     """
@@ -481,6 +642,16 @@ def reopen_fiscal_year(company, fiscal_year, *, user=None, period=None):
         )
     if period is not None and period.fiscal_year_id != fiscal_year.pk:
         raise ValueError("الفترة المطلوبة لا تنتمي إلى هذه السنة المالية.")
+    if period is not None:
+        # النسخة المقفلة هي المرجع لا كائن المتصل قديم الحالة: فترة
+        # محددة لا تُفتح إلا إن أغلقها إقفال السنة نفسه؛ الإغلاق
+        # اليدوي قرار مستقل لا يلغيه إعادة فتح السنة ضمنيًا.
+        period = next((p for p in periods if p.pk == period.pk), period)
+        if not period.closed_by_year_close:
+            raise ValueError(
+                f"الفترة {period.name} لم يغلقها إقفال السنة (أُغلقت يدويًا) — "
+                "لا تُفتح بإعادة فتح السنة، ويلزم إجراء صريح مستقل لفتحها."
+            )
     entry = fiscal_year.closing_entry
     end_period = next(
         (p for p in periods if p.start_date <= fiscal_year.end_date <= p.end_date),

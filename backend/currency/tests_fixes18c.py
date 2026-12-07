@@ -28,7 +28,7 @@ class Fixes18cTests(TestCase):
             current_balance=Decimal("10000"),
         )
 
-    def test_vat_settlement_dated_period_end(self):
+    def test_vat_settlement_dated_actual_settlement_date(self):
         vat = VatReturn.objects.create(
             company=self.company,
             period_key="2026-12",
@@ -37,9 +37,9 @@ class Fixes18cTests(TestCase):
             status=VatReturn.Status.SUBMITTED,
             net_payable=Decimal("-100"),
         )
-        settle_vat_return(vat, treasury_account=self.cash, user=self.user)
+        settle_vat_return(vat, treasury_account=self.cash, settlement_date=datetime.date(2026, 12, 20), user=self.user)
         vat.refresh_from_db()
-        self.assertEqual(vat.settlement_entry.entry_date, datetime.date(2026, 12, 31))
+        self.assertEqual(vat.settlement_entry.entry_date, datetime.date(2026, 12, 20))
 
     def test_avg_transfer_creates_destination_layer(self):
         branch2 = Branch.objects.create(company=self.company, name="فرع 2")

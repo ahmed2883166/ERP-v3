@@ -792,7 +792,7 @@ class InsuranceClaimTests(MedicalBase):
         )
         self.assertEqual(resp.status_code, 201, resp.content)
 
-    def test_rejection_journal_uses_original_invoice_date(self):
+    def test_rejection_journal_uses_decision_date(self):
         from medical.models import InsuranceClaim, VisitInvoice
 
         _, posted, _ = self._full_visit()
@@ -804,7 +804,8 @@ class InsuranceClaimTests(MedicalBase):
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         claim_obj = InsuranceClaim.objects.get(pk=claim["id"])
-        self.assertEqual(claim_obj.journal_entry.entry_date, original_date)
+        self.assertEqual(claim_obj.journal_entry.entry_date, timezone.localdate())
+        self.assertEqual(claim_obj.decision_date, timezone.localdate())
 
     def test_claim_visible_on_visit(self):
         visit, posted, _ = self._full_visit()

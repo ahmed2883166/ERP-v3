@@ -129,7 +129,7 @@ class CustodyViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def reverse_issue(self, request, pk=None):
         """عكس صرف عهدة لم تُسوَّ بعد (يبقى السجل REVERSED مربوطًا بالعكس)."""
         custody = self.get_object()
-        custody = reverse_issue(custody.pk, actor=request.user)
+        custody = reverse_issue(custody.pk, actor=request.user, reversal_date=request.data.get("reversal_date"))
         return Response(self.get_serializer(custody).data)
 
 
@@ -149,5 +149,7 @@ class CustodySettlementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet
     def reverse(self, request, pk=None):
         """عكس تسوية عهدة بقيد عكسي (تُستعاد العهدة كما كانت)."""
         settlement = self.get_object()
-        settlement = reverse_settlement(settlement.pk, actor=request.user)
+        settlement = reverse_settlement(
+            settlement.pk, actor=request.user, reversal_date=request.data.get("reversal_date")
+        )
         return Response(self.get_serializer(settlement).data)

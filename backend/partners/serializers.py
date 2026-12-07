@@ -2,10 +2,12 @@ from decimal import Decimal
 
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from .models import Customer, PaymentTerm, Supplier
 
 
-class PaymentTermSerializer(serializers.ModelSerializer):
+class PaymentTermSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = PaymentTerm
         fields = ["id", "company", "name", "days", "is_default", "created_at"]
@@ -32,7 +34,7 @@ class _PaymentTermCompanyMixin:
         return term
 
 
-class CustomerSerializer(_PaymentTermCompanyMixin, serializers.ModelSerializer):
+class CustomerSerializer(_PaymentTermCompanyMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     # المستحق الحالي + حالة حد الائتمان — للعرض في قوائم العملاء
     # (حساب لكل عميل؛ القوائم قصيرة عادةً).
     outstanding = serializers.SerializerMethodField()
@@ -88,7 +90,7 @@ class CustomerSerializer(_PaymentTermCompanyMixin, serializers.ModelSerializer):
         return "ok"
 
 
-class SupplierSerializer(_PaymentTermCompanyMixin, serializers.ModelSerializer):
+class SupplierSerializer(_PaymentTermCompanyMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         # الرصيد الافتتاحي يُضبط عند الإنشاء فقط؛ تعديله لاحقًا عبر

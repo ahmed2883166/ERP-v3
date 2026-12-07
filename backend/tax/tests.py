@@ -182,6 +182,7 @@ class VatReturnTests(TestCase):
             f"/api/tax/vat-returns/{vat_id}/settle/",
             {
                 "treasury_account": self.cash.pk,
+                "settlement_date": str(self.month_end),
             },
             format="json",
         )
@@ -198,6 +199,7 @@ class VatReturnTests(TestCase):
             f"/api/tax/vat-returns/{vat_id}/settle/",
             {
                 "treasury_account": self.cash.pk,
+                "settlement_date": str(self.month_end),
             },
             format="json",
         )
@@ -221,7 +223,7 @@ class VatReturnTests(TestCase):
         TreasuryAccount.objects.filter(pk=self.cash.pk).update(current_balance=Decimal("5000"))
         token = set_negative_treasury_confirmed(True)
         try:
-            settle_vat_return(vat, treasury_account=stale, user=self.user)
+            settle_vat_return(vat, treasury_account=stale, settlement_date=self.month_end, user=self.user)
         finally:
             reset_negative_treasury_confirmed(token)
         self.cash.refresh_from_db()
@@ -242,6 +244,7 @@ class VatReturnTests(TestCase):
             f"/api/tax/vat-returns/{vat_id}/settle/",
             {
                 "treasury_account": self.cash.pk,
+                "settlement_date": str(self.month_end),
             },
             format="json",
         )

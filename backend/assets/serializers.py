@@ -4,6 +4,8 @@ from decimal import Decimal
 
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from .models import (
     Asset,
     AssetAdjustment,
@@ -25,7 +27,7 @@ from .models import (
 from .services import monthly_amount, resolve_asset_accounts, seed_asset_categories
 
 
-class AssetCategorySerializer(serializers.ModelSerializer):
+class AssetCategorySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = AssetCategory
         fields = [
@@ -59,7 +61,7 @@ class AssetCategorySerializer(serializers.ModelSerializer):
         return attrs
 
 
-class AssetComponentSerializer(serializers.ModelSerializer):
+class AssetComponentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     accumulated_depreciation = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     net_book_value = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
 
@@ -114,7 +116,7 @@ class AssetComponentSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class AssetSerializer(serializers.ModelSerializer):
+class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     category_name = serializers.CharField(source="category.name_ar", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     accumulated_depreciation = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
@@ -304,7 +306,7 @@ class AssetSerializer(serializers.ModelSerializer):
         return asset
 
 
-class AssetDepreciationSerializer(serializers.ModelSerializer):
+class AssetDepreciationSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     asset_code = serializers.CharField(source="asset.code", read_only=True)
     asset_name = serializers.CharField(source="asset.name_ar", read_only=True)
     component_code = serializers.CharField(source="component.code", read_only=True, default=None)
@@ -331,7 +333,7 @@ class AssetDepreciationSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class AssetDisposalSerializer(serializers.ModelSerializer):
+class AssetDisposalSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     asset_code = serializers.CharField(source="asset.code", read_only=True)
     asset_name = serializers.CharField(source="asset.name_ar", read_only=True)
     component_code = serializers.CharField(source="component.code", read_only=True, default=None)
@@ -362,7 +364,7 @@ class AssetDisposalSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class AssetReplacementSerializer(serializers.ModelSerializer):
+class AssetReplacementSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     asset_code = serializers.CharField(source="asset.code", read_only=True)
     old_component_code = serializers.CharField(source="old_component.code", read_only=True)
     new_component_code = serializers.CharField(source="new_component.code", read_only=True)
@@ -399,14 +401,14 @@ class AssetReplacementSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class AssetProductionSerializer(serializers.ModelSerializer):
+class AssetProductionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = AssetProduction
         fields = ["id", "asset", "component", "production_date", "units", "notes", "created_at"]
         read_only_fields = ["created_at"]
 
 
-class AssetAdjustmentSerializer(serializers.ModelSerializer):
+class AssetAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     kind_label = serializers.CharField(source="get_kind_display", read_only=True)
     journal_number = serializers.CharField(source="journal_entry.number", read_only=True)
 
@@ -429,7 +431,7 @@ class AssetAdjustmentSerializer(serializers.ModelSerializer):
         read_only_fields = ["journal_entry", "journal_number", "created_at"]
 
 
-class AssetImpairmentReversalSerializer(serializers.ModelSerializer):
+class AssetImpairmentReversalSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     asset_code = serializers.CharField(source="asset.code", read_only=True)
     asset_name = serializers.CharField(source="asset.name_ar", read_only=True)
     component_code = serializers.CharField(source="component.code", read_only=True, default=None)
@@ -487,7 +489,7 @@ class AssetImpairmentReversalSerializer(serializers.ModelSerializer):
         ]
 
 
-class AssetCountLineSerializer(serializers.ModelSerializer):
+class AssetCountLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     asset_code = serializers.CharField(source="asset.code", read_only=True)
     asset_name = serializers.CharField(source="asset.name_ar", read_only=True)
 
@@ -497,7 +499,7 @@ class AssetCountLineSerializer(serializers.ModelSerializer):
         read_only_fields = ["count", "asset", "asset_code", "asset_name"]
 
 
-class AssetCountSerializer(serializers.ModelSerializer):
+class AssetCountSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     lines = AssetCountLineSerializer(many=True, read_only=True)
     missing_count = serializers.SerializerMethodField()
 
@@ -510,7 +512,7 @@ class AssetCountSerializer(serializers.ModelSerializer):
         return obj.lines.filter(found=False).count()
 
 
-class AssetMovementSerializer(serializers.ModelSerializer):
+class AssetMovementSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     asset_code = serializers.CharField(source="asset.code", read_only=True)
     asset_name = serializers.CharField(source="asset.name_ar", read_only=True)
     from_branch_name = serializers.CharField(source="from_branch.name", read_only=True, default=None)
@@ -561,7 +563,7 @@ class AssetMovementSerializer(serializers.ModelSerializer):
         ]
 
 
-class AssetPhysicalInventoryLineSerializer(serializers.ModelSerializer):
+class AssetPhysicalInventoryLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     asset_code = serializers.CharField(source="asset.code", read_only=True)
     asset_name = serializers.CharField(source="asset.name_ar", read_only=True)
     expected_branch_name = serializers.CharField(source="expected_branch.name", read_only=True, default=None)
@@ -611,7 +613,7 @@ class AssetPhysicalInventoryLineSerializer(serializers.ModelSerializer):
         ]
 
 
-class AssetPhysicalInventorySerializer(serializers.ModelSerializer):
+class AssetPhysicalInventorySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     lines = AssetPhysicalInventoryLineSerializer(many=True, read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True, default=None)
     status_label = serializers.CharField(source="get_status_display", read_only=True)
@@ -661,7 +663,7 @@ class AssetPhysicalInventorySerializer(serializers.ModelSerializer):
         )
 
 
-class AssetInsuranceCollectionSerializer(serializers.ModelSerializer):
+class AssetInsuranceCollectionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     treasury_name = serializers.CharField(source="treasury_account.name", read_only=True)
     journal_number = serializers.CharField(source="journal_entry.number", read_only=True)
 
@@ -681,7 +683,7 @@ class AssetInsuranceCollectionSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class AssetInsuranceClaimSerializer(serializers.ModelSerializer):
+class AssetInsuranceClaimSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     asset_code = serializers.CharField(source="asset.code", read_only=True)
     asset_name = serializers.CharField(source="asset.name_ar", read_only=True)
     incident_type_label = serializers.CharField(source="get_incident_type_display", read_only=True)

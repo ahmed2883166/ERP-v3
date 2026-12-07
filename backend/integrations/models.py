@@ -129,6 +129,16 @@ class EInvoiceSubmission(models.Model):
         verbose_name = "محاولة إرسال فاتورة"
         verbose_name_plural = "محاولات إرسال الفواتير"
         ordering = ["-created_at"]
+        constraints = [
+            # طلب إرسال نشط واحد فقط لكل فاتورة (السجل مرتبط 1:1
+            # بالفاتورة): في الانتظار/جارٍ/مقبول يمنع إنشاء طلب آخر،
+            # أما الفاشل/المرفوض فيسمح بإعادة المحاولة بطلب جديد.
+            models.UniqueConstraint(
+                fields=("record",),
+                condition=models.Q(status__in=("queued", "sending", "accepted")),
+                name="uq_einvoice_one_active_submission",
+            )
+        ]
 
 
 class ZakatReturn(models.Model):

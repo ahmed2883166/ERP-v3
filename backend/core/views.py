@@ -15,7 +15,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .models import Branch, Company, Currency, FiscalYear, PasswordResetToken, Period, User
-from .permissions import CompanyScopedMixin, can_view_all_branches
+from .permissions import BranchScopedMixin, CompanyScopedMixin, can_view_all_branches
 from .serializers import (
     BranchSerializer,
     CompanySerializer,
@@ -322,7 +322,7 @@ class BranchViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     }
 
 
-class UserViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = User.objects.select_related("company", "branch")
     permission_map = {
         "list": ("core", "view"),
@@ -334,6 +334,9 @@ class UserViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "set_branch": ("core", "view"),
         "reset_password": ("core", "manage"),
     }
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
 
     def get_serializer_class(self):
         if self.action == "create":

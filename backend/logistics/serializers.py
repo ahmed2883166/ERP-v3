@@ -1,5 +1,7 @@
 from decimal import Decimal, ROUND_HALF_UP
 from rest_framework import serializers
+
+from core.serializers import CompanyScopedRelatedFieldsMixin
 from core.permissions import default_branch_for_create
 from .models import (
     Driver,
@@ -41,7 +43,7 @@ def _check(company, field, obj):
         raise serializers.ValidationError({field: "يجب أن يتبع نفس الشركة."})
 
 
-class VehicleSerializer(serializers.ModelSerializer):
+class VehicleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     owner_name = serializers.CharField(source="owner.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
 
@@ -70,7 +72,7 @@ class VehicleSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class DriverSerializer(serializers.ModelSerializer):
+class DriverSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     owner_name = serializers.CharField(source="owner.name", read_only=True)
     vehicle_plate = serializers.CharField(source="vehicle.plate_number", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
@@ -114,7 +116,7 @@ class DriverSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class ShipmentSerializer(serializers.ModelSerializer):
+class ShipmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     customer_name = serializers.CharField(source="customer.name", read_only=True)
 
     class Meta:
@@ -135,7 +137,7 @@ class ShipmentSerializer(serializers.ModelSerializer):
         read_only_fields = ["company", "created_at"]
 
 
-class TripSerializer(serializers.ModelSerializer):
+class TripSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = Trip
         fields = [
@@ -153,7 +155,7 @@ class TripSerializer(serializers.ModelSerializer):
         read_only_fields = ["company", "created_at"]
 
 
-class ShipperProfileSerializer(serializers.ModelSerializer):
+class ShipperProfileSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     delegate_name = serializers.CharField(source="delegate.full_name_ar", read_only=True)
 
@@ -180,7 +182,7 @@ class ShipperProfileSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class OwnerAgreementSerializer(serializers.ModelSerializer):
+class OwnerAgreementSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     owner_name = serializers.CharField(source="owner.name", read_only=True)
     withholding_type_display = serializers.CharField(source="get_withholding_type_display", read_only=True)
     insurance_balance = serializers.SerializerMethodField()
@@ -219,7 +221,7 @@ class OwnerAgreementSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class RoutePriceSerializer(serializers.ModelSerializer):
+class RoutePriceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     shipper_name = serializers.CharField(source="shipper.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
 
@@ -256,7 +258,7 @@ class RoutePriceSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class WaybillExtraChargeSerializer(serializers.ModelSerializer):
+class WaybillExtraChargeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     kind_display = serializers.CharField(source="get_kind_display", read_only=True)
     bearer_display = serializers.CharField(source="get_bearer_display", read_only=True)
     paid_by_display = serializers.CharField(source="get_paid_by_display", read_only=True)
@@ -325,7 +327,7 @@ class WaybillExtraChargeSerializer(serializers.ModelSerializer):
         return obj
 
 
-class WaybillSerializer(serializers.ModelSerializer):
+class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     shipper_name = serializers.CharField(source="shipper.name", read_only=True)
     owner_name = serializers.CharField(source="owner.name", read_only=True)
@@ -585,7 +587,7 @@ class WaybillSerializer(serializers.ModelSerializer):
         return instance
 
 
-class OwnerClaimSerializer(serializers.ModelSerializer):
+class OwnerClaimSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     owner_name = serializers.CharField(source="owner.name", read_only=True)
     waybill_number = serializers.CharField(source="waybill.number", read_only=True)
     shipper_name = serializers.CharField(source="waybill.shipper.name", read_only=True)
@@ -649,7 +651,7 @@ class OwnerClaimSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class DriverCustodySerializer(serializers.ModelSerializer):
+class DriverCustodySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     driver_name = serializers.CharField(source="driver.name", read_only=True)
     owner_name = serializers.CharField(source="owner.name", read_only=True)
     waybill_number = serializers.CharField(source="waybill.number", read_only=True)
@@ -692,7 +694,7 @@ class DriverCustodySerializer(serializers.ModelSerializer):
         ]
 
 
-class OwnerAdvanceSerializer(serializers.ModelSerializer):
+class OwnerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     owner_name = serializers.CharField(source="owner.name", read_only=True)
     remaining = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
@@ -729,7 +731,7 @@ class OwnerAdvanceSerializer(serializers.ModelSerializer):
         ]
 
 
-class OwnerSettlementSerializer(serializers.ModelSerializer):
+class OwnerSettlementSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     owner_name = serializers.CharField(source="owner.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
@@ -798,7 +800,7 @@ class OwnerSettlementSerializer(serializers.ModelSerializer):
         ]
 
 
-class InsuranceReleaseSerializer(serializers.ModelSerializer):
+class InsuranceReleaseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     owner_name = serializers.CharField(source="owner.name", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
     insurance_balance = serializers.SerializerMethodField()

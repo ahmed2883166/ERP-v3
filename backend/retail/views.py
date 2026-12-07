@@ -942,7 +942,7 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         return Response(self.get_serializer(adjustment).data)
 
 
-class PosSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class PosSessionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = PosSession.objects.select_related("branch", "treasury_account").all()
     serializer_class = PosSessionSerializer
     http_method_names = ["get", "post", "head", "options"]
@@ -952,6 +952,9 @@ class PosSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "create": ("retail", "create"),
         "close": ("retail", "post"),
     }
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
 
     def perform_create(self, serializer):
         company = self.get_company()

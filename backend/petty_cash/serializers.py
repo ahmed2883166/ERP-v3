@@ -2,6 +2,8 @@
 
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from .models import (
     PettyCashCount,
     PettyCashCustodianHandover,
@@ -11,7 +13,7 @@ from .models import (
 )
 
 
-class PettyCashExpenseSerializer(serializers.ModelSerializer):
+class PettyCashExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     expense_account_code = serializers.CharField(source="expense_account.code", read_only=True)
     expense_account_name = serializers.CharField(source="expense_account.name_ar", read_only=True)
 
@@ -35,7 +37,7 @@ class PettyCashExpenseSerializer(serializers.ModelSerializer):
         read_only_fields = ["company", "journal", "status", "created_at"]
 
 
-class PettyCashSettlementSerializer(serializers.ModelSerializer):
+class PettyCashSettlementSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
 
     class Meta:
@@ -56,7 +58,7 @@ class PettyCashSettlementSerializer(serializers.ModelSerializer):
         read_only_fields = ["company", "transaction", "reversal_transaction", "status", "created_at"]
 
 
-class PettyCashCountSerializer(serializers.ModelSerializer):
+class PettyCashCountSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = PettyCashCount
         fields = [
@@ -74,7 +76,7 @@ class PettyCashCountSerializer(serializers.ModelSerializer):
         read_only_fields = ["company", "expected_amount", "difference", "adjustment_journal", "created_at"]
 
 
-class PettyCashCustodianHandoverSerializer(serializers.ModelSerializer):
+class PettyCashCustodianHandoverSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     from_employee_name = serializers.CharField(source="from_employee.full_name_ar", read_only=True)
     to_employee_name = serializers.CharField(source="to_employee.full_name_ar", read_only=True)
 
@@ -98,7 +100,7 @@ class PettyCashCustodianHandoverSerializer(serializers.ModelSerializer):
         read_only_fields = ["company", "from_employee", "expected_amount", "difference", "created_at"]
 
 
-class PettyCashFundSerializer(serializers.ModelSerializer):
+class PettyCashFundSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     custodian_name = serializers.CharField(source="custodian.full_name_ar", read_only=True)
     funding_treasury_account_name = serializers.CharField(source="funding_treasury_account.name", read_only=True)
     current_balance = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)

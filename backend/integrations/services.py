@@ -15,7 +15,7 @@ from datetime import datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from xml.sax.saxutils import escape
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from core.services import assert_not_self_approval
@@ -296,8 +296,39 @@ def payload_preview(invoice, authority=None):
     return record, payload
 
 
+ACTIVE_SUBMISSION_STATUSES = (
+    EInvoiceSubmission.Status.QUEUED,
+    EInvoiceSubmission.Status.SENDING,
+    EInvoiceSubmission.Status.ACCEPTED,
+)
+
+
+def _assert_invoice_submittable(invoice):
+    """الإرسال الإلكتروني للمعتمدة/المرحّلة فقط — لا مسودة ولا مرفوضة
+    ولا معكوسة ولا بانتظار الاعتماد."""
+    from retail.models import SalesInvoice
+
+    if invoice.status not in (SalesInvoice.Status.APPROVED, SalesInvoice.Status.POSTED):
+        raise ValueError(
+            "لا تُرسل إلكترونيًا إلا فاتورة معتمدة أو مرحّلة — "
+            f"حالة الفاتورة {invoice.number} الحالية: {invoice.get_status_display()}."
+        )
+
+
+@transaction.atomic
 def queue_submission(invoice):
-    """إضافة الفاتورة لصندوق الصادر — فقط عند التفعيل + بيانات الاعتماد."""
+    """إضافة الفاتورة لصندوق الصادر — فقط عند التفعيل + بيانات الاعتماد.
+
+    قفل صف الفاتورة أولًا: طلبا إرسال متزامنان لنفس الفاتورة يتسلسلان،
+    والثاني يرى الطلب النشط الذي أنشأه الأول فيُرفض — ويؤكّد ذلك قيد
+    فريد جزئي في قاعدة البيانات على الطلب النشط لكل سجل فاتورة.
+    """
+    from retail.models import SalesInvoice
+
+    invoice = (
+        SalesInvoice.objects.select_for_update(of=("self",)).select_related("company", "customer").get(pk=invoice.pk)
+    )
+    _assert_invoice_submittable(invoice)
     settings_obj = get_settings(invoice.company)
     if not settings_obj.enabled:
         raise IntegrationUnavailable(
@@ -306,14 +337,35 @@ def queue_submission(invoice):
     if not settings_obj.has_credentials:
         raise IntegrationUnavailable("بيانات اعتماد الربط غير مكتملة — أدخل معرّف العميل والسر/الشهادة أولًا.")
     record, payload = payload_preview(invoice, authority=settings_obj.authority)
-    submission = EInvoiceSubmission.objects.create(record=record, request_payload=payload)
+    record = EInvoiceRecord.objects.select_for_update().get(pk=record.pk)
+    if record.submissions.filter(status__in=ACTIVE_SUBMISSION_STATUSES).exists():
+        raise ValueError(f"يوجد طلب إرسال نشط بالفعل للفاتورة {invoice.number} — لا يُنشأ طلب مكرر.")
+    try:
+        # نقطة حفظ داخلية: كسر القيد الفريد لا يسمّم المعاملة الخارجية.
+        with transaction.atomic():
+            submission = EInvoiceSubmission.objects.create(record=record, request_payload=payload)
+    except IntegrityError as exc:
+        raise ValueError(f"يوجد طلب إرسال نشط بالفعل للفاتورة {invoice.number} — لا يُنشأ طلب مكرر.") from exc
     record.status = EInvoiceRecord.Status.PENDING
     record.save(update_fields=["status", "updated_at"])
     return submission
 
 
+@transaction.atomic
 def process_submission(submission):
     """محاولة إرسال واحدة؛ الفشل يُسجَّل مع موعد إعادة محاولة."""
+    # قفل الطلب وإعادة فحص حالة الفاتورة: فاتورة عُكست بعد إدراجها
+    # في الصادر لا تُرسل، ومعالجتان متزامنتان لا ترسلان مرتين.
+    submission = (
+        EInvoiceSubmission.objects.select_for_update(of=("self",))
+        .select_related("record", "record__company", "record__sales_invoice")
+        .get(pk=submission.pk)
+    )
+    if submission.status not in (EInvoiceSubmission.Status.QUEUED, EInvoiceSubmission.Status.FAILED):
+        raise ValueError("طلب الإرسال ليس في الانتظار ولا فاشلًا قابلًا لإعادة المحاولة.")
+    _assert_invoice_submittable(submission.record.sales_invoice)
+    if submission.record.submissions.filter(status__in=ACTIVE_SUBMISSION_STATUSES).exclude(pk=submission.pk).exists():
+        raise ValueError("يوجد طلب إرسال نشط آخر لنفس الفاتورة — لا يُعالج هذا الطلب.")
     settings_obj = get_settings(submission.record.company)
     submission.attempts += 1
     submission.status = EInvoiceSubmission.Status.SENDING

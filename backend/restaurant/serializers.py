@@ -1,16 +1,18 @@
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from .models import MenuItem, RestaurantOrder
 
 
-class MenuItemSerializer(serializers.ModelSerializer):
+class MenuItemSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = MenuItem
         fields = ["id", "company", "name", "category", "price", "is_available"]
         read_only_fields = ["company"]
 
 
-class RestaurantOrderSerializer(serializers.ModelSerializer):
+class RestaurantOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = RestaurantOrder
         fields = [

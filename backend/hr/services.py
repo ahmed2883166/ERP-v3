@@ -22,7 +22,7 @@ from django.db import transaction
 from django.db.models import Q, Sum
 from django.utils import timezone
 
-from accounting.models import JournalEntry
+from accounting.models import ChartOfAccount, JournalEntry
 from accounting.services import (
     EFFECTIVE_STATUSES,
     get_or_create_account,
@@ -1244,6 +1244,11 @@ def settle_payroll_liability(
     amount = money(amount)
     if amount <= 0:
         raise ValidationError("مبلغ التسوية يجب أن يكون أكبر من صفر.")
+    # قفل صف حساب الالتزام 2200 قبل حساب الرصيد المتاح: تسويتان
+    # متزامنتان تتسلسلان، والثانية تحسب بعد ترحيل الأولى فلا
+    # تتجاوز مجموع التسويات المستحق.
+    account = get_or_create_account(company, "2200")
+    ChartOfAccount.objects.select_for_update().get(pk=account.pk)
     available = available_liability_balance(company)
     if amount > available:
         raise ValidationError(f"مبلغ التسوية ({amount}) يتجاوز التزام المرتبات المستحق ({available}).")
@@ -1604,7 +1609,7 @@ def disburse_loan(loan, treasury_account, actor=None, confirm_negative_treasury=
         created.append(
             LoanInstallment.objects.create(
                 loan=loan,
-                due_date=_add_months_clamped(loan.issue_date, index),
+                due_date=_add_months_clamped(disbursement_date, index),
                 amount=last_installment if index == loan.installment_count - 1 else installment_amount,
             )
         )

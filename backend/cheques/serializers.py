@@ -2,10 +2,12 @@
 
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from .models import Cheque
 
 
-class ChequeSerializer(serializers.ModelSerializer):
+class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     partner_name = serializers.CharField(read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
     kind_display = serializers.CharField(source="get_kind_display", read_only=True)

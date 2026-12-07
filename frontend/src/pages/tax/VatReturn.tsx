@@ -76,6 +76,7 @@ export function VatReturnPage() {
   const [adjustment, setAdjustment] = useState("");
   const [adjustmentReason, setAdjustmentReason] = useState("");
   const [treasuryId, setTreasuryId] = useState("");
+  const [settlementDate, setSettlementDate] = useState(today());
 
   const list = useLoad<VatReturn[]>(
     async () =>
@@ -172,13 +173,13 @@ export function VatReturnPage() {
   };
 
   const settleReturn = async () => {
-    if (!selected || !treasuryId) return;
+    if (!selected || !treasuryId || !settlementDate) return;
     setError(null);
     setBusy(true);
     try {
       const obj = await apiPost<VatReturn>(
         `/tax/vat-returns/${selected.id}/settle/`,
-        { treasury_account: Number(treasuryId) },
+        { treasury_account: Number(treasuryId), settlement_date: settlementDate },
       );
       setSelected(obj);
       setNote(
@@ -373,13 +374,23 @@ export function VatReturnPage() {
                   ))}
                 </select>
               </label>
+              <label className="field">
+                <span>تاريخ التسوية الفعلي</span>
+                <input
+                  type="date"
+                  value={settlementDate}
+                  onChange={(e) => setSettlementDate(e.target.value)}
+                  required
+                  disabled={!canManage || selected.settlement_entry !== null}
+                />
+              </label>
               <div className="form-actions">
                 <button
                   className="btn btn-primary"
                   type="button"
                   onClick={settleReturn}
                   disabled={
-                    !canManage || !treasuryId || busy ||
+                    !canManage || !treasuryId || !settlementDate || busy ||
                     selected.settlement_entry !== null ||
                     Number(selected.net_payable) === 0
                   }

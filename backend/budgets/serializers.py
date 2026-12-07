@@ -1,9 +1,11 @@
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from .models import BudgetLine
 
 
-class BudgetLineSerializer(serializers.ModelSerializer):
+class BudgetLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     account_code = serializers.CharField(source="account.code", read_only=True)
     account_name = serializers.CharField(source="account.name_ar", read_only=True)
     fiscal_year_name = serializers.CharField(source="fiscal_year.name", read_only=True)

@@ -381,7 +381,7 @@ class VatRecoverableSplitTests(TaxReportBase):
         )
         vat = create_vat_return(self.company, datetime.date(2027, 1, 1), datetime.date(2027, 1, 31), user=self.user)
         submit_vat_return(vat, user=self.user)
-        settle_vat_return(vat, treasury_account=cash, user=self.user)
+        settle_vat_return(vat, treasury_account=cash, settlement_date=datetime.date(2027, 1, 31), user=self.user)
         vat.refresh_from_db()
         entry = vat.settlement_entry
         self.assertIsNotNone(entry)

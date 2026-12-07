@@ -560,7 +560,9 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
 
     partner_ids = {inv.customer_id for inv in invoices}
     if branch is None:
-        partner_ids |= set(Customer.objects.filter(company=company, opening_balance__gt=0).values_list("pk", flat=True))
+        partner_ids |= set(
+            Customer.objects.filter(company=company).exclude(opening_balance=0).values_list("pk", flat=True)
+        )
     balances = {}
     opening_remaining = {}
     for cust in Customer.objects.filter(company=company, pk__in=partner_ids):
@@ -660,7 +662,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         if opening <= 0:
             continue
         buckets["over_90"] += opening
-        cust = Customer.objects.filter(pk=cust_id).first()
+        cust = Customer.objects.filter(company=company, pk=cust_id).first()
         entry = per_customer.setdefault(
             cust_id,
             {
@@ -682,16 +684,22 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     # advances ويُخصم من الإجمالي في net_total ليطابق صافي 1100.
     from retail.services import sales_invoice_payment_map
 
-    excess_map = sales_invoice_payment_map(company, invoices, as_of_date=as_of_date) if invoices else {}
+    excess_map = sales_invoice_payment_map(company, invoices, as_of_date=as_of_date, branch=branch) if invoices else {}
     per_customer_advances = {}
     for inv in invoices:
         excess = excess_map.get(inv.id, {}).get("excess_amount", Decimal("0"))
         if excess > 0:
             per_customer_advances[inv.customer_id] = per_customer_advances.get(inv.customer_id, Decimal("0")) + excess
+    # رصيد افتتاحي دائن (سالب) = مقدم من العميل استُهلك على
+    # فواتيره؛ المتبقي منه مقدم يظهر في advances (افتتاحي
+    # ‎-100,000 وفواتير 60,000 بلا تحصيل → مقدم متبقٍّ 40,000).
+    for cust_id, opening in opening_remaining.items():
+        if opening < 0:
+            per_customer_advances[cust_id] = per_customer_advances.get(cust_id, Decimal("0")) - opening
     advances_total = sum(per_customer_advances.values(), Decimal("0"))
     for cust_id in per_customer_advances:
         if cust_id not in per_customer:
-            cust = Customer.objects.filter(pk=cust_id).first()
+            cust = Customer.objects.filter(company=company, pk=cust_id).first()
             per_customer[cust_id] = {
                 "customer_id": cust_id,
                 "customer_name": cust.name if cust else "",
@@ -766,7 +774,9 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
 
     partner_ids = {inv.supplier_id for inv in invoices}
     if branch is None:
-        partner_ids |= set(Supplier.objects.filter(company=company, opening_balance__gt=0).values_list("pk", flat=True))
+        partner_ids |= set(
+            Supplier.objects.filter(company=company).exclude(opening_balance=0).values_list("pk", flat=True)
+        )
     balances = {}
     opening_remaining = {}
     for sup in Supplier.objects.filter(company=company, pk__in=partner_ids):
@@ -862,7 +872,7 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
         if opening <= 0:
             continue
         buckets["over_90"] += opening
-        supplier = Supplier.objects.filter(pk=sup_id).first()
+        supplier = Supplier.objects.filter(company=company, pk=sup_id).first()
         entry = per_supplier.setdefault(
             sup_id,
             {
@@ -883,16 +893,23 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
     # مرآة جانب العملاء: فائض سداد بعد مرتجع مقدم للمورّد.
     from purchasing.services import purchase_invoice_payment_map
 
-    excess_map = purchase_invoice_payment_map(company, invoices, as_of_date=as_of_date) if invoices else {}
+    excess_map = (
+        purchase_invoice_payment_map(company, invoices, as_of_date=as_of_date, branch=branch) if invoices else {}
+    )
     per_supplier_advances = {}
     for inv in invoices:
         excess = excess_map.get(inv.id, {}).get("excess_amount", Decimal("0"))
         if excess > 0:
             per_supplier_advances[inv.supplier_id] = per_supplier_advances.get(inv.supplier_id, Decimal("0")) + excess
+    # مرآة العملاء: افتتاحي مدين (سالب) مقدم للمورّد، متبقيه
+    # بعد استهلاكه على فواتيره يظهر في advances.
+    for sup_id, opening in opening_remaining.items():
+        if opening < 0:
+            per_supplier_advances[sup_id] = per_supplier_advances.get(sup_id, Decimal("0")) - opening
     advances_total = sum(per_supplier_advances.values(), Decimal("0"))
     for sup_id in per_supplier_advances:
         if sup_id not in per_supplier:
-            supplier = Supplier.objects.filter(pk=sup_id).first()
+            supplier = Supplier.objects.filter(company=company, pk=sup_id).first()
             per_supplier[sup_id] = {
                 "supplier_id": sup_id,
                 "supplier_name": supplier.name if supplier else "",
@@ -1518,11 +1535,12 @@ def cash_flow(company, date_from, date_to, branch=None):
     by_entry = defaultdict(list)
     for line in cash_lines:
         by_entry[line.entry_id].append(line)
-    counterparts = (
-        JournalLine.objects.filter(entry_id__in=list(by_entry))
-        .exclude(account__code__in=cash_codes)
-        .values("entry_id", "account__code", "debit", "credit")
-    )
+    counterparts = JournalLine.objects.filter(entry_id__in=list(by_entry)).exclude(account__code__in=cash_codes)
+    if branch is not None:
+        # نفس نطاق فرع سطور النقد: مقابل في فرع آخر لا يقرر تصنيف
+        # تدفق هذا الفرع (فرع السطر قد يختلف عن فرع القيد).
+        counterparts = counterparts.filter(branch_line_q(branch))
+    counterparts = counterparts.values("entry_id", "account__code", "debit", "credit")
     section_of = _account_section_map(company)
     for code in DISPOSAL_GAIN_LOSS_CODES:
         if code in section_of:

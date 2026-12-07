@@ -673,7 +673,7 @@ class AssetMovementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(AssetMovementSerializer(movement).data)
 
 
-class AssetPhysicalInventoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class AssetPhysicalInventoryViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = AssetPhysicalInventory.objects.prefetch_related(
         "lines__asset", "lines__expected_branch", "lines__counted_branch"
     )
@@ -695,7 +695,7 @@ class AssetPhysicalInventoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         qs = super().get_queryset()
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "count_date")
-        return qs
+        return self.apply_branch_filter(qs)
 
     @_service_error
     def create(self, request, *args, **kwargs):

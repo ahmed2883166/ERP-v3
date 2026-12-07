@@ -2,10 +2,12 @@
 
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from .models import CashCommitment, CashCommitmentPayment
 
 
-class CashCommitmentPaymentSerializer(serializers.ModelSerializer):
+class CashCommitmentPaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
 
     class Meta:
@@ -28,7 +30,7 @@ class CashCommitmentPaymentSerializer(serializers.ModelSerializer):
         read_only_fields = ["company", "amount_base", "transaction", "reversal_transaction", "status", "created_at"]
 
 
-class CashCommitmentSerializer(serializers.ModelSerializer):
+class CashCommitmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     currency_code = serializers.CharField(source="currency.code", read_only=True)
     payable_account_code = serializers.CharField(source="payable_account.code", read_only=True)
     payable_account_name = serializers.CharField(source="payable_account.name_ar", read_only=True)

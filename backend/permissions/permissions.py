@@ -53,7 +53,10 @@ class ModulePermission(BasePermission):
         required = getattr(view, "required_permission", None)
         if required is not None:
             module_code, action = required
-            return user_has_permission(user, self._company(request), module_code, action)
+            company = self._company(request)
+            if not self._module_active(company, module_code):
+                return False
+            return user_has_permission(user, company, module_code, action)
 
         # طريقة غير منفذة أصلًا في الـ ViewSet (مثل PUT على ReadOnly)
         # يرد عليها DRF بـ 405 — لا نحوّلها لرفض صلاحية 403.
@@ -78,7 +81,28 @@ class ModulePermission(BasePermission):
         if required is None:
             return False
         module_code, action = required
-        return user_has_permission(user, self._company(request), module_code, action)
+        company = self._company(request)
+        if not self._module_active(company, module_code):
+            return False
+        return user_has_permission(user, company, module_code, action)
+
+    @staticmethod
+    def _module_active(company, module_code):
+        """وحدة معطّلة للشركة تمنع واجهاتها حتى لمن يملك صلاحيتها.
+
+        وحدات النواة مفعّلة دائمًا ولا يمكن إيقافها (ومنها شاشة
+        الوحدات نفسها، فتبقى مفتوحة لإعادة التفعيل). بلا شركة
+        لا حكم هنا — فحص الصلاحية نفسه سيرفض.
+        """
+        if company is None:
+            return True
+        from modules.models import Module
+        from modules.services import is_module_active
+
+        module = Module.objects.filter(code=module_code).first()
+        if module is None or module.is_core:
+            return True
+        return is_module_active(company, module_code)
 
     @staticmethod
     def _company(request):

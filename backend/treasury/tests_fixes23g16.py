@@ -1,0 +1,52 @@
+"""عكس تحصيل خزينة بتاريخ تنفيذ العكس لا تاريخ التحصيل الأصلي."""
+
+import datetime
+from decimal import Decimal
+
+from django.test import TestCase
+from django.utils import timezone
+
+from accounting.models import JournalEntry
+from accounting.services import get_account, reverse_journal
+from core.models import Period
+from retail.tests import make_company
+
+from .models import TreasuryAccount, TreasuryTransaction
+from .services import post_treasury_transaction
+
+
+class CollectionReversalDateTests(TestCase):
+    def test_reversal_uses_actual_date_when_original_period_closed(self):
+        company, branch, user = make_company()
+        cash = TreasuryAccount.objects.create(
+            company=company,
+            branch=branch,
+            name="صندوق",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(company, "1000"),
+        )
+        today = timezone.localdate()
+        receipt = post_treasury_transaction(
+            company=company,
+            treasury_account=cash,
+            kind="RECEIPT",
+            amount=Decimal("5000"),
+            transaction_date=today,
+            description="تحصيل يناير",
+            created_by=user,
+        )
+        original_date = datetime.date(today.year, 1, 10)
+        TreasuryTransaction.objects.filter(pk=receipt.pk).update(transaction_date=original_date)
+        JournalEntry.objects.filter(pk=receipt.journal_entry_id).update(entry_date=original_date)
+        Period.objects.filter(
+            fiscal_year__company=company,
+            start_date__lte=original_date,
+            end_date__gte=original_date,
+        ).update(is_closed=True)
+
+        reversal = reverse_journal(receipt.journal_entry, created_by=user)
+
+        self.assertEqual(reversal.entry_date, today)
+        self.assertIn(str(original_date), reversal.description)
+        cash.refresh_from_db()
+        self.assertEqual(cash.current_balance, Decimal("0"))

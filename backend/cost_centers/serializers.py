@@ -1,11 +1,13 @@
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from core.permissions import company_from_request
 
 from .models import CostCenter
 
 
-class CostCenterSerializer(serializers.ModelSerializer):
+class CostCenterSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = CostCenter
         fields = ["id", "company", "code", "name", "is_active", "created_at"]

@@ -117,6 +117,8 @@ class EInvoiceReadinessTests(TestCase):
         self.assertNotIn("topsecret", str(resp.data))
         # بعد التفعيل + الاعتماد: تدخل صندوق الصادر، والمحاولة تفشل
         # بخطأ صريح (لا شهادة توقيع) مع إعادة محاولة مجدولة.
+        # الإرسال للمعتمدة/المرحّلة فقط (fixes23 G21).
+        SalesInvoice.objects.filter(pk=invoice_id).update(status=SalesInvoice.Status.POSTED)
         resp = self.client.post(
             "/api/integrations/einvoice-records/queue/", {"sales_invoice": invoice_id}, format="json"
         )

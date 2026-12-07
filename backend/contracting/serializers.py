@@ -2,6 +2,8 @@ from decimal import Decimal
 
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from .models import (
     BillingCollection,
     BillingLine,
@@ -20,7 +22,7 @@ from .models import (
 )
 
 
-class ProjectSerializer(serializers.ModelSerializer):
+class ProjectSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     client_name = serializers.CharField(source="client.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True, default=None)
 
@@ -54,7 +56,7 @@ class ProjectSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class ContractSerializer(serializers.ModelSerializer):
+class ContractSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     project_name = serializers.CharField(source="project.name", read_only=True)
 
     class Meta:
@@ -75,7 +77,7 @@ class ContractSerializer(serializers.ModelSerializer):
         read_only_fields = ["company"]
 
 
-class BOQItemSerializer(serializers.ModelSerializer):
+class BOQItemSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     total = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
 
     class Meta:
@@ -94,7 +96,7 @@ class BOQItemSerializer(serializers.ModelSerializer):
         read_only_fields = ["company"]
 
 
-class SubcontractorSerializer(serializers.ModelSerializer):
+class SubcontractorSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
 
     class Meta:
@@ -113,7 +115,7 @@ class SubcontractorSerializer(serializers.ModelSerializer):
         read_only_fields = ["company"]
 
 
-class SubcontractorContractLineSerializer(serializers.ModelSerializer):
+class SubcontractorContractLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     total = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     boq_code = serializers.CharField(source="boq_item.code", read_only=True)
 
@@ -133,7 +135,7 @@ class SubcontractorContractLineSerializer(serializers.ModelSerializer):
         extra_kwargs = {"contract": {"required": False}}
 
 
-class SubcontractorContractSerializer(serializers.ModelSerializer):
+class SubcontractorContractSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     subcontractor_name = serializers.CharField(source="subcontractor.name", read_only=True)
     project_name = serializers.CharField(source="project.name", read_only=True)
     lines = SubcontractorContractLineSerializer(many=True, required=False)
@@ -206,7 +208,7 @@ class SubcontractorContractSerializer(serializers.ModelSerializer):
         return contract
 
 
-class SubcontractorPaymentSerializer(serializers.ModelSerializer):
+class SubcontractorPaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     contract_number = serializers.CharField(source="contract.number", read_only=True)
     subcontractor_name = serializers.CharField(source="contract.subcontractor.name", read_only=True)
     certified_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
@@ -241,7 +243,7 @@ class SubcontractorPaymentSerializer(serializers.ModelSerializer):
         ]
 
 
-class SubcontractorCertificateSerializer(serializers.ModelSerializer):
+class SubcontractorCertificateSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     contract_number = serializers.CharField(source="contract.number", read_only=True)
 
     class Meta:
@@ -261,7 +263,7 @@ class SubcontractorCertificateSerializer(serializers.ModelSerializer):
         read_only_fields = ["company", "number", "status", "journal_entry"]
 
 
-class BillingLineSerializer(serializers.ModelSerializer):
+class BillingLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     boq_code = serializers.CharField(source="boq_item.code", read_only=True)
     boq_description = serializers.CharField(source="boq_item.description", read_only=True)
@@ -290,7 +292,7 @@ class BillingLineSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class ProgressBillingSerializer(serializers.ModelSerializer):
+class ProgressBillingSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     project_name = serializers.CharField(source="project.name", read_only=True)
     contract_number = serializers.CharField(source="contract.number", read_only=True)
     lines = BillingLineSerializer(many=True, required=False)
@@ -391,7 +393,7 @@ class ProgressBillingSerializer(serializers.ModelSerializer):
         return billing
 
 
-class BillingCollectionSerializer(serializers.ModelSerializer):
+class BillingCollectionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     billing_number = serializers.CharField(source="billing.number", read_only=True)
 
     class Meta:
@@ -437,7 +439,7 @@ class BillingCollectionSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class RetentionReleaseSerializer(serializers.ModelSerializer):
+class RetentionReleaseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     billing_number = serializers.CharField(source="billing.number", read_only=True)
 
     class Meta:
@@ -456,7 +458,7 @@ class RetentionReleaseSerializer(serializers.ModelSerializer):
         extra_kwargs = {"release_date": {"required": False}}
 
 
-class MaterialIssueSerializer(serializers.ModelSerializer):
+class MaterialIssueSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     project_name = serializers.CharField(source="project.name", read_only=True)
     product_name = serializers.CharField(source="product.name", read_only=True)
 
@@ -510,7 +512,7 @@ class MaterialIssueSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class DirectExpenseSerializer(serializers.ModelSerializer):
+class DirectExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     project_name = serializers.CharField(source="project.name", read_only=True)
 
     class Meta:

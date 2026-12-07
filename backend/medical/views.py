@@ -147,7 +147,7 @@ class AppointmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(self.get_serializer(appt).data)
 
 
-class VisitViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class VisitViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Visit.objects.select_related("patient", "appointment", "doctor", "branch").all()
     serializer_class = VisitSerializer
     filter_backends = [SearchFilter]
@@ -175,7 +175,7 @@ class VisitViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         qs = super().get_queryset()
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "visit_date")
-        return qs
+        return self.apply_branch_filter(qs)
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
@@ -345,7 +345,7 @@ class LabOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(self.get_serializer(order).data)
 
 
-class VisitInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class VisitInvoiceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = VisitInvoice.objects.select_related("visit__patient", "company", "journal_entry").prefetch_related(
         "lines"
     )
@@ -363,6 +363,9 @@ class VisitInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "submit_claim": ("medical", "post"),
     }
     http_method_names = ["get", "post", "delete", "head", "options"]
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
 
     def create(self, request, *args, **kwargs):
         # إنشاء الفاتورة يتم من الزيارة نفسها (POST /visits/{id}/create_invoice/).

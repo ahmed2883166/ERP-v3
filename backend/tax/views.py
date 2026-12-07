@@ -2,6 +2,8 @@
 
 import datetime
 
+from django.db import transaction
+
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -128,20 +130,27 @@ class VatReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(self.get_serializer(obj).data, status=status.HTTP_201_CREATED)
 
     def update(self, request, *args, **kwargs):
-        """تعديل المسودة فقط: التسوية وسببها (الأرقام من الفواتير)."""
+        """تعديل المسودة فقط: التسوية وسببها (الأرقام من الفواتير).
+
+        داخل معاملة مع قفل صف الإقرار وإعادة فحص الحالة من الصف
+        المقفل: تقديم متزامن سبق التعديل يجعل الحالة SUBMITTED في
+        قاعدة البيانات، فلا يعيد التعديلُ الإقرارَ مسودةً ولا يغيّر
+        أرقامه بعد التقديم (الكائن المجلوب قد يكون قديم الحالة)."""
         instance = self.get_object()
-        if instance.status != VatReturn.Status.DRAFT:
-            return Response({"detail": "لا يمكن تعديل إقرار مقدَّم."}, status=status.HTTP_400_BAD_REQUEST)
         allowed = {"adjustment", "adjustment_reason"}
         data = {k: v for k, v in request.data.items() if k in allowed}
-        serializer = self.get_serializer(instance, data=data, partial=True)
-        serializer.is_valid(raise_exception=True)
-        serializer.save()
-        from .services import _to_cents
+        with transaction.atomic():
+            locked = VatReturn.objects.select_for_update().get(pk=instance.pk)
+            if locked.status != VatReturn.Status.DRAFT:
+                return Response({"detail": "لا يمكن تعديل إقرار مقدَّم."}, status=status.HTTP_400_BAD_REQUEST)
+            serializer = self.get_serializer(locked, data=data, partial=True)
+            serializer.is_valid(raise_exception=True)
+            serializer.save()
+            from .services import _to_cents
 
-        instance.net_payable = _to_cents(instance.output_tax - instance.input_tax + instance.adjustment)
-        instance.save(update_fields=["net_payable"])
-        return Response(self.get_serializer(instance).data)
+            locked.net_payable = _to_cents(locked.output_tax - locked.input_tax + locked.adjustment)
+            locked.save(update_fields=["net_payable"])
+            return Response(self.get_serializer(locked).data)
 
     @action(detail=False, methods=["get"])
     def preview(self, request):
@@ -177,16 +186,23 @@ class VatReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     @action(detail=True, methods=["post"])
     def settle(self, request, pk=None):
-        """تسوية إقرار مقدَّم: {treasury_account} — دفع المستحق أو استرداد
-        الرصيد الدائن."""
+        """تسوية إقرار مقدَّم: {treasury_account, settlement_date} — دفع
+        المستحق أو استرداد الرصيد الدائن بتاريخ التسوية الفعلي."""
         instance = self.get_object()
+        raw_date = request.data.get("settlement_date")
+        if not raw_date:
+            return Response({"detail": "تاريخ التسوية الفعلي إلزامي."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            settlement_date = datetime.date.fromisoformat(str(raw_date))
+        except ValueError:
+            return Response({"detail": "تاريخ التسوية غير صحيح (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
         account_id = request.data.get("treasury_account")
         try:
             account = TreasuryAccount.objects.get(pk=account_id, company=instance.company)
         except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
             return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            settle_vat_return(instance, treasury_account=account, user=request.user)
+            settle_vat_return(instance, treasury_account=account, settlement_date=settlement_date, user=request.user)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(instance).data)

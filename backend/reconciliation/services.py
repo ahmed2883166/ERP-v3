@@ -304,6 +304,22 @@ def _require_bank_account(account):
         raise ValueError("المطابقة للبنك فقط — اختر حساب خزينة من نوع بنك.")
 
 
+def _lock_recon(recon):
+    """قفل سجل المطابقة وإعادة فحص حالته داخل المعاملة.
+
+    يسلّسل الإضافة اليدوية والاستيراد مع الإكمال: من يمسك القفل
+    أولًا يُكمل عمله، والآخر يرى الحالة الجديدة فيُرفض إن اكتملت
+    المطابقة بدل حفظ بنود داخل مطابقة مقفلة. يجب استدعاؤها داخل
+    معاملة.
+    """
+    try:
+        locked_recon = BankReconciliation.objects.select_for_update().get(pk=recon.pk)
+    except BankReconciliation.DoesNotExist as exc:
+        raise ValueError("المطابقة غير موجودة.") from exc
+    _require_draft(locked_recon)
+    return locked_recon
+
+
 def _lock_recon_and_line(recon, line):
     """قفل المطابقة ثم بند الكشف بترتيب ثابت وإعادة قراءتهما.
 
@@ -365,7 +381,7 @@ def create_reconciliation(*, company, treasury_account, year, month, statement_b
 @transaction.atomic
 def add_statement_line(*, recon, line_date, description, amount, user=None, reference=""):
     """إضافة بند كشف بنك يدويًا (مطابقة مسودة فقط)."""
-    _require_draft(recon)
+    recon = _lock_recon(recon)
     amount = Decimal(str(amount))
     if amount == 0:
         raise ValueError("مبلغ بند الكشف لا يمكن أن يكون صفرًا.")
@@ -802,7 +818,7 @@ def preview_statement_import(recon, csv_text, **parse_kwargs):
 @transaction.atomic
 def import_statement_csv(recon, csv_text, *, skip_duplicates=True, user=None, **parse_kwargs):
     """استيراد فعلي: حفظ بنود كشف (source=CSV) — لا قيود أبدًا."""
-    _require_draft(recon)
+    recon = _lock_recon(recon)
     import uuid
 
     parsed = parse_statement_csv(csv_text, **parse_kwargs)

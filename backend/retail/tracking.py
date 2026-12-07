@@ -13,6 +13,8 @@
 import datetime
 from decimal import Decimal, ROUND_HALF_UP
 
+from django.db import transaction
+
 
 from .models import ProductBatch, ProductSerial
 
@@ -64,6 +66,7 @@ def get_or_create_batch(*, company, branch, product, batch_number, expiry_date=N
     return batch
 
 
+@transaction.atomic
 def receive_batch(*, company, branch, product, batch_number, expiry_date, quantity, unit_cost=None, created_by=None):
     """إضافة كمية مستلمة إلى تشغيلة (تنشئها إن لم توجد).
 
@@ -76,6 +79,9 @@ def receive_batch(*, company, branch, product, batch_number, expiry_date, quanti
     batch = get_or_create_batch(
         company=company, branch=branch, product=product, batch_number=batch_number, expiry_date=expiry_date
     )
+    # قفل صف التشغيلة قبل قراءة الكمية/التكلفة: استلامان متزامنان
+    # يتسلسلان فلا يضيع تحديث أحدهما.
+    batch = ProductBatch.objects.select_for_update().get(pk=batch.pk)
     if expiry_date is not None and batch.expiry_date is None:
         batch.expiry_date = expiry_date
     if unit_cost is not None:

@@ -1,9 +1,11 @@
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from .models import Attachment
 
 
-class AttachmentSerializer(serializers.ModelSerializer):
+class AttachmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     uploaded_by_name = serializers.SerializerMethodField()
 
     class Meta:

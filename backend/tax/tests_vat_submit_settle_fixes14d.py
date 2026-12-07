@@ -90,7 +90,7 @@ class VatSettleConcurrencyTests(TransactionTestCase):
                 instance = VatReturn.objects.get(pk=vat.pk)
                 account = TreasuryAccount.objects.get(pk=self.cash.pk)
                 barrier.wait(timeout=30)
-                settle_vat_return(instance, treasury_account=account, user=self.user)
+                settle_vat_return(instance, treasury_account=account, settlement_date=self.end, user=self.user)
                 results.append(("ok", instance.settlement_entry_id))
             except Exception as exc:  # noqa: BLE001 - نتيجة الاختبار
                 results.append(("err", str(exc)))

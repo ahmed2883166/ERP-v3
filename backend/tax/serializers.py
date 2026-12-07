@@ -1,9 +1,11 @@
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from .models import TaxCode, VatReturn, WithholdingTaxRate
 
 
-class TaxCodeSerializer(serializers.ModelSerializer):
+class TaxCodeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = TaxCode
         fields = [
@@ -53,14 +55,14 @@ class TaxCodeSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class WithholdingTaxRateSerializer(serializers.ModelSerializer):
+class WithholdingTaxRateSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = WithholdingTaxRate
         fields = ["id", "company", "name", "rate", "is_active", "created_at"]
         read_only_fields = ["company", "created_at"]
 
 
-class VatReturnSerializer(serializers.ModelSerializer):
+class VatReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     settlement_number = serializers.CharField(source="settlement_entry.number", read_only=True)
 
     class Meta:

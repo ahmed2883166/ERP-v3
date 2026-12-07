@@ -1,5 +1,7 @@
 """خدمات قوالب الطباعة: القوالب المتاحة + القالب الفعّال لكل مستند."""
 
+from django.db import transaction
+
 from .models import DEFAULT_TEMPLATE, DOC_TYPES, TEMPLATES, PrintTemplateSetting
 
 
@@ -32,6 +34,16 @@ def set_template(company, doc_type: str, template: str) -> PrintTemplateSetting:
         company=company, doc_type=doc_type, defaults={"template": template}
     )
     return setting
+
+
+@transaction.atomic
+def set_all_templates(company, settings_in):
+    """حفظ عدة إعدادات دفعة واحدة — الكل أو لا شيء.
+
+    أي نوع مستند أو قالب غير معروف يرفع ValueError فيتراجع
+    الحفظ كله، فلا تبقى إعدادات نصف محفوظة.
+    """
+    return {doc_type: set_template(company, doc_type, template).template for doc_type, template in settings_in.items()}
 
 
 def all_settings(company):

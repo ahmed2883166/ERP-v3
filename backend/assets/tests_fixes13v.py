@@ -192,5 +192,5 @@ class AssetsVatReconciliationTests(TestCase):
         self.assertEqual(vat_return.output_tax, Decimal("2800"))
         self.assertEqual(vat_return.net_payable, Decimal("1400"))
         submit_vat_return(vat_return, user=self.user)
-        settle_vat_return(vat_return, treasury_account=self.cash, user=self.user)
+        settle_vat_return(vat_return, treasury_account=self.cash, settlement_date=JAN_31, user=self.user)
         self.assertEqual(gl_balance(self.company, "2100"), Decimal("0"))

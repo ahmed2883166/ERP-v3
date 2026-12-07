@@ -12,7 +12,7 @@ from .services import (
     all_settings,
     available_templates,
     doc_type_labels,
-    set_template,
+    set_all_templates,
 )
 
 READ = ("printing", "view")
@@ -61,10 +61,8 @@ class PrintTemplateSettingViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             return Response(
                 {"detail": "أرسل settings ككائن {نوع المستند: القالب}."}, status=status.HTTP_400_BAD_REQUEST
             )
-        saved = {}
         try:
-            for doc_type, template in settings_in.items():
-                saved[doc_type] = set_template(company, doc_type, template).template
+            saved = set_all_templates(company, settings_in)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response({"settings": saved})

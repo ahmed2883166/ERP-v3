@@ -161,7 +161,9 @@ class CustodyIssueTests(CustodyTestBase):
 
     def test_reverse_issue_restores(self):
         data = self._issue(amount="5000")
-        resp = self.client.post(f"/api/custody/custodies/{data['id']}/reverse_issue/", {}, format="json")
+        resp = self.client.post(
+            f"/api/custody/custodies/{data['id']}/reverse_issue/", {"reversal_date": "2027-01-06"}, format="json"
+        )
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(gl_balance(self.company, "1160"), Decimal("0"))
         self.assertEqual(gl_balance(self.company, "1000"), Decimal("100000"))
@@ -297,7 +299,9 @@ class CustodySettleTests(CustodyTestBase):
         settle = self._settle(data["id"], [self._line("6000", "2000")], returned="500")
         self.assertEqual(settle.status_code, 201, settle.content)
         settlement_id = settle.data["id"]
-        resp = self.client.post(f"/api/custody/settlements/{settlement_id}/reverse/", {}, format="json")
+        resp = self.client.post(
+            f"/api/custody/settlements/{settlement_id}/reverse/", {"reversal_date": "2027-01-21"}, format="json"
+        )
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "REVERSED")
         # اتفاق الأرصدة بعد إصلاح العكس: قيد المصروف الأصلي يبقى داخلًا

@@ -530,6 +530,48 @@ def run_amortization(company, year, month, user=None):
     }
 
 
+def due_prepayment_amortization(company, up_to):
+    """أقساط استهلاك مصروفات مقدمة مستحقة حتى ``up_to`` ولم تُرحَّل.
+
+    القسط مستحق إذا انتهى شهره في ``up_to`` أو قبله (تاريخ قيد
+    الاستهلاك آخر يوم في الشهر)، ولم يوجد له قسط مرحّل — المعكوس
+    لا يُحسب مرحّلًا فيعود الشهر مستحقًا. المصروف المكتمل أو المعكوس
+    لا مستحق عليه، ولا قسط لشهر قبل شهر تسجيل المقدم. تُجمَّع
+    الأقساط لكل مصروف مقدم: عدد الشهور ومجموعها وأقدم شهر مستحق.
+    يستخدمه فحص ما قبل إقفال السنة كمانع كالإهلاك المستحق.
+    """
+    rows = []
+    prepayments = (
+        Prepayment.objects.filter(company=company, status=Prepayment.Status.ACTIVE)
+        .prefetch_related("amortizations")
+        .order_by("id")
+    )
+    for prep in prepayments:
+        posted = {(a.year, a.month) for a in prep.amortizations.all() if a.status == Amortization.Status.POSTED}
+        due = []
+        for index in range(prep.months):
+            first = prep.month_at_index(index)
+            if (first.year, first.month) < (prep.record_date.year, prep.record_date.month):
+                continue
+            month_end = _month_end(first.year, first.month)
+            if month_end > up_to:
+                break
+            if (first.year, first.month) not in posted:
+                due.append((month_end, prep.amount_for_index(index)))
+        if due:
+            rows.append(
+                {
+                    "prepayment_id": prep.pk,
+                    "description": prep.description,
+                    "months": len(due),
+                    "amount": sum((amount for _day, amount in due), ZERO),
+                    "first_due_date": due[0][0],
+                    "last_due_date": due[-1][0],
+                }
+            )
+    return rows
+
+
 @transaction.atomic
 def reverse_amortization(amortization_id, *, actor=None, reversal_date=None, entry_date=None) -> Amortization:
     """عكس قسط استهلاك: عكس قيد القسط، فيُعاد الشهر قابلًا للاستهلاك.

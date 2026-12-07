@@ -744,22 +744,36 @@ def confirm_reset(user, token, password, confirmation):
     """
     from .models import ResetRequest
 
-    req = ResetRequest.objects.filter(
-        token_hash=_hash_token(token or ""),
-        user=user,
-    ).first()
-    if req is None:
-        raise BackupError("رمز التصفير غير صحيح.")
-    if req.used_at is not None:
-        raise BackupError("رمز التصفير مستخدم من قبل — اطلب رمزًا جديدًا.")
-    if timezone.now() > req.expires_at:
-        raise BackupError("انتهت صلاحية رمز التصفير (10 دقائق) — اطلب رمزًا جديدًا.")
-    if not user.check_password(password or ""):
-        raise BackupError("كلمة سر مدير الشركة غير صحيحة.")
-    if (confirmation or "").strip() != req.company_name:
-        raise BackupError("اسم الشركة المكتوب غير مطابق لاسم الشركة.")
-    company = user.company
+    # كل شيء في معاملة واحدة تبدأ بقفل سجل الطلب: طلبان متزامنان بنفس
+    # الرمز يتسلسلان على الصف، فالثاني ينتظر حتى تثبت الأولى (أو تتراجع)
+    # ثم يعيد قراءة الحالة فيجد الرمز مستخدمًا فيُرفض — لا مسح مكررًا.
+    # والحجز (used_at) يحدث قبل المسح داخل المعاملة نفسها، فأي فشل في
+    # المسح يتراجع بالحجز والمسح معًا ويبقى الرمز صالحًا للمحاولة.
     with transaction.atomic():
+        req = (
+            ResetRequest.objects.select_for_update()
+            .filter(
+                token_hash=_hash_token(token or ""),
+                user=user,
+            )
+            .first()
+        )
+        if req is None:
+            raise BackupError("رمز التصفير غير صحيح.")
+        if req.used_at is not None:
+            raise BackupError("رمز التصفير مستخدم من قبل — اطلب رمزًا جديدًا.")
+        if timezone.now() > req.expires_at:
+            raise BackupError("انتهت صلاحية رمز التصفير (10 دقائق) — اطلب رمزًا جديدًا.")
+        if not user.check_password(password or ""):
+            raise BackupError("كلمة سر مدير الشركة غير صحيحة.")
+        if (confirmation or "").strip() != req.company_name:
+            raise BackupError("اسم الشركة المكتوب غير مطابق لاسم الشركة.")
+        # حجز ذري للاستخدام مرة واحدة قبل المسح: التحديث المشروط لا
+        # ينجح إلا إن كان الرمز ما زال غير مستخدم لحظة الحجز.
+        reserved = ResetRequest.objects.filter(pk=req.pk, used_at__isnull=True).update(used_at=timezone.now())
+        if reserved != 1:
+            raise BackupError("رمز التصفير مستخدم من قبل — اطلب رمزًا جديدًا.")
+        company = user.company
         # تسجيل الحدث قبل المسح — الصف نفسه يُمسح مع الباقي (موثّق)،
         # ويبقى تأكيد التصفير في رد العملية وسجل طلبات التصفير.
         log_action(
@@ -775,8 +789,6 @@ def confirm_reset(user, token, password, confirmation):
             },
         )
         summary = perform_wipe()
-        req.used_at = timezone.now()
-        req.save(update_fields=["used_at"])
     summary["backup"] = {
         "filename": req.backup_filename,
         "size": req.backup_size,

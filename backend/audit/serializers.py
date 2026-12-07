@@ -1,10 +1,12 @@
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from .models import AuditLog
 from .services import resource_label
 
 
-class AuditLogSerializer(serializers.ModelSerializer):
+class AuditLogSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     user_name = serializers.SerializerMethodField()
     action_label = serializers.CharField(source="get_action_display", read_only=True)
     resource_label = serializers.SerializerMethodField()

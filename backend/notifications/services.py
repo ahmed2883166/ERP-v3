@@ -31,6 +31,7 @@ def send_notification_email(*, company, to, subject, body, event="", related_typ
             event=event,
             related_type=related_type,
             related_id=str(related_id or ""),
+            status=EmailLog.Status.PENDING,
         )
     except Exception:
         return False

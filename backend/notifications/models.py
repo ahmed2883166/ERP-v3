@@ -7,6 +7,7 @@ class EmailLog(models.Model):
     """سجل رسالة بريد واحدة."""
 
     class Status(models.TextChoices):
+        PENDING = "PENDING", "قيد الإرسال"
         SENT = "SENT", "أُرسلت"
         FAILED = "FAILED", "فشلت"
 
@@ -21,7 +22,7 @@ class EmailLog(models.Model):
     event = models.CharField("الحدث", max_length=64, blank=True)
     related_type = models.CharField("نوع المصدر", max_length=64, blank=True)
     related_id = models.CharField("معرّف المصدر", max_length=64, blank=True)
-    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.SENT)
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.PENDING)
     error = models.TextField("الخطأ", blank=True)
     created_at = models.DateTimeField("وقت الإرسال", auto_now_add=True)
 

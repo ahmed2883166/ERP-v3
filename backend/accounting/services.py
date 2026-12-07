@@ -9,6 +9,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
 from django.db.models import Q
+from django.utils import timezone
 
 from core.models import Branch, Company, Currency, FiscalYear, Period
 
@@ -384,6 +385,28 @@ def _negative_treasury_warnings(company, entry_date, prepared):
     )
     if not treasury_ids:
         return []
+    # قفل صفوف حسابات الخزينة المتأثرة قبل حساب الرصيد، ويبقى
+    # القفل حتى نهاية معاملة الترحيل (إنشاء القيد وسطوره): صرفان
+    # متزامنان على الخزينة نفسها (700 + 700 على رصيد 1,000) كانا
+    # يقرآن الرصيد نفسه بلا قفل فيمرّان معًا بلا تأكيد رصيد سالب
+    # رغم أن مجموعهما 1,400. بالقفل يتسلسلان، والثاني يحسب
+    # الرصيد بعد ترحيل الأول فيُطلب التأكيد. الترتيب بالمعرّف
+    # يمنع جمود قيدين يمسّان حسابين بترتيب معكوس، وقفل حساب
+    # الدليل نفسه يغطي نقدية/بنكًا بلا حساب خزينة مربوط.
+    from treasury.models import TreasuryAccount
+
+    list(
+        TreasuryAccount.objects.select_for_update()
+        .filter(company=company, account_id__in=treasury_ids)
+        .order_by("pk")
+        .values_list("pk", flat=True)
+    )
+    list(
+        ChartOfAccount.objects.select_for_update()
+        .filter(company=company, pk__in=treasury_ids)
+        .order_by("pk")
+        .values_list("pk", flat=True)
+    )
     balances = {
         row["account_id"]: (row["debit"] or ZERO) - (row["credit"] or ZERO)
         for row in effective_journal_lines(company)
@@ -393,8 +416,6 @@ def _negative_treasury_warnings(company, entry_date, prepared):
     }
     # الرصيد الافتتاحي للخزينة مخزّن في الحقل بلا قيد، فرصيد
     # الدفاتر = الافتتاحي + صافي القيود كما في مطابقة الخزينة.
-    from treasury.models import TreasuryAccount
-
     for row in (
         TreasuryAccount.objects.filter(company=company, account_id__in=treasury_ids)
         .values("account_id")
@@ -637,6 +658,8 @@ def post_journal(
         # للشركة A بحساب مملوك للشركة B كان يُحفظ بصمت ويخلط الدفاتر.
         if isinstance(account, ChartOfAccount) and account.company_id != company.pk:
             raise ValueError(f"الحساب {account.code} لا ينتمي إلى هذه الشركة.")
+        if isinstance(account, ChartOfAccount) and not account.is_active:
+            raise ValueError(f"الحساب {account.code} معطّل — لا يُرحَّل عليه.")
         has_base = raw.get("debit") is not None or raw.get("credit") is not None
         has_fc = raw.get("debit_fc") is not None or raw.get("credit_fc") is not None
         debit = Decimal(str(raw.get("debit") or "0"))
@@ -824,15 +847,29 @@ def reverse_journal(
     العكس: قبض مطبَّق يُخصم وقبض ملغًى يُعاد، والعكس للصرف،
     فلا يعود الدليل وحده ويبقى الرصيد.
 
-    entry_date: تاريخ قيد العكس؛ الافتراضي تاريخ القيد الأصلي نفسه
-    حتى لا يتشوه شهر لاحق، وتُفحص فترة هذا التاريخ الفعلي لا فترة
-    اليوم. إعادة فتح سنة مالية تمرّر تاريخ نهاية السنة حتى يلغي قيد
+    entry_date: تاريخ قيد العكس؛ الافتراضي تاريخ القيد الأصلي نفسه،
+    إلا عكس حركة خزينة (تحصيل/صرف) فبتاريخ تنفيذ العكس الفعلي حتى
+    لا تتغير أرصدة فترة سابقة مقفلة، وتُفحص فترة تاريخ العكس.
+    إعادة فتح سنة مالية تمرّر تاريخ نهاية السنة حتى يلغي قيد
     العكس قيد الإقفال داخل السنة نفسها فتعود أرصدة الإيرادات
     والمصروفات ظاهرة فيها.
     """
+    # قفل الصف وإعادة قراءته قبل الحكم على الحالة: عكسان متزامنان
+    # كانا يقرآن POSTED معًا فيُنشآن قيدي عكس لأصل واحد.
+    entry = JournalEntry.objects.select_for_update().get(pk=entry.pk)
     if entry.status != JournalEntry.Status.POSTED:
         raise ValueError("لا يمكن عكس قيد غير مرحّل.")
-    reversal_date = entry_date or entry.entry_date
+    root = entry
+    depth = 0
+    while root.reversal_of_id is not None:
+        root = root.reversal_of
+        depth += 1
+    if entry_date is not None:
+        reversal_date = entry_date
+    elif getattr(root, "treasury_transaction", None) is not None:
+        reversal_date = timezone.localdate()
+    else:
+        reversal_date = entry.entry_date
     _check_period_open(entry.company, reversal_date)
 
     reversed_lines = [
@@ -855,7 +892,7 @@ def reverse_journal(
     new_entry = post_journal(
         company=entry.company,
         entry_date=reversal_date,
-        description=f"عكس قيد {entry.number}: {entry.description}",
+        description=f"عكس قيد {entry.number} بتاريخ {entry.entry_date}: {entry.description}",
         lines=reversed_lines,
         source_type=entry.source_type,
         source_id=entry.source_id,
@@ -877,11 +914,6 @@ def reverse_journal(
     # فيظهر فرق في المطابقة، وعكسُ العكس يعيد الدليل وحده.
     # كل قيد يُعكس مرة واحدة فقط (حالته تصبح REVERSED) فلا تحديث
     # مكرر من عكسٍ ثانٍ للقيد نفسه.
-    root = entry
-    depth = 0
-    while root.reversal_of_id is not None:
-        root = root.reversal_of
-        depth += 1
     transfer = getattr(root, "treasury_transfer", None)
     if transfer is not None:
         from treasury.models import TreasuryAccount, TreasuryTransfer
@@ -1216,38 +1248,69 @@ def trial_balance(company: Company, date_from=None, date_to=None, exclude_closin
     if stored is not None:
         return stored
 
-    lines = effective_journal_lines(company)
+    base = effective_journal_lines(company)
     if branch is not None:
-        lines = lines.filter(branch_line_q(branch))
+        base = base.filter(branch_line_q(branch))
     if exclude_closing:
-        lines = lines.exclude(entry__source_type="closing")
+        base = base.exclude(entry__source_type="closing")
+    lines = base
     if date_from:
         lines = lines.filter(entry__entry_date__gte=date_from)
     if date_to:
         lines = lines.filter(entry__entry_date__lte=date_to)
-    grouped = (
-        lines.values("account__id", "account__code", "account__name_ar", "account__kind")
-        .annotate(debit=Sum("debit"), credit=Sum("credit"))
-        .order_by("account__code")
+    grouped = lines.values("account__id", "account__code", "account__name_ar", "account__kind").annotate(
+        debit=Sum("debit"), credit=Sum("credit")
     )
+    totals_by_account = {}
+    for row in grouped:
+        totals_by_account[row["account__id"]] = {
+            "account": row["account__name_ar"],
+            "code": row["account__code"],
+            "kind": row["account__kind"],
+            "opening": Decimal("0"),
+            "debit": row["debit"] or Decimal("0"),
+            "credit": row["credit"] or Decimal("0"),
+        }
+    if date_from:
+        # الرصيد تراكمي كالمسار المخزّن: افتتاحي حتى بداية الفترة
+        # (بنفس فلتري الفرع واستبعاد الإقفال) + حركة الفترة، وإلا
+        # اختلف رصيد الحساب باختلاف المسار (110,000 أو 10,000).
+        opening_rows = (
+            base.filter(entry__entry_date__lt=date_from)
+            .values("account__id", "account__code", "account__name_ar", "account__kind")
+            .annotate(debit=Sum("debit"), credit=Sum("credit"))
+        )
+        for row in opening_rows:
+            agg = totals_by_account.setdefault(
+                row["account__id"],
+                {
+                    "account": row["account__name_ar"],
+                    "code": row["account__code"],
+                    "kind": row["account__kind"],
+                    "opening": Decimal("0"),
+                    "debit": Decimal("0"),
+                    "credit": Decimal("0"),
+                },
+            )
+            agg["opening"] = (row["debit"] or Decimal("0")) - (row["credit"] or Decimal("0"))
     rows = []
     total_debit = Decimal("0")
     total_credit = Decimal("0")
-    for row in grouped:
-        debit = row["debit"] or Decimal("0")
-        credit = row["credit"] or Decimal("0")
-        if debit == 0 and credit == 0:
+    for agg in sorted(totals_by_account.values(), key=lambda a: a["code"]):
+        debit = agg["debit"]
+        credit = agg["credit"]
+        if debit == 0 and credit == 0 and agg["opening"] == 0:
             continue
         total_debit += debit
         total_credit += credit
         rows.append(
             {
-                "account": row["account__name_ar"],
-                "code": row["account__code"],
-                "kind": row["account__kind"],
+                "account": agg["account"],
+                "code": agg["code"],
+                "kind": agg["kind"],
                 "debit": debit,
                 "credit": credit,
-                "balance": debit - credit,
+                "balance": agg["opening"] + debit - credit,
             }
         )
     return {

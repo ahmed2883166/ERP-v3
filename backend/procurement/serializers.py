@@ -4,6 +4,8 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from .models import (
     CustomerRefund,
     LandedCostAllocation,
@@ -22,7 +24,7 @@ from .services import (
 )
 
 
-class PurchaseRequisitionLineSerializer(serializers.ModelSerializer):
+class PurchaseRequisitionLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
 
     class Meta:
@@ -31,7 +33,7 @@ class PurchaseRequisitionLineSerializer(serializers.ModelSerializer):
         read_only_fields = ["line_total"]
 
 
-class PurchaseRequisitionSerializer(serializers.ModelSerializer):
+class PurchaseRequisitionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     lines = PurchaseRequisitionLineSerializer(many=True)
     requester_name = serializers.CharField(source="requester.username", read_only=True)
     reviewer_name = serializers.CharField(source="reviewer.username", read_only=True)
@@ -106,13 +108,13 @@ class PurchaseRequisitionSerializer(serializers.ModelSerializer):
         return instance
 
 
-class LandedCostLineSerializer(serializers.ModelSerializer):
+class LandedCostLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = LandedCostLine
         fields = ["id", "kind", "description", "amount"]
 
 
-class LandedCostAllocationSerializer(serializers.ModelSerializer):
+class LandedCostAllocationSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
     invoice_line_total = serializers.CharField(source="invoice_line.line_total", read_only=True)
 
@@ -135,7 +137,7 @@ class LandedCostAllocationSerializer(serializers.ModelSerializer):
         ]
 
 
-class LandedCostDocumentSerializer(serializers.ModelSerializer):
+class LandedCostDocumentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     cost_lines = LandedCostLineSerializer(many=True)
     allocations = LandedCostAllocationSerializer(many=True, read_only=True)
     invoice_number = serializers.CharField(source="purchase_invoice.number", read_only=True)
@@ -200,7 +202,7 @@ class LandedCostDocumentSerializer(serializers.ModelSerializer):
         return instance
 
 
-class CustomerRefundSerializer(serializers.ModelSerializer):
+class CustomerRefundSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     receipt_number = serializers.CharField(source="receipt.number", read_only=True)
     treasury_name = serializers.CharField(source="treasury_account.name", read_only=True)
@@ -255,7 +257,7 @@ class CustomerRefundSerializer(serializers.ModelSerializer):
         return super().update(instance, validated_data)
 
 
-class SupplierRefundSerializer(serializers.ModelSerializer):
+class SupplierRefundSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     return_number = serializers.CharField(source="purchase_return.number", read_only=True)
     treasury_name = serializers.CharField(source="treasury_account.name", read_only=True)
@@ -311,7 +313,7 @@ class SupplierRefundSerializer(serializers.ModelSerializer):
         return super().update(instance, validated_data)
 
 
-class PurchaseServiceAcceptanceLineSerializer(serializers.ModelSerializer):
+class PurchaseServiceAcceptanceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="purchase_order_line.product.name", read_only=True)
 
     class Meta:
@@ -319,7 +321,7 @@ class PurchaseServiceAcceptanceLineSerializer(serializers.ModelSerializer):
         fields = ["id", "purchase_order_line", "product_name", "quantity_accepted", "notes"]
 
 
-class PurchaseServiceAcceptanceSerializer(serializers.ModelSerializer):
+class PurchaseServiceAcceptanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     lines = PurchaseServiceAcceptanceLineSerializer(many=True)
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     order_number = serializers.CharField(source="purchase_order.number", read_only=True)

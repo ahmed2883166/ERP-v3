@@ -2,10 +2,12 @@
 
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from .models import Accrual, AccrualInstallment, AccrualPayment, Amortization, Prepayment
 
 
-class AccrualPaymentSerializer(serializers.ModelSerializer):
+class AccrualPaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = AccrualPayment
         fields = [
@@ -23,7 +25,7 @@ class AccrualPaymentSerializer(serializers.ModelSerializer):
         read_only_fields = ["company", "transaction", "reversal_transaction", "status", "created_at"]
 
 
-class AccrualInstallmentSerializer(serializers.ModelSerializer):
+class AccrualInstallmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     paid_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     remaining_balance = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     status = serializers.CharField(read_only=True)
@@ -45,7 +47,7 @@ class AccrualInstallmentSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class AccrualSerializer(serializers.ModelSerializer):
+class AccrualSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     expense_account_code = serializers.CharField(source="expense_account.code", read_only=True)
     expense_account_name = serializers.CharField(source="expense_account.name_ar", read_only=True)
     paid_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
@@ -76,7 +78,7 @@ class AccrualSerializer(serializers.ModelSerializer):
         read_only_fields = ["company", "status", "record_journal", "created_at"]
 
 
-class AmortizationSerializer(serializers.ModelSerializer):
+class AmortizationSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = Amortization
         fields = [
@@ -94,7 +96,7 @@ class AmortizationSerializer(serializers.ModelSerializer):
         read_only_fields = ["company", "journal_entry", "status", "created_at"]
 
 
-class PrepaymentSerializer(serializers.ModelSerializer):
+class PrepaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     expense_account_code = serializers.CharField(source="expense_account.code", read_only=True)
     expense_account_name = serializers.CharField(source="expense_account.name_ar", read_only=True)
     monthly_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)

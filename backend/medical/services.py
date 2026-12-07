@@ -155,6 +155,15 @@ def create_visit(
     user=None,
 ) -> Visit:
     """إنشاء زيارة — موعد واحد له زيارة واحدة فقط؛ الزيارة بلا موعد دخول مباشر."""
+    # حدود الشركة: لا زيارة لمريض/طبيب/فرع/موعد من شركة أخرى.
+    for obj, label in (
+        (patient, "المريض"),
+        (doctor, "الطبيب"),
+        (branch, "الفرع"),
+        (appointment, "الموعد"),
+    ):
+        if obj is not None and getattr(obj, "company_id", None) != company.pk:
+            raise ValueError(f"{label} تابع لشركة أخرى.")
     if appointment is not None:
         locked = Appointment.objects.select_for_update().get(pk=appointment.pk)
         if locked.status not in APPOINTMENT_ACTIVE:
@@ -227,6 +236,8 @@ def dispense_prescription(prescription_id, actor=None) -> Prescription:
     lines = list(rx.lines.select_related("product").order_by("id"))
     if not lines:
         raise ValueError("الروشتة بلا سطور — أضف أدوية أولًا.")
+    if any(l.product_id and l.external for l in lines):
+        raise ValueError("سطر دواء خارجي مرتبط بمنتج من المخزون — صحّح السطر أولًا.")
     stocked = [l for l in lines if l.product_id and not l.external]
     if not stocked:
         # روشتة خارجية بالكامل — لا مخزون ولا قيد، لكنها تُسجَّل مصروفة جزئيًا.
@@ -735,11 +746,12 @@ def decide_insurance_claim(claim_id, decision, approved_amount=None, notes="", a
             "أولًا بعكس تحصيلها، ثم تسجيل القرار، حتى لا تصبح ذمة التأمين سالبة."
         )
     rejected = _money(claimed - approved)
+    decision_date = timezone.localdate()
     if rejected > 0:
         accounts = _accounts(claim.company)
         entry = post_journal(
             company=claim.company,
-            entry_date=claim.invoice.invoice_date,
+            entry_date=decision_date,
             description=f"إعادة تصنيف الجزء المرفوض من مطالبة التأمين {claim.number} على المريض",
             lines=[
                 {"account": accounts["receivable"], "debit": rejected, "credit": Decimal("0")},
@@ -757,7 +769,7 @@ def decide_insurance_claim(claim_id, decision, approved_amount=None, notes="", a
         invoice.save(update_fields=("patient_share", "insurance_share"))
     claim.approved_amount = approved
     claim.status = decision
-    claim.decision_date = timezone.localdate()
+    claim.decision_date = decision_date
     claim.decision_notes = notes
     claim.save(
         update_fields=(

@@ -17,6 +17,7 @@ from retail.costing import resolve_cost_method
 from treasury.services import post_treasury_transaction
 
 from .models import (
+    CustomerRefund,
     DocumentCounter,
     LandedCostAllocation,
     PurchaseRequisition,
@@ -552,15 +553,27 @@ def post_customer_refund(ref, user=None):
     حارس: مجموع الاستردادات المرحّلة على الإيصال لا يتجاوز مبلغه.
     رصيد الخزينة يتحقق منه post_treasury_transaction نفسه.
     """
-
+    # قفل صف الاسترداد قبل فحص الحالة: ترحيلان متزامنان يتسلسلان،
+    # والثاني يرى الحالة بعد الأول فيُرفض.
+    locked = CustomerRefund.objects.select_for_update().get(pk=ref.pk)
+    ref.__dict__.update(locked.__dict__)
+    ref._state.fields_cache.clear()
     if ref.status != ref.Status.DRAFT:
         raise ValueError("الاسترداد ليس في حالة مسودة.")
-    if ref.receipt.customer_id != ref.customer_id:
+    # قفل صف إيصال التحصيل قبل حساب المتبقي وإعادة الحساب تحت القفل:
+    # استردادان متزامنان على نفس الإيصال (1000 وكلٌّ منهما 700)
+    # يتسلسلان، والثاني يرى الأول مرحّلًا فيُرفض بدل صرف 1400.
+    # وقفل صف الاسترداد أعلاه يمنع ترحيل المستند نفسه مرتين.
+    from retail.models import CustomerReceipt
+
+    receipt = CustomerReceipt.objects.select_for_update().get(pk=ref.receipt_id)
+    ref.receipt = receipt
+    if receipt.customer_id != ref.customer_id:
         raise ValueError("إيصال التحصيل لا يخص هذا العميل.")
     amount = Decimal(str(ref.amount))
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
-    remaining = (ref.receipt.amount - customer_refunded_total(ref.receipt)).quantize(CENT, rounding=ROUND_HALF_UP)
+    remaining = (receipt.amount - customer_refunded_total(receipt)).quantize(CENT, rounding=ROUND_HALF_UP)
     if amount > remaining:
         raise ValueError(f"المبلغ ({amount}) يتجاوز المتبقي من الإيصال {ref.receipt.number} ({remaining}).")
     txn = post_treasury_transaction(
@@ -621,6 +634,10 @@ def post_supplier_refund(ref, user=None):
     """
     from .models import SupplierRefund
 
+    # قفل صف الاسترداد قبل فحص الحالة (انظر post_customer_refund).
+    locked = SupplierRefund.objects.select_for_update().get(pk=ref.pk)
+    ref.__dict__.update(locked.__dict__)
+    ref._state.fields_cache.clear()
     if ref.status != ref.Status.DRAFT:
         raise ValueError("الاسترداد ليس في حالة مسودة.")
     if ref.purchase_return.supplier_id != ref.supplier_id:
@@ -709,24 +726,45 @@ def accepted_quantities_for_order(order) -> dict:
 def accept_service_acceptance(acc: PurchaseServiceAcceptance, user=None):
     """اعتماد استلام خدمة: الكمية المستلَمة لكل بند لا تتجاوز المتبقي
     من بند أمر الشراء بعد الاستلامات المعتمدة السابقة."""
+    # قفل صف الاستلام ثم أمر الشراء وبنوده (بترتيب ثابت) قبل حساب
+    # الكميات المعتمدة، وإعادة فحص المتبقي تحت القفل: اعتمادان
+    # متزامنان على نفس الأمر يتسلسلان فلا يتجاوز مجموع المعتمد
+    # كمية الأمر، واعتماد المستند نفسه مرتين يُرفض بالحالة المقفلة.
+    acc = PurchaseServiceAcceptance.objects.select_for_update().get(pk=acc.pk)
     if acc.status != acc.Status.DRAFT:
         raise ValueError("لا يمكن اعتماد استلام ليس في حالة مسودة.")
-    lines = list(acc.lines.select_related("purchase_order_line").all())
+    from purchasing.models import PurchaseOrder, PurchaseOrderLine
+
+    order = PurchaseOrder.objects.select_for_update().get(pk=acc.purchase_order_id)
+    acc.purchase_order = order
+    locked_lines = {
+        pol.pk: pol
+        for pol in PurchaseOrderLine.objects.select_for_update()
+        .filter(order=order)
+        .select_related("product")
+        .order_by("pk")
+    }
+    lines = list(acc.lines.all())
     if not lines:
         raise ValueError("الاستلام بلا بنود.")
-    already = accepted_quantities_for_order(acc.purchase_order)
+    already = accepted_quantities_for_order(order)
+    # تجميع بنود هذا الاستلام لكل بند أمر: سطران على نفس البند
+    # يُفحص مجموعهما لا كلٌّ وحده.
+    requested = {}
     for line in lines:
-        pol = line.purchase_order_line
-        if pol.order_id != acc.purchase_order_id:
-            raise ValueError(f"بند أمر الشراء {pol.pk} لا يتبع الأمر {acc.purchase_order.number}.")
-        remaining = pol.quantity - already.get(pol.pk, Decimal("0"))
         if line.quantity_accepted <= 0:
             raise ValueError("الكمية المستلَمة يجب أن تكون أكبر من صفر.")
-        if line.quantity_accepted > remaining:
+        requested[line.purchase_order_line_id] = requested.get(line.purchase_order_line_id, Decimal("0")) + Decimal(
+            str(line.quantity_accepted)
+        )
+    for pol_id, quantity in requested.items():
+        pol = locked_lines.get(pol_id)
+        if pol is None:
+            raise ValueError(f"بند أمر الشراء {pol_id} لا يتبع الأمر {order.number}.")
+        remaining = pol.quantity - already.get(pol.pk, Decimal("0"))
+        if quantity > remaining:
             raise ValueError(
-                f"الكمية المستلَمة من {pol.product.name} "
-                f"({line.quantity_accepted}) تتجاوز المتبقي من أمر الشراء "
-                f"({remaining})."
+                f"الكمية المستلَمة من {pol.product.name} ({quantity}) تتجاوز المتبقي من أمر الشراء ({remaining})."
             )
     acc.status = acc.Status.ACCEPTED
     acc.received_by = user

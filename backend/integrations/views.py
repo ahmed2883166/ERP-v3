@@ -108,7 +108,7 @@ class EInvoiceRecordViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
             return error
         try:
             submission = queue_submission(invoice)
-        except IntegrationUnavailable as exc:
+        except (IntegrationUnavailable, ValueError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(EInvoiceSubmissionSerializer(submission).data, status=status.HTTP_201_CREATED)
 
@@ -126,7 +126,10 @@ class EInvoiceSubmissionViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSe
 
     @action(detail=True, methods=["post"])
     def process(self, request, pk=None):
-        submission = process_submission(self.get_object())
+        try:
+            submission = process_submission(self.get_object())
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(EInvoiceSubmissionSerializer(submission).data)
 
 

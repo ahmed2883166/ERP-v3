@@ -126,6 +126,15 @@ class JournalEntry(models.Model):
             models.Index(fields=["company", "status", "entry_date"]),
             models.Index(fields=["company", "branch", "entry_date"], name="acc_je_branch_date_idx"),
         ]
+        constraints = [
+            # عكس واحد لكل قيد أصلي على مستوى البيانات أيضًا، لا
+            # بفحص الخدمة وحده (أي مسار آخر قد ينشئ عكسًا ثانيًا).
+            models.UniqueConstraint(
+                fields=["reversal_of"],
+                condition=models.Q(reversal_of__isnull=False),
+                name="uniq_reversal_per_journal_entry",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.number} ({self.get_status_display()})"

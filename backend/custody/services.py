@@ -11,6 +11,7 @@
   دائن 1160) إن وُجد مرتجع. العكس بقيد عكسي لا بحذف.
 """
 
+import datetime
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
@@ -38,6 +39,19 @@ def _money(value) -> Decimal:
         return Decimal(str(value))
     except Exception as exc:
         raise ValidationError("المبلغ غير صحيح.") from exc
+
+
+def _reversal_date(value):
+    """تاريخ تنفيذ العكس: اليوم افتراضيًا، لا تاريخ المستند الأصلي —
+    حركة العكس نقدية فعلية في فترة تنفيذها، وفترتها تُفحص عند الترحيل."""
+    if value is None:
+        return timezone.now().date()
+    if isinstance(value, str):
+        try:
+            return datetime.date.fromisoformat(value)
+        except ValueError as exc:
+            raise ValidationError("تاريخ العكس غير صحيح.") from exc
+    return value
 
 
 def _validate_treasury_account(company, treasury_account):
@@ -248,7 +262,7 @@ def settle_custody(
 
 
 @transaction.atomic
-def reverse_settlement(settlement_id, *, actor=None) -> CustodySettlement:
+def reverse_settlement(settlement_id, *, actor=None, reversal_date=None) -> CustodySettlement:
     """عكس تسوية عهدة بقيد عكسي (لا حذف): قيد المصروفات يُعكس، والمرتجع
     يُعكس بحركة خزينة مقابلة (صرف). تُستعاد حالة العهدة كما كانت."""
     settlement = (
@@ -267,11 +281,12 @@ def reverse_settlement(settlement_id, *, actor=None) -> CustodySettlement:
     custody = Custody.objects.select_for_update().get(pk=settlement.custody_id)
     if custody.status == Custody.Status.REVERSED:
         raise ValidationError("العهدة معكوسة — لا يمكن عكس تسويتها.")
+    reversal_date = _reversal_date(reversal_date)
 
     if settlement.expense_journal is not None:
         if settlement.expense_journal.status != JournalEntry.Status.POSTED:
             raise ValidationError("قيد مصروفات التسوية ليس مرحّلًا؛ راجع المستندات.")
-        reverse_journal(settlement.expense_journal, created_by=actor)
+        reverse_journal(settlement.expense_journal, created_by=actor, entry_date=reversal_date)
 
     reversal_txn = None
     if settlement.return_transaction is not None:
@@ -283,8 +298,10 @@ def reverse_settlement(settlement_id, *, actor=None) -> CustodySettlement:
             treasury_account=ret.treasury_account,
             kind=TreasuryTransaction.Kind.PAYMENT,
             amount=ret.amount,
-            transaction_date=settlement.settlement_date,
-            description=f"عكس مرتجع تسوية عهدة {custody.employee.full_name_ar}",
+            transaction_date=reversal_date,
+            description=(
+                f"عكس مرتجع تسوية عهدة {custody.employee.full_name_ar} (تسوية بتاريخ {settlement.settlement_date})"
+            ),
             counterpart_account=get_or_create_account(settlement.company, "1160"),
             created_by=actor,
         )
@@ -313,7 +330,7 @@ def reverse_settlement(settlement_id, *, actor=None) -> CustodySettlement:
 
 
 @transaction.atomic
-def reverse_issue(custody_id, *, actor=None) -> Custody:
+def reverse_issue(custody_id, *, actor=None, reversal_date=None) -> Custody:
     """عكس صرف عهدة لم تُسوَّ بعد: حركة خزينة مقابلة (قبض) تعيد المبلغ
     للخزينة، ويبقى سجل العهدة REVERSED مربوطًا بحركة/قيد العكس (لا حذف)."""
     custody = Custody.objects.select_for_update().get(pk=custody_id)
@@ -333,8 +350,8 @@ def reverse_issue(custody_id, *, actor=None) -> Custody:
         treasury_account=txn.treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=txn.amount,
-        transaction_date=custody.issue_date,
-        description=f"عكس صرف عهدة {custody.employee.full_name_ar}",
+        transaction_date=_reversal_date(reversal_date),
+        description=(f"عكس صرف عهدة {custody.employee.full_name_ar} (صرف بتاريخ {custody.issue_date})"),
         counterpart_account=get_or_create_account(custody.company, "1160"),
         created_by=actor,
     )

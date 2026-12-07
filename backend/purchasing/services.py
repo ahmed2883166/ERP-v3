@@ -898,6 +898,10 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     على 4200/5200 كما كان (قاعدة موثقة). منتج STD: الإزالة
     بالتكلفة المعيارية وفرقها عن سعر الفاتورة فرق تكلفة على 5100.
     """
+    # قفل صف المرتجع قبل فحص الحالة: ترحيلان متزامنان يتسلسلان،
+    # والثاني يرى الحالة بعد الأول فيُرفض.
+    pr = _adopt_locked(pr, PurchaseReturn.objects.select_for_update().get(pk=pr.pk))
+    pr._state.fields_cache.clear()
     if pr.status != PurchaseReturn.Status.DRAFT:
         raise ValueError("المرتجع ليس في حالة مسودة.")
     lines = list(
@@ -1432,7 +1436,7 @@ PAYMENT_STATUS_REVERSED = "reversed"
 PAYMENT_STATUS_RETURNED = "returned"
 
 
-def purchase_invoice_payment_map(company, invoices, as_of_date=None):
+def purchase_invoice_payment_map(company, invoices, as_of_date=None, branch=None):
     """خريطة {معرّف الفاتورة: {payment_status, paid_amount, remaining_amount, excess_amount}}.
 
     تُحسب لكل مورّد مرة واحدة: كل فواتيره المرحّلة (لاكتمال التخصيص
@@ -1458,6 +1462,8 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None):
         ).order_by("invoice_date", "id")
         if as_of_date is not None:
             posted_qs = posted_qs.filter(invoice_date__lte=as_of_date)
+        if branch is not None:
+            posted_qs = posted_qs.filter(branch=branch)
         posted = list(posted_qs)
         # مرتجعات مرحّلة مربوطة بفاتورة تخفّض المستحق عليها.
         returns_qs = PurchaseReturn.objects.filter(
@@ -1468,6 +1474,8 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None):
         )
         if as_of_date is not None:
             returns_qs = returns_qs.filter(return_date__lte=as_of_date)
+        if branch is not None:
+            returns_qs = returns_qs.filter(branch=branch)
         returns = {
             row["purchase_invoice_id"]: row["total"] or Decimal("0")
             for row in returns_qs.values("purchase_invoice_id").annotate(total=Sum("total"))
@@ -1483,6 +1491,8 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None):
         )
         if as_of_date is not None:
             allocated_qs = allocated_qs.filter(payment__payment_date__lte=as_of_date)
+        if branch is not None:
+            allocated_qs = allocated_qs.filter(payment__branch=branch)
         allocated_payment_ids = set(allocated_qs.values_list("payment_id", flat=True))
         pool_qs = (
             SupplierPayment.objects.filter(
@@ -1494,6 +1504,8 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None):
         )
         if as_of_date is not None:
             pool_qs = pool_qs.filter(payment_date__lte=as_of_date)
+        if branch is not None:
+            pool_qs = pool_qs.filter(branch=branch)
         pool = sum(
             (
                 (p.settled_base if p.settled_base is not None else p.amount)
@@ -1512,6 +1524,8 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None):
         ).filter(effective_linked_journal_q("payment__treasury_transaction__journal_entry"))
         if as_of_date is not None:
             stored_qs = stored_qs.filter(payment__payment_date__lte=as_of_date)
+        if branch is not None:
+            stored_qs = stored_qs.filter(invoice__branch=branch)
         stored = {
             row["invoice_id"]: row["total"] or Decimal("0")
             for row in stored_qs.values("invoice_id").annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
@@ -1527,12 +1541,14 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None):
         )
         if as_of_date is not None:
             consumption_qs = consumption_qs.filter(consumption_date__lte=as_of_date)
+        if branch is not None:
+            consumption_qs = consumption_qs.filter(invoice__branch=branch)
         for row in consumption_qs.values("invoice_id").annotate(total=Sum("amount")):
             explicit[row["invoice_id"]] = explicit.get(row["invoice_id"], Decimal("0")) + (row["total"] or Decimal("0"))
         opening = Decimal("0")
-        supplier = Supplier.objects.filter(pk=supplier_id).first()
+        supplier = Supplier.objects.filter(company=company, pk=supplier_id).first()
         if supplier is not None:
-            opening = supplier.opening_balance or Decimal("0")
+            opening = (supplier.opening_balance or Decimal("0")) if branch is None else Decimal("0")
         if opening > 0 and pool > 0:
             pool -= min(opening, pool)
         elif opening < 0:
@@ -1551,7 +1567,7 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None):
             allocated[inv.pk] = (owed, paid_stored + take)
         # المتبقي بالقيمة الدفترية (بعد إعادة التقييم) لا بالأصلي:
         # فاتورة أجنبية أُعيد تقييمها يظهر متبقيها مساويًا لرصيد 2000.
-        carrying = _invoice_carrying_remaining(company, supplier, as_of_date=as_of_date)
+        carrying = _invoice_carrying_remaining(company, supplier, as_of_date=as_of_date, branch=branch)
         # مرتجعات مرحّلة بلا فاتورة مربوطة: مجمع يُخصم FIFO من
         # متبقي فواتير المورّد — قيدها خفّض 2000، فبدون خصمها
         # هنا يبقى مجموع المتبقي أكبر من رصيد 2000.
@@ -1563,6 +1579,8 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None):
         )
         if as_of_date is not None:
             unlinked_qs = unlinked_qs.filter(return_date__lte=as_of_date)
+        if branch is not None:
+            unlinked_qs = unlinked_qs.filter(branch=branch)
         pool_returns = unlinked_qs.aggregate(total=Sum("total"))["total"] or Decimal("0")
         for inv in posted:
             owed_carrying, remaining_carrying = carrying.get(inv.pk, (Decimal("0"), Decimal("0"), Decimal("0")))[:2]

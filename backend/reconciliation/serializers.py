@@ -2,6 +2,8 @@
 
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from .models import (
     BankReconciliation,
     CarriedOutstanding,
@@ -12,7 +14,7 @@ from .models import (
 from .services import _summary_for_api, compute_summary
 
 
-class BankReconciliationSerializer(serializers.ModelSerializer):
+class BankReconciliationSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
     period = serializers.SerializerMethodField()
@@ -42,7 +44,7 @@ class BankReconciliationSerializer(serializers.ModelSerializer):
         return f"{obj.year}/{obj.month:02d}"
 
 
-class StatementLineSerializer(serializers.ModelSerializer):
+class StatementLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     matched_entry_number = serializers.CharField(source="matched_entry.number", read_only=True, default=None)
 
     class Meta:
@@ -63,7 +65,7 @@ class StatementLineSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "source", "import_batch", "created_at"]
 
 
-class CarriedOutstandingSerializer(serializers.ModelSerializer):
+class CarriedOutstandingSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     entry_number = serializers.CharField(source="journal_entry.number", read_only=True)
     kind_display = serializers.CharField(source="get_kind_display", read_only=True)
 
@@ -96,7 +98,7 @@ class BankReconciliationDetailSerializer(BankReconciliationSerializer):
         return _summary_for_api(compute_summary(obj))
 
 
-class StatementMatchAllocationSerializer(serializers.ModelSerializer):
+class StatementMatchAllocationSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     entry_number = serializers.CharField(source="journal_entry.number", read_only=True)
 
     class Meta:
@@ -105,7 +107,7 @@ class StatementMatchAllocationSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class StatementImportMappingSerializer(serializers.ModelSerializer):
+class StatementImportMappingSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = StatementImportMapping
         fields = [

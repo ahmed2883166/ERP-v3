@@ -2,10 +2,12 @@
 
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from .models import StorageLocation, Warehouse, WarehouseTransfer, WarehouseTransferLine
 
 
-class WarehouseSerializer(serializers.ModelSerializer):
+class WarehouseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     locations_count = serializers.SerializerMethodField()
 
@@ -45,7 +47,7 @@ class WarehouseSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class StorageLocationSerializer(serializers.ModelSerializer):
+class StorageLocationSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
     parent_name = serializers.CharField(source="parent.name", read_only=True)
     full_path = serializers.CharField(read_only=True)
@@ -88,7 +90,7 @@ class StorageLocationSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class WarehouseTransferLineSerializer(serializers.ModelSerializer):
+class WarehouseTransferLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
 
     class Meta:
@@ -105,7 +107,7 @@ class WarehouseTransferLineSerializer(serializers.ModelSerializer):
         read_only_fields = ["unit_cost"]
 
 
-class WarehouseTransferSerializer(serializers.ModelSerializer):
+class WarehouseTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     lines = WarehouseTransferLineSerializer(many=True)
     from_warehouse_name = serializers.CharField(source="from_warehouse.name", read_only=True)
     to_warehouse_name = serializers.CharField(source="to_warehouse.name", read_only=True)
@@ -137,6 +139,12 @@ class WarehouseTransferSerializer(serializers.ModelSerializer):
         to_w = attrs.get("to_warehouse", getattr(self.instance, "to_warehouse", None))
         if from_w is not None and to_w is not None and from_w.pk == to_w.pk:
             raise serializers.ValidationError("مخزن المصدر والوجهة هما نفس المخزن.")
+        # حدود الشركة: الفرع لا يُفحص هنا عن قصد (التحويل بين
+        # فرعين مشروع)، الممنوع مخزن من شركة أخرى.
+        company = self._company()
+        for warehouse in (from_w, to_w):
+            if warehouse is not None and company is not None and warehouse.company_id != company.pk:
+                raise serializers.ValidationError("المخزن من شركة أخرى.")
         return attrs
 
     def create(self, validated_data):

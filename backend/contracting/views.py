@@ -171,7 +171,7 @@ class SubcontractorContractLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet
         instance.delete()
 
 
-class SubcontractorPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class SubcontractorPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = SubcontractorPayment.objects.select_related("contract", "branch", "treasury_account").all()
     serializer_class = SubcontractorPaymentSerializer
     permission_map = {
@@ -184,6 +184,9 @@ class SubcontractorPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "reverse": ("contracting", "reverse"),
     }
     http_method_names = ["get", "post", "delete", "head", "options"]
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
@@ -376,7 +379,7 @@ class BillingLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         instance.delete()
 
 
-class BillingCollectionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class BillingCollectionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = BillingCollection.objects.select_related("billing", "branch", "treasury_account").all()
     serializer_class = BillingCollectionSerializer
     permission_map = {
@@ -389,6 +392,9 @@ class BillingCollectionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "reverse": ("contracting", "reverse"),
     }
     http_method_names = ["get", "post", "delete", "head", "options"]
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
@@ -494,7 +500,7 @@ class MaterialIssueViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Model
         return Response(self.get_serializer(issue).data)
 
 
-class DirectExpenseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class DirectExpenseViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = DirectExpense.objects.select_related("project", "branch", "treasury_account").all()
     serializer_class = DirectExpenseSerializer
     permission_map = {
@@ -507,6 +513,9 @@ class DirectExpenseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "reverse": ("contracting", "reverse"),
     }
     http_method_names = ["get", "post", "delete", "head", "options"]
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)

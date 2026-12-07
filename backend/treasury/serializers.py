@@ -1,12 +1,14 @@
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from core.permissions import company_from_request
 
 from .models import TreasuryAccount, TreasuryTransaction, TreasuryTransfer
 from .services import TreasuryLinkError, validate_treasury_account_links
 
 
-class TreasuryAccountSerializer(serializers.ModelSerializer):
+class TreasuryAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     kind_display = serializers.CharField(source="get_kind_display", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
 
@@ -49,7 +51,7 @@ class TreasuryAccountSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class TreasuryTransactionSerializer(serializers.ModelSerializer):
+class TreasuryTransactionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
     counterpart_name = serializers.CharField(source="counterpart_account.name_ar", read_only=True)
 
@@ -72,7 +74,7 @@ class TreasuryTransactionSerializer(serializers.ModelSerializer):
         read_only_fields = ["company", "journal_entry", "created_at"]
 
 
-class TreasuryTransferSerializer(serializers.ModelSerializer):
+class TreasuryTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     from_account_name = serializers.CharField(source="from_account.name", read_only=True)
     to_account_name = serializers.CharField(source="to_account.name", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)

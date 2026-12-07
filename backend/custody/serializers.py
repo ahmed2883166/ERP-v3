@@ -2,10 +2,12 @@
 
 from rest_framework import serializers
 
+from core.serializers import CompanyScopedRelatedFieldsMixin
+
 from .models import Custody, CustodySettlement, CustodySettlementLine
 
 
-class CustodySettlementLineSerializer(serializers.ModelSerializer):
+class CustodySettlementLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     expense_account_code = serializers.CharField(source="expense_account.code", read_only=True)
     expense_account_name = serializers.CharField(source="expense_account.name_ar", read_only=True)
 
@@ -14,7 +16,7 @@ class CustodySettlementLineSerializer(serializers.ModelSerializer):
         fields = ["id", "expense_account", "expense_account_code", "expense_account_name", "amount", "receipt_ref"]
 
 
-class CustodySettlementSerializer(serializers.ModelSerializer):
+class CustodySettlementSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     lines = CustodySettlementLineSerializer(many=True, read_only=True)
     total_expenses = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
 
@@ -49,7 +51,7 @@ class CustodySettlementSerializer(serializers.ModelSerializer):
         ]
 
 
-class CustodySerializer(serializers.ModelSerializer):
+class CustodySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True)
     treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
     remaining_balance = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)

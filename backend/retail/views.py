@@ -865,14 +865,21 @@ class StockTransferViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             from warehouses.models import Warehouse
 
             company = self.get_company()
-            from_warehouse = None
-            to_warehouse = None
-            if request.data.get("from_warehouse"):
-                from_warehouse = Warehouse.objects.filter(
-                    pk=request.data.get("from_warehouse"), company=company
-                ).first()
-            if request.data.get("to_warehouse"):
-                to_warehouse = Warehouse.objects.filter(pk=request.data.get("to_warehouse"), company=company).first()
+
+            def explicit_warehouse(key, branch, label):
+                # مخزن صريح غير صالح يُرفض — لا يتحول لافتراضي بصمت.
+                warehouse_id = request.data.get(key)
+                if not warehouse_id:
+                    return None
+                warehouse = Warehouse.objects.filter(pk=warehouse_id, company=company).first()
+                if warehouse is None:
+                    raise ValueError(f"{label} غير موجود في هذه الشركة.")
+                if warehouse.branch_id != branch.pk:
+                    raise ValueError(f"{label} لا ينتمي إلى فرع التحويل.")
+                return warehouse
+
+            from_warehouse = explicit_warehouse("from_warehouse", transfer.from_branch, "مخزن المصدر")
+            to_warehouse = explicit_warehouse("to_warehouse", transfer.to_branch, "مخزن الوجهة")
             post_stock_transfer(
                 transfer, created_by=request.user, from_warehouse=from_warehouse, to_warehouse=to_warehouse
             )

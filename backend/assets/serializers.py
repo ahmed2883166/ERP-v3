@@ -324,6 +324,8 @@ class AssetDepreciationSerializer(serializers.ModelSerializer):
             "is_partial",
             "journal_entry",
             "journal_number",
+            "reversal_journal",
+            "is_reversed",
             "created_at",
         ]
         read_only_fields = fields
@@ -707,6 +709,7 @@ class AssetInsuranceClaimSerializer(serializers.ModelSerializer):
             "approval_date",
             "entitlement_journal",
             "entitlement_journal_number",
+            "approval_reversal_journal",
             "collected_amount",
             "outstanding_amount",
             "status",
@@ -720,6 +723,7 @@ class AssetInsuranceClaimSerializer(serializers.ModelSerializer):
             "approved_amount",
             "approval_date",
             "entitlement_journal",
+            "approval_reversal_journal",
             "collected_amount",
             "status",
             "created_at",

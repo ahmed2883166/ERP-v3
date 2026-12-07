@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from rest_framework import serializers
 
 from .models import (
@@ -159,6 +161,27 @@ class SubcontractorContractSerializer(serializers.ModelSerializer):
         read_only_fields = ["company", "outstanding"]
         extra_kwargs = {"number": {"required": False}}
 
+    def validate(self, attrs):
+        # مجموع بنود عقد مقاول الباطن يجب أن يطابق قيمة العقد:
+        # عند إرسال البنود مع العقد، أو عند تغيير القيمة وبنود
+        # قائمة، أو عند خروج العقد من المسودة ببنود قائمة.
+        lines = attrs.get("lines")
+        amount = attrs.get("amount", getattr(self.instance, "amount", None))
+        status = attrs.get("status", getattr(self.instance, "status", SubcontractorContract.Status.DRAFT))
+        if lines is not None:
+            total = sum(
+                (Decimal(str(line.get("quantity", 0))) * Decimal(str(line.get("unit_price", 0))) for line in lines),
+                Decimal("0"),
+            )
+            if amount is not None and total != amount:
+                raise serializers.ValidationError(f"مجموع بنود العقد ({total}) لا يطابق قيمة العقد ({amount}).")
+        elif self.instance is not None and self.instance.lines.exists():
+            if "amount" in attrs or status != SubcontractorContract.Status.DRAFT:
+                total = sum((line.total for line in self.instance.lines.all()), Decimal("0"))
+                if amount is not None and total != amount:
+                    raise serializers.ValidationError(f"مجموع بنود العقد ({total}) لا يطابق قيمة العقد ({amount}).")
+        return attrs
+
     def get_outstanding(self, obj):
         from .services import subcontractor_outstanding
 
@@ -257,6 +280,15 @@ class BillingLineSerializer(serializers.ModelSerializer):
         ]
         extra_kwargs = {"billing": {"required": False}}
 
+    def validate(self, attrs):
+        boq_item = attrs.get("boq_item", getattr(self.instance, "boq_item", None))
+        unit_price = attrs.get("unit_price", getattr(self.instance, "unit_price", None))
+        if boq_item is not None and unit_price is not None and Decimal(str(unit_price)) != boq_item.unit_price:
+            raise serializers.ValidationError(
+                {"unit_price": f"سعر السطر يجب أن يطابق سعر المقايسة ({boq_item.unit_price})."}
+            )
+        return attrs
+
 
 class ProgressBillingSerializer(serializers.ModelSerializer):
     project_name = serializers.CharField(source="project.name", read_only=True)
@@ -315,6 +347,30 @@ class ProgressBillingSerializer(serializers.ModelSerializer):
         from .services import retention_remaining
 
         return str(retention_remaining(obj))
+
+    def validate(self, attrs):
+        # المستخلص غير المسودة (معتمَد/مدفوع/مقدَّم) له قيد مرحّل:
+        # لا نقل لمشروع/عقد آخر ولا تغيير تاريخ أو نسبة محجوز —
+        # وإلا اختلف المستند عن قيده وتقارير المشروع (نسبة المحجوز
+        # المتغيرة بعد الاعتماد كانت تترك المحجوز المخزَّن مضللًا).
+        if self.instance is not None and self.instance.status != ProgressBilling.Status.DRAFT:
+            locked = {
+                "project": "المشروع",
+                "contract": "العقد",
+                "billing_date": "تاريخ المستخلص",
+                "retention_rate": "نسبة محجوز الضمان",
+            }
+            for field, label in locked.items():
+                if field in attrs:
+                    new = attrs[field]
+                    old = getattr(self.instance, field)
+                    new_id = getattr(new, "pk", new)
+                    old_id = getattr(old, "pk", old)
+                    if new_id != old_id:
+                        raise serializers.ValidationError(
+                            {field: f"لا يمكن تغيير {label} لمستخلص غير مسودة — اعكسه أولًا."}
+                        )
+        return attrs
 
     def create(self, validated_data):
         lines = validated_data.pop("lines", [])
@@ -432,6 +488,26 @@ class MaterialIssueSerializer(serializers.ModelSerializer):
             "status",
         ]
         extra_kwargs = {"number": {"required": False}}
+
+    def validate(self, attrs):
+        # الصرفية المرحّلة لها قيد وحركة مخزون: لا تعديل كمية/
+        # مشروع/تاريخ (ولا صنف/فرع) بعد الترحيل — وإلا قالت
+        # الصرفية شيئًا والقيد شيئًا آخر.
+        if self.instance is not None and self.instance.status != MaterialIssue.Status.DRAFT:
+            locked = {
+                "quantity": "الكمية",
+                "project": "المشروع",
+                "issue_date": "التاريخ",
+                "product": "الصنف",
+                "branch": "الفرع",
+            }
+            for field, label in locked.items():
+                if field in attrs:
+                    new = attrs[field]
+                    old = getattr(self.instance, field)
+                    if getattr(new, "pk", new) != getattr(old, "pk", old):
+                        raise serializers.ValidationError({field: f"لا يمكن تغيير {label} لصرفية مرحّلة — اعكسها أولًا."})
+        return attrs
 
 
 class DirectExpenseSerializer(serializers.ModelSerializer):

@@ -3,6 +3,7 @@
 
 from decimal import Decimal, InvalidOperation
 
+from django.db.models import Q
 from rest_framework import serializers
 
 from .models import (
@@ -241,6 +242,36 @@ class EmployeeComponentSerializer(ValidatedModelSerializer):
         ]
         read_only_fields = ["created_at"]
 
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        instance = self.instance
+        employee = attrs.get("employee", getattr(instance, "employee", None))
+        component = attrs.get("component", getattr(instance, "component", None))
+        if employee is not None and component is not None:
+            if employee.company_id != component.company_id:
+                raise serializers.ValidationError("عنصر المرتب والموظف يجب أن يتبعا نفس الشركة.")
+        is_active = attrs.get("is_active", getattr(instance, "is_active", True))
+        effective_from = attrs.get("effective_from", getattr(instance, "effective_from", None))
+        effective_to = attrs.get("effective_to", getattr(instance, "effective_to", None))
+        if is_active and employee is not None and component is not None and effective_from:
+            # فترتان نشطتان متداخلتان لنفس الموظف والعنصر تُحتسبان
+            # مرتين في المرتب. تغيير القيمة بسريان جديد مسموح إذا
+            # أُغلقت الفترة السابقة في اليوم السابق لبدايته.
+            overlap = EmployeeComponent.objects.filter(
+                employee=employee,
+                component=component,
+                is_active=True,
+            ).filter(Q(effective_to__isnull=True) | Q(effective_to__gte=effective_from))
+            if effective_to is not None:
+                overlap = overlap.filter(effective_from__lte=effective_to)
+            if instance is not None:
+                overlap = overlap.exclude(pk=instance.pk)
+            if overlap.exists():
+                raise serializers.ValidationError(
+                    "توجد فترة نشطة متداخلة لنفس العنصر — أغلق الفترة السابقة قبل بدء الجديدة."
+                )
+        return attrs
+
 
 class AttendanceSerializer(ValidatedModelSerializer):
     employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True)
@@ -281,6 +312,41 @@ class LeaveRequestSerializer(ValidatedModelSerializer):
             "created_at",
         ]
         read_only_fields = ["status", "approved_by", "approved_at", "created_at"]
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        instance = self.instance
+        if instance is not None and instance.status == LeaveRequest.Status.APPROVED:
+            # الإجازة المعتمدة لا تُعدَّل مباشرة: تغيير الموظف/النوع/
+            # التواريخ/الأيام بعد الاعتماد يغيّر أثرًا اعتُمد وربما
+            # دخل مرتبات مرحّلة. التصحيح بطلب جديد وإعادة اعتماد.
+            protected = ("employee", "kind", "start_date", "end_date", "days")
+            if any(field in attrs and attrs[field] != getattr(instance, field) for field in protected):
+                raise serializers.ValidationError("الإجازة المعتمدة لا تُعدَّل — أنشئ طلبًا جديدًا ليُعاد اعتماده.")
+        if instance is not None:
+            # تعديل يمس فترة مرتبات مرحّلة/مصروفة ممنوع ولو قبل
+            # الاعتماد: الفترة أُقفلت محاسبيًا على التواريخ القديمة.
+            employee = attrs.get("employee", instance.employee)
+            start = attrs.get("start_date", instance.start_date)
+            end = attrs.get("end_date", instance.end_date)
+            touched = (
+                employee.pk != instance.employee_id
+                or start != instance.start_date
+                or end != instance.end_date
+                or attrs.get("days", instance.days) != instance.days
+                or attrs.get("kind", instance.kind) != instance.kind
+            )
+            if (
+                touched
+                and PayrollCycle.objects.filter(
+                    company=employee.company,
+                    status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+                    period_start__lte=max(end, instance.end_date),
+                    period_end__gte=min(start, instance.start_date),
+                ).exists()
+            ):
+                raise serializers.ValidationError("لا يمكن تعديل إجازة تمس فترة مرتبات مرحّلة أو مصروفة.")
+        return attrs
 
 
 class LoanInstallmentSerializer(serializers.ModelSerializer):

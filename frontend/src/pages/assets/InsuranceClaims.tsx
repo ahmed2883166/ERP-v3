@@ -249,13 +249,45 @@ export default function InsuranceClaimsPage() {
               </button>
             </div>
           )}
+          {selected.status === "APPROVED" && (
+            <button
+              className="btn btn-outline-danger"
+              onClick={() =>
+                void run(
+                  () => insuranceClaimsApi.reverseApproval(selected.id),
+                  "عُكس اعتماد التعويض وعادت المطالبة مقدمة",
+                )
+              }
+            >
+              عكس الاعتماد
+            </button>
+          )}
           {selected.collections.length > 0 && (
-            <p>
-              التحصيلات:{" "}
-              {selected.collections
-                .map((x) => `${fmtMoney(x.amount)} (${x.collection_date}، ${x.treasury_name ?? ""})`)
-                .join("، ")}
-            </p>
+            <div>
+              <p>التحصيلات:</p>
+              <ul>
+                {selected.collections.map((x) => (
+                  <li key={x.id}>
+                    {fmtMoney(x.amount)} ({x.collection_date}، {x.treasury_name ?? ""})
+                    {x.is_reversed ? (
+                      " — معكوس"
+                    ) : (
+                      <button
+                        className="btn btn-sm btn-outline-danger"
+                        onClick={() =>
+                          void run(
+                            () => insuranceClaimsApi.reverseCollection(selected.id, x.id),
+                            "عُكس التحصيل ورُدّ للخزينة والذمة",
+                          )
+                        }
+                      >
+                        عكس التحصيل
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
         </Card>
       )}

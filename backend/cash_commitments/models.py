@@ -114,7 +114,9 @@ class CashCommitment(models.Model):
 
     @property
     def remaining_base(self) -> Decimal:
-        return self.amount_base - self.paid_base
+        # القيمة الدفترية للمتبقي بسعر التسجيل — لا قيمة الالتزام
+        # ناقص النقد المدفوع بسعر الدفع (فرق العملة ليس سدادًا).
+        return _base(self.remaining_amount, self.exchange_rate)
 
     def refresh_status(self):
         """إعادة حساب الحالة من الدفعات المرحّلة (لا تحفظ)."""

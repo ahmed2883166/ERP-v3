@@ -1531,12 +1531,30 @@ def _add_months_clamped(origin, months):
 
 
 @transaction.atomic
-def disburse_loan(loan, treasury_account, actor=None, confirm_negative_treasury=None):
-    """صرف سلفة من الخزينة: مدين 1150 / دائن الخزينة + إنشاء الأقساط."""
+def disburse_loan(loan, treasury_account, actor=None, confirm_negative_treasury=None, disbursement_date=None):
+    """صرف سلفة من الخزينة: مدين 1150 / دائن الخزينة + إنشاء الأقساط.
+
+    سياسة تاريخ الصرف (HR-HIGH-NEW-02): حركة الخزينة وقيدها بتاريخ
+    الصرف الفعلي — اليوم افتراضيًا، أو تاريخ يحدده المستخدم صراحةً —
+    لا بتاريخ إصدار/طلب السلفة (``issue_date``). ترحيل القيد يتحقق
+    من أن فترة تاريخ الصرف مفتوحة، فلا يقع الصرف في فترة مقفلة.
+    """
     # قفل صف السلفة وإعادة القراءة: صرفان متزامنان لا ينشئان حركتين.
     loan = EmployeeLoan.objects.select_for_update().select_related("company", "employee").get(pk=loan.pk)
     if loan.disbursement_transaction_id:
         raise ValidationError("تم صرف هذه السلفة من قبل.")
+    if disbursement_date is None:
+        # سلفة مجدولة بتاريخ إصدار مستقبلي تُصرف في تاريخها لا قبله.
+        disbursement_date = max(timezone.localdate(), loan.issue_date)
+    elif isinstance(disbursement_date, str):
+        try:
+            disbursement_date = date.fromisoformat(disbursement_date)
+        except ValueError:
+            raise ValidationError("تاريخ الصرف غير صحيح.") from None
+    elif hasattr(disbursement_date, "date"):
+        disbursement_date = disbursement_date.date()
+    if disbursement_date < loan.issue_date:
+        raise ValidationError("تاريخ الصرف الفعلي لا يسبق تاريخ إصدار السلفة.")
     principal = money(loan.principal)
     installment_amount = money(loan.installment_amount)
     if principal <= 0 or installment_amount <= 0 or loan.installment_count < 1:
@@ -1553,7 +1571,7 @@ def disburse_loan(loan, treasury_account, actor=None, confirm_negative_treasury=
         treasury_account=treasury_account,
         kind=TreasuryTransaction.Kind.PAYMENT,
         amount=loan.principal,
-        transaction_date=loan.issue_date,
+        transaction_date=disbursement_date,
         description=f"صرف سلفة {loan.reference} — {loan.employee.full_name_ar}",
         counterpart_account=receivable,
         created_by=actor,

@@ -425,6 +425,13 @@ def approve_billing(billing_id, actor=None) -> ProgressBilling:
     # يجب أن يُرفضا معًا ولو مرّ كل سطر وحده.
     qty_by_item = {}
     for line in lines:
+        # سعر سطر المستخلص هو سعر المقايسة نفسه — لا سعر حر يتلاعب
+        # بالإيراد (بند بسعر 200 لا يُحسب بـ50).
+        if line.unit_price != line.boq_item.unit_price:
+            raise ValueError(
+                f"سعر سطر المستخلص للبند {line.boq_item.code} ({line.unit_price}) "
+                f"لا يطابق سعر المقايسة ({line.boq_item.unit_price})."
+            )
         if line.executed_quantity <= 0:
             raise ValueError("الكمية المنفَّذة يجب أن تكون أكبر من صفر.")
         qty_by_item[line.boq_item_id] = qty_by_item.get(line.boq_item_id, Decimal("0")) + line.executed_quantity
@@ -443,6 +450,20 @@ def approve_billing(billing_id, actor=None) -> ProgressBilling:
     gross = billing_gross(billing)
     if gross <= 0:
         raise ValueError("إجمالي المستخلص يجب أن يكون أكبر من صفر.")
+    # سقف العقد: مجموع المستخلصات المعتمدة/المدفوعة على العقد +
+    # هذا المستخلص لا يتجاوز قيمة العقد (عقد 100,000 لا يعتمد
+    # مستخلصات بـ120,000). قفل صف العقد يسلّسل اعتمادين متزامنين.
+    if billing.contract_id is not None:
+        contract = Contract.objects.select_for_update().get(pk=billing.contract_id)
+        approved_total = ProgressBilling.objects.filter(
+            contract=contract,
+            status__in=(ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID),
+        ).exclude(pk=billing.pk).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+        if approved_total + gross > contract.amount:
+            raise ValueError(
+                f"إجمالي المستخلصات المعتمدة على العقد ({approved_total + gross}) "
+                f"يتجاوز قيمة العقد ({contract.amount})."
+            )
     retention = _money(gross * billing.retention_rate / Decimal("100"))
     net = _money(gross - retention)
     accounts = _accounts(billing.company)

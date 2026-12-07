@@ -884,6 +884,20 @@ class SalesReturnSerializer(serializers.ModelSerializer):
             "created_at",
         ]
 
+    def validate(self, attrs):
+        # فرع المرتجع = فرع الفاتورة الأصلية (إنشاءً وتعديلًا)؛ الخدمة
+        # تعيد الفحص عند الترحيل حارسًا أخيرًا قبل أي حركة مخزون.
+        branch = attrs.get("branch", getattr(self.instance, "branch", None))
+        invoice = attrs.get("sales_invoice", getattr(self.instance, "sales_invoice", None))
+        message = "فرع المرتجع لا يطابق فرع الفاتورة الأصلية — يُردّ المرتجع على فرع البيع نفسه."
+        if branch is not None and invoice is not None and invoice.branch_id != branch.pk:
+            raise serializers.ValidationError({"branch": message})
+        for line in attrs.get("lines", []):
+            invoice_line = line.get("invoice_line")
+            if branch is not None and invoice_line is not None and invoice_line.invoice.branch_id != branch.pk:
+                raise serializers.ValidationError({"branch": message})
+        return attrs
+
     def create(self, validated_data):
         from .services import compute_return_totals, _next_number
 

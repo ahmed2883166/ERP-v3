@@ -40,6 +40,7 @@ from .models import (
     AssetCount,
     AssetCountLine,
     AssetDepreciation,
+    AssetDepreciationRun,
     AssetDisposal,
     AssetImpairmentReversal,
     AssetInsuranceClaim,
@@ -818,9 +819,11 @@ def run_monthly_depreciation(company, year, month, user=None):
             with transaction.atomic():
                 locked = Asset.objects.select_for_update().get(pk=asset.pk)
                 items = []
+                run_units = []
                 for component, _cost, _salv, _life, _start in locked.units():
                     if _start > month_end:
                         continue
+                    run_units.append(component)
                     # قسط كامل مرحّل لهذه الوحدة في هذا الشهر؟ تُتخطّى.
                     if AssetDepreciation.objects.filter(
                         asset=locked,
@@ -833,6 +836,16 @@ def run_monthly_depreciation(company, year, month, user=None):
                     amount = _unit_due(locked, component, month_end)
                     if amount > 0:
                         items.append((component, amount, month_end))
+                if locked.depreciation_method == Asset.Method.UNITS_OF_PRODUCTION:
+                    # علامة الفترة حتى عند صفر الإنتاج: الفترة رُحّلت
+                    # فلا يقبل إنتاجًا رجعيًا يضيع خارج الإهلاك.
+                    for component in run_units:
+                        AssetDepreciationRun.objects.get_or_create(
+                            asset=locked,
+                            component=component,
+                            period_date=month_end,
+                            defaults={"created_by": user},
+                        )
                 if not items:
                     skipped.append({"asset": locked.code, "reason": "لا قسط مستحق"})
                     continue
@@ -1735,13 +1748,33 @@ def record_production(asset: Asset, units, production_date, user=None, component
     if units <= 0:
         raise ValueError("الوحدات المنتَجة يجب أن تكون أكبر من صفر.")
     production_date = _as_date(production_date, "تاريخ الإنتاج")
-    if production_date < asset.depreciation_start_date:
-        raise ValueError("تاريخ الإنتاج يسبق بداية الإهلاك.")
     if component is not None:
-        if component.asset_id != asset.pk:
+        component = AssetComponent.objects.select_for_update().filter(pk=component.pk).first()
+        if component is None or component.asset_id != asset.pk:
             raise ValueError("المكوّن لا يتبع هذا الأصل.")
         if component.status != AssetComponent.Status.ACTIVE:
             raise ValueError("المكوّن غير نشط.")
+    # بداية الوحدة المحددة نفسها، لا الأصل الرئيسي: مكوّن يبدأ بعد
+    # الرئيسي لا يقبل إنتاجًا قبله، ومكوّن يبدأ قبله يقبل من تاريخه.
+    _cost, _salvage, _life, unit_start = _unit_params(asset, component)
+    if production_date < unit_start:
+        raise ValueError("تاريخ الإنتاج يسبق بداية إهلاك الوحدة المحددة.")
+    # فترة مرحّلة (قسط فعلي أو تشغيل شهري بصفر إنتاج) لا تقبل
+    # إنتاجًا رجعيًا؛ وإلا ضاع خارج الإهلاك بصمت لأن الحساب يبدأ
+    # من آخر فترة مرحّلة. الإنتاج بعد آخر فترة مرحّلة مقبول.
+    if (
+        AssetDepreciation.objects.filter(
+            asset=asset,
+            component=component,
+            period_date__gte=production_date,
+        ).exists()
+        or AssetDepreciationRun.objects.filter(
+            asset=asset,
+            component=component,
+            period_date__gte=production_date,
+        ).exists()
+    ):
+        raise ValueError("لا يمكن تسجيل إنتاج بتاريخ داخل فترة إهلاك مرحّلة — سجّله بتاريخ لاحق لآخر فترة مرحّلة.")
     return AssetProduction.objects.create(
         asset=asset,
         component=component,
@@ -2905,6 +2938,19 @@ def create_insurance_claim(
     incident_date = _as_date(incident_date, "تاريخ الحادث")
     if incident_date < asset.acquisition_date:
         raise ValueError("تاريخ الحادث يسبق اقتناء الأصل.")
+    # حادث بعد بيع/استبعاد الأصل مستحيل — يُرفض. أما تسجيل مطالبة
+    # متأخرة عن حادث وقع قبل الاستبعاد فيُسمح به، فالمعيار تاريخ
+    # الحادث لا تاريخ التسجيل. تاريخ الاستبعاد الفعلي من آخر مستند
+    # استبعاد كلي غير معكوس، وإلا من حقل الأصل عند إغلاقه.
+    if asset.status == Asset.Status.DISPOSED:
+        last_disposal = (
+            asset.disposals.filter(component__isnull=True, reversal_journal__isnull=True)
+            .order_by("-disposal_date", "-id")
+            .first()
+        )
+        disposal_date = last_disposal.disposal_date if last_disposal else asset.disposed_at
+        if disposal_date is not None and incident_date > disposal_date:
+            raise ValueError("تاريخ الحادث بعد تاريخ بيع/استبعاد الأصل — لا يمكن إنشاء مطالبة تأمين.")
     if incident_type not in AssetInsuranceClaim.IncidentType.values:
         raise ValueError("نوع الحادث غير معروف.")
     claimed = _q(claimed_amount)
@@ -2989,7 +3035,17 @@ def approve_insurance_claim(claim, *, approved_amount, approval_date, user=None)
     claim.approval_date = approval_date
     claim.entitlement_journal = entry
     claim.status = AssetInsuranceClaim.Status.APPROVED
-    claim.save(update_fields=["approved_amount", "approval_date", "entitlement_journal", "status", "updated_at"])
+    claim.approval_reversal_journal = None
+    claim.save(
+        update_fields=[
+            "approved_amount",
+            "approval_date",
+            "entitlement_journal",
+            "approval_reversal_journal",
+            "status",
+            "updated_at",
+        ]
+    )
     log_action(
         user=user,
         company=asset.company,
@@ -3042,6 +3098,11 @@ def collect_insurance_claim(
         raise ValueError("تاريخ التحصيل يسبق تاريخ الاعتماد.")
     asset = claim.asset
     treasury_account = _treasury_account_or_raise(asset.company, treasury_account_id)
+    # فرع الخزينة يطابق فرع الأصل: قيد التحصيل يُنسب لفرع الأصل،
+    # فخزينة فرع آخر تحرّك رصيدها بينما القيد في فرع الأصل.
+    # الحساب القديم بلا فرع مقبول (نفس سياسة تحصيل الزيارة).
+    if treasury_account.branch_id and treasury_account.branch_id != asset.branch_id:
+        raise ValueError("حساب الخزينة تابع لفرع آخر غير فرع الأصل — حصّل من خزينة فرع الأصل.")
     receivable = get_or_create_account(asset.company, ACCT_INSURANCE_RECEIVABLE)
     entry = post_journal(
         company=asset.company,
@@ -3092,3 +3153,52 @@ def collect_insurance_claim(
         details={"collected": str(amount), "outstanding": str(claim.outstanding_amount)},
     )
     return collection
+
+
+@transaction.atomic
+def reverse_insurance_collection(collection, user=None) -> AssetInsuranceCollection:
+    """عكس تحصيل خاطئ: قيد عكسي يرد الخزينة والذمة، والمطالبة
+    ينقص محصلها وتعود حالتها (معتمدة/جزئية) — المزامنة في
+    `accounting.reverse_journal` حتى يعمل العكس من المحاسبة العامة
+    أيضًا. العكس المكرر مرفوض."""
+    claim = AssetInsuranceClaim.objects.select_for_update().get(pk=collection.claim_id)
+    collection = AssetInsuranceCollection.objects.select_for_update().get(pk=collection.pk)
+    if collection.is_reversed:
+        raise ValueError("هذا التحصيل معكوس بالفعل.")
+    reverse_journal(collection.journal_entry, created_by=user)
+    collection.refresh_from_db()
+    log_action(
+        user=user,
+        company=claim.asset.company,
+        action="reverse",
+        resource_type="asset_insurance_claim",
+        object_id=claim.pk,
+        label=f"{claim.asset.code} — {claim.asset.name_ar} (عكس تحصيل تعويض تأمين)",
+        details={"collection": collection.pk, "amount": str(collection.amount)},
+    )
+    return collection
+
+
+@transaction.atomic
+def reverse_insurance_approval(claim, user=None) -> AssetInsuranceClaim:
+    """عكس اعتماد المطالبة: قيد عكسي يلغي الذمة والإيراد وتعود
+    المطالبة مقدمة (يمكن إعادة اعتمادها بمبلغ مصحح). يشترط ألا
+    يوجد تحصيل قائم — اعكس التحصيلات أولًا. العكس المكرر مرفوض
+    لأن الحالة لم تعد معتمدة."""
+    claim = AssetInsuranceClaim.objects.select_for_update().select_related("asset", "asset__company").get(pk=claim.pk)
+    if claim.status != AssetInsuranceClaim.Status.APPROVED or claim.entitlement_journal_id is None:
+        raise ValueError("لا يُعكس إلا اعتماد قائم لم يُحصَّل منه شيء.")
+    if claim.collections.filter(reversal_journal__isnull=True).exists():
+        raise ValueError("يوجد تحصيل قائم — اعكس التحصيلات أولًا ثم اعكس الاعتماد.")
+    reverse_journal(claim.entitlement_journal, created_by=user)
+    claim.refresh_from_db()
+    log_action(
+        user=user,
+        company=claim.asset.company,
+        action="reverse",
+        resource_type="asset_insurance_claim",
+        object_id=claim.pk,
+        label=f"{claim.asset.code} — {claim.asset.name_ar} (عكس اعتماد تعويض تأمين)",
+        details={"approved": str(claim.approved_amount)},
+    )
+    return claim

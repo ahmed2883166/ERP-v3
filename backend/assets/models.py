@@ -742,6 +742,55 @@ class AssetProduction(models.Model):
         return f"{self.asset.code} +{self.units} ({self.production_date})"
 
 
+class AssetDepreciationRun(models.Model):
+    """علامة تشغيل الإهلاك الشهري لوحدة وحدات إنتاج عن فترة.
+
+    التشغيل بصفر إنتاج لا ينشئ قسطًا ولا قيدًا، لكن الفترة صارت
+    مرحّلة ومقفلة أمام إنتاج رجعي؛ بلا هذه العلامة كان إنتاج
+    يناير المسجل بعد تشغيل يناير يُترك خارج الإهلاك بصمت.
+    """
+
+    asset = models.ForeignKey(
+        Asset,
+        on_delete=models.PROTECT,
+        verbose_name="الأصل",
+        related_name="depreciation_runs",
+    )
+    component = models.ForeignKey(
+        AssetComponent,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="المكوّن (فارغ = الجزء الأساسي)",
+        related_name="depreciation_runs",
+    )
+    period_date = models.DateField("تاريخ نهاية الفترة")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="شغّلها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تشغيل إهلاك شهري"
+        verbose_name_plural = "تشغيلات الإهلاك الشهرية"
+        ordering = ["period_date", "asset", "component"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["asset", "component", "period_date"],
+                name="uq_asset_depr_run_unit_period",
+                nulls_distinct=False,
+            ),
+        ]
+
+    def __str__(self):
+        unit = self.component.code if self.component else "—"
+        return f"{self.asset.code}/{unit} {self.period_date}"
+
+
 class AssetAdjustment(models.Model):
     """تعديل على قيمة الأصل: انخفاض قيمة (اضمحلال) أو إعادة تقييم.
 
@@ -1290,6 +1339,14 @@ class AssetInsuranceClaim(models.Model):
         verbose_name="قيد استحقاق التعويض",
         related_name="asset_insurance_entitlements",
     )
+    approval_reversal_journal = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد عكس الاعتماد",
+        related_name="asset_insurance_approval_reversals",
+    )
     collected_amount = models.DecimalField("المحصل", **MONEY, default=Decimal("0"))
     status = models.CharField("الحالة", max_length=24, choices=Status.choices, default=Status.SUBMITTED)
     created_by = models.ForeignKey(
@@ -1319,7 +1376,9 @@ class AssetInsuranceClaim(models.Model):
 
     @property
     def outstanding_amount(self):
-        if self.approved_amount is None:
+        # بعد عكس الاعتماد تعود المطالبة مقدمة ولا مستحق لها،
+        # ولو بقي المبلغ المعتمد مسجلًا للتدقيق/إعادة الاعتماد.
+        if self.approved_amount is None or self.status == self.Status.SUBMITTED:
             return Decimal("0")
         return self.approved_amount - self.collected_amount
 
@@ -1356,6 +1415,14 @@ class AssetInsuranceCollection(models.Model):
         verbose_name="حركة الخزينة",
         related_name="asset_insurance_collections",
     )
+    reversal_journal = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد عكس التحصيل",
+        related_name="asset_insurance_collection_reversals",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -1364,6 +1431,11 @@ class AssetInsuranceCollection(models.Model):
         verbose_name="حصّلها",
         related_name="asset_insurance_collections",
     )
+
+    @property
+    def is_reversed(self):
+        return self.reversal_journal_id is not None
+
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
     class Meta:

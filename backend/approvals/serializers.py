@@ -89,6 +89,13 @@ class FinancialApprovalRequestSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
 
+    def validate_requested_amount(self, value):
+        # نفس شرط الإنشاء في services.create_approval_request — يغطي
+        # تعديل المسودة (PATCH/PUT) الذي يمر بالسيريالايزر.
+        if value is not None and value < 0:
+            raise serializers.ValidationError("المبلغ المطلوب لا يمكن أن يكون سالبًا.")
+        return value
+
     def _name(self, user):
         if user is None:
             return None

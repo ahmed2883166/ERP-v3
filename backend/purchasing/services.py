@@ -3,6 +3,7 @@
 from decimal import Decimal
 
 from django.db import transaction
+from django.utils import timezone
 
 from accounting.services import (
     effective_linked_journal_q,
@@ -1889,7 +1890,8 @@ def award_rfq(rfq: SupplierRFQ, *, quote_id, user=None) -> PurchaseOrder:
     """ترسية طلب RFQ على عرض فائز — ينشئ أمر شراء مسودة ببنود العرض.
 
     يُرفض إن لم يغطِّ العرض كل بنود الطلب، أو كان الطلب غير قابل
-    للترسية (مُلغى/مرسّى بالفعل).
+    للترسية (مُلغى/مرسّى بالفعل)، أو لم يكن العرض مُرسلًا من المورد
+    (مسودة/مرفوض/فائز سابقًا)، أو انتهت صلاحيته.
     """
     if rfq.status not in (SupplierRFQ.Status.SENT, SupplierRFQ.Status.QUOTED):
         raise ValueError("لا يمكن الترسية على طلب بهذه الحالة.")
@@ -1897,8 +1899,10 @@ def award_rfq(rfq: SupplierRFQ, *, quote_id, user=None) -> PurchaseOrder:
         quote = SupplierQuote.objects.select_related("supplier").get(pk=quote_id, rfq=rfq)
     except SupplierQuote.DoesNotExist:
         raise ValueError("العرض غير موجود في هذا الطلب.")
-    if quote.status == SupplierQuote.Status.DECLINED:
-        raise ValueError("لا يمكن الترسية على عرض مرفوض.")
+    if quote.status != SupplierQuote.Status.SENT:
+        raise ValueError("لا يمكن الترسية إلا على عرض مُرسل من المورد.")
+    if quote.valid_until is not None and quote.valid_until < timezone.localdate():
+        raise ValueError("انتهت صلاحية هذا العرض — لا يمكن الترسية عليه.")
     rfq_lines = list(rfq.lines.all())
     quote_lines = {l.rfq_line_id: l for l in quote.lines.all()}
     if len(quote_lines) != len(rfq_lines):

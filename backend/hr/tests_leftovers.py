@@ -235,6 +235,12 @@ class BonusDisciplinaryTests(TestCase):
         self.assertEqual(resp.data["balances"]["annual"]["remaining"], "21.00")
 
     def test_end_of_service_endpoint(self):
+        # مصر قانون 14/2025 م172: المكافأة عن مدة ما بعد الستين فقط.
+        # ميلاد 1961-01-01 => الستون في 2021-01-01 (تاريخ التعيين)،
+        # فمدة ما بعد الستين حتى 2026-01-01 خمس سنوات: نصف شهر × 5
+        # × راتب 10,000 = 25,000.
+        self.employee.birth_date = datetime.date(1961, 1, 1)
+        self.employee.save(update_fields=["birth_date"])
         resp = self.client.get(f"/api/hr/employees/{self.employee.pk}/end_of_service/?end_date=2026-01-01")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["amount"], "25000.00")

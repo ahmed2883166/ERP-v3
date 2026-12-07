@@ -158,6 +158,9 @@ class SubcontractorContractLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet
 
     def perform_update(self, serializer):
         self._check_draft(serializer.instance.contract)
+        # فحص العقد الهدف أيضًا: نقل البند لعقد غير مسودة يغيّر
+        # مجموع بنوده بلا قيد/اعتماد.
+        self._check_draft(serializer.validated_data.get("contract", serializer.instance.contract))
         serializer.save()
 
     def perform_destroy(self, instance):
@@ -360,6 +363,9 @@ class BillingLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         self._check_draft(serializer.instance.billing)
+        # فحص المستخلص الهدف أيضًا: نقل سطر لمستخلص معتمَد كان
+        # يغيّر إجماليه (50,000 ← 51,000) من غير قيد.
+        self._check_draft(serializer.validated_data.get("billing", serializer.instance.billing))
         serializer.save()
 
     def perform_destroy(self, instance):

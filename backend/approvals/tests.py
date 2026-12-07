@@ -10,6 +10,7 @@ from rest_framework.test import APIClient
 from accounting.services import get_account, seed_default_chart
 from approvals.models import (
     DiscountApprovalPolicy,
+    FinancialApprovalRequest,
 )
 from approvals.services import (
     check_discount_policy,
@@ -270,6 +271,39 @@ class ApprovalTests(TestCase):
             format="json",
         )
         self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_request_update_negative_amount_refused(self):
+        inv = self._create_purchase_invoice()
+        resp = self.client.post(
+            "/api/approvals/requests/",
+            {
+                "doc_type": "PURCHASE_INVOICE",
+                "document_id": inv["id"],
+                "reason": "اختبار",
+                "requested_amount": "10000",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        req_id = resp.data["id"]
+        self.assertEqual(resp.data["requested_amount"], "10000.00")
+        # تعديل المسودة لقيمة سالبة مرفوض كالإنشاء، والمبلغ لا يتغير.
+        resp = self.client.patch(
+            f"/api/approvals/requests/{req_id}/",
+            {"requested_amount": "-5000"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        req = FinancialApprovalRequest.objects.get(pk=req_id)
+        self.assertEqual(req.requested_amount, Decimal("10000.00"))
+        # تعديل لقيمة موجبة ما زال يعمل.
+        resp = self.client.patch(
+            f"/api/approvals/requests/{req_id}/",
+            {"requested_amount": "9000"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["requested_amount"], "9000.00")
 
     def test_request_create_forbidden_for_viewer(self):
         inv = self._create_purchase_invoice()

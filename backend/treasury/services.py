@@ -89,6 +89,12 @@ def post_treasury_transaction(
     # حساب دليل B (أو يحدّث رصيد خزينة B) ويخلط دفاتر الشركتين.
     if treasury_account.company_id != company.pk:
         raise ValueError("حساب الخزينة لا ينتمي إلى هذه الشركة.")
+    # الحساب الموقوف لا يقبل قبضًا ولا صرفًا (كالتحويل تمامًا):
+    # يُقرأ النشاط من قاعدة البيانات لا من الكائن الممرَّر، فقد يكون
+    # أُوقف بعد تحميله. الرفض قبل أي قيد أو حركة أو تغيير رصيد.
+    is_active = TreasuryAccount.objects.filter(pk=treasury_account.pk).values_list("is_active", flat=True).first()
+    if not is_active:
+        raise ValueError(f"حساب الخزينة «{treasury_account.name}» غير نشط.")
     if kind == TreasuryTransaction.Kind.RECEIPT:
         counterpart = counterpart_account or get_account(company, "4200")
         lines = [{"account": treasury_account.account, "debit": amount, "credit": Decimal("0")}]

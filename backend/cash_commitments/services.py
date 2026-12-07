@@ -4,8 +4,11 @@
 - إنشاء الالتزام لا يرحّل قيدًا: المبلغ مستحق أصلًا على حساب دائن
   قائم (2100 / 2120 / 2200 / 2000...)، والالتزام جدول تخطيط نقدي
   يحدد متى يُدفع وكم بقي منه.
-- الدفعة ترحّل عبر حركة خزينة (مدين الحساب المستحق / دائن الخزينة)
-  بالمبلغ الأساسي (المبلغ بعملة الالتزام × سعر صرف لحظة الدفع).
+- الدفعة ترحّل عبر حركة خزينة: الحساب المستحق مدين بقيمته
+  الدفترية (المبلغ × سعر صرف تسجيل الالتزام)، والخزينة دائنة
+  بالنقد الفعلي (المبلغ × سعر صرف لحظة الدفع)، والفرق بينهما
+  فرق عملة محقق مستقل (خسارة مدين 5710 / ربح دائن 4710) —
+  لا يُحمَّل على حساب الالتزام نفسه.
 - الدفع الجزئي مسموح؛ الدفع الزائد عن المتبقي مرفوض.
 - الحالة مشتقة من الدفعات المرحّلة؛ العكس بحركة خزينة مقابلة.
 - تقرير التخطيط الشهري: التزامات كل شهر (بالأساسي) مقابل ما دُفع
@@ -136,6 +139,31 @@ def pay_commitment(
         if rate <= 0:
             raise ValidationError("سعر الصرف يجب أن يكون أكبر من صفر.")
     amount_base = _base(amount, rate)
+    # القيمة الدفترية للجزء المسدد بسعر تسجيل الالتزام؛ عند إقفال
+    # المتبقي كله تُسوّى فروق تقريب الدفعات الجزئية السابقة حتى
+    # مجموع مدين المستحق = قيمة الالتزام الدفترية بالضبط.
+    if amount == remaining:
+        prior_carrying = sum(
+            (_base(p.amount, locked.exchange_rate) for p in locked.payments.filter(status="POSTED")),
+            ZERO,
+        )
+        carrying = locked.amount_base - prior_carrying
+    else:
+        carrying = _base(amount, locked.exchange_rate)
+    fx_diff = amount_base - carrying
+    counterpart_lines = [{"account": locked.payable_account, "debit": carrying, "credit": ZERO}]
+    if fx_diff > 0:
+        from accounting.services import get_or_create_account
+
+        counterpart_lines.append(
+            {"account": get_or_create_account(locked.company, "5710"), "debit": fx_diff, "credit": ZERO}
+        )
+    elif fx_diff < 0:
+        from accounting.services import get_or_create_account
+
+        counterpart_lines.append(
+            {"account": get_or_create_account(locked.company, "4710"), "debit": ZERO, "credit": -fx_diff}
+        )
     payment_date = payment_date or timezone.now().date()
     txn = post_treasury_transaction(
         company=locked.company,
@@ -145,6 +173,7 @@ def pay_commitment(
         transaction_date=payment_date,
         description=f"دفعة التزام {locked.title} — {locked.get_type_display()}",
         counterpart_account=locked.payable_account,
+        counterpart_lines=counterpart_lines,
         created_by=created_by,
     )
     payment = CashCommitmentPayment.objects.create(
@@ -189,6 +218,13 @@ def reverse_payment(payment_id, *, actor=None) -> CashCommitmentPayment:
 
     if txn.journal_entry.status != JournalEntry.Status.POSTED:
         raise ValidationError("قيد الدفعة ليس مرحّلًا؛ راجع المستندات.")
+    # عكس مرآة لأسطر القيد الأصلي غير الخزينة (المستحق بقيمته
+    # الدفترية وفرق العملة المحقق) لا تحميل كامل النقد على المستحق.
+    counterpart_lines = [
+        {"account": line.account, "debit": line.credit, "credit": line.debit}
+        for line in txn.journal_entry.lines.select_related("account")
+        if line.account_id != txn.treasury_account.account_id
+    ]
     reversal_txn = post_treasury_transaction(
         company=payment.company,
         treasury_account=txn.treasury_account,
@@ -197,6 +233,7 @@ def reverse_payment(payment_id, *, actor=None) -> CashCommitmentPayment:
         transaction_date=timezone.now().date(),
         description=f"عكس دفعة التزام {payment.commitment.title}",
         counterpart_account=payment.commitment.payable_account,
+        counterpart_lines=counterpart_lines or None,
         created_by=actor,
     )
     payment.status = CashCommitmentPayment.Status.REVERSED

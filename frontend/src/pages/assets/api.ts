@@ -249,6 +249,7 @@ export interface AssetInsuranceClaim {
     amount: string;
     treasury_name?: string;
     journal_number?: string;
+    is_reversed?: boolean;
   }[];
 }
 
@@ -268,4 +269,8 @@ export const insuranceClaimsApi = {
     apiPost<AssetInsuranceClaim>(`/assets/insurance-claims/${id}/collect/`, body),
   reject: (id: number) =>
     apiPost<AssetInsuranceClaim>(`/assets/insurance-claims/${id}/reject/`, {}),
+  reverseApproval: (id: number) =>
+    apiPost<AssetInsuranceClaim>(`/assets/insurance-claims/${id}/reverse-approval/`, {}),
+  reverseCollection: (id: number, collection: number) =>
+    apiPost<AssetInsuranceClaim>(`/assets/insurance-claims/${id}/reverse-collection/`, { collection }),
 };

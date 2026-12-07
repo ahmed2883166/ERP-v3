@@ -704,6 +704,35 @@ def reverse_journal(
         transfer.status = TreasuryTransfer.Status.REVERSED if applied else TreasuryTransfer.Status.POSTED
         transfer.reversal_entry = new_entry if applied else None
         transfer.save(update_fields=["status", "reversal_entry"])
+    # عكس قيد تحصيل/اعتماد مطالبة تأمين أصل يزامن المطالبة في
+    # المعاملة نفسها، سواء جاء من مسارها المخصص أو من المحاسبة
+    # العامة: بلا هذا يبقى المحصل محسوبًا رغم عكس أثره في الخزينة.
+    # زوجية العمق كالخزينة: عكس الأصل يلغي، وعكس العكس يعيد.
+    from assets.models import AssetInsuranceClaim
+
+    collection = root.asset_insurance_collections.first()
+    if collection is not None:
+        claim = AssetInsuranceClaim.objects.select_for_update().get(pk=collection.claim_id)
+        applied = depth % 2 == 0
+        collection.reversal_journal = new_entry if applied else None
+        collection.save(update_fields=["reversal_journal"])
+        claim.collected_amount += -collection.amount if applied else collection.amount
+        if claim.collected_amount == 0:
+            claim.status = AssetInsuranceClaim.Status.APPROVED
+        elif claim.approved_amount is not None and claim.collected_amount >= claim.approved_amount:
+            claim.status = AssetInsuranceClaim.Status.COLLECTED
+        else:
+            claim.status = AssetInsuranceClaim.Status.PARTIALLY_COLLECTED
+        claim.save(update_fields=["collected_amount", "status", "updated_at"])
+    entitlement_claim = root.asset_insurance_entitlements.first()
+    if entitlement_claim is not None:
+        claim = AssetInsuranceClaim.objects.select_for_update().get(pk=entitlement_claim.pk)
+        applied = depth % 2 == 0
+        if applied and claim.collections.filter(reversal_journal__isnull=True).exists():
+            raise ValueError("يوجد تحصيل قائم على هذه المطالبة — اعكس التحصيلات أولًا ثم اعكس الاعتماد.")
+        claim.approval_reversal_journal = new_entry if applied else None
+        claim.status = AssetInsuranceClaim.Status.SUBMITTED if applied else AssetInsuranceClaim.Status.APPROVED
+        claim.save(update_fields=["approval_reversal_journal", "status", "updated_at"])
     txn = getattr(root, "treasury_transaction", None)
     if txn is not None:
         from treasury.models import TreasuryAccount, TreasuryTransaction

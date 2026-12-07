@@ -1347,9 +1347,17 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     # مبالغ خاطئة — يُرفض برسالة واضحة بدل قيد خاطئ.
     if sales_return.sales_invoice_id is not None and sales_return.sales_invoice.currency_id is not None:
         raise ValueError("مرتجع فاتورة بعملة أجنبية غير مدعوم بعد — سجّل المرتجع كقيد يدوي بعملة الشركة.")
-    lines = list(sales_return.lines.select_related("product").all())
+    # فرع المرتجع هو فرع الفاتورة الأصلية حتمًا: لا إجراء تحويل بين
+    # الفروع موثقًا هنا، وردّ المخزون/القيد على فرع آخر يفصل تقارير
+    # المبيعات والمرتجعات والمخزون بين الفروع. يُفحص قبل أي حركة.
+    if sales_return.sales_invoice_id is not None and sales_return.sales_invoice.branch_id != sales_return.branch_id:
+        raise ValueError("فرع المرتجع لا يطابق فرع الفاتورة الأصلية — يُردّ المرتجع على فرع البيع نفسه.")
+    lines = list(sales_return.lines.select_related("product", "invoice_line__invoice").all())
     if not lines:
         raise ValueError("المرتجع بلا بنود.")
+    for line in lines:
+        if line.invoice_line_id and line.invoice_line.invoice.branch_id != sales_return.branch_id:
+            raise ValueError("فرع المرتجع لا يطابق فرع الفاتورة الأصلية — يُردّ المرتجع على فرع البيع نفسه.")
     compute_return_totals(sales_return)
 
     # لا يمكن رد كمية أكبر مما بِيع في بند الفاتورة الأصلي.
@@ -1982,6 +1990,13 @@ def post_stock_transfer(
         from_warehouse = transfer.from_warehouse
     if to_warehouse is None:
         to_warehouse = transfer.to_warehouse
+    # مخزن صريح من شركة/فرع آخر يُرفض قبل أي حركة — لا افتراضي صامت.
+    for warehouse, branch, label in (
+        (from_warehouse, transfer.from_branch, "مخزن المصدر"),
+        (to_warehouse, transfer.to_branch, "مخزن الوجهة"),
+    ):
+        if warehouse is not None and (warehouse.company_id != transfer.company_id or warehouse.branch_id != branch.pk):
+            raise ValueError(f"{label} لا ينتمي إلى شركة التحويل وفرعه.")
     if transfer.from_branch_id == transfer.to_branch_id:
         from warehouses.services import resolve_warehouse
 
@@ -3104,6 +3119,15 @@ def receive_stock_transfer(
     الاستلام ويعلّم التحويل — والنقص يبقى في المخزن العابر ظاهرًا
     (لا شطب صامت)، ويجوز استلامه لاحقًا إن وصل فعلًا.
     """
+    # قفل سجل التحويل وإعادة قراءته داخل المعاملة قبل أي حركة:
+    # استلامان متزامنان لنفس الكمية كانا يقرآن المتبقي القديم
+    # معًا فيتكرر الاستلام. الثاني ينتظر التزام الأول ثم يرى
+    # الحالة/الكميات المحدثة فيُرفض إن لم يتبقَّ شيء.
+    transfer = (
+        StockTransfer.objects.select_for_update(of=("self",))
+        .select_related("company", "from_branch", "to_branch", "from_warehouse", "to_warehouse", "transit_warehouse")
+        .get(pk=transfer.pk)
+    )
     receivable = (
         StockTransfer.Status.IN_TRANSIT,
         StockTransfer.Status.PARTIALLY_RECEIVED,
@@ -3121,7 +3145,15 @@ def receive_stock_transfer(
     if to_warehouse is not None and to_warehouse.pk == transfer.transit_warehouse_id:
         raise ValueError("مخزن الوجهة هو المخزن العابر نفسه — حدّد مخزن الوجهة الفعلي على التحويل.")
 
-    transfer_lines = {line.pk: line for line in transfer.lines.select_related("product").all()}
+    # قفل البنود بترتيب ثابت وإعادة قراءة كمياتها المشحونة/
+    # المستلمة تحت قفل التحويل — لا اعتماد على نسخة الواجهة.
+    transfer_lines = {
+        line.pk: line
+        for line in StockTransferLine.objects.select_for_update(of=("self",))
+        .select_related("product")
+        .filter(transfer=transfer)
+        .order_by("pk")
+    }
     seen = set()
     prepared = []
     for entry in lines_data:

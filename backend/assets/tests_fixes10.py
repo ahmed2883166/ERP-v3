@@ -87,7 +87,7 @@ class Fixes10AssetsTests(TestCase):
     # ---------------------------------------------------------- بند 4
     def test_two_invoices_sum_differing_from_register_syncs_cost(self):
         # سجل 100000، فاتورتا اقتناء 70000 + 50000 = 120000:
-        # السجل يصبح 120000 فيطابق 1400، والإهلاك على 120000 لا 100000.
+        # السجل يصبح 120000 فيطابق 1400، والإهلاك على أساس الفواتير لا 100000.
         asset = self._asset(cost="100000")
         acquire_asset_via_invoice(
             asset,
@@ -112,9 +112,13 @@ class Fixes10AssetsTests(TestCase):
         self.assertEqual(gl_balance(self.company, "2000"), Decimal("-120000"))
         run_monthly_depreciation(self.company, 2026, 1, user=self.user)
         asset.refresh_from_db()
-        # قسط يناير على أساس الفواتير: 120000/60 = 2000.
-        self.assertEqual(asset.accumulated_depreciation, Decimal("2000"))
-        self.assertEqual(gl_balance(self.company, "1410"), Decimal("-2000"))
+        # سياسة fixes14: الفاتورة الثانية (2 يناير) رسملة لاحقة
+        # لبداية الإهلاك، فلا تدخل في فترة قبل تاريخها: يناير
+        # مقسوم عند 2 يناير بين أساس 70000 وأساس 120000 على
+        # العمر المتبقي = 1948.25، لا قسط 120000/60 = 2000 كاملًا
+        # (انظر tests_capitalization_event لفاتورة 15 يناير).
+        self.assertEqual(asset.accumulated_depreciation, Decimal("1948.25"))
+        self.assertEqual(gl_balance(self.company, "1410"), Decimal("-1948.25"))
 
     # ---------------------------------------------------------- بند 5
     def test_backdated_impairment_recalculates_later_installments(self):

@@ -75,6 +75,8 @@ from .services import (
     replace_component,
     reverse_disposal,
     reverse_impairment_reversal,
+    reverse_insurance_approval,
+    reverse_insurance_collection,
     reverse_replacement,
     resolve_physical_line,
     run_monthly_depreciation,
@@ -786,6 +788,8 @@ class AssetInsuranceClaimViewSet(
         "approve": ("assets", "post"),
         "collect": ("assets", "post"),
         "reject": ("assets", "post"),
+        "reverse_approval": ("assets", "reverse"),
+        "reverse_collection": ("assets", "reverse"),
     }
     company_field = "asset__company"
 
@@ -836,6 +840,23 @@ class AssetInsuranceClaimViewSet(
             treasury_account_id=request.data.get("treasury_account"),
             user=request.user,
         )
+        claim = self.get_queryset().get(pk=pk)
+        return Response(AssetInsuranceClaimSerializer(claim).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="reverse-approval")
+    def reverse_approval(self, request, pk=None):
+        claim = reverse_insurance_approval(self.get_object(), user=request.user)
+        return Response(AssetInsuranceClaimSerializer(claim).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="reverse-collection")
+    def reverse_collection(self, request, pk=None):
+        claim = self.get_object()
+        collection = claim.collections.filter(pk=request.data.get("collection")).first()
+        if collection is None:
+            return Response({"detail": "التحصيل غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        reverse_insurance_collection(collection, user=request.user)
         claim = self.get_queryset().get(pk=pk)
         return Response(AssetInsuranceClaimSerializer(claim).data)
 

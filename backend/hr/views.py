@@ -482,7 +482,12 @@ class EmployeeLoanViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             treasury_account = TreasuryAccount.objects.get(pk=treasury_account_id)
         except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
             raise DRFValidationError("حساب الخزينة غير موجود.") from None
-        txn, installments = disburse_loan(loan, treasury_account, actor=request.user)
+        txn, installments = disburse_loan(
+            loan,
+            treasury_account,
+            actor=request.user,
+            disbursement_date=request.data.get("disbursement_date") or None,
+        )
         return Response(
             {
                 "treasury_transaction_id": txn.pk,

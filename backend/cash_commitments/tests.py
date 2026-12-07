@@ -194,13 +194,45 @@ class CashCommitmentPayTests(CashCommitmentTestBase):
         com = self._create(amount="1000", currency=self.usd, rate="50", payable="2120", type="RENT", due="2027-03-01")
         resp = self._pay(com["id"], "400", rate="52")
         self.assertEqual(resp.status_code, 201, resp.content)
-        # 400 × 52 = 20800 بالأساسي.
+        # نقد 400 × 52 = 20800؛ المستحق مدين بقيمته الدفترية
+        # 400 × 50 = 20000 وفرق العملة المحقق 800 خسارة 5710.
         self.assertEqual(Decimal(resp.data["amount_base"]), Decimal("20800"))
-        self.assertEqual(gl_balance(self.company, "2120"), Decimal("20800"))
+        self.assertEqual(gl_balance(self.company, "2120"), Decimal("20000"))
+        self.assertEqual(gl_balance(self.company, "5710"), Decimal("800"))
         self.assertEqual(gl_balance(self.company, "1000"), Decimal("79200"))
         detail = self.client.get(f"/api/cash_commitments/commitments/{com['id']}/").data
         self.assertEqual(Decimal(detail["remaining_amount"]), Decimal("600"))
-        self.assertEqual(Decimal(detail["remaining_base"]), Decimal("29200"))
+        self.assertEqual(Decimal(detail["remaining_base"]), Decimal("30000"))
+
+    def test_foreign_full_payment_rate_up_realized_loss(self):
+        # التزام 1000$ مسجل @50 = 50000، سداد @52 = 52000 نقدًا:
+        # مدين المستحق 50000، مدين خسائر فروق عملة 2000،
+        # دائن الخزينة 52000.
+        com = self._create(amount="1000", currency=self.usd, rate="50", payable="2120", type="RENT", due="2027-03-01")
+        resp = self._pay(com["id"], "1000", rate="52")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(gl_balance(self.company, "2120"), Decimal("50000"))
+        self.assertEqual(gl_balance(self.company, "5710"), Decimal("2000"))
+        self.assertEqual(gl_balance(self.company, "1000"), Decimal("48000"))
+
+    def test_foreign_full_payment_rate_down_realized_gain(self):
+        # سداد @48 = 48000: مدين المستحق 50000، دائن أرباح فروق
+        # عملة 2000، دائن الخزينة 48000.
+        com = self._create(amount="1000", currency=self.usd, rate="50", payable="2120", type="RENT", due="2027-03-01")
+        resp = self._pay(com["id"], "1000", rate="48")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(gl_balance(self.company, "2120"), Decimal("50000"))
+        self.assertEqual(gl_balance(self.company, "4710"), Decimal("-2000"))
+        self.assertEqual(gl_balance(self.company, "1000"), Decimal("52000"))
+
+    def test_reverse_foreign_payment_reverses_fx_line(self):
+        com = self._create(amount="1000", currency=self.usd, rate="50", payable="2120", type="RENT", due="2027-03-01")
+        payment = self._pay(com["id"], "1000", rate="52").data
+        resp = self.client.post(f"/api/cash_commitments/payments/{payment['id']}/reverse/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(gl_balance(self.company, "2120"), Decimal("0"))
+        self.assertEqual(gl_balance(self.company, "5710"), Decimal("0"))
+        self.assertEqual(gl_balance(self.company, "1000"), Decimal("100000"))
 
     def test_reverse_payment_restores_status_and_cash(self):
         com = self._create()

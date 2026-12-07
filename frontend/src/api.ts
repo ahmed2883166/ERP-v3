@@ -506,6 +506,19 @@ export interface DueCheques {
   due_soon: Cheque[];
 }
 
+export interface TreasuryTransfer {
+  id: number;
+  from_account: number;
+  from_account_name?: string;
+  to_account: number;
+  to_account_name?: string;
+  amount: number;
+  transfer_date: string;
+  description?: string;
+  status: string;
+  status_display?: string;
+}
+
 export interface TreasuryTx {
   id: number;
   treasury_account: number;

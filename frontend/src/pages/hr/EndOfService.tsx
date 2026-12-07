@@ -82,7 +82,7 @@ export default function EndOfServicePage() {
             <label className="field"><span>أيام إجازة غير مستخدمة (فارغ = الرصيد)</span><input type="number" step="0.5" min="0" value={unusedDays} onChange={(e) => setUnusedDays(e.target.value)} /></label>
             <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إنشاء مسودة التسوية</button></div>
           </form>
-          <p className="muted small">المكافأة: نصف شهر عن كل سنة من أول 5 سنوات ثم شهر كامل، على الراتب الساري وقت الانتهاء، زائد بدل الإجازات النقدي ناقص السلف المستحقة.</p>
+          <p className="muted small">المكافأة حسب دولة الشركة وسبب الانتهاء: السعودية نصف شهر لأول 5 سنوات ثم شهر كامل مع تخفيض الاستقالة (لا شيء قبل سنتين، ثلث حتى 5، ثلثان دون 10)؛ ومصر لا مكافأة عامة — حالات قانون 14/2025 فقط (ما بعد الستين م172، وعقد محدد فوق 5 سنوات أنهاه صاحب العمل م154). على الراتب الساري وقت الانتهاء، زائد بدل الإجازات ناقص السلف.</p>
         </Card>
       )}
       <Card title="التسويات">

@@ -9,6 +9,7 @@ from .views import (
     AssetDepreciationViewSet,
     AssetDisposalViewSet,
     AssetImpairmentReversalViewSet,
+    AssetInsuranceClaimViewSet,
     AssetMovementViewSet,
     AssetPhysicalInventoryViewSet,
     AssetProductionViewSet,
@@ -27,6 +28,7 @@ router.register("disposals", AssetDisposalViewSet, basename="asset-disposal")
 router.register("replacements", AssetReplacementViewSet, basename="asset-replacement")
 router.register("adjustments", AssetAdjustmentViewSet, basename="asset-adjustment")
 router.register("impairment-reversals", AssetImpairmentReversalViewSet, basename="asset-impairment-reversal")
+router.register("insurance-claims", AssetInsuranceClaimViewSet, basename="asset-insurance-claim")
 router.register("productions", AssetProductionViewSet, basename="asset-production")
 router.register("counts", AssetCountViewSet, basename="asset-count")
 router.register("movements", AssetMovementViewSet, basename="asset-movement")

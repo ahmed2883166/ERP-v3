@@ -224,6 +224,23 @@ def revaluation_preview(company: Company, currency: Currency, as_of_date):
     }
 
 
+def _lock_revaluation(company: Company, currency: Currency):
+    """قفل استشاري (شركة، عملة) داخل المعاملة الحالية.
+
+    تشغيلان متزامنان لإعادة تقييم العملة نفسها يتسلسلان: الثاني
+    ينتظر التزام الأول ثم يعيد المعاينة رائيًا قيده، فلا يُرحَّل
+    الفرق نفسه مرتين. بلا القفل كان الطرفان يقرآن القيمة الدفترية
+    قبل قيد الآخر فيرحّلان الفرق كاملًا مرتين.
+    """
+    from django.db import connection
+
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s))",
+            [f"fx_revaluation:{company.pk}:{currency.pk}"],
+        )
+
+
 def revalue_currency(company: Company, currency: Currency, as_of_date, user=None):
     """إعادة تقييم أرصدة عملة أجنبية: قيد واحد متوازن بفروق الصرف.
 
@@ -232,6 +249,14 @@ def revalue_currency(company: Company, currency: Currency, as_of_date, user=None
     للفرق السالب. القيد قابل للعكس كأي قيد (اتفاق REVERSED يُحتسب).
     إعادة التشغيل بلا تغيّر في السعر لا ترحّل شيئًا (الفرق صفر).
     """
+    from django.db import transaction
+
+    with transaction.atomic():
+        _lock_revaluation(company, currency)
+        return _revalue_currency_locked(company, currency, as_of_date, user=user)
+
+
+def _revalue_currency_locked(company: Company, currency: Currency, as_of_date, user=None):
     preview = revaluation_preview(company, currency, as_of_date)
     if not preview["details"]:
         return None, preview
@@ -491,11 +516,27 @@ def revalue_open_invoices(company: Company, currency: Currency, as_of_date, user
     preview = invoice_revaluation_preview(company, currency, as_of_date)
     rows = []
     with transaction.atomic():
-        # إعادة المعاينة داخل المعاملة حتى لا يتسابق تشغيلان.
+        # قفل (شركة، عملة) ثم إعادة المعاينة: تشغيل متزامن ينتظر
+        # التزام الأول ويرى فروقه، فلا تُرحَّل فروق الفواتير مرتين.
+        _lock_revaluation(company, currency)
         preview = invoice_revaluation_preview(company, currency, as_of_date)
         for d in preview["details"]:
             diff = Decimal(d["difference"])
             if diff == 0:
+                continue
+            # إعادة تحقق بعد القفل: فاتورة أُعيد تقييمها في التاريخ
+            # نفسه بصف مرحّل لا تُرحَّل ثانيةً (يقابل قيد التفرد).
+            already = FxInvoiceRevaluation.objects.filter(
+                company=company,
+                as_of_date=as_of_date,
+                status=FxInvoiceRevaluation.Status.POSTED,
+                **(
+                    {"sales_invoice_id": d["invoice_id"]}
+                    if d["invoice_kind"] == "SALES"
+                    else {"purchase_invoice_id": d["invoice_id"]}
+                ),
+            ).exists()
+            if already:
                 continue
             kind = d["invoice_kind"]
             account = get_or_create_account(company, d["account_code"])

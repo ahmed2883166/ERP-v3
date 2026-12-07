@@ -71,6 +71,15 @@ class StorageLocationSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         warehouse = attrs.get("warehouse", getattr(self.instance, "warehouse", None))
         parent = attrs.get("parent", getattr(self.instance, "parent", None))
+        company = self.context.get("company")
+        if company is None and self.instance is not None:
+            company = self.instance.company
+        # WH-NEW-03: شركة الموقع = شركة المخزن (إنشاءً وتعديلًا) —
+        # الشركة تُحقن من الـView فلا يكفي فحص الأب وحده.
+        if warehouse is not None and company is not None and warehouse.company_id != company.pk:
+            raise serializers.ValidationError({"warehouse": "المخزن ينتمي إلى شركة أخرى."})
+        if parent is not None and warehouse is not None and parent.company_id != warehouse.company_id:
+            raise serializers.ValidationError({"parent": "الموقع الأب ينتمي إلى شركة أخرى."})
         if warehouse is not None and parent is not None:
             if parent.warehouse_id != warehouse.pk:
                 raise serializers.ValidationError({"parent": "الموقع الأب ينتمي إلى مخزن آخر."})

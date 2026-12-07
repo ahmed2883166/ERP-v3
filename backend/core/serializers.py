@@ -102,10 +102,48 @@ class FiscalYearSerializer(serializers.ModelSerializer):
             "closing_entry",
             "closing_entry_number",
         ]
-        read_only_fields = ["company", "closing_entry", "closing_entry_number"]
+        # is_closed للقراءة فقط: الإقفال/إعادة الفتح عبر إجراءيهما
+        # فقط (قيد إقفال + قفل)، لا بقلب العلم مباشرة.
+        read_only_fields = ["company", "is_closed", "closing_entry", "closing_entry_number"]
+
+    def validate(self, attrs):
+        # N-02: منع تداخل السنوات المالية للشركة (تحقق النموذج).
+        from django.core.exceptions import ValidationError as DjangoValidationError
+
+        from .permissions import company_from_request
+
+        instance = self.instance or FiscalYear()
+        for field in ("name", "start_date", "end_date"):
+            if field in attrs:
+                setattr(instance, field, attrs[field])
+        if not instance.company_id:
+            request = self.context.get("request")
+            company = company_from_request(request) if request is not None else None
+            if company is not None:
+                instance.company = company
+        try:
+            instance.clean()
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages) from exc
+        return attrs
 
 
 class PeriodSerializer(serializers.ModelSerializer):
     class Meta:
         model = Period
         fields = ["id", "fiscal_year", "name", "start_date", "end_date", "is_closed"]
+        read_only_fields = ["is_closed"]
+
+    def validate(self, attrs):
+        # N-02: منع تداخل الفترات وخروجها عن سنتها (تحقق النموذج).
+        from django.core.exceptions import ValidationError as DjangoValidationError
+
+        instance = self.instance or Period()
+        for field in ("fiscal_year", "name", "start_date", "end_date"):
+            if field in attrs:
+                setattr(instance, field, attrs[field])
+        try:
+            instance.clean()
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages) from exc
+        return attrs

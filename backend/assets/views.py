@@ -23,6 +23,7 @@ from .models import (
     AssetDepreciation,
     AssetDisposal,
     AssetImpairmentReversal,
+    AssetInsuranceClaim,
     AssetMovement,
     AssetPhysicalInventory,
     AssetProduction,
@@ -37,6 +38,7 @@ from .serializers import (
     AssetDepreciationSerializer,
     AssetDisposalSerializer,
     AssetImpairmentReversalSerializer,
+    AssetInsuranceClaimSerializer,
     AssetMovementSerializer,
     AssetPhysicalInventoryLineSerializer,
     AssetPhysicalInventorySerializer,
@@ -49,7 +51,10 @@ from .services import (
     acquire_asset_via_invoice,
     cancel_asset_movement,
     complete_asset_count,
+    approve_insurance_claim,
+    collect_insurance_claim,
     create_impairment_reversal,
+    create_insurance_claim,
     complete_asset_movement,
     complete_physical_inventory,
     count_summary,
@@ -64,6 +69,7 @@ from .services import (
     post_impairment_reversal,
     record_impairment,
     record_production,
+    reject_insurance_claim,
     record_revaluation,
     register_report,
     replace_component,
@@ -757,3 +763,84 @@ class AssetPhysicalInventoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             user=request.user,
         )
         return Response(AssetPhysicalInventoryLineSerializer(line).data)
+
+
+class AssetInsuranceClaimViewSet(
+    CompanyScopedMixin,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.CreateModelMixin,
+    viewsets.GenericViewSet,
+):
+    """مطالبات تأمين الأصول: إنشاء حادث/مطالبة بلا قيد، اعتماد يثبت
+    الاستحقاق مرة واحدة، تحصيل جزئي/كامل للخزينة بلا إيراد ثانٍ."""
+
+    queryset = AssetInsuranceClaim.objects.select_related("asset", "entitlement_journal").prefetch_related(
+        "collections"
+    )
+    serializer_class = AssetInsuranceClaimSerializer
+    permission_map = {
+        "list": READ,
+        "retrieve": READ,
+        "create": ("assets", "create"),
+        "approve": ("assets", "post"),
+        "collect": ("assets", "post"),
+        "reject": ("assets", "post"),
+    }
+    company_field = "asset__company"
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        asset_id = self.request.query_params.get("asset")
+        if asset_id:
+            qs = qs.filter(asset_id=asset_id)
+        return filter_by_status(qs, self.request)
+
+    @_service_error
+    def create(self, request, *args, **kwargs):
+        company = self.get_company()
+        try:
+            asset = Asset.objects.get(pk=request.data.get("asset"), company=company)
+        except (Asset.DoesNotExist, TypeError, ValueError):
+            return Response({"detail": "الأصل غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        claim = create_insurance_claim(
+            asset,
+            incident_date=request.data.get("incident_date"),
+            claimed_amount=request.data.get("claimed_amount"),
+            incident_type=request.data.get("incident_type") or "DAMAGE",
+            description=request.data.get("description") or "",
+            damage_loss_amount=request.data.get("damage_loss_amount") or 0,
+            post_damage_loss=bool(request.data.get("post_damage_loss")),
+            user=request.user,
+        )
+        return Response(AssetInsuranceClaimSerializer(claim).data, status=status.HTTP_201_CREATED)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def approve(self, request, pk=None):
+        claim = approve_insurance_claim(
+            self.get_object(),
+            approved_amount=request.data.get("approved_amount"),
+            approval_date=request.data.get("approval_date"),
+            user=request.user,
+        )
+        return Response(AssetInsuranceClaimSerializer(claim).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def collect(self, request, pk=None):
+        collect_insurance_claim(
+            self.get_object(),
+            amount=request.data.get("amount"),
+            collection_date=request.data.get("collection_date"),
+            treasury_account_id=request.data.get("treasury_account"),
+            user=request.user,
+        )
+        claim = self.get_queryset().get(pk=pk)
+        return Response(AssetInsuranceClaimSerializer(claim).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reject(self, request, pk=None):
+        claim = reject_insurance_claim(self.get_object(), user=request.user)
+        return Response(AssetInsuranceClaimSerializer(claim).data)

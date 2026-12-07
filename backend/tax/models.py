@@ -120,6 +120,16 @@ class TaxCode(models.Model):
             return False
         return True
 
+    def effectiveness_error(self, day) -> str | None:
+        """سبب عدم سريان الكود في تاريخ معين، أو None إن كان ساريًا."""
+        if not self.is_active:
+            return f"الكود الضريبي {self.code} غير نشط."
+        if self.valid_from is not None and day < self.valid_from:
+            return f"الكود الضريبي {self.code} لا يسري قبل {self.valid_from}."
+        if self.valid_to is not None and day > self.valid_to:
+            return f"الكود الضريبي {self.code} انتهى سريانه في {self.valid_to}."
+        return None
+
 
 # الأكواد المصرية القياسية (قانون القيمة المضافة 67 لسنة 2016):
 # 14% السعر العام، وصفر للتصدير (خاضع بسعر صفر — يُسترد معه ضريبة

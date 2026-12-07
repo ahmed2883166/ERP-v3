@@ -222,3 +222,50 @@ export const IMPAIRMENT_REVERSAL_STATUS_LABELS: Record<string, string> = {
   POSTED: "مرحّل",
   REVERSED: "معكوس",
 };
+
+
+export interface AssetInsuranceClaim {
+  id: number;
+  asset: number;
+  asset_code?: string;
+  asset_name?: string;
+  incident_date: string;
+  incident_type: string;
+  incident_type_label?: string;
+  description?: string;
+  net_book_value_at_incident: string;
+  damage_loss_amount: string;
+  claimed_amount: string;
+  approved_amount?: string | null;
+  approval_date?: string | null;
+  entitlement_journal_number?: string | null;
+  collected_amount: string;
+  outstanding_amount: string;
+  status: string;
+  status_label?: string;
+  collections: {
+    id: number;
+    collection_date: string;
+    amount: string;
+    treasury_name?: string;
+    journal_number?: string;
+  }[];
+}
+
+export const insuranceClaimsApi = {
+  list: (company: number) =>
+    apiGet<AssetInsuranceClaim[]>(
+      `/assets/insurance-claims/?company=${company}`,
+    ),
+  create: (company: number, body: unknown) =>
+    apiPost<AssetInsuranceClaim>(
+      `/assets/insurance-claims/?company=${company}`,
+      body,
+    ),
+  approve: (id: number, body: unknown) =>
+    apiPost<AssetInsuranceClaim>(`/assets/insurance-claims/${id}/approve/`, body),
+  collect: (id: number, body: unknown) =>
+    apiPost<AssetInsuranceClaim>(`/assets/insurance-claims/${id}/collect/`, body),
+  reject: (id: number) =>
+    apiPost<AssetInsuranceClaim>(`/assets/insurance-claims/${id}/reject/`, {}),
+};

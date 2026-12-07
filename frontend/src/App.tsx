@@ -129,6 +129,7 @@ const AssetsRegisterPage = lazy(() => import("./pages/assets").then((m) => ({ de
 const AssetsReportsPage = lazy(() => import("./pages/assets").then((m) => ({ default: m.ReportsPage })));
 const AssetsTransfersPage = lazy(() => import("./pages/assets").then((m) => ({ default: m.TransfersPage })));
 const AssetsPhysicalCountsPage = lazy(() => import("./pages/assets").then((m) => ({ default: m.PhysicalCountsPage })));
+const AssetsInsuranceClaimsPage = lazy(() => import("./pages/assets").then((m) => ({ default: m.InsuranceClaimsPage })));
 const PettyCashPage = lazy(() => import("./pages/petty_cash").then((m) => ({ default: m.PettyCashPage })));
 const CashCommitmentsPage = lazy(() => import("./pages/cash_commitments").then((m) => ({ default: m.CashCommitmentsPage })));
 const RequisitionsPage = lazy(() => import("./pages/procurement/Requisitions"));
@@ -599,6 +600,7 @@ export default function App() {
                   <Route path="/assets/register" element={<AssetsRegisterPage />} />
                   <Route path="/assets/depreciation" element={<AssetsDepreciationPage />} />
                   <Route path="/assets/reports" element={<AssetsReportsPage />} />
+                  <Route path="/assets/insurance-claims" element={<AssetsInsuranceClaimsPage />} />
                   <Route path="/hr/employees" element={<EmployeesPage />} />
                   <Route path="/hr/attendance" element={<AttendancePage />} />
                   <Route path="/hr/leave" element={<LeavePage />} />

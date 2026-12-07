@@ -114,3 +114,77 @@ class TreasuryTransaction(models.Model):
 
     def __str__(self):
         return f"{self.get_kind_display()} {self.amount} — {self.treasury_account.name}"
+
+
+class TreasuryTransfer(models.Model):
+    """تحويل أموال بين حسابي خزينة — قيد واحد: مدين المستقبِل / دائن المرسِل.
+
+    الرصيدان التشغيليان يتحركان في المعاملة نفسها مع القيد، فلا
+    يظهر فرق في مطابقة الخزينة مع الدليل. العكس يردّ الطرفين.
+    """
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="treasury_transfers",
+    )
+    from_account = models.ForeignKey(
+        TreasuryAccount,
+        on_delete=models.PROTECT,
+        verbose_name="من حساب",
+        related_name="transfers_out",
+    )
+    to_account = models.ForeignKey(
+        TreasuryAccount,
+        on_delete=models.PROTECT,
+        verbose_name="إلى حساب",
+        related_name="transfers_in",
+    )
+    amount = models.DecimalField("المبلغ", max_digits=15, decimal_places=2)
+    transfer_date = models.DateField("التاريخ")
+    description = models.CharField("البيان", max_length=500, blank=True)
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.POSTED)
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="القيد",
+        related_name="treasury_transfer",
+    )
+    reversal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد العكس",
+        related_name="treasury_transfer_reversal",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تحويل بين حسابات الخزينة"
+        verbose_name_plural = "التحويلات بين حسابات الخزينة"
+        ordering = ["-transfer_date", "-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=~models.Q(from_account=models.F("to_account")),
+                name="ck_treasury_transfer_distinct_accounts",
+            ),
+            models.CheckConstraint(condition=models.Q(amount__gt=0), name="ck_treasury_transfer_amount_positive"),
+        ]
+
+    def __str__(self):
+        return f"تحويل {self.amount} من {self.from_account.name} إلى {self.to_account.name}"

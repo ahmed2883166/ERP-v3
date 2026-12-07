@@ -42,6 +42,8 @@ from .models import (
     AssetDepreciation,
     AssetDisposal,
     AssetImpairmentReversal,
+    AssetInsuranceClaim,
+    AssetInsuranceCollection,
     AssetMovement,
     AssetPhysicalInventory,
     AssetPhysicalInventoryLine,
@@ -734,6 +736,32 @@ def _check_no_later_depreciation(asset: Asset, component, up_to):
         raise ValueError("توجد أقساط إهلاك بتاريخ لاحق؛ لا يمكن احتساب إهلاك بتاريخ أسبق.")
 
 
+def _assets_with_started_unit(company, up_to):
+    """أصول نشطة مقتناة بدأت وحدة إهلاك واحدة على الأقل فيها حتى التاريخ.
+
+    الأهلية على مستوى الوحدة لا الأصل الرئيسي: مكوّن يبدأ في أبريل
+    على أصل يبدأ إهلاكه الرئيسي في يوليو يجب أن يظهر في تشغيل
+    أبريل–يونيو وفي فحص المستحقات، لا أن يُرحَّل متراكمه دفعة في
+    يوليو. مكوّن بلا تاريخ خاص يرث تاريخ الأصل (units()).
+    """
+    return (
+        Asset.objects.filter(
+            company=company,
+            status=Asset.Status.ACTIVE,
+            acquisition_journal__isnull=False,
+        )
+        .filter(
+            Q(depreciation_start_date__lte=up_to)
+            | Q(
+                components__status=AssetComponent.Status.ACTIVE,
+                components__depreciation_start_date__lte=up_to,
+            )
+        )
+        .distinct()
+        .order_by("code")
+    )
+
+
 @transaction.atomic
 def post_partial_depreciation(asset: Asset, up_to_date, user=None, component=None):
     """القسط الجزئي حتى تاريخ حدث (استبعاد/استبدال) — يُرحَّل دائمًا إن استحق
@@ -747,8 +775,8 @@ def post_partial_depreciation(asset: Asset, up_to_date, user=None, component=Non
     if asset.status != Asset.Status.ACTIVE:
         raise ValueError("الأصل مستبعد — لا إهلاك بعد الاستبعاد.")
     up_to_date = _as_date(up_to_date, "تاريخ الإهلاك الجزئي")
-    if up_to_date < asset.depreciation_start_date:
-        return None, ZERO
+    # لا بوابة بتاريخ الأصل الرئيسي: مكوّن بدأ قبله يستحق جزئيه،
+    # و_unit_due يعيد صفرًا لكل وحدة لم تبدأ بعد بتاريخها الخاص.
     units = []
     if component is not None:
         if component.asset_id != asset.pk:
@@ -782,12 +810,7 @@ def run_monthly_depreciation(company, year, month, user=None):
     if not (1 <= month <= 12):
         raise ValueError("الشهر يجب أن يكون بين 1 و 12.")
     month_end = date(year, month, calendar.monthrange(year, month)[1])
-    assets = Asset.objects.filter(
-        company=company,
-        status=Asset.Status.ACTIVE,
-        acquisition_journal__isnull=False,
-        depreciation_start_date__lte=month_end,
-    ).order_by("code")
+    assets = _assets_with_started_unit(company, month_end)
     posted, skipped, errors = [], [], []
     total_amount = ZERO
     for asset in assets:
@@ -851,12 +874,7 @@ def due_depreciation(company, up_to):
     «لا مستحق»: يظهر صف بخطئه ومبلغه None — كما يفشل تشغيله الشهري.
     """
     up_to = _as_date(up_to, "تاريخ فحص الإهلاك المستحق")
-    assets = Asset.objects.filter(
-        company=company,
-        status=Asset.Status.ACTIVE,
-        acquisition_journal__isnull=False,
-        depreciation_start_date__lte=up_to,
-    ).order_by("code")
+    assets = _assets_with_started_unit(company, up_to)
     rows = []
     for asset in assets:
         for component, _cost, _salv, _life, start in asset.units():
@@ -883,10 +901,13 @@ def due_depreciation(company, up_to):
 
 # ---------------------------------------------------------------- استبعاد
 def _disposal_journal(
-    asset: Asset, *, event_date, proceeds, treasury_account, accumulated, cost, gain, loss, user, label
+    asset: Asset, *, event_date, proceeds, treasury_account, accumulated, cost, gain, loss, user, label, surplus=ZERO
 ):
     """قيد الاستبعاد: مدين النقدية (إن وُجدت) + مدين مجمع الإهلاك +
-    مدين خسارة الاستبعاد (أو دائن ربحها) / دائن تكلفة الأصل."""
+    مدين خسارة الاستبعاد (أو دائن ربحها) / دائن تكلفة الأصل.
+    احتياطي إعادة تقييم الوحدة المستبعدة يُحوَّل داخل القيد نفسه
+    من 3210 إلى الأرباح المرحلة 3200 (لا يمر بقائمة الدخل)،
+    فيعود تلقائيًا عند عكس الاستبعاد ولا يبقى معلقًا بعد زوال الأصل."""
     lines = []
     if proceeds > 0:
         lines.append(
@@ -922,6 +943,23 @@ def _disposal_journal(
                 "description": f"ربح استبعاد {label}",
             }
         )
+    if surplus > 0:
+        lines.append(
+            {
+                "account": get_or_create_account(asset.company, ACCT_REVALUATION_SURPLUS),
+                "debit": surplus,
+                "credit": ZERO,
+                "description": f"تحويل احتياطي إعادة تقييم {label} للأرباح المرحلة",
+            }
+        )
+        lines.append(
+            {
+                "account": get_or_create_account(asset.company, "3200"),
+                "debit": ZERO,
+                "credit": surplus,
+                "description": f"احتياطي إعادة تقييم محوّل {label}",
+            }
+        )
     return post_journal(
         company=asset.company,
         entry_date=event_date,
@@ -934,7 +972,9 @@ def _disposal_journal(
     )
 
 
-def _record_treasury_receipt(asset: Asset, treasury_account, amount, event_date, description, entry, user):
+def _record_treasury_receipt(
+    asset: Asset, treasury_account, amount, event_date, description, entry, user, counterpart_account=None
+):
     locked = TreasuryAccount.objects.select_for_update().get(pk=treasury_account.pk)
     txn = TreasuryTransaction.objects.create(
         company=asset.company,
@@ -943,7 +983,7 @@ def _record_treasury_receipt(asset: Asset, treasury_account, amount, event_date,
         amount=amount,
         transaction_date=event_date,
         description=description,
-        counterpart_account=asset.asset_account,
+        counterpart_account=counterpart_account or asset.asset_account,
         journal_entry=entry,
         created_by=user,
     )
@@ -963,7 +1003,10 @@ def dispose_asset(asset: Asset, disposal_date, proceeds, treasury_account_id=Non
     proceeds = Decimal(str(proceeds or "0"))
     if proceeds < 0:
         raise ValueError("متحصلات البيع لا يمكن أن تكون سالبة.")
-    if disposal_date < asset.depreciation_start_date:
+    # بوابة على أبكر وحدة بدأت، لا الرئيسي وحده: مكوّن بدأ قبل
+    # الرئيسي يجعل الاستبعاد بعد بدايته مشروعًا وجزئيه مستحقًا.
+    earliest_start = min((start for *_rest, start in asset.units()), default=asset.depreciation_start_date)
+    if disposal_date < earliest_start:
         raise ValueError("تاريخ الاستبعاد يسبق بداية الإهلاك.")
     for component, *_ in asset.units():
         _check_no_later_depreciation(asset, component, disposal_date)
@@ -988,6 +1031,13 @@ def dispose_asset(asset: Asset, disposal_date, proceeds, treasury_account_id=Non
         loss=loss,
         user=user,
         label=f"الأصل {asset.name_ar}",
+        surplus=sum(
+            (
+                _revaluation_surplus(asset, comp)
+                for comp in [None, *asset.components.filter(status=AssetComponent.Status.ACTIVE)]
+            ),
+            ZERO,
+        ),
     )
     if proceeds > 0:
         _record_treasury_receipt(
@@ -1068,6 +1118,7 @@ def dispose_component(
         loss=loss,
         user=user,
         label=f"المكوّن {component.name_ar} من الأصل {asset.name_ar}",
+        surplus=_revaluation_surplus(asset, component),
     )
     if proceeds > 0:
         _record_treasury_receipt(
@@ -1140,8 +1191,10 @@ def replace_component(
     if old.status != AssetComponent.Status.ACTIVE:
         raise ValueError("المكوّن القديم غير نشط.")
     replacement_date = _as_date(replacement_date, "تاريخ الاستبدال")
-    if replacement_date < asset.depreciation_start_date:
-        raise ValueError("تاريخ الاستبدال يسبق بداية الإهلاك.")
+    # بوابة على بداية المكوّن القديم نفسه، لا الرئيسي وحده.
+    old_start = old.depreciation_start_date or asset.depreciation_start_date
+    if replacement_date < old_start:
+        raise ValueError("تاريخ الاستبدال يسبق بداية إهلاك المكوّن.")
     _check_no_later_depreciation(asset, old, replacement_date)
     new_salvage = Decimal(str(new_salvage or "0"))
     if new_life_months <= 0:
@@ -1272,6 +1325,24 @@ def replace_component(
             "description": f"تقاعد تكلفة {old.name_ar}",
         }
     )
+    old_surplus = _revaluation_surplus(asset, old)
+    if old_surplus > 0:
+        retirement_lines.append(
+            {
+                "account": get_or_create_account(asset.company, ACCT_REVALUATION_SURPLUS),
+                "debit": old_surplus,
+                "credit": ZERO,
+                "description": f"تحويل احتياطي إعادة تقييم {old.name_ar} للأرباح المرحلة",
+            }
+        )
+        retirement_lines.append(
+            {
+                "account": get_or_create_account(asset.company, "3200"),
+                "debit": ZERO,
+                "credit": old_surplus,
+                "description": f"احتياطي إعادة تقييم محوّل {old.name_ar}",
+            }
+        )
     retirement_journal = post_journal(
         company=asset.company,
         entry_date=replacement_date,
@@ -1479,7 +1550,7 @@ def reverse_replacement(replacement: AssetReplacement, user=None) -> AssetReplac
     if supplier_invoice is not None:
         from purchasing.services import reverse_purchase_invoice
 
-        reverse_purchase_invoice(supplier_invoice, user=user)
+        reverse_purchase_invoice(supplier_invoice, user=user, _asset_replacement_reversal=True)
         purchase_reversal = supplier_invoice.journal_entry.reversals.get()
     else:
         purchase_reversal = reverse_journal(replacement.purchase_journal, created_by=user)
@@ -1705,11 +1776,13 @@ def _apply_cost_change(asset: Asset, component, delta: Decimal):
 def _additional_capitalization_invoices(asset: Asset):
     """فواتير اقتناء لاحقة رسملت تكلفة إضافية فوق أساس قائم.
 
-    الفاتورة الأولى (وما يليها قبل أي إهلاك/تعديل قيمة) هي تكلفة
-    الاقتناء نفسها؛ أما فاتورة لاحقة بعد ترحيل إهلاك أو تعديل قيمة
-    بتاريخ أسبق منها فقد أُضيفت فوق السجل الحالي، فلا تدخل في
-    القيمة التاريخية لأي حدث يسبق تاريخها. تُرجع [(التاريخ، الإجمالي)]
-    مرتبة زمنيًا، وفواتير استبدال المكونات مستثناة دائمًا.
+    الفاتورة الأولى هي تكلفة الاقتناء نفسها، وما يليها حتى بداية
+    الإهلاك جزء منها؛ أما فاتورة تحسين بعد بداية الإهلاك فحدث
+    رسملة مستقل بتاريخها ولو لم يُرحَّل قسط بعد أو كان تاريخها
+    مساويًا لتاريخ قسط — لا تُعامل كأنها موجودة منذ البداية،
+    ولا تدخل في القيمة التاريخية لأي حدث يسبق تاريخها. تُرجع
+    [(التاريخ، الإجمالي)] مرتبة زمنيًا، وفواتير استبدال
+    المكونات مستثناة دائمًا.
     """
     from purchasing.models import PurchaseInvoice
 
@@ -1729,9 +1802,19 @@ def _additional_capitalization_invoices(asset: Asset):
                 status=AssetImpairmentReversal.Status.POSTED, event_date__lt=invoice.invoice_date
             ).exists()
         )
-        if has_prior_history:
+        if has_prior_history or invoice.invoice_date > asset.depreciation_start_date:
             result.append((invoice.invoice_date, _q(invoice.total)))
     return result
+
+
+def recalculate_depreciation_after_capitalization(asset: Asset, invoice_date, user=None):
+    """إعادة حساب الأقساط المرحّلة بعد تاريخ فاتورة تحسين مرسملة.
+
+    قسط تاريخه مساوٍ لتاريخ الفاتورة لا يُعاد حسابه: التحسين يسري
+    بعد ذلك القسط، فلا يدخل في فترته. الأقساط اللاحقة تُعاد
+    حسابها مقسومة عند تاريخ الفاتورة."""
+    if any(day == invoice_date for day, _total in _additional_capitalization_invoices(asset)):
+        _recalculate_later_depreciation(asset, None, invoice_date, user=user)
 
 
 def _historical_unit_value(asset, component, event_date):
@@ -2791,3 +2874,221 @@ def resolve_physical_line(line, resolution, note="", user=None):
         ]
     )
     return line
+
+
+# --- مطالبات تأمين الأصول: حادث/تلف ← مطالبة ← اعتماد ← تحصيل ---
+ACCT_INSURANCE_RECEIVABLE = "1420"
+ACCT_INSURANCE_COMPENSATION = "4220"
+
+
+@transaction.atomic
+def create_insurance_claim(
+    asset,
+    *,
+    incident_date,
+    claimed_amount,
+    incident_type=AssetInsuranceClaim.IncidentType.DAMAGE,
+    description="",
+    damage_loss_amount=ZERO,
+    post_damage_loss=False,
+    user=None,
+) -> AssetInsuranceClaim:
+    """تسجيل حادث/تلف ومطالبة تأمين مرتبطة بالأصل — بلا قيد تعويض.
+
+    التعويض لا يُثبت إيرادًا ولا ذمة عند التسجيل (لم يستحق بعد).
+    خسارة التلف تُسجَّل مبلغًا منفصلًا، ولا تُرحَّل إلا بطلب صريح
+    (`post_damage_loss`) عبر مسار انخفاض القيمة القائم.
+    """
+    asset = Asset.objects.select_for_update().get(pk=asset.pk)
+    if not asset.is_acquired:
+        raise ValueError("الأصل لم يُقتنَ بعد.")
+    incident_date = _as_date(incident_date, "تاريخ الحادث")
+    if incident_date < asset.acquisition_date:
+        raise ValueError("تاريخ الحادث يسبق اقتناء الأصل.")
+    if incident_type not in AssetInsuranceClaim.IncidentType.values:
+        raise ValueError("نوع الحادث غير معروف.")
+    claimed = _q(claimed_amount)
+    if claimed <= 0:
+        raise ValueError("المبلغ المطالب به يجب أن يكون أكبر من صفر.")
+    damage = _q(damage_loss_amount or ZERO)
+    if damage < 0:
+        raise ValueError("خسارة التلف لا يمكن أن تكون سالبة.")
+    claim = AssetInsuranceClaim.objects.create(
+        asset=asset,
+        incident_date=incident_date,
+        incident_type=incident_type,
+        description=description or "",
+        net_book_value_at_incident=_q(asset.net_book_value),
+        damage_loss_amount=damage,
+        claimed_amount=claimed,
+        created_by=user,
+    )
+    if post_damage_loss:
+        if damage <= 0:
+            raise ValueError("أدخل مبلغ خسارة التلف قبل طلب ترحيلها.")
+        adjustment = record_impairment(
+            asset,
+            damage,
+            incident_date,
+            user=user,
+            notes=f"خسارة تلف — مطالبة تأمين #{claim.pk}",
+        )
+        claim.damage_adjustment = adjustment
+        claim.save(update_fields=["damage_adjustment"])
+    log_action(
+        user=user,
+        company=asset.company,
+        action="create",
+        resource_type="asset_insurance_claim",
+        object_id=claim.pk,
+        label=f"{asset.code} — {asset.name_ar} (مطالبة تأمين)",
+        details={"claimed": str(claimed), "damage_loss": str(damage)},
+    )
+    return claim
+
+
+@transaction.atomic
+def approve_insurance_claim(claim, *, approved_amount, approval_date, user=None) -> AssetInsuranceClaim:
+    """اعتماد شركة التأمين = الاستحقاق: مدين 1420 / دائن 4220 مرة واحدة.
+
+    قفل صف المطالبة وإعادة فحص الحالة بعد القفل يمنعان إثبات التعويض
+    مرتين عند التزامن أو إعادة الإرسال.
+    """
+    claim = (
+        AssetInsuranceClaim.objects.select_for_update()
+        .select_related("asset", "asset__company", "asset__branch")
+        .get(pk=claim.pk)
+    )
+    if claim.status != AssetInsuranceClaim.Status.SUBMITTED:
+        raise ValueError("المطالبة ليست مقدمة — الاعتماد مرة واحدة فقط.")
+    approved = _q(approved_amount)
+    if approved <= 0:
+        raise ValueError("المبلغ المعتمد يجب أن يكون أكبر من صفر.")
+    if approved > claim.claimed_amount:
+        raise ValueError("المبلغ المعتمد لا يتجاوز المبلغ المطالب به.")
+    approval_date = _as_date(approval_date, "تاريخ الاعتماد")
+    if approval_date < claim.incident_date:
+        raise ValueError("تاريخ الاعتماد يسبق تاريخ الحادث.")
+    asset = claim.asset
+    receivable = get_or_create_account(asset.company, ACCT_INSURANCE_RECEIVABLE)
+    compensation = get_or_create_account(asset.company, ACCT_INSURANCE_COMPENSATION)
+    entry = post_journal(
+        company=asset.company,
+        entry_date=approval_date,
+        description=f"استحقاق تعويض تأمين الأصل {asset.name_ar}",
+        lines=[
+            {"account": receivable, "debit": approved, "credit": ZERO},
+            {"account": compensation, "debit": ZERO, "credit": approved},
+        ],
+        source_type="asset_insurance_claim",
+        source_id=str(claim.pk),
+        created_by=user,
+        branch=asset.branch,
+    )
+    claim.approved_amount = approved
+    claim.approval_date = approval_date
+    claim.entitlement_journal = entry
+    claim.status = AssetInsuranceClaim.Status.APPROVED
+    claim.save(update_fields=["approved_amount", "approval_date", "entitlement_journal", "status", "updated_at"])
+    log_action(
+        user=user,
+        company=asset.company,
+        action="post",
+        resource_type="asset_insurance_claim",
+        object_id=claim.pk,
+        label=f"{asset.code} — {asset.name_ar} (اعتماد تعويض تأمين)",
+        details={"approved": str(approved)},
+    )
+    return claim
+
+
+@transaction.atomic
+def reject_insurance_claim(claim, user=None) -> AssetInsuranceClaim:
+    """رفض مطالبة مقدمة — بلا قيد (لم يُثبت شيء أصلًا)."""
+    claim = AssetInsuranceClaim.objects.select_for_update().select_related("asset").get(pk=claim.pk)
+    if claim.status != AssetInsuranceClaim.Status.SUBMITTED:
+        raise ValueError("لا تُرفض إلا مطالبة مقدمة لم تُعتمد.")
+    claim.status = AssetInsuranceClaim.Status.REJECTED
+    claim.save(update_fields=["status", "updated_at"])
+    return claim
+
+
+@transaction.atomic
+def collect_insurance_claim(
+    claim, *, amount, collection_date, treasury_account_id, user=None
+) -> AssetInsuranceCollection:
+    """تحصيل تعويض معتمد (جزئي أو كامل): مدين الخزينة / دائن 1420.
+
+    لا إيراد عند التحصيل (أُثبت عند الاعتماد) ولا مساس بقيمة الأصل.
+    قفل المطالبة ثم فحص المتبقي يمنعان التحصيل المكرر/الزائد.
+    """
+    claim = (
+        AssetInsuranceClaim.objects.select_for_update()
+        .select_related("asset", "asset__company", "asset__branch")
+        .get(pk=claim.pk)
+    )
+    if claim.status not in (
+        AssetInsuranceClaim.Status.APPROVED,
+        AssetInsuranceClaim.Status.PARTIALLY_COLLECTED,
+    ):
+        raise ValueError("لا يُحصَّل إلا تعويض معتمد لم يكتمل تحصيله.")
+    amount = _q(amount)
+    if amount <= 0:
+        raise ValueError("مبلغ التحصيل يجب أن يكون أكبر من صفر.")
+    if amount > claim.outstanding_amount:
+        raise ValueError(f"مبلغ التحصيل يتجاوز المتبقي المستحق ({claim.outstanding_amount}).")
+    collection_date = _as_date(collection_date, "تاريخ التحصيل")
+    if claim.approval_date and collection_date < claim.approval_date:
+        raise ValueError("تاريخ التحصيل يسبق تاريخ الاعتماد.")
+    asset = claim.asset
+    treasury_account = _treasury_account_or_raise(asset.company, treasury_account_id)
+    receivable = get_or_create_account(asset.company, ACCT_INSURANCE_RECEIVABLE)
+    entry = post_journal(
+        company=asset.company,
+        entry_date=collection_date,
+        description=f"تحصيل تعويض تأمين الأصل {asset.name_ar}",
+        lines=[
+            {"account": treasury_account.account, "debit": amount, "credit": ZERO},
+            {"account": receivable, "debit": ZERO, "credit": amount},
+        ],
+        source_type="asset_insurance_collection",
+        source_id=str(claim.pk),
+        created_by=user,
+        branch=asset.branch,
+    )
+    txn = _record_treasury_receipt(
+        asset,
+        treasury_account,
+        amount,
+        collection_date,
+        f"تحصيل تعويض تأمين الأصل: {asset.name_ar}",
+        entry,
+        user,
+        counterpart_account=receivable,
+    )
+    collection = AssetInsuranceCollection.objects.create(
+        claim=claim,
+        collection_date=collection_date,
+        amount=amount,
+        treasury_account=treasury_account,
+        journal_entry=entry,
+        treasury_transaction=txn,
+        created_by=user,
+    )
+    claim.collected_amount = _q(claim.collected_amount + amount)
+    claim.status = (
+        AssetInsuranceClaim.Status.COLLECTED
+        if claim.outstanding_amount == 0
+        else AssetInsuranceClaim.Status.PARTIALLY_COLLECTED
+    )
+    claim.save(update_fields=["collected_amount", "status", "updated_at"])
+    log_action(
+        user=user,
+        company=asset.company,
+        action="post",
+        resource_type="asset_insurance_claim",
+        object_id=claim.pk,
+        label=f"{asset.code} — {asset.name_ar} (تحصيل تعويض تأمين)",
+        details={"collected": str(amount), "outstanding": str(claim.outstanding_amount)},
+    )
+    return collection

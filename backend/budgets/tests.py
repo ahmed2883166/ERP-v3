@@ -132,6 +132,64 @@ class BudgetTests(TestCase):
         self.assertEqual(resp.data["fiscal_year"], self.fy.name)
         self.assertEqual(len(resp.data["rows"]), 1)
 
+    def test_invalid_row_rejects_whole_grid_no_partial_save(self):
+        from budgets.models import BudgetLine
+
+        self._save_grid([{"account": "6000", "month": 1, "amount": "100"}])
+        for bad in (
+            {"account": "9999", "month": 2, "amount": "50"},
+            {"account": "4000", "month": 13, "amount": "50"},
+            {"account": "4000", "month": 2, "amount": "-50"},
+            {"account": "4000", "month": 2, "amount": "abc"},
+            {"account": "4000", "month": 2},
+        ):
+            resp = self.client.post(
+                "/api/budgets/lines/save-grid/",
+                {
+                    "fiscal_year": self.fy.pk,
+                    # صف صحيح (تعديل) + حذف + صف غير صحيح: لا شيء يُطبَّق.
+                    "lines": [
+                        {"account": "6000", "month": 1, "amount": "777"},
+                        {"account": "6000", "month": 3, "amount": "0"},
+                        bad,
+                    ],
+                },
+                format="json",
+            )
+            self.assertEqual(resp.status_code, 400, resp.content)
+            self.assertIn("لم يُحفظ أي صف", resp.data["detail"])
+            line = BudgetLine.objects.get(company=self.company, fiscal_year=self.fy, account=self.expense, month=1)
+            self.assertEqual(line.amount, Decimal("100"))
+            self.assertEqual(BudgetLine.objects.filter(company=self.company, fiscal_year=self.fy).count(), 1)
+
+    def test_closing_entry_excluded_from_actuals(self):
+        self._save_grid([{"account": "6000", "month": 1, "amount": "1000"}])
+        post_journal(
+            company=self.company,
+            entry_date=datetime.date(self.fy.start_date.year, 1, 15),
+            description="مصروف",
+            lines=[
+                {"account": self.expense, "debit": Decimal("1500"), "credit": Decimal("0")},
+                {"account": self.cash, "debit": Decimal("0"), "credit": Decimal("1500")},
+            ],
+            confirm_negative_treasury=True,
+        )
+        # قيد إقفال يصفّر المصروف إلى الأرباح المحتجزة.
+        post_journal(
+            company=self.company,
+            entry_date=self.fy.end_date,
+            description="إقفال السنة",
+            lines=[
+                {"account": "3200", "debit": Decimal("1500"), "credit": Decimal("0")},
+                {"account": self.expense, "debit": Decimal("0"), "credit": Decimal("1500")},
+            ],
+            source_type="closing",
+        )
+        report = budget_vs_actual(self.company, self.fy)
+        row = report["rows"][0]
+        self.assertEqual(row["actual"], "1500.00")
+        self.assertTrue(row["overrun"])
+
     def test_zero_budget_variance_pct_null(self):
         from budgets.models import BudgetLine
 

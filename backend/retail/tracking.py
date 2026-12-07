@@ -118,7 +118,12 @@ def validate_batch_for_sale(batch, *, product, branch, quantity):
     """تحقق من تشغيلة قبل بيع/تسليم كمية منها — يرفع ValueError عند الرفض."""
     if batch is None:
         raise ValueError(f"المنتج {product.name} متتبع بالتشغيلة — حدّد التشغيلة.")
-    if batch.product_id != product.pk or batch.branch_id != branch.pk:
+    if (
+        batch.product_id != product.pk
+        or batch.branch_id != branch.pk
+        or batch.company_id != product.company_id
+        or batch.company_id != branch.company_id
+    ):
         raise ValueError(f"التشغيلة {batch.batch_number} لا تخص {product.name} في هذا الفرع.")
     if batch.is_expired:
         raise ValueError(f"التشغيلة {batch.batch_number} منتهية الصلاحية ({batch.expiry_date}) — لا يمكن البيع منها.")
@@ -126,10 +131,24 @@ def validate_batch_for_sale(batch, *, product, branch, quantity):
         raise ValueError(f"كمية التشغيلة {batch.batch_number} غير كافية (المتاح {batch.quantity}، المطلوب {quantity}).")
 
 
-def consume_batch(batch, quantity):
-    """خصم كمية من تشغيلة (بعد التحقق) — يعيد التشغيلة."""
+def consume_batch(batch, quantity, *, product=None, branch=None, company=None):
+    """خصم كمية من تشغيلة محددة — يعيد التشغيلة.
+
+    عند تمرير سياق المستند (منتج/فرع/شركة) يُتحقق منه على الصف
+    المقفول قبل أي خصم: تشغيلة منتج آخر أو فرع آخر أو شركة أخرى
+    مرفوضة ولا يتغير رصيدها.
+    """
     quantity = Decimal(str(quantity))
     locked = ProductBatch.objects.select_for_update().get(pk=batch.pk)
+    if (
+        (product is not None and locked.product_id != product.pk)
+        or (branch is not None and locked.branch_id != branch.pk)
+        or (company is not None and locked.company_id != company.pk)
+        or (product is not None and locked.company_id != product.company_id)
+        or (branch is not None and locked.company_id != branch.company_id)
+    ):
+        name = product.name if product is not None else locked.product.name
+        raise ValueError(f"التشغيلة {locked.batch_number} لا تخص {name} في هذا الفرع.")
     if locked.quantity < quantity:
         raise ValueError(
             f"كمية التشغيلة {locked.batch_number} غير كافية (المتاح {locked.quantity}، المطلوب {quantity})."
@@ -155,6 +174,11 @@ def consume_batch_fifo(*, company, branch, product, quantity):
         )
         .order_by("expiry_date", "id")
     )
+    # فحص الكفاية قبل أي خصم: الرفض لا يغيّر رصيد أي تشغيلة
+    # حتى لو استُدعي خارج معاملة ذرية.
+    available = sum((b.quantity for b in batches if not b.is_expired), Decimal("0"))
+    if available < quantity:
+        raise ValueError(f"رصيد تشغيلات {product.name} غير كافٍ (المطلوب {quantity}، المتاح {available}).")
     for batch in batches:
         if remaining <= 0:
             break
@@ -250,6 +274,8 @@ def return_serials(*, company, branch, product, serial_numbers):
         row = by_number[number]
         if row.product_id != product.pk:
             raise ValueError(f"السيريال {number} لا يخص المنتج {product.name}.")
+        if row.branch_id != branch.pk:
+            raise ValueError(f"السيريال {number} ليس في فرع المرتجع.")
         if row.status != ProductSerial.Status.SOLD:
             raise ValueError(f"السيريال {number} ليس مباعًا — لا يمكن إعادته (حالته: {row.get_status_display()}).")
     for row in rows:

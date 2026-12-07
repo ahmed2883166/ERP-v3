@@ -140,17 +140,23 @@ def _code_breakdown(
         if not lines:
             continue
         disc = getattr(inv, header_discount_fc_attr, Decimal("0")) if header_discount_fc_attr else Decimal("0")
+        # التحويل للأساسي لكل فاتورة بسعر صرفها قبل التجميع: تجميع
+        # أوزان بعملات أجنبية مختلفة (100 يورو و100 دولار) ثم توزيع
+        # إجمالي بالجنيه عليها يخلط عملتين بسعرين مختلفين.
+        rate = Decimal(str(getattr(inv, "exchange_rate", None) or "1"))
+        if getattr(inv, "currency_id", None) in (None, company.currency_id):
+            rate = Decimal("1")
         for key, b in _invoice_code_buckets(inv, lines, disc or Decimal("0")).items():
-            m = merged.setdefault(key, {"base_fc": Decimal("0"), "tax_fc": Decimal("0"), "invoices": set()})
-            m["base_fc"] += b["base_fc"]
-            m["tax_fc"] += b["tax_fc"]
+            m = merged.setdefault(key, {"base": Decimal("0"), "tax": Decimal("0"), "invoices": set()})
+            m["base"] += b["base_fc"] * rate
+            m["tax"] += b["tax_fc"] * rate
             m["invoices"] |= b["invoices"]
     codes = {c.pk: c for c in TaxCode.objects.filter(company=company, pk__in=[k for k in merged if k is not None])}
     keys = sorted(
         merged, key=lambda k: (codes[k].rate if k in codes else Decimal("0"), codes[k].code if k in codes else "")
     )
-    base_weights = [merged[k]["base_fc"] for k in keys]
-    tax_weights = [merged[k]["tax_fc"] for k in keys]
+    base_weights = [merged[k]["base"] for k in keys]
+    tax_weights = [merged[k]["tax"] for k in keys]
     base_alloc = _allocate(taxable_base, base_weights)
     tax_alloc = _allocate(stored_tax, tax_weights)
     rows = []
@@ -307,7 +313,10 @@ def withholding_tax_report(company: Company, date_from, date_to) -> dict:
             .values("customer__id", "customer__name")
             .annotate(
                 count=dj_models.Count("id"),
-                base=dj_models.Sum("subtotal"),
+                # الأساس هو الصافي بعد خصم الفاتورة — وهو ما حُسبت
+                # عليه نسبة خصم المنبع أصلًا؛ subtotal وحده يعرض
+                # 100,000 مع خصم 900 فتبدو النسبة 0.9% لا 1%.
+                base=dj_models.Sum(dj_models.F("subtotal") - dj_models.F("discount_total")),
                 wht=dj_models.Sum("wht_amount"),
             )
             .order_by("customer__name")
@@ -421,60 +430,101 @@ def create_vat_return(company: Company, period_start, period_end, user=None) -> 
     return obj
 
 
+def _lock_vat_return(vat_return: VatReturn) -> VatReturn:
+    """قفل صف الإقرار وإعادة قراءته — أساس منع التزامن (TAX-04):
+    فحص الحالة/التسوية على الكائن الممرَّر وحده يسمح لعمليتين
+    متزامنتين بالمرور معًا؛ القفل يجعل الثانية تنتظر ثم ترى
+    نتيجة الأولى فتُرفض."""
+    return VatReturn.objects.select_for_update().get(pk=vat_return.pk)
+
+
+def _sync_vat_return(target: VatReturn, source: VatReturn) -> None:
+    """نسخ حقول الصف المقفل إلى الكائن الممرَّر (الشاشة تسلسله)."""
+    for field in (
+        "status",
+        "output_tax",
+        "input_tax",
+        "adjustment",
+        "adjustment_reason",
+        "net_payable",
+        "settlement_entry_id",
+        "filed_record_id",
+        "submitted_by_id",
+        "submitted_at",
+    ):
+        setattr(target, field, getattr(source, field))
+
+
+def _recompute_vat_figures(locked: VatReturn) -> None:
+    """إعادة حساب أرقام الإقرار من الفواتير المرحّلة الآن (TAX-03)
+    مع الاحتفاظ بالتسوية اليدوية المخزنة على الصف المقفل."""
+    preview = vat_preview(locked.company, locked.period_start, locked.period_end)
+    locked.output_tax = Decimal(preview["output_tax"])
+    locked.input_tax = Decimal(preview["input_tax"])
+    locked.net_payable = _to_cents(locked.output_tax - locked.input_tax + locked.adjustment)
+
+
+@transaction.atomic
 def refresh_vat_return(vat_return: VatReturn) -> VatReturn:
     """إعادة ملء إقرار مسودة من الفواتير المرحّلة (مع الاحتفاظ بالتسوية)."""
-    if vat_return.status != VatReturn.Status.DRAFT:
+    locked = _lock_vat_return(vat_return)
+    if locked.status != VatReturn.Status.DRAFT:
         raise ValueError("لا يمكن تحديث إقرار مقدَّم.")
-    preview = vat_preview(vat_return.company, vat_return.period_start, vat_return.period_end)
-    vat_return.output_tax = Decimal(preview["output_tax"])
-    vat_return.input_tax = Decimal(preview["input_tax"])
-    vat_return.net_payable = _to_cents(vat_return.output_tax - vat_return.input_tax + vat_return.adjustment)
-    vat_return.save(update_fields=["output_tax", "input_tax", "net_payable"])
+    _recompute_vat_figures(locked)
+    locked.save(update_fields=["output_tax", "input_tax", "net_payable"])
+    _sync_vat_return(vat_return, locked)
     return vat_return
 
 
 @transaction.atomic
 def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
     """تقديم الإقرار: ينشئ سجل تقديم في التقويم الضريبي (فيوقف تنبيه
-    الفترة) ويسجَّل في سجل التدقيق. التسوية بقيد منفصل صريح (settle)."""
+    الفترة) ويسجَّل في سجل التدقيق. التسوية بقيد منفصل صريح (settle).
+
+    TAX-03: الأرقام تُعاد حسابها من الفواتير المرحّلة لحظة التقديم
+    (تحت قفل الصف) فتدخل الفواتير المتأخرة بعد إنشاء المسودة؛
+    الاعتماد على الأرقام المخزنة كان يقدّم إقرارًا ناقصًا."""
+    passed = vat_return
+    vat_return = _lock_vat_return(vat_return)
     if vat_return.status != VatReturn.Status.DRAFT:
         raise ValueError("هذا الإقرار مقدَّم بالفعل.")
+    _recompute_vat_figures(vat_return)
     from alerts.models import TaxFilingRecord
     from alerts.services import tax_due_periods
 
     periods = tax_due_periods(vat_return.company)["periods"]
     period = next((p for p in periods if p["period_key"] == vat_return.period_key), None)
-    if period is None:
-        # الفترة مقدَّمة في التقويم بالفعل أو خارج نطاقه (شركة جديدة
-        # قبل إنشائها مثلًا): نسجّلها مباشرة من تواريخ الإقرار.
-        due_date = vat_return.period_end + datetime.timedelta(days=15)
-        record = TaxFilingRecord.objects.create(
-            company=vat_return.company,
-            period_key=vat_return.period_key,
-            period_start=vat_return.period_start,
-            period_end=vat_return.period_end,
-            due_date=due_date,
-            filed_by=user,
-            notes="إقرار قيمة مضافة",
-        )
-    else:
-        record, _ = TaxFilingRecord.objects.get_or_create(
-            company=vat_return.company,
-            period_key=vat_return.period_key,
-            defaults={
-                "period_start": period["period_start"],
-                "period_end": period["period_end"],
-                "due_date": period["due_date"],
-                "filed_by": user,
-                "notes": "إقرار قيمة مضافة",
-            },
-        )
-    vat_return.net_payable = _to_cents(vat_return.output_tax - vat_return.input_tax + vat_return.adjustment)
+    # الفترة غير موجودة في قائمة المستحق إما لأن سجل تقديمها موجود
+    # بالفعل أو لأنها خارج نطاق التقويم (شركة جديدة قبل إنشائها
+    # مثلًا). في الحالتين get_or_create: create() وحدها كانت تصطدم
+    # بقيد الوحدة (company, period_key) إن وُجد السجل فتفشل عملية
+    # التقديم كلها بدل إكمالها وربط السجل القائم.
+    record, _ = TaxFilingRecord.objects.get_or_create(
+        company=vat_return.company,
+        period_key=vat_return.period_key,
+        defaults={
+            "period_start": period["period_start"] if period else vat_return.period_start,
+            "period_end": period["period_end"] if period else vat_return.period_end,
+            "due_date": period["due_date"] if period else vat_return.period_end + datetime.timedelta(days=15),
+            "filed_by": user,
+            "notes": "إقرار قيمة مضافة",
+        },
+    )
     vat_return.status = VatReturn.Status.SUBMITTED
     vat_return.submitted_by = user
     vat_return.submitted_at = timezone.now()
     vat_return.filed_record = record
-    vat_return.save(update_fields=["net_payable", "status", "submitted_by", "submitted_at", "filed_record"])
+    vat_return.save(
+        update_fields=[
+            "output_tax",
+            "input_tax",
+            "net_payable",
+            "status",
+            "submitted_by",
+            "submitted_at",
+            "filed_record",
+        ]
+    )
     log_action(
         user=user,
         company=vat_return.company,
@@ -488,16 +538,23 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
             "reason": vat_return.adjustment_reason,
         },
     )
+    _sync_vat_return(passed, vat_return)
     return vat_return
 
 
 @transaction.atomic
 def settle_vat_return(vat_return: VatReturn, *, treasury_account, user=None):
     """تسوية إقرار مقدَّم: صافي مستحق يُدفع (مدين 2100 / دائن الخزينة)،
-    وصافي دائن يُسترد (مدين الخزينة / دائن 2100). قيد واحد متوازن."""
+    وصافي دائن يُسترد (مدين الخزينة / دائن 2100). قيد واحد متوازن.
+
+    TAX-04: قفل صف الإقرار أولًا (قبل قفل الخزينة دائمًا) —
+    تسويتان متزامنتان: الثانية تنتظر ثم ترى settlement_entry
+    فتُرفض، فلا ينشأ قيدان ولا تُخصم الخزينة مرتين."""
+    passed = vat_return
+    vat_return = _lock_vat_return(vat_return)
     if vat_return.status != VatReturn.Status.SUBMITTED:
         raise ValueError("التسوية بعد التقديم فقط.")
-    if vat_return.settlement_entry is not None:
+    if vat_return.settlement_entry_id is not None:
         raise ValueError("هذا الإقرار سُوّي بالفعل.")
     net = vat_return.net_payable
     if net == 0:
@@ -535,6 +592,7 @@ def settle_vat_return(vat_return: VatReturn, *, treasury_account, user=None):
     locked.save(update_fields=["current_balance"])
     vat_return.settlement_entry = entry
     vat_return.save(update_fields=["settlement_entry"])
+    _sync_vat_return(passed, vat_return)
     log_action(
         user=user,
         company=vat_return.company,

@@ -90,6 +90,11 @@ class StorageLocationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "balances": READ,
     }
 
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        ctx["company"] = self.get_company()
+        return ctx
+
     def get_queryset(self):
         qs = super().get_queryset()
         warehouse = self.request.query_params.get("warehouse")

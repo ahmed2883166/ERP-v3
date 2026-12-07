@@ -211,7 +211,9 @@ def consume_order_materials(order_id, actor=None, material_ids=None, issue_date=
             location=material.location,
         )
         if tracking == Product.TrackingMode.BATCH:
-            consume_batch(material.batch, material.quantity)
+            consume_batch(
+                material.batch, material.quantity, product=material.product, branch=order.branch, company=order.company
+            )
         elif tracking == Product.TrackingMode.SERIAL:
             sell_serials(serial_rows)
         journal = None

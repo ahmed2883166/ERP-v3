@@ -1710,39 +1710,98 @@ def accumulated_annual_leave(employee, end_date=None) -> Decimal:
     return max(Decimal("0"), entitled - used).quantize(Decimal("0.01"))
 
 
-def end_of_service_amount(employee, end_date=None, salary=None) -> dict:
-    """مكافأة نهاية الخدمة — نصف شهر عن كل سنة من أول 5 سنوات، ثم شهر
-    كامل عن كل سنة بعدها، على آخر راتب أساسي.
+def _service_years(start, end_date) -> Decimal:
+    """سنوات خدمة تقويمية + كسر تناسبي (5 سنوات تمامًا = 5.0 لا 4.999)."""
+    if end_date <= start:
+        return Decimal("0")
+    full_years = end_date.year - start.year - ((end_date.month, end_date.day) < (start.month, start.day))
+    try:
+        anniversary = start.replace(year=start.year + full_years)
+    except ValueError:  # 29 فبراير في سنة غير كبيسة
+        anniversary = start.replace(year=start.year + full_years, day=28)
+    return Decimal(full_years) + Decimal((end_date - anniversary).days) / Decimal("365.25")
 
-    القاعدة واحدة في مصر والسعودية (قانون العمل في البلدين). الخدمة
-    أقل من سنة: لا مكافأة. الأجزاء الكسرية من السنة تُحسب تناسبيًا.
+
+def _half_then_full_months(years) -> Decimal:
+    """نصف شهر عن كل سنة من أول 5، ثم شهر كامل — والكسر تناسبي."""
+    return min(years, Decimal("5")) * Decimal("0.5") + max(years - Decimal("5"), Decimal("0"))
+
+
+def end_of_service_amount(employee, end_date=None, salary=None, reason=None) -> dict:
+    """مكافأة نهاية الخدمة حسب دولة الشركة وسبب الانتهاء، على آخر راتب.
+
+    السعودية (نظام العمل م84/85): نصف شهر عن كل سنة من أول 5 ثم شهر
+    كامل، والكسر تناسبي ولو أقل من سنة. الاستقالة: لا شيء قبل سنتين،
+    ثلث المكافأة من سنتين حتى 5، ثلثاها فوق 5 ودون 10، وكاملة من
+    10. غير الاستقالة (إنهاء/معاش/انتهاء عقد): كاملة.
+
+    مصر (قانون العمل 14/2025): لا مكافأة عامة لكل انتهاء. الاستقالة
+    وانتهاء العقد: لا مكافأة قانونية. المعاش: م172 — نصف/شهر كامل
+    عن مدة العمل بعد سن الستين فقط (تحتاج تاريخ ميلاد). إنهاء صاحب
+    العمل لعقد محدد المدة زادت مدته على 5 سنوات: م154 — شهر عن كل
+    سنة. تعويض الإنهاء غير المشروع (م165) ومهلة الإخطار ليسا
+    مكافأة ولا يدخلان هنا. بلا سبب (تقدير/استحقاق سنوي): السعودية
+    بالمكافأة الكاملة، ومصر باستحقاق ما بعد الستين فقط.
+
     سجل فقط — لا ترحّل قيدًا ولا تصرف تلقائيًا.
     """
     end_date = end_date or date.today()
+    if isinstance(end_date, str):
+        end_date = date.fromisoformat(end_date)
     hire = employee.hire_date
+    if isinstance(hire, str):
+        hire = date.fromisoformat(hire)
     if end_date < hire:
         raise ValueError("تاريخ نهاية الخدمة يسبق تاريخ التعيين.")
-    # سنوات كاملة بالتقويم أولًا (حتى يكون التعيين قبل 5 سنوات تمامًا
-    # = 5.0 سنوات لا 4.999)، ثم الكسر المتبقي تناسبيًا على 365.25 يوم.
-    full_years = end_date.year - hire.year - ((end_date.month, end_date.day) < (hire.month, hire.day))
-    try:
-        anniversary = hire.replace(year=hire.year + full_years)
-    except ValueError:  # 29 فبراير في سنة غير كبيسة
-        anniversary = hire.replace(year=hire.year + full_years, day=28)
-    remaining_days = (end_date - anniversary).days
-    years = Decimal(full_years) + Decimal(remaining_days) / Decimal("365.25")
-    if years < 1:
+    years = _service_years(hire, end_date)
+    country = employee.company.country
+    if country == "SA":
+        months = _half_then_full_months(years)
+        rule = "السعودية م84: نصف شهر لأول 5 سنوات ثم شهر كامل، والكسر تناسبي"
+        if reason == "resignation":
+            if years < 2:
+                share = Decimal("0")
+            elif years <= 5:
+                share = Decimal(1) / Decimal(3)
+            elif years < 10:
+                share = Decimal(2) / Decimal(3)
+            else:
+                share = Decimal("1")
+            months *= share
+            rule = "السعودية م84+م85 (استقالة): لا شيء قبل سنتين، ثلث حتى 5، ثلثان فوق 5 ودون 10، كاملة من 10"
+    elif reason in ("resignation", "contract_end"):
         months = Decimal("0")
-    else:
-        first_five = min(years, Decimal("5"))
-        beyond = max(years - Decimal("5"), Decimal("0"))
-        months = first_five * Decimal("0.5") + beyond * Decimal("1")
+        rule = "مصر قانون 14/2025: لا مكافأة قانونية عند الاستقالة أو انتهاء مدة العقد"
+    elif reason == "termination" and employee.contract_type == "fixed" and years > 5:
+        months = years
+        rule = "مصر قانون 14/2025 م154: إنهاء صاحب العمل عقدًا محدد المدة زاد على 5 سنوات — شهر عن كل سنة"
+    elif reason == "termination":
+        months = Decimal("0")
+        rule = "مصر قانون 14/2025: لا مكافأة عامة؛ تعويض الإنهاء غير المشروع (م165) ومهلة الإخطار خارج المكافأة"
+    else:  # retirement أو تقدير بلا سبب: استحقاق ما بعد الستين (م172)
+        birth = employee.birth_date
+        if isinstance(birth, str):
+            birth = date.fromisoformat(birth)
+        if birth is None:
+            months = Decimal("0")
+            rule = "مصر قانون 14/2025 م172: المكافأة عن مدة ما بعد الستين فقط — تاريخ الميلاد غير مسجل"
+        else:
+            try:
+                sixtieth = birth.replace(year=birth.year + 60)
+            except ValueError:
+                sixtieth = birth.replace(year=birth.year + 60, day=28)
+            post60_years = _service_years(max(hire, sixtieth), end_date)
+            months = _half_then_full_months(post60_years)
+            rule = "مصر قانون 14/2025 م172: نصف شهر لأول 5 سنوات بعد الستين ثم شهر كامل"
     salary = Decimal(str(salary if salary is not None else (employee.basic_salary or "0")))
     amount = (salary * months).quantize(Decimal("0.01"))
     return {
         "employee": employee.pk,
         "hire_date": str(hire),
         "end_date": str(end_date),
+        "country": country,
+        "reason": reason or "",
+        "rule": rule,
         "years_of_service": str(years.quantize(Decimal("0.01"))),
         "months_due": str(months.quantize(Decimal("0.01"))),
         "basic_salary": str(salary),
@@ -2049,7 +2108,7 @@ def create_eos_settlement(
     ):
         raise ValidationError("توجد تسوية نهاية خدمة مسجلة لهذا الموظف من قبل.")
     salary = money(salary_for_date(employee, termination_date))
-    calc = end_of_service_amount(employee, end_date=termination_date, salary=salary)
+    calc = end_of_service_amount(employee, end_date=termination_date, salary=salary, reason=reason)
     if unused_leave_days is None:
         # BUG-013: المتراكم عبر سنوات الخدمة، لا رصيد سنة الإنهاء فقط.
         unused_leave_days = accumulated_annual_leave(employee, end_date=termination_date)

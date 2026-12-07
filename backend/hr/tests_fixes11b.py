@@ -27,9 +27,10 @@ class EosReversalSnapshotTests(HrTestBase):
     def test_reverse_restores_previous_termination_and_pension_dates(self):
         # 4) التاريخان مسجلان أصلًا قبل التسوية — العكس يعيدهما لا يصفّرهما.
         emp = self._employee(code="E001", basic="30000", hire="2022-01-01")
+        emp.birth_date = datetime.date(1962, 1, 1)  # خدمة بعد الستين: مكافأة م172 موجبة
         emp.termination_date = datetime.date(2026, 6, 30)
         emp.pension_date = datetime.date(2026, 6, 15)
-        emp.save(update_fields=("termination_date", "pension_date"))
+        emp.save(update_fields=("birth_date", "termination_date", "pension_date"))
         emp.refresh_from_db()
         settlement = create_eos_settlement(
             emp,

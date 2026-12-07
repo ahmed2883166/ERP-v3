@@ -157,6 +157,20 @@ class FxInvoiceRevaluation(models.Model):
                 condition=~models.Q(difference=0),
                 name="ck_fx_invoice_reval_nonzero",
             ),
+            # حماية أخيرة ضد الازدواج: صف مرحّل واحد لكل فاتورة في
+            # تاريخ إعادة التقييم نفسه (المعكوس يحرّر الموضع فتصح
+            # إعادة التشغيل بعد العكس). القفل في الخدمة يسلّسل
+            # التشغيلات، وهذا القيد يمنع أي مسار آخر من التكرار.
+            models.UniqueConstraint(
+                fields=["sales_invoice", "as_of_date"],
+                condition=models.Q(status="POSTED", sales_invoice__isnull=False),
+                name="uq_fx_reval_sales_invoice_date_posted",
+            ),
+            models.UniqueConstraint(
+                fields=["purchase_invoice", "as_of_date"],
+                condition=models.Q(status="POSTED", purchase_invoice__isnull=False),
+                name="uq_fx_reval_purchase_invoice_date_posted",
+            ),
         ]
 
     def __str__(self):

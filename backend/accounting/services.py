@@ -9,7 +9,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
 
-from core.models import Branch, Company, Currency, Period
+from core.models import Branch, Company, Currency, FiscalYear, Period
 
 from audit.services import log_action
 from core.cache_utils import bump_company_cache_version
@@ -212,6 +212,8 @@ _KNOWN_ACCOUNTS = {
     "6400": ("مصروف إهلاك الأصول الثابتة", ChartOfAccount.Kind.EXPENSE),
     "4210": ("أرباح استبعاد الأصول الثابتة", ChartOfAccount.Kind.REVENUE),
     "6401": ("خسائر استبعاد الأصول الثابتة", ChartOfAccount.Kind.EXPENSE),
+    "1420": ("ذمم تعويضات تأمين الأصول", ChartOfAccount.Kind.ASSET),
+    "4220": ("تعويضات تأمين الأصول", ChartOfAccount.Kind.REVENUE),
     "1120": ("ذمم شركات التأمين", ChartOfAccount.Kind.ASSET),
     "4310": ("إيرادات الخدمات الطبية", ChartOfAccount.Kind.REVENUE),
     "3200": ("أرباح مرحلة", ChartOfAccount.Kind.EQUITY),
@@ -249,29 +251,51 @@ def get_or_create_account(company: Company, code: str) -> ChartOfAccount:
 
 
 def _check_period_open(company: Company, entry_date):
-    """التأكد أن تاريخ القيد داخل فترة مفتوحة (إن وُجدت فترات أصلًا)."""
-    periods = Period.objects.filter(
+    """التأكد أن تاريخ القيد داخل فترة مفتوحة (إن وُجدت فترات أصلًا).
+
+    N-02: إن غطّت التاريخ أكثر من فترة (تداخل قديم) فإقفال أيٍّ منها
+    أو سنتها يمنع الترحيل — لا يكفي أن تكون أول فترة مفتوحة.
+    N-03/N-07: تُقفل صفوف السنوات المنطبقة ثم فتراتها (بترتيب pk،
+    نفس ترتيب إقفال السنة) داخل معاملة الترحيل، فيتسلسل الترحيل مع
+    الإقفال: إما يسبقه فيدخل في أرصدة الإقفال، أو ينتظره فيرى
+    الإقفال ويُرفض — لا قيد يتسلل أثناء الإقفال.
+    """
+    if isinstance(entry_date, str):
+        entry_date = date.fromisoformat(entry_date)
+    fiscal_year_ids = Period.objects.filter(
         fiscal_year__company=company,
         start_date__lte=entry_date,
         end_date__gte=entry_date,
+    ).values_list("fiscal_year_id", flat=True)
+    fiscal_years = list(FiscalYear.objects.select_for_update().filter(pk__in=fiscal_year_ids).order_by("pk"))
+    periods = list(
+        Period.objects.select_for_update()
+        .filter(
+            fiscal_year__company=company,
+            start_date__lte=entry_date,
+            end_date__gte=entry_date,
+        )
+        .order_by("pk")
     )
-    if not periods.exists():
+    if not periods:
         # لا توجد فترة تغطي التاريخ: إن كانت هناك فترات أصلًا فالتاريخ خارجها.
         if Period.objects.filter(fiscal_year__company=company).exists():
             raise ValueError("لا توجد فترة محاسبية مفتوحة تغطي هذا التاريخ.")
         return
-    period = periods.first()
-    if period.is_closed or period.fiscal_year.is_closed:
-        closed_what = (
-            f"السنة المالية «{period.fiscal_year.name}» مقفلة"
-            if period.fiscal_year.is_closed
-            else f"الفترة «{period.name}» مقفلة"
-        )
-        raise ValueError(
-            f"{closed_what} — لا يمكن الترحيل بتاريخ {entry_date}. "
-            "أعد فتح الفترة من صفحة السنوات المالية (صلاحية الإدارة) "
-            "إن كان الإقفال غير مقصود."
-        )
+    years_by_pk = {fy.pk: fy for fy in fiscal_years}
+    for period in periods:
+        fiscal_year = years_by_pk[period.fiscal_year_id]
+        if period.is_closed or fiscal_year.is_closed:
+            closed_what = (
+                f"السنة المالية «{fiscal_year.name}» مقفلة"
+                if fiscal_year.is_closed
+                else f"الفترة «{period.name}» مقفلة"
+            )
+            raise ValueError(
+                f"{closed_what} — لا يمكن الترحيل بتاريخ {entry_date}. "
+                "أعد فتح الفترة من صفحة السنوات المالية (صلاحية الإدارة) "
+                "إن كان الإقفال غير مقصود."
+            )
 
 
 # حسابات الخزينة في الدليل: النقدية والبنك افتراضيًا، وأي حساب مربوط
@@ -318,6 +342,16 @@ def _negative_treasury_warnings(company, entry_date, prepared):
         .values("account_id")
         .annotate(debit=Sum("debit"), credit=Sum("credit"))
     }
+    # الرصيد الافتتاحي للخزينة مخزّن في الحقل بلا قيد، فرصيد
+    # الدفاتر = الافتتاحي + صافي القيود كما في مطابقة الخزينة.
+    from treasury.models import TreasuryAccount
+
+    for row in (
+        TreasuryAccount.objects.filter(company=company, account_id__in=treasury_ids)
+        .values("account_id")
+        .annotate(opening=Sum("opening_balance"))
+    ):
+        balances[row["account_id"]] = balances.get(row["account_id"], ZERO) + (row["opening"] or ZERO)
     warnings = []
     for pk in sorted(treasury_ids, key=lambda p: accounts[p].code):
         current = balances.get(pk, ZERO)
@@ -649,6 +683,27 @@ def reverse_journal(
     while root.reversal_of_id is not None:
         root = root.reversal_of
         depth += 1
+    transfer = getattr(root, "treasury_transfer", None)
+    if transfer is not None:
+        from treasury.models import TreasuryAccount, TreasuryTransfer
+
+        locked = {
+            account.pk: account
+            for account in TreasuryAccount.objects.select_for_update()
+            .filter(pk__in=(transfer.from_account_id, transfer.to_account_id))
+            .order_by("pk")
+        }
+        sender = locked[transfer.from_account_id]
+        receiver = locked[transfer.to_account_id]
+        applied = depth % 2 == 0
+        delta = transfer.amount if applied else -transfer.amount
+        sender.current_balance += delta
+        sender.save(update_fields=["current_balance"])
+        receiver.current_balance -= delta
+        receiver.save(update_fields=["current_balance"])
+        transfer.status = TreasuryTransfer.Status.REVERSED if applied else TreasuryTransfer.Status.POSTED
+        transfer.reversal_entry = new_entry if applied else None
+        transfer.save(update_fields=["status", "reversal_entry"])
     txn = getattr(root, "treasury_transaction", None)
     if txn is not None:
         from treasury.models import TreasuryAccount, TreasuryTransaction

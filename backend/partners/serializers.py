@@ -12,7 +12,27 @@ class PaymentTermSerializer(serializers.ModelSerializer):
         read_only_fields = ["company", "created_at"]
 
 
-class CustomerSerializer(serializers.ModelSerializer):
+class _PaymentTermCompanyMixin:
+    """شرط السداد يجب أن يكون تابعًا لشركة الشريك نفسها."""
+
+    def validate_payment_term(self, term):
+        if term is None:
+            return term
+        company = None
+        if self.instance is not None:
+            company = self.instance.company
+        else:
+            request = self.context.get("request")
+            if request is not None:
+                from core.permissions import company_from_request
+
+                company = company_from_request(request)
+        if company is not None and term.company_id != company.pk:
+            raise serializers.ValidationError("شرط السداد تابع لشركة أخرى.")
+        return term
+
+
+class CustomerSerializer(_PaymentTermCompanyMixin, serializers.ModelSerializer):
     # المستحق الحالي + حالة حد الائتمان — للعرض في قوائم العملاء
     # (حساب لكل عميل؛ القوائم قصيرة عادةً).
     outstanding = serializers.SerializerMethodField()
@@ -68,7 +88,7 @@ class CustomerSerializer(serializers.ModelSerializer):
         return "ok"
 
 
-class SupplierSerializer(serializers.ModelSerializer):
+class SupplierSerializer(_PaymentTermCompanyMixin, serializers.ModelSerializer):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         # الرصيد الافتتاحي يُضبط عند الإنشاء فقط؛ تعديله لاحقًا عبر

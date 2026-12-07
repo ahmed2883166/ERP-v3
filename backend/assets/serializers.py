@@ -14,6 +14,8 @@ from .models import (
     AssetDepreciation,
     AssetDisposal,
     AssetImpairmentReversal,
+    AssetInsuranceClaim,
+    AssetInsuranceCollection,
     AssetMovement,
     AssetPhysicalInventory,
     AssetPhysicalInventoryLine,
@@ -87,6 +89,11 @@ class AssetComponentSerializer(serializers.ModelSerializer):
         salvage = attrs.get("salvage_value", getattr(self.instance, "salvage_value", Decimal("0")))
         if cost is not None and salvage is not None and salvage > cost:
             raise serializers.ValidationError({"salvage_value": "القيمة التخريدية للمكوّن لا تتجاوز تكلفته."})
+        start = attrs.get("depreciation_start_date", getattr(self.instance, "depreciation_start_date", None))
+        if start and asset is not None and start < asset.acquisition_date:
+            raise serializers.ValidationError(
+                {"depreciation_start_date": "بداية إهلاك المكوّن لا تسبق تاريخ اقتناء الأصل."}
+            )
         if asset is not None and self.instance is None:
             # مكوّن جديد على أصل له إهلاك مرحّل: يُضاف عبر الاستبدال فقط.
             if asset.depreciations.exists():
@@ -224,6 +231,19 @@ class AssetSerializer(serializers.ModelSerializer):
                 comp_salvage = Decimal(str(comp.get("salvage_value", "0")))
                 if comp_salvage > comp_cost:
                     raise serializers.ValidationError({"components_data": "القيمة التخريدية للمكوّن لا تتجاوز تكلفته."})
+                comp_start = comp.get("depreciation_start_date")
+                if comp_start:
+                    from django.utils import dateparse
+
+                    parsed = comp_start if hasattr(comp_start, "year") else dateparse.parse_date(str(comp_start))
+                    if parsed is None:
+                        raise serializers.ValidationError({"components_data": "تاريخ بداية إهلاك المكوّن غير صالح."})
+                    acquired = attrs.get("acquisition_date", getattr(instance, "acquisition_date", None))
+                    if acquired and parsed < acquired:
+                        raise serializers.ValidationError(
+                            {"components_data": "بداية إهلاك المكوّن لا تسبق تاريخ اقتناء الأصل."}
+                        )
+                    comp["depreciation_start_date"] = parsed
                 total += comp_cost
             if cost is not None and total > cost:
                 raise serializers.ValidationError(
@@ -637,3 +657,73 @@ class AssetPhysicalInventorySerializer(serializers.ModelSerializer):
             for line in self._lines(obj)
             if not line.resolved and line.result != AssetPhysicalInventoryLine.Result.FOUND
         )
+
+
+class AssetInsuranceCollectionSerializer(serializers.ModelSerializer):
+    treasury_name = serializers.CharField(source="treasury_account.name", read_only=True)
+    journal_number = serializers.CharField(source="journal_entry.number", read_only=True)
+
+    class Meta:
+        model = AssetInsuranceCollection
+        fields = [
+            "id",
+            "claim",
+            "collection_date",
+            "amount",
+            "treasury_account",
+            "treasury_name",
+            "journal_entry",
+            "journal_number",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class AssetInsuranceClaimSerializer(serializers.ModelSerializer):
+    asset_code = serializers.CharField(source="asset.code", read_only=True)
+    asset_name = serializers.CharField(source="asset.name_ar", read_only=True)
+    incident_type_label = serializers.CharField(source="get_incident_type_display", read_only=True)
+    status_label = serializers.CharField(source="get_status_display", read_only=True)
+    outstanding_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    entitlement_journal_number = serializers.SerializerMethodField()
+    collections = AssetInsuranceCollectionSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = AssetInsuranceClaim
+        fields = [
+            "id",
+            "asset",
+            "asset_code",
+            "asset_name",
+            "incident_date",
+            "incident_type",
+            "incident_type_label",
+            "description",
+            "net_book_value_at_incident",
+            "damage_loss_amount",
+            "damage_adjustment",
+            "claimed_amount",
+            "approved_amount",
+            "approval_date",
+            "entitlement_journal",
+            "entitlement_journal_number",
+            "collected_amount",
+            "outstanding_amount",
+            "status",
+            "status_label",
+            "collections",
+            "created_at",
+        ]
+        read_only_fields = [
+            "net_book_value_at_incident",
+            "damage_adjustment",
+            "approved_amount",
+            "approval_date",
+            "entitlement_journal",
+            "collected_amount",
+            "status",
+            "created_at",
+        ]
+
+    def get_entitlement_journal_number(self, obj):
+        return obj.entitlement_journal.number if obj.entitlement_journal_id else None

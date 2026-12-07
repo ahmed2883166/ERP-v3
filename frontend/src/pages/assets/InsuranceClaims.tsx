@@ -1,0 +1,264 @@
+// مطالبات تأمين الأصول: حادث/تلف ← مطالبة (بلا قيد) ← اعتماد شركة
+// التأمين يثبت الاستحقاق ← تحصيل جزئي/كامل للخزينة بلا إيراد ثانٍ.
+import { useState, type FormEvent } from "react";
+import {
+  apiGet,
+  assetsApi,
+  companyIdOf,
+  fmtMoney,
+  type Asset,
+  type TreasuryAccount,
+} from "../../api";
+import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
+import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { today } from "../commercial";
+import { insuranceClaimsApi, type AssetInsuranceClaim } from "./api";
+
+export default function InsuranceClaimsPage() {
+  const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("assets:create");
+  const canPost = hasPerm("assets:post");
+  const companyId = companyIdOf(user);
+
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+  const [assetId, setAssetId] = useState("");
+  const [incidentDate, setIncidentDate] = useState(today());
+  const [incidentType, setIncidentType] = useState("DAMAGE");
+  const [description, setDescription] = useState("");
+  const [claimed, setClaimed] = useState("");
+  const [damageLoss, setDamageLoss] = useState("");
+  const [postDamage, setPostDamage] = useState(false);
+
+  const [selected, setSelected] = useState<AssetInsuranceClaim | null>(null);
+  const [approvedAmount, setApprovedAmount] = useState("");
+  const [approvalDate, setApprovalDate] = useState(today());
+  const [collectAmount, setCollectAmount] = useState("");
+  const [collectDate, setCollectDate] = useState(today());
+  const [treasuryId, setTreasuryId] = useState("");
+
+  const list = useLoad<AssetInsuranceClaim[]>(
+    () => insuranceClaimsApi.list(companyId ?? 0),
+    [companyId],
+  );
+  const assets = useLoad<Asset[]>(() => assetsApi.assets.list(companyId ?? 0), [companyId]);
+  const treasury = useLoad<TreasuryAccount[]>(
+    () => apiGet<TreasuryAccount[]>(`/treasury/accounts/?company=${companyId}`),
+    [companyId],
+  );
+
+  const reload = async () => {
+    const rows = await insuranceClaimsApi.list(companyId ?? 0);
+    list.setData(rows);
+    if (selected) setSelected(rows.find((r) => r.id === selected.id) ?? null);
+  };
+
+  const run = async (fn: () => Promise<unknown>, msg: string) => {
+    setError(null);
+    setSuccess(null);
+    try {
+      await fn();
+      setSuccess(msg);
+      await reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّرت العملية");
+    }
+  };
+
+  const create = (e: FormEvent) => {
+    e.preventDefault();
+    void run(
+      () =>
+        insuranceClaimsApi.create(companyId ?? 0, {
+          asset: Number(assetId),
+          incident_date: incidentDate,
+          incident_type: incidentType,
+          description,
+          claimed_amount: Number(claimed),
+          damage_loss_amount: Number(damageLoss || 0),
+          post_damage_loss: postDamage,
+        }),
+      "سُجّلت المطالبة — بلا قيد حتى تعتمدها شركة التأمين",
+    );
+  };
+
+  return (
+    <div>
+      <PageHeader
+        title="مطالبات تأمين الأصول"
+        subtitle="حادث أو تلف مرتبط بالأصل، ثم مطالبة. التعويض لا يُثبت إيرادًا إلا عند اعتماد شركة التأمين، والتحصيل يدخل الخزينة بلا إيراد ثانٍ ولا مساس بقيمة الأصل."
+      />
+      <ErrorBox message={error} />
+      {success && <div className="success-box">{success}</div>}
+
+      {canCreate && (
+        <Card title="تسجيل حادث ومطالبة">
+          <form onSubmit={create} className="form-grid">
+            <label>
+              الأصل
+              <select value={assetId} onChange={(e) => setAssetId(e.target.value)} required>
+                <option value="">اختر الأصل</option>
+                {(assets.data ?? []).map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.code} — {a.name_ar}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              تاريخ الحادث
+              <input type="date" value={incidentDate} onChange={(e) => setIncidentDate(e.target.value)} required />
+            </label>
+            <label>
+              النوع
+              <select value={incidentType} onChange={(e) => setIncidentType(e.target.value)}>
+                <option value="ACCIDENT">حادث</option>
+                <option value="DAMAGE">تلف</option>
+                <option value="FIRE">حريق</option>
+                <option value="THEFT">سرقة</option>
+                <option value="OTHER">أخرى</option>
+              </select>
+            </label>
+            <label>
+              المبلغ المطالب به
+              <input type="number" min="0" step="0.01" value={claimed} onChange={(e) => setClaimed(e.target.value)} required />
+            </label>
+            <label>
+              خسارة التلف (منفصلة عن التعويض)
+              <input type="number" min="0" step="0.01" value={damageLoss} onChange={(e) => setDamageLoss(e.target.value)} />
+            </label>
+            <label>
+              وصف الحادث
+              <input value={description} onChange={(e) => setDescription(e.target.value)} />
+            </label>
+            <label>
+              <input type="checkbox" checked={postDamage} onChange={(e) => setPostDamage(e.target.checked)} />{" "}
+              ترحيل خسارة التلف الآن (انخفاض قيمة يخفض القيمة الدفترية)
+            </label>
+            <button className="btn btn-primary">تسجيل المطالبة</button>
+          </form>
+        </Card>
+      )}
+
+      <Card title="المطالبات">
+        {list.loading ? (
+          <Loading />
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>الأصل</th><th>الحادث</th><th>القيمة الدفترية</th><th>خسارة التلف</th>
+                  <th>المطالب به</th><th>المعتمد</th><th>المحصل</th><th>المتبقي</th><th>الحالة</th><th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {(list.data ?? []).map((c) => (
+                  <tr key={c.id}>
+                    <td>{c.asset_code} — {c.asset_name}</td>
+                    <td>{c.incident_type_label} {c.incident_date}</td>
+                    <td>{fmtMoney(c.net_book_value_at_incident)}</td>
+                    <td>{fmtMoney(c.damage_loss_amount)}</td>
+                    <td>{fmtMoney(c.claimed_amount)}</td>
+                    <td>{c.approved_amount ? fmtMoney(c.approved_amount) : "—"}</td>
+                    <td>{fmtMoney(c.collected_amount)}</td>
+                    <td>{fmtMoney(c.outstanding_amount)}</td>
+                    <td>{c.status_label}</td>
+                    <td>
+                      <button className="btn btn-sm btn-outline-primary" onClick={() => setSelected(c)}>
+                        إجراءات
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      {selected && canPost && (
+        <Card title={`إجراءات مطالبة ${selected.asset_code} — ${selected.status_label}`}>
+          {selected.status === "SUBMITTED" && (
+            <div className="form-grid">
+              <label>
+                المبلغ المعتمد من شركة التأمين
+                <input type="number" min="0" step="0.01" value={approvedAmount} onChange={(e) => setApprovedAmount(e.target.value)} />
+              </label>
+              <label>
+                تاريخ الاعتماد
+                <input type="date" value={approvalDate} onChange={(e) => setApprovalDate(e.target.value)} />
+              </label>
+              <button
+                className="btn btn-success"
+                onClick={() =>
+                  void run(
+                    () => insuranceClaimsApi.approve(selected.id, {
+                      approved_amount: Number(approvedAmount),
+                      approval_date: approvalDate,
+                    }),
+                    "اعتُمد التعويض وأُثبت استحقاقه",
+                  )
+                }
+              >
+                اعتماد التعويض
+              </button>
+              <button
+                className="btn btn-outline-danger"
+                onClick={() => void run(() => insuranceClaimsApi.reject(selected.id), "رُفضت المطالبة")}
+              >
+                رفض المطالبة
+              </button>
+            </div>
+          )}
+          {(selected.status === "APPROVED" || selected.status === "PARTIALLY_COLLECTED") && (
+            <div className="form-grid">
+              <label>
+                مبلغ التحصيل (المتبقي {fmtMoney(selected.outstanding_amount)})
+                <input type="number" min="0" step="0.01" value={collectAmount} onChange={(e) => setCollectAmount(e.target.value)} />
+              </label>
+              <label>
+                تاريخ التحصيل
+                <input type="date" value={collectDate} onChange={(e) => setCollectDate(e.target.value)} />
+              </label>
+              <label>
+                حساب الخزينة
+                <select value={treasuryId} onChange={(e) => setTreasuryId(e.target.value)}>
+                  <option value="">اختر الحساب</option>
+                  {(treasury.data ?? []).map((t) => (
+                    <option key={t.id} value={t.id}>{t.name}</option>
+                  ))}
+                </select>
+              </label>
+              <button
+                className="btn btn-success"
+                onClick={() =>
+                  void run(
+                    () => insuranceClaimsApi.collect(selected.id, {
+                      amount: Number(collectAmount),
+                      collection_date: collectDate,
+                      treasury_account: Number(treasuryId),
+                    }),
+                    "حُصّل التعويض في الخزينة",
+                  )
+                }
+              >
+                تحصيل
+              </button>
+            </div>
+          )}
+          {selected.collections.length > 0 && (
+            <p>
+              التحصيلات:{" "}
+              {selected.collections
+                .map((x) => `${fmtMoney(x.amount)} (${x.collection_date}، ${x.treasury_name ?? ""})`)
+                .join("، ")}
+            </p>
+          )}
+        </Card>
+      )}
+    </div>
+  );
+}

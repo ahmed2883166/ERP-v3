@@ -1,6 +1,7 @@
 """نماذج النواة: الشركة والفرع والمستخدم والسنة المالية والفترات."""
 
 from django.contrib.auth.models import AbstractUser
+from django.core.exceptions import ValidationError
 from django.db import models
 
 
@@ -180,6 +181,21 @@ class FiscalYear(models.Model):
         unique_together = [("company", "name")]
         ordering = ["company", "start_date"]
 
+    def clean(self):
+        # N-02: لا تداخل بين سنوات الشركة المالية، ولا نهاية قبل البداية.
+        if self.start_date and self.end_date and self.end_date < self.start_date:
+            raise ValidationError("تاريخ نهاية السنة المالية قبل تاريخ بدايتها.")
+        if self.company_id and self.start_date and self.end_date:
+            overlap = FiscalYear.objects.filter(
+                company_id=self.company_id,
+                start_date__lte=self.end_date,
+                end_date__gte=self.start_date,
+            )
+            if self.pk:
+                overlap = overlap.exclude(pk=self.pk)
+            if overlap.exists():
+                raise ValidationError("السنة المالية تتداخل مع سنة مالية أخرى للشركة.")
+
     def __str__(self):
         return f"{self.company.name} — {self.name}"
 
@@ -200,6 +216,24 @@ class Period(models.Model):
         verbose_name_plural = "الفترات المحاسبية"
         unique_together = [("fiscal_year", "name")]
         ordering = ["fiscal_year", "start_date"]
+
+    def clean(self):
+        # N-02: الفترة داخل سنتها، ولا تداخل مع فترات الشركة الأخرى.
+        if self.start_date and self.end_date and self.end_date < self.start_date:
+            raise ValidationError("تاريخ نهاية الفترة قبل تاريخ بدايتها.")
+        if self.fiscal_year_id and self.start_date and self.end_date:
+            fiscal_year = self.fiscal_year
+            if self.start_date < fiscal_year.start_date or self.end_date > fiscal_year.end_date:
+                raise ValidationError("الفترة المحاسبية خارج حدود سنتها المالية.")
+            overlap = Period.objects.filter(
+                fiscal_year__company_id=fiscal_year.company_id,
+                start_date__lte=self.end_date,
+                end_date__gte=self.start_date,
+            )
+            if self.pk:
+                overlap = overlap.exclude(pk=self.pk)
+            if overlap.exists():
+                raise ValidationError("الفترة المحاسبية تتداخل مع فترة أخرى للشركة.")
 
     def __str__(self):
         return f"{self.fiscal_year.name} — {self.name}"

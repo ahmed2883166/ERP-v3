@@ -135,6 +135,10 @@ class SalaryIncreaseTests(HrTestBase):
 class EndOfServiceSettlementTests(HrTestBase):
     def test_draft_then_explicit_post_pay_and_reverse(self):
         emp = self._employee(code="E001", basic="30000", hire="2022-01-01")
+        # مصر م172: ميلاد 1962-01-01 يعني الستين عند التعيين، فالخدمة
+        # كلها بعد الستين: 5 سنوات = 2.5 شهر.
+        emp.birth_date = datetime.date(1962, 1, 1)
+        emp.save(update_fields=["birth_date"])
         self._fund("500000")
         loan = EmployeeLoan.objects.create(
             employee=emp,
@@ -149,7 +153,7 @@ class EndOfServiceSettlementTests(HrTestBase):
         disburse_loan(loan, self.cash, actor=self.user, confirm_negative_treasury=True)
         resp = self.client.post(
             "/api/hr/eos-settlements/",
-            {"employee": emp.pk, "termination_date": "2027-01-01", "reason": "resignation", "unused_leave_days": "10"},
+            {"employee": emp.pk, "termination_date": "2027-01-01", "reason": "retirement", "unused_leave_days": "10"},
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
@@ -175,7 +179,7 @@ class EndOfServiceSettlementTests(HrTestBase):
         self.assertEqual(lines["2200"], (Decimal("0.00"), Decimal("79000.00")))
         emp.refresh_from_db()
         loan.refresh_from_db()
-        self.assertEqual(emp.status, "resigned")
+        self.assertEqual(emp.status, "retired")
         self.assertEqual(emp.termination_date, datetime.date(2027, 1, 1))
         self.assertEqual(loan.status, "settled")
         self.assertEqual(loan.outstanding_balance, Decimal("0.00"))
@@ -383,6 +387,8 @@ class FamilyInsuranceBenefitsTests(HrTestBase):
 class AnnualLedgerTests(HrTestBase):
     def test_consolidated_annual_ledger(self):
         emp = self._employee(code="E001", basic="30000", hire="2022-01-01")
+        emp.birth_date = datetime.date(1960, 1, 1)
+        emp.save(update_fields=["birth_date"])
         jan = self._cycle()
         self._run_cycle_to(jan, "calculated")
         self.client.post(

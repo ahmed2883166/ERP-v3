@@ -286,10 +286,21 @@ class PurchaseInvoiceSerializer(serializers.ModelSerializer):
 
             company = company_from_request(self.context["request"])
         if company is not None:
+            invoice_date = attrs.get("invoice_date")
+            if invoice_date is None and self.instance is not None:
+                invoice_date = self.instance.invoice_date
+            if invoice_date is None:
+                from django.utils import timezone
+
+                invoice_date = timezone.localdate()
             for line in attrs.get("lines", []):
                 tax_code = line.get("tax_code")
-                if tax_code is not None and tax_code.company_id != company.pk:
-                    raise serializers.ValidationError("الكود الضريبي لا ينتمي إلى هذه الشركة.")
+                if tax_code is not None:
+                    if tax_code.company_id != company.pk:
+                        raise serializers.ValidationError("الكود الضريبي لا ينتمي إلى هذه الشركة.")
+                    error = tax_code.effectiveness_error(invoice_date)
+                    if error:
+                        raise serializers.ValidationError(error)
         return attrs
 
     def create(self, validated_data):

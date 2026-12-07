@@ -2,7 +2,7 @@ from rest_framework import serializers
 
 from core.permissions import company_from_request
 
-from .models import TreasuryAccount, TreasuryTransaction
+from .models import TreasuryAccount, TreasuryTransaction, TreasuryTransfer
 from .services import TreasuryLinkError, validate_treasury_account_links
 
 
@@ -70,3 +70,29 @@ class TreasuryTransactionSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = ["company", "journal_entry", "created_at"]
+
+
+class TreasuryTransferSerializer(serializers.ModelSerializer):
+    from_account_name = serializers.CharField(source="from_account.name", read_only=True)
+    to_account_name = serializers.CharField(source="to_account.name", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+
+    class Meta:
+        model = TreasuryTransfer
+        fields = [
+            "id",
+            "company",
+            "from_account",
+            "from_account_name",
+            "to_account",
+            "to_account_name",
+            "amount",
+            "transfer_date",
+            "description",
+            "status",
+            "status_display",
+            "journal_entry",
+            "reversal_entry",
+            "created_at",
+        ]
+        read_only_fields = ["company", "status", "journal_entry", "reversal_entry", "created_at"]

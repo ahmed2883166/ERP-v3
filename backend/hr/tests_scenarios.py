@@ -38,6 +38,8 @@ class HrScenarioTests(HrTestBase):
 
     def test_eos_partially_paid_loan_then_reverse_restores(self):
         emp = self._employee(code="E001", basic="30000", hire="2022-01-01")
+        emp.birth_date = datetime.date(1962, 1, 1)  # تقاعد بعد الستين: مكافأة م172
+        emp.save(update_fields=["birth_date"])
         self._fund("500000")
         loan = EmployeeLoan.objects.create(
             employee=emp,
@@ -58,7 +60,7 @@ class HrScenarioTests(HrTestBase):
             {
                 "employee": emp.pk,
                 "termination_date": "2027-01-01",
-                "reason": "resignation",
+                "reason": "retirement",
                 "unused_leave_days": "0",
             },
             format="json",

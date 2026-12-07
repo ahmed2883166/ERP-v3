@@ -255,6 +255,10 @@ def seed_permissions(**kwargs):
 @transaction.atomic
 def seed_default_roles(company):
     """إنشاء الأدوار الأربعة الافتراضية للشركة مع صلاحياتها. يعيد dict بالكود."""
+    # ضمان وجود صفوف الصلاحيات قبل منحها: بذرها الأصلي عبر
+    # post_migrate، وغيابها (قاعدة لم تُهاجر بعد/تفريغ اختبار
+    # مثبَّط) كان ينتج أدوارًا بلا أي صلاحية بصمت.
+    seed_permissions()
     roles = {}
     for code, name_ar, description in DEFAULT_ROLES:
         role, _ = Role.objects.get_or_create(

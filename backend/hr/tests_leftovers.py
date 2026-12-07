@@ -135,12 +135,13 @@ class LeaveBalanceTests(TestCase):
 
 
 class EndOfServiceTests(TestCase):
+    # صيغة نصف/شهر كامل هي قاعدة السعودية (م84)؛ مصر في tests_eos_country.
     def setUp(self):
-        self.company, self.branch, self.user = make_company()
+        self.company, self.branch, self.user = make_company(country="SA")
 
-    def test_less_than_one_year_is_zero(self):
+    def test_resignation_less_than_two_years_is_zero(self):
         emp = make_employee(self.company, self.branch, hire="2025-06-01")
-        result = end_of_service_amount(emp, end_date=datetime.date(2026, 1, 1))
+        result = end_of_service_amount(emp, end_date=datetime.date(2026, 1, 1), reason="resignation")
         self.assertEqual(result["amount"], "0.00")
 
     def test_five_years_is_two_and_half_months(self):

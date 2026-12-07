@@ -52,6 +52,10 @@ class PayrollReconciliationTests(HrTestBase):
 
     def test_attendance_overtime_loan_eos_reconcile_to_trial_balance(self):
         emp = self._employee(code="E001", basic="30000", insurance_wage="30000", hire="2026-01-01")
+        # مولود 1966: خدمته كلها بعد الستين، فمكافأة التقاعد (م172 قانون
+        # 14/2025) موجبة — الاستقالة المصرية لا مكافأة قانونية لها.
+        emp.birth_date = datetime.date(1966, 1, 1)
+        emp.save(update_fields=["birth_date"])
         self._fund("500000")
         self._assign(emp, "OT", PayrollComponent.Method.PER_HOUR, "100")
         self._assign(emp, "FRI", PayrollComponent.Method.FRIDAY_DOUBLE_DAY, "0")
@@ -148,7 +152,7 @@ class PayrollReconciliationTests(HrTestBase):
             {
                 "employee": emp.pk,
                 "termination_date": "2027-02-01",
-                "reason": "resignation",
+                "reason": "retirement",
                 "unused_leave_days": "0",
             },
             format="json",

@@ -13,11 +13,13 @@ from audit.services import log_action
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import BranchScopedMixin, CompanyScopedMixin
 
-from .models import TreasuryAccount, TreasuryTransaction
-from .serializers import TreasuryAccountSerializer, TreasuryTransactionSerializer
+from .models import TreasuryAccount, TreasuryTransaction, TreasuryTransfer
+from .serializers import TreasuryAccountSerializer, TreasuryTransactionSerializer, TreasuryTransferSerializer
 from .services import (
     TreasuryLinkError,
     post_treasury_transaction,
+    post_treasury_transfer,
+    reverse_treasury_transfer,
     treasury_reconciliation,
     validate_treasury_account_links,
 )
@@ -140,3 +142,76 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
             details={"amount": str(txn.amount)},
         )
         return Response(TreasuryTransactionSerializer(txn).data, status=status.HTTP_201_CREATED)
+
+
+class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    """تحويلات بين حسابات الخزينة: إنشاء يرحّل قيدًا، وعكس صريح."""
+
+    queryset = TreasuryTransfer.objects.select_related("from_account", "to_account", "journal_entry")
+    serializer_class = TreasuryTransferSerializer
+    branch_field = "from_account__branch"
+    filter_backends = [SearchFilter]
+    search_fields = ["description", "from_account__name", "to_account__name"]
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {
+        "list": ("treasury", "view"),
+        "retrieve": ("treasury", "view"),
+        "create": ("treasury", "post"),
+        "reverse": ("treasury", "reverse"),
+    }
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        qs = filter_by_status(qs, self.request, "status")
+        qs = filter_by_date_range(qs, self.request, "transfer_date")
+        return qs
+
+    def create(self, request, *args, **kwargs):
+        company = self.get_company()
+        data = request.data
+        accounts = {}
+        for field in ("from_account", "to_account"):
+            try:
+                accounts[field] = TreasuryAccount.objects.get(pk=data.get(field), company=company)
+            except (TreasuryAccount.DoesNotExist, ValueError, TypeError):
+                return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            transfer = post_treasury_transfer(
+                company=company,
+                from_account=accounts["from_account"],
+                to_account=accounts["to_account"],
+                amount=data.get("amount"),
+                transfer_date=data.get("transfer_date"),
+                description=data.get("description") or "",
+                created_by=request.user,
+            )
+        except (ValueError, TypeError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        log_action(
+            user=request.user,
+            company=company,
+            action="post",
+            resource_type="treasury_transfer",
+            object_id=transfer.pk,
+            label=f"{transfer.from_account.name} ← {transfer.to_account.name}",
+            details={"amount": str(transfer.amount)},
+        )
+        return Response(TreasuryTransferSerializer(transfer).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        transfer = self.get_object()
+        try:
+            transfer = reverse_treasury_transfer(transfer, created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        log_action(
+            user=request.user,
+            company=transfer.company,
+            action="reverse",
+            resource_type="treasury_transfer",
+            object_id=transfer.pk,
+            label=f"{transfer.from_account.name} ← {transfer.to_account.name}",
+            details={"amount": str(transfer.amount)},
+        )
+        return Response(TreasuryTransferSerializer(transfer).data)

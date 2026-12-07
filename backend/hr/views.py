@@ -270,7 +270,7 @@ class EmployeeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 return Response(
                     {"detail": "صيغة تاريخ نهاية الخدمة غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST
                 )
-        return Response(end_of_service_amount(employee, end_date=end_date))
+        return Response(end_of_service_amount(employee, end_date=end_date, reason=request.query_params.get("reason")))
 
     @_service_error
     @action(detail=True, methods=["get"], url_path="annual-ledger")

@@ -68,6 +68,56 @@ class CashFlowOriginTests(TestCase):
         self.assertEqual(result["investing"]["net"], "0.00")
         self.assertEqual(result["check_difference"], "0.00")
 
+    def test_asset_sale_proceeds_investing_at_actual_cash_with_loss(self):
+        # تكلفة 120,000 ومجمع 6,000 وقيمة دفترية 114,000 وبيع
+        # 110,000 بخسارة 4,000: المتحصلات استثمارية 110,000 كاملة،
+        # لا موزعة بنسبة التكلفة والمجمع والخسارة.
+        self._post(
+            datetime.date(self.year, 1, 10),
+            [("1000", "110000", 0), ("1410", "6000", 0), ("6401", "4000", 0), ("1400", 0, "120000")],
+        )
+        result = self._flow()
+        self.assertEqual(result["investing"]["inflows"], "110000.00")
+        self.assertEqual(result["investing"]["net"], "110000.00")
+        self.assertEqual(result["operating"]["net"], "0.00")
+        self.assertEqual(result["net_cash_flow"], "110000.00")
+        self.assertEqual(result["check_difference"], "0.00")
+
+    def test_asset_sale_proceeds_investing_at_actual_cash_with_gain(self):
+        self._post(
+            datetime.date(self.year, 1, 10),
+            [("1000", "130000", 0), ("1410", "6000", 0), ("1400", 0, "120000"), ("4210", 0, "16000")],
+        )
+        result = self._flow()
+        self.assertEqual(result["investing"]["inflows"], "130000.00")
+        self.assertEqual(result["operating"]["net"], "0.00")
+        self.assertEqual(result["check_difference"], "0.00")
+
+    def test_disposal_entry_custom_loss_account_still_investing(self):
+        ChartOfAccount.objects.create(
+            company=self.company,
+            code="6499",
+            name_ar="خسارة استبعاد مخصصة",
+            kind=ChartOfAccount.Kind.EXPENSE,
+        )
+        post_journal(
+            company=self.company,
+            entry_date=datetime.date(self.year, 1, 10),
+            description="استبعاد أصل",
+            lines=[
+                {"account": "1000", "debit": "110000", "credit": 0},
+                {"account": "1410", "debit": "6000", "credit": 0},
+                {"account": "6499", "debit": "4000", "credit": 0},
+                {"account": "1400", "debit": 0, "credit": "120000"},
+            ],
+            source_type="asset_disposal",
+            created_by=self.user,
+        )
+        result = self._flow()
+        self.assertEqual(result["investing"]["inflows"], "110000.00")
+        self.assertEqual(result["operating"]["net"], "0.00")
+        self.assertEqual(result["check_difference"], "0.00")
+
     def test_loan_drawdown_and_principal_repayment_are_financing(self):
         ChartOfAccount.objects.create(
             company=self.company,

@@ -63,6 +63,9 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None) -> dict:
         for row in (
             effective_journal_lines(company)
             .filter(entry__entry_date__gte=fiscal_year.start_date, entry__entry_date__lte=end)
+            # قيود الإقفال تصفّر الإيراد/المصروف إلى حقوق الملكية؛
+            # إدخالها في الفعلي يلغي أداء السنة، فتُستبعد (وعكسها يرث نوعها).
+            .exclude(entry__source_type="closing")
             .values("account__code", "account__kind")
             .annotate(debit=Sum("debit"), credit=Sum("credit"))
         )

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { apiGet, apiPost, companyIdOf, fmtMoney, type Account, type TreasuryAccount, type TreasuryTx } from "../api";
+import { apiGet, apiPost, companyIdOf, fmtMoney, type Account, type TreasuryAccount, type TreasuryTransfer, type TreasuryTx } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
@@ -14,6 +14,7 @@ export default function TreasuryPage() {
   const { hasPerm } = usePermissions();
   const canCreateAccount = hasPerm("treasury:create");
   const canPostTx = hasPerm("treasury:post");
+  const canReverse = hasPerm("treasury:reverse");
   const companyId = companyIdOf(user);
   const [accError, setAccError] = useState<string | null>(null);
   const [txError, setTxError] = useState<string | null>(null);
@@ -30,6 +31,14 @@ export default function TreasuryPage() {
   const [txDate, setTxDate] = useState(today());
   const [txDesc, setTxDesc] = useState("");
   const [txCounterpart, setTxCounterpart] = useState("");
+
+  const [trFrom, setTrFrom] = useState("");
+  const [trTo, setTrTo] = useState("");
+  const [trAmount, setTrAmount] = useState("");
+  const [trDate, setTrDate] = useState(today());
+  const [trDesc, setTrDesc] = useState("");
+  const [trError, setTrError] = useState<string | null>(null);
+  const [savingTr, setSavingTr] = useState(false);
 
   // فلاتر القوائم (بحث + حالة + نطاق تاريخ) — تُرسل للسيرفر مع كل تحميل.
   const [accSearch, setAccSearch] = useState("");
@@ -64,6 +73,10 @@ export default function TreasuryPage() {
     () => apiGet<TreasuryTx[]>(txQuery()),
     [companyId, debouncedTxSearch, txStatus, txDateFrom, txDateTo],
   );
+  const transfers = useLoad<TreasuryTransfer[]>(
+    () => apiGet<TreasuryTransfer[]>(`/treasury/transfers/?company=${companyId}`),
+    [companyId],
+  );
   const glAccounts = useLoad<Account[]>(
     () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
     [companyId],
@@ -86,6 +99,47 @@ export default function TreasuryPage() {
   const refreshTx = async () => {
     const fresh = await apiGet<TreasuryTx[]>(txQuery());
     transactions.setData(fresh);
+  };
+
+  const refreshTransfers = async () => {
+    transfers.setData(await apiGet<TreasuryTransfer[]>(`/treasury/transfers/?company=${companyId}`));
+  };
+
+  const submitTransfer = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!companyId) return;
+    setTrError(null);
+    setSavingTr(true);
+    try {
+      await apiPost<TreasuryTransfer>("/treasury/transfers/", {
+        company: companyId,
+        from_account: Number(trFrom),
+        to_account: Number(trTo),
+        amount: Number(trAmount),
+        transfer_date: trDate,
+        description: trDesc,
+      });
+      setTrAmount("");
+      setTrDesc("");
+      await refreshTransfers();
+      await refreshAccounts();
+    } catch (err) {
+      setTrError(err instanceof Error ? err.message : "تعذّر تنفيذ التحويل");
+    } finally {
+      setSavingTr(false);
+    }
+  };
+
+  const reverseTransfer = async (id: number) => {
+    if (!window.confirm("عكس هذا التحويل؟ سيُرحَّل قيد عكسي وتعود الأرصدة كما كانت.")) return;
+    setTrError(null);
+    try {
+      await apiPost<TreasuryTransfer>(`/treasury/transfers/${id}/reverse/`, {});
+      await refreshTransfers();
+      await refreshAccounts();
+    } catch (err) {
+      setTrError(err instanceof Error ? err.message : "تعذّر عكس التحويل");
+    }
   };
 
   const submitAccount = async (e: FormEvent) => {
@@ -274,6 +328,77 @@ export default function TreasuryPage() {
             </button>
           </div>
         </form>
+        </Card>
+      )}
+
+      {canPostTx && (
+        <Card title="تحويل بين حسابات الخزينة">
+          <form className="form-col" onSubmit={submitTransfer}>
+            <div className="form-grid">
+              <label className="field">
+                <span>من حساب *</span>
+                <select value={trFrom} onChange={(e) => setTrFrom(e.target.value)} required>
+                  <option value="">— اختر الحساب —</option>
+                  {(accounts.data ?? []).map((a) => (
+                    <option key={a.id} value={String(a.id)}>{a.name} ({a.kind})</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>إلى حساب *</span>
+                <select value={trTo} onChange={(e) => setTrTo(e.target.value)} required>
+                  <option value="">— اختر الحساب —</option>
+                  {(accounts.data ?? []).map((a) => (
+                    <option key={a.id} value={String(a.id)}>{a.name} ({a.kind})</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>المبلغ *</span>
+                <input type="number" step="0.01" min="0" value={trAmount} onChange={(e) => setTrAmount(e.target.value)} required />
+              </label>
+              <label className="field">
+                <span>التاريخ *</span>
+                <input type="date" value={trDate} onChange={(e) => setTrDate(e.target.value)} required />
+              </label>
+              <label className="field">
+                <span>البيان</span>
+                <input value={trDesc} onChange={(e) => setTrDesc(e.target.value)} />
+              </label>
+            </div>
+            <ErrorBox message={trError} />
+            <div className="form-actions">
+              <button className="btn btn-primary" type="submit" disabled={savingTr}>
+                {savingTr ? "جارٍ التحويل…" : "تنفيذ التحويل"}
+              </button>
+            </div>
+          </form>
+          {(transfers.data ?? []).length > 0 && (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr><th>#</th><th>التاريخ</th><th>من</th><th>إلى</th><th>المبلغ</th><th>الحالة</th><th>إجراءات</th></tr>
+                </thead>
+                <tbody>
+                  {(transfers.data ?? []).map((t) => (
+                    <tr key={t.id}>
+                      <td>{t.id}</td>
+                      <td>{t.transfer_date}</td>
+                      <td>{t.from_account_name ?? t.from_account}</td>
+                      <td>{t.to_account_name ?? t.to_account}</td>
+                      <td>{fmtMoney(t.amount)}</td>
+                      <td>{t.status_display ?? t.status}</td>
+                      <td>
+                        {canReverse && t.status === "POSTED" && (
+                          <button className="btn btn-danger" type="button" onClick={() => reverseTransfer(t.id)}>عكس</button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </Card>
       )}
 

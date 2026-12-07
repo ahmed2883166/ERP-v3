@@ -507,6 +507,122 @@ def consume_stock_detail(
 
 
 @transaction.atomic
+def consume_stock_at_cost(
+    *,
+    company,
+    branch,
+    product,
+    quantity,
+    unit_cost,
+    kind=StockMovement.Kind.ADJUSTMENT_LOSS,
+    source_type="",
+    source_id="",
+    created_by=None,
+    warehouse=None,
+    location=None,
+) -> Decimal:
+    """صرف كمية بتكلفة وحدة محددة (عجز تشغيلة بعينها) — يعيد الإجمالي.
+
+    السياسة: عجز تشغيلة محددة يُكلَّف بتكلفة وحدة التشغيلة نفسها لا
+    بأقدم طبقة، وتبقى قيمة الطبقات/المتوسط مساوية لقيمة الأستاذ:
+    - FIFO: تُستهلك طبقات بنفس تكلفة الوحدة أولًا (تحديد بعينه)؛
+      وأي باقٍ من طبقات أخرى يُسوّى بتعديل تكلفة طبقة متبقية حتى
+      تنقص قيمة الطبقات بمقدار الصرف نفسه بالضبط.
+    - AVG: يُعاد حساب المتوسط بحيث تنقص قيمة الرصيد بمقدار الصرف.
+    - STD: القيمة الدفترية للمخزون هي المعيارية، فيُصرف بها (فرق
+      تكلفة التشغيلة عن المعيارية لا يدخل قيمة المخزون أصلًا).
+    """
+    quantity = Decimal(str(quantity))
+    unit_cost = Decimal(str(unit_cost))
+    if quantity <= 0:
+        raise ValueError("كمية الصرف يجب أن تكون أكبر من صفر.")
+    if unit_cost < 0:
+        raise ValueError("تكلفة الصرف لا يمكن أن تكون سالبة.")
+    resolved = _resolve_warehouse(company, branch, warehouse)
+    if location is not None and location.warehouse_id != (resolved.pk if resolved else None):
+        raise ValueError("موقع التخزين لا ينتمي إلى مخزن الصرف.")
+    stock = _get_stock(company, branch, product, warehouse=resolved)
+    if stock.quantity < quantity:
+        raise ValueError(f"الكمية المتاحة من {product.name} غير كافية (المتاح {stock.quantity}، المطلوب {quantity}).")
+    method = resolve_cost_method(company, product)
+    if method == "STD":
+        unit_cost = standard_unit_cost(product)
+    total = (quantity * unit_cost).quantize(CENT)
+
+    if method == "FIFO":
+        layers = list(
+            _layer_filter(company=company, branch=branch, product=product, warehouse=resolved)
+            .select_for_update()
+            .filter(quantity__gt=0)
+            .order_by("created_at", "id")
+        )
+        # طبقات بنفس تكلفة التشغيلة أولًا، ثم الأقدم.
+        layers.sort(key=lambda layer: layer.unit_cost != unit_cost)
+        remaining = quantity
+        removed_value = Decimal("0")
+        for layer in layers:
+            if remaining <= 0:
+                break
+            take = min(layer.quantity, remaining)
+            removed_value += take * layer.unit_cost
+            layer.quantity -= take
+            layer.save(update_fields=["quantity"])
+            remaining -= take
+        if remaining > 0:
+            # مخزون قديم بلا طبقات: قيمته الدفترية بسعر الشراء.
+            removed_value += remaining * product.purchase_price
+        diff = total - removed_value.quantize(CENT)
+        if diff != 0:
+            # تسوية قيمة الطبقات المتبقية حتى تطابق نقص الأستاذ.
+            for layer in layers:
+                if diff == 0:
+                    break
+                if layer.quantity <= 0:
+                    continue
+                max_cut = (layer.quantity * layer.unit_cost).quantize(CENT)
+                cut = min(diff, max_cut) if diff > 0 else diff
+                new_cost = ((layer.quantity * layer.unit_cost - cut) / layer.quantity).quantize(COST4)
+                if new_cost < 0:
+                    continue
+                layer.unit_cost = new_cost
+                layer.save(update_fields=["unit_cost"])
+                diff -= cut
+            if diff != 0:
+                raise ValueError(
+                    f"تكلفة تشغيلة {product.name} ({unit_cost}) لا تتسق مع قيمة طبقاته — راجع بيانات التشغيلة."
+                )
+    elif method == "AVG":
+        old_unit = stock.average_cost if stock.average_cost > 0 else product.purchase_price
+        remaining_qty = stock.quantity - quantity
+        remaining_value = stock.quantity * old_unit - total
+        if remaining_qty > 0:
+            if remaining_value < 0:
+                raise ValueError(f"تكلفة تشغيلة {product.name} ({unit_cost}) تتجاوز قيمة رصيده — راجع بيانات التشغيلة.")
+            stock.average_cost = (remaining_value / remaining_qty).quantize(COST4)
+        elif remaining_value.quantize(CENT) != 0:
+            raise ValueError(f"تكلفة تشغيلة {product.name} ({unit_cost}) لا تتسق مع قيمة رصيده — راجع بيانات التشغيلة.")
+        else:
+            stock.average_cost = Decimal("0")
+
+    stock.quantity -= quantity
+    stock.save(update_fields=["quantity", "average_cost"])
+    _log_movement(
+        company=company,
+        branch=branch,
+        product=product,
+        kind=kind,
+        quantity=-quantity,
+        unit_cost=unit_cost,
+        source_type=source_type,
+        source_id=source_id,
+        created_by=created_by,
+        warehouse=resolved,
+        location=location,
+    )
+    return total
+
+
+@transaction.atomic
 def restore_stock_layers(
     *,
     company,

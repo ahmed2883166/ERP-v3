@@ -125,7 +125,11 @@ def set_default_warehouse(warehouse: Warehouse) -> Warehouse:
 
 
 def create_location(*, company, warehouse, code, name, kind="SHELF", parent=None):
-    """إنشاء موقع تخزين — الأب (إن وُجد) يجب أن يكون في نفس المخزن."""
+    """إنشاء موقع تخزين — شركة الموقع = شركة المخزن، والأب في نفس المخزن."""
+    if warehouse.company_id != company.pk:
+        raise ValueError("المخزن ينتمي إلى شركة أخرى.")
+    if parent is not None and parent.company_id != company.pk:
+        raise ValueError("الموقع الأب ينتمي إلى شركة أخرى.")
     if parent is not None and parent.warehouse_id != warehouse.pk:
         raise ValueError("الموقع الأب ينتمي إلى مخزن آخر.")
     return StorageLocation.objects.create(
@@ -246,7 +250,13 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
             tracking = line.product.tracking_mode
             if tracking == Product.TrackingMode.BATCH:
                 if line.batch_id:
-                    consume_batch(line.batch, line.quantity)
+                    consume_batch(
+                        line.batch,
+                        line.quantity,
+                        product=line.product,
+                        branch=transfer.from_warehouse.branch,
+                        company=transfer.company,
+                    )
                     dest = get_or_create_batch(
                         company=transfer.company,
                         branch=transfer.to_warehouse.branch,

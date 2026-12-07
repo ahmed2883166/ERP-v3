@@ -556,6 +556,18 @@ def collect_visit_payment(
     invoice = VisitInvoice.objects.select_for_update().get(pk=invoice.pk)
     if invoice.status != VisitInvoice.Status.POSTED:
         raise ValueError("لا يمكن التحصيل من فاتورة غير مرحّلة.")
+    # سلامة الفرع/الشركة: التحصيل يتبع فرع الفاتورة وشركتها، والخزينة
+    # من الشركة نفسها (ومن الفرع نفسه إن كانت مربوطة بفرع).
+    if company.pk != invoice.company_id:
+        raise ValueError("شركة التحصيل لا تطابق شركة الفاتورة.")
+    if branch is None or branch.company_id != invoice.company_id:
+        raise ValueError("فرع التحصيل لا ينتمي إلى شركة الفاتورة.")
+    if branch.pk != invoice.branch_id:
+        raise ValueError("فرع التحصيل لا يطابق فرع الفاتورة.")
+    if treasury_account.company_id != invoice.company_id:
+        raise ValueError("حساب الخزينة لا ينتمي إلى شركة الفاتورة.")
+    if treasury_account.branch_id is not None and treasury_account.branch_id != invoice.branch_id:
+        raise ValueError("فرع حساب الخزينة لا يطابق فرع الفاتورة — اختر خزينة من نفس الفرع.")
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
     if kind == VisitPayment.Kind.PATIENT:

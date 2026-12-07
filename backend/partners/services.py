@@ -52,6 +52,9 @@ def due_date_for(partner, invoice_date):
     if invoice_date is None:
         invoice_date = timezone.now().date()
     term = getattr(partner, "payment_term", None)
+    if term is not None and partner is not None and term.company_id != partner.company_id:
+        # شرط تابع لشركة أخرى (بيانات قديمة/خاطئة) لا يُستخدم.
+        term = None
     if term is None and partner is not None:
         term = default_payment_term(partner.company)
     days = term.days if term is not None else 0
@@ -73,11 +76,18 @@ def customer_discount_amount(customer, subtotal: Decimal) -> Decimal:
     return min(fixed, subtotal).quantize(Decimal("0.01"))
 
 
+def _validate_payment_term_company(company, fields):
+    term = fields.get("payment_term")
+    if term is not None and term.company_id != company.pk:
+        raise ValueError("شرط السداد تابع لشركة أخرى.")
+
+
 @transaction.atomic
 def create_customer_with_opening(*, company: Company, name, opening_balance=Decimal("0"), **fields):
     """عميل + قيد افتتاحي: مدين العملاء (1100) / دائن رصيد افتتاحي (3100)."""
     from .models import Customer
 
+    _validate_payment_term_company(company, fields)
     customer = Customer.objects.create(company=company, name=name, opening_balance=opening_balance, **fields)
     opening = Decimal(str(opening_balance or "0"))
     if opening != 0:
@@ -111,6 +121,7 @@ def create_supplier_with_opening(*, company: Company, name, opening_balance=Deci
     """مورّد + قيد افتتاحي: مدين رصيد افتتاحي (3100) / دائن الموردون (2000)."""
     from .models import Supplier
 
+    _validate_payment_term_company(company, fields)
     supplier = Supplier.objects.create(company=company, name=name, opening_balance=opening_balance, **fields)
     opening = Decimal(str(opening_balance or "0"))
     if opening != 0:

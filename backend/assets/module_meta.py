@@ -29,6 +29,12 @@ MODULE_META = {
             "path": "/assets/physical-counts",
             "icon": "clipboard",
         },
+        {
+            "key": "assets-insurance-claims",
+            "label_ar": "مطالبات تأمين الأصول",
+            "path": "/assets/insurance-claims",
+            "icon": "assets",
+        },
         {"key": "assets-reports", "label_ar": "تقارير الأصول", "path": "/assets/reports", "icon": "reports"},
     ],
 }

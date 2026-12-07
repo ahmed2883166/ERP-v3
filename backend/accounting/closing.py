@@ -385,6 +385,10 @@ def close_fiscal_year(company, fiscal_year, *, user=None):
     # قفل صف السنة وإعادة قراءته قبل الفحص: إقفالان متزامنان
     # يتسلسلان، والثاني يرى is_closed محدَّثة فيُرفض بدل قيد ثانٍ.
     type(fiscal_year).objects.select_for_update().get(pk=fiscal_year.pk)
+    # N-07: قفل فترات السنة قبل فحص الموانع وحساب الأرصدة، بنفس
+    # ترتيب قفل الترحيل (سنة ثم فترات): ترحيل متزامن إما سبقنا
+    # فيدخل في أرصدة الإقفال، أو ينتظر القفل فيرى السنة مقفلة.
+    list(fiscal_year.periods.select_for_update().order_by("pk"))
     fiscal_year.refresh_from_db()
     if fiscal_year.company_id != company.pk:
         raise ValueError("السنة المالية لا تنتمي إلى هذه الشركة.")
@@ -448,6 +452,7 @@ def reopen_fiscal_year(company, fiscal_year, *, user=None):
     """
     # نفس قفل الإقفال: إعادة فتح متزامنة تتسلسل والثانية تُرفض.
     type(fiscal_year).objects.select_for_update().get(pk=fiscal_year.pk)
+    list(fiscal_year.periods.select_for_update().order_by("pk"))
     fiscal_year.refresh_from_db()
     if fiscal_year.company_id != company.pk:
         raise ValueError("السنة المالية لا تنتمي إلى هذه الشركة.")

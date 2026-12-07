@@ -288,6 +288,27 @@ class VisitPaymentSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ["company", "status", "created_at"]
 
+    def validate(self, attrs):
+        # فرع التحصيل يجب أن يطابق فرع الفاتورة وشركتها، وحساب الخزينة
+        # يجب أن ينتمي إلى الشركة نفسها (وإلى الفرع نفسه إن كان مربوطًا
+        # بفرع) — وإلا ظهر التحصيل في تقارير فرع/شركة غير فرع الفاتورة.
+        invoice = attrs.get("invoice") or getattr(self.instance, "invoice", None)
+        branch = attrs.get("branch") or getattr(self.instance, "branch", None)
+        treasury = attrs.get("treasury_account") or getattr(self.instance, "treasury_account", None)
+        if invoice is not None and branch is not None:
+            if branch.company_id != invoice.company_id:
+                raise serializers.ValidationError({"branch": "فرع التحصيل لا ينتمي إلى شركة الفاتورة."})
+            if branch.pk != invoice.branch_id:
+                raise serializers.ValidationError({"branch": "فرع التحصيل لا يطابق فرع الفاتورة."})
+        if invoice is not None and treasury is not None:
+            if treasury.company_id != invoice.company_id:
+                raise serializers.ValidationError({"treasury_account": "حساب الخزينة لا ينتمي إلى شركة الفاتورة."})
+            if treasury.branch_id is not None and treasury.branch_id != invoice.branch_id:
+                raise serializers.ValidationError(
+                    {"treasury_account": "فرع حساب الخزينة لا يطابق فرع الفاتورة — اختر خزينة من نفس الفرع."}
+                )
+        return attrs
+
 
 class InsuranceClaimSerializer(serializers.ModelSerializer):
     invoice_number = serializers.CharField(source="invoice.number", read_only=True)

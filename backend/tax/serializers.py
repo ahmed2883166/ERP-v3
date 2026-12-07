@@ -22,6 +22,16 @@ class TaxCodeSerializer(serializers.ModelSerializer):
         read_only_fields = ["company", "created_at"]
 
     def validate(self, attrs):
+        # اتساق التصنيف: سعر صفر/معفاة نسبتها صفر حتمًا، والمعفاة
+        # وضريبة الجدول ضريبة مدخلاتهما غير قابلة للخصم/الاسترداد —
+        # تصنيف متناقض يفسد الإقرار بصمت.
+        category = attrs.get("category", getattr(self.instance, "category", TaxCode.Category.GENERAL))
+        rate = attrs.get("rate", getattr(self.instance, "rate", None))
+        is_recoverable = attrs.get("is_recoverable", getattr(self.instance, "is_recoverable", True))
+        if category in (TaxCode.Category.ZERO_RATED, TaxCode.Category.EXEMPT) and rate not in (None, 0):
+            raise serializers.ValidationError("الكود الخاضع بسعر صفر أو المعفى يجب أن تكون نسبته صفرًا.")
+        if category in (TaxCode.Category.EXEMPT, TaxCode.Category.SCHEDULE) and is_recoverable:
+            raise serializers.ValidationError("ضريبة مدخلات الكود المعفى أو ضريبة الجدول غير قابلة للاسترداد.")
         valid_from = attrs.get("valid_from", getattr(self.instance, "valid_from", None))
         valid_to = attrs.get("valid_to", getattr(self.instance, "valid_to", None))
         if valid_from and valid_to and valid_to < valid_from:

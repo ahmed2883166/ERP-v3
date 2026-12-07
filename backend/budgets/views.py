@@ -1,5 +1,8 @@
 """واجهات الموازنات: سطور الموازنة وتقرير مخطط مقابل فعلي."""
 
+from decimal import Decimal, InvalidOperation
+
+from django.db import transaction
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -43,48 +46,91 @@ class BudgetLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
         fy_id = request.data.get("fiscal_year")
-        lines = request.data.get("lines") or []
+        lines = request.data.get("lines")
+        if lines is None:
+            lines = []
+        if not isinstance(lines, list):
+            return Response({"detail": "صفوف الموازنة يجب أن تكون قائمة."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             fiscal_year = FiscalYear.objects.get(pk=fy_id, company=company)
         except (FiscalYear.DoesNotExist, TypeError, ValueError):
             return Response({"detail": "السنة المالية غير موجودة."}, status=status.HTTP_400_BAD_REQUEST)
-        saved = 0
-        for raw in lines:
+        # تحقق كامل من كل الصفوف قبل أي كتابة: صف واحد غير صحيح
+        # يرفض الدفعة كلها، فلا حفظ جزئي ولا حذف جزئي.
+        from accounting.models import ChartOfAccount
+
+        errors = []
+        parsed = []
+        seen = set()
+        for index, raw in enumerate(lines, start=1):
+            if not isinstance(raw, dict):
+                errors.append(f"الصف {index}: بيانات الصف غير صحيحة.")
+                continue
             month = raw.get("month")
             amount = raw.get("amount")
-            if month is None or amount is None:
+            account_ref = raw.get("account")
+            if month is None or amount is None or account_ref is None or account_ref == "":
+                errors.append(f"الصف {index}: الحساب والشهر والمبلغ مطلوبة.")
+                continue
+            if isinstance(month, bool) or isinstance(amount, bool):
+                errors.append(f"الصف {index}: الشهر والمبلغ يجب أن يكونا رقمين.")
                 continue
             try:
-                month = int(month)
-                from decimal import Decimal
-
+                if isinstance(month, float) and not month.is_integer():
+                    raise ValueError
+                month = int(str(month).strip())
                 amount = Decimal(str(amount))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, InvalidOperation):
+                errors.append(f"الصف {index}: الشهر أو المبلغ غير صحيح.")
                 continue
-            if month < 1 or month > 12 or amount < 0:
+            if month < 1 or month > 12:
+                errors.append(f"الصف {index}: الشهر يجب أن يكون 1..12.")
                 continue
-            account = raw.get("account")
-            if isinstance(account, str):
+            if not amount.is_finite() or amount < 0:
+                errors.append(f"الصف {index}: المبلغ يجب أن يكون صفرًا أو أكبر.")
+                continue
+            if amount != amount.quantize(Decimal("0.01")) or amount > Decimal("9999999999999.99"):
+                errors.append(f"الصف {index}: المبلغ غير صحيح.")
+                continue
+            if isinstance(account_ref, str):
                 try:
-                    account = get_account(company, account)
+                    account = get_account(company, account_ref)
                 except ValueError:
+                    errors.append(f"الصف {index}: الحساب غير موجود في هذه الشركة.")
                     continue
             else:
-                from accounting.models import ChartOfAccount
-
                 try:
-                    account = ChartOfAccount.objects.get(pk=account, company=company)
-                except ChartOfAccount.DoesNotExist:
+                    account = ChartOfAccount.objects.get(pk=account_ref, company=company)
+                except (ChartOfAccount.DoesNotExist, TypeError, ValueError):
+                    errors.append(f"الصف {index}: الحساب غير موجود في هذه الشركة.")
                     continue
-            if amount == 0:
-                BudgetLine.objects.filter(
-                    company=company, fiscal_year=fiscal_year, account=account, month=month
-                ).delete()
+            key = (account.pk, month)
+            if key in seen:
+                errors.append(f"الصف {index}: صف مكرر لنفس الحساب والشهر.")
                 continue
-            BudgetLine.objects.update_or_create(
-                company=company, fiscal_year=fiscal_year, account=account, month=month, defaults={"amount": amount}
+            seen.add(key)
+            parsed.append((account, month, amount))
+        if errors:
+            return Response(
+                {"detail": "لم يُحفظ أي صف: " + " ".join(errors), "errors": errors},
+                status=status.HTTP_400_BAD_REQUEST,
             )
-            saved += 1
+        saved = 0
+        with transaction.atomic():
+            for account, month, amount in parsed:
+                if amount == 0:
+                    BudgetLine.objects.filter(
+                        company=company, fiscal_year=fiscal_year, account=account, month=month
+                    ).delete()
+                    continue
+                BudgetLine.objects.update_or_create(
+                    company=company,
+                    fiscal_year=fiscal_year,
+                    account=account,
+                    month=month,
+                    defaults={"amount": amount},
+                )
+                saved += 1
         return Response({"saved": saved})
 
 

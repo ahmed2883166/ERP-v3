@@ -101,6 +101,10 @@ CURRENT_ASSET_CODES = {
 CASH_CODES = {"1000", "1010", "1020"}
 # تصنيف التدفقات النقدية حسب الحساب المقابل في القيد.
 INVESTING_CODES = {"1400", "1410"}
+# ربح/خسارة استبعاد الأصول: جزء من متحصلات البيع الاستثمارية لا
+# تدفق تشغيلي. لا تدخل INVESTING_CODES لأنها تُستخدم أيضًا لصافي
+# الأصول الثابتة في النسب، فتُفرض استثمارية في التدفقات فقط.
+DISPOSAL_GAIN_LOSS_CODES = {"4210", "6401"}
 FINANCING_CODES = {"3000", "3100", "3200"}
 # حسابات قروض: سحبها وسداد أصلها تمويلي لا تشغيلي، ولو لم تكن في
 # الدليل الافتراضي (تُنشأ مخصصة مثل 2400 «قروض بنكية»).
@@ -1382,6 +1386,8 @@ def cash_flow(company, date_from, date_to, branch=None):
     كل سطر على حساب نقدي (1000/1010/1020 + المربوطة بخزينة) يُوزَّع
     على أقسام التدفقات بنسبة مبالغ الحسابات المقابلة في القيد نفسه:
     - مقابل أصول ثابتة (1400/1410 أو حساب مخصص تابع لهما) → استثمارية.
+      متحصلات بيع أصل (قيد asset_disposal أو مقابل ربح/خسارة
+      استبعاد 4210/6401) استثمارية بقيمتها النقدية الفعلية كاملة.
     - مقابل رأس مال/حقوق ملكية (3000/3100/3200 أو تابع لها) أو
       حساب قرض (2400/2500 أو التزام باسمه «قرض») → تمويلية.
     - تسوية رصيد قائم (سداد موردين/تحصيل عملاء) تُصنَّف بأصل
@@ -1413,6 +1419,9 @@ def cash_flow(company, date_from, date_to, branch=None):
         .values("entry_id", "account__code", "debit", "credit")
     )
     section_of = _account_section_map(company)
+    for code in DISPOSAL_GAIN_LOSS_CODES:
+        if code in section_of:
+            section_of[code] = "investing"
     origin = _origin_weights(company, cash_codes, section_of, date_to, branch=branch)
     cp_by_entry = defaultdict(list)
     for cp in counterparts:
@@ -1424,6 +1433,12 @@ def cash_flow(company, date_from, date_to, branch=None):
         if not cps:
             continue  # تحويل نقدية ↔ نقدية
         weights = {key: Decimal("0") for key in sections}
+        if lines[0].entry.source_type == "asset_disposal":
+            # متحصلات بيع أصل: النقدية الفعلية كلها استثمارية، لا
+            # تُوزَّع بنسبة تكلفة الأصل ومجمع إهلاكه وربح/خسارة
+            # الاستبعاد (حسابات مخصصة قد لا تكون 4210/6401).
+            weights["investing"] = Decimal("1")
+            cps = []
         for cp in cps:
             amount = abs(Decimal(cp["debit"]) - Decimal(cp["credit"]))
             # سطر تسوية رصيد قائم: يُوزَّع بأصل الرصيد لا بحساب السداد

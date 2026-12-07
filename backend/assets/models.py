@@ -1225,3 +1225,154 @@ class AssetPhysicalInventoryLine(models.Model):
                 raise ValidationError({field: "الفرع لا يتبع الشركة."})
         if self.asset_id and self.asset.company_id != self.inventory.company_id:
             raise ValidationError({"asset": "الأصل لا يتبع الشركة."})
+
+
+class AssetInsuranceClaim(models.Model):
+    """حادث/تلف أصل ومطالبة تأمينه — دورة حياة بلا إيراد قبل الاستحقاق.
+
+    السياسة المحاسبية:
+    - تسجيل الحادث والمطالبة (SUBMITTED) بلا أي قيد: التعويض المحتمل
+      ليس إيرادًا ولا ذمة قبل اعتماد شركة التأمين للمبلغ.
+    - الاعتماد (APPROVED) هو لحظة الاستحقاق: مدين ذمم تعويضات تأمين
+      الأصول (1420) / دائن تعويضات تأمين الأصول (4220) بالمبلغ المعتمد
+      (جزئي أو كامل، لا يتجاوز المطالب به)، مرة واحدة فقط.
+    - التحصيل (PARTIALLY_COLLECTED ثم COLLECTED): مدين الخزينة/البنك /
+      دائن 1420، بلا إيراد ثانٍ وبلا مساس بقيمة الأصل.
+    - خسارة التلف منفصلة: `damage_loss_amount` مبلغها المسجل، وترحيلها
+      اختياري صريح عبر مسار انخفاض القيمة القائم (`damage_adjustment`)
+      فيخفض القيمة الدفترية عبر المجمع — لا تُخصم من التعويض ولا تُدمج فيه.
+    """
+
+    class IncidentType(models.TextChoices):
+        ACCIDENT = "ACCIDENT", "حادث"
+        DAMAGE = "DAMAGE", "تلف"
+        FIRE = "FIRE", "حريق"
+        THEFT = "THEFT", "سرقة"
+        OTHER = "OTHER", "أخرى"
+
+    class Status(models.TextChoices):
+        SUBMITTED = "SUBMITTED", "مطالبة مقدمة"
+        APPROVED = "APPROVED", "معتمدة (مستحقة)"
+        PARTIALLY_COLLECTED = "PARTIALLY_COLLECTED", "محصلة جزئيًا"
+        COLLECTED = "COLLECTED", "محصلة بالكامل"
+        REJECTED = "REJECTED", "مرفوضة"
+
+    asset = models.ForeignKey(
+        Asset,
+        on_delete=models.PROTECT,
+        verbose_name="الأصل",
+        related_name="insurance_claims",
+    )
+    incident_date = models.DateField("تاريخ الحادث/التلف")
+    incident_type = models.CharField(
+        "نوع الحادث", max_length=16, choices=IncidentType.choices, default=IncidentType.DAMAGE
+    )
+    description = models.TextField("وصف الحادث", blank=True)
+    # لقطة القيمة الدفترية لحظة التسجيل — مرجع المطالبة، لا تتغير لاحقًا.
+    net_book_value_at_incident = models.DecimalField("القيمة الدفترية عند الحادث", **MONEY)
+    damage_loss_amount = models.DecimalField("خسارة التلف المسجلة", **MONEY, default=Decimal("0"))
+    damage_adjustment = models.ForeignKey(
+        AssetAdjustment,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد خسارة التلف (انخفاض قيمة)",
+        related_name="insurance_claims",
+    )
+    claimed_amount = models.DecimalField("المبلغ المطالب به", **MONEY)
+    approved_amount = models.DecimalField("المبلغ المعتمد", **MONEY, null=True, blank=True)
+    approval_date = models.DateField("تاريخ الاعتماد", null=True, blank=True)
+    entitlement_journal = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد استحقاق التعويض",
+        related_name="asset_insurance_entitlements",
+    )
+    collected_amount = models.DecimalField("المحصل", **MONEY, default=Decimal("0"))
+    status = models.CharField("الحالة", max_length=24, choices=Status.choices, default=Status.SUBMITTED)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="سجّلها",
+        related_name="asset_insurance_claims",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+    updated_at = models.DateTimeField("تاريخ التحديث", auto_now=True)
+
+    class Meta:
+        verbose_name = "مطالبة تأمين أصل"
+        verbose_name_plural = "مطالبات تأمين الأصول"
+        ordering = ["-incident_date", "-id"]
+        constraints = [
+            models.CheckConstraint(condition=Q(claimed_amount__gt=0), name="ck_claim_claimed_positive"),
+            models.CheckConstraint(condition=Q(damage_loss_amount__gte=0), name="ck_claim_damage_nonnegative"),
+            models.CheckConstraint(condition=Q(collected_amount__gte=0), name="ck_claim_collected_nonnegative"),
+            models.CheckConstraint(
+                condition=Q(approved_amount__isnull=True) | Q(approved_amount__gt=0),
+                name="ck_claim_approved_positive",
+            ),
+        ]
+
+    @property
+    def outstanding_amount(self):
+        if self.approved_amount is None:
+            return Decimal("0")
+        return self.approved_amount - self.collected_amount
+
+    def __str__(self):
+        return f"مطالبة تأمين {self.asset.code} ({self.incident_date}) — {self.get_status_display()}"
+
+
+class AssetInsuranceCollection(models.Model):
+    """تحصيل (جزئي أو كامل) لتعويض معتمد — قيد وحركة خزينة لكل تحصيل."""
+
+    claim = models.ForeignKey(
+        AssetInsuranceClaim,
+        on_delete=models.PROTECT,
+        verbose_name="المطالبة",
+        related_name="collections",
+    )
+    collection_date = models.DateField("تاريخ التحصيل")
+    amount = models.DecimalField("المبلغ المحصل", **MONEY)
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة",
+        related_name="asset_insurance_collections",
+    )
+    journal_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        verbose_name="قيد التحصيل",
+        related_name="asset_insurance_collections",
+    )
+    treasury_transaction = models.ForeignKey(
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        verbose_name="حركة الخزينة",
+        related_name="asset_insurance_collections",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="حصّلها",
+        related_name="asset_insurance_collections",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تحصيل تعويض تأمين أصل"
+        verbose_name_plural = "تحصيلات تعويضات تأمين الأصول"
+        ordering = ["collection_date", "id"]
+        constraints = [
+            models.CheckConstraint(condition=Q(amount__gt=0), name="ck_claim_collection_positive"),
+        ]
+
+    def __str__(self):
+        return f"تحصيل {self.amount} من مطالبة {self.claim_id} ({self.collection_date})"

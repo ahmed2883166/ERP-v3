@@ -8,11 +8,12 @@ from accounting.services import (
     NegativeTreasuryConfirmationRequired,
     get_account,
     post_journal,
+    reverse_journal,
 )
 from audit.services import log_action
 from core.confirmations import negative_treasury_confirmed
 
-from .models import TreasuryAccount, TreasuryTransaction
+from .models import TreasuryAccount, TreasuryTransaction, TreasuryTransfer
 
 
 class TreasuryLinkError(ValueError):
@@ -208,3 +209,132 @@ def treasury_reconciliation(company):
             }
         )
     return rows
+
+
+@transaction.atomic
+def post_treasury_transfer(
+    *,
+    company,
+    from_account,
+    to_account,
+    amount,
+    transfer_date,
+    description="",
+    created_by=None,
+    confirm_negative_treasury=None,
+) -> TreasuryTransfer:
+    """تحويل بين حسابي خزينة: قيد واحد + تحريك الرصيدين ذريًا.
+
+    مدين حساب دليل المستقبِل / دائن حساب دليل المرسِل. الحسابان من
+    الشركة نفسها وبعملة واحدة (الأرصدة بالعملة الأساسية، وتحويل
+    عملة لعملة يحتاج سعر صرف فلا يُخمَّن). نزول المرسِل تحت الصفر
+    يحتاج تأكيد رصيد سالب صريحًا كالصرف تمامًا. قفل الحسابين
+    بترتيب المعرّف يمنع جمود تحويلين متعاكسين متزامنين.
+    """
+    amount = Decimal(str(amount))
+    if amount <= 0:
+        raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
+    if from_account.pk == to_account.pk:
+        raise ValueError("لا يمكن التحويل من الحساب إلى نفسه.")
+    for account in (from_account, to_account):
+        if account.company_id != company.pk:
+            raise ValueError("حساب الخزينة لا ينتمي إلى هذه الشركة.")
+        if not account.is_active:
+            raise ValueError(f"حساب الخزينة «{account.name}» غير نشط.")
+    from_currency = from_account.currency_id or company.currency_id
+    to_currency = to_account.currency_id or company.currency_id
+    if from_currency != to_currency:
+        raise ValueError("التحويل بين حسابين بعملتين مختلفتين غير مدعوم؛ سجّله قبضًا وصرفًا بسعر الصرف.")
+
+    locked = {
+        account.pk: account
+        for account in TreasuryAccount.objects.select_for_update()
+        .filter(pk__in=(from_account.pk, to_account.pk))
+        .order_by("pk")
+    }
+    sender = locked[from_account.pk]
+    receiver = locked[to_account.pk]
+
+    confirmed_negative = None
+    if sender.current_balance < amount:
+        confirmed = (
+            negative_treasury_confirmed() if confirm_negative_treasury is None else bool(confirm_negative_treasury)
+        )
+        if not confirmed:
+            raise NegativeTreasuryConfirmationRequired(
+                [
+                    {
+                        "account_code": sender.account.code,
+                        "account_name": sender.name,
+                        "current_balance": sender.current_balance,
+                        "resulting_balance": sender.current_balance - amount,
+                        "entry_date": transfer_date,
+                    }
+                ]
+            )
+        confirmed_negative = {
+            "account_code": sender.account.code,
+            "account_name": sender.name,
+            "current_balance": str(sender.current_balance),
+            "resulting_balance": str(sender.current_balance - amount),
+            "entry_date": str(transfer_date),
+        }
+
+    entry = post_journal(
+        company=company,
+        entry_date=transfer_date,
+        description=description or f"تحويل من {sender.name} إلى {receiver.name}",
+        lines=[
+            {"account": receiver.account, "debit": amount, "credit": Decimal("0")},
+            {"account": sender.account, "debit": Decimal("0"), "credit": amount},
+        ],
+        source_type="treasury_transfer",
+        created_by=created_by,
+        confirm_negative_treasury=confirm_negative_treasury,
+        branch=sender.branch,
+    )
+    transfer = TreasuryTransfer.objects.create(
+        company=company,
+        from_account=sender,
+        to_account=receiver,
+        amount=amount,
+        transfer_date=transfer_date,
+        description=description,
+        journal_entry=entry,
+        created_by=created_by,
+    )
+    sender.current_balance -= amount
+    sender.save(update_fields=["current_balance"])
+    receiver.current_balance += amount
+    receiver.save(update_fields=["current_balance"])
+    if confirmed_negative:
+        log_action(
+            user=created_by,
+            company=company,
+            action="confirm_negative_treasury",
+            resource_type="treasury_transfer",
+            object_id=transfer.pk,
+            label=sender.name,
+            details={"warnings": [confirmed_negative]},
+        )
+    return transfer
+
+
+@transaction.atomic
+def reverse_treasury_transfer(transfer, *, created_by=None, confirm_negative_treasury=None) -> TreasuryTransfer:
+    """عكس تحويل مرحّل: قيد عكسي وردّ الرصيدين (عبر خطاف reverse_journal)."""
+    locked = TreasuryTransfer.objects.select_for_update().get(pk=transfer.pk)
+    if locked.status != TreasuryTransfer.Status.POSTED:
+        raise ValueError("التحويل معكوس أصلًا.")
+    if locked.journal_entry_id is None:
+        raise ValueError("التحويل بلا قيد مرحّل.")
+    reversal = reverse_journal(
+        locked.journal_entry,
+        created_by=created_by,
+        confirm_negative_treasury=confirm_negative_treasury,
+    )
+    locked.refresh_from_db()
+    if locked.reversal_entry_id is None:
+        locked.reversal_entry = reversal
+        locked.save(update_fields=["reversal_entry"])
+    return locked

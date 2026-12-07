@@ -252,7 +252,11 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         # وتكلفة الأصل والذمة بالأساسي بسعر صرف الفاتورة، والذمة
         # تحمل مبلغها الأجنبي أيضًا لإعادة التقييم/السداد.
         from assets.models import Asset
-        from assets.services import mark_asset_acquired_by_invoice, sync_asset_cost_from_invoice
+        from assets.services import (
+            mark_asset_acquired_by_invoice,
+            recalculate_depreciation_after_capitalization,
+            sync_asset_cost_from_invoice,
+        )
 
         if invoice.total is None or Decimal(str(invoice.total)) <= 0:
             raise ValueError("فاتورة الأصل تحتاج إجماليًا أكبر من صفر.")
@@ -309,6 +313,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         invoice.save(update_fields=["journal_entry", "status", "total", "subtotal", "total_fc", "subtotal_fc"])
         if not is_replacement:
             mark_asset_acquired_by_invoice(asset, entry)
+            recalculate_depreciation_after_capitalization(asset, invoice.invoice_date, user=user)
         return invoice
     lines = list(invoice.lines.select_related("product", "tax_code").all())
     if not lines:
@@ -638,13 +643,27 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
 
 
 @transaction.atomic
-def reverse_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInvoice:
-    """عكس فاتورة شراء: سحب الكميات المستلمة وعكس قيدها."""
+def reverse_purchase_invoice(
+    invoice: PurchaseInvoice, user=None, *, _asset_replacement_reversal=False
+) -> PurchaseInvoice:
+    """عكس فاتورة شراء: سحب الكميات المستلمة وعكس قيدها.
+
+    فاتورة مرتبطة باستبدال مكوّن أصل قائم لا تُعكس من هذا المسار
+    العادي: عكس قيد الشراء وحده يترك المكوّن الجديد نشطًا والقديم
+    مستبدَلًا وسجل الاستبدال قائمًا فينفصل سجل الأصول عن الدفتر.
+    تُعكس عملية الاستبدال كاملة من مسارها المخصص، وهو وحده الذي
+    يمرر ``_asset_replacement_reversal`` عند عكس فاتورتها داخليًا.
+    """
     invoice = _adopt_locked(invoice, _lock_purchase_invoice(invoice.pk))
     if invoice.status != PurchaseInvoice.Status.POSTED:
         raise ValueError("لا يمكن عكس فاتورة شراء غير مرحّلة.")
     if not invoice.journal_entry_id:
         raise ValueError("فاتورة الشراء بلا قيد.")
+    if not _asset_replacement_reversal and invoice.asset_replacements.filter(status="POSTED").exists():
+        raise ValueError(
+            "هذه الفاتورة مرتبطة باستبدال مكوّن أصل — لا يمكن عكسها من مسار عكس الفاتورة العادي؛ "
+            "اعكس عملية الاستبدال كاملة من مسارها المخصص في الأصول الثابتة."
+        )
     if invoice.asset_id:
         # فاتورة أصل: عكس القيد فقط (بلا مخزون). إن كانت هي قيد اقتناء
         # الأصل فلا يجوز عكسها بعد ترحيل أي إهلاك عليه، وتكلفة السجل
@@ -847,6 +866,7 @@ def _grn_warehouse(invoice_line):
     return grl.goods_receipt.warehouse
 
 
+@transaction.atomic
 def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     """ترحيل مرتجع مورّد: خصم المخزون وتخفيض الذمم بسعر الفاتورة.
 
@@ -977,7 +997,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         if tracking == "BATCH":
             if line.batch_id is None:
                 raise ValueError(f"المنتج {line.product.name} متتبع بالتشغيلة — حدّد التشغيلة المرتجعة في بند المرتجع.")
-            consume_batch(line.batch, line.quantity)
+            consume_batch(line.batch, line.quantity, product=line.product, branch=pr.branch, company=pr.company)
         elif tracking == "SERIAL":
             serials = list(line.serial_numbers or [])
             if len(serials) != int(line.quantity):

@@ -29,7 +29,7 @@ from contracting.services import (
     release_retention,
 )
 from contracting.tests import make_company
-from core.models import Branch
+from core.models import Branch, User
 from core.services import create_company_with_setup
 from partners.services import create_customer_with_opening, create_supplier_with_opening
 
@@ -42,6 +42,7 @@ def tb_balance(company, code, branch=None):
 class ContractingBranchJournalTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user, self.roles = make_company()
+        self.approver = User.objects.create_user(username="approver", password="x", company=self.company, branch=self.branch)
         self.branch_b = Branch.objects.create(company=self.company, name="فرع ثانٍ", is_main=False)
         self.today = datetime.date.today()
         self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
@@ -123,7 +124,7 @@ class ContractingBranchJournalTests(TestCase):
             amount=Decimal("20000"),
             user=self.user,
         )
-        cert = approve_subcontractor_certificate(cert.pk, actor=self.user)
+        cert = approve_subcontractor_certificate(cert.pk, actor=self.approver)
         self.assertEqual(cert.journal_entry.branch_id, self.branch.pk)
         self.assertEqual(tb_balance(self.company, "6300", self.branch), Decimal("20000"))
         self.assertEqual(tb_balance(self.company, "6300", self.branch_b), Decimal("0"))

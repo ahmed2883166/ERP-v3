@@ -4,6 +4,8 @@ import datetime
 from decimal import Decimal
 
 from django.test import TestCase
+
+from core.models import User
 from rest_framework.test import APIClient
 
 from retail.models import Product
@@ -26,6 +28,7 @@ from .tests import make_company
 class Fixes15bContractingTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user, _ = make_company()
+        self.approver = User.objects.create_user(username="approver", password="x", company=self.company, branch=self.branch)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.today = datetime.date.today()
@@ -69,14 +72,14 @@ class Fixes15bContractingTests(TestCase):
     def test_approve_billing_capped_by_contract_amount(self):
         over = self._billing("600", "BILL-OVER")  # 120,000 > عقد 100,000
         with self.assertRaises(ValueError):
-            approve_billing(over.pk, actor=self.user)
+            approve_billing(over.pk, actor=self.approver)
         over.refresh_from_db()
         self.assertEqual(over.status, ProgressBilling.Status.DRAFT)
         ok = self._billing("400", "BILL-OK")  # 80,000
-        approve_billing(ok.pk, actor=self.user)
+        approve_billing(ok.pk, actor=self.approver)
         second = self._billing("150", "BILL-2")  # تراكمي 110,000
         with self.assertRaises(ValueError):
-            approve_billing(second.pk, actor=self.user)
+            approve_billing(second.pk, actor=self.approver)
 
     def test_billing_line_price_must_match_boq(self):
         resp = self.client.post(
@@ -106,11 +109,11 @@ class Fixes15bContractingTests(TestCase):
             unit_price=Decimal("50"),
         )
         with self.assertRaises(ValueError):
-            approve_billing(billing.pk, actor=self.user)
+            approve_billing(billing.pk, actor=self.approver)
 
     def test_approved_billing_fields_locked(self):
         billing = self._billing("250", "BILL-LOCK")  # 50,000
-        approve_billing(billing.pk, actor=self.user)
+        approve_billing(billing.pk, actor=self.approver)
         for payload in (
             {"project": self.project2.pk},
             {"retention_rate": "10"},
@@ -127,7 +130,7 @@ class Fixes15bContractingTests(TestCase):
 
     def test_billing_line_move_to_approved_blocked(self):
         approved = self._billing("250", "BILL-A")  # 50,000
-        approve_billing(approved.pk, actor=self.user)
+        approve_billing(approved.pk, actor=self.approver)
         draft = self._billing("5", "BILL-D")
         line = draft.lines.get()
         resp = self.client.patch(f"/api/contracting/billing-lines/{line.pk}/", {"billing": approved.pk}, format="json")

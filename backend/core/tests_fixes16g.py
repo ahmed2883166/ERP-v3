@@ -10,7 +10,7 @@ from rest_framework.test import APIClient
 from core.models import Company, Sequence, User
 from core.services import create_company_with_setup, next_number
 
-from .tests_branch_scoping import make_company
+from core.tests_branch_scoping import make_company
 
 
 class SequenceConcurrencyTests(TransactionTestCase):

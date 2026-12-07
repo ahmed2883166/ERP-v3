@@ -18,6 +18,8 @@ from xml.sax.saxutils import escape
 from django.db import transaction
 from django.utils import timezone
 
+from core.services import assert_not_self_approval
+
 from .models import (
     AttendanceSettings,
     EInvoiceRecord,
@@ -405,6 +407,7 @@ def approve_zakat(obj: ZakatReturn, user=None):
         raise ValueError("ضريبة الزكاة للشركات السعودية فقط.")
     if obj.status != ZakatReturn.Status.DRAFT:
         raise ValueError("الإقرار ليس مسودة.")
+    assert_not_self_approval(obj.company_id, obj.created_by_id, user)
     compute_zakat(obj)
     if obj.amount > 0:
         from accounting.services import get_or_create_account, post_journal

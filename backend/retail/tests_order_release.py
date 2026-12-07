@@ -7,15 +7,15 @@ from django.test import TestCase
 
 from partners.services import create_customer_with_opening
 
-from .costing import receive_stock
-from .models import Product, SalesOrder, SalesOrderLine
-from .services import (
+from retail.costing import receive_stock
+from retail.models import Product, SalesOrder, SalesOrderLine
+from retail.services import (
     convert_order_to_invoice,
     delete_sales_invoice_draft,
     post_sales_invoice,
     reverse_sales_invoice,
 )
-from .tests import make_company
+from retail.tests import make_company
 
 
 class OrderInvoicedQuantityReleaseTests(TestCase):

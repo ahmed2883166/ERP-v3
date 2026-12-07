@@ -474,7 +474,9 @@ class ContractingScenarioTests(ActivityScenarioBase):
             },
             status=201,
         )
+        ctx.client.force_authenticate(user=ctx.accountant)
         approved = self.post_ok(ctx, f"/api/contracting/billings/{billing['id']}/approve/")
+        ctx.client.force_authenticate(user=ctx.admin)
         self.assert_money(approved["amount"], "40000")
         self.assert_money(approved["retention_amount"], "4000")
         self.assert_money(approved["net_amount"], "36000")

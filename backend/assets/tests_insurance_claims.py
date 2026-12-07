@@ -61,11 +61,11 @@ class InsuranceClaimTests(AssetsTestBase):
             )
         with self.assertRaises(ValueError):
             approve_insurance_claim(
-                claim, approved_amount=D("70001"), approval_date=datetime.date(2027, 2, 10), user=self.user
+                claim, approved_amount=D("70001"), approval_date=datetime.date(2027, 2, 10), user=self.approver
             )
         # اعتماد جزئي 60,000 من مطالبة 70,000 = الاستحقاق.
         claim = approve_insurance_claim(
-            claim, approved_amount=D("60000"), approval_date=datetime.date(2027, 2, 10), user=self.user
+            claim, approved_amount=D("60000"), approval_date=datetime.date(2027, 2, 10), user=self.approver
         )
         self.assertEqual(gl_balance(self.company, "1420"), D("60000"))
         self.assertEqual(gl_balance(self.company, "4220"), D("-60000"))
@@ -73,7 +73,7 @@ class InsuranceClaimTests(AssetsTestBase):
         # الاعتماد مرة واحدة فقط — لا مضاعفة إيراد.
         with self.assertRaises(ValueError):
             approve_insurance_claim(
-                claim, approved_amount=D("60000"), approval_date=datetime.date(2027, 2, 11), user=self.user
+                claim, approved_amount=D("60000"), approval_date=datetime.date(2027, 2, 11), user=self.approver
             )
         self.assertEqual(gl_balance(self.company, "4220"), D("-60000"))
         # تحصيل جزئي ثم الباقي؛ الزائد مرفوض.
@@ -129,7 +129,7 @@ class InsuranceClaimTests(AssetsTestBase):
         self.assertEqual(self._asset(asset.id).net_book_value, D("70000"))
         self.assertEqual(gl_balance(self.company, "4220"), D("0"))
         claim = approve_insurance_claim(
-            claim, approved_amount=D("60000"), approval_date=datetime.date(2027, 2, 10), user=self.user
+            claim, approved_amount=D("60000"), approval_date=datetime.date(2027, 2, 10), user=self.approver
         )
         collect_insurance_claim(
             claim,
@@ -151,7 +151,7 @@ class InsuranceClaimTests(AssetsTestBase):
         self.assertEqual(gl_balance(self.company, "4220"), D("0"))
         with self.assertRaises(ValueError):
             approve_insurance_claim(
-                claim, approved_amount=D("60000"), approval_date=datetime.date(2027, 2, 10), user=self.user
+                claim, approved_amount=D("60000"), approval_date=datetime.date(2027, 2, 10), user=self.approver
             )
 
     def test_api_cycle(self):
@@ -170,6 +170,7 @@ class InsuranceClaimTests(AssetsTestBase):
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(resp.data["status"], "SUBMITTED")
         claim_id = resp.data["id"]
+        self.client.force_authenticate(user=self.approver)
         resp = self.client.post(
             f"/api/assets/insurance-claims/{claim_id}/approve/?company={self.company.id}",
             {"approved_amount": "60000", "approval_date": "2027-02-10"},
@@ -177,6 +178,7 @@ class InsuranceClaimTests(AssetsTestBase):
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["outstanding_amount"], "60000.00")
+        self.client.force_authenticate(user=self.user)
         resp = self.client.post(
             f"/api/assets/insurance-claims/{claim_id}/collect/?company={self.company.id}",
             {"amount": "60000", "collection_date": "2027-02-20", "treasury_account": self.cash.id},

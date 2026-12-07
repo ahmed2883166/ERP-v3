@@ -26,6 +26,7 @@ class CompanySerializer(serializers.ModelSerializer):
             "currency_code",
             "country",
             "activities",
+            "prevent_self_approval",
             "created_at",
         ]
         read_only_fields = ["id", "created_at"]

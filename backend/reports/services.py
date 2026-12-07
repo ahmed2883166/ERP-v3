@@ -614,15 +614,23 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     # عند تحديد فرع) — لا تُخصم هنا مرة ثانية، وبمبالغها النقدية
     # خاصةً لا بقيمتها الدفترية.
 
-    buckets = {"current": Decimal("0"), "31_60": Decimal("0"), "61_90": Decimal("0"), "over_90": Decimal("0")}
+    buckets = {
+        "current": Decimal("0"),
+        "1_30": Decimal("0"),
+        "31_60": Decimal("0"),
+        "61_90": Decimal("0"),
+        "over_90": Decimal("0"),
+    }
     per_customer = {}
     for inv in invoices:
         bal = balances[inv.id]
         if bal <= 0:
             continue
         age = (as_of_date - (inv.due_date or inv.invoice_date)).days
-        if age <= 30:
+        if age <= 0:
             bucket = "current"
+        elif age <= 30:
+            bucket = "1_30"
         elif age <= 60:
             bucket = "31_60"
         elif age <= 90:
@@ -636,6 +644,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
                 "customer_id": inv.customer_id,
                 "customer_name": inv.customer.name,
                 "current": Decimal("0"),
+                "1_30": Decimal("0"),
                 "31_60": Decimal("0"),
                 "61_90": Decimal("0"),
                 "over_90": Decimal("0"),
@@ -658,6 +667,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
                 "customer_id": cust_id,
                 "customer_name": cust.name if cust else "",
                 "current": Decimal("0"),
+                "1_30": Decimal("0"),
                 "31_60": Decimal("0"),
                 "61_90": Decimal("0"),
                 "over_90": Decimal("0"),
@@ -686,6 +696,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
                 "customer_id": cust_id,
                 "customer_name": cust.name if cust else "",
                 "current": Decimal("0"),
+                "1_30": Decimal("0"),
                 "31_60": Decimal("0"),
                 "61_90": Decimal("0"),
                 "over_90": Decimal("0"),
@@ -700,10 +711,16 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         if bal > 0 and due < as_of_date:
             overdue_total += bal
             per_customer_overdue[inv.customer_id] = per_customer_overdue.get(inv.customer_id, Decimal("0")) + bal
+    # الرصيد الافتتاحي في 90+ فهو متأخر بالتعريف.
+    for cust_id, opening in opening_remaining.items():
+        if opening > 0:
+            overdue_total += opening
+            per_customer_overdue[cust_id] = per_customer_overdue.get(cust_id, Decimal("0")) + opening
     customers = [
         {
             **c,
             "current": _money(c["current"]),
+            "1_30": _money(c["1_30"]),
             "31_60": _money(c["31_60"]),
             "61_90": _money(c["61_90"]),
             "over_90": _money(c["over_90"]),
@@ -800,15 +817,23 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
     # فواتيرها + تجمع FIFO بعد الرصيد الافتتاحي) — لا تُخصم هنا
     # مرة ثانية، وبمبالغها النقدية خاصةً لا بقيمتها الدفترية.
 
-    buckets = {"current": Decimal("0"), "31_60": Decimal("0"), "61_90": Decimal("0"), "over_90": Decimal("0")}
+    buckets = {
+        "current": Decimal("0"),
+        "1_30": Decimal("0"),
+        "31_60": Decimal("0"),
+        "61_90": Decimal("0"),
+        "over_90": Decimal("0"),
+    }
     per_supplier = {}
     for inv in invoices:
         bal = balances[inv.id]
         if bal <= 0:
             continue
         age = (as_of_date - (inv.due_date or inv.invoice_date)).days
-        if age <= 30:
+        if age <= 0:
             bucket = "current"
+        elif age <= 30:
+            bucket = "1_30"
         elif age <= 60:
             bucket = "31_60"
         elif age <= 90:
@@ -822,6 +847,7 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
                 "supplier_id": inv.supplier_id,
                 "supplier_name": inv.supplier.name,
                 "current": Decimal("0"),
+                "1_30": Decimal("0"),
                 "31_60": Decimal("0"),
                 "61_90": Decimal("0"),
                 "over_90": Decimal("0"),
@@ -843,6 +869,7 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
                 "supplier_id": sup_id,
                 "supplier_name": supplier.name if supplier else "",
                 "current": Decimal("0"),
+                "1_30": Decimal("0"),
                 "31_60": Decimal("0"),
                 "61_90": Decimal("0"),
                 "over_90": Decimal("0"),
@@ -870,6 +897,7 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
                 "supplier_id": sup_id,
                 "supplier_name": supplier.name if supplier else "",
                 "current": Decimal("0"),
+                "1_30": Decimal("0"),
                 "31_60": Decimal("0"),
                 "61_90": Decimal("0"),
                 "over_90": Decimal("0"),
@@ -883,10 +911,15 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
         if bal > 0 and due < as_of_date:
             overdue_total += bal
             per_supplier_overdue[inv.supplier_id] = per_supplier_overdue.get(inv.supplier_id, Decimal("0")) + bal
+    for sup_id, opening in opening_remaining.items():
+        if opening > 0:
+            overdue_total += opening
+            per_supplier_overdue[sup_id] = per_supplier_overdue.get(sup_id, Decimal("0")) + opening
     suppliers = [
         {
             **s,
             "current": _money(s["current"]),
+            "1_30": _money(s["1_30"]),
             "31_60": _money(s["31_60"]),
             "61_90": _money(s["61_90"]),
             "over_90": _money(s["over_90"]),

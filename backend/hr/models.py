@@ -1403,6 +1403,14 @@ class SalaryIncreaseDecision(CompanyScopedModel):
     effective_year = models.PositiveIntegerField("سنة السريان")
     effective_month = models.PositiveSmallIntegerField("شهر السريان")
     status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="salary_increases_created",
+        verbose_name="المنشئ",
+    )
     approved_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,
@@ -1601,6 +1609,14 @@ class BonusRun(CompanyScopedModel):
     status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
     payroll_cycle = models.ForeignKey(
         PayrollCycle, null=True, blank=True, on_delete=models.PROTECT, related_name="bonus_runs"
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="bonus_runs_created",
+        verbose_name="المنشئ",
     )
     approved_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="bonus_runs_approved"

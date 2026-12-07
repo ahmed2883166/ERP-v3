@@ -4,6 +4,8 @@ import datetime
 from decimal import Decimal
 
 from django.db.models import Sum
+
+from core.models import User
 from django.test import TestCase
 
 from retail.costing import receive_stock
@@ -21,6 +23,7 @@ from retail.tracking import receive_batch
 class BatchCountIsolationTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
+        self.approver = User.objects.create_user(username="approver", password="x", company=self.company, branch=self.branch)
         self.product = Product.objects.create(
             company=self.company,
             name="صنف تشغيلات",
@@ -78,7 +81,7 @@ class BatchCountIsolationTests(TestCase):
             counts=[{"line_id": lines[number].pk, "counted_quantity": str(qty)} for number, qty in counts.items()],
         )
         submit_count_session(session)
-        approve_count_session(session, created_by=self.user)
+        approve_count_session(session, created_by=self.approver)
         session.refresh_from_db()
         self.assertEqual(session.status, StockCountSession.Status.APPROVED)
         return session

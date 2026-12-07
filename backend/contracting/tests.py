@@ -38,6 +38,15 @@ def make_company():
     return company, branch, user, roles
 
 
+def make_approver(company, branch, roles):
+    """معتمِد ثانٍ غير المنشئ (فصل الأدوار مفعّل افتراضيًا)."""
+    approver = User.objects.create_user(
+        username="approver", password="x", role=User.Role.ACCOUNTANT, company=company, branch=branch
+    )
+    assign_role(approver, roles["accountant"], company, branch)
+    return approver
+
+
 def journal_lines(entry):
     """سطور قيد كـ {كود الحساب: (مدين، دائن)}."""
     out = {}
@@ -49,6 +58,7 @@ def journal_lines(entry):
 class ContractingBillingTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user, self.roles = make_company()
+        self.approver = make_approver(self.company, self.branch, self.roles)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.customer = create_customer_with_opening(company=self.company, name="عميل المشروع", opening_balance=0)
@@ -118,7 +128,9 @@ class ContractingBillingTests(TestCase):
         return resp.data
 
     def _approve(self, billing_id):
+        self.client.force_authenticate(user=self.approver)
         resp = self.client.post(f"/api/contracting/billings/{billing_id}/approve/", {}, format="json")
+        self.client.force_authenticate(user=self.user)
         self.assertEqual(resp.status_code, 200, resp.content)
         return resp.data
 
@@ -138,14 +150,18 @@ class ContractingBillingTests(TestCase):
 
     def test_over_boq_quantity_refused(self):
         billing = self._make_billing(qty="120")
+        self.client.force_authenticate(user=self.approver)
         resp = self.client.post(f"/api/contracting/billings/{billing['id']}/approve/", {}, format="json")
+        self.client.force_authenticate(user=self.user)
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_cumulative_executed_quantity_enforced(self):
         first = self._approve(self._make_billing(qty="70")["id"])
         self.assertEqual(first["status"], "APPROVED")
         second = self._make_billing(qty="40")
+        self.client.force_authenticate(user=self.approver)
         resp = self.client.post(f"/api/contracting/billings/{second['id']}/approve/", {}, format="json")
+        self.client.force_authenticate(user=self.user)
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_collect_full_marks_paid(self):
@@ -296,6 +312,7 @@ class ContractingBillingTests(TestCase):
 class SubcontractorFlowTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user, self.roles = make_company()
+        self.approver = make_approver(self.company, self.branch, self.roles)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
@@ -440,6 +457,7 @@ class SubcontractorFlowTests(TestCase):
 class DirectExpenseTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user, self.roles = make_company()
+        self.approver = make_approver(self.company, self.branch, self.roles)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)

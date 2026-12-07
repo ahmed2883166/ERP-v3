@@ -2,12 +2,13 @@
 
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
 from audit.services import log_action
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.permissions import BranchScopedMixin, CompanyScopedMixin
+from core.permissions import BranchScopedMixin, CompanyScopedMixin, can_view_all_branches, fill_branch
 
 from .models import (
     BranchPurchasePolicy,
@@ -49,7 +50,7 @@ from .services import (
 )
 
 
-class PurchaseOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class PurchaseOrderViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = PurchaseOrder.objects.select_related("supplier", "branch").prefetch_related("lines")
     serializer_class = PurchaseOrderSerializer
     filter_backends = [SearchFilter]
@@ -69,11 +70,12 @@ class PurchaseOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         qs = super().get_queryset()
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "order_date")
-        return qs
+        return self.apply_branch_filter(qs)
 
     def perform_create(self, serializer):
+        fill_branch(serializer, self)
         company = self.get_company()
-        order = serializer.save(company=company)
+        order = serializer.save(company=company, created_by=self.request.user)
         log_action(
             user=self.request.user,
             company=company,
@@ -166,7 +168,7 @@ class PurchaseInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         return Response(self.get_serializer(self.get_object()).data)
 
 
-class PurchaseReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class PurchaseReturnViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = PurchaseReturn.objects.select_related("supplier", "branch", "journal_entry").prefetch_related("lines")
     serializer_class = PurchaseReturnSerializer
     filter_backends = [SearchFilter]
@@ -186,7 +188,7 @@ class PurchaseReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         qs = super().get_queryset()
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "return_date")
-        return qs
+        return self.apply_branch_filter(qs)
 
     def perform_destroy(self, instance):
         if instance.status != PurchaseReturn.Status.DRAFT:
@@ -223,7 +225,7 @@ class SupplierPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "partial_update": ("purchasing", "edit"),
         "destroy": ("purchasing", "delete"),
         "outstanding": ("purchasing", "view"),
-        "reverse": ("purchasing", "post"),
+        "reverse": ("purchasing", "reverse"),
     }
     http_method_names = ["get", "post", "delete", "head", "options"]
 
@@ -294,7 +296,7 @@ class SupplierPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 # ---------------------------------------------------------------------------
 
 
-class SupplierRFQViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class SupplierRFQViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = SupplierRFQ.objects.select_related("branch").prefetch_related("lines__product", "quotes__lines").all()
     serializer_class = SupplierRFQSerializer
     filter_backends = [SearchFilter]
@@ -316,9 +318,10 @@ class SupplierRFQViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         qs = super().get_queryset()
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "rfq_date")
-        return qs
+        return self.apply_branch_filter(qs)
 
     def perform_create(self, serializer):
+        fill_branch(serializer, self)
         rfq = serializer.save(company=self.get_company())
         log_action(
             user=self.request.user,
@@ -494,7 +497,7 @@ class GoodsReceiptNoteViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
         return Response(self.get_serializer(self.get_object()).data)
 
 
-class BranchPurchasePolicyViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class BranchPurchasePolicyViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """سياسات شراء الفروع: تفعيل/تعطيل + موردون مسموحون لكل فرع."""
 
     queryset = BranchPurchasePolicy.objects.select_related("branch").prefetch_related("allowed_suppliers").all()
@@ -508,11 +511,15 @@ class BranchPurchasePolicyViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "destroy": ("purchasing", "delete"),
     }
 
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
+
     def perform_create(self, serializer):
+        fill_branch(serializer, self)
         serializer.save(company=self.get_company())
 
 
-class SupplierAdvanceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class SupplierAdvanceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     """دفعات مقدمة للموردين: إنشاء (1190) + عكس؛ الاستهلاك تلقائي عند الفاتورة."""
 
     queryset = (
@@ -528,13 +535,23 @@ class SupplierAdvanceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "list": ("purchasing", "view"),
         "retrieve": ("purchasing", "view"),
         "create": ("purchasing", "post"),
-        "reverse": ("purchasing", "post"),
+        "reverse": ("purchasing", "reverse"),
     }
 
     def get_queryset(self):
-        return filter_by_date_range(super().get_queryset(), self.request, "advance_date")
+        # عزل الفرع: القائمة والفتح والعكس (get_object) على فرع
+        # المستخدم وحده، إلا مدير الشركة/صلاحية branch:all.
+        qs = self.apply_branch_filter(super().get_queryset())
+        return filter_by_date_range(qs, self.request, "advance_date")
 
     def perform_create(self, serializer):
+        # الإنشاء: الفرع المختار يجب أن يكون فرع المستخدم نفسه،
+        # إلا من يرى كل الفروع — فلا تُنشأ دفعة لفرع آخر.
+        branch = serializer.validated_data.get("branch")
+        user = self.request.user
+        if branch is not None and branch.pk != getattr(user, "branch_id", None):
+            if not can_view_all_branches(user, self.get_company()):
+                raise PermissionDenied("ليس لديك صلاحية إنشاء دفعة مقدمة لفرع آخر.")
         advance = serializer.save(company=self.get_company())
         log_action(
             user=self.request.user,

@@ -13,7 +13,7 @@ from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.permissions import CompanyScopedMixin
+from core.permissions import BranchScopedMixin, CompanyScopedMixin
 
 from .models import (
     Appointment,
@@ -414,7 +414,7 @@ class VisitInvoiceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(InsuranceClaimSerializer(claim).data, status=status.HTTP_201_CREATED)
 
 
-class VisitPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class VisitPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = VisitPayment.objects.select_related("invoice", "branch", "treasury_account").all()
     serializer_class = VisitPaymentSerializer
     permission_map = {
@@ -427,6 +427,9 @@ class VisitPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "reverse": ("medical", "reverse"),
     }
     http_method_names = ["get", "post", "delete", "head", "options"]
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
 
     def create(self, request, *args, **kwargs):
         # التحصيل يتم من الفاتورة نفسها (POST /visit-invoices/{id}/collect/).
@@ -441,6 +444,7 @@ class VisitPaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
+        self.get_object()  # عزل الفرع: تحصيل فرع آخر = 404 قبل العكس
         payment = reverse_visit_payment(pk, actor=request.user)
         return Response(self.get_serializer(payment).data)
 

@@ -946,6 +946,7 @@ class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
             "effective_month",
             "effective_date",
             "status",
+            "created_by",
             "approved_by",
             "approved_at",
             "applied_by",
@@ -953,7 +954,16 @@ class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
             "lines",
             "created_at",
         ]
-        read_only_fields = ["company", "status", "approved_by", "approved_at", "applied_by", "applied_at", "created_at"]
+        read_only_fields = [
+            "company",
+            "status",
+            "created_by",
+            "approved_by",
+            "approved_at",
+            "applied_by",
+            "applied_at",
+            "created_at",
+        ]
 
     def validate(self, attrs):
         company = self.context.get("company") or getattr(self.instance, "company", None)
@@ -1058,13 +1068,14 @@ class BonusRunSerializer(ValidatedModelSerializer):
             "value",
             "status",
             "payroll_cycle",
+            "created_by",
             "approved_by",
             "approved_at",
             "total_amount",
             "lines",
             "created_at",
         ]
-        read_only_fields = ["company", "status", "payroll_cycle", "approved_by", "approved_at", "created_at"]
+        read_only_fields = ["company", "status", "payroll_cycle", "created_by", "approved_by", "approved_at", "created_at"]
 
     def get_total_amount(self, obj):
         return str(sum((line.amount for line in obj.lines.all()), Decimal("0")))

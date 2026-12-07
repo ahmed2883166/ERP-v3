@@ -190,9 +190,20 @@ class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
         company = self.get_company()
         data = request.data
         accounts = {}
+        active_branch = self.get_active_branch()
         for field in ("from_account", "to_account"):
             try:
-                accounts[field] = TreasuryAccount.objects.get(pk=data.get(field), company=company)
+                account = TreasuryAccount.objects.get(pk=data.get(field), company=company)
+                if (
+                    active_branch is not None
+                    and account.branch_id is not None
+                    and account.branch_id != active_branch.pk
+                ):
+                    return Response(
+                        {"detail": "حساب الخزينة تابع لفرع آخر خارج نطاقك."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                accounts[field] = account
             except (TreasuryAccount.DoesNotExist, ValueError, TypeError):
                 return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         try:

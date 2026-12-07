@@ -146,8 +146,11 @@ class ReportTests(TestCase):
         )
         result = ar_aging(self.company, self.today)
         self.assertEqual(Decimal(result["total"]), Decimal("250.00"))
-        self.assertEqual(Decimal(result["buckets"]["current"]), Decimal("250.00"))
+        # بلا شرط سداد: المتبقي قبل 5 أيام متأخر 1–30 لا جارٍ.
+        self.assertEqual(Decimal(result["buckets"]["1_30"]), Decimal("250.00"))
+        self.assertEqual(Decimal(result["buckets"]["current"]), Decimal("0.00"))
         self.assertEqual(Decimal(result["buckets"]["31_60"]), Decimal("0.00"))
+        self.assertEqual(Decimal(result["overdue"]), Decimal("250.00"))
         self.assertEqual(len(result["customers"]), 1)
 
     def test_ar_aging_opening_balance_consumed_by_receipt(self):
@@ -170,7 +173,10 @@ class ReportTests(TestCase):
         result = ar_aging(self.company, self.today)
         self.assertEqual(Decimal(result["total"]), Decimal("3000.00"))
         self.assertEqual(Decimal(result["buckets"]["over_90"]), Decimal("3000.00"))
+        # الافتتاحي المتبقي متأخر بالتعريف.
+        self.assertEqual(Decimal(result["overdue"]), Decimal("3000.00"))
         row = [c for c in result["customers"] if c["customer_id"] == cust.pk][0]
+        self.assertEqual(Decimal(row["overdue"]), Decimal("3000.00"))
         self.assertEqual(Decimal(row["total"]), Decimal("3000.00"))
         gl_1100 = sum(
             (row.debit - row.credit for row in effective_journal_lines(self.company).filter(account__code="1100")),

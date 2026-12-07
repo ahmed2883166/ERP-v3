@@ -212,6 +212,11 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
     - مخزنان في فرعين مختلفين: كتحويل الفرع القائم — مع نقل
       التشغيلة/السيريال إلى فرع الوجهة.
     """
+    # قفل صف التحويل قبل فحص الحالة: طلب ثانٍ متزامن يرى الحالة
+    # بعد الأول فيُرفض بدل نقل الكمية مرتين.
+    locked = WarehouseTransfer.objects.select_for_update().get(pk=transfer.pk)
+    transfer.__dict__.update(locked.__dict__)
+    transfer._state.fields_cache.clear()
     if transfer.status != WarehouseTransfer.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل تحويل ليس مسودة.")
     if transfer.from_warehouse_id == transfer.to_warehouse_id:

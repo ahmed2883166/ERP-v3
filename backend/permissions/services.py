@@ -49,7 +49,7 @@ PER_MODULE_ACTIONS = {
     "petty_cash": ["view", "create", "edit", "delete", "post", "reverse"],
     "cash_commitments": ["view", "create", "edit", "delete", "post", "reverse"],
     "procurement": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
-    "warehouses": ["view", "create", "edit", "delete"],
+    "warehouses": ["view", "create", "edit", "delete", "post"],
     "approvals": ["view", "create", "edit", "delete", "approve"],
 }
 DEFAULT_ACTIONS = ["view", "create", "edit", "delete"]
@@ -170,6 +170,7 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("warehouses", "create"),
         ("warehouses", "edit"),
         ("warehouses", "delete"),
+        ("warehouses", "post"),
         ("approvals", "view"),
         ("approvals", "create"),
         ("approvals", "edit"),

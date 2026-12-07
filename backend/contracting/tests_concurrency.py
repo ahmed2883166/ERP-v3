@@ -5,6 +5,8 @@ import threading
 from decimal import Decimal
 
 from django.db import connection
+
+from core.models import User
 from django.test import TransactionTestCase
 
 from accounting.services import get_account
@@ -39,6 +41,7 @@ class ContractingConcurrencyTests(TransactionTestCase):
 
     def setUp(self):
         self.company, self.branch, self.user, self.roles = make_company()
+        self.approver = User.objects.create_user(username="approver", password="x", company=self.company, branch=self.branch)
         self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
         self.cash = TreasuryAccount.objects.create(
             company=self.company,
@@ -85,7 +88,7 @@ class ContractingConcurrencyTests(TransactionTestCase):
 
     def test_concurrent_collections_reject_excess(self):
         billing = self._billing("PB-1", "10")  # صافي 10000
-        approve_billing(billing.pk, actor=self.user)
+        approve_billing(billing.pk, actor=self.approver)
 
         def collect():
             return collect_billing(
@@ -112,7 +115,7 @@ class ContractingConcurrencyTests(TransactionTestCase):
         def approve():
             with lock:
                 billing_id = next(ids)
-            return approve_billing(billing_id, actor=self.user).pk
+            return approve_billing(billing_id, actor=self.approver).pk
 
         results = run_concurrent(approve)
         self.assertEqual(sorted(kind for kind, _ in results), ["err", "ok"], results)
@@ -137,13 +140,13 @@ class ContractingConcurrencyTests(TransactionTestCase):
     def test_duplicate_boq_lines_aggregated_rejected(self):
         billing = self._billing_lines("PB-DUP", ["60", "60"])
         with self.assertRaisesMessage(ValueError, "تتجاوز كمية المقايسة"):
-            approve_billing(billing.pk, actor=self.user)
+            approve_billing(billing.pk, actor=self.approver)
         billing.refresh_from_db()
         self.assertNotEqual(billing.status, ProgressBilling.Status.APPROVED)
 
     def test_duplicate_boq_lines_within_quantity_accepted(self):
         billing = self._billing_lines("PB-OK", ["40", "60"])
-        approve_billing(billing.pk, actor=self.user)
+        approve_billing(billing.pk, actor=self.approver)
         billing.refresh_from_db()
         self.assertEqual(billing.status, ProgressBilling.Status.APPROVED)
         self.assertEqual(billing.amount, Decimal("100000.00"))
@@ -152,7 +155,7 @@ class ContractingConcurrencyTests(TransactionTestCase):
         approve_billing(self._billing("PB-PRIOR", "50").pk, actor=self.user)
         billing = self._billing_lines("PB-DUP2", ["30", "30"])
         with self.assertRaisesMessage(ValueError, "تتجاوز كمية المقايسة"):
-            approve_billing(billing.pk, actor=self.user)
+            approve_billing(billing.pk, actor=self.approver)
 
 
 class SubcontractorConcurrencyTests(TransactionTestCase):
@@ -167,6 +170,7 @@ class SubcontractorConcurrencyTests(TransactionTestCase):
 
     def setUp(self):
         self.company, self.branch, self.user, self.roles = make_company()
+        self.approver = User.objects.create_user(username="approver", password="x", company=self.company, branch=self.branch)
         from partners.services import create_supplier_with_opening
 
         self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
@@ -251,7 +255,7 @@ class SubcontractorConcurrencyTests(TransactionTestCase):
             with lock:
                 cert_id = next(ids)
             barrier.wait(timeout=30)
-            return approve_subcontractor_certificate(cert_id, actor=self.user).pk
+            return approve_subcontractor_certificate(cert_id, actor=self.approver).pk
 
         results = run_concurrent(approve)
         self.assertEqual(sorted(kind for kind, _ in results), ["err", "ok"], results)
@@ -265,7 +269,7 @@ class SubcontractorConcurrencyTests(TransactionTestCase):
         from contracting.services import approve_subcontractor_certificate, certificate_paid_total
 
         cert = self._certificate("50000")
-        approve_subcontractor_certificate(cert.pk, actor=self.user)
+        approve_subcontractor_certificate(cert.pk, actor=self.approver)
         cert = self.SubcontractorCertificate.objects.get(pk=cert.pk)
 
         def pay():

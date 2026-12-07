@@ -37,7 +37,7 @@ from django.utils import timezone
 
 from accounting.services import get_or_create_account, post_journal, reverse_journal
 from audit.services import log_action
-from core.services import next_number
+from core.services import assert_not_self_approval, next_number
 from retail.models import Product, SalesInvoice
 from retail.serializers import SalesInvoiceSerializer
 from treasury.models import TreasuryAccount
@@ -475,6 +475,7 @@ def approve_claim(claim_id, *, actor=None):
     )
     if claim.status != OwnerClaim.Status.DRAFT:
         raise ValueError("المطالبة ليست مسودة.")
+    assert_not_self_approval(claim.company_id, claim.created_by_id, actor)
     if claim.amount <= 0 or not claim.reason.strip():
         raise ValueError("المطالبة تحتاج مبلغًا موجبًا وسببًا موثقًا.")
     if claim.deduction_source == OwnerClaim.Source.INSURANCE:

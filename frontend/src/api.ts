@@ -280,6 +280,7 @@ export interface Company {
   address?: string;
   currency_code?: string;
   country?: string;
+  prevent_self_approval?: boolean;
 }
 
 export interface Activity {
@@ -1279,6 +1280,7 @@ export interface BalanceSheet {
 
 export interface ArAgingBuckets {
   current: number;
+  "1_30": number;
   "31_60": number;
   "61_90": number;
   over_90: number;

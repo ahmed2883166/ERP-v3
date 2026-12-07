@@ -363,6 +363,15 @@ class UserViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         branch = company.branches.filter(pk=branch_id).first()
         if branch is None:
             return Response({"detail": "الفرع غير موجود في شركتك."}, status=status.HTTP_400_BAD_REQUEST)
+        if (
+            request.user.branch_id is not None
+            and request.user.branch_id != branch.pk
+            and not can_view_all_branches(request.user, company)
+        ):
+            return Response(
+                {"detail": "لا يمكنك تغيير فرعك النشط — يغيّره مدير الشركة."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         request.user.branch = branch
         request.user.save(update_fields=["branch"])
         return Response({"branch": branch.pk, "branch_name": branch.name})

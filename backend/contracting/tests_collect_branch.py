@@ -9,7 +9,7 @@ from accounting.services import get_account
 from contracting.models import BOQItem, BillingLine, Contract, ProgressBilling, Project
 from contracting.services import approve_billing, collect_billing
 from contracting.tests import make_company
-from core.models import Branch
+from core.models import Branch, User
 from core.services import create_company_with_setup
 from partners.services import create_customer_with_opening
 from treasury.models import TreasuryAccount
@@ -18,6 +18,7 @@ from treasury.models import TreasuryAccount
 class CollectBillingBranchTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user, _ = make_company()
+        self.approver = User.objects.create_user(username="approver", password="x", company=self.company, branch=self.branch)
         self.branch_b = Branch.objects.create(company=self.company, name="فرع ب", is_main=False)
         self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
         self.cash = TreasuryAccount.objects.create(
@@ -60,7 +61,7 @@ class CollectBillingBranchTests(TestCase):
         BillingLine.objects.create(
             billing=billing, boq_item=boq, executed_quantity=Decimal("40"), unit_price=Decimal("1000")
         )
-        self.billing = approve_billing(billing.pk, actor=self.user)  # إجمالي 40,000، صافي 36,000
+        self.billing = approve_billing(billing.pk, actor=self.approver)  # إجمالي 40,000، صافي 36,000
 
     def _collect(self, branch, treasury=None):
         return collect_billing(

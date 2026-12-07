@@ -14,7 +14,7 @@ from accounting.services import (
     treasury_journal_is_effective,
 )
 from audit.services import log_action
-from core.services import next_number
+from core.services import assert_not_self_approval, next_number
 from partners.models import Supplier
 from retail.costing import (
     _resolve_warehouse,
@@ -175,6 +175,7 @@ def refresh_order_receipt_status(order: PurchaseOrder) -> None:
 def approve_purchase_order(order: PurchaseOrder, user=None) -> PurchaseOrder:
     if order.status != PurchaseOrder.Status.DRAFT:
         raise ValueError("لا يمكن اعتماد أمر شراء ليس في حالة مسودة.")
+    assert_not_self_approval(order.company_id, order.created_by_id, user)
     if not order.lines.exists():
         raise ValueError("أمر الشراء بلا بنود.")
     order.status = PurchaseOrder.Status.APPROVED

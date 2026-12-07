@@ -41,9 +41,20 @@ def make_company():
     return company, branch, user
 
 
+def make_approver(company, branch):
+    """معتمِد ثانٍ غير المنشئ (فصل الأدوار مفعّل افتراضيًا)."""
+    roles = seed_default_roles(company)
+    approver = User.objects.create_user(
+        username="approver2", password="x", role=User.Role.ACCOUNTANT, company=company, branch=branch
+    )
+    assign_role(approver, roles["accountant"], company, branch)
+    return approver
+
+
 class PurchasingFlowTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
+        self.approver = make_approver(self.company, self.branch)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.supplier = create_supplier_with_opening(company=self.company, name="مورّد اختبار", opening_balance=0)
@@ -96,7 +107,9 @@ class PurchasingFlowTests(TestCase):
     def test_order_approve_flow(self):
         order = self._create_order()
         self.assertEqual(order["status"], "DRAFT")
+        self.client.force_authenticate(user=self.approver)
         resp = self.client.post(f"/api/purchasing/orders/{order['id']}/approve/")
+        self.client.force_authenticate(user=self.user)
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "APPROVED")
 
@@ -113,7 +126,9 @@ class PurchasingFlowTests(TestCase):
 
     def test_partial_receipt_updates_order_status(self):
         order = self._create_order(qty="10")
+        self.client.force_authenticate(user=self.approver)
         self.client.post(f"/api/purchasing/orders/{order['id']}/approve/")
+        self.client.force_authenticate(user=self.user)
         po_line = PurchaseOrder.objects.get(pk=order["id"]).lines.first()
         invoice = self._create_invoice(qty="4", order_id=order["id"], po_line_id=po_line.pk)
         resp = self.client.post(f"/api/purchasing/invoices/{invoice['id']}/post/")
@@ -130,7 +145,9 @@ class PurchasingFlowTests(TestCase):
 
     def test_receipt_more_than_order_refused(self):
         order = self._create_order(qty="5")
+        self.client.force_authenticate(user=self.approver)
         self.client.post(f"/api/purchasing/orders/{order['id']}/approve/")
+        self.client.force_authenticate(user=self.user)
         po_line = PurchaseOrder.objects.get(pk=order["id"]).lines.first()
         invoice = self._create_invoice(qty="6", order_id=order["id"], po_line_id=po_line.pk)
         resp = self.client.post(f"/api/purchasing/invoices/{invoice['id']}/post/")

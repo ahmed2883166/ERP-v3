@@ -105,7 +105,9 @@ class TransportFullScenarioTests(LogisticsBase):
         )
         self.assertEqual(resp.status_code, 201, resp.content)
         claim = resp.data
+        self.client.force_authenticate(user=self.accountant)
         resp = self.client.post(f"/api/logistics/claims/{claim['id']}/approve/", {}, format="json")
+        self.client.force_authenticate(user=self.admin)
         self.assertEqual(resp.status_code, 200, resp.content)
 
         # فاتورة واحدة للشركة الشاحنة: 2100 + 2000 = 4100،

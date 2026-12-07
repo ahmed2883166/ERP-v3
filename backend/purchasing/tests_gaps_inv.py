@@ -15,7 +15,7 @@ from purchasing.models import (
     PurchaseOrder,
 )
 from purchasing.services import post_goods_receipt, post_purchase_invoice, reverse_goods_receipt
-from purchasing.tests import make_company
+from purchasing.tests import make_approver, make_company
 from retail.models import Product, Stock
 
 
@@ -29,6 +29,7 @@ def _journal_amounts(entry):
 class GoodsReceiptTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
+        self.approver = make_approver(self.company, self.branch)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.supplier = create_supplier_with_opening(company=self.company, name="مورّد اختبار", opening_balance=0)
@@ -55,7 +56,9 @@ class GoodsReceiptTests(TestCase):
         )
         self.assertEqual(resp.status_code, 201, resp.content)
         order_id = resp.data["id"]
+        self.client.force_authenticate(user=self.approver)
         resp = self.client.post(f"/api/purchasing/orders/{order_id}/approve/", {}, format="json")
+        self.client.force_authenticate(user=self.user)
         self.assertEqual(resp.status_code, 200, resp.content)
         return PurchaseOrder.objects.get(pk=order_id)
 
@@ -267,6 +270,7 @@ class GoodsReceiptTests(TestCase):
 class BranchPurchasePolicyTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
+        self.approver = make_approver(self.company, self.branch)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.supplier = create_supplier_with_opening(company=self.company, name="مورّد مسموح", opening_balance=0)

@@ -5,6 +5,8 @@ import threading
 from decimal import Decimal
 
 from django.db import connection
+
+from core.models import User
 from django.test import TestCase, TransactionTestCase
 from rest_framework.test import APIClient
 
@@ -32,6 +34,7 @@ def _product(company, sku):
 class StorageLocationCompanyTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
+        self.approver = User.objects.create_user(username="approver", password="x", company=self.company, branch=self.branch)
         self.wh = Warehouse.objects.create(
             company=self.company, branch=self.branch, code="A", name="مخزن أ", is_default=True
         )
@@ -73,6 +76,7 @@ class StorageLocationCompanyTests(TestCase):
 class CountShortageAllocationTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
+        self.approver = User.objects.create_user(username="approver", password="x", company=self.company, branch=self.branch)
         self.default_wh = Warehouse.objects.create(
             company=self.company, branch=self.branch, code="MAIN", name="الرئيسي", is_default=True
         )
@@ -113,7 +117,7 @@ class CountShortageAllocationTests(TestCase):
         self.assertEqual(line.system_quantity, Decimal("10"))
         save_counted_quantities(session, counts=[{"line_id": line.pk, "counted_quantity": "7"}])
         submit_count_session(session)
-        approve_count_session(session, created_by=self.user)
+        approve_count_session(session, created_by=self.approver)
         session.refresh_from_db()
         self.assertEqual(session.status, StockCountSession.Status.APPROVED)
         # السياسة: الافتراضي أولًا (2) ثم الأكبر رصيدًا (1 من الآخر).

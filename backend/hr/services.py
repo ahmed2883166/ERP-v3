@@ -30,6 +30,7 @@ from accounting.services import (
     reverse_journal,
 )
 from audit.services import log_action
+from core.services import assert_not_self_approval
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
@@ -798,8 +799,13 @@ def approve_cycle(cycle_id, actor=None):
     cycle = PayrollCycle.objects.select_for_update().get(pk=cycle_id)
     if cycle.status not in (PayrollCycle.Status.CALCULATED, PayrollCycle.Status.REVIEW):
         raise ValidationError("لا يمكن اعتماد دورة لم تُحتسب بعد.")
-    if actor is not None and cycle.created_by_id and cycle.created_by_id == actor.pk:
-        raise ValidationError("لا يمكن لمن أنشأ دورة المرتبات اعتمادها بنفسه؛ يعتمدها مستخدم آخر.")
+    assert_not_self_approval(
+        cycle.company_id,
+        cycle.created_by_id,
+        actor,
+        "لا يمكن لمن أنشأ دورة المرتبات اعتمادها بنفسه؛ يعتمدها مستخدم آخر.",
+        exc=ValidationError,
+    )
     if not cycle.results.exists():
         raise ValidationError("لا توجد نتائج احتساب لاعتمادها.")
     cycle.status = PayrollCycle.Status.APPROVED
@@ -2033,6 +2039,7 @@ def approve_salary_increase(decision_id, actor=None):
     decision = SalaryIncreaseDecision.objects.select_for_update().get(pk=decision_id)
     if decision.status != SalaryIncreaseDecision.Status.DRAFT:
         raise ValidationError("قرار الزيادة ليس مسودة؛ لا يمكن اعتماده الآن.")
+    assert_not_self_approval(decision.company_id, decision.created_by_id, actor, exc=ValidationError)
     decision.status = SalaryIncreaseDecision.Status.APPROVED
     decision.approved_by = actor
     decision.approved_at = timezone.now()
@@ -2433,6 +2440,7 @@ def approve_bonus_run(run_id, actor=None):
     )
     if run.status != BonusRun.Status.DRAFT:
         raise ValidationError("دورة المكافآت ليست مسودة؛ لا يمكن اعتمادها الآن.")
+    assert_not_self_approval(run.company_id, run.created_by_id, actor, exc=ValidationError)
     if not run.lines.exists():
         if run.value <= 0:
             raise ValidationError("أدخل سطور المكافآت يدويًا أو قيمة موجبة لتوليدها من النطاق.")

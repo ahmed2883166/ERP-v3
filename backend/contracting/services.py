@@ -12,7 +12,7 @@ from django.db.models import Sum
 from django.utils import timezone
 
 from accounting.services import get_or_create_account, post_journal, reverse_journal
-from core.services import next_number
+from core.services import assert_not_self_approval, next_number
 from retail.costing import consume_stock_detail, restore_stock, restore_stock_layers
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
@@ -146,6 +146,7 @@ def approve_subcontractor_certificate(certificate_id, actor=None) -> Subcontract
     )
     if certificate.status != SubcontractorCertificate.Status.DRAFT:
         raise ValueError("الشهادة ليست مسودة.")
+    assert_not_self_approval(certificate.company_id, certificate.created_by_id, actor)
     if certificate.amount > subcontractor_outstanding(certificate.company, certificate.contract):
         raise ValueError(
             f"قيمة الشهادة ({certificate.amount}) تتجاوز المستحق للعقد "
@@ -406,6 +407,7 @@ def approve_billing(billing_id, actor=None) -> ProgressBilling:
         ProgressBilling.Status.SUBMITTED,
     ):
         raise ValueError("لا يمكن اعتماد مستخلص في هذه الحالة.")
+    assert_not_self_approval(billing.company_id, billing.created_by_id, actor)
     lines = list(billing.lines.select_related("boq_item"))
     if not lines:
         raise ValueError("المستخلص بلا سطور — أضف كميات منفَّذة أولًا.")

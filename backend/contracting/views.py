@@ -11,7 +11,7 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.response import Response
 
-from core.permissions import CompanyScopedMixin
+from core.permissions import BranchScopedMixin, CompanyScopedMixin
 
 from .models import (
     BillingCollection,
@@ -91,13 +91,16 @@ def _service_error(func):
     return wrapper
 
 
-class ProjectViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class ProjectViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Project.objects.select_related("client", "company")
     serializer_class = ProjectSerializer
     permission_map = {
         **C_EDIT,
         "cost_report": C_READ,
     }
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
 
     @action(detail=True, methods=["get"])
     def cost_report(self, request, pk=None):
@@ -134,7 +137,7 @@ class SubcontractorContractViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         number = serializer.validated_data.get("number") or _next_number(
             self.get_company(), "subcontractor_contract_counter", "SC"
         )
-        serializer.save(company=self.get_company(), number=number)
+        serializer.save(company=self.get_company(), number=number, created_by=self.request.user)
 
     def perform_destroy(self, instance):
         if instance.status != SubcontractorContract.Status.DRAFT:
@@ -450,7 +453,7 @@ class RetentionReleaseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(self.get_serializer(release).data)
 
 
-class MaterialIssueViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class MaterialIssueViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = MaterialIssue.objects.select_related("project", "branch", "product", "company", "journal_entry").all()
     serializer_class = MaterialIssueSerializer
     permission_map = {
@@ -463,6 +466,9 @@ class MaterialIssueViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "post": ("contracting", "post"),
         "reverse": ("contracting", "reverse"),
     }
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
 
     def perform_create(self, serializer):
         number = serializer.validated_data.get("number") or _next_number(

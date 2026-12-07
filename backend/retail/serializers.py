@@ -199,8 +199,12 @@ class StockMovementSerializer(serializers.ModelSerializer):
 class SalesInvoiceLineSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
     tax_code_name = serializers.CharField(source="tax_code.name", read_only=True)
+    quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.0001"))
+    unit_price = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0"))
     # alias للواجهة: تقبل "price" كبديل لـ unit_price
-    price = serializers.DecimalField(max_digits=14, decimal_places=2, write_only=True, required=False)
+    price = serializers.DecimalField(
+        max_digits=14, decimal_places=2, min_value=Decimal("0"), write_only=True, required=False
+    )
     # أرقام السيريال المباعة في البند (لمنتج متتبع بالسيريال) — تُقرأ
     # من سطور InvoiceLineSerial، وتُكتب عند إنشاء الفاتورة.
     serial_numbers = serializers.ListField(
@@ -1005,6 +1009,8 @@ class CustomerReceiptSerializer(serializers.ModelSerializer):
             "allocations_input",
         ]
         read_only_fields = ["company", "number", "treasury_transaction", "created_at"]
+        # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
+        extra_kwargs = {"branch": {"required": False}}
 
     def create(self, validated_data):
         from .services import create_customer_receipt
@@ -1342,6 +1348,8 @@ class DeliveryNoteSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = ["company", "number", "status", "journal_entry", "created_at"]
+        # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
+        extra_kwargs = {"branch": {"required": False}}
 
     def create(self, validated_data):
         from .services import _next_number
@@ -1595,6 +1603,8 @@ class CustomerAdvanceSerializer(serializers.ModelSerializer):
             "created_at",
             "recognitions",
         ]
+        # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
+        extra_kwargs = {"branch": {"required": False}}
 
     def create(self, validated_data):
         from .services import create_customer_advance

@@ -7,7 +7,7 @@ from rest_framework.response import Response
 
 from audit.services import log_action
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.permissions import CompanyScopedMixin
+from core.permissions import BranchScopedMixin, CompanyScopedMixin, fill_branch
 
 from .models import (
     CustomerRefund,
@@ -40,7 +40,7 @@ from .services import (
 )
 
 
-class _ProcurementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class _ProcurementViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """أساس مشترك: حذف مسودة فقط + ترجمة ValueError إلى 400."""
 
     def perform_destroy(self, instance):
@@ -81,9 +81,10 @@ class PurchaseRequisitionViewSet(_ProcurementViewSet):
         qs = super().get_queryset()
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "requisition_date")
-        return qs
+        return self.apply_branch_filter(qs)
 
     def perform_create(self, serializer):
+        fill_branch(serializer, self)
         company = self.get_company()
         req = serializer.save(company=company)
         log_action(
@@ -161,9 +162,10 @@ class LandedCostViewSet(_ProcurementViewSet):
         qs = super().get_queryset()
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "document_date")
-        return qs
+        return self.apply_branch_filter(qs)
 
     def perform_create(self, serializer):
+        fill_branch(serializer, self)
         company = self.get_company()
         doc = serializer.save(company=company)
         log_action(
@@ -207,9 +209,10 @@ class CustomerRefundViewSet(_ProcurementViewSet):
         qs = super().get_queryset()
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "refund_date")
-        return qs
+        return self.apply_branch_filter(qs)
 
     def perform_create(self, serializer):
+        fill_branch(serializer, self)
         company = self.get_company()
         ref = serializer.save(company=company)
         log_action(
@@ -253,9 +256,10 @@ class SupplierRefundViewSet(_ProcurementViewSet):
         qs = super().get_queryset()
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "refund_date")
-        return qs
+        return self.apply_branch_filter(qs)
 
     def perform_create(self, serializer):
+        fill_branch(serializer, self)
         company = self.get_company()
         ref = serializer.save(company=company)
         log_action(
@@ -302,9 +306,10 @@ class PurchaseServiceAcceptanceViewSet(_ProcurementViewSet):
         qs = super().get_queryset()
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "acceptance_date")
-        return qs
+        return self.apply_branch_filter(qs)
 
     def perform_create(self, serializer):
+        fill_branch(serializer, self)
         company = self.get_company()
         acc = serializer.save(company=company)
         log_action(

@@ -5,7 +5,7 @@ from datetime import date
 
 from django.db import transaction
 
-from .models import Branch, Currency, FiscalYear, Period, Sequence
+from .models import Branch, Company, Currency, FiscalYear, Period, Sequence
 
 
 def get_or_create_currency(code: str) -> Currency:
@@ -24,6 +24,20 @@ def get_or_create_currency(code: str) -> Currency:
         defaults={"name_ar": name_ar, "name_en": name_en, "symbol": symbol},
     )
     return currency
+
+
+def assert_not_self_approval(company_id, created_by_id, approver, message=None, exc=ValueError):
+    """حارس فصل الأدوار حسب إعداد الشركة (prevent_self_approval، افتراضيًا مفعّل).
+
+    يُقرأ الإعداد من قاعدة البيانات لحظة الاعتماد حتى يسري تغييره فورًا.
+    بلا منشئ مسجل أو بلا معتمِد لا حارس (مسارات النظام/الترحيل الداخلي).
+    """
+    approver_id = getattr(approver, "pk", None)
+    if not company_id or not created_by_id or not approver_id or created_by_id != approver_id:
+        return
+    enabled = Company.objects.filter(pk=company_id).values_list("prevent_self_approval", flat=True).first()
+    if enabled:
+        raise exc(message or "لا يجوز أن يعتمد منشئ المستند مستنده بنفسه؛ يعتمده مستخدم آخر.")
 
 
 ARABIC_MONTHS = [

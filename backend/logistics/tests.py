@@ -158,7 +158,9 @@ class LogisticsBase(TestCase):
         resp = self.client.post(f"/api/retail/invoices/{invoice_id}/submit/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.client.force_authenticate(user=self.accountant)
+        self.client.force_authenticate(user=self.accountant)
         resp = self.client.post(f"/api/retail/invoices/{invoice_id}/approve/", {}, format="json")
+        self.client.force_authenticate(user=self.admin)
         self.assertEqual(resp.status_code, 200, resp.content)
         self.client.force_authenticate(user=self.admin)
         resp = self.client.post(f"/api/retail/invoices/{invoice_id}/post/", {}, format="json")
@@ -333,7 +335,9 @@ class InvoiceAndSettlementTests(LogisticsBase):
         )
         self.assertEqual(resp.status_code, 201, resp.content)
         claim = resp.data
+        self.client.force_authenticate(user=self.accountant)
         resp = self.client.post(f"/api/logistics/claims/{claim['id']}/approve/", {}, format="json")
+        self.client.force_authenticate(user=self.admin)
         self.assertEqual(resp.status_code, 200, resp.content)
 
         resp = self.client.post(
@@ -426,7 +430,9 @@ class InvoiceAndSettlementTests(LogisticsBase):
             format="json",
         )
         claim = resp.data
+        self.client.force_authenticate(user=self.accountant)
         resp = self.client.post(f"/api/logistics/claims/{claim['id']}/approve/", {}, format="json")
+        self.client.force_authenticate(user=self.admin)
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "SETTLED")
         self.assertEqual(self.gl("2320"), Decimal("-750.00"))

@@ -1,4 +1,5 @@
-import { apiGet, companyIdOf, type Branch, type Company } from "../api";
+import { useState } from "react";
+import { apiGet, apiPatch, companyIdOf, type Branch, type Company } from "../api";
 import { useAuth } from "../auth";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
 
@@ -11,6 +12,22 @@ export default function CompaniesPage() {
     () => apiGet<Branch[]>(`/core/branches/?company=${companyId}`),
     [companyId],
   );
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const current = (companies.data ?? []).find((c) => c.id === companyId);
+  const toggleSelfApproval = async (prevent: boolean) => {
+    if (!current) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      await apiPatch(`/core/companies/${current.id}/`, { prevent_self_approval: prevent });
+      companies.setData((companies.data ?? []).map((c) => (c.id === current.id ? { ...c, prevent_self_approval: prevent } : c)));
+    } catch (e) {
+      setSaveError(e instanceof Error ? e.message : "تعذر حفظ الإعداد.");
+    } finally {
+      setSaving(false);
+    }
+  };
   const loading = companies.loading || branches.loading;
   const error = companies.error ?? branches.error;
 
@@ -49,6 +66,21 @@ export default function CompaniesPage() {
               </div>
             )}
           </Card>
+          {current ? (
+            <Card title="إعدادات الاعتماد">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={current.prevent_self_approval ?? true}
+                  disabled={saving}
+                  onChange={(e) => void toggleSelfApproval(e.target.checked)}
+                />{" "}
+                منع اعتماد المنشئ لمستنده (فصل الأدوار)
+              </label>
+              <p className="muted">عند الإيقاف يستطيع منشئ المستند اعتماده بنفسه.</p>
+              {saveError ? <ErrorBox message={saveError} /> : null}
+            </Card>
+          ) : null}
           <Card title={`الفروع (${(branches.data ?? []).length})`}>
             {(branches.data ?? []).length === 0 ? (
               <p className="muted">لا توجد فروع للشركة الحالية.</p>

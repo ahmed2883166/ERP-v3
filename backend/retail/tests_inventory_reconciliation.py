@@ -10,6 +10,8 @@ import datetime
 from decimal import Decimal
 
 from django.db.models import Sum
+
+from core.models import User
 from django.test import TestCase
 
 from accounting.models import JournalLine
@@ -40,6 +42,7 @@ def _gl(company, code):
 class InventoryCostReconciliationTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
+        self.approver = User.objects.create_user(username="approver", password="x", company=self.company, branch=self.branch)
         self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
         self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
         self.wh_a = Warehouse.objects.create(
@@ -122,7 +125,7 @@ class InventoryCostReconciliationTests(TestCase):
             counts=[{"line_id": line.pk, "counted_quantity": str(line.system_quantity - 1)}],
         )
         submit_count_session(session)
-        return approve_count_session(session, created_by=self.user)
+        return approve_count_session(session, created_by=self.approver)
 
     def _qty(self, product, warehouse):
         return Stock.objects.get(branch=self.branch, warehouse=warehouse, product=product).quantity

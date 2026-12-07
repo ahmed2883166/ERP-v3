@@ -143,12 +143,13 @@ class Fixes20bTests(TestCase):
 
     def test_aging_buckets_age_from_due_date(self):
         customer = Customer.objects.create(company=self.company, name="عميل")
-        # فاتورة قبل 100 يوم تستحق قبل 10 أيام: جارية لا 90+.
+        # فاتورة قبل 100 يوم تستحق قبل 10 أيام: 1–30 لا 90+.
         self._sales_invoice(customer, "SI-DUE", 400, invoice_days_ago=100, due_days_ago=10)
         # بلا استحقاق قبل 45 يومًا: 31–60 بتاريخ الفاتورة.
         self._sales_invoice(customer, "SI-NODUE", 600, invoice_days_ago=45)
         aging = ar_aging(self.company, self.today)
-        self.assertEqual(Decimal(aging["buckets"]["current"]), Decimal("400.00"))
+        self.assertEqual(Decimal(aging["buckets"]["1_30"]), Decimal("400.00"))
+        self.assertEqual(Decimal(aging["buckets"]["current"]), Decimal("0.00"))
         self.assertEqual(Decimal(aging["buckets"]["31_60"]), Decimal("600.00"))
         self.assertEqual(Decimal(aging["buckets"]["over_90"]), Decimal("0.00"))
 
@@ -156,7 +157,8 @@ class Fixes20bTests(TestCase):
         self._purchase_invoice(supplier, "PI-DUE", 400, invoice_days_ago=100, due_days_ago=10)
         self._purchase_invoice(supplier, "PI-NODUE", 600, invoice_days_ago=45)
         aging = ap_aging(self.company, self.today)
-        self.assertEqual(Decimal(aging["buckets"]["current"]), Decimal("400.00"))
+        self.assertEqual(Decimal(aging["buckets"]["1_30"]), Decimal("400.00"))
+        self.assertEqual(Decimal(aging["buckets"]["current"]), Decimal("0.00"))
         self.assertEqual(Decimal(aging["buckets"]["31_60"]), Decimal("600.00"))
         self.assertEqual(Decimal(aging["buckets"]["over_90"]), Decimal("0.00"))
 

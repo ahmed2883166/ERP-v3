@@ -34,7 +34,7 @@ class InsuranceReversalTests(AssetsTestBase):
             user=self.user,
         )
         return approve_insurance_claim(
-            claim, approved_amount=D("60000"), approval_date=datetime.date(2027, 2, 10), user=self.user
+            claim, approved_amount=D("60000"), approval_date=datetime.date(2027, 2, 10), user=self.approver
         )
 
     def _collect(self, claim, amount="25000", account=None):
@@ -103,7 +103,7 @@ class InsuranceReversalTests(AssetsTestBase):
             reverse_insurance_approval(claim, user=self.user)
         # إعادة اعتماد بمبلغ مصحح تعمل.
         claim = approve_insurance_claim(
-            claim, approved_amount=D("50000"), approval_date=datetime.date(2027, 2, 20), user=self.user
+            claim, approved_amount=D("50000"), approval_date=datetime.date(2027, 2, 20), user=self.approver
         )
         self.assertEqual(gl_balance(self.company, "4220"), D("-50000"))
 

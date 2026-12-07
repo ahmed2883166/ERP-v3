@@ -64,6 +64,8 @@ def gl_balance(company, code):
 class AssetsTestBase(TestCase):
     def setUp(self):
         self.company, self.branch, self.user, self.roles = make_company()
+        # معتمِد غير المنشئ (فصل الأدوار مفعّل افتراضيًا).
+        self.approver = make_user(self.company, self.branch, "approver", "accountant", self.roles)
         create_fiscal_year(self.company, 2026)
         create_fiscal_year(self.company, 2027)
         self.client = APIClient()

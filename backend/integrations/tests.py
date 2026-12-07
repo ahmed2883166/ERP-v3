@@ -76,7 +76,9 @@ class EInvoiceReadinessTests(TestCase):
         resp = self.client.post(f"/api/retail/invoices/{invoice_id}/submit/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.client.force_authenticate(user=self.approver)
+        self.client.force_authenticate(user=self.approver)
         resp = self.client.post(f"/api/retail/invoices/{invoice_id}/approve/", {}, format="json")
+        self.client.force_authenticate(user=self.user)
         self.assertEqual(resp.status_code, 200, resp.content)
         self.client.force_authenticate(user=self.user)
         resp = self.client.post(f"/api/retail/invoices/{invoice_id}/post/", {}, format="json")
@@ -128,7 +130,7 @@ class EInvoiceReadinessTests(TestCase):
 
 class ZakatTests(TestCase):
     def setUp(self):
-        self.company, self.branch, self.user, _ = make_company(country="SA", currency="SAR")
+        self.company, self.branch, self.user, self.approver = make_company(country="SA", currency="SAR")
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.cash = TreasuryAccount.objects.create(
@@ -158,7 +160,9 @@ class ZakatTests(TestCase):
         self.assertEqual(Decimal(resp.data["base"]), Decimal("850000.00"))
         self.assertEqual(Decimal(resp.data["amount"]), Decimal("21250.00"))
         zakat_id = resp.data["id"]
+        self.client.force_authenticate(user=self.approver)
         resp = self.client.post(f"/api/integrations/zakat-returns/{zakat_id}/approve/", {}, format="json")
+        self.client.force_authenticate(user=self.user)
         self.assertEqual(resp.data["status"], "approved", resp.content)
         self.assertIsNotNone(resp.data["journal_entry"])
         resp = self.client.post(

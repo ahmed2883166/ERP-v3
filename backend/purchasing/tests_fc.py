@@ -13,8 +13,8 @@ from currency.models import FxInvoiceRevaluation
 from partners.services import create_supplier_with_opening
 from retail.models import Product
 
-from .models import PurchaseInvoice, PurchaseInvoiceLine, PurchaseReturn, PurchaseReturnLine
-from .services import post_purchase_invoice, post_purchase_return
+from purchasing.models import PurchaseInvoice, PurchaseInvoiceLine, PurchaseReturn, PurchaseReturnLine
+from purchasing.services import post_purchase_invoice, post_purchase_return
 from currency.tests import make_company
 
 

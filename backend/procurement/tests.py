@@ -51,6 +51,11 @@ def make_company():
 class ProcurementBaseTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
+        roles = seed_default_roles(self.company)
+        self.approver = User.objects.create_user(
+            username="approver", password="x", role=User.Role.ACCOUNTANT, company=self.company, branch=self.branch
+        )
+        assign_role(self.approver, roles["accountant"], self.company, self.branch)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.supplier = create_supplier_with_opening(company=self.company, name="مورّد اختبار", opening_balance=0)
@@ -94,7 +99,9 @@ class ProcurementBaseTests(TestCase):
         return resp.data
 
     def _approve_order(self, order_id):
+        self.client.force_authenticate(user=self.approver)
         resp = self.client.post(f"/api/purchasing/orders/{order_id}/approve/")
+        self.client.force_authenticate(user=self.user)
         self.assertEqual(resp.status_code, 200, resp.content)
         return resp.data
 

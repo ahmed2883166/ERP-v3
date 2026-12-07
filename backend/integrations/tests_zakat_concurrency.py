@@ -19,7 +19,7 @@ class ZakatConcurrencyTests(TransactionTestCase):
     serialized_rollback = True
 
     def setUp(self):
-        self.company, self.branch, self.user, _ = make_company(country="SA", currency="SAR")
+        self.company, self.branch, self.user, self.approver = make_company(country="SA", currency="SAR")
         self.cash = TreasuryAccount.objects.create(
             company=self.company,
             name="البنك",
@@ -72,7 +72,7 @@ class ZakatConcurrencyTests(TransactionTestCase):
 
     def test_concurrent_approve_then_pay_single_journals(self):
         approve_results = self._run_concurrent(
-            lambda: approve_zakat(ZakatReturn.objects.get(pk=self.zakat.pk), user=self.user).pk
+            lambda: approve_zakat(ZakatReturn.objects.get(pk=self.zakat.pk), user=self.approver).pk
         )
         self.assertEqual(sorted(kind for kind, _ in approve_results), ["err", "ok"], approve_results)
         pay_results = self._run_concurrent(

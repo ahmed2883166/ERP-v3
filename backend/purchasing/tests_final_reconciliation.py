@@ -27,7 +27,7 @@ from purchasing.services import (
     post_purchase_return,
     supplier_outstanding,
 )
-from purchasing.tests import make_company
+from purchasing.tests import make_approver, make_company
 from retail.costing import stock_value
 from retail.models import Product, Stock
 from treasury.models import TreasuryAccount
@@ -36,6 +36,7 @@ from treasury.models import TreasuryAccount
 class PurchasingFinalReconciliationTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
+        self.approver = make_approver(self.company, self.branch)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.supplier = create_supplier_with_opening(company=self.company, name="مورّد مطابقة", opening_balance=0)
@@ -90,7 +91,9 @@ class PurchasingFinalReconciliationTests(TestCase):
         )
         self.assertEqual(resp.status_code, 201, resp.content)
         order_id = resp.data["id"]
+        self.client.force_authenticate(user=self.approver)
         resp = self.client.post(f"/api/purchasing/orders/{order_id}/approve/", {}, format="json")
+        self.client.force_authenticate(user=self.user)
         self.assertEqual(resp.status_code, 200, resp.content)
         order = PurchaseOrder.objects.get(pk=order_id)
         self._assert_reconciled(stock_qty="0", inventory="0", grni_credit="0", payable_credit="0")

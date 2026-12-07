@@ -138,7 +138,7 @@ def _service_error(func):
     return wrapper
 
 
-class DepartmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class DepartmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Department.objects.all()
     serializer_class = DepartmentSerializer
     permission_map = {
@@ -149,6 +149,9 @@ class DepartmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "partial_update": ("hr", "edit"),
         "destroy": ("hr", "delete"),
     }
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
 
 
 class JobGradeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
@@ -177,7 +180,7 @@ class JobPositionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     }
 
 
-class EmployeeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class EmployeeViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Employee.objects.select_related("branch", "department", "position", "currency").all()
     serializer_class = EmployeeSerializer
     permission_map = {
@@ -209,7 +212,7 @@ class EmployeeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         status_param = self.request.query_params.get("status")
         if status_param:
             qs = qs.filter(status=status_param)
-        return qs
+        return self.apply_branch_filter(qs)
 
     def perform_create(self, serializer):
         company = self.get_company()
@@ -947,7 +950,7 @@ class RecruitmentInterviewViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(self.get_serializer(interview).data)
 
 
-class RecruitmentOfferViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+class RecruitmentOfferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     queryset = RecruitmentOffer.objects.select_related("candidate", "branch").all()
     serializer_class = RecruitmentOfferSerializer
     company_field = "candidate__request__company"
@@ -957,7 +960,7 @@ class RecruitmentOfferViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet)
         qs = super().get_queryset()
         if self.request.query_params.get("candidate"):
             qs = qs.filter(candidate_id=self.request.query_params["candidate"])
-        return qs
+        return self.apply_branch_filter(qs)
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -985,6 +988,9 @@ class SalaryIncreaseDecisionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         context = super().get_serializer_context()
         context["company"] = self.get_company()
         return context
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company(), created_by=self.request.user)
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -1079,6 +1085,9 @@ class BonusRunViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         context = super().get_serializer_context()
         context["company"] = self.get_company()
         return context
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company(), created_by=self.request.user)
 
     @_service_error
     @action(detail=True, methods=["post"])

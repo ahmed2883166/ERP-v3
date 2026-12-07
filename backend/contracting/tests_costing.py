@@ -16,12 +16,13 @@ from retail.costing import receive_stock
 from retail.models import Product, Stock
 from treasury.models import TreasuryAccount
 
-from .tests import journal_lines, make_company
+from .tests import journal_lines, make_approver, make_company
 
 
 class MaterialIssueTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user, self.roles = make_company()
+        self.approver = make_approver(self.company, self.branch, self.roles)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
@@ -159,6 +160,7 @@ class MaterialIssueTests(TestCase):
 class ProjectPnLTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user, self.roles = make_company()
+        self.approver = make_approver(self.company, self.branch, self.roles)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
@@ -235,7 +237,9 @@ class ProjectPnLTests(TestCase):
             format="json",
         )
         self.assertEqual(billing.status_code, 201, billing.content)
+        self.client.force_authenticate(user=self.approver)
         approved = self.client.post(f"/api/contracting/billings/{billing.data['id']}/approve/", {}, format="json")
+        self.client.force_authenticate(user=self.user)
         self.assertEqual(approved.status_code, 200, approved.content)
         # مواد: 12 وحدة = 640.
         issue = self.client.post(
@@ -330,6 +334,7 @@ class AccrualSubcontractorTests(TestCase):
 
     def setUp(self):
         self.company, self.branch, self.user, self.roles = make_company()
+        self.approver = make_approver(self.company, self.branch, self.roles)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
@@ -403,7 +408,9 @@ class AccrualSubcontractorTests(TestCase):
             format="json",
         )
         self.assertEqual(billing.status_code, 201, billing.content)
+        self.client.force_authenticate(user=self.approver)
         approved = self.client.post(f"/api/contracting/billings/{billing.data['id']}/approve/", {}, format="json")
+        self.client.force_authenticate(user=self.user)
         self.assertEqual(approved.status_code, 200, approved.content)
         # مواد 3000 وحدة × 50 = 150,000.
         issue = self.client.post(
@@ -465,9 +472,11 @@ class AccrualSubcontractorTests(TestCase):
             format="json",
         )
         self.assertEqual(cert.status_code, 201, cert.content)
+        self.client.force_authenticate(user=self.approver)
         approved_cert = self.client.post(
             f"/api/contracting/subcontractor-certificates/{cert.data['id']}/approve/", {}, format="json"
         )
+        self.client.force_authenticate(user=self.user)
         self.assertEqual(approved_cert.status_code, 200, approved_cert.content)
         # التكلفة قبل أي دفع: 150,000 + 50,000 + 200,000 = 400,000.
         data = self._report()
@@ -529,7 +538,9 @@ class AccrualSubcontractorTests(TestCase):
             {"contract": contract.data["id"], "certificate_date": self.today, "amount": "50000"},
             format="json",
         )
+        self.client.force_authenticate(user=self.approver)
         self.client.post(f"/api/contracting/subcontractor-certificates/{cert.data['id']}/approve/", {}, format="json")
+        self.client.force_authenticate(user=self.user)
         payment = self.client.post(
             "/api/contracting/subcontractor-payments/",
             {

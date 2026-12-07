@@ -110,6 +110,23 @@ class BranchScopedMixin:
         return getattr(self.request.user, "branch", None)
 
 
+def fill_branch(serializer, viewset):
+    """عند الإنشاء: ملء فرع المستخدم إن لم يُرسل، ورفض فرع آخر
+    لمستخدم محدود بفرع — صاحب branch:all ينشئ في أي فرع."""
+    from rest_framework.exceptions import PermissionDenied, ValidationError
+
+    user = getattr(viewset.request, "user", None)
+    company = viewset.get_company() if hasattr(viewset, "get_company") else None
+    branch = viewset.get_active_branch()
+    sent = serializer.validated_data.get("branch")
+    if sent is None:
+        if branch is None:
+            raise ValidationError({"branch": "اختر الفرع."})
+        serializer.validated_data["branch"] = branch
+    elif branch is not None and sent.pk != branch.pk and not can_view_all_branches(user, company):
+        raise PermissionDenied("لا يمكن الإنشاء في فرع آخر.")
+
+
 def default_branch_for_create(serializer, attrs):
     """ملء الفرع عند إنشاء مستند إن لم يُرسل: النشط، وإلا فرع
     المستخدم؛ وإن تعذّر فخطأ واضح (لا فرع صامت أبدًا). التعديل

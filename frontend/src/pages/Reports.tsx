@@ -358,7 +358,8 @@ export function ArAgingPage() {
                 </tr>
               </thead>
               <tbody>
-                <MoneyRow label="جارية" value={rep.data.buckets.current} />
+                <MoneyRow label="غير مستحقة بعد" value={rep.data.buckets.current} />
+                <MoneyRow label="1 – 30 يومًا" value={rep.data.buckets["1_30"]} />
                 <MoneyRow label="31 – 60 يومًا" value={rep.data.buckets["31_60"]} />
                 <MoneyRow label="61 – 90 يومًا" value={rep.data.buckets["61_90"]} />
                 <MoneyRow label="أكثر من 90 يومًا" value={rep.data.buckets.over_90} />
@@ -374,7 +375,7 @@ export function ArAgingPage() {
               <table className="table">
                 <thead>
                   <tr>
-                    <th>العميل</th><th>جارية</th><th>31 – 60</th><th>61 – 90</th><th>+90</th><th>متأخر</th><th>الإجمالي</th>
+                    <th>العميل</th><th>غير مستحقة</th><th>1 – 30</th><th>31 – 60</th><th>61 – 90</th><th>+90</th><th>متأخر</th><th>الإجمالي</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -382,6 +383,7 @@ export function ArAgingPage() {
                     <tr key={`${c.customer_name}-${i}`}>
                       <td>{c.customer_name}</td>
                       <td>{fmtMoney(c.current)}</td>
+                      <td>{fmtMoney(c["1_30"])}</td>
                       <td>{fmtMoney(c["31_60"])}</td>
                       <td>{fmtMoney(c["61_90"])}</td>
                       <td>{fmtMoney(c.over_90)}</td>
@@ -407,7 +409,8 @@ export function ArAgingPage() {
         title={`أعمار الذمم المدينة — في ${applied}`}
         companyName={companyName}
         totals={[
-          { label: "جارية", value: fmtMoney(rep.data.buckets.current) },
+          { label: "غير مستحقة بعد", value: fmtMoney(rep.data.buckets.current) },
+          { label: "1 – 30 يومًا", value: fmtMoney(rep.data.buckets["1_30"]) },
           { label: "31 – 60 يومًا", value: fmtMoney(rep.data.buckets["31_60"]) },
           { label: "61 – 90 يومًا", value: fmtMoney(rep.data.buckets["61_90"]) },
           { label: "أكثر من 90 يومًا", value: fmtMoney(rep.data.buckets.over_90) },
@@ -418,7 +421,7 @@ export function ArAgingPage() {
         <table>
           <thead>
             <tr>
-              <th>العميل</th><th>جارية</th><th>31 – 60</th><th>61 – 90</th><th>+90</th><th>متأخر</th><th>الإجمالي</th>
+              <th>العميل</th><th>غير مستحقة</th><th>1 – 30</th><th>31 – 60</th><th>61 – 90</th><th>+90</th><th>متأخر</th><th>الإجمالي</th>
             </tr>
           </thead>
           <tbody>
@@ -426,6 +429,7 @@ export function ArAgingPage() {
               <tr key={`${c.customer_name}-${i}`}>
                 <td>{c.customer_name}</td>
                 <td>{fmtMoney(c.current)}</td>
+                      <td>{fmtMoney(c["1_30"])}</td>
                 <td>{fmtMoney(c["31_60"])}</td>
                 <td>{fmtMoney(c["61_90"])}</td>
                 <td>{fmtMoney(c.over_90)}</td>
@@ -495,7 +499,8 @@ export function ApAgingPage() {
                 </tr>
               </thead>
               <tbody>
-                <MoneyRow label="جارية" value={rep.data.buckets.current} />
+                <MoneyRow label="غير مستحقة بعد" value={rep.data.buckets.current} />
+                <MoneyRow label="1 – 30 يومًا" value={rep.data.buckets["1_30"]} />
                 <MoneyRow label="31 – 60 يومًا" value={rep.data.buckets["31_60"]} />
                 <MoneyRow label="61 – 90 يومًا" value={rep.data.buckets["61_90"]} />
                 <MoneyRow label="أكثر من 90 يومًا" value={rep.data.buckets.over_90} />
@@ -512,7 +517,7 @@ export function ApAgingPage() {
               <table className="table">
                 <thead>
                   <tr>
-                    <th>المورد</th><th>جارية</th><th>31 – 60</th><th>61 – 90</th><th>+90</th><th>متأخر</th><th>الإجمالي</th>
+                    <th>المورد</th><th>غير مستحقة</th><th>1 – 30</th><th>31 – 60</th><th>61 – 90</th><th>+90</th><th>متأخر</th><th>الإجمالي</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -520,6 +525,7 @@ export function ApAgingPage() {
                     <tr key={`${s.supplier_name}-${i}`}>
                       <td>{s.supplier_name}</td>
                       <td>{fmtMoney(s.current)}</td>
+                      <td>{fmtMoney(s["1_30"])}</td>
                       <td>{fmtMoney(s["31_60"])}</td>
                       <td>{fmtMoney(s["61_90"])}</td>
                       <td>{fmtMoney(s.over_90)}</td>
@@ -540,7 +546,8 @@ export function ApAgingPage() {
         title={`أعمار الذمم الدائنة — في ${applied}`}
         companyName={companyName}
         totals={[
-          { label: "جارية", value: fmtMoney(rep.data.buckets.current) },
+          { label: "غير مستحقة بعد", value: fmtMoney(rep.data.buckets.current) },
+          { label: "1 – 30 يومًا", value: fmtMoney(rep.data.buckets["1_30"]) },
           { label: "31 – 60 يومًا", value: fmtMoney(rep.data.buckets["31_60"]) },
           { label: "61 – 90 يومًا", value: fmtMoney(rep.data.buckets["61_90"]) },
           { label: "أكثر من 90 يومًا", value: fmtMoney(rep.data.buckets.over_90) },
@@ -552,7 +559,7 @@ export function ApAgingPage() {
         <table>
           <thead>
             <tr>
-              <th>المورد</th><th>جارية</th><th>31 – 60</th><th>61 – 90</th><th>+90</th><th>متأخر</th><th>الإجمالي</th>
+              <th>المورد</th><th>غير مستحقة</th><th>1 – 30</th><th>31 – 60</th><th>61 – 90</th><th>+90</th><th>متأخر</th><th>الإجمالي</th>
             </tr>
           </thead>
           <tbody>
@@ -560,6 +567,7 @@ export function ApAgingPage() {
               <tr key={`${s.supplier_name}-${i}`}>
                 <td>{s.supplier_name}</td>
                 <td>{fmtMoney(s.current)}</td>
+                      <td>{fmtMoney(s["1_30"])}</td>
                 <td>{fmtMoney(s["31_60"])}</td>
                 <td>{fmtMoney(s["61_90"])}</td>
                 <td>{fmtMoney(s.over_90)}</td>

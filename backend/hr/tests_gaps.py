@@ -104,7 +104,9 @@ class SalaryIncreaseTests(HrTestBase):
         # تطبيق قبل الاعتماد مرفوض
         resp = self.client.post(f"/api/hr/salary-increase-decisions/{decision_id}/apply/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
+        self.client.force_authenticate(user=self.approver)
         resp = self.client.post(f"/api/hr/salary-increase-decisions/{decision_id}/approve/", {}, format="json")
+        self.client.force_authenticate(user=self.user)
         self.assertEqual(resp.status_code, 200, resp.content)
         resp = self.client.post(f"/api/hr/salary-increase-decisions/{decision_id}/apply/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
@@ -228,7 +230,9 @@ class BonusRunTests(HrTestBase):
         )
         self.assertEqual(resp.status_code, 201, resp.content)
         run_id = resp.data["id"]
+        self.client.force_authenticate(user=self.approver)
         resp = self.client.post(f"/api/hr/bonus-runs/{run_id}/approve/", {}, format="json")
+        self.client.force_authenticate(user=self.user)
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(BonusLine.objects.filter(run_id=run_id).count(), 1)
         jan = self._cycle()

@@ -29,7 +29,7 @@ from django.utils import dateparse, timezone
 
 from accounting.services import get_account, get_or_create_account, post_journal, reverse_journal
 from audit.services import log_action
-from core.services import next_number
+from core.services import assert_not_self_approval, next_number
 from treasury.models import TreasuryAccount, TreasuryTransaction
 
 from .models import (
@@ -3007,6 +3007,7 @@ def approve_insurance_claim(claim, *, approved_amount, approval_date, user=None)
     )
     if claim.status != AssetInsuranceClaim.Status.SUBMITTED:
         raise ValueError("المطالبة ليست مقدمة — الاعتماد مرة واحدة فقط.")
+    assert_not_self_approval(claim.asset.company_id, claim.created_by_id, user)
     approved = _q(approved_amount)
     if approved <= 0:
         raise ValueError("المبلغ المعتمد يجب أن يكون أكبر من صفر.")

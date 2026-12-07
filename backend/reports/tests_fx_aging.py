@@ -128,7 +128,7 @@ class FxAgingTests(TestCase):
         self.assertEqual(gl(self.company, "1100"), Decimal("4200"))
         result = ar_aging(self.company, self.next_day)
         self.assertEqual(Decimal(result["total"]), Decimal("4200.00"))
-        self.assertEqual(Decimal(result["buckets"]["current"]), Decimal("4200.00"))
+        self.assertEqual(Decimal(result["buckets"]["1_30"]), Decimal("4200.00"))
         self.assertEqual(len(result["customers"]), 1)
         self.assertEqual(Decimal(result["customers"][0]["total"]), Decimal("4200.00"))
 
@@ -153,7 +153,7 @@ class FxAgingTests(TestCase):
         self.assertEqual(gl(self.company, "2000"), Decimal("-4200"))
         result = ap_aging(self.company, self.next_day)
         self.assertEqual(Decimal(result["total"]), Decimal("4200.00"))
-        self.assertEqual(Decimal(result["buckets"]["current"]), Decimal("4200.00"))
+        self.assertEqual(Decimal(result["buckets"]["1_30"]), Decimal("4200.00"))
         self.assertEqual(len(result["suppliers"]), 1)
         self.assertEqual(Decimal(result["suppliers"][0]["total"]), Decimal("4200.00"))
 

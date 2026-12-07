@@ -71,7 +71,7 @@ class PurchaseRequisitionSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         # مقدِّم الطلب هو المستخدم الحالي ما لم يُرسَل صراحةً.
-        extra_kwargs = {"requester": {"required": False}}
+        extra_kwargs = {"requester": {"required": False}, "branch": {"required": False}}
 
     @staticmethod
     def _totals(lines):
@@ -167,7 +167,7 @@ class LandedCostDocumentSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ["company", "number", "status", "total_amount", "journal_entry", "posted_at", "created_at"]
         # المستحق له افتراضيًا مورّد فاتورة الشراء.
-        extra_kwargs = {"supplier": {"required": False}}
+        extra_kwargs = {"supplier": {"required": False}, "branch": {"required": False}}
 
     def create(self, validated_data):
         cost_lines = validated_data.pop("cost_lines")
@@ -230,6 +230,8 @@ class CustomerRefundSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = ["company", "number", "status", "treasury_transaction", "created_at"]
+        # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
+        extra_kwargs = {"branch": {"required": False}}
 
     def get_journal_number(self, obj):
         txn = obj.treasury_transaction
@@ -284,6 +286,8 @@ class SupplierRefundSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = ["company", "number", "status", "treasury_transaction", "created_at"]
+        # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
+        extra_kwargs = {"branch": {"required": False}}
 
     def get_journal_number(self, obj):
         txn = obj.treasury_transaction
@@ -341,6 +345,8 @@ class PurchaseServiceAcceptanceSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = ["company", "number", "status", "received_by", "created_at"]
+        # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
+        extra_kwargs = {"branch": {"required": False}}
 
     def validate(self, attrs):
         order = attrs.get("purchase_order") or getattr(self.instance, "purchase_order", None)

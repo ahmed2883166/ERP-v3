@@ -1,4 +1,4 @@
-from django.db.models import F
+from django.db.models import F, Q
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
@@ -10,7 +10,7 @@ from audit.serializers import AuditLogSerializer
 from audit.services import log_action
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.models import Branch
-from core.permissions import BranchScopedMixin, CompanyScopedMixin, company_from_request
+from core.permissions import BranchScopedMixin, CompanyScopedMixin, company_from_request, fill_branch
 from permissions.services import user_has_permission
 
 from .models import (
@@ -573,7 +573,7 @@ class PosSaleView(APIView):
         return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
 
 
-class SalesQuotationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class SalesQuotationViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = SalesQuotation.objects.select_related("customer", "branch").prefetch_related("lines__product").all()
     serializer_class = SalesQuotationSerializer
     permission_map = {
@@ -588,6 +588,9 @@ class SalesQuotationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "reject": ("retail", "edit"),
         "convert_to_order": ("retail", "create"),
     }
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
 
     @action(detail=True, methods=["post"])
     def send(self, request, pk=None):
@@ -637,7 +640,7 @@ class SalesQuotationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(SalesOrderSerializer(order).data, status=status.HTTP_201_CREATED)
 
 
-class SalesOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class SalesOrderViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = (
         SalesOrder.objects.select_related("customer", "branch", "quotation").prefetch_related("lines__product").all()
     )
@@ -660,7 +663,7 @@ class SalesOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         qs = super().get_queryset()
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "order_date")
-        return qs
+        return self.apply_branch_filter(qs)
 
     @action(detail=True, methods=["post"])
     def confirm(self, request, pk=None):
@@ -696,7 +699,7 @@ class SalesOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
 
 
-class SalesReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class SalesReturnViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = (
         SalesReturn.objects.select_related("customer", "branch", "journal_entry")
         .prefetch_related("lines__product")
@@ -720,7 +723,7 @@ class SalesReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         qs = super().get_queryset()
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "return_date")
-        return qs
+        return self.apply_branch_filter(qs)
 
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
@@ -741,7 +744,7 @@ class SalesReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(self.get_serializer(sales_return).data)
 
 
-class CustomerReceiptViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class CustomerReceiptViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = CustomerReceipt.objects.select_related("customer", "branch", "treasury_account").all()
     serializer_class = CustomerReceiptSerializer
     filter_backends = [SearchFilter]
@@ -756,9 +759,10 @@ class CustomerReceiptViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def get_queryset(self):
         qs = super().get_queryset()
         qs = filter_by_date_range(qs, self.request, "receipt_date")
-        return qs
+        return self.apply_branch_filter(qs)
 
     def perform_create(self, serializer):
+        fill_branch(serializer, self)
         company = self.get_company()
         receipt = serializer.save(company=company)
         log_action(
@@ -782,7 +786,7 @@ class CustomerReceiptViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
 
 
-class StockTransferViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = (
         StockTransfer.objects.select_related(
             "from_branch", "to_branch", "from_warehouse", "to_warehouse", "transit_warehouse"
@@ -803,6 +807,18 @@ class StockTransferViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "receive": ("retail", "post"),
         "receipts": RETAIL_READ,
     }
+
+    def apply_branch_filter(self, qs):
+        # التحويل يخص فرعين: يظهر لمستخدم الفرع المحدود إذا كان فرعه
+        # هو المصدر أو الوجهة، ولا يظهر تحويل بين فرعين آخرين أصلًا
+        # (فيكون فتحه بمعرّفه 404 عبر get_object أيضًا).
+        branch = self.get_active_branch()
+        if branch is None:
+            return qs
+        return qs.filter(Q(from_branch=branch) | Q(to_branch=branch))
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
 
     def perform_destroy(self, instance):
         if instance.status != StockTransfer.Status.DRAFT:
@@ -889,7 +905,7 @@ class StockTransferViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(self.get_serializer(transfer).data)
 
 
-class StockAdjustmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = (
         StockAdjustment.objects.select_related("branch", "journal_entry").prefetch_related("lines__product").all()
     )
@@ -903,6 +919,9 @@ class StockAdjustmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "destroy": ("retail", "delete"),
         "post": ("retail", "post"),
     }
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
 
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
@@ -1043,7 +1062,7 @@ class ProductSerialViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         return qs.order_by("serial_number")
 
 
-class DeliveryNoteViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class DeliveryNoteViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = DeliveryNote.objects.select_related("sales_order", "branch").prefetch_related("lines__product").all()
     serializer_class = DeliveryNoteSerializer
     permission_map = {
@@ -1064,9 +1083,10 @@ class DeliveryNoteViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         order = self.request.query_params.get("sales_order")
         if order:
             qs = qs.filter(sales_order_id=order)
-        return qs.order_by("-delivery_date", "-id")
+        return self.apply_branch_filter(qs.order_by("-delivery_date", "-id"))
 
     def perform_create(self, serializer):
+        fill_branch(serializer, self)
         serializer.save(company=self.get_company())
 
     @action(detail=True, methods=["post"])
@@ -1117,7 +1137,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return qs.order_by("-count_date", "-id")
 
     def perform_create(self, serializer):
-        serializer.save(company=self.get_company())
+        serializer.save(company=self.get_company(), created_by=self.request.user)
 
     @action(detail=True, methods=["post"])
     def start(self, request, pk=None):
@@ -1225,7 +1245,7 @@ class InventoryValuationAssessmentViewSet(CompanyScopedMixin, BranchScopedMixin,
         return Response(self.get_serializer(assessment).data)
 
 
-class CustomerAdvanceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """دفعات مقدمة من العملاء: إنشاء + اعتراف بالإيراد + عكس."""
 
     queryset = (
@@ -1242,15 +1262,16 @@ class CustomerAdvanceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
         "recognize": ("retail", "post"),
-        "reverse": ("retail", "post"),
-        "reverse_recognition": ("retail", "post"),
+        "reverse": ("retail", "reverse"),
+        "reverse_recognition": ("retail", "reverse"),
     }
 
     def get_queryset(self):
         qs = super().get_queryset()
-        return filter_by_date_range(qs, self.request, "advance_date")
+        return self.apply_branch_filter(filter_by_date_range(qs, self.request, "advance_date"))
 
     def perform_create(self, serializer):
+        fill_branch(serializer, self)
         company = self.get_company()
         advance = serializer.save(company=company)
         log_action(

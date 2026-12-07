@@ -85,6 +85,8 @@ class Company(models.Model):
     delivery_counter = models.PositiveIntegerField("عدّاد أذونات التسليم", default=0)
     count_counter = models.PositiveIntegerField("عدّاد جلسات الجرد", default=0)
     rfq_counter = models.PositiveIntegerField("عدّاد طلبات عروض الأسعار", default=0)
+    # فصل الأدوار: المنشئ لا يعتمد مستنده (افتراضيًا مفعّل؛ يمكن إيقافه لشركة بمستخدم واحد).
+    prevent_self_approval = models.BooleanField("منع اعتماد المنشئ لمستنده", default=True)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
     class Meta:

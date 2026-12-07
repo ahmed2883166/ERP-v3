@@ -96,6 +96,8 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
             "rfq",
         ]
         read_only_fields = ["company", "number", "status", "subtotal", "tax_total", "total", "created_at", "rfq"]
+        # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
+        extra_kwargs = {"branch": {"required": False}}
 
     def create(self, validated_data):
         from .services import compute_totals
@@ -157,6 +159,8 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
 class PurchaseInvoiceLineSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
     tax_code_name = serializers.CharField(source="tax_code.name", read_only=True)
+    quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.0001"))
+    unit_cost = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0"))
 
     class Meta:
         model = PurchaseInvoiceLine
@@ -580,6 +584,8 @@ class SupplierRFQSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = ["company", "number", "status", "created_at"]
+        # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
+        extra_kwargs = {"branch": {"required": False}}
 
     def create(self, validated_data):
         lines_data = validated_data.pop("lines", [])
@@ -810,6 +816,8 @@ class BranchPurchasePolicySerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = ["company", "created_at", "updated_at"]
+        # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
+        extra_kwargs = {"branch": {"required": False}}
 
     def get_allowed_supplier_names(self, obj):
         return [supplier.name for supplier in obj.allowed_suppliers.all()]

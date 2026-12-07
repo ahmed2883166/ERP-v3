@@ -2,7 +2,7 @@ from rest_framework import viewsets
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.permissions import CompanyScopedMixin
+from core.permissions import BranchScopedMixin, CompanyScopedMixin
 
 from .models import Permission, Role, UserRole
 from .serializers import (
@@ -44,10 +44,13 @@ class PermissionViewSet(viewsets.ReadOnlyModelViewSet):
     permission_map = {"list": READ, "retrieve": READ}
 
 
-class UserRoleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class UserRoleViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = UserRole.objects.select_related("user", "role", "company", "branch").all()
     serializer_class = UserRoleSerializer
     permission_map = EDIT
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
 
 
 class MyPermissionsView(APIView):

@@ -11,7 +11,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.permissions import CompanyScopedMixin
+from core.permissions import BranchScopedMixin, CompanyScopedMixin
 from permissions.permissions import ModulePermission
 
 from .models import (
@@ -122,7 +122,7 @@ class AssetCategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return qs
 
 
-class AssetViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Asset.objects.select_related("category", "branch", "company").prefetch_related(
         "components", "depreciations"
     )
@@ -152,7 +152,7 @@ class AssetViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         qs = super().get_queryset()
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "acquisition_date")
-        return qs
+        return self.apply_branch_filter(qs)
 
     def get_serializer_context(self):
         context = super().get_serializer_context()

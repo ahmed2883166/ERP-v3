@@ -6,7 +6,7 @@ from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
-from core.permissions import CompanyScopedMixin
+from core.permissions import BranchScopedMixin, CompanyScopedMixin
 from retail.models import Product
 
 from .models import StorageLocation, Warehouse, WarehouseTransfer
@@ -132,7 +132,7 @@ class StorageLocationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(rows)
 
 
-class WarehouseTransferViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class WarehouseTransferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = (
         WarehouseTransfer.objects.select_related("branch", "from_warehouse", "to_warehouse")
         .prefetch_related("lines__product")
@@ -148,15 +148,17 @@ class WarehouseTransferViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "update": EDIT,
         "partial_update": EDIT,
         "destroy": ("warehouses", "delete"),
-        "post": EDIT,
+        "post": ("warehouses", "post"),
         "cancel": EDIT,
     }
 
     def get_queryset(self):
         qs = super().get_queryset()
-        branch = self.request.query_params.get("branch")
-        if branch:
-            qs = qs.filter(branch_id=branch)
+        branch = self.get_active_branch()
+        if branch is not None:
+            from django.db.models import Q
+
+            qs = qs.filter(Q(branch=branch) | Q(to_warehouse__branch=branch) | Q(branch__isnull=True))
         warehouse = self.request.query_params.get("warehouse")
         if warehouse:
             from django.db.models import Q

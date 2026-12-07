@@ -20,7 +20,7 @@ from accounting.services import (
 )
 from audit.services import log_action
 from core.models import Branch
-from core.services import next_number
+from core.services import assert_not_self_approval, next_number
 
 from .costing import (
     _NO_WAREHOUSE,
@@ -628,8 +628,9 @@ def approve_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
     if invoice.status != SalesInvoice.Status.PENDING_APPROVAL:
         raise ValueError("لا يمكن اعتماد فاتورة ليست بانتظار الاعتماد.")
     _require_approver(user, invoice.company)
-    if invoice.created_by_id is not None and invoice.created_by_id == user.pk:
-        raise ValueError("لا يجوز أن يعتمد منشئ الفاتورة فاتورته.")
+    assert_not_self_approval(
+        invoice.company_id, invoice.created_by_id, user, "لا يجوز أن يعتمد منشئ الفاتورة فاتورته."
+    )
     invoice.status = SalesInvoice.Status.APPROVED
     invoice.approved_by = user
     invoice.approved_at = timezone.now()
@@ -758,6 +759,11 @@ def post_sales_invoice(
     warehouse/location (اختياريان): المخزن/الموقع الذي يُصرف منه؛
     المفقود يُحلّ إلى المخزن الافتراضي للفرع (محرك التكلفة).
     """
+    # قفل صف الفاتورة قبل فحص الفرع/الحالة: ترحيلان متزامنان
+    # يتسلسلان، والثاني يرى الحالة بعد الأول فيُرفض.
+    locked = SalesInvoice.objects.select_for_update().get(pk=invoice.pk)
+    invoice.__dict__.update(locked.__dict__)
+    invoice._state.fields_cache.clear()
     if invoice.branch_id is not None and invoice.branch.company_id != invoice.company_id:
         raise ValueError("فرع الفاتورة لا يتبع شركة الفاتورة — اختر فرعًا من فروعها.")
     if pos:
@@ -2534,9 +2540,23 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
     جزئي مسموح: كل بند يُسلَّم بما لا يتجاوز المتبقي من بند الأمر.
     أمر مُسلَّم لا تُعدَّل كميات بنوده بعدها (يُرفض في تعديل الأمر).
     """
+    # قفل الإذن أولًا ثم بنود أمر البيع مرتبة بـ pk: تسليمان
+    # متزامنان يتسلسلان بلا تصادم، والثاني يرى delivered_quantity
+    # بعد الأول فيُرفض بالمتبقي.
+    locked = DeliveryNote.objects.select_for_update().get(pk=note.pk)
+    note.__dict__.update(locked.__dict__)
+    note._state.fields_cache.clear()
     if note.status != DeliveryNote.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل إذن تسليم ليس مسودة.")
+    order_line_ids = sorted(note.lines.values_list("order_line_id", flat=True))
+    locked_order_lines = {
+        line.pk: line
+        for line in SalesOrderLine.objects.select_for_update().filter(pk__in=order_line_ids).order_by("pk")
+    }
     lines = list(note.lines.select_related("product", "order_line").all())
+    for line in lines:
+        if line.order_line_id in locked_order_lines:
+            line.order_line = locked_order_lines[line.order_line_id]
     if not lines:
         raise ValueError("إذن التسليم بلا بنود.")
     from .tracking import (
@@ -2868,6 +2888,7 @@ def approve_count_session(session: StockCountSession, *, created_by=None) -> Sto
     """
     if session.status != StockCountSession.Status.REVIEW:
         raise ValueError("لا يمكن اعتماد جلسة ليست بانتظار المراجعة.")
+    assert_not_self_approval(session.company_id, session.created_by_id, created_by)
     lines = list(session.lines.select_related("product", "batch").all())
     diff_lines = [line for line in lines if (line.counted_quantity or Decimal("0")) != line.system_quantity]
     if not diff_lines:

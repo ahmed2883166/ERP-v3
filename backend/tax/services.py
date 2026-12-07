@@ -11,6 +11,7 @@ import calendar
 import datetime
 from decimal import Decimal, ROUND_HALF_UP
 
+from django.core.exceptions import ValidationError
 from django.db import models as dj_models
 from django.db import transaction
 from django.utils import timezone
@@ -28,6 +29,33 @@ from .models import (
 )
 
 CENT = Decimal("0.01")
+
+
+def assert_period_not_filed(company, entry_date, *, allow_vat_return=None):
+    """منع الترحيل بتاريخ داخل فترة إقرار قيمة مضافة مقدَّم.
+
+    بعد تقديم الإقرار تصبح أرقام فترته نهائية؛ قيد جديد بتاريخ
+    داخلها كان يغيّر الدفاتر دون أن ينعكس في الإقرار المقدَّم.
+    التصحيح يُرحَّل في فترة لاحقة غير مقدَّمة. ``allow_vat_return``
+    استثناء صريح لقيد يخص هذا الإقرار نفسه (كالتسوية) فلا يحجبه
+    إقراره، لكنه لا يفتح الباب أمام إقرار آخر مقدَّم متداخل.
+    """
+    filed = VatReturn.objects.filter(
+        company=company,
+        status=VatReturn.Status.SUBMITTED,
+        period_start__lte=entry_date,
+        period_end__gte=entry_date,
+    )
+    if allow_vat_return is not None:
+        filed = filed.exclude(pk=getattr(allow_vat_return, "pk", allow_vat_return))
+    vat_return = filed.order_by("period_start", "pk").first()
+    if vat_return is not None:
+        label = vat_return.period_key or f"{vat_return.period_start:%Y-%m}"
+        raise ValidationError(
+            f"لا يمكن الترحيل بتاريخ {entry_date} داخل فترة إقرار القيمة المضافة "
+            f"المقدَّم {label} ({vat_return.period_start} إلى {vat_return.period_end}) — "
+            "رحّل التصحيح بتاريخ في فترة لاحقة لم يُقدَّم إقرارها."
+        )
 
 
 def _to_cents(value: Decimal) -> Decimal:

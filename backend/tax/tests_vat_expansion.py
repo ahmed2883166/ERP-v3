@@ -114,9 +114,18 @@ class VatReturnExpansionTests(TestCase):
         vat.refresh_from_db()
         self.assertEqual(vat.input_tax, Decimal("140.00"))
         submit_vat_return(vat, user=self.user)
-        # بعد التقديم: فاتورة/مرتجع لاحق لا يغيّر الإقرار المقدم،
-        # والتحديث مرفوض.
-        self._post_purchase()
+        # بعد التقديم: ترحيل فاتورة بتاريخ داخل الفترة مرفوض أصلًا
+        # (fixes20) فلا يتغيّر الإقرار المقدم، والتحديث مرفوض.
+        body = {
+            "branch": self.branch.pk,
+            "supplier": self.supplier.pk,
+            "invoice_date": str(self.today),
+            "lines": [{"product": self.product.pk, "quantity": "1", "unit_cost": "1000", "tax_rate": "14"}],
+        }
+        resp = self.client.post("/api/purchasing/invoices/", body, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        resp = self.client.post(f"/api/purchasing/invoices/{resp.data['id']}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
         with self.assertRaises(ValueError):
             refresh_vat_return(vat)
         vat.refresh_from_db()

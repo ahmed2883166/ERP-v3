@@ -620,7 +620,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         bal = balances[inv.id]
         if bal <= 0:
             continue
-        age = (as_of_date - inv.invoice_date).days
+        age = (as_of_date - (inv.due_date or inv.invoice_date)).days
         if age <= 30:
             bucket = "current"
         elif age <= 60:
@@ -668,6 +668,29 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         entry["total"] += opening
 
     total = sum(buckets.values(), Decimal("0"))
+    # فائض سداد بعد مرتجع (مدفوع > مستحق) مقدم للعميل: يُعرض
+    # advances ويُخصم من الإجمالي في net_total ليطابق صافي 1100.
+    from retail.services import sales_invoice_payment_map
+
+    excess_map = sales_invoice_payment_map(company, invoices, as_of_date=as_of_date) if invoices else {}
+    per_customer_advances = {}
+    for inv in invoices:
+        excess = excess_map.get(inv.id, {}).get("excess_amount", Decimal("0"))
+        if excess > 0:
+            per_customer_advances[inv.customer_id] = per_customer_advances.get(inv.customer_id, Decimal("0")) + excess
+    advances_total = sum(per_customer_advances.values(), Decimal("0"))
+    for cust_id in per_customer_advances:
+        if cust_id not in per_customer:
+            cust = Customer.objects.filter(pk=cust_id).first()
+            per_customer[cust_id] = {
+                "customer_id": cust_id,
+                "customer_name": cust.name if cust else "",
+                "current": Decimal("0"),
+                "31_60": Decimal("0"),
+                "61_90": Decimal("0"),
+                "over_90": Decimal("0"),
+                "total": Decimal("0"),
+            }
     # المتأخر: أرصدة فواتير تجاوزت تاريخ استحقاقها (شرط السداد) حتى التاريخ.
     overdue_total = Decimal("0")
     per_customer_overdue = {}
@@ -685,6 +708,8 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
             "61_90": _money(c["61_90"]),
             "over_90": _money(c["over_90"]),
             "total": _money(c["total"]),
+            "advances": _money(per_customer_advances.get(c["customer_id"], Decimal("0"))),
+            "net_total": _money(c["total"] - per_customer_advances.get(c["customer_id"], Decimal("0"))),
             "overdue": _money(per_customer_overdue.get(c["customer_id"], Decimal("0"))),
         }
         for c in sorted(per_customer.values(), key=lambda x: -x["total"])
@@ -694,6 +719,8 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         "as_of": str(as_of_date),
         "buckets": {k: _money(v) for k, v in buckets.items()},
         "total": _money(total),
+        "advances": _money(advances_total),
+        "net_total": _money(total - advances_total),
         "overdue": _money(overdue_total),
         "customers": customers,
     }
@@ -779,7 +806,7 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
         bal = balances[inv.id]
         if bal <= 0:
             continue
-        age = (as_of_date - inv.invoice_date).days
+        age = (as_of_date - (inv.due_date or inv.invoice_date)).days
         if age <= 30:
             bucket = "current"
         elif age <= 60:
@@ -826,6 +853,28 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
         entry["total"] += opening
 
     total = sum(buckets.values(), Decimal("0"))
+    # مرآة جانب العملاء: فائض سداد بعد مرتجع مقدم للمورّد.
+    from purchasing.services import purchase_invoice_payment_map
+
+    excess_map = purchase_invoice_payment_map(company, invoices, as_of_date=as_of_date) if invoices else {}
+    per_supplier_advances = {}
+    for inv in invoices:
+        excess = excess_map.get(inv.id, {}).get("excess_amount", Decimal("0"))
+        if excess > 0:
+            per_supplier_advances[inv.supplier_id] = per_supplier_advances.get(inv.supplier_id, Decimal("0")) + excess
+    advances_total = sum(per_supplier_advances.values(), Decimal("0"))
+    for sup_id in per_supplier_advances:
+        if sup_id not in per_supplier:
+            supplier = Supplier.objects.filter(pk=sup_id).first()
+            per_supplier[sup_id] = {
+                "supplier_id": sup_id,
+                "supplier_name": supplier.name if supplier else "",
+                "current": Decimal("0"),
+                "31_60": Decimal("0"),
+                "61_90": Decimal("0"),
+                "over_90": Decimal("0"),
+                "total": Decimal("0"),
+            }
     overdue_total = Decimal("0")
     per_supplier_overdue = {}
     for inv in invoices:
@@ -842,6 +891,8 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
             "61_90": _money(s["61_90"]),
             "over_90": _money(s["over_90"]),
             "total": _money(s["total"]),
+            "advances": _money(per_supplier_advances.get(s["supplier_id"], Decimal("0"))),
+            "net_total": _money(s["total"] - per_supplier_advances.get(s["supplier_id"], Decimal("0"))),
             "overdue": _money(per_supplier_overdue.get(s["supplier_id"], Decimal("0"))),
         }
         for s in sorted(per_supplier.values(), key=lambda x: -x["total"])
@@ -851,6 +902,8 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
         "as_of": str(as_of_date),
         "buckets": {k: _money(v) for k, v in buckets.items()},
         "total": _money(total),
+        "advances": _money(advances_total),
+        "net_total": _money(total - advances_total),
         "overdue": _money(overdue_total),
         "suppliers": suppliers,
     }

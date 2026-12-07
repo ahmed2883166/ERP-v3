@@ -347,7 +347,7 @@ PAYMENT_STATUS_RETURNED = "returned"
 
 
 def sales_invoice_payment_map(company, invoices, as_of_date=None):
-    """خريطة {معرّف الفاتورة: {payment_status, paid_amount, remaining_amount}}.
+    """خريطة {معرّف الفاتورة: {payment_status, paid_amount, remaining_amount, excess_amount}}.
 
     تُحسب لكل عميل مرة واحدة: كل فواتيره الآجلة المرحّلة (لاكتمال
     التخصيص عبر الصفحات)، وإيصالاته، ومرتجعاته — فلا استعلامات N+1.
@@ -482,10 +482,12 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None):
             if remaining > 0 and pool > 0:
                 take = min(remaining, pool)
                 pool -= take
-            paid = (paid_direct + paid_stored + take).quantize(CENT, rounding=ROUND_HALF_UP)
-            if owed > 0 and paid > owed:
-                paid = owed
-            allocated[inv.pk] = (owed, paid if owed > 0 else Decimal("0"))
+            paid_raw = (paid_direct + paid_stored + take).quantize(CENT, rounding=ROUND_HALF_UP)
+            # مرتجع بعد السداد يخفّض المستحق تحت المدفوع: المدفوع
+            # يُسقَّف بالمستحق، والفرق فائض (مقدم للعميل) لا يختفي.
+            excess = max(paid_raw - owed, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
+            paid = min(paid_raw, max(owed, Decimal("0")))
+            allocated[inv.pk] = (owed, paid, excess)
         # المتبقي هنا بالأصلي (قبل فروق إعادة التقييم) عمدًا: معاينة
         # إعادة التقييم وحساب الفرق المحقق يعتمدان على هذا المعنى،
         # وفاتورة أجنبية يُحصَّل متبقيها الأصلي نقدًا ويذهب الفرق
@@ -498,15 +500,17 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None):
                     "payment_status": PAYMENT_STATUS_REVERSED,
                     "paid_amount": Decimal("0"),
                     "remaining_amount": Decimal("0"),
+                    "excess_amount": Decimal("0"),
                 }
             elif inv.status != SalesInvoice.Status.POSTED:
                 result[inv.pk] = {
                     "payment_status": None,
                     "paid_amount": Decimal("0"),
                     "remaining_amount": Decimal("0"),
+                    "excess_amount": Decimal("0"),
                 }
             else:
-                owed, paid = allocated.get(inv.pk, (inv.total, Decimal("0")))
+                owed, paid, excess = allocated.get(inv.pk, (inv.total, Decimal("0"), Decimal("0")))
                 remaining = (owed - paid).quantize(CENT, rounding=ROUND_HALF_UP)
                 if owed <= 0:
                     status = PAYMENT_STATUS_RETURNED
@@ -520,6 +524,7 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None):
                     "payment_status": status,
                     "paid_amount": paid.quantize(CENT, rounding=ROUND_HALF_UP),
                     "remaining_amount": max(remaining, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP),
+                    "excess_amount": excess.quantize(CENT, rounding=ROUND_HALF_UP),
                 }
     return result
 
@@ -540,6 +545,7 @@ def sales_invoice_payment_for(context, invoice):
             "payment_status": None,
             "paid_amount": Decimal("0"),
             "remaining_amount": Decimal("0"),
+            "excess_amount": Decimal("0"),
         },
     )
 

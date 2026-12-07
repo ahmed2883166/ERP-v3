@@ -17,6 +17,7 @@ from audit.services import log_action
 from core.services import next_number
 from partners.models import Supplier
 from retail.costing import (
+    _resolve_warehouse,
     adjust_stock_value,
     consume_stock,
     receive_stock,
@@ -867,12 +868,19 @@ def _applied_nonrec_share(invoice_line, return_quantity):
 
 
 @transaction.atomic
-def _grn_warehouse(invoice_line):
-    """مخزن إذن الاستلام الذي استلم بند الفاتورة — أو None إن لم يُستلم بإذن."""
+def _grn_warehouse(invoice_line, company=None, branch=None):
+    """مخزن إذن الاستلام الذي استلم بند الفاتورة.
+
+    بلا إذن (أو إذن بلا مخزن): المخزن الافتراضي للفرع — وهو
+    المخزن الذي استلمت فيه الفاتورة المباشرة بضاعتها أصلًا، فلا
+    يبحث المرتجع عن طبقة الاستلام في مخزن آخر.
+    """
     grl = invoice_line.goods_receipt_line if invoice_line is not None else None
-    if grl is None:
-        return None
-    return grl.goods_receipt.warehouse
+    if grl is not None and grl.goods_receipt.warehouse_id:
+        return grl.goods_receipt.warehouse
+    if company is not None and branch is not None:
+        return _resolve_warehouse(company, branch)
+    return None
 
 
 @transaction.atomic
@@ -959,7 +967,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 created_by=user,
                 # مخزن الإذن لا الافتراضي: طبقة الاستلام في مخزن الإذن،
                 # والمتوسط يُخصم من مخزنه لا من مخزن آخر.
-                warehouse=_grn_warehouse(invoice_line),
+                warehouse=_grn_warehouse(invoice_line, pr.company, pr.branch),
                 insufficient_layer_message=(
                     f"الكمية المتبقية في طبقة فاتورة الشراء من {line.product.name} "
                     f"لا تكفي لمرتجع {line.quantity} — صُرف جزء منها بالفعل، "
@@ -1171,7 +1179,7 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 source_type=source_type,
                 source_id=source_id,
                 created_by=user,
-                warehouse=_grn_warehouse(invoice_line),
+                warehouse=_grn_warehouse(invoice_line, pr.company, pr.branch),
             )
         else:
             restore_stock(
@@ -1424,7 +1432,7 @@ PAYMENT_STATUS_RETURNED = "returned"
 
 
 def purchase_invoice_payment_map(company, invoices, as_of_date=None):
-    """خريطة {معرّف الفاتورة: {payment_status, paid_amount, remaining_amount}}.
+    """خريطة {معرّف الفاتورة: {payment_status, paid_amount, remaining_amount, excess_amount}}.
 
     تُحسب لكل مورّد مرة واحدة: كل فواتيره المرحّلة (لاكتمال التخصيص
     عبر الصفحات)، ومدفوعاته، ومرتجعاته — فلا استعلامات N+1.
@@ -1507,6 +1515,19 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None):
             row["invoice_id"]: row["total"] or Decimal("0")
             for row in stored_qs.values("invoice_id").annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
         }
+        # التسويات الصريحة على فاتورة بعينها (تخصيصات مخزَّنة +
+        # استهلاك دفعات مقدمة) — منها يُحسب الفائض إن خفّض مرتجع
+        # لاحق المستحق تحت المسدد. مجمع FIFO مسقَّف بالمستحق فلا فائض منه.
+        explicit = dict(stored)
+        consumption_qs = SupplierAdvanceConsumption.objects.filter(
+            invoice__supplier_id=supplier_id,
+            invoice__company=company,
+            reversed=False,
+        )
+        if as_of_date is not None:
+            consumption_qs = consumption_qs.filter(consumption_date__lte=as_of_date)
+        for row in consumption_qs.values("invoice_id").annotate(total=Sum("amount")):
+            explicit[row["invoice_id"]] = explicit.get(row["invoice_id"], Decimal("0")) + (row["total"] or Decimal("0"))
         opening = Decimal("0")
         supplier = Supplier.objects.filter(pk=supplier_id).first()
         if supplier is not None:
@@ -1549,7 +1570,14 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None):
                 remaining_carrying -= take_r
                 pool_returns -= take_r
                 owed_carrying -= take_r
-            allocated[inv.pk] = (owed_carrying, owed_carrying - remaining_carrying)
+            owed_orig = (inv.total - (inv.wht_amount or Decimal("0")) - returns.get(inv.pk, Decimal("0"))).quantize(
+                CENT, rounding=ROUND_HALF_UP
+            )
+            excess = max(explicit.get(inv.pk, Decimal("0")) - owed_orig, Decimal("0")).quantize(
+                CENT, rounding=ROUND_HALF_UP
+            )
+            paid_capped = min(max(owed_carrying - remaining_carrying, Decimal("0")), max(owed_carrying, Decimal("0")))
+            allocated[inv.pk] = (owed_carrying, paid_capped, excess)
         # ملاحظة: _invoice_carrying_remaining يعيد أيضًا مفتاح
         # "_opening_consumed" — لا يخص فاتورة ولا يدخل allocated.
         for inv in requested:
@@ -1558,15 +1586,17 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None):
                     "payment_status": PAYMENT_STATUS_REVERSED,
                     "paid_amount": Decimal("0"),
                     "remaining_amount": Decimal("0"),
+                    "excess_amount": Decimal("0"),
                 }
             elif inv.status != PurchaseInvoice.Status.POSTED:
                 result[inv.pk] = {
                     "payment_status": None,
                     "paid_amount": Decimal("0"),
                     "remaining_amount": Decimal("0"),
+                    "excess_amount": Decimal("0"),
                 }
             else:
-                owed, paid = allocated.get(inv.pk, (inv.total, Decimal("0")))
+                owed, paid, excess = allocated.get(inv.pk, (inv.total, Decimal("0"), Decimal("0")))
                 remaining = (owed - paid).quantize(CENT, rounding=ROUND_HALF_UP)
                 if owed <= 0:
                     status = PAYMENT_STATUS_RETURNED
@@ -1580,6 +1610,7 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None):
                     "payment_status": status,
                     "paid_amount": paid.quantize(CENT, rounding=ROUND_HALF_UP),
                     "remaining_amount": max(remaining, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP),
+                    "excess_amount": excess.quantize(CENT, rounding=ROUND_HALF_UP),
                 }
     return result
 
@@ -1599,6 +1630,7 @@ def purchase_invoice_payment_for(context, invoice):
             "payment_status": None,
             "paid_amount": Decimal("0"),
             "remaining_amount": Decimal("0"),
+            "excess_amount": Decimal("0"),
         },
     )
 

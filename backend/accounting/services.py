@@ -43,6 +43,11 @@ def _to_cents(value: Decimal) -> Decimal:
 # استبعاد الأصل مع احتساب قيد العكس كان يقلب أثره سالبًا مضاعفًا (−2×).
 EFFECTIVE_STATUSES = (JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED)
 
+# قيود نظامية تاريخها داخل فترة إقرار مقدَّم بطبيعتها ولا تغيّر
+# أرقام الإقرار: تسويته نفسها، الإقفال، السنة المالية، الافتتاحي،
+# وإعادة التقييم. ما عداها يُمنع داخل فترة مقدَّمة (انظر post_journal).
+FILED_PERIOD_EXEMPT_SOURCES = frozenset({"vat_settlement", "closing", "fiscal_year", "opening_entry", "revaluation"})
+
 
 def branch_line_q(branch):
     """نطاق فرع واحد لسطور القيود: فرع السطر إن وُجد وإلا فرع القيد.
@@ -540,6 +545,7 @@ def post_journal(
     check_negative_treasury=True,
     confirm_budget_overrun=None,
     check_budget_overrun=True,
+    check_filed_vat_period=True,
     branch=None,
 ) -> JournalEntry:
     """ترحيل قيد متوازن. lines: قائمة dicts فيها account (كائن أو كود) وdebit وcredit
@@ -555,7 +561,9 @@ def post_journal(
     قيد بعملة أجنبية بلا سعر صرف في تاريخه مرفوض — لا يُستخدم سعر خاطئ
     بصمت أبدًا. فرق تقريب التحويل (حتى 5 قروش) يُمتص في أكبر سطر.
 
-    يتحقق من: التوازن بالمليم (Decimal)، وأن مجموع المدين > صفر، وأن الفترة مفتوحة.
+    يتحقق من: التوازن بالمليم (Decimal)، وأن مجموع المدين > صفر، وأن الفترة مفتوحة،
+    وأن التاريخ ليس داخل فترة إقرار قيمة مضافة مقدَّم (إلا المصادر النظامية
+    في FILED_PERIOD_EXEMPT_SOURCES أو check_filed_vat_period=False داخليًا).
 
     رصيد خزينة سالب: إن كان القيد سيُنزل حساب نقدية/بنك (1000/1010
     أو مربوطًا بحساب خزينة) تحت الصفر كما في تاريخ القيد، يتوقف
@@ -567,6 +575,11 @@ def post_journal(
     """
     if not lines:
         raise ValueError("القيد يحتاج سطرًا واحدًا على الأقل.")
+    if check_filed_vat_period and source_type not in FILED_PERIOD_EXEMPT_SOURCES:
+        # استيراد كسول: tax.services يستورد post_journal من هنا.
+        from tax.services import assert_period_not_filed
+
+        assert_period_not_filed(company, entry_date)
     _check_period_open(company, entry_date)
     # الفرع صاحب القيد (اختياري): كائن أو معرّف، ويجب أن ينتمي
     # إلى الشركة نفسها — به تُصفّى ميزان المراجعة والتقارير عند

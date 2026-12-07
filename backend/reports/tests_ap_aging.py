@@ -86,12 +86,14 @@ class ApAgingTests(TestCase):
         return resp.data["id"]
 
     def test_ap_aging_buckets_and_opening(self):
-        # فاتورة قبل 40 يومًا (2000) في 31–60، وقبل 10 أيام (1000) جارية.
+        # الشرائح من تاريخ الاستحقاق (شرط 30 يومًا): فاتورة قبل 40
+        # يومًا (2000) استحقت قبل 10 أيام، وقبل 10 أيام (1000) لم
+        # تستحق بعد — كلتاهما جارية.
         self._invoice(self.today - datetime.timedelta(days=40))
         self._invoice(self.today - datetime.timedelta(days=10), quantity="10")
         result = ap_aging(self.company, self.today)
-        self.assertEqual(Decimal(result["buckets"]["current"]), Decimal("1000"))
-        self.assertEqual(Decimal(result["buckets"]["31_60"]), Decimal("2000"))
+        self.assertEqual(Decimal(result["buckets"]["current"]), Decimal("3000"))
+        self.assertEqual(Decimal(result["buckets"]["31_60"]), Decimal("0"))
         self.assertEqual(Decimal(result["buckets"]["61_90"]), Decimal("0"))
         # الرصيد الافتتاحي (1000) في 90+.
         self.assertEqual(Decimal(result["buckets"]["over_90"]), Decimal("1000"))

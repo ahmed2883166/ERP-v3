@@ -286,6 +286,7 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
     payment_status = serializers.SerializerMethodField()
     paid_amount = serializers.SerializerMethodField()
     remaining_amount = serializers.SerializerMethodField()
+    excess_amount = serializers.SerializerMethodField()
     # حالة الفاتورة الإلكترونية (اختيارية) — فارغة إن لا سجل ربط.
     einvoice_status = serializers.SerializerMethodField()
 
@@ -332,6 +333,7 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
             "payment_status",
             "paid_amount",
             "remaining_amount",
+            "excess_amount",
             "einvoice_status",
             "price_list",
         ]
@@ -359,6 +361,7 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
             "payment_status",
             "paid_amount",
             "remaining_amount",
+            "excess_amount",
         ]
 
     def _payment(self, obj):
@@ -372,6 +375,9 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
 
     def get_remaining_amount(self, obj):
         return str(self._payment(obj)["remaining_amount"])
+
+    def get_excess_amount(self, obj):
+        return str(self._payment(obj).get("excess_amount", Decimal("0")))
 
     def get_einvoice_status(self, obj):
         record = getattr(obj, "einvoice_record", None)

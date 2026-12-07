@@ -206,6 +206,7 @@ class PurchaseInvoiceSerializer(serializers.ModelSerializer):
     payment_status = serializers.SerializerMethodField()
     paid_amount = serializers.SerializerMethodField()
     remaining_amount = serializers.SerializerMethodField()
+    excess_amount = serializers.SerializerMethodField()
 
     class Meta:
         model = PurchaseInvoice
@@ -244,6 +245,7 @@ class PurchaseInvoiceSerializer(serializers.ModelSerializer):
             "payment_status",
             "paid_amount",
             "remaining_amount",
+            "excess_amount",
         ]
         read_only_fields = [
             "company",
@@ -263,6 +265,7 @@ class PurchaseInvoiceSerializer(serializers.ModelSerializer):
             "payment_status",
             "paid_amount",
             "remaining_amount",
+            "excess_amount",
         ]
 
     def _payment(self, obj):
@@ -276,6 +279,9 @@ class PurchaseInvoiceSerializer(serializers.ModelSerializer):
 
     def get_remaining_amount(self, obj):
         return str(self._payment(obj)["remaining_amount"])
+
+    def get_excess_amount(self, obj):
+        return str(self._payment(obj).get("excess_amount", Decimal("0")))
 
     def validate(self, attrs):
         attrs = default_branch_for_create(self, attrs)

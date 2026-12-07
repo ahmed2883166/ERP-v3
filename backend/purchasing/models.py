@@ -231,6 +231,7 @@ class PurchaseInvoice(models.Model):
         verbose_name_plural = "فواتير الشراء"
         unique_together = [("company", "number")]
         ordering = ["-invoice_date", "-id"]
+        indexes = [models.Index(fields=["company", "branch", "invoice_date"])]
 
     def __str__(self):
         return f"{self.number} — {self.supplier.name}"

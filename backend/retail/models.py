@@ -147,6 +147,7 @@ class Stock(models.Model):
         verbose_name_plural = "المخزون"
         unique_together = [("branch", "warehouse", "product")]
         ordering = ["product__name"]
+        indexes = [models.Index(fields=["company", "branch", "product"])]
 
     def __str__(self):
         return f"{self.product.name} @ {self.branch.name}: {self.quantity}"
@@ -271,6 +272,7 @@ class StockMovement(models.Model):
         verbose_name = "حركة مخزون"
         verbose_name_plural = "حركات المخزون"
         ordering = ["-created_at", "-id"]
+        indexes = [models.Index(fields=["company", "branch", "created_at"])]
 
     @property
     def total_cost(self) -> Decimal:
@@ -425,6 +427,7 @@ class SalesInvoice(models.Model):
         verbose_name_plural = "فواتير المبيعات"
         unique_together = [("company", "number")]
         ordering = ["-invoice_date", "-id"]
+        indexes = [models.Index(fields=["company", "branch", "invoice_date"])]
 
     def __str__(self):
         return f"{self.number} — {self.total}"

@@ -111,6 +111,7 @@ class TreasuryTransaction(models.Model):
         verbose_name = "حركة خزينة"
         verbose_name_plural = "حركات الخزينة"
         ordering = ["-transaction_date", "-id"]
+        indexes = [models.Index(fields=["company", "treasury_account", "transaction_date"])]
 
     def __str__(self):
         return f"{self.get_kind_display()} {self.amount} — {self.treasury_account.name}"

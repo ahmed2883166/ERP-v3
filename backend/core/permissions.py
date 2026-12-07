@@ -48,7 +48,7 @@ def branch_from_request(request, explicit_only=False):
     اختيار all صراحةً مقيد بمدير الشركة/صلاحية branch:all، وغيره
     يبقى على فرعه. قيمة غير صالحة ترفع ValidationError (400).
     """
-    from rest_framework.exceptions import ValidationError
+    from rest_framework.exceptions import PermissionDenied, ValidationError
 
     user = request.user
     if not user or not user.is_authenticated:
@@ -75,6 +75,10 @@ def branch_from_request(request, explicit_only=False):
         branch = company.branches.filter(pk=branch_id).first()
         if branch is None:
             raise ValidationError({"branch": "الفرع غير موجود في شركتك."})
+        # فرع آخر برقمه: لمدير الشركة/صلاحية branch:all فقط — غيره
+        # فرعه هو وحده، فلا يتجاوز عزل الفروع بمعرفة رقم فرع آخر.
+        if branch.pk != getattr(user, "branch_id", None) and not can_view_all_branches(user, company):
+            raise PermissionDenied("ليس لديك صلاحية عرض بيانات فرع آخر.")
         return branch
     return None if explicit_only else getattr(user, "branch", None)
 

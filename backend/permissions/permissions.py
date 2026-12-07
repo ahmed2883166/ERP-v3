@@ -66,9 +66,15 @@ class ModulePermission(BasePermission):
             return False
 
         action_key = getattr(view, "action", None)
-        if action_key is None:
-            action_key = _METHOD_FALLBACK.get(request.method, "view")
-        required = perm_map.get(action_key)
+        if action_key is not None:
+            required = perm_map.get(action_key)
+        else:
+            # APIView بلا action: الخريطة قد تكون بمفتاح اسم الطريقة
+            # ({"get": ...} في التقارير) أو بمفتاح دلالي ({"view": ...}
+            # / {"edit": ...}) — جرّب اسم الطريقة أولًا ثم الدلالي.
+            required = perm_map.get(request.method.lower())
+            if required is None:
+                required = perm_map.get(_METHOD_FALLBACK.get(request.method, "view"))
         if required is None:
             return False
         module_code, action = required

@@ -122,7 +122,10 @@ class JournalEntry(models.Model):
         ordering = ["-entry_date", "-id"]
         # فهرس التقارير الساخن: الشركة + الحالة + التاريخ يغطي
         # effective_journal_lines + ميزان المراجعة + القوائم المالية.
-        indexes = [models.Index(fields=["company", "status", "entry_date"])]
+        indexes = [
+            models.Index(fields=["company", "status", "entry_date"]),
+            models.Index(fields=["company", "branch", "entry_date"], name="acc_je_branch_date_idx"),
+        ]
 
     def __str__(self):
         return f"{self.number} ({self.get_status_display()})"

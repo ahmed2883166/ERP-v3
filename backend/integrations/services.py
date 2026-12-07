@@ -41,6 +41,12 @@ def get_settings(company) -> IntegrationSettings:
 
 def get_attendance_settings(company) -> AttendanceSettings:
     obj, _ = AttendanceSettings.objects.get_or_create(company=company)
+    # القيم الافتراضية نصية ("09:00") — عند الإنشاء تبقى str في الذاكرة
+    # حتى إعادة القراءة، وdatetime.combine يرفضها؛ وحّدها time دائمًا.
+    for field in ("shift_start", "shift_end"):
+        value = getattr(obj, field)
+        if isinstance(value, str):
+            setattr(obj, field, time.fromisoformat(value))
     return obj
 
 

@@ -1,6 +1,9 @@
 from rest_framework import serializers
 
+from core.permissions import company_from_request
+
 from .models import TreasuryAccount, TreasuryTransaction
+from .services import TreasuryLinkError, validate_treasury_account_links
 
 
 class TreasuryAccountSerializer(serializers.ModelSerializer):
@@ -24,6 +27,26 @@ class TreasuryAccountSerializer(serializers.ModelSerializer):
             "is_active",
         ]
         read_only_fields = ["company", "current_balance"]
+
+    def validate(self, attrs):
+        instance = self.instance
+        company = instance.company if instance is not None else None
+        if company is None:
+            request = self.context.get("request")
+            if request is not None:
+                try:
+                    company = company_from_request(request)
+                except AttributeError:
+                    company = getattr(getattr(request, "user", None), "company", None)
+        if company is not None:
+            kind = attrs.get("kind", instance.kind if instance else TreasuryAccount.Kind.CASH)
+            account = attrs.get("account", instance.account if instance else None)
+            branch = attrs.get("branch", instance.branch if instance else None)
+            try:
+                validate_treasury_account_links(company=company, kind=kind, account=account, branch=branch)
+            except TreasuryLinkError as exc:
+                raise serializers.ValidationError({exc.field: str(exc)}) from exc
+        return attrs
 
 
 class TreasuryTransactionSerializer(serializers.ModelSerializer):

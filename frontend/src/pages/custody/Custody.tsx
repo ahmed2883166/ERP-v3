@@ -19,6 +19,7 @@ const STATUS_LABELS: Record<string, string> = {
   OPEN: "مفتوحة",
   PARTIALLY_SETTLED: "مُسواة جزئيًا",
   CLOSED: "مغلقة",
+  REVERSED: "معكوسة",
 };
 
 function today(): string {
@@ -280,16 +281,22 @@ export default function CustodyPage() {
           </thead>
           <tbody>
             {(custodies.data ?? []).map((c) => (
-              <tr key={c.id}>
+              <tr key={c.id} className={c.status === "REVERSED" ? "muted" : undefined}>
                 <td>{c.employee_name}</td>
                 <td>{c.purpose}</td>
                 <td>{fmtMoney(c.amount)}</td>
                 <td>{fmtMoney(c.remaining_balance)}</td>
                 <td>{fmtMoney(c.payable_to_employee)}</td>
-                <td>{STATUS_LABELS[c.status] ?? c.status}</td>
+                <td>
+                  {c.status === "REVERSED" ? (
+                    <span className="badge badge-danger">{STATUS_LABELS[c.status]}</span>
+                  ) : (
+                    (STATUS_LABELS[c.status] ?? c.status)
+                  )}
+                </td>
                 <td>{c.issue_date}</td>
                 <td>
-                  {canPost && c.status !== "CLOSED" && (
+                  {canPost && (c.status === "OPEN" || c.status === "PARTIALLY_SETTLED") && (
                     <button className="btn-small" onClick={() => setSettleId(c.id)}>
                       تسوية
                     </button>

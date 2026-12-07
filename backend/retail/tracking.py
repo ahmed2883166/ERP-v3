@@ -90,6 +90,30 @@ def receive_batch(*, company, branch, product, batch_number, expiry_date, quanti
     return batch
 
 
+def adjust_batch_unit_cost(*, company, branch, product, batch_number, unit_delta):
+    """رفع تكلفة وحدة تشغيلة بمقدار للوحدة (ضريبة غير قابلة رُسملت
+    بفاتورة لاحقة للاستلام) حتى تعكس قيمة فرق جردها التكلفة بعد
+    التعديل لا تكلفة الاستلام القديمة.
+
+    تشغيلة قديمة بلا تكلفة محفوظة (صفر) تبقى صفرًا: رفعها بالمقدار
+    وحده يجعلها «تكلفة» ناقصة تُستخدم في الجرد بدل البديل الموثق
+    (تكلفة المنتج الحالية). يعيد True إن عُدّلت تشغيلة فعلًا.
+    """
+    unit_delta = Decimal(str(unit_delta))
+    if not batch_number or unit_delta == 0:
+        return False
+    batch = (
+        ProductBatch.objects.select_for_update()
+        .filter(company=company, branch=branch, product=product, batch_number=batch_number)
+        .first()
+    )
+    if batch is None or batch.quantity <= 0 or batch.unit_cost <= 0:
+        return False
+    batch.unit_cost = (batch.unit_cost + unit_delta).quantize(Decimal("0.0001"))
+    batch.save(update_fields=["unit_cost"])
+    return True
+
+
 def validate_batch_for_sale(batch, *, product, branch, quantity):
     """تحقق من تشغيلة قبل بيع/تسليم كمية منها — يرفع ValueError عند الرفض."""
     if batch is None:

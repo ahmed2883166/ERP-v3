@@ -4,6 +4,7 @@ import datetime
 from decimal import Decimal
 
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounting.models import JournalEntry, JournalLine
@@ -69,16 +70,16 @@ class MedicalBase(TestCase):
             code="DOC-1",
             full_name_ar="د. أحمد علي",
             branch=self.branch,
-            hire_date=datetime.date.today(),
+            hire_date=timezone.localdate(),
         )
         self.doctor2 = Employee.objects.create(
             company=self.company,
             code="DOC-2",
             full_name_ar="د. سارة حسن",
             branch=self.branch,
-            hire_date=datetime.date.today(),
+            hire_date=timezone.localdate(),
         )
-        self.today = str(datetime.date.today())
+        self.today = str(timezone.localdate())
         self.patient = self._make_patient()
 
     def _make_patient(self, coverage="70", insurance="شركة التأمين الأهلية"):
@@ -658,7 +659,7 @@ class PaymentTests(MedicalBase):
         from medical.models import VisitPayment
 
         _, posted, _ = self._full_visit()
-        original_date = datetime.date(datetime.date.today().year, 5, 15)
+        original_date = datetime.date(timezone.localdate().year, 5, 15)
         resp = self.client.post(
             f"/api/medical/visit-invoices/{posted['id']}/collect/",
             {
@@ -795,7 +796,7 @@ class InsuranceClaimTests(MedicalBase):
         from medical.models import InsuranceClaim, VisitInvoice
 
         _, posted, _ = self._full_visit()
-        original_date = datetime.date(datetime.date.today().year, 5, 15)
+        original_date = datetime.date(timezone.localdate().year, 5, 15)
         VisitInvoice.objects.filter(pk=posted["id"]).update(invoice_date=original_date)
         claim = self._submit(posted["id"])
         resp = self.client.post(

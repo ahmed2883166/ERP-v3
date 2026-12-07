@@ -843,6 +843,10 @@ textarea:focus {
   background: var(--surface-muted);
   color: var(--muted);
 }
+.badge-danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
 
 .audit-changes {
   margin: 0;

@@ -24,6 +24,7 @@ from accounting.services import (
     reverse_journal,
 )
 from audit.services import log_action
+from core.models import Period
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
@@ -76,6 +77,70 @@ def _validate_expense_account(company, account):
         raise ValidationError("حساب المصروف لا يتبع الشركة.")
     if account.kind != "expense":
         raise ValidationError(f"الحساب {account.code} ليس حساب مصروف — اختر حساب مصروفات (6xxx).")
+
+
+def _date_is_in_open_period(company, day) -> bool:
+    """هل يغطي التاريخَ فترة مفتوحة فعلًا؟
+
+    بلا أي فترات للشركة لا يوجد قفل فترات أصلًا (نفس اتفاق
+    ``_check_period_open`` في المحاسبة). وإن غطّت التاريخ فترة
+    مقفلة أو سنة مقفلة فهو غير مفتوح حتى لو تداخلت معه فترة أخرى.
+    """
+    periods = list(
+        Period.objects.filter(
+            fiscal_year__company=company,
+            start_date__lte=day,
+            end_date__gte=day,
+        ).select_related("fiscal_year")
+    )
+    if not periods:
+        return not Period.objects.filter(fiscal_year__company=company).exists()
+    return all(not period.is_closed and not period.fiscal_year.is_closed for period in periods)
+
+
+def _reversal_entry_date(entry, reversal_date=None, entry_date=None):
+    """تاريخ قيد عكس استحقاق/استهلاك وفق سياسة الفترات المقفلة.
+
+    - تاريخ صريح: يُستخدم كما هو بعد التحقق أنه لا يسبق القيد
+      الأصلي وأنه داخل فترة مفتوحة؛ لا يُزاح صامتًا لفترة أخرى.
+    - بلا تاريخ صريح وفترة الأصل مفتوحة: تاريخ القيد الأصلي نفسه
+      (اتفاق ``reverse_journal`` القائم، فلا يتشوه شهر لاحق).
+    - فترة الأصل مقفلة: أول يوم في أول فترة مفتوحة تبدأ بعد
+      تاريخ الأصل، حتى يبقى أثر الفترة المقفلة كما أُقفل ويظهر
+      التصحيح في الفترة المفتوحة التالية.
+    - لا فترة مفتوحة لاحقة: رفض عربي واضح بلا أي ترحيل.
+    """
+    explicit = reversal_date if reversal_date not in (None, "") else entry_date
+    if explicit not in (None, ""):
+        parsed = _as_date(explicit, "تاريخ العكس")
+        if parsed < entry.entry_date:
+            raise ValidationError(f"تاريخ العكس ({parsed}) لا يمكن أن يسبق تاريخ القيد الأصلي ({entry.entry_date}).")
+        if not _date_is_in_open_period(entry.company, parsed):
+            raise ValidationError(
+                f"تاريخ العكس ({parsed}) داخل فترة مقفلة أو لا تغطيه فترة مفتوحة — اختر تاريخًا داخل فترة مفتوحة."
+            )
+        return parsed
+
+    if _date_is_in_open_period(entry.company, entry.entry_date):
+        return entry.entry_date
+
+    candidates = (
+        Period.objects.filter(
+            fiscal_year__company=entry.company,
+            is_closed=False,
+            fiscal_year__is_closed=False,
+            start_date__gt=entry.entry_date,
+        )
+        .order_by("start_date", "id")
+        .values_list("start_date", flat=True)
+    )
+    for candidate in candidates:
+        if _date_is_in_open_period(entry.company, candidate):
+            return candidate
+    raise ValidationError(
+        "لا يمكن عكس القيد بتاريخه الأصلي لأن فترته مقفلة أو غير مغطاة بفترة مفتوحة، "
+        "ولا توجد فترة مفتوحة لاحقة لترحيل قيد العكس — أنشئ أو افتح فترة لاحقة أولًا."
+    )
 
 
 # ------------------------------------------------------------------ مستحق
@@ -219,8 +284,12 @@ def reverse_accrual_payment(payment_id, *, actor=None) -> AccrualPayment:
 
 
 @transaction.atomic
-def reverse_accrual(accrual_id, *, actor=None) -> Accrual:
-    """عكس تسجيل استحقاق بلا دفعات مرحّلة: عكس قيد التسجيل."""
+def reverse_accrual(accrual_id, *, actor=None, reversal_date=None, entry_date=None) -> Accrual:
+    """عكس تسجيل استحقاق بلا دفعات مرحّلة: عكس قيد التسجيل.
+
+    إن كانت فترة قيد التسجيل مقفلة رُحّل العكس في أول فترة مفتوحة
+    لاحقة (أو ``reversal_date`` الصريح داخل فترة مفتوحة).
+    """
     accrual = Accrual.objects.select_for_update().get(pk=accrual_id)
     if accrual.status == Accrual.Status.REVERSED:
         raise ValidationError("هذا الاستحقاق معكوس بالفعل.")
@@ -230,7 +299,10 @@ def reverse_accrual(accrual_id, *, actor=None) -> Accrual:
         raise ValidationError("الاستحقاق بلا قيد تسجيل؛ راجع المستندات.")
     if accrual.record_journal.status != JournalEntry.Status.POSTED:
         raise ValidationError("قيد تسجيل الاستحقاق ليس مرحّلًا؛ راجع المستندات.")
-    reverse_journal(accrual.record_journal, created_by=actor)
+    reversal_entry_date = _reversal_entry_date(
+        accrual.record_journal, reversal_date=reversal_date, entry_date=entry_date
+    )
+    reverse_journal(accrual.record_journal, created_by=actor, entry_date=reversal_entry_date)
     accrual.status = Accrual.Status.REVERSED
     accrual.save(update_fields=["status"])
     log_action(
@@ -240,6 +312,7 @@ def reverse_accrual(accrual_id, *, actor=None) -> Accrual:
         resource_type="accrual",
         object_id=accrual.pk,
         label=accrual.description,
+        details={"reversal_date": str(reversal_entry_date)},
     )
     return accrual
 
@@ -323,6 +396,31 @@ def _month_end(year: int, month: int) -> date:
     return date(year, month, calendar.monthrange(year, month)[1])
 
 
+def _validate_year_month(year, month) -> tuple[int, int]:
+    """تحقق صريح من السنة والشهر قبل أي استهلاك.
+
+    القيم المفقودة أو غير العددية أو الكسرية خطأ تحقق واضح، لا
+    TypeError/ValueError يخرج كخطأ خادم. النصوص الرقمية مقبولة لأن
+    واجهات النماذج قد ترسل السنة والشهر كنصين.
+    """
+    if isinstance(year, bool) or isinstance(month, bool):
+        raise ValidationError("السنة والشهر يجب أن يكونا عددين صحيحين.")
+    if isinstance(year, float) and not year.is_integer():
+        raise ValidationError("السنة يجب أن تكون عددًا صحيحًا.")
+    if isinstance(month, float) and not month.is_integer():
+        raise ValidationError("الشهر يجب أن يكون عددًا صحيحًا.")
+    try:
+        year = int(year)
+        month = int(month)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValidationError("السنة والشهر مطلوبان ويجب أن يكونا عددين صحيحين.") from exc
+    if not 1 <= year <= 9999:
+        raise ValidationError("السنة يجب أن تكون بين 1 و 9999.")
+    if not 1 <= month <= 12:
+        raise ValidationError("الشهر يجب أن يكون بين 1 و 12.")
+    return year, month
+
+
 @transaction.atomic
 def amortize_prepayment(prepayment, year, month, *, created_by=None) -> Amortization:
     """استهلاك شهر واحد من مصروف مقدم: مدين المصروف / دائن 1300.
@@ -335,12 +433,7 @@ def amortize_prepayment(prepayment, year, month, *, created_by=None) -> Amortiza
         raise ValidationError("لا يمكن استهلاك مصروف مقدم معكوس.")
     if locked.status == Prepayment.Status.COMPLETED:
         raise ValidationError("المصروف المقدم مكتمل الاستهلاك بالفعل.")
-    try:
-        year, month = int(year), int(month)
-    except (TypeError, ValueError) as exc:
-        raise ValidationError("السنة أو الشهر غير صحيح.") from exc
-    if not 1 <= month <= 12:
-        raise ValidationError("الشهر يجب أن يكون بين 1 و 12.")
+    year, month = _validate_year_month(year, month)
     # حتى لو سُجّل المقدم قديمًا ببداية سابقة لتاريخ التسجيل: لا قسط
     # لشهر قبل شهر record_date (القيد يسبق حركة الدفع).
     if (year, month) < (locked.record_date.year, locked.record_date.month):
@@ -401,8 +494,7 @@ def run_amortization(company, year, month, user=None):
 
     إعادة التشغيل للشهر نفسه آمنة: المُستهلك يُتخطّى، والجديد يُرحَّل فقط.
     """
-    if not 1 <= int(month) <= 12:
-        raise ValidationError("الشهر يجب أن يكون بين 1 و 12.")
+    year, month = _validate_year_month(year, month)
     prepayments = Prepayment.objects.filter(company=company, status=Prepayment.Status.ACTIVE).order_by("id")
     posted, skipped, errors = [], [], []
     total_amount = ZERO
@@ -410,14 +502,14 @@ def run_amortization(company, year, month, user=None):
         try:
             with transaction.atomic():
                 locked = Prepayment.objects.select_for_update().get(pk=prep.pk)
-                if (int(year), int(month)) < (locked.record_date.year, locked.record_date.month):
+                if (year, month) < (locked.record_date.year, locked.record_date.month):
                     skipped.append({"prepayment": locked.id, "reason": "الشهر قبل شهر تسجيل المقدم"})
                     continue
-                if locked.index_for_month(int(year), int(month)) is None:
+                if locked.index_for_month(year, month) is None:
                     skipped.append({"prepayment": locked.id, "reason": "الشهر خارج مدة المقدم"})
                     continue
                 if Amortization.objects.filter(
-                    prepayment=locked, year=int(year), month=int(month), status=Amortization.Status.POSTED
+                    prepayment=locked, year=year, month=month, status=Amortization.Status.POSTED
                 ).exists():
                     skipped.append({"prepayment": locked.id, "reason": "مستهلك بالفعل"})
                     continue
@@ -439,8 +531,12 @@ def run_amortization(company, year, month, user=None):
 
 
 @transaction.atomic
-def reverse_amortization(amortization_id, *, actor=None) -> Amortization:
-    """عكس قسط استهلاك: عكس قيد القسط، فيُعاد الشهر قابلًا للاستهلاك."""
+def reverse_amortization(amortization_id, *, actor=None, reversal_date=None, entry_date=None) -> Amortization:
+    """عكس قسط استهلاك: عكس قيد القسط، فيُعاد الشهر قابلًا للاستهلاك.
+
+    إن كانت فترة قيد القسط مقفلة رُحّل العكس في أول فترة مفتوحة
+    لاحقة (أو ``reversal_date`` الصريح داخل فترة مفتوحة).
+    """
     row = (
         Amortization.objects.select_for_update(of=("self",))
         .select_related("prepayment", "journal_entry")
@@ -450,7 +546,8 @@ def reverse_amortization(amortization_id, *, actor=None) -> Amortization:
         raise ValidationError("هذا القسط معكوس بالفعل.")
     if row.journal_entry.status != JournalEntry.Status.POSTED:
         raise ValidationError("قيد القسط ليس مرحّلًا؛ راجع المستندات.")
-    reverse_journal(row.journal_entry, created_by=actor)
+    reversal_entry_date = _reversal_entry_date(row.journal_entry, reversal_date=reversal_date, entry_date=entry_date)
+    reverse_journal(row.journal_entry, created_by=actor, entry_date=reversal_entry_date)
     row.status = Amortization.Status.REVERSED
     row.save(update_fields=["status"])
     prep = Prepayment.objects.select_for_update().get(pk=row.prepayment_id)
@@ -464,6 +561,7 @@ def reverse_amortization(amortization_id, *, actor=None) -> Amortization:
         resource_type="amortization",
         object_id=row.pk,
         label=prep.description,
+        details={"reversal_date": str(reversal_entry_date)},
     )
     return row
 

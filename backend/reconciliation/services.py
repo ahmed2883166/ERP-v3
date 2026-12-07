@@ -304,6 +304,27 @@ def _require_bank_account(account):
         raise ValueError("المطابقة للبنك فقط — اختر حساب خزينة من نوع بنك.")
 
 
+def _lock_recon_and_line(recon, line):
+    """قفل المطابقة ثم بند الكشف بترتيب ثابت وإعادة قراءتهما.
+
+    قفل المطابقة يسلّسل التخصيص مع الإكمال/إعادة الفتح وبقية
+    تعديلات المطابقة، وقفل البند يمنع طلبين متزامنين من قراءة
+    المتبقي نفسه قبل حفظ أيٍّ منهما. يجب استدعاؤها داخل معاملة.
+    """
+    try:
+        locked_recon = BankReconciliation.objects.select_for_update().get(pk=recon.pk)
+    except BankReconciliation.DoesNotExist as exc:
+        raise ValueError("المطابقة غير موجودة.") from exc
+    _require_draft(locked_recon)
+    try:
+        locked_line = StatementLine.objects.select_for_update().get(pk=line.pk)
+    except StatementLine.DoesNotExist as exc:
+        raise ValueError("بند الكشف غير موجود.") from exc
+    if locked_line.reconciliation_id != locked_recon.pk:
+        raise ValueError("بند الكشف لا ينتمي إلى هذه المطابقة.")
+    return locked_recon, locked_line
+
+
 @transaction.atomic
 def create_reconciliation(*, company, treasury_account, year, month, statement_balance, created_by=None):
     """إنشاء مطابقة شهرية جديدة لحساب بنكي."""
@@ -368,9 +389,7 @@ def add_statement_line(*, recon, line_date, description, amount, user=None, refe
 @transaction.atomic
 def delete_statement_line(*, recon, line):
     """حذف بند كشف (مطابقة مسودة فقط)."""
-    _require_draft(recon)
-    if line.reconciliation_id != recon.pk:
-        raise ValueError("بند الكشف لا ينتمي إلى هذه المطابقة.")
+    _recon, line = _lock_recon_and_line(recon, line)
     line.delete()
 
 
@@ -378,9 +397,11 @@ def delete_statement_line(*, recon, line):
 def match_statement_line(*, recon, line, journal_entry, user=None):
     """مطابقة بند كشف بقيد دفتري من بنود هذه المطابقة
     (قيود الفترة أو المعلّق الافتتاحي)."""
-    _require_draft(recon)
-    if line.reconciliation_id != recon.pk:
-        raise ValueError("بند الكشف لا ينتمي إلى هذه المطابقة.")
+    recon, line = _lock_recon_and_line(recon, line)
+    try:
+        journal_entry = JournalEntry.objects.select_for_update().get(pk=journal_entry.pk)
+    except JournalEntry.DoesNotExist as exc:
+        raise ValueError("القيد الدفتري غير موجود.") from exc
     if journal_entry.company_id != recon.company_id:
         raise ValueError("القيد الدفتري لا ينتمي إلى هذه الشركة.")
     items = {
@@ -425,9 +446,8 @@ def match_statement_line(*, recon, line, journal_entry, user=None):
 @transaction.atomic
 def unmatch_statement_line(*, recon, line):
     """فك مطابقة بند كشف (مطابقة مسودة فقط)."""
-    _require_draft(recon)
-    if line.reconciliation_id != recon.pk:
-        raise ValueError("بند الكشف لا ينتمي إلى هذه المطابقة.")
+    _recon, line = _lock_recon_and_line(recon, line)
+    list(line.match_allocations.select_for_update().order_by("pk"))
     line.match_allocations.all().delete()
     line.matched_entry = None
     line.save(update_fields=["matched_entry"])
@@ -925,22 +945,18 @@ def confirm_match_allocations(*, recon, line, allocations, user=None):
     ويُرفض خلطها بالمطابقة المفردة القديمة على نفس البند/القيد.
     لا يُرحَّل أي قيد.
     """
-    _require_draft(recon)
-    if line.reconciliation_id != recon.pk:
-        raise ValueError("بند الكشف لا ينتمي إلى هذه المطابقة.")
-    if line.matched_entry_id:
-        raise ValueError("هذا البند مطابَق مفردًا بالفعل — فكّ المطابقة أولًا.")
     allocations = list(allocations or [])
     if not allocations:
         raise ValueError("أدخل توزيعًا واحدًا على الأقل.")
-    summary = compute_summary(recon)
-    book = {i["entry_id"]: i for i in summary["book_items"]}
-    line_row = next((l for l in summary["statement_lines"] if l["id"] == line.pk), None)
-    line_remaining = line_row["unmatched_amount"] if line_row else line.amount
+    # نفكّ التوزيعات أولًا لمعرفة القيود المطلوب قفلها، لكن لا نقرأ
+    # أي متبقٍّ قبل القفل: طلبان متزامنان على البند نفسه (متبقٍّ
+    # 1,000 وتخصيصان 700 + 700) يجب أن يتسلسلا، فيرى الثاني
+    # تخصيص الأول ويُرفض بدل تجاوز المتبقي.
+    parsed = []
     seen = set()
-    checked = []
-    total = ZERO
     for alloc in allocations:
+        if not isinstance(alloc, dict):
+            raise ValueError("توزيع غير صحيح (قيد/مبلغ).")
         entry_id = alloc.get("journal_entry") or alloc.get("entry_id")
         try:
             entry_id = int(entry_id)
@@ -950,6 +966,26 @@ def confirm_match_allocations(*, recon, line, allocations, user=None):
         if entry_id in seen:
             raise ValueError("قيد دفتري مكرر في التوزيعات.")
         seen.add(entry_id)
+        parsed.append((entry_id, amount))
+
+    # ترتيب قفل ثابت: المطابقة ← بند الكشف ← القيود الدفترية
+    # (مرتّبة) ← التوزيعات القائمة على البند. بعدها فقط يُحسب
+    # المتبقي ويُتحقق منه ويُحفظ التخصيص داخل المعاملة نفسها.
+    recon, line = _lock_recon_and_line(recon, line)
+    if line.matched_entry_id:
+        raise ValueError("هذا البند مطابَق مفردًا بالفعل — فكّ المطابقة أولًا.")
+    list(JournalEntry.objects.select_for_update().filter(pk__in=seen).order_by("pk"))
+    existing_by_entry = {
+        alloc.journal_entry_id: alloc
+        for alloc in StatementMatchAllocation.objects.select_for_update().filter(statement_line=line).order_by("pk")
+    }
+    summary = compute_summary(recon)
+    book = {i["entry_id"]: i for i in summary["book_items"]}
+    line_row = next((l for l in summary["statement_lines"] if l["id"] == line.pk), None)
+    line_remaining = line_row["unmatched_amount"] if line_row else line.amount
+    checked = []
+    total = ZERO
+    for entry_id, amount in parsed:
         if amount == 0 or (amount > 0) != (line.amount > 0):
             raise ValueError("مبلغ التوزيع يجب أن يكون بنفس إشارة بند الكشف وغير صفر.")
         item = book.get(entry_id)
@@ -969,7 +1005,7 @@ def confirm_match_allocations(*, recon, line, allocations, user=None):
         raise ValueError(f"مجموع التوزيعات ({total}) يتجاوز المتبقي من بند الكشف ({line_remaining}).")
     created = []
     for entry_id, amount in checked:
-        existing = StatementMatchAllocation.objects.filter(statement_line=line, journal_entry_id=entry_id).first()
+        existing = existing_by_entry.get(entry_id)
         if existing is not None:
             existing.amount = (existing.amount + amount).quantize(CENT)
             existing.save(update_fields=["amount"])

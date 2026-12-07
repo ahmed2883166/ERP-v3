@@ -17,6 +17,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/retail/orders",
   "/retail/returns",
   "/retail/receipts",
+  "/retail/customer-advances",
   "/retail/transfers",
   "/retail/adjustments",
   "/retail/delivery-notes",
@@ -201,6 +202,7 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
           "/retail/orders",
           "/retail/returns",
           "/retail/receipts",
+          "/retail/customer-advances",
           "/retail/pos",
         ].includes(m.path)) ||
       m.module === "price_lists",

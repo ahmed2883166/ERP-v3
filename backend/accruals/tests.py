@@ -22,7 +22,7 @@ from permissions.services import assign_role, seed_default_roles
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
-from .models import Prepayment
+from .models import Amortization, Prepayment
 
 
 def gl_balance(company, code):
@@ -426,3 +426,37 @@ class PrepaymentBeforeRecordDateTests(AccrualsTestBase):
             )
         self.assertIn("قبل شهر تاريخ التسجيل", str(ctx.exception))
         self.assertEqual(Prepayment.objects.filter(company=self.company).count(), 0)
+
+
+class AmortizationRunValidationTests(AccrualsTestBase):
+    """ACC-01: سنة أو شهر مفقود/غير صحيح في تشغيل الاستهلاك → 400
+    قبل أي ترحيل، لا 500 من int(None)."""
+
+    def test_missing_or_invalid_year_month_returns_400_and_posts_nothing(self):
+        self._record_prepayment(total="12000", months=12)
+        payloads = [
+            {},
+            {"year": 2027},
+            {"month": 1},
+            {"year": None, "month": 1},
+            {"year": 2027, "month": None},
+            {"year": "", "month": 1},
+            {"year": 2027, "month": ""},
+            {"year": "abc", "month": 1},
+            {"year": 2027, "month": "abc"},
+            {"year": 0, "month": 1},
+            {"year": 10000, "month": 1},
+            {"year": 2027, "month": 0},
+            {"year": 2027, "month": 13},
+            {"year": True, "month": 1},
+            {"year": 2027, "month": True},
+            {"year": 2027.5, "month": 1},
+            {"year": 2027, "month": 1.5},
+        ]
+        for payload in payloads:
+            with self.subTest(payload=payload):
+                resp = self.client.post("/api/accruals/amortization-runs/", payload, format="json")
+                self.assertEqual(resp.status_code, 400, resp.content)
+                self.assertEqual(Amortization.objects.filter(company=self.company).count(), 0)
+                self.assertEqual(gl_balance(self.company, "1300"), Decimal("12000"))
+                self.assertEqual(gl_balance(self.company, "6000"), Decimal("0"))

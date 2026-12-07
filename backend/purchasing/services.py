@@ -20,6 +20,7 @@ from retail.costing import (
     receive_stock,
     remove_receipt_layers,
     resolve_cost_method,
+    reverse_stock_value_adjustment,
     restore_receipt_layers,
     standard_unit_cost,
 )
@@ -440,6 +441,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
                     source_id=str(line.goods_receipt_line_id),
                     warehouse=grn.warehouse,
                     detail=True,
+                    batch_number=(line.goods_receipt_line.batch_number or "").strip() or None,
                 )
                 nonrec_applied_to_stock += applied_detail["applied"]
             # حفظ المطبَّق فعليًا وكمية توزيعه: مرتجع لاحق يأخذ
@@ -665,8 +667,38 @@ def reverse_purchase_invoice(invoice: PurchaseInvoice, user=None) -> PurchaseInv
             if line.goods_receipt_line_id in locked_grls:
                 line.goods_receipt_line = locked_grls[line.goods_receipt_line_id]
         # فاتورة إذن استلام: لم تستلم مخزونًا فلا سحب مخزون عند
-        # عكسها — عكس القيد (يُعيد رصيد 2020) وإنقاص المفوتر على
-        # بنود الإذن حتى يمكن فوترة الكمية من جديد.
+        # عكسها — لكن الضريبة غير القابلة التي رُسملت على طبقة/
+        # متوسط الاستلام عند ترحيلها يجب أن تُعكس بالمبلغ المحفوظ
+        # وكمية توزيعه، وإلا بقي دفتر المخزون أعلى من 1200 بعد
+        # عكس القيد. مرتجع مرحّل على البند أزال نصيبه أصلًا:
+        # يُعكس أولًا حتى لا يُخصم النصيب مرتين.
+        for line in lines:
+            applied = line.nonrec_tax_applied_to_stock
+            if applied is None:
+                if line_non_recoverable_tax(line) > 0:
+                    raise ValueError(
+                        "الضريبة غير القابلة المرسملة على المخزون غير محفوظة لهذه الفاتورة القديمة "
+                        "— لا يمكن عكسها بدقة."
+                    )
+                continue
+            if applied <= 0:
+                continue
+            if PurchaseReturnLine.objects.filter(
+                invoice_line=line, purchase_return__status=PurchaseReturn.Status.POSTED
+            ).exists():
+                raise ValueError("يوجد مرتجع مرحّل على بند هذه الفاتورة — اعكسه قبل عكس فاتورة إذن الاستلام.")
+            reverse_stock_value_adjustment(
+                company=invoice.company,
+                branch=invoice.branch,
+                product=line.product,
+                amount=applied,
+                quantity=line.nonrec_tax_applied_quantity or Decimal("0"),
+                source_type="goods_receipt_line",
+                source_id=str(line.goods_receipt_line_id),
+                warehouse=_grn.warehouse,
+            )
+        # عكس القيد (يُعيد رصيد 2020) وإنقاص المفوتر على بنود
+        # الإذن حتى يمكن فوترة الكمية من جديد.
         for line in lines:
             if line.goods_receipt_line_id:
                 grl = line.goods_receipt_line
@@ -1248,10 +1280,19 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None)
     # الرصيد الافتتاحي بلا فرع: لا يُستهلك في نطاق فرع واحد.
     opening_consumed = min(opening, pool) if branch is None and opening > 0 and pool > 0 else Decimal("0")
     pool -= opening_consumed
+    # رصيد افتتاحي مدين (سالب) = دفعة مقدمة للمورّد: يُستهلك على
+    # أقدم الفواتير أولًا قبل تجمع المدفوعات، فيطابق حالة الفاتورة
+    # صافي حساب المورّد (SUP-02).
+    advance = -opening if branch is None and opening < 0 else Decimal("0")
+    advance_initial = advance
     result = {}
     for inv in posted:
         owed_orig = (inv.total - (inv.wht_amount or Decimal("0")) - returns.get(inv.pk, Decimal("0"))).quantize(CENT)
         settled = stored.get(inv.pk, Decimal("0"))
+        if owed_orig > settled and advance > 0:
+            take = min(owed_orig - settled, advance)
+            advance -= take
+            settled += take
         if owed_orig > settled and pool > 0:
             take = min(owed_orig - settled, pool)
             pool -= take
@@ -1283,6 +1324,9 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None)
             (remaining_orig + adjustment).quantize(CENT),
             remaining_orig,
         )
+    # المستهلك من المقدم يُسجَّل سالبًا: المستحق = الافتتاحي −
+    # المستهلك + المتبقي، فيعود المقدم المستهلك إلى الصافي.
+    opening_consumed -= advance_initial - advance
     result["_opening_consumed"] = opening_consumed
     return result
 
@@ -1416,6 +1460,9 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None):
             opening = supplier.opening_balance or Decimal("0")
         if opening > 0 and pool > 0:
             pool -= min(opening, pool)
+        elif opening < 0:
+            # مقدم افتتاحي مدين يغطي أقدم الفواتير (SUP-02).
+            pool += -opening
         allocated = {}
         for inv in posted:
             owed = (inv.total - (inv.wht_amount or Decimal("0")) - returns.get(inv.pk, Decimal("0"))).quantize(CENT)

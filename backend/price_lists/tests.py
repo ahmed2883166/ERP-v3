@@ -154,6 +154,48 @@ class PriceListApiTests(TestCase):
         resp = self.client.get(f"/api/price_lists/price-lists/{self.plist.pk}/")
         self.assertEqual(resp.data["lines"], [])
 
+    def _foreign_product(self):
+        from core.services import create_company_with_setup
+
+        other_company = create_company_with_setup(name="شركة أخرى")
+        return Product.objects.create(
+            company=other_company,
+            name="صنف أجنبي",
+            sku="F1",
+            purchase_price=Decimal("10"),
+            sale_price=Decimal("20"),
+            tax_rate=Decimal("0"),
+        )
+
+    def test_create_with_foreign_product_line_refused(self):
+        foreign = self._foreign_product()
+        resp = self.client.post(
+            "/api/price_lists/price-lists/",
+            {
+                "name": "قائمة ملوثة",
+                "kind": "SALE",
+                "lines": [{"product": foreign.pk, "price": "15", "min_quantity": "1"}],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertFalse(PriceList.objects.filter(name="قائمة ملوثة").exists())
+        self.assertEqual(PriceListLine.objects.filter(product=foreign).count(), 0)
+
+    def test_update_with_foreign_product_line_refused(self):
+        foreign = self._foreign_product()
+        PriceListLine.objects.create(price_list=self.plist, product=self.product, price=Decimal("90"))
+        resp = self.client.patch(
+            f"/api/price_lists/price-lists/{self.plist.pk}/",
+            {"lines": [{"product": foreign.pk, "price": "15", "min_quantity": "1"}]},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        lines = list(self.plist.lines.all())
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(lines[0].product_id, self.product.pk)
+        self.assertEqual(lines[0].price, Decimal("90"))
+
     def test_resolve_endpoint(self):
         PriceListLine.objects.create(price_list=self.plist, product=self.product, price=Decimal("77"))
         resp = self.client.get(f"/api/price_lists/price-lists/resolve/?kind=SALE&product={self.product.pk}")

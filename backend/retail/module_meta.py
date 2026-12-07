@@ -19,6 +19,12 @@ MODULE_META = {
         {"key": "transfers", "label_ar": "تحويلات المخزون", "path": "/retail/transfers", "icon": "transfer"},
         {"key": "adjustments", "label_ar": "تسويات المخزون", "path": "/retail/adjustments", "icon": "adjust"},
         {"key": "receipts", "label_ar": "إيصالات العملاء", "path": "/retail/receipts", "icon": "receipt-cash"},
+        {
+            "key": "customer-advances",
+            "label_ar": "الدفعات المقدمة من العملاء",
+            "path": "/retail/customer-advances",
+            "icon": "receipt-cash",
+        },
         # الحزمة (ب): أذونات التسليم، الجرد الفعلي، سجل حركة المخزون، التشغيلات/السيريالات.
         {"key": "delivery-notes", "label_ar": "أذونات التسليم", "path": "/retail/delivery-notes", "icon": "truck"},
         {"key": "stock-counts", "label_ar": "الجرد الفعلي", "path": "/retail/stock-counts", "icon": "clipboard"},

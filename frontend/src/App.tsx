@@ -43,6 +43,7 @@ const QuotationsPage = lazy(() => import("./pages/Quotations"));
 const SalesOrdersPage = lazy(() => import("./pages/SalesOrders"));
 const SalesReturnsPage = lazy(() => import("./pages/SalesReturns"));
 const CustomerReceiptsPage = lazy(() => import("./pages/CustomerReceipts"));
+const CustomerAdvancesPage = lazy(() => import("./pages/CustomerAdvances"));
 const SupplierPaymentsPage = lazy(() => import("./pages/SupplierPayments"));
 const TransfersPage = lazy(() => import("./pages/Transfers"));
 const FiscalYearsPage = lazy(() => import("./pages/FiscalYears"));
@@ -527,6 +528,7 @@ export default function App() {
                   <Route path="/retail/orders" element={<SalesOrdersPage />} />
                   <Route path="/retail/returns" element={<SalesReturnsPage />} />
                   <Route path="/retail/receipts" element={<CustomerReceiptsPage />} />
+                  <Route path="/retail/customer-advances" element={<CustomerAdvancesPage />} />
                   <Route path="/retail/transfers" element={<TransfersPage />} />
                   <Route path="/retail/adjustments" element={<AdjustmentsPage />} />
                   <Route path="/retail/delivery-notes" element={<DeliveryNotesPage />} />

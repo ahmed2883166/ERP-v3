@@ -967,6 +967,8 @@ export interface SupplierPayment {
   treasury_name?: string;
   branch_name?: string;
   notes?: string;
+  status?: "POSTED" | "REVERSED";
+  reversal_entry?: number | null;
   allocations?: Allocation[];
 }
 
@@ -1066,6 +1068,34 @@ export interface CustomerReceipt {
   branch_name?: string;
   notes?: string;
   allocations?: Allocation[];
+}
+
+export interface CustomerAdvanceRecognition {
+  id: number;
+  amount: number;
+  recognition_date: string;
+  revenue_account_code: string;
+  reversed: boolean;
+  notes?: string;
+  created_at?: string;
+}
+
+export interface CustomerAdvance {
+  id: number;
+  number?: string;
+  branch?: number | null;
+  branch_name?: string;
+  customer?: number | null;
+  customer_name?: string;
+  treasury_account?: number | null;
+  treasury_account_name?: string;
+  advance_date: string;
+  amount: number;
+  recognized_amount: number;
+  remaining_amount: number;
+  status: "OPEN" | "PARTIALLY_RECOGNIZED" | "RECOGNIZED" | "REVERSED";
+  notes?: string;
+  recognitions?: CustomerAdvanceRecognition[];
 }
 
 export interface StockTransferLine {
@@ -2224,6 +2254,8 @@ export interface AssetDisposal {
   loss: number;
   journal_entry?: number | null;
   journal_number?: string;
+  reversal_journal?: number | null;
+  reversed_at?: string | null;
 }
 
 export interface AssetReplacement {
@@ -2242,6 +2274,8 @@ export interface AssetReplacement {
   supplier_invoice?: number | null;
   purchase_journal_number?: string | null;
   retirement_journal_number?: string | null;
+  status?: string;
+  reversed_at?: string | null;
 }
 
 export interface DepreciationRunResult {
@@ -2388,10 +2422,14 @@ export const assetsApi = {
   disposals: {
     list: (company: number) =>
       apiGet<AssetDisposal[]>(`/assets/disposals/${qs({ company })}`),
+    reverse: (id: number) =>
+      apiPost<AssetDisposal>(`/assets/disposals/${id}/reverse/`, {}),
   },
   replacements: {
     list: (company: number) =>
       apiGet<AssetReplacement[]>(`/assets/replacements/${qs({ company })}`),
+    reverse: (id: number) =>
+      apiPost<AssetReplacement>(`/assets/replacements/${id}/reverse/`, {}),
   },
   runDepreciation: (body: { year: number; month: number }) =>
     apiPost<DepreciationRunResult>("/assets/depreciation-runs/", body),

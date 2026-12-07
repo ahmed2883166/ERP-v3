@@ -15,6 +15,48 @@ from core.confirmations import negative_treasury_confirmed
 from .models import TreasuryAccount, TreasuryTransaction
 
 
+class TreasuryLinkError(ValueError):
+    """ربط غير صالح لحساب خزينة — يحمل اسم الحقل لعرضه في الواجهة."""
+
+    def __init__(self, field, message):
+        super().__init__(message)
+        self.field = field
+
+
+def _root_codes(account):
+    codes = []
+    seen = set()
+    current = account
+    while current is not None and current.pk not in seen:
+        seen.add(current.pk)
+        codes.append(current.code)
+        current = current.parent
+    return codes
+
+
+def validate_treasury_account_links(*, company, kind, account, branch):
+    """التحقق من ترابط حساب الخزينة قبل الإنشاء أو التعديل.
+
+    حساب الدليل والفرع يجب أن ينتميا إلى شركة الخزينة نفسها، وحساب
+    الدليل يجب أن يكون أصلًا مناسبًا لطبيعة الخزينة: صندوق نقدية لا
+    يُربط بحساب البنك (1010 أو فرع منه) وحساب بنكي لا يُربط بحساب
+    النقدية (1000 أو فرع منه).
+    """
+    if account is not None and account.company_id != company.pk:
+        raise TreasuryLinkError("account", "حساب الدليل لا ينتمي إلى هذه الشركة.")
+    if branch is not None and branch.company_id != company.pk:
+        raise TreasuryLinkError("branch", "الفرع لا ينتمي إلى هذه الشركة.")
+    if account is None:
+        return
+    if account.kind != "asset":
+        raise TreasuryLinkError("account", "حساب الدليل يجب أن يكون حساب أصول مناسبًا للخزينة.")
+    codes = _root_codes(account)
+    if kind == TreasuryAccount.Kind.CASH and "1010" in codes:
+        raise TreasuryLinkError("account", "صندوق النقدية لا يُربط بحساب البنك في الدليل.")
+    if kind == TreasuryAccount.Kind.BANK and "1000" in codes:
+        raise TreasuryLinkError("account", "الحساب البنكي لا يُربط بحساب النقدية في الدليل.")
+
+
 @transaction.atomic
 def post_treasury_transaction(
     *,
@@ -131,9 +173,13 @@ def treasury_reconciliation(company):
     """مطابقة رصيد كل حساب خزينة (current_balance) مع رصيد حسابه في الدليل.
 
     الحركات النظامية (قبض/صرف/تسويات/عكوس) تحدّث الطرفين معًا فلا
-    فرق. مصدر الفرق المعروف: قيد يدوي مباشر على حساب الخزينة في
-    الدليل (يمس الدفاتر ولا يمس رصيد حساب الخزينة)، أو رصيد افتتاحي
-    لم يُرحَّل بقيد افتتاحي. الفرق يُبلَّغ كما هو ولا يُخفى.
+    فرق. الرصيد الافتتاحي مخزّن في الحقل بلا قيد (تصميم
+    accounting/opening.py: حسابا 1000/1010 مستبعدان من القيد
+    الافتتاحي العام)، فرصيد الدفاتر = الافتتاحي المخزّن + صافي
+    القيود — للخزينة والبنك على السواء، ولا يُحسب مرتين. مصدر
+    الفرق المعروف: قيد يدوي مباشر على حساب الخزينة في الدليل
+    (يمس الدفاتر ولا يمس رصيد حساب الخزينة). الفرق يُبلَّغ كما
+    هو ولا يُخفى.
     """
     from django.db.models import Sum
 
@@ -146,13 +192,15 @@ def treasury_reconciliation(company):
             .filter(account=account.account)
             .aggregate(debit=Sum("debit"), credit=Sum("credit"))
         )
-        gl_balance = (agg["debit"] or Decimal("0")) - (agg["credit"] or Decimal("0"))
+        journal_net = (agg["debit"] or Decimal("0")) - (agg["credit"] or Decimal("0"))
+        gl_balance = Decimal(account.opening_balance) + journal_net
         difference = Decimal(account.current_balance) - gl_balance
         rows.append(
             {
                 "treasury_account": account.pk,
                 "name": account.name,
                 "gl_account_code": account.account.code,
+                "opening_balance": str(account.opening_balance),
                 "current_balance": str(account.current_balance),
                 "gl_balance": str(gl_balance),
                 "difference": str(difference),

@@ -13,6 +13,7 @@
 - الصرف الزائد عن رصيد الصندوق مرفوض، والتصحيح بقيد عكسي لا بحذف.
 """
 
+import datetime
 from decimal import Decimal
 
 from django.conf import settings
@@ -130,6 +131,8 @@ class PettyCashFund(models.Model):
         التاريخ فقط: تمويل أولي بتاريخ حركته، تسويات ومصروفات
         مرحّلة وفروقات جرد بتاريخها لا بعده. جرد مؤرخ 10 يناير لا
         يقارن بمصروف 15 يناير فينشأ فرق وهمي."""
+        if isinstance(as_of_date, str):
+            as_of_date = datetime.date.fromisoformat(as_of_date)
         funding_date = None
         if self.funding_transaction_id is not None:
             funding_date = self.funding_transaction.transaction_date

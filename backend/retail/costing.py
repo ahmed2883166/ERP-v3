@@ -1074,7 +1074,9 @@ def restore_nrv_write_down(*, company, branch, product, snapshot, nrv_per_unit) 
 
 
 @transaction.atomic
-def adjust_stock_value(*, company, branch, product, amount, source_type="", source_id="", warehouse=None, detail=False):
+def adjust_stock_value(
+    *, company, branch, product, amount, source_type="", source_id="", warehouse=None, detail=False, batch_number=None
+):
     """رفع قيمة مخزون قائم بمبلغ (ضريبة غير قابلة للاسترداد أُضيفت
     بفاتورة لاحقة للاستلام) حتى يساوي دفترُ المخزون حسابَ 1200.
 
@@ -1085,6 +1087,9 @@ def adjust_stock_value(*, company, branch, product, amount, source_type="", sour
     المستدعي ترحيله مصروفًا لا مخزونًا. مع detail=True يعيد
     {"applied", "quantity"} — الكمية التي وُزّع عليها المبلغ
     وقت التعديل، حتى يحسب المرتجع نصيبه الفعلي لا الأصلي.
+    `batch_number`: تشغيلة الاستلام إن وُجدت — تُرفع تكلفة وحدتها
+    بنفس مقدار الوحدة المطبَّق حتى لا يبقى فرق جردها على التكلفة
+    القديمة قبل الضريبة.
     """
     amount = Decimal(str(amount)).quantize(CENT)
 
@@ -1100,10 +1105,24 @@ def adjust_stock_value(*, company, branch, product, amount, source_type="", sour
     stock = _get_stock(company, branch, product, warehouse=resolved)
     if stock.quantity <= 0:
         return _result(Decimal("0"))
+
+    def _raise_batch_cost(distributed_over):
+        if batch_number and distributed_over > 0:
+            from .tracking import adjust_batch_unit_cost
+
+            adjust_batch_unit_cost(
+                company=company,
+                branch=branch,
+                product=product,
+                batch_number=batch_number,
+                unit_delta=amount / distributed_over,
+            )
+
     if method == "AVG":
         distributed_over = stock.quantity
         stock.average_cost = (stock.average_cost + amount / stock.quantity).quantize(COST4)
         stock.save(update_fields=["average_cost"])
+        _raise_batch_cost(distributed_over)
         return _result(amount, distributed_over)
     layers = list(
         _layer_filter(company=company, branch=branch, product=product, warehouse=resolved)
@@ -1124,7 +1143,70 @@ def adjust_stock_value(*, company, branch, product, amount, source_type="", sour
     distributed_over = layer.quantity
     layer.unit_cost = (layer.unit_cost + amount / layer.quantity).quantize(COST4)
     layer.save(update_fields=["unit_cost"])
+    _raise_batch_cost(distributed_over)
     return _result(amount, distributed_over)
+
+
+@transaction.atomic
+def reverse_stock_value_adjustment(
+    *, company, branch, product, amount, quantity, source_type="", source_id="", warehouse=None
+):
+    """عكس تعديل قيمة مخزون سابق (ضريبة غير قابلة رُسملت بفاتورة
+    إذن استلام) بالمبلغ المحفوظ وكمية توزيعه وقت التعديل.
+
+    يُطرح نصيب الوحدة نفسه من طبقة الاستلام (FIFO) أو المتوسط
+    (AVG) في المخزن نفسه، فيعود دفتر المخزون كما كان قبل التعديل
+    ويطابق عكسُ القيد حسابَ 1200. إن تغيّرت الكمية منذ التعديل
+    (بيع/مرتجع/استلام لاحق) يُرفض العكس بدل تخمين قيمة غير
+    دقيقة: الجزء المصروف دخل تكلفة المبيعات أصلًا، وطرح المبلغ
+    كاملًا من المتبقي يفسد تكلفة الوحدة ويخفي فرقًا حقيقيًا.
+    """
+    amount = Decimal(str(amount)).quantize(CENT)
+    quantity = Decimal(str(quantity))
+    if amount <= 0:
+        return Decimal("0")
+    if quantity <= 0:
+        raise ValueError("كمية توزيع تعديل قيمة المخزون غير محفوظة — لا يمكن عكسه بدقة.")
+    method = resolve_cost_method(company, product)
+    if method == "STD":
+        raise ValueError("تعديل قيمة مخزون محفوظ لمنتج بالتكلفة المعيارية — لا يمكن عكسه بدقة.")
+    per_unit = amount / quantity
+    resolved = _resolve_warehouse(company, branch, warehouse)
+    if method == "AVG":
+        stock = _get_stock(company, branch, product, warehouse=resolved)
+        if stock.quantity != quantity:
+            raise ValueError(
+                f"تغيّرت كمية {product.name} منذ رسملة الضريبة على المخزون "
+                f"({quantity} وقت التعديل، {stock.quantity} الآن) — "
+                "لا يمكن عكس فاتورة إذن الاستلام بدقة؛ اعكس الحركات اللاحقة أولًا."
+            )
+        if stock.average_cost < per_unit:
+            raise ValueError(f"متوسط تكلفة {product.name} أقل من نصيب الضريبة المرسملة — لا يمكن العكس بدقة.")
+        stock.average_cost = (stock.average_cost - per_unit).quantize(COST4)
+        stock.save(update_fields=["average_cost"])
+        return amount
+    layers = list(
+        _layer_filter(company=company, branch=branch, product=product, warehouse=resolved)
+        .select_for_update()
+        .filter(source_type=source_type, source_id=str(source_id), quantity__gt=0)
+        .order_by("created_at", "id")
+    )
+    if not layers:
+        raise ValueError(
+            f"طبقة استلام {product.name} التي رُسملت عليها الضريبة لم تعد موجودة — لا يمكن عكس الفاتورة بدقة."
+        )
+    layer = layers[0]
+    if layer.quantity != quantity:
+        raise ValueError(
+            f"تغيّرت كمية طبقة استلام {product.name} منذ رسملة الضريبة "
+            f"({quantity} وقت التعديل، {layer.quantity} الآن) — "
+            "لا يمكن عكس فاتورة إذن الاستلام بدقة؛ اعكس الحركات اللاحقة أولًا."
+        )
+    if layer.unit_cost < per_unit:
+        raise ValueError(f"تكلفة طبقة {product.name} أقل من نصيب الضريبة المرسملة — لا يمكن العكس بدقة.")
+    layer.unit_cost = (layer.unit_cost - per_unit).quantize(COST4)
+    layer.save(update_fields=["unit_cost"])
+    return amount
 
 
 def _chunk_row(chunk):

@@ -13,6 +13,7 @@
 - العكس دائمًا بقيد/حركة عكسية موثقة، لا حذف صامت أبدًا.
 """
 
+import calendar
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 
@@ -1516,6 +1517,19 @@ def change_employee_salary(employee, new_salary, effective_date, change_type, re
     return history
 
 
+def _add_months_clamped(origin, months):
+    """تاريخ بعد ``months`` شهرًا من الأصل مع تقييد اليوم بنهاية الشهر.
+
+    يُحسب دائمًا من تاريخ الأصل لا من التاريخ السابق، فيعود اليوم
+    الأصلي بعد شهر قصير: 31 يناير ← 28/29 فبراير ← 31 مارس.
+    """
+    total = origin.year * 12 + (origin.month - 1) + months
+    year, month = divmod(total, 12)
+    month += 1
+    day = min(origin.day, calendar.monthrange(year, month)[1])
+    return date(year, month, day)
+
+
 @transaction.atomic
 def disburse_loan(loan, treasury_account, actor=None, confirm_negative_treasury=None):
     """صرف سلفة من الخزينة: مدين 1150 / دائن الخزينة + إنشاء الأقساط."""
@@ -1557,21 +1571,17 @@ def disburse_loan(loan, treasury_account, actor=None, confirm_negative_treasury=
             "outstanding_balance",
         )
     )
-    due = loan.issue_date
+    # أول قسط بتاريخ الصرف نفسه (السياسة القائمة)، وكل قسط تالٍ بعد
+    # شهر من تاريخ الصرف مع تقييد اليوم بنهاية الشهر القصير.
     created = []
     for index in range(loan.installment_count):
         created.append(
             LoanInstallment.objects.create(
                 loan=loan,
-                due_date=due,
+                due_date=_add_months_clamped(loan.issue_date, index),
                 amount=last_installment if index == loan.installment_count - 1 else installment_amount,
             )
         )
-        # القسط التالي بعد شهر — أول الشهر التالي لتاريخ الاستحقاق.
-        if due.month == 12:
-            due = due.replace(year=due.year + 1, month=1)
-        else:
-            due = due.replace(month=due.month + 1)
     return txn, created
 
 

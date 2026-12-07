@@ -40,10 +40,41 @@ class PriceListSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ["company", "created_at"]
 
+    def _company(self, attrs):
+        company = attrs.get("company")
+        if company is not None:
+            return company
+        if self.instance is not None:
+            return self.instance.company
+        request = self.context.get("request")
+        if request is not None:
+            from core.permissions import company_from_request
+
+            return company_from_request(request)
+        return None
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        lines = attrs.get("lines") or []
+        if lines:
+            company = self._company(attrs)
+            if company is not None:
+                for line in lines:
+                    if line["product"].company_id != company.pk:
+                        raise serializers.ValidationError({"lines": "المنتج من شركة أخرى."})
+        return attrs
+
+    def _check_lines_company(self, company, lines_data):
+        if company is not None:
+            for line in lines_data or []:
+                if line["product"].company_id != company.pk:
+                    raise serializers.ValidationError({"lines": "المنتج من شركة أخرى."})
+
     def create(self, validated_data):
         from django.db import transaction
 
         lines_data = validated_data.pop("lines", [])
+        self._check_lines_company(validated_data.get("company"), lines_data)
         with transaction.atomic():
             price_list = PriceList.objects.create(**validated_data)
             for line_data in lines_data:
@@ -54,6 +85,7 @@ class PriceListSerializer(serializers.ModelSerializer):
         from django.db import transaction
 
         lines_data = validated_data.pop("lines", None)
+        self._check_lines_company(instance.company, lines_data)
         with transaction.atomic():
             for attr, value in validated_data.items():
                 setattr(instance, attr, value)

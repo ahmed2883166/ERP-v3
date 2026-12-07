@@ -15,7 +15,12 @@ from core.permissions import BranchScopedMixin, CompanyScopedMixin
 
 from .models import TreasuryAccount, TreasuryTransaction
 from .serializers import TreasuryAccountSerializer, TreasuryTransactionSerializer
-from .services import post_treasury_transaction, treasury_reconciliation
+from .services import (
+    TreasuryLinkError,
+    post_treasury_transaction,
+    treasury_reconciliation,
+    validate_treasury_account_links,
+)
 
 
 class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
@@ -52,6 +57,16 @@ class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         branch = serializer.validated_data.get("branch") or self.get_branch_for_create()
         if branch is None:
             raise ValidationError({"branch": "اختر الفرع لحساب الخزينة."})
+        if company is not None:
+            try:
+                validate_treasury_account_links(
+                    company=company,
+                    kind=serializer.validated_data.get("kind", TreasuryAccount.Kind.CASH),
+                    account=serializer.validated_data.get("account"),
+                    branch=branch,
+                )
+            except TreasuryLinkError as exc:
+                raise ValidationError({exc.field: str(exc)}) from exc
         if company is not None and "company" in serializer.fields:
             serializer.save(company=company, current_balance=opening, branch=branch)
         else:

@@ -249,3 +249,60 @@ class TreasuryCrossCompanyTests(TestCase):
         self.assertEqual(JournalEntry.objects.filter(company=self.company).count(), 0)
         self.foreign_cash.refresh_from_db()
         self.assertEqual(self.foreign_cash.current_balance, Decimal("5000"))
+
+
+class TreasuryOpeningBalanceReconciliationTests(TestCase):
+    """الافتتاحي مخزّن بلا قيد: رصيد الدفاتر في المطابقة =
+    الافتتاحي + صافي القيود، للخزينة والبنك على السواء، بلا
+    حساب مزدوج."""
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.today = datetime.date.today()
+
+    def _account(self, name, kind, code, opening):
+        return TreasuryAccount.objects.create(
+            company=self.company,
+            branch=self.branch,
+            name=name,
+            kind=kind,
+            account=get_account(self.company, code),
+            opening_balance=Decimal(opening),
+            current_balance=Decimal(opening),
+        )
+
+    def _row_for(self, account):
+        return next(r for r in treasury_reconciliation(self.company) if r["treasury_account"] == account.pk)
+
+    def test_cash_opening_20000_no_movements_reconciles(self):
+        cash = self._account("صندوق", TreasuryAccount.Kind.CASH, "1000", "20000")
+        row = self._row_for(cash)
+        self.assertEqual(Decimal(row["opening_balance"]), Decimal("20000"))
+        self.assertEqual(Decimal(row["current_balance"]), Decimal("20000"))
+        self.assertEqual(Decimal(row["gl_balance"]), Decimal("20000"))
+        self.assertEqual(Decimal(row["difference"]), Decimal("0"))
+        self.assertTrue(row["reconciled"], row)
+
+    def test_bank_opening_no_movements_reconciles_same_way(self):
+        bank = self._account("بنك", TreasuryAccount.Kind.BANK, "1010", "20000")
+        row = self._row_for(bank)
+        self.assertEqual(Decimal(row["gl_balance"]), Decimal("20000"))
+        self.assertEqual(Decimal(row["difference"]), Decimal("0"))
+        self.assertTrue(row["reconciled"], row)
+
+    def test_opening_plus_receipt_counts_opening_once(self):
+        cash = self._account("صندوق", TreasuryAccount.Kind.CASH, "1000", "20000")
+        post_treasury_transaction(
+            company=self.company,
+            treasury_account=cash,
+            kind="RECEIPT",
+            amount=Decimal("5000"),
+            transaction_date=self.today,
+            description="قبض",
+            created_by=self.user,
+        )
+        row = self._row_for(cash)
+        self.assertEqual(Decimal(row["current_balance"]), Decimal("25000"))
+        self.assertEqual(Decimal(row["gl_balance"]), Decimal("25000"))
+        self.assertEqual(Decimal(row["difference"]), Decimal("0"))
+        self.assertTrue(row["reconciled"], row)

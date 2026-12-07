@@ -51,6 +51,8 @@ def _service_error(func):
             raise DRFValidationError(exc.message_dict if hasattr(exc, "message_dict") else str(exc)) from exc
         except ValueError as exc:
             raise DRFValidationError(str(exc)) from exc
+        except TypeError as exc:
+            raise DRFValidationError("بيانات الطلب غير صحيحة.") from exc
 
     return wrapper
 
@@ -133,7 +135,11 @@ class AccrualViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def reverse(self, request, pk=None):
         """عكس تسجيل استحقاق بلا دفعات (عكس قيد التسجيل)."""
         accrual = self.get_object()
-        accrual = reverse_accrual(accrual.pk, actor=request.user)
+        accrual = reverse_accrual(
+            accrual.pk,
+            actor=request.user,
+            reversal_date=request.data.get("reversal_date") or request.data.get("entry_date") or None,
+        )
         return Response(self.get_serializer(accrual).data)
 
     @_service_error
@@ -293,7 +299,11 @@ class AmortizationViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     def reverse(self, request, pk=None):
         """عكس قسط استهلاك (عكس قيد القسط)."""
         row = self.get_object()
-        row = reverse_amortization(row.pk, actor=request.user)
+        row = reverse_amortization(
+            row.pk,
+            actor=request.user,
+            reversal_date=request.data.get("reversal_date") or request.data.get("entry_date") or None,
+        )
         return Response(self.get_serializer(row).data)
 
 

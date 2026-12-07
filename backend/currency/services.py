@@ -7,7 +7,7 @@
 
 from decimal import Decimal, ROUND_HALF_UP
 
-from django.db.models import Sum
+from django.db.models import Q, Sum
 
 from accounting.services import (
     effective_journal_lines,
@@ -150,16 +150,26 @@ def revaluation_preview(company: Company, currency: Currency, as_of_date):
     rate = get_rate_for_date(company, currency, as_of_date)
     if rate is None:
         raise ValueError(f"لا يوجد سعر صرف لـ {currency.code} في {as_of_date} — أدخل سعر الصرف أولًا.")
-    # الرصيد الأجنبي من قيود تلك العملة فقط؛ أما الرصيد الأساسي
-    # فيُحسب من كل القيود الفعّالة على الحساب (بما فيها قيود إعادة
-    # التقييم السابقة — وهي بعملة الشركة — حتى لا يُرحَّل الفرق
-    # نفسه مرتين عند إعادة التشغيل).
+    # الرصيد الأجنبي والقيمة الدفترية بالأساسي كلاهما من قيود تلك
+    # العملة فقط: حساب بنك واحد قد يحمل دولارات ويوروهات وجنيهات،
+    # ومقارنة قيمة الدولار بالرصيد الأساسي المجمع (شاملًا اليورو
+    # والجنيه) تنتج فرقًا خاطئًا. قيود إعادة التقييم السابقة
+    # مرحّلة بعملة الشركة فلا تظهر في قيود العملة، لذلك تُضاف
+    # صراحةً — قيود إعادة تقييم هذه العملة وحدها (source_id يبدأ
+    # بكودها) حتى لا يُرحَّل الفرق نفسه مرتين عند إعادة التشغيل
+    # ولا تختلط فروق عملة أخرى بالقيمة الدفترية. قيد العكس يرث
+    # source_type/source_id من أصله فيلغي أثره هنا كما في الأرصدة.
     fc_lines = effective_journal_lines(company).filter(
         entry__currency=currency,
         entry__entry_date__lte=as_of_date,
         account__code__in=REVALUABLE_ACCOUNTS,
     )
     base_lines = effective_journal_lines(company).filter(
+        Q(entry__currency=currency)
+        | Q(
+            entry__source_type="fx_revaluation",
+            entry__source_id__startswith=f"{currency.code}:",
+        ),
         entry__entry_date__lte=as_of_date,
         account__code__in=REVALUABLE_ACCOUNTS,
     )

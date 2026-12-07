@@ -3,9 +3,12 @@ import {
   assetsApi,
   companyIdOf,
   fmtMoney,
+  type AssetDisposal,
+  type AssetReplacement,
   type AssetSchedule,
 } from "../../api";
 import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -16,8 +19,17 @@ const SOURCE_LABELS: Record<string, string> = {
 
 export default function ReportsPage() {
   const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  // نقطة عكس الاستبدال في الخادم تتطلب صلاحية assets:edit.
+  const canReverseReplacement = hasPerm("assets:edit");
   const companyId = companyIdOf(user);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [reversingId, setReversingId] = useState<number | null>(null);
+  const [replacementError, setReplacementError] = useState<string | null>(
+    null,
+  );
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
 
   const register = useLoad(
     () => assetsApi.registerReport(companyId ?? 0),
@@ -39,12 +51,66 @@ export default function ReportsPage() {
     [selectedId],
   );
 
+  const reverseDisposal = async (disposal: AssetDisposal) => {
+    const target = disposal.component_code
+      ? `المكوّن ${disposal.component_code} من الأصل ${disposal.asset_code ?? disposal.asset}`
+      : `الأصل ${disposal.asset_code ?? disposal.asset}`;
+    if (
+      !window.confirm(
+        `عكس استبعاد ${target}؟ سيُرحَّل قيد عكسي وتعود حالة الأصل أو المكوّن كما كانت.`,
+      )
+    ) {
+      return;
+    }
+    setReversingId(disposal.id);
+    setActionError(null);
+    setSuccess(null);
+    try {
+      const reversed = await assetsApi.disposals.reverse(disposal.id);
+      disposals.setData(
+        (disposals.data ?? []).map((d) => (d.id === reversed.id ? reversed : d)),
+      );
+      register.setData(await assetsApi.registerReport(companyId ?? 0));
+      setSuccess("تم عكس الاستبعاد وترحيل القيد العكسي.");
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "تعذّر عكس الاستبعاد");
+    } finally {
+      setReversingId(null);
+    }
+  };
+
+  const reverseReplacement = async (r: AssetReplacement) => {
+    if (
+      !window.confirm(
+        `عكس استبدال المكوّن ${r.old_component_code ?? ""} ← ${r.new_component_code ?? ""} في الأصل ${r.asset_code ?? ""}؟ سيُعكس قيدا الشراء والتقاعد ويعود المكوّن القديم نشطًا.`,
+      )
+    )
+      return;
+    setReplacementError(null);
+    setReversingId(r.id);
+    try {
+      await assetsApi.replacements.reverse(r.id);
+      replacements.setData(
+        await assetsApi.replacements.list(companyId ?? 0),
+      );
+      register.setData(await assetsApi.registerReport(companyId ?? 0));
+    } catch (err) {
+      setReplacementError(
+        err instanceof Error ? err.message : "تعذّر عكس الاستبدال",
+      );
+    } finally {
+      setReversingId(null);
+    }
+  };
+
   return (
     <div>
       <PageHeader
         title="تقارير الأصول الثابتة"
         subtitle="سجل الأصول بقيمه الدفترية، جدول الإهلاك، وسجل الاستبعادات والاستبدالات"
       />
+      <ErrorBox message={actionError} />
+      {success && <div className="alert-success">{success}</div>}
       <Card title="سجل الأصول">
         {register.loading ? (
           <Loading />
@@ -166,6 +232,8 @@ export default function ReportsPage() {
                   <th>الربح</th>
                   <th>الخسارة</th>
                   <th>القيد</th>
+                  <th>الحالة</th>
+                  <th>إجراء</th>
                 </tr>
               </thead>
               <tbody>
@@ -179,6 +247,21 @@ export default function ReportsPage() {
                     <td>{fmtMoney(d.gain)}</td>
                     <td>{fmtMoney(d.loss)}</td>
                     <td>{d.journal_number ?? "—"}</td>
+                    <td>{d.reversal_journal || d.reversed_at ? "معكوس" : "ساري"}</td>
+                    <td>
+                      {d.reversal_journal || d.reversed_at ? (
+                        "—"
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-danger"
+                          disabled={reversingId !== null}
+                          onClick={() => void reverseDisposal(d)}
+                        >
+                          {reversingId === d.id ? "جارٍ العكس…" : "عكس الاستبعاد"}
+                        </button>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -188,6 +271,7 @@ export default function ReportsPage() {
       </Card>
 
       <Card title="سجل استبدالات المكونات">
+        {replacementError && <ErrorBox message={replacementError} />}
         {replacements.loading ? (
           <Loading />
         ) : replacements.error ? (
@@ -206,6 +290,8 @@ export default function ReportsPage() {
                   <th>المصدر</th>
                   <th>قيد الشراء</th>
                   <th>قيد التقاعد</th>
+                  <th>الحالة</th>
+                  <th></th>
                 </tr>
               </thead>
               <tbody>
@@ -223,6 +309,20 @@ export default function ReportsPage() {
                     </td>
                     <td>{r.purchase_journal_number ?? "—"}</td>
                     <td>{r.retirement_journal_number ?? "—"}</td>
+                    <td>{r.status === "REVERSED" ? "معكوس" : "مرحّل"}</td>
+                    <td>
+                      {canReverseReplacement && r.status !== "REVERSED" && (
+                        <button
+                          className="btn btn-sm btn-outline-danger"
+                          disabled={reversingId === r.id}
+                          onClick={() => void reverseReplacement(r)}
+                        >
+                          {reversingId === r.id
+                            ? "جارٍ العكس…"
+                            : "عكس الاستبدال"}
+                        </button>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>

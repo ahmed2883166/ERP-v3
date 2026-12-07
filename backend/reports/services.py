@@ -72,6 +72,7 @@ LIABILITY_CODES = {
     "2110",
     "2120",  # مصروفات مستحقة
     "2130",  # ضريبة خصم منبع مستحقة
+    "2140",  # إيرادات مقدمة من العملاء (التزام إيراد مؤجل)
     "2200",
     "2210",
     "2220",  # زكاة مستحقة (تُنشأ عند الحاجة)
@@ -2234,10 +2235,44 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
     الرصيد: مدين موجب للعميل، دائن موجب للمورّد.
     branch: فرع واحد — مستندات ذلك الفرع فقط، والرصيد الافتتاحي
     (بلا فرع) يظهر في «كل الفروع» فقط.
+    تعديلات الرصيد الافتتاحي (PARTNER-HIST-01): الافتتاحي يُعاد بناؤه
+    كما كان عند بداية الفترة — القيمة الحالية ناقص تعديلات مؤرخة من
+    بداية الفترة فصاعدًا — وتعديل داخل الفترة يظهر حركة بتاريخ قيده،
+    فلا يفسد تعديل ديسمبر كشف نوفمبر.
     """
     from currency.models import FxInvoiceRevaluation
 
     events = []
+
+    def _opening_adjustments():
+        """قيود تعديل الرصيد الافتتاحي للشريك مع فرقها الموقّع على
+        حساب الذمم (موجب = زيادة المستحق). القيود الفعّالة فقط
+        (مرحّلة + معكوسة يلغيها قيد عكسها بنفس source_type)."""
+        code = "1100" if partner_type == "customer" else "2000"
+        entries = (
+            JournalEntry.objects.filter(
+                company=company,
+                source_type=f"{partner_type}_opening_adjustment",
+                source_id=str(partner.pk),
+                status__in=EFFECTIVE_STATUSES,
+            )
+            .prefetch_related("lines__account")
+            .order_by("entry_date", "id")
+        )
+        adjustments = []
+        for entry in entries:
+            delta = Decimal("0")
+            for line in entry.lines.all():
+                if line.account.code == code:
+                    delta += line.debit - line.credit if partner_type == "customer" else line.credit - line.debit
+            if delta:
+                adjustments.append((entry.entry_date, entry.number, delta))
+        return adjustments
+
+    adjustments = _opening_adjustments() if branch is None else []
+    opening_base = Decimal(partner.opening_balance or "0") - sum(
+        (delta for adj_date, _number, delta in adjustments if adj_date >= date_from), Decimal("0")
+    )
 
     def _gl_amount(txn, code, side):
         if txn is None or not txn.journal_entry_id:
@@ -2331,7 +2366,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             .filter(effective_linked_journal_q("treasury_transaction__journal_entry"))
             .select_related("treasury_transaction__journal_entry")
         )
-        opening = Decimal(partner.opening_balance or "0") if branch is None else Decimal("0")
+        opening = opening_base if branch is None else Decimal("0")
         opening += sum(
             ((inv.total - (inv.wht_amount or Decimal("0"))) for inv in invoices.filter(invoice_date__lt=date_from)),
             Decimal("0"),
@@ -2404,7 +2439,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             .filter(effective_linked_journal_q("treasury_transaction__journal_entry"))
             .select_related("treasury_transaction__journal_entry")
         )
-        opening = Decimal(partner.opening_balance or "0") if branch is None else Decimal("0")
+        opening = opening_base if branch is None else Decimal("0")
         opening += sum(
             ((inv.total - (inv.wht_amount or Decimal("0"))) for inv in invoices.filter(invoice_date__lt=date_from)),
             Decimal("0"),
@@ -2457,6 +2492,14 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                     diff,
                 )
             )
+
+    for adj_date, number, delta in adjustments:
+        if date_from <= adj_date <= date_to:
+            if partner_type == "customer":
+                debit, credit = (delta, Decimal("0")) if delta > 0 else (Decimal("0"), -delta)
+            else:
+                debit, credit = (Decimal("0"), delta) if delta > 0 else (-delta, Decimal("0"))
+            events.append((adj_date, 0, "تعديل رصيد افتتاحي", number, debit, credit, delta))
 
     opening = opening.quantize(CENT)
     running = opening

@@ -15,6 +15,7 @@
 - العكس بقيد عكسي أو حركة خزينة مقابلة — لا حذف أبدًا.
 """
 
+import datetime
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
@@ -44,6 +45,20 @@ def _money(value) -> Decimal:
         return Decimal(str(value))
     except Exception as exc:
         raise ValidationError("المبلغ غير صحيح.") from exc
+
+
+def _parse_date(value):
+    """تاريخ صريح من الطلب (نص ISO أو date) — None إن لم يُرسل."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime.datetime):
+        return value.date()
+    if isinstance(value, datetime.date):
+        return value
+    try:
+        return datetime.date.fromisoformat(str(value))
+    except ValueError as exc:
+        raise ValidationError("التاريخ غير صحيح.") from exc
 
 
 def _petty_cash_account(company):
@@ -340,9 +355,11 @@ def count_fund(fund, *, counted_amount, count_date=None, notes="", created_by=No
     counted = _money(counted_amount)
     if counted < 0:
         raise ValidationError("المبلغ المعدود لا يمكن أن يكون سالبًا.")
-    count_date = count_date or timezone.now().date()
-    # المتوقع كما في تاريخ الجرد — حركات بعده لا تدخل المقارنة.
-    expected = locked.balance_as_of(count_date)
+    explicit_date = _parse_date(count_date)
+    count_date = explicit_date or timezone.now().date()
+    # بتاريخ صريح: المتوقع كما في تاريخ الجرد — حركات بعده لا تدخل
+    # المقارنة. بلا تاريخ: المتوقع هو الرصيد الحالي كله.
+    expected = locked.balance_as_of(count_date) if explicit_date else locked.current_balance
     difference = counted - expected
     adjustment_journal = None
     if difference < 0:
@@ -414,8 +431,10 @@ def handover_fund(
     counted = _money(counted_amount)
     if counted < 0:
         raise ValidationError("المبلغ المعدود لا يمكن أن يكون سالبًا.")
-    handover_date = handover_date or timezone.now().date()
-    expected = locked.balance_as_of(handover_date)
+    explicit_date = _parse_date(handover_date)
+    handover_date = explicit_date or timezone.now().date()
+    # بتاريخ صريح: المتوقع كما في تاريخ التسليم. بلا تاريخ: الرصيد الحالي.
+    expected = locked.balance_as_of(handover_date) if explicit_date else locked.current_balance
     handover = PettyCashCustodianHandover.objects.create(
         fund=locked,
         company=locked.company,

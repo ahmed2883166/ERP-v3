@@ -237,10 +237,18 @@ def _customer_invoice_carrying_remaining(company, customer, as_of_date=None, bra
     opening = (customer.opening_balance or Decimal("0")) if branch is None else Decimal("0")
     opening_consumed = min(opening, pool) if opening > 0 and pool > 0 else Decimal("0")
     pool -= opening_consumed
+    # رصيد افتتاحي دائن (سالب) = مقدم من العميل: يُستهلك على أقدم
+    # الفواتير أولًا قبل تجمع الإيصالات — مرآة SUP-02 للموردين.
+    advance = -opening if opening < 0 else Decimal("0")
+    advance_initial = advance
     result = {}
     for inv in posted:
         owed_orig = (inv.total - (inv.wht_amount or Decimal("0")) - returns.get(inv.pk, Decimal("0"))).quantize(CENT)
         settled = stored.get(inv.pk, Decimal("0"))
+        if owed_orig > settled and advance > 0:
+            take = min(owed_orig - settled, advance)
+            advance -= take
+            settled += take
         if owed_orig > settled and pool > 0:
             take = min(owed_orig - settled, pool)
             pool -= take
@@ -266,6 +274,7 @@ def _customer_invoice_carrying_remaining(company, customer, as_of_date=None, bra
             (remaining_orig + adjustment).quantize(CENT),
             remaining_orig,
         )
+    opening_consumed -= advance_initial - advance
     result["_opening_consumed"] = opening_consumed
     return result
 
@@ -1997,7 +2006,7 @@ def post_stock_adjustment(
     """
     if adjustment.status != StockAdjustment.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل تسوية ليست مسودة.")
-    lines = list(adjustment.lines.select_related("product").all())
+    lines = list(adjustment.lines.select_related("product", "batch").all())
     if not lines:
         raise ValueError("التسوية بلا بنود.")
     # قفل جلسات الجرد المفتوحة.
@@ -2031,29 +2040,44 @@ def post_stock_adjustment(
         from warehouses.services import resolve_warehouse as _resolve_wh
 
         resolved_wh = _resolve_wh(adjustment.company, adjustment.branch, warehouse)
-        stock_rows = Stock.objects.filter(
-            company=adjustment.company,
-            branch=adjustment.branch,
-            product=line.product,
-        )
-        if warehouse is not None:
-            stock_rows = stock_rows.filter(warehouse=resolved_wh)
-        current_qty = stock_rows.aggregate(total=_AdjSum("quantity"))["total"] or Decimal("0")
-        if current_qty != line.system_quantity:
-            raise ValueError(
-                f"تغيّر الرصيد الدفتري لـ {line.product.name} منذ الجرد "
-                f"({line.system_quantity} ← {current_qty}) — أعد الجرد."
+        locked_batch = None
+        if line.batch_id:
+            # بند تشغيلة: دفتريه رصيد التشغيلة وحدها لا إجمالي المنتج —
+            # جرد تشغيلة من عدة تشغيلات لا يُقارن بإجمالي الفرع.
+            locked_batch = ProductBatch.objects.select_for_update().get(pk=line.batch_id)
+            if locked_batch.quantity != line.system_quantity:
+                raise ValueError(
+                    f"تغيّر رصيد التشغيلة {locked_batch.batch_number} منذ الجرد "
+                    f"({line.system_quantity} ← {locked_batch.quantity}) — أعد الجرد."
+                )
+        else:
+            stock_rows = Stock.objects.filter(
+                company=adjustment.company,
+                branch=adjustment.branch,
+                product=line.product,
             )
+            if warehouse is not None:
+                stock_rows = stock_rows.filter(warehouse=resolved_wh)
+            current_qty = stock_rows.aggregate(total=_AdjSum("quantity"))["total"] or Decimal("0")
+            if current_qty != line.system_quantity:
+                raise ValueError(
+                    f"تغيّر الرصيد الدفتري لـ {line.product.name} منذ الجرد "
+                    f"({line.system_quantity} ← {current_qty}) — أعد الجرد."
+                )
         diff = line.counted_quantity - line.system_quantity
         if diff == 0:
             continue
         if diff > 0:
-            unit_cost = current_unit_cost(
-                adjustment.company,
-                adjustment.branch,
-                line.product,
-                warehouse=resolved_wh,
-            )
+            # زيادة تشغيلة بتكلفتها الفعلية إن حُفظت، وإلا تكلفة المنتج.
+            if locked_batch is not None and locked_batch.unit_cost > 0:
+                unit_cost = locked_batch.unit_cost
+            else:
+                unit_cost = current_unit_cost(
+                    adjustment.company,
+                    adjustment.branch,
+                    line.product,
+                    warehouse=resolved_wh,
+                )
             line.unit_cost = unit_cost
             line.save(update_fields=["unit_cost"])
             receive_stock(
@@ -2086,9 +2110,9 @@ def post_stock_adjustment(
             line.unit_cost = (cogs / (-diff)).quantize(Decimal("0.0001"))
             line.save(update_fields=["unit_cost"])
             loss_value += cogs
-        # ضبط رصيد التشغيلة بالفرق نفسه (إن حُددت تشغيلة للبند).
-        if line.batch_id:
-            locked_batch = ProductBatch.objects.select_for_update().get(pk=line.batch_id)
+        # ضبط رصيد التشغيلة بالفرق نفسه (إن حُددت تشغيلة للبند) —
+        # باقي التشغيلات لا تُمسّ.
+        if locked_batch is not None:
             new_qty = locked_batch.quantity + diff
             if new_qty < 0:
                 raise ValueError(
@@ -2453,6 +2477,23 @@ def start_count_session(session: StockCountSession, *, created_by=None) -> Stock
         raise ValueError("توجد جلسة جرد مفتوحة أخرى لهذا الفرع.")
     if not session.lines.exists():
         raise ValueError("جلسة الجرد بلا بنود.")
+    # عزل التشغيلات: لا تكرار لتشغيلة أو منتج بلا تشغيلة، ولا خلط
+    # بند تشغيلة مع بند إجمالي لنفس المنتج (ازدواج الفرق على الإجمالي).
+    seen_batches = set()
+    batch_products = set()
+    plain_products = set()
+    for line in session.lines.all():
+        if line.batch_id:
+            if line.batch_id in seen_batches:
+                raise ValueError(f"التشغيلة {line.batch.batch_number} مكررة في جلسة الجرد.")
+            seen_batches.add(line.batch_id)
+            batch_products.add(line.product_id)
+        else:
+            if line.product_id in plain_products:
+                raise ValueError(f"المنتج {line.product.name} مكرر في جلسة الجرد.")
+            plain_products.add(line.product_id)
+    if batch_products & plain_products:
+        raise ValueError("لا يُجمع بند تشغيلة مع بند إجمالي لنفس المنتج في جلسة واحدة.")
     for line in session.lines.select_related("product", "batch").all():
         if line.product.tracking_mode == Product.TrackingMode.SERIAL:
             raise ValueError(
@@ -2548,21 +2589,14 @@ def approve_count_session(session: StockCountSession, *, created_by=None) -> Sto
     """اعتماد الجرد: إنشاء تسوية (COUNT) من الفروقات وترحيلها عبر
     المسار القائم (post_stock_adjustment) — لا كتابة مباشرة على الأرصدة.
 
-    بنود التشغيلة تُجمَّع لكل منتج في التسوية، وتُضبط أرصدة
-    التشغيلات على المعدود بعد الترحيل. بنود بلا فرق لا تدخل التسوية.
+    كل بند جرد بندُ تسوية مستقل مربوط بتشغيلته إن وُجدت — جرد
+    تشغيلة واحدة من عدة تشغيلات يحرّك الإجمالي بفرقها فقط ولا
+    يمسّ باقي التشغيلات. بنود بلا فرق لا تدخل التسوية.
     """
     if session.status != StockCountSession.Status.REVIEW:
         raise ValueError("لا يمكن اعتماد جلسة ليست بانتظار المراجعة.")
     lines = list(session.lines.select_related("product", "batch").all())
-    # تجميع الفروقات لكل منتج (دفتري/معدود الإجمالي) للتسوية.
-    by_product = {}
-    for line in lines:
-        entry = by_product.setdefault(
-            line.product_id, {"product": line.product, "system": Decimal("0"), "counted": Decimal("0")}
-        )
-        entry["system"] += line.system_quantity
-        entry["counted"] += line.counted_quantity or Decimal("0")
-    diff_lines = [e for e in by_product.values() if e["counted"] != e["system"]]
+    diff_lines = [line for line in lines if (line.counted_quantity or Decimal("0")) != line.system_quantity]
     if not diff_lines:
         # لا فروقات — اعتماد بلا تسوية.
         session.status = StockCountSession.Status.APPROVED
@@ -2580,12 +2614,13 @@ def approve_count_session(session: StockCountSession, *, created_by=None) -> Sto
     )
     from .models import StockAdjustmentLine
 
-    for entry in diff_lines:
+    for line in diff_lines:
         StockAdjustmentLine.objects.create(
             adjustment=adjustment,
-            product=entry["product"],
-            system_quantity=entry["system"],
-            counted_quantity=entry["counted"],
+            product=line.product,
+            batch=line.batch,
+            system_quantity=line.system_quantity,
+            counted_quantity=line.counted_quantity or Decimal("0"),
         )
     post_stock_adjustment(adjustment, created_by=created_by, count_session=session)
     # ضبط أرصدة التشغيلات على المعدود (بعد الترحيل).

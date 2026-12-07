@@ -669,7 +669,7 @@ def submit_insurance_claim(invoice_id, actor=None) -> InsuranceClaim:
         )
     claim.claimed_amount = invoice.insurance_share
     claim.status = InsuranceClaim.Status.SUBMITTED
-    claim.submitted_date = timezone.now().date()
+    claim.submitted_date = timezone.localdate()
     claim.save(update_fields=("claimed_amount", "status", "submitted_date"))
     return claim
 
@@ -750,7 +750,7 @@ def decide_insurance_claim(claim_id, decision, approved_amount=None, notes="", a
         invoice.save(update_fields=("patient_share", "insurance_share"))
     claim.approved_amount = approved
     claim.status = decision
-    claim.decision_date = timezone.now().date()
+    claim.decision_date = timezone.localdate()
     claim.decision_notes = notes
     claim.save(
         update_fields=(
@@ -811,7 +811,7 @@ def resubmit_insurance_claim(claim_id, actor=None) -> InsuranceClaim:
     claim.decision_date = None
     claim.decision_notes = ""
     claim.status = InsuranceClaim.Status.SUBMITTED
-    claim.submitted_date = timezone.now().date()
+    claim.submitted_date = timezone.localdate()
     claim.resubmission_count = (claim.resubmission_count or 0) + 1
     claim.save(
         update_fields=(
@@ -840,6 +840,6 @@ def settle_insurance_claim(claim_id, actor=None) -> InsuranceClaim:
     if insurance_outstanding(claim.invoice) != Decimal("0"):
         raise ValueError("لا يمكن تسوية المطالبة قبل تحصيل المستحق التأميني كاملًا.")
     claim.status = InsuranceClaim.Status.SETTLED
-    claim.settlement_date = timezone.now().date()
+    claim.settlement_date = timezone.localdate()
     claim.save(update_fields=("status", "settlement_date"))
     return claim

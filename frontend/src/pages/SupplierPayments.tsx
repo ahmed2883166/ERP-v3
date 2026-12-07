@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import {
   apiGet,
   apiPost,
+  apiPostNoBody,
   companyIdOf,
   fmtMoney,
   type PurchaseInvoice,
@@ -9,7 +10,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, DocumentStatusBadge, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
 
@@ -18,6 +19,8 @@ export default function SupplierPaymentsPage() {
   const { hasPerm } = usePermissions();
   // Creating a supplier payment requires purchasing:post on the backend.
   const canCreate = hasPerm("purchasing:post");
+  // Reversing one maps to purchasing:post too (SupplierPaymentViewSet).
+  const canReverse = hasPerm("purchasing:post");
   const companyId = companyIdOf(user);
   const lookups = useLookups(companyId);
 
@@ -77,6 +80,27 @@ export default function SupplierPaymentsPage() {
     () => apiGet<SupplierPayment[]>(listUrl()),
     [companyId, debouncedSearch, dateFrom, dateTo],
   );
+  const [reversingId, setReversingId] = useState<number | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+
+  const reverse = async (p: SupplierPayment) => {
+    if (
+      !window.confirm(
+        `عكس دفعة المورد ${p.number ?? p.id} بمبلغ ${fmtMoney(p.amount)}؟ سيُعكس القيد وحركة الخزينة وتعود المستحقات على الفواتير.`,
+      )
+    )
+      return;
+    setListError(null);
+    setReversingId(p.id);
+    try {
+      await apiPostNoBody<SupplierPayment>(`/purchasing/payments/${p.id}/reverse/`);
+      payments.setData(await apiGet<SupplierPayment[]>(listUrl()));
+    } catch (err) {
+      setListError(err instanceof Error ? err.message : "تعذّر عكس الدفعة");
+    } finally {
+      setReversingId(null);
+    }
+  };
 
   useEffect(() => {
     if (!supplier || !companyId) {
@@ -315,6 +339,7 @@ export default function SupplierPaymentsPage() {
             setDateTo("");
           }}
         />
+        <ErrorBox message={listError} />
         {payments.loading ? (
           <Loading />
         ) : payments.error ? (
@@ -326,7 +351,7 @@ export default function SupplierPaymentsPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>المورد</th><th>حساب الخزينة</th><th>المبلغ</th><th>الفواتير المسددة</th><th>ملاحظات</th>
+                  <th>الرقم</th><th>التاريخ</th><th>المورد</th><th>حساب الخزينة</th><th>المبلغ</th><th>الحالة</th><th>الفواتير المسددة</th><th>ملاحظات</th>{canReverse && <th>إجراءات</th>}
                 </tr>
               </thead>
               <tbody>
@@ -337,6 +362,7 @@ export default function SupplierPaymentsPage() {
                     <td>{p.supplier_name ?? "—"}</td>
                     <td>{p.treasury_name ?? "—"}</td>
                     <td>{fmtMoney(p.amount)}</td>
+                    <td><DocumentStatusBadge status={p.status ?? "POSTED"} /></td>
                     <td>
                       {(p.allocations ?? []).length > 0
                         ? (p.allocations ?? [])
@@ -345,6 +371,20 @@ export default function SupplierPaymentsPage() {
                         : "—"}
                     </td>
                     <td>{p.notes ?? "—"}</td>
+                    {canReverse && (
+                      <td>
+                        {(p.status ?? "POSTED") === "POSTED" && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-danger"
+                            disabled={reversingId === p.id}
+                            onClick={() => void reverse(p)}
+                          >
+                            {reversingId === p.id ? "جارٍ العكس…" : "عكس"}
+                          </button>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

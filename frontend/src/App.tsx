@@ -30,6 +30,8 @@ import {
 import DashboardPage from "./pages/Dashboard";
 const InvoicesPage = lazy(() => import("./pages/Invoices"));
 const JournalsPage = lazy(() => import("./pages/Journals"));
+const ChartOfAccountsPage = lazy(() => import("./pages/ChartOfAccounts"));
+const CompaniesPage = lazy(() => import("./pages/Companies"));
 import LoginPage from "./pages/Login";
 import ResetPasswordPage from "./pages/ResetPassword";
 const ModulesPage = lazy(() => import("./pages/Modules"));
@@ -570,6 +572,7 @@ export default function App() {
                   <Route path="/reports/partner-statement" element={<PartnerStatementPage />} />
                   <Route path="/reports/analytical-expenses" element={<AnalyticalExpensesPage />} />
                   <Route path="/cost-centers" element={<CostCentersPage />} />
+                  <Route path="/accounting/accounts" element={<ChartOfAccountsPage />} />
                   <Route path="/accounting/journals" element={<JournalsPage />} />
                   <Route path="/accounting/trial-balance" element={<TrialBalancePage />} />
                   <Route path="/accounting/fiscal-years" element={<FiscalYearsPage />} />
@@ -651,6 +654,7 @@ export default function App() {
                   <Route path="/restaurant/menu-items" element={<MenuItemsPage />} />
                   <Route path="/restaurant/orders" element={<RestaurantOrdersPage />} />
                   <Route path="/permissions/roles" element={<RolesPage />} />
+                  <Route path="/core/companies" element={<CompaniesPage />} />
                   <Route path="/users" element={<UsersPage />} />
                   <Route path="/email-log" element={<EmailLogPage />} />
                     <Route path="*" element={<NotFound />} />

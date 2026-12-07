@@ -798,6 +798,8 @@ def approve_cycle(cycle_id, actor=None):
     cycle = PayrollCycle.objects.select_for_update().get(pk=cycle_id)
     if cycle.status not in (PayrollCycle.Status.CALCULATED, PayrollCycle.Status.REVIEW):
         raise ValidationError("لا يمكن اعتماد دورة لم تُحتسب بعد.")
+    if actor is not None and cycle.created_by_id and cycle.created_by_id == actor.pk:
+        raise ValidationError("لا يمكن لمن أنشأ دورة المرتبات اعتمادها بنفسه؛ يعتمدها مستخدم آخر.")
     if not cycle.results.exists():
         raise ValidationError("لا توجد نتائج احتساب لاعتمادها.")
     cycle.status = PayrollCycle.Status.APPROVED

@@ -1,7 +1,8 @@
 import datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from django.db import transaction
+from django.db.models import F, Sum
 from rest_framework import serializers
 
 from core.permissions import default_branch_for_create
@@ -97,6 +98,10 @@ class StockSerializer(serializers.ModelSerializer):
     # ظاهر في تقارير المخزون لكنه غير متاح للبيع.
     warehouse_is_transit = serializers.BooleanField(source="warehouse.is_transit", read_only=True, default=False)
     in_transit = serializers.SerializerMethodField()
+    # متوسط التكلفة المعروض: حقل AVG إن وُجد، وإلا المتوسط المرجح
+    # لطبقات التكلفة المتبقية (FIFO/الافتتاحي) — لا يظهر 0.0000
+    # وبالمخزون قيمة فعلية.
+    average_cost = serializers.SerializerMethodField()
 
     class Meta:
         model = Stock
@@ -118,6 +123,22 @@ class StockSerializer(serializers.ModelSerializer):
 
     def get_in_transit(self, obj):
         return bool(obj.warehouse_id and obj.warehouse.is_transit)
+
+    def get_average_cost(self, obj):
+        if obj.average_cost and obj.average_cost > 0:
+            return str(obj.average_cost)
+        layers = StockCostLayer.objects.filter(
+            company_id=obj.company_id,
+            branch_id=obj.branch_id,
+            product_id=obj.product_id,
+            warehouse_id=obj.warehouse_id,
+            quantity__gt=0,
+        ).aggregate(qty=Sum("quantity"), value=Sum(F("quantity") * F("unit_cost")))
+        qty = layers["qty"] or Decimal("0")
+        if qty > 0:
+            avg = (layers["value"] or Decimal("0")) / qty
+            return str(avg.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
+        return str(obj.average_cost or Decimal("0.0000"))
 
 
 class StockCostLayerSerializer(serializers.ModelSerializer):

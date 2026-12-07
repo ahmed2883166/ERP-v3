@@ -1,16 +1,27 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { apiGet, companyIdOf, fmtMoney, type TrialBalance } from "../api";
 import { useAuth } from "../auth";
 import { Card, ErrorBox, Loading, PageHeader } from "../components/ui";
 
+/** تاريخ محلي بصيغة YYYY-MM-DD (بلا إزاحة منطقة زمنية من toISOString). */
+function isoDate(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 export default function TrialBalancePage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
-  const [dateFrom, setDateFrom] = useState("");
-  const [dateTo, setDateTo] = useState("");
+  // الافتراضي: الشهر الحالي (من أوله حتى اليوم) ويُعرض الميزان فور الفتح.
+  const [dateFrom, setDateFrom] = useState(() => {
+    const now = new Date();
+    return isoDate(new Date(now.getFullYear(), now.getMonth(), 1));
+  });
+  const [dateTo, setDateTo] = useState(() => isoDate(new Date()));
   const [data, setData] = useState<TrialBalance | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const autoRan = useRef(false);
 
   const load = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -29,6 +40,15 @@ export default function TrialBalancePage() {
       setLoading(false);
     }
   };
+
+  // تشغيل تلقائي مرة واحدة عند توفر الشركة (لا يتكرر مع إعادة التصيير).
+  useEffect(() => {
+    if (!companyId || autoRan.current) return;
+    autoRan.current = true;
+    void load();
+    // load تقرأ التواريخ الافتراضية الحالية؛ التشغيل مرة واحدة مقصود.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [companyId]);
 
   return (
     <div>

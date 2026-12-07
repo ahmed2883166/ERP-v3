@@ -698,7 +698,7 @@ class GoodsReceiptNoteSerializer(serializers.ModelSerializer):
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     purchase_order_number = serializers.CharField(source="purchase_order.number", read_only=True)
-    warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
+    warehouse_name = serializers.SerializerMethodField()
     journal_number = serializers.CharField(source="journal_entry.number", read_only=True)
 
     class Meta:
@@ -727,6 +727,9 @@ class GoodsReceiptNoteSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ["company", "number", "status", "journal_entry", "created_at"]
 
+    def get_warehouse_name(self, obj):
+        return obj.warehouse.name if obj.warehouse_id else ""
+
     def validate(self, attrs):
         order = attrs.get("purchase_order", getattr(self.instance, "purchase_order", None))
         branch = attrs.get("branch", getattr(self.instance, "branch", None))
@@ -736,6 +739,19 @@ class GoodsReceiptNoteSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError("فرع إذن الاستلام يختلف عن فرع أمر الشراء.")
             if supplier is not None and order.supplier_id != supplier.pk:
                 raise serializers.ValidationError("مورّد إذن الاستلام يختلف عن مورّد أمر الشراء.")
+        warehouse = attrs.get("warehouse", getattr(self.instance, "warehouse", None))
+        if warehouse is not None and branch is not None and warehouse.branch_id != branch.pk:
+            raise serializers.ValidationError("مخزن الاستلام لا ينتمي إلى فرع إذن الاستلام.")
+        if warehouse is None and branch is not None:
+            # بلا مخزن محدد: المخزن الافتراضي للفرع — حتى يظهر عمود
+            # المخزن في القائمة ويطابق مكان دخول البضاعة فعليًا.
+            from warehouses.models import Warehouse
+
+            default = Warehouse.objects.filter(
+                company_id=branch.company_id, branch=branch, is_default=True, is_active=True
+            ).first()
+            if default is not None:
+                attrs["warehouse"] = default
         return attrs
 
     def _create_lines(self, grn, lines_data):

@@ -102,14 +102,14 @@ export function PrintPreview({
   });
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="erp-modal-backdrop" onClick={onClose}>
       <div
-        className="modal print-modal"
+        className="erp-modal print-modal"
         role="dialog"
         aria-label={`معاينة طباعة — ${title}`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="modal-head no-print">
+        <div className="erp-modal-head no-print">
           <div>
             <h2>معاينة الطباعة — {title}</h2>
             <p className="muted small">
@@ -122,7 +122,7 @@ export function PrintPreview({
           </button>
         </div>
 
-        <div className="modal-body no-print">
+        <div className="erp-modal-body no-print">
           <div className="template-picks" role="radiogroup" aria-label="قالب الورقة">
             {(templates.length > 0
               ? templates
@@ -151,7 +151,7 @@ export function PrintPreview({
             ))}
           </div>
           <ErrorBox message={saveError} />
-          <div className="modal-actions">
+          <div className="erp-modal-actions">
             <button type="button" className="btn btn-primary" onClick={() => window.print()}>
               طباعة
             </button>
@@ -161,7 +161,7 @@ export function PrintPreview({
               onClick={() => window.print()}
               title="من نافذة الطباعة اختر «حفظ كملف PDF»"
             >
-              تحميل PDF
+              طباعة / حفظ PDF
             </button>
           </div>
         </div>

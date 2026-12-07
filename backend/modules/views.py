@@ -5,6 +5,7 @@
 """
 
 from rest_framework import status
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -31,7 +32,9 @@ def _resolve_company(request):
 
 
 class ActivityListView(APIView):
-    required_permission = ("core", "view")
+    # قائمة الأنشطة مرجعية عامة (شاشة إنشاء الشركة قبل تسجيل الدخول) —
+    # AllowAny لهذا الـ view وحده، وباقي الواجهات على الافتراضيات.
+    permission_classes = [AllowAny]
 
     def get(self, request):
         return Response(ActivityTypeSerializer(ActivityType.objects.all(), many=True).data)

@@ -4,7 +4,7 @@
 import type { MenuItem } from "./api";
 
 /** المسارات الموجودة فعلًا في الواجهة — أي قائمة تشير لمسار غير موجود
- *  (مثل /accounting/accounts أو /core/companies) تُخفى بدل أن تفتح صفحة 404. */
+ *  تُخفى بدل أن تفتح صفحة 404. */
 export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/",
   "/me",
@@ -56,6 +56,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/reports/partner-statement",
   "/reports/analytical-expenses",
   "/cost-centers",
+  "/accounting/accounts",
   "/accounting/journals",
   "/accounting/trial-balance",
   "/accounting/fiscal-years",
@@ -138,6 +139,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/restaurant/menu-items",
   "/restaurant/orders",
   "/permissions/roles",
+  "/core/companies",
   "/users",
   "/email-log",
 ]);

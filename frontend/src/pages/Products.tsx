@@ -19,7 +19,7 @@ export default function ProductsPage() {
   const [barcode, setBarcode] = useState("");
   const [category, setCategory] = useState("");
   const [salePrice, setSalePrice] = useState("");
-  const [costPrice, setCostPrice] = useState("");
+  const [purchasePrice, setPurchasePrice] = useState("");
   const [taxRate, setTaxRate] = useState("0");
   // تتبع المخزون (الحزمة ب): بدون تتبع / تشغيلة / سيريال.
   const [trackingMode, setTrackingMode] = useState("NONE");
@@ -53,7 +53,7 @@ export default function ProductsPage() {
     setBarcode("");
     setCategory("");
     setSalePrice("");
-    setCostPrice("");
+    setPurchasePrice("");
     setTaxRate("0");
     setTrackingMode("NONE");
     setEditingId(null);
@@ -65,7 +65,7 @@ export default function ProductsPage() {
     setBarcode(p.barcode ?? "");
     setCategory(p.category ? String(p.category) : "");
     setSalePrice(String(p.sale_price));
-    setCostPrice(p.cost_price != null ? String(p.cost_price) : "");
+    setPurchasePrice(p.purchase_price != null ? String(p.purchase_price) : "");
     setTaxRate(p.tax_rate != null ? String(p.tax_rate) : "0");
     setTrackingMode(p.tracking_mode ?? "NONE");
     setFormError(null);
@@ -98,7 +98,7 @@ export default function ProductsPage() {
         barcode: barcode || null,
         category: category ? Number(category) : null,
         sale_price: Number(salePrice),
-        cost_price: costPrice ? Number(costPrice) : 0,
+        purchase_price: purchasePrice ? Number(purchasePrice) : 0,
         tax_rate: taxRate ? Number(taxRate) : 0,
         tracking_mode: trackingMode,
       };
@@ -146,8 +146,8 @@ export default function ProductsPage() {
             <input type="number" step="0.01" min="0" value={salePrice} onChange={(e) => setSalePrice(e.target.value)} required />
           </label>
           <label className="field">
-            <span>سعر التكلفة</span>
-            <input type="number" step="0.01" min="0" value={costPrice} onChange={(e) => setCostPrice(e.target.value)} />
+            <span>سعر الشراء</span>
+            <input type="number" step="0.01" min="0" value={purchasePrice} onChange={(e) => setPurchasePrice(e.target.value)} />
           </label>
           <label className="field">
             <span>نسبة الضريبة %</span>
@@ -199,7 +199,7 @@ export default function ProductsPage() {
                   <th>الاسم</th>
                   <th>الباركود</th>
                   <th>سعر البيع</th>
-                  <th>سعر التكلفة</th>
+                  <th>سعر الشراء</th>
                   <th>الضريبة %</th>
                   <th>التتبع</th>
                   {(canEdit || canDelete) && <th>إجراءات</th>}
@@ -212,7 +212,7 @@ export default function ProductsPage() {
                     <td>{p.name}</td>
                     <td>{p.barcode || "—"}</td>
                     <td>{fmtMoney(p.sale_price)}</td>
-                    <td>{fmtMoney(p.cost_price ?? 0)}</td>
+                    <td>{fmtMoney(p.purchase_price ?? 0)}</td>
                     <td>{p.tax_rate ?? 0}</td>
                     <td>
                       {p.tracking_mode === "BATCH"

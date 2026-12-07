@@ -678,12 +678,44 @@ class PayrollCycleSerializer(ValidatedModelSerializer):
     def validate(self, attrs):
         rule_set = attrs.get("rule_set", getattr(self.instance, "rule_set", None))
         company = attrs.get("company", getattr(self.instance, "company", None))
+        if company is None:
+            request = self.context.get("request")
+            if request is not None:
+                from core.permissions import company_from_request
+
+                company = company_from_request(request)
         if rule_set and company and rule_set.company_id != company.pk:
             raise serializers.ValidationError(
                 {
                     "rule_set": "مجموعة القواعد يجب أن تتبع نفس الشركة.",
                 }
             )
+        period_start = attrs.get("period_start", getattr(self.instance, "period_start", None))
+        period_end = attrs.get("period_end", getattr(self.instance, "period_end", None))
+        # إنشاء دورة: لا بد من مجموعة قواعد نشطة تغطي كامل الفترة —
+        # تُختار السارية تلقائيًا إن لم تُرسل، وغيابها رفض عربي واضح
+        # الآن لا عند الاحتساب.
+        if self.instance is None and company is not None and period_start and period_end:
+            covering = PayrollRuleSet.objects.filter(
+                company=company,
+                country=company.country,
+                is_active=True,
+                effective_from__lte=period_start,
+            ).filter(Q(effective_to__isnull=True) | Q(effective_to__gte=period_end))
+            if rule_set is None:
+                rule_set = covering.order_by("-effective_from").first()
+                if rule_set is None:
+                    raise serializers.ValidationError(
+                        {
+                            "rule_set": "لا توجد مجموعة قواعد مرتبات نشطة تغطي فترة الدورة؛ "
+                            "أنشئ مجموعة قواعد سارية على الفترة أولًا."
+                        }
+                    )
+                attrs["rule_set"] = rule_set
+            elif not covering.filter(pk=rule_set.pk).exists():
+                raise serializers.ValidationError(
+                    {"rule_set": "مجموعة القواعد المختارة لا تغطي كامل فترة الدورة أو غير نشطة."}
+                )
         return attrs
 
 

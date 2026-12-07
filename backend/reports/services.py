@@ -673,7 +673,8 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     per_customer_overdue = {}
     for inv in invoices:
         bal = balances[inv.id]
-        if bal > 0 and inv.due_date and inv.due_date < as_of_date:
+        due = inv.due_date or inv.invoice_date
+        if bal > 0 and due < as_of_date:
             overdue_total += bal
             per_customer_overdue[inv.customer_id] = per_customer_overdue.get(inv.customer_id, Decimal("0")) + bal
     customers = [
@@ -829,7 +830,8 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
     per_supplier_overdue = {}
     for inv in invoices:
         bal = balances[inv.id]
-        if bal > 0 and inv.due_date and inv.due_date < as_of_date:
+        due = inv.due_date or inv.invoice_date
+        if bal > 0 and due < as_of_date:
             overdue_total += bal
             per_supplier_overdue[inv.supplier_id] = per_supplier_overdue.get(inv.supplier_id, Decimal("0")) + bal
     suppliers = [

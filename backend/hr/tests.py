@@ -68,6 +68,8 @@ class HrTestBase(TestCase):
         create_fiscal_year(self.company, 2027)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
+        # معتمِد مختلف عن منشئ الدورة (لا يعتمد المنشئ دورته بنفسه).
+        self.approver = make_user(self.company, self.branch, "approver", "admin", self.roles)
         self.cash = TreasuryAccount.objects.create(
             company=self.company,
             name="الصندوق",
@@ -130,11 +132,14 @@ class HrTestBase(TestCase):
             ],
         }
         for action_name, payload in stages[stage]:
+            if action_name == "approve":
+                self.client.force_authenticate(user=self.approver)
             resp = self.client.post(
                 f"/api/hr/payroll-cycles/{cycle_id}/{action_name}/",
                 payload,
                 format="json",
             )
+            self.client.force_authenticate(user=self.user)
             self.assertEqual(resp.status_code, 200, resp.content)
         return PayrollCycle.objects.get(pk=cycle_id)
 
@@ -345,17 +350,20 @@ class PayrollCycleTests(HrTestBase):
 
     def test_calculate_refused_when_ruleset_does_not_cover_period(self):
         self._employee()
-        # مجموعة القواعد سارية من اليوم (2026-12-04)؛ دورة يناير 2026 قبلها.
-        cycle_id = self._cycle(
-            period=(datetime.date(2026, 1, 1), datetime.date(2026, 1, 31)),
-            payment="2026-02-05",
-        )
+        # مجموعة القواعد سارية من اليوم (2026-12-04)؛ دورة يناير 2026 قبلها —
+        # تُرفض عند الإنشاء أصلًا (fixes19) لا عند الاحتساب.
         resp = self.client.post(
-            f"/api/hr/payroll-cycles/{cycle_id}/calculate/",
-            {},
+            "/api/hr/payroll-cycles/",
+            {
+                "period_start": "2026-01-01",
+                "period_end": "2026-01-31",
+                "payment_date": "2026-02-05",
+                "rule_set": self.ruleset.pk,
+            },
             format="json",
         )
         self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("rule_set", resp.data)
 
     def test_unpaid_leave_proration(self):
         employee = self._employee()

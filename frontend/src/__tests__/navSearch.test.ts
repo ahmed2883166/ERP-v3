@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filterNavGroups, type NavGroup } from "../nav";
+import { filterNavGroups, KNOWN_ROUTES, type NavGroup } from "../nav";
 import type { MenuItem } from "../api";
 
 const item = (key: string, label_ar: string): MenuItem =>
@@ -31,5 +31,12 @@ describe("filterNavGroups", () => {
 
   it("keeps every item when the group label matches", () => {
     expect(filterNavGroups(groups, "المبيعات")).toEqual([groups[0]]);
+  });
+});
+
+describe("KNOWN_ROUTES", () => {
+  it("includes chart of accounts and companies screens", () => {
+    expect(KNOWN_ROUTES.has("/accounting/accounts")).toBe(true);
+    expect(KNOWN_ROUTES.has("/core/companies")).toBe(true);
   });
 });

@@ -7,6 +7,7 @@ from decimal import Decimal
 from django.test import TestCase
 
 from audit.models import AuditLog
+from core.services import create_fiscal_year
 from tax.models import VatReturn
 from tax.services import create_vat_return, refresh_vat_return, settle_vat_return, submit_vat_return
 from tax.tests import VatReturnTests
@@ -128,6 +129,9 @@ class VatReturnExpansionTests(TestCase):
         vat = create_vat_return(self.company, start, end, user=self.user)
         submit_vat_return(vat, user=self.user)
         settle_vat_return(vat, treasury_account=self.cash, user=self.user)
+        vat.refresh_from_db()
+        # قيد التسوية بتاريخ نهاية الفترة لا بتاريخ اليوم (fixes18).
+        self.assertEqual(vat.settlement_entry.entry_date, end)
         with self.assertRaises(ValueError):
             settle_vat_return(vat, treasury_account=self.cash, user=self.user)
         self.assertTrue(AuditLog.objects.filter(resource_type="vat_return", object_id=vat.pk, action="submit").exists())
@@ -142,9 +146,14 @@ class VatReturnExpansionTests(TestCase):
             status=VatReturn.Status.SUBMITTED,
             net_payable=Decimal("-50"),
         )
+        # قيد التسوية بتاريخ نهاية فترة الإقرار، فقد تقع في سنة مالية
+        # تالية (ديسمبر ← يناير) لا فترات لها بعد — تُنشأ سنتها أولًا
+        # كما يحدث فعليًا قبل تسوية إقرار تلك السنة.
+        create_fiscal_year(self.company, end2.year)
         settle_vat_return(vat2, treasury_account=self.cash, user=self.user)
         vat2.refresh_from_db()
         self.assertIsNotNone(vat2.settlement_entry)
+        self.assertEqual(vat2.settlement_entry.entry_date, end2)
 
     def test_duplicate_return_same_period_prevented_with_alternative_path(self):
         start, end = self._period(0)

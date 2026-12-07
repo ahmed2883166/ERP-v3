@@ -733,7 +733,19 @@ class HrPayrollScenarioTests(ActivityScenarioBase):
                 status=201,
             )
             for action in ("calculate", "send_to_review", "approve", "post"):
+                if action == "approve":
+                    # لا يعتمد منشئ الدورة دورته بنفسه.
+                    approver = User.objects.create_user(
+                        username=f"approver-{cycle['id']}",
+                        password="test-pass-123",
+                        role=User.Role.ADMIN,
+                        company=ctx.company,
+                        branch=ctx.branch,
+                    )
+                    assign_role(approver, ctx.roles["admin"], ctx.company, ctx.branch)
+                    ctx.client.force_authenticate(user=approver)
                 self.post_ok(ctx, f"/api/hr/payroll-cycles/{cycle['id']}/{action}/")
+                ctx.client.force_authenticate(user=ctx.admin)
             return cycle["id"]
 
         january = posted_cycle(

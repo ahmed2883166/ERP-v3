@@ -250,8 +250,10 @@ class BonusRunTests(HrTestBase):
         self.assertEqual(
             len([line for line in feb_result.lines.all() if line.calculation_snapshot.get("method") == "bonus_run"]), 0
         )
-        # اعتماد يناير يؤكد الإدراج ويقفل الدورة
+        # اعتماد يناير يؤكد الإدراج ويقفل الدورة (بمعتمِد غير المنشئ)
+        self.client.force_authenticate(user=self.approver)
         resp = self.client.post(f"/api/hr/payroll-cycles/{jan}/approve/", {}, format="json")
+        self.client.force_authenticate(user=self.user)
         self.assertEqual(resp.status_code, 200, resp.content)
         line = BonusLine.objects.get(run_id=run_id)
         self.assertIsNotNone(line.included_at)

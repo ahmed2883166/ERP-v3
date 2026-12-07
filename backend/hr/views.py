@@ -567,6 +567,13 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         "reverse_posting": ("hr", "reverse"),
     }
 
+    def perform_create(self, serializer):
+        company = self.get_company()
+        if company is not None:
+            serializer.save(company=company, created_by=self.request.user)
+        else:
+            serializer.save(created_by=self.request.user)
+
     def get_queryset(self):
         # الدورة نفسها بلا فرع — تُرحَّل لكل فرع على حدة (PayrollPosting).
         # مع فرع نشط: تُرى الدورات غير المرحّلة بعد (بلا ترحيلات) +

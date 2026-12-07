@@ -1216,8 +1216,10 @@ textarea:focus {
   min-width: 560px;
 }
 
-/* ---- نافذة منبثقة (معاينة الطباعة وغيرها) ---- */
-.modal-backdrop {
+/* ---- نافذة منبثقة (معاينة الطباعة وغيرها) ----
+   أسماء erp-modal* مقصودة: .modal/.modal-backdrop/.modal-body أسماء Bootstrap
+   (display:none ومواضع ثابتة) فكانت تتعارض مع نافذتنا. */
+.erp-modal-backdrop {
   position: fixed;
   inset: 0;
   background: rgba(15, 23, 42, 0.55);
@@ -1228,25 +1230,26 @@ textarea:focus {
   overflow-y: auto;
   z-index: 100;
 }
-.modal {
+.erp-modal {
+  display: block;
   background: var(--surface);
   border-radius: var(--radius);
   box-shadow: var(--shadow-lg);
   width: min(880px, 100%);
   padding: 1.25rem 1.5rem;
 }
-.modal-head {
+.erp-modal-head {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
   gap: 1rem;
   margin-bottom: 1rem;
 }
-.modal-head h2 {
+.erp-modal-head h2 {
   margin: 0 0 0.25rem;
   font-size: 1.15rem;
 }
-.modal-actions {
+.erp-modal-actions {
   display: flex;
   gap: 0.5rem;
   margin-top: 0.75rem;
@@ -1462,32 +1465,57 @@ textarea:focus {
 
 /* ---- الطباعة: يُطبع المستند فقط، بلا واجهة التطبيق ---- */
 @media print {
-  body * {
-    visibility: hidden;
+  /* إخفاء هيكل التطبيق: القائمة الجانبية والشريط العلوي وأدوات المعاينة. */
+  .sidebar,
+  .sidebar-backdrop,
+  .topbar,
+  .no-print {
+    display: none !important;
   }
-  .print-area,
-  .print-area * {
-    visibility: visible;
+  /* تسطيح الهيكل حتى تتدفق منطقة الطباعة بعرض الصفحة كاملًا. */
+  .shell,
+  .main,
+  .content {
+    display: block !important;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+  }
+  /* إخفاء محتوى الصفحة خلف المعاينة: كل عنصر ليس جدًّا لمنطقة الطباعة
+     ولا داخلها. (إخفاء .shell نفسه كان سيخفي المستند لأنه بداخله.) */
+  .content :not(:has(.print-area)):not(.print-area):not(.print-area *) {
+    display: none !important;
+  }
+  .erp-modal-backdrop {
+    position: static;
+    background: none;
+    padding: 0;
+    overflow: visible;
+  }
+  .erp-modal {
+    display: block;
+    box-shadow: none;
+    width: 100%;
+    max-width: none;
+    padding: 0;
   }
   .print-area {
-    position: absolute;
-    inset: 0;
+    position: static;
     width: 100%;
     border: none;
     border-radius: 0;
     margin: 0;
     padding: 0;
   }
-  .modal-backdrop {
-    position: static;
-    background: none;
-    padding: 0;
-    overflow: visible;
+  /* تكرار رأس الجدول في كل صفحة وعدم كسر الصف بين صفحتين. */
+  .print-area thead {
+    display: table-header-group;
   }
-  .modal {
-    box-shadow: none;
-    width: 100%;
-    padding: 0;
+  .print-area tfoot {
+    display: table-footer-group;
+  }
+  .print-area tr {
+    break-inside: avoid;
   }
   @page {
     size: A4;

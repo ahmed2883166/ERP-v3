@@ -310,6 +310,8 @@ export interface Branch {
   id: number;
   name: string;
   company?: number;
+  address?: string;
+  phone?: string;
   is_main?: boolean;
 }
 
@@ -367,10 +369,13 @@ export interface Currency {
 
 export interface Account {
   id: number;
+  company?: number;
   code: string;
   name_ar: string;
+  name_en?: string;
   kind?: string;
   parent?: number | null;
+  is_active?: boolean;
 }
 
 export interface JournalLine {

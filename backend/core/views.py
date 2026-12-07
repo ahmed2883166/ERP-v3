@@ -25,7 +25,7 @@ from .serializers import (
     UserCreateSerializer,
     UserSerializer,
 )
-from .services import create_company_with_setup
+from .services import build_periods, create_company_with_setup
 
 logger = logging.getLogger(__name__)
 
@@ -413,6 +413,13 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "reopen": ("accounting", "post"),
     }
 
+    def perform_create(self, serializer):
+        # السنة المنشأة عبر API تُبنى فتراتها الشهرية دائمًا (12 فترة
+        # لسنة كاملة) — لا سنة بلا فترات كما كان الحفظ المباشر يفعل.
+        with transaction.atomic():
+            fy = serializer.save(company=self.get_company())
+            build_periods(fy)
+
     @action(detail=True, methods=["get"])
     def preview_close(self, request, pk=None):
         """معاينة قيد الإقفال قبل تنفيذه (بلا ترحيل)."""
@@ -474,10 +481,18 @@ class PeriodViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     permission_map = {"list": ("accounting", "view"), "retrieve": ("accounting", "view")}
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        # Period لا يحمل company مباشرة — الشركة عبر fiscal_year،
+        # فلا نمر بفلترة CompanyScopedMixin (كانت ترفع FieldError/500).
+        company = self.get_company()
+        if company is None:
+            return Period.objects.none()
+        qs = Period.objects.select_related("fiscal_year").filter(fiscal_year__company=company)
         fy = self.request.query_params.get("fiscal_year")
         if fy:
-            qs = qs.filter(fiscal_year_id=fy)
+            try:
+                qs = qs.filter(fiscal_year_id=int(fy))
+            except (TypeError, ValueError):
+                return Period.objects.none()
         return qs
 
     serializer_class = PeriodSerializer

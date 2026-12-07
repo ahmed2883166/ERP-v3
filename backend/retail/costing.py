@@ -780,19 +780,20 @@ def transfer_stock(
     )
     method = resolve_cost_method(company, product)
     dest_stock = _get_stock(company, to_branch, product, warehouse=resolved_to)
-    if method == "FIFO":
-        for chunk in chunks:
-            StockCostLayer.objects.create(
-                company=company,
-                branch=to_branch,
-                warehouse=resolved_to,
-                product=product,
-                quantity=chunk["quantity"],
-                unit_cost=chunk["unit_cost"],
-                source_type=source_type,
-                source_id=str(source_id),
-            )
-    elif method == "AVG":
+    # طبقة وجهة لكل شريحة دائمًا وبفرع/مخزن الوجهة — أيًا كانت
+    # الطريقة، حتى لا يصل المخزون بلا طبقات تكلفة (ملحق 4.2).
+    for chunk in chunks:
+        StockCostLayer.objects.create(
+            company=company,
+            branch=to_branch,
+            warehouse=resolved_to,
+            product=product,
+            quantity=chunk["quantity"],
+            unit_cost=chunk["unit_cost"],
+            source_type=source_type,
+            source_id=str(source_id),
+        )
+    if method == "AVG":
         avg_unit = (total / Decimal(str(quantity))).quantize(COST4, rounding=ROUND_HALF_UP)
         old_qty = dest_stock.quantity
         old_avg = dest_stock.average_cost

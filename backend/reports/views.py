@@ -6,8 +6,7 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.models import Company
-from core.permissions import branch_from_request
+from core.permissions import branch_from_request, company_from_request
 
 # ملاحظة: ModulePermission كلاس افتراضي في REST_FRAMEWORK — يكفي تعريف
 # permission_map على كل View لفرض (الموديول:الإجراء).
@@ -16,13 +15,25 @@ from . import services
 
 
 def _get_company(request):
-    company_id = request.query_params.get("company")
-    if not company_id:
+    """شركة التقرير محصورة بشركة المستخدم — ?company= لغير المشرف
+    العام لا يفتح شركة أخرى (403)، والمشرف العام وحده يختار أي شركة."""
+    raw = request.query_params.get("company")
+    if raw:
+        try:
+            company_id = int(raw)
+        except (TypeError, ValueError):
+            return None, Response({"detail": "الشركة غير موجودة."}, status=status.HTTP_404_NOT_FOUND)
+        if not request.user.is_superuser and company_id != request.user.company_id:
+            return None, Response(
+                {"detail": "ليس لديك صلاحية عرض بيانات شركة أخرى."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+    company = company_from_request(request)
+    if company is None:
+        if raw:
+            return None, Response({"detail": "الشركة غير موجودة."}, status=status.HTTP_404_NOT_FOUND)
         return None, Response({"detail": "حدد الشركة (company)."}, status=status.HTTP_400_BAD_REQUEST)
-    try:
-        return Company.objects.get(pk=company_id), None
-    except Company.DoesNotExist:
-        return None, Response({"detail": "الشركة غير موجودة."}, status=status.HTTP_404_NOT_FOUND)
+    return company, None
 
 
 def _parse_date(value, default):

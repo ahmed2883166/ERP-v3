@@ -1530,8 +1530,25 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None):
         # المتبقي بالقيمة الدفترية (بعد إعادة التقييم) لا بالأصلي:
         # فاتورة أجنبية أُعيد تقييمها يظهر متبقيها مساويًا لرصيد 2000.
         carrying = _invoice_carrying_remaining(company, supplier, as_of_date=as_of_date)
+        # مرتجعات مرحّلة بلا فاتورة مربوطة: مجمع يُخصم FIFO من
+        # متبقي فواتير المورّد — قيدها خفّض 2000، فبدون خصمها
+        # هنا يبقى مجموع المتبقي أكبر من رصيد 2000.
+        unlinked_qs = PurchaseReturn.objects.filter(
+            company=company,
+            supplier_id=supplier_id,
+            status=PurchaseReturn.Status.POSTED,
+            purchase_invoice__isnull=True,
+        )
+        if as_of_date is not None:
+            unlinked_qs = unlinked_qs.filter(return_date__lte=as_of_date)
+        pool_returns = unlinked_qs.aggregate(total=Sum("total"))["total"] or Decimal("0")
         for inv in posted:
             owed_carrying, remaining_carrying = carrying.get(inv.pk, (Decimal("0"), Decimal("0"), Decimal("0")))[:2]
+            if remaining_carrying > 0 and pool_returns > 0:
+                take_r = min(remaining_carrying, pool_returns)
+                remaining_carrying -= take_r
+                pool_returns -= take_r
+                owed_carrying -= take_r
             allocated[inv.pk] = (owed_carrying, owed_carrying - remaining_carrying)
         # ملاحظة: _invoice_carrying_remaining يعيد أيضًا مفتاح
         # "_opening_consumed" — لا يخص فاتورة ولا يدخل allocated.
@@ -1572,7 +1589,10 @@ def purchase_invoice_payment_for(context, invoice):
     cache = context.setdefault("_purchase_payment_map", {})
     key = invoice.supplier_id
     if key not in cache:
-        cache[key] = purchase_invoice_payment_map(invoice.company, [invoice])
+        # كل فواتير المورّد لا الفاتورة المطلوبة وحدها، وإلا
+        # رجعت كل فاتورة تالية لنفس المورّد أصفارًا من الذاكرة.
+        siblings = list(PurchaseInvoice.objects.filter(company_id=invoice.company_id, supplier_id=key))
+        cache[key] = purchase_invoice_payment_map(invoice.company, siblings or [invoice])
     return cache[key].get(
         invoice.pk,
         {

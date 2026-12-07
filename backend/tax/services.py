@@ -610,7 +610,7 @@ def settle_vat_return(vat_return: VatReturn, *, treasury_account, user=None):
         ]
     entry = post_journal(
         company=vat_return.company,
-        entry_date=timezone.now().date(),
+        entry_date=vat_return.period_end or vat_return.period_start,
         description=f"تسوية إقرار القيمة المضافة {vat_return.period_key}",
         lines=lines,
         source_type="vat_settlement",

@@ -131,10 +131,10 @@ class TrialBalanceView(APIView):
 
         date_from = request.query_params.get("date_from")
         date_to = request.query_params.get("date_to")
-        # نطاق الفرع: من ترويسة X-Branch أو ?branch= (أو فرع المستخدم
-        # بلا اختيار) — فيتفق ميزان المراجعة مع باقي مؤشرات الداش بورد
-        # المُصفّاة بالفرع نفسه؛ None تعني كل فروع الشركة.
-        branch = branch_from_request(request)
+        # نطاق الفرع: اختيار صريح فقط (X-Branch أو ?branch=) كما في
+        # تقارير /reports — بلا اختيار الميزان على الشركة كلها شاملًا
+        # القيود بلا فرع (قيد الإقفال)، لا على فرع المستخدم الافتراضي.
+        branch = branch_from_request(request, explicit_only=True)
         key = trial_balance_cache_key(company.pk, date_from, date_to, branch.pk if branch else None)
         result = cache.get(key)
         if result is None:

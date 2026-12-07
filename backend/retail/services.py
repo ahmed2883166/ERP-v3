@@ -452,6 +452,18 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None):
         else:
             opening_balance = Decimal("0")
         pool -= min(pool, opening_balance)
+        # مرتجعات مرحّلة بلا فاتورة مربوطة: مجمع يُخصم FIFO من
+        # متبقي فواتير العميل (كأعمار الديون) — قيدها خفّض 1100،
+        # فبدون خصمها هنا يبقى مجموع المتبقي أكبر من رصيد 1100.
+        unlinked_qs = SalesReturn.objects.filter(
+            company=company,
+            customer_id=customer_id,
+            status=SalesReturn.Status.POSTED,
+            sales_invoice__isnull=True,
+        )
+        if as_of_date is not None:
+            unlinked_qs = unlinked_qs.filter(return_date__lte=as_of_date)
+        pool_returns = unlinked_qs.aggregate(total=Sum("total"))["total"] or Decimal("0")
         # التخصيص: الأقدم أولًا، بما لا يتجاوز المتبقي على كل فاتورة.
         allocated = {}
         for inv in posted:
@@ -461,6 +473,11 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None):
             paid_direct = direct.get(inv.pk, Decimal("0"))
             paid_stored = stored.get(inv.pk, Decimal("0"))
             remaining = (owed - paid_direct - paid_stored).quantize(CENT, rounding=ROUND_HALF_UP)
+            if remaining > 0 and pool_returns > 0:
+                take_r = min(remaining, pool_returns)
+                remaining -= take_r
+                pool_returns -= take_r
+                owed -= take_r
             take = Decimal("0")
             if remaining > 0 and pool > 0:
                 take = min(remaining, pool)
@@ -512,10 +529,11 @@ def sales_invoice_payment_for(context, invoice):
     cache = context.setdefault("_sales_payment_map", {})
     key = invoice.customer_id
     if key not in cache:
-        cache[key] = sales_invoice_payment_map(invoice.company, [invoice])
-        # الخريطة تُبنى لكل فواتير العميل المرحّلة، فتكفي لكل فواتيره
-        # في الطلب نفسه؛ لكن البناء هنا بفاتورة واحدة يبني خريطة كاملة
-        # للعميل — لذا نعيد استخدامها لكل فاتورة أخرى لنفس العميل.
+        # كل فواتير العميل لا الفاتورة المطلوبة وحدها: الخريطة
+        # تعيد المطلوب فقط، فبناء بفاتورة واحدة يجعل كل فاتورة
+        # تالية لنفس العميل ترجع أصفارًا من الذاكرة.
+        siblings = list(SalesInvoice.objects.filter(company_id=invoice.company_id, customer_id=key))
+        cache[key] = sales_invoice_payment_map(invoice.company, siblings or [invoice])
     return cache[key].get(
         invoice.pk,
         {
@@ -1996,11 +2014,38 @@ def create_customer_receipt(
 # ---------------------------------------------------------------------------
 
 
+def _post_transfer_journal(transfer, total, entry_date, created_by=None):
+    """قيد نقل رصيد 1200 بين الفرعين بقيمة بند التحويل.
+
+    محرك التكلفة ينقل الكمية والطبقات فعليًا، لكن شراء الفرع
+    المرسل قيّد 1200 على فرعه وبيع المستلم يقيّد تكلفته على
+    فرعه — فبلا هذا القيد يصير رصيد 1200 للفرع المستلم سالبًا
+    وميزان كل فرع غير متوازن. داخل الفرع نفسه لا قيد.
+    عكس القيد العام ينسخ فرع كل بند فيلغي الأثر بالفرعين.
+    """
+    total = Decimal(total).quantize(CENT, rounding=ROUND_HALF_UP)
+    if transfer.from_branch_id == transfer.to_branch_id or total <= 0:
+        return None
+    account = get_account(transfer.company, "1200")
+    return post_journal(
+        company=transfer.company,
+        entry_date=entry_date,
+        description=f"تحويل مخزون {transfer.number} من {transfer.from_branch.name} إلى {transfer.to_branch.name}",
+        source_type="stock_transfer",
+        source_id=transfer.number,
+        lines=[
+            {"account": account, "branch": transfer.to_branch, "debit": total, "credit": Decimal("0")},
+            {"account": account, "branch": transfer.from_branch, "debit": Decimal("0"), "credit": total},
+        ],
+        created_by=created_by,
+    )
+
+
 @transaction.atomic
 def post_stock_transfer(
     transfer: StockTransfer, *, created_by=None, from_warehouse=None, to_warehouse=None
 ) -> StockTransfer:
-    """ترحيل تحويل مخزون: نقل الكمية والتكلفة بين الفرعين (بلا قيد).
+    """ترحيل تحويل مخزون: نقل الكمية والتكلفة بين الفرعين مع قيد 1200.
 
     from_warehouse/to_warehouse (اختياريان): مخزنا المصدر والوجهة —
     المفقود يُحلّ إلى الافتراضي لكل فرع. نفس الفرع مسموح فقط
@@ -2048,6 +2093,7 @@ def post_stock_transfer(
             from_warehouse=from_warehouse,
             to_warehouse=to_warehouse,
         )
+        _post_transfer_journal(transfer, total, transfer.transfer_date, created_by)
         # نقل التشغيلة/السيريال مع الكمية — التشغيلة المحددة أو
         # بأقدم صلاحية أولًا؛ والسيريال إلزامي لمنتج متتبع به.
         from .tracking import consume_batch_fifo, move_serials
@@ -3050,6 +3096,9 @@ def ship_stock_transfer(transfer: StockTransfer, *, created_by=None, shipped_dat
             from_warehouse=from_warehouse,
             to_warehouse=transit,
         )
+        # التكلفة انتقلت للمخزن العابر التابع لفرع الوجهة عند
+        # الشحن، فالقيد هنا؛ الاستلام داخل فرع الوجهة بلا قيد.
+        _post_transfer_journal(transfer, total, shipped_date or transfer.transfer_date, created_by)
         tracking = line.product.tracking_mode
         if tracking == Product.TrackingMode.BATCH:
             from .tracking import consume_batch, consume_batch_fifo

@@ -26,36 +26,52 @@ def get_or_create_currency(code: str) -> Currency:
     return currency
 
 
+ARABIC_MONTHS = [
+    "يناير",
+    "فبراير",
+    "مارس",
+    "أبريل",
+    "مايو",
+    "يونيو",
+    "يوليو",
+    "أغسطس",
+    "سبتمبر",
+    "أكتوبر",
+    "نوفمبر",
+    "ديسمبر",
+]
+
+
+def build_periods(fy: FiscalYear) -> None:
+    """بناء الفترات الشهرية للسنة المالية (12 فترة لسنة كاملة).
+
+    تُبنى فقط إن لم توجد فترات بعد، فلا تتكرر عند إعادة النداء.
+    الفترات تغطي من بداية السنة لنهايتها شهرًا شهرًا بلا فجوة/تداخل.
+    """
+    if fy.periods.exists():
+        return
+    cursor = fy.start_date
+    while cursor <= fy.end_date:
+        last_day = calendar.monthrange(cursor.year, cursor.month)[1]
+        period_end = min(date(cursor.year, cursor.month, last_day), fy.end_date)
+        Period.objects.create(
+            fiscal_year=fy,
+            name=f"{ARABIC_MONTHS[cursor.month - 1]} {cursor.year}",
+            start_date=cursor,
+            end_date=period_end,
+        )
+        cursor = period_end.fromordinal(period_end.toordinal() + 1)
+
+
 def create_fiscal_year(company, year: int) -> FiscalYear:
     """إنشاء سنة مالية + 12 فترة شهرية."""
-    fy, created = FiscalYear.objects.get_or_create(
+    fy, _created = FiscalYear.objects.get_or_create(
         company=company,
         name=str(year),
         defaults={"start_date": date(year, 1, 1), "end_date": date(year, 12, 31)},
     )
-    if created:
-        arabic_months = [
-            "يناير",
-            "فبراير",
-            "مارس",
-            "أبريل",
-            "مايو",
-            "يونيو",
-            "يوليو",
-            "أغسطس",
-            "سبتمبر",
-            "أكتوبر",
-            "نوفمبر",
-            "ديسمبر",
-        ]
-        for month in range(1, 13):
-            last_day = calendar.monthrange(year, month)[1]
-            Period.objects.create(
-                fiscal_year=fy,
-                name=f"{arabic_months[month - 1]} {year}",
-                start_date=date(year, month, 1),
-                end_date=date(year, month, last_day),
-            )
+    if fy.periods.count() == 0:
+        build_periods(fy)
     return fy
 
 

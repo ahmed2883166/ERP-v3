@@ -65,8 +65,8 @@ class EmailLogApiTests(TestCase):
         send_notification_email(company=self.company, to="a@example.com", subject="s", body="b")
         resp = self.client.get("/api/notifications/logs/", format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(len(resp.data), 1)
-        self.assertEqual(resp.data[0]["status"], "SENT")
+        self.assertEqual(len(resp.data["results"]), 1)
+        self.assertEqual(resp.data["results"][0]["status"], "SENT")
 
     def test_send_test_endpoint(self):
         resp = self.client.post("/api/notifications/logs/send-test/", {"to": "t@example.com"}, format="json")

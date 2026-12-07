@@ -8,7 +8,7 @@
   داخل معاملة ذرية واحدة.
 """
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
 from django.db.models import Sum
@@ -95,7 +95,7 @@ def _adopt_legacy_stock(company, branch, warehouse):
         if total_qty > 0:
             target.average_cost = (
                 (target.quantity * target.average_cost + legacy.quantity * legacy.average_cost) / total_qty
-            ).quantize(Decimal("0.0001"))
+            ).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
         target.quantity = total_qty
         target.save(update_fields=["quantity", "average_cost"])
         legacy.delete()
@@ -288,7 +288,11 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
                     company=transfer.company,
                     product=line.product,
                 )
-        line.unit_cost = (total / line.quantity).quantize(Decimal("0.0001")) if line.quantity else Decimal("0")
+        line.unit_cost = (
+            (total / line.quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+            if line.quantity
+            else Decimal("0")
+        )
         line.save(update_fields=["unit_cost"])
     transfer.status = WarehouseTransfer.Status.POSTED
     transfer.save(update_fields=["status"])

@@ -204,6 +204,10 @@ class VatReturn(models.Model):
         related_name="submitted_vat_returns",
     )
     submitted_at = models.DateTimeField("وقت التقديم", null=True, blank=True)
+    # A2: لقطة تفصيلة الأكواد لحظة التقديم (الكود/النسبة/المبلغ/
+    # الفئة/قابلية الاسترداد) — قراءة الإقرار المقدَّم منها لا من
+    # بطاقة الكود الحالية، فلا يتغير بأثر رجعي عند تعديل الكود.
+    code_breakdown_snapshot = models.JSONField("لقطة تفصيلة الأكواد عند التقديم", default=dict, blank=True)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
     class Meta:

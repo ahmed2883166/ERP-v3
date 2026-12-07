@@ -141,7 +141,7 @@ class RegisterTests(AssetsTestBase):
     def test_categories_seeded_and_asset_created_with_default_accounts(self):
         resp = self.client.get(f"/api/assets/categories/?company={self.company.id}")
         self.assertEqual(resp.status_code, 200)
-        codes = {c["code"] for c in resp.data}
+        codes = {c["code"] for c in resp.data["results"]}
         self.assertTrue({"land", "building", "vehicle", "equipment"}.issubset(codes))
         data = self._create_asset()
         self.assertEqual(data["code"], "AST-00001")
@@ -525,8 +525,8 @@ class DisposalTests(AssetsTestBase):
         self._dispose(asset_id, disposal_date="2027-02-10", proceeds="0")
         resp = self.client.get(f"/api/assets/disposals/?company={self.company.id}")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(len(resp.data), 1)
-        self.assertEqual(resp.data[0]["asset"], asset_id)
+        self.assertEqual(len(resp.data["results"]), 1)
+        self.assertEqual(resp.data["results"][0]["asset"], asset_id)
 
 
 class ReplacementTests(AssetsTestBase):

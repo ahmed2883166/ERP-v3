@@ -84,7 +84,7 @@ class TreasurySearchTests(TestCase):
     def _list(self, path):
         resp = self.client.get(path)
         self.assertEqual(resp.status_code, 200, resp.content)
-        return resp.data
+        return resp.data["results"] if isinstance(resp.data, dict) else resp.data
 
     # -- حسابات الخزينة -------------------------------------------------------
     def test_account_search_by_name(self):

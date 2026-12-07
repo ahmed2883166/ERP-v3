@@ -1,6 +1,6 @@
 """نماذج المشتريات: أمر شراء، فاتورة شراء (استلام)، مرتجع مورّد، دفعة مورّد."""
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
 from django.db import models
@@ -105,7 +105,7 @@ class PurchaseOrderLine(models.Model):
         verbose_name_plural = "بنود أوامر الشراء"
 
     def save(self, *args, **kwargs):
-        self.line_total = (self.quantity * self.unit_cost).quantize(Decimal("0.01"))
+        self.line_total = (self.quantity * self.unit_cost).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         super().save(*args, **kwargs)
 
 
@@ -306,7 +306,7 @@ class PurchaseInvoiceLine(models.Model):
         verbose_name_plural = "بنود فواتير الشراء"
 
     def save(self, *args, **kwargs):
-        self.line_total = (self.quantity * self.unit_cost).quantize(Decimal("0.01"))
+        self.line_total = (self.quantity * self.unit_cost).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         super().save(*args, **kwargs)
 
 
@@ -427,7 +427,7 @@ class PurchaseReturnLine(models.Model):
         verbose_name_plural = "بنود مرتجعات الموردين"
 
     def save(self, *args, **kwargs):
-        self.line_total = (self.quantity * self.unit_cost).quantize(Decimal("0.01"))
+        self.line_total = (self.quantity * self.unit_cost).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         super().save(*args, **kwargs)
 
 
@@ -638,7 +638,7 @@ class SupplierQuote(models.Model):
         return sum(
             (line.quantity * line.unit_price for line in self.lines.all()),
             Decimal("0"),
-        ).quantize(Decimal("0.01"))
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 class SupplierQuoteLine(models.Model):
@@ -876,3 +876,100 @@ class BranchPurchasePolicy(models.Model):
     def __str__(self):
         state = "مفعّل" if self.purchasing_enabled else "معطّل"
         return f"سياسة شراء {self.branch.name}: {state}"
+
+
+class SupplierAdvance(models.Model):
+    """دفعة مقدمة لمورّد قبل الفاتورة — أصل 1190 لا ذمة سالبة.
+
+    الصرف: مدين دفعات مقدمة للموردين (1190) / دائن الخزينة، ولا
+    يمس الذمم الدائنة (2000). عند ترحيل فاتورة شراء للمورّد نفسه
+    والفرع نفسه تُستهلك أقدم دفعة أولًا بقيد مدين 2000 / دائن 1190
+    (SupplierAdvanceConsumption) جزئيًا أو كليًا.
+    """
+
+    class Status(models.TextChoices):
+        OPEN = "OPEN", "مفتوحة"
+        PARTIALLY_CONSUMED = "PARTIALLY_CONSUMED", "مستهلكة جزئيًا"
+        CONSUMED = "CONSUMED", "مستهلكة بالكامل"
+        REVERSED = "REVERSED", "معكوسة"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة", related_name="supplier_advances"
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع", related_name="supplier_advances"
+    )
+    supplier = models.ForeignKey(
+        "partners.Supplier", on_delete=models.PROTECT, verbose_name="المورّد", related_name="supplier_advances"
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة/البنك",
+        related_name="supplier_advances",
+    )
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حركة الخزينة",
+        related_name="supplier_advance",
+    )
+    number = models.CharField("رقم الدفعة المقدمة", max_length=32)
+    advance_date = models.DateField("التاريخ")
+    amount = models.DecimalField("المبلغ", **MONEY)
+    consumed_amount = models.DecimalField("المستهلك على فواتير", default=Decimal("0"), **MONEY)
+    status = models.CharField("الحالة", max_length=24, choices=Status.choices, default=Status.OPEN)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="أنشأها"
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "دفعة مقدمة لمورّد"
+        verbose_name_plural = "الدفعات المقدمة للموردين"
+        unique_together = [("company", "number")]
+        ordering = ["-advance_date", "-id"]
+
+    def __str__(self):
+        return f"{self.number} — {self.amount}"
+
+    @property
+    def remaining_amount(self):
+        return self.amount - self.consumed_amount
+
+
+class SupplierAdvanceConsumption(models.Model):
+    """استهلاك دفعة مقدمة على فاتورة شراء: مدين 2000 / دائن 1190."""
+
+    advance = models.ForeignKey(
+        SupplierAdvance, on_delete=models.PROTECT, verbose_name="الدفعة المقدمة", related_name="consumptions"
+    )
+    invoice = models.ForeignKey(
+        PurchaseInvoice, on_delete=models.PROTECT, verbose_name="فاتورة الشراء", related_name="advance_consumptions"
+    )
+    amount = models.DecimalField("المبلغ", **MONEY)
+    consumption_date = models.DateField("تاريخ الاستهلاك")
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="القيد",
+        related_name="supplier_advance_consumption",
+    )
+    reversed = models.BooleanField("معكوس", default=False)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="أنشأها"
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "استهلاك دفعة مقدمة لمورّد"
+        verbose_name_plural = "استهلاكات الدفعات المقدمة للموردين"
+        ordering = ["-consumption_date", "-id"]
+
+    def __str__(self):
+        return f"{self.advance.number} ← {self.invoice.number}: {self.amount}"

@@ -20,7 +20,7 @@ MANAGE = ("printing", "manage")
 
 
 class PrintTemplateSettingViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = PrintTemplateSetting.objects.all()
+    queryset = PrintTemplateSetting.objects.order_by("pk")
     serializer_class = PrintTemplateSettingSerializer
     permission_map = {
         "list": READ,

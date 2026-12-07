@@ -74,16 +74,16 @@ def _invoice_code_buckets(invoice, lines, header_discount_fc: Decimal):
     المخزنة على كل سطر (مصدر الحقيقة)، مع توزيع خصم المستند على
     البنود بنسبة كل بند (نفس قاعدة compute_doc_totals)."""
     subtotal_fc = sum((line.line_total or Decimal("0")) for line in lines)
-    subtotal_fc = subtotal_fc.quantize(CENT)
+    subtotal_fc = subtotal_fc.quantize(CENT, rounding=ROUND_HALF_UP)
     buckets = {}
     for line in lines:
         share = (
-            (line.line_total / subtotal_fc * header_discount_fc).quantize(CENT)
+            (line.line_total / subtotal_fc * header_discount_fc).quantize(CENT, rounding=ROUND_HALF_UP)
             if subtotal_fc > 0 and header_discount_fc
             else Decimal("0")
         )
         base = (line.line_total or Decimal("0")) - share
-        tax = (base * (line.tax_rate or Decimal("0")) / Decimal("100")).quantize(CENT)
+        tax = (base * (line.tax_rate or Decimal("0")) / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
         key = line.tax_code_id
         b = buckets.setdefault(key, {"base_fc": Decimal("0"), "tax_fc": Decimal("0"), "invoices": set()})
         b["base_fc"] += base
@@ -451,17 +451,28 @@ def _sync_vat_return(target: VatReturn, source: VatReturn) -> None:
         "filed_record_id",
         "submitted_by_id",
         "submitted_at",
+        "code_breakdown_snapshot",
     ):
         setattr(target, field, getattr(source, field))
 
 
-def _recompute_vat_figures(locked: VatReturn) -> None:
+def _recompute_vat_figures(locked: VatReturn) -> dict:
     """إعادة حساب أرقام الإقرار من الفواتير المرحّلة الآن (TAX-03)
-    مع الاحتفاظ بالتسوية اليدوية المخزنة على الصف المقفل."""
+    مع الاحتفاظ بالتسوية اليدوية المخزنة على الصف المقفل.
+    يعيد المعاينة الحية (لقطة الأكواد A2 وفرق التقديم A3)."""
     preview = vat_preview(locked.company, locked.period_start, locked.period_end)
     locked.output_tax = Decimal(preview["output_tax"])
     locked.input_tax = Decimal(preview["input_tax"])
     locked.net_payable = _to_cents(locked.output_tax - locked.input_tax + locked.adjustment)
+    return preview
+
+
+def vat_return_code_breakdown(vat_return: VatReturn) -> dict:
+    """A2: تفصيلة أكواد الإقرار — المقدَّم يقرأ لقطته المخزنة عند
+    التقديم (لا تتغير بتعديل بطاقة الكود بعدها)، والمسودة حية."""
+    if vat_return.code_breakdown_snapshot:
+        return vat_return.code_breakdown_snapshot
+    return vat_by_code(vat_return.company, vat_return.period_start, vat_return.period_end)
 
 
 @transaction.atomic
@@ -488,7 +499,15 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
     vat_return = _lock_vat_return(vat_return)
     if vat_return.status != VatReturn.Status.DRAFT:
         raise ValueError("هذا الإقرار مقدَّم بالفعل.")
-    _recompute_vat_figures(vat_return)
+    # A3: أرقام المعاينة/المسودة كما رآها المستخدم قبل التقديم.
+    preview_figures = {
+        "output_tax": vat_return.output_tax,
+        "input_tax": vat_return.input_tax,
+        "net_payable": vat_return.net_payable,
+    }
+    live_preview = _recompute_vat_figures(vat_return)
+    # A2: لقطة تفصيلة الأكواد على صف الإقرار نفسه لحظة التقديم.
+    vat_return.code_breakdown_snapshot = live_preview["by_code"]
     from alerts.models import TaxFilingRecord
     from alerts.services import tax_due_periods
 
@@ -523,8 +542,21 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
             "submitted_by",
             "submitted_at",
             "filed_record",
+            "code_breakdown_snapshot",
         ]
     )
+    submitted_figures = {
+        "output_tax": vat_return.output_tax,
+        "input_tax": vat_return.input_tax,
+        "net_payable": vat_return.net_payable,
+    }
+    difference = {k: _to_cents(submitted_figures[k] - preview_figures[k]) for k in submitted_figures}
+    if vat_return.adjustment_reason:
+        diff_reason = vat_return.adjustment_reason
+    elif any(difference.values()):
+        diff_reason = "فواتير مرحّلة بعد إنشاء/تحديث المسودة دخلت عند التقديم"
+    else:
+        diff_reason = "لا فرق بين المعاينة والمقدَّم"
     log_action(
         user=user,
         company=vat_return.company,
@@ -536,6 +568,11 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
             "net_payable": str(vat_return.net_payable),
             "adjustment": str(vat_return.adjustment),
             "reason": vat_return.adjustment_reason,
+            # A3: المعاينة مقابل المقدَّم والفرق وسببه في التدقيق.
+            "preview": {k: str(v) for k, v in preview_figures.items()},
+            "submitted": {k: str(v) for k, v in submitted_figures.items()},
+            "difference": {k: str(v) for k, v in difference.items()},
+            "difference_reason": diff_reason,
         },
     )
     _sync_vat_return(passed, vat_return)

@@ -72,6 +72,7 @@ class BudgetTests(TestCase):
                 {"account": self.cash, "debit": Decimal("0"), "credit": Decimal("1500")},
             ],
             confirm_negative_treasury=True,
+            confirm_budget_overrun=True,
         )
         report = budget_vs_actual(self.company, self.fy, up_to_month=2)
         rows = {r["account_code"]: r for r in report["rows"]}
@@ -97,6 +98,7 @@ class BudgetTests(TestCase):
                 {"account": self.cash, "debit": Decimal("0"), "credit": Decimal("250")},
             ],
             confirm_negative_treasury=True,
+            confirm_budget_overrun=True,
         )
         report = budget_vs_actual(self.company, self.fy, up_to_month=1)
         row = report["rows"][0]
@@ -111,7 +113,7 @@ class BudgetTests(TestCase):
         self.assertEqual(report["rows"], [])
 
     def test_budget_never_blocks_posting(self):
-        # تجاوز الموازنة لا يمنع الترحيل — الموازنة رقابة لا قيد.
+        # تجاوز الموازنة لا يمنع نهائيًا — تأكيد صريح ثم يرحّل.
         self._save_grid([{"account": "6000", "month": 1, "amount": "1"}])
         entry = post_journal(
             company=self.company,
@@ -122,6 +124,7 @@ class BudgetTests(TestCase):
                 {"account": self.cash, "debit": Decimal("0"), "credit": Decimal("99999")},
             ],
             confirm_negative_treasury=True,
+            confirm_budget_overrun=True,
         )
         self.assertIsNotNone(entry.pk)
 
@@ -173,6 +176,7 @@ class BudgetTests(TestCase):
                 {"account": self.cash, "debit": Decimal("0"), "credit": Decimal("1500")},
             ],
             confirm_negative_treasury=True,
+            confirm_budget_overrun=True,
         )
         # قيد إقفال يصفّر المصروف إلى الأرباح المحتجزة.
         post_journal(

@@ -1,6 +1,6 @@
 """خدمات المشتريات — ترحيل فواتير الشراء والمرتجعات ومدفوعات الموردين."""
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
 from django.utils import timezone
@@ -8,6 +8,7 @@ from django.utils import timezone
 from accounting.services import (
     effective_linked_journal_q,
     get_account,
+    get_or_create_account,
     post_journal,
     reverse_journal,
     treasury_journal_is_effective,
@@ -37,6 +38,8 @@ from .models import (
     PurchaseOrderLine,
     PurchaseReturn,
     PurchaseReturnLine,
+    SupplierAdvance,
+    SupplierAdvanceConsumption,
     SupplierPayment,
     SupplierQuote,
     SupplierRFQ,
@@ -101,14 +104,14 @@ def compute_totals(lines) -> dict:
     subtotal = Decimal("0")
     tax_total = Decimal("0")
     for line in lines:
-        net = (line.quantity * line.unit_cost).quantize(CENT)
-        tax = (net * line.tax_rate / Decimal("100")).quantize(CENT)
+        net = (line.quantity * line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+        tax = (net * line.tax_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
         subtotal += net
         tax_total += tax
     return {
-        "subtotal": subtotal.quantize(CENT),
-        "tax_total": tax_total.quantize(CENT),
-        "total": (subtotal + tax_total).quantize(CENT),
+        "subtotal": subtotal.quantize(CENT, rounding=ROUND_HALF_UP),
+        "tax_total": tax_total.quantize(CENT, rounding=ROUND_HALF_UP),
+        "total": (subtotal + tax_total).quantize(CENT, rounding=ROUND_HALF_UP),
     }
 
 
@@ -125,8 +128,8 @@ def split_tax_totals(lines) -> dict:
     recoverable = Decimal("0")
     non_recoverable = Decimal("0")
     for line in lines:
-        net = (line.quantity * line.unit_cost).quantize(CENT)
-        tax = (net * line.tax_rate / Decimal("100")).quantize(CENT)
+        net = (line.quantity * line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+        tax = (net * line.tax_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
         code = getattr(line, "tax_code", None)
         if code is None:
             code = getattr(getattr(line, "invoice_line", None), "tax_code", None)
@@ -135,8 +138,8 @@ def split_tax_totals(lines) -> dict:
         else:
             recoverable += tax
     return {
-        "recoverable": recoverable.quantize(CENT),
-        "non_recoverable": non_recoverable.quantize(CENT),
+        "recoverable": recoverable.quantize(CENT, rounding=ROUND_HALF_UP),
+        "non_recoverable": non_recoverable.quantize(CENT, rounding=ROUND_HALF_UP),
     }
 
 
@@ -147,8 +150,8 @@ def line_non_recoverable_tax(line) -> Decimal:
         code = getattr(getattr(line, "invoice_line", None), "tax_code", None)
     if code is None or code.is_recoverable:
         return Decimal("0")
-    net = (line.quantity * line.unit_cost).quantize(CENT)
-    return (net * line.tax_rate / Decimal("100")).quantize(CENT)
+    net = (line.quantity * line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+    return (net * line.tax_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def refresh_order_receipt_status(order: PurchaseOrder) -> None:
@@ -315,6 +318,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         if not is_replacement:
             mark_asset_acquired_by_invoice(asset, entry)
             recalculate_depreciation_after_capitalization(asset, invoice.invoice_date, user=user)
+        consume_supplier_advances(invoice, user=user)
         return invoice
     lines = list(invoice.lines.select_related("product", "tax_code").all())
     if not lines:
@@ -429,7 +433,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         if grn is not None:
             # لا استلام مخزون هنا: القيمة التي دخلت 2020 عند إذن
             # الاستلام (تكلفة الإذن × الكمية المفوترة) هي ما يُقفل.
-            grni_clearing += (line.quantity * line.goods_receipt_line.unit_cost).quantize(CENT)
+            grni_clearing += (line.quantity * line.goods_receipt_line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
             # الضريبة غير القابلة للاسترداد تكلفة: تُضاف لقيمة
             # طبقة/متوسط الاستلام حتى يساوي دفتر المخزون 1200 —
             # في مخزن إذن الاستلام نفسه لا المخزن الافتراضي.
@@ -465,7 +469,9 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         # الطبقة/المتوسط (لا سطر 1200 منفصل بلا أثر دفتري).
         line_nonrec_base = convert_to_base(line_non_recoverable_tax(line), invoice.exchange_rate)
         if line_nonrec_base > 0 and line.quantity > 0:
-            unit_cost_base = (unit_cost_base + line_nonrec_base / line.quantity).quantize(Decimal("0.0001"))
+            unit_cost_base = (unit_cost_base + line_nonrec_base / line.quantity).quantize(
+                Decimal("0.0001"), rounding=ROUND_HALF_UP
+            )
         # المطبَّق فعليًا على المخزون: كامل الضريبة موزعة على كمية
         # البند (STD: لا رسملة، الفرق على 5100) — للمرتجع لاحقًا.
         if resolve_cost_method(invoice.company, line.product) == "STD":
@@ -518,7 +524,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         entry_lines = [
             {"account": grni_account(invoice.company), "debit": grni_clearing, "credit": Decimal("0")},
         ]
-        price_variance = (totals["subtotal"] - grni_clearing).quantize(CENT)
+        price_variance = (totals["subtotal"] - grni_clearing).quantize(CENT, rounding=ROUND_HALF_UP)
         if price_variance > 0:
             entry_lines.append(
                 {"account": get_account(invoice.company, "5100"), "debit": price_variance, "credit": Decimal("0")}
@@ -535,8 +541,8 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     # على المخزون (1200)، ولا تدخل 2100 إلا القابلة للاسترداد.
     tax_split_fc = split_tax_totals(lines)
     rate = Decimal(str(invoice.exchange_rate)) if invoice.exchange_rate else Decimal("1")
-    nonrec_base = (tax_split_fc["non_recoverable"] * rate).quantize(CENT)
-    rec_base = (totals["tax_total"] - nonrec_base).quantize(CENT)
+    nonrec_base = (tax_split_fc["non_recoverable"] * rate).quantize(CENT, rounding=ROUND_HALF_UP)
+    rec_base = (totals["tax_total"] - nonrec_base).quantize(CENT, rounding=ROUND_HALF_UP)
     if totals["tax_total"] > 0:
         entry_lines.append(
             {
@@ -551,12 +557,12 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         # بإذن استلام: ما طُبّق على الطبقات/المتوسط مدين 1200،
         # وما لم يجد مخزونًا متبقيًا (بيع قبل الفاتورة/STD) مصروف
         # فرق تكلفة 5100 — لا مخزون وهمي.
-        applied = min(nonrec_applied_to_stock, nonrec_base).quantize(CENT)
+        applied = min(nonrec_applied_to_stock, nonrec_base).quantize(CENT, rounding=ROUND_HALF_UP)
         if applied > 0:
             entry_lines.append(
                 {"account": get_account(invoice.company, "1200"), "debit": applied, "credit": Decimal("0")}
             )
-        unapplied = (nonrec_base - applied).quantize(CENT)
+        unapplied = (nonrec_base - applied).quantize(CENT, rounding=ROUND_HALF_UP)
         if unapplied > 0:
             entry_lines.append(
                 {"account": get_account(invoice.company, "5100"), "debit": unapplied, "credit": Decimal("0")}
@@ -640,6 +646,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
                 pol.received_quantity += line.quantity
                 pol.save(update_fields=["received_quantity"])
         refresh_order_receipt_status(invoice.purchase_order)
+    consume_supplier_advances(invoice, user=user)
     return invoice
 
 
@@ -665,6 +672,7 @@ def reverse_purchase_invoice(
             "هذه الفاتورة مرتبطة باستبدال مكوّن أصل — لا يمكن عكسها من مسار عكس الفاتورة العادي؛ "
             "اعكس عملية الاستبدال كاملة من مسارها المخصص في الأصول الثابتة."
         )
+    _reverse_invoice_advance_consumptions(invoice, user=user)
     if invoice.asset_id:
         # فاتورة أصل: عكس القيد فقط (بلا مخزون). إن كانت هي قيد اقتناء
         # الأصل فلا يجوز عكسها بعد ترحيل أي إهلاك عليه، وتكلفة السجل
@@ -854,8 +862,8 @@ def _applied_nonrec_share(invoice_line, return_quantity):
     per_unit = applied / applied_qty
     prior_share = min(applied, prior_qty * per_unit)
     if prior_qty + return_quantity >= applied_qty:
-        return (applied - prior_share).quantize(CENT)
-    return min(applied - prior_share, return_quantity * per_unit).quantize(CENT)
+        return (applied - prior_share).quantize(CENT, rounding=ROUND_HALF_UP)
+    return min(applied - prior_share, return_quantity * per_unit).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 @transaction.atomic
@@ -897,7 +905,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     is_fc = bool(invoice is not None and invoice.currency_id is not None)
     rate = Decimal(str(invoice.exchange_rate)) if is_fc else Decimal("1")
     totals_fc = compute_totals(lines)
-    totals = {k: (v * rate).quantize(CENT) for k, v in totals_fc.items()}
+    totals = {k: (v * rate).quantize(CENT, rounding=ROUND_HALF_UP) for k, v in totals_fc.items()}
     pr.subtotal = totals["subtotal"]
     pr.tax_total = totals["tax_total"]
     pr.total = totals["total"]
@@ -927,7 +935,9 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             applied_share = _applied_nonrec_share(invoice_line, line.quantity)
             if applied_share is not None:
                 nonrec_per_unit = (
-                    (applied_share / line.quantity).quantize(Decimal("0.0001")) if line.quantity else Decimal("0")
+                    (applied_share / line.quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+                    if line.quantity
+                    else Decimal("0")
                 )
             else:
                 nonrec_per_unit = Decimal("0")
@@ -969,8 +979,8 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         line.removed_cost = removed
         line.save(update_fields=["removed_cost"])
         removed_total += removed
-        line_subtotal = (line.quantity * line.unit_cost * rate).quantize(CENT)
-        line_nonrec = (line_non_recoverable_tax(line) * rate).quantize(CENT)
+        line_subtotal = (line.quantity * line.unit_cost * rate).quantize(CENT, rounding=ROUND_HALF_UP)
+        line_nonrec = (line_non_recoverable_tax(line) * rate).quantize(CENT, rounding=ROUND_HALF_UP)
         # المتوقع إزالته = الصافي + غير القابلة للاسترداد (داخلة
         # في الطبقة). طبقة قديمة بلا ضريبة: النقص يُعكَس من 1200
         # صراحة حتى لا يبقى رصيد وهمي، والباقي فرق عادي.
@@ -1017,7 +1027,9 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     if invoice is not None and not is_fc and (invoice.wht_rate or Decimal("0")) > 0:
         # BUG-019: مرتجع محلي بخصم منبع — الذمة تُخفَّض بصافي ما كان
         # مستحقًا للمورّد، وجزء الخصم يُعكس مدينًا على 2130.
-        wht_return_base = (totals["subtotal"] * invoice.wht_rate / Decimal("100")).quantize(CENT)
+        wht_return_base = (totals["subtotal"] * invoice.wht_rate / Decimal("100")).quantize(
+            CENT, rounding=ROUND_HALF_UP
+        )
         ap_debit = totals["total"] - wht_return_base
     if is_fc:
         # الذمة تُخفَّض بالقيمة الدفترية للمتبقي (لا بالقيمة الدفترية
@@ -1027,13 +1039,17 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         _owed_c, remaining_carrying, remaining_orig = _invoice_carrying_remaining(pr.company, invoice.supplier)[
             invoice.pk
         ]
-        wht_return_fc = (totals_fc["subtotal"] * (invoice.wht_rate or Decimal("0")) / Decimal("100")).quantize(CENT)
-        wht_return_base = (wht_return_fc * rate).quantize(CENT)
+        wht_return_fc = (totals_fc["subtotal"] * (invoice.wht_rate or Decimal("0")) / Decimal("100")).quantize(
+            CENT, rounding=ROUND_HALF_UP
+        )
+        wht_return_base = (wht_return_fc * rate).quantize(CENT, rounding=ROUND_HALF_UP)
         return_owed_fc = totals_fc["total"] - wht_return_fc
         # المتبقي بالأجنبي = المتبقي الأصلي (بسعر الفاتورة الأصلي) / السعر.
-        remaining_fc = (remaining_orig / rate).quantize(CENT) if rate > 0 else Decimal("0")
+        remaining_fc = (remaining_orig / rate).quantize(CENT, rounding=ROUND_HALF_UP) if rate > 0 else Decimal("0")
         ap_debit = (
-            (remaining_carrying * return_owed_fc / remaining_fc).quantize(CENT) if remaining_fc > 0 else totals["total"]
+            (remaining_carrying * return_owed_fc / remaining_fc).quantize(CENT, rounding=ROUND_HALF_UP)
+            if remaining_fc > 0
+            else totals["total"]
         )
     entry_lines = [
         {
@@ -1057,8 +1073,8 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     # من 2100، وغير القابلة للاسترداد (كانت مرسملة على 1200) تُعكَس
     # من 1200 — لا من 2100.
     return_tax_split = split_tax_totals(lines)
-    return_nonrec_base = (return_tax_split["non_recoverable"] * rate).quantize(CENT)
-    return_rec_base = (totals["tax_total"] - return_nonrec_base).quantize(CENT)
+    return_nonrec_base = (return_tax_split["non_recoverable"] * rate).quantize(CENT, rounding=ROUND_HALF_UP)
+    return_rec_base = (totals["tax_total"] - return_nonrec_base).quantize(CENT, rounding=ROUND_HALF_UP)
     if return_rec_base > 0:
         entry_lines.append(
             {
@@ -1074,7 +1090,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             {
                 "account": get_account(pr.company, "1200"),
                 "debit": Decimal("0"),
-                "credit": nonrec_shortfall.quantize(CENT),
+                "credit": nonrec_shortfall.quantize(CENT, rounding=ROUND_HALF_UP),
             }
         )
     if is_fc:
@@ -1087,12 +1103,12 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             entry_lines.append({"account": get_account(pr.company, "4710"), "debit": Decimal("0"), "credit": fx_diff})
         elif fx_diff < 0:
             entry_lines.append({"account": get_account(pr.company, "5710"), "debit": -fx_diff, "credit": Decimal("0")})
-    std_diff = std_diff.quantize(CENT)
+    std_diff = std_diff.quantize(CENT, rounding=ROUND_HALF_UP)
     if std_diff > 0:
         entry_lines.append({"account": get_account(pr.company, "5100"), "debit": Decimal("0"), "credit": std_diff})
     elif std_diff < 0:
         entry_lines.append({"account": get_account(pr.company, "5100"), "debit": -std_diff, "credit": Decimal("0")})
-    other_diff = other_diff.quantize(CENT)
+    other_diff = other_diff.quantize(CENT, rounding=ROUND_HALF_UP)
     if other_diff > 0:
         entry_lines.append({"account": get_account(pr.company, "4200"), "debit": Decimal("0"), "credit": other_diff})
     elif other_diff < 0:
@@ -1220,8 +1236,8 @@ def _returned_revaluation_portion(invoice, as_of_date=None) -> Decimal:
         ap_debit = JournalLine.objects.filter(entry=pr.journal_entry, account__code="2000").aggregate(
             total=Sum("debit")
         )["total"] or Decimal("0")
-        wht_return_base = (pr.subtotal * wht_rate / Decimal("100")).quantize(CENT)
-        total += (ap_debit - (pr.total - wht_return_base)).quantize(CENT)
+        wht_return_base = (pr.subtotal * wht_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
+        total += (ap_debit - (pr.total - wht_return_base)).quantize(CENT, rounding=ROUND_HALF_UP)
     return total
 
 
@@ -1272,6 +1288,18 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None)
         row["invoice_id"]: row["total"] or Decimal("0")
         for row in stored_qs.values("invoice_id").annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
     }
+    # استهلاك الدفعات المقدمة تسوية للفاتورة كالدفع تمامًا، وإلا ظهرت
+    # الفاتورة غير مسددة وسُمح بدفعها نقدًا مرة ثانية.
+    consumption_qs = SupplierAdvanceConsumption.objects.filter(
+        invoice__supplier_id=supplier.pk,
+        invoice__company=company,
+        reversed=False,
+        **({"advance__branch": branch} if branch is not None else {}),
+    )
+    if as_of_date is not None:
+        consumption_qs = consumption_qs.filter(consumption_date__lte=as_of_date)
+    for row in consumption_qs.values("invoice_id").annotate(total=Sum("amount")):
+        stored[row["invoice_id"]] = stored.get(row["invoice_id"], Decimal("0")) + (row["total"] or Decimal("0"))
     allocated_qs = PaymentAllocation.objects.filter(
         payment__company=company,
         payment__supplier_id=supplier.pk,
@@ -1308,7 +1336,9 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None)
     advance_initial = advance
     result = {}
     for inv in posted:
-        owed_orig = (inv.total - (inv.wht_amount or Decimal("0")) - returns.get(inv.pk, Decimal("0"))).quantize(CENT)
+        owed_orig = (inv.total - (inv.wht_amount or Decimal("0")) - returns.get(inv.pk, Decimal("0"))).quantize(
+            CENT, rounding=ROUND_HALF_UP
+        )
         settled = stored.get(inv.pk, Decimal("0"))
         if owed_orig > settled and advance > 0:
             take = min(owed_orig - settled, advance)
@@ -1341,8 +1371,8 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None)
         else:
             adjustment = Decimal("0")
         result[inv.pk] = (
-            (owed_orig + cumulative).quantize(CENT),
-            (remaining_orig + adjustment).quantize(CENT),
+            (owed_orig + cumulative).quantize(CENT, rounding=ROUND_HALF_UP),
+            (remaining_orig + adjustment).quantize(CENT, rounding=ROUND_HALF_UP),
             remaining_orig,
         )
     # المستهلك من المقدم يُسجَّل سالبًا: المستحق = الافتتاحي −
@@ -1369,7 +1399,9 @@ def supplier_outstanding(company, supplier) -> Decimal:
     carrying = _invoice_carrying_remaining(company, supplier)
     opening_consumed = carrying.pop("_opening_consumed", Decimal("0"))
     remaining = sum((rem for _owed, rem, _orig in carrying.values()), Decimal("0"))
-    return (supplier.opening_balance - opening_consumed + remaining - unlinked_returns).quantize(CENT)
+    return (supplier.opening_balance - opening_consumed + remaining - unlinked_returns).quantize(
+        CENT, rounding=ROUND_HALF_UP
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1486,7 +1518,9 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None):
             pool += -opening
         allocated = {}
         for inv in posted:
-            owed = (inv.total - (inv.wht_amount or Decimal("0")) - returns.get(inv.pk, Decimal("0"))).quantize(CENT)
+            owed = (inv.total - (inv.wht_amount or Decimal("0")) - returns.get(inv.pk, Decimal("0"))).quantize(
+                CENT, rounding=ROUND_HALF_UP
+            )
             paid_stored = stored.get(inv.pk, Decimal("0"))
             take = Decimal("0")
             if owed > paid_stored and pool > 0:
@@ -1516,7 +1550,7 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None):
                 }
             else:
                 owed, paid = allocated.get(inv.pk, (inv.total, Decimal("0")))
-                remaining = (owed - paid).quantize(CENT)
+                remaining = (owed - paid).quantize(CENT, rounding=ROUND_HALF_UP)
                 if owed <= 0:
                     status = PAYMENT_STATUS_RETURNED
                 elif paid <= 0:
@@ -1527,8 +1561,8 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None):
                     status = PAYMENT_STATUS_PARTIAL
                 result[inv.pk] = {
                     "payment_status": status,
-                    "paid_amount": paid.quantize(CENT),
-                    "remaining_amount": max(remaining, Decimal("0")).quantize(CENT),
+                    "paid_amount": paid.quantize(CENT, rounding=ROUND_HALF_UP),
+                    "remaining_amount": max(remaining, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP),
                 }
     return result
 
@@ -1555,7 +1589,7 @@ def purchase_invoice_remaining_for_allocation(company, invoice) -> Decimal:
 
     if invoice.status != PurchaseInvoice.Status.POSTED:
         raise ValueError(f"الفاتورة {invoice.number} ليست مرحّلة — لا تُسدَّد.")
-    owed = (invoice.total - (invoice.wht_amount or Decimal("0"))).quantize(CENT)
+    owed = (invoice.total - (invoice.wht_amount or Decimal("0"))).quantize(CENT, rounding=ROUND_HALF_UP)
     returns = PurchaseReturn.objects.filter(
         company=company,
         supplier=invoice.supplier,
@@ -1568,7 +1602,10 @@ def purchase_invoice_remaining_for_allocation(company, invoice) -> Decimal:
     stored = PaymentAllocation.objects.filter(invoice=invoice).filter(
         effective_linked_journal_q("payment__treasury_transaction__journal_entry")
     ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
-    return (owed - returns - stored).quantize(CENT)
+    consumed = SupplierAdvanceConsumption.objects.filter(invoice=invoice, reversed=False).aggregate(
+        total=Sum("amount")
+    )["total"] or Decimal("0")
+    return (owed - returns - stored - consumed).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def _validate_payment_allocations(company, supplier, allocations, amount, payment_date=None):
@@ -1843,7 +1880,7 @@ def rfq_comparison(rfq: SupplierRFQ) -> dict:
                     "supplier_id": quote.supplier_id,
                     "supplier_name": quote.supplier.name,
                     "unit_price": str(qline.unit_price),
-                    "line_total": str((qline.unit_price * line.quantity).quantize(CENT)),
+                    "line_total": str((qline.unit_price * line.quantity).quantize(CENT, rounding=ROUND_HALF_UP)),
                     "delivery_days": quote.delivery_days,
                     "valid_until": str(quote.valid_until) if quote.valid_until else None,
                 }
@@ -1864,7 +1901,9 @@ def rfq_comparison(rfq: SupplierRFQ) -> dict:
     for quote in quotes:
         if len(quote.lines.all()) != len(lines):
             continue
-        total = sum((l.unit_price * l.rfq_line.quantity for l in quote.lines.all()), Decimal("0")).quantize(CENT)
+        total = sum((l.unit_price * l.rfq_line.quantity for l in quote.lines.all()), Decimal("0")).quantize(
+            CENT, rounding=ROUND_HALF_UP
+        )
         totals.append(
             {
                 "quote_id": quote.pk,
@@ -2096,7 +2135,7 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
             {"account": get_account(grn.company, "5100"), "debit": Decimal("0"), "credit": -variance_total}
         )
     # الدائن 2020 لا 2000: لا ذمم مورّد قبل الفاتورة.
-    grni_value = (inventory_value + variance_total).quantize(CENT)
+    grni_value = (inventory_value + variance_total).quantize(CENT, rounding=ROUND_HALF_UP)
     entry_lines.append({"account": grni_account(grn.company), "debit": Decimal("0"), "credit": grni_value})
     entry = post_journal(
         company=grn.company,
@@ -2205,3 +2244,194 @@ def reverse_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
         details={"purchase_order": order.number},
     )
     return grn
+
+
+# ---------------------------------------------------------------------------
+# دفعات مقدمة للموردين (أصل 1190)
+# ---------------------------------------------------------------------------
+
+SUPPLIER_ADVANCE_CODE = "1190"
+
+
+def _supplier_advance_status(advance) -> str:
+    if advance.consumed_amount <= 0:
+        return SupplierAdvance.Status.OPEN
+    if advance.consumed_amount >= advance.amount:
+        return SupplierAdvance.Status.CONSUMED
+    return SupplierAdvance.Status.PARTIALLY_CONSUMED
+
+
+@transaction.atomic
+def create_supplier_advance(
+    *,
+    company,
+    branch,
+    supplier,
+    treasury_account,
+    amount,
+    advance_date=None,
+    notes="",
+    user=None,
+    confirm_negative_treasury=None,
+) -> SupplierAdvance:
+    """دفعة قبل الفاتورة: مدين 1190 / دائن الخزينة، بلا مساس بـ2000."""
+    amount = Decimal(str(amount)).quantize(CENT)
+    if amount <= 0:
+        raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
+    if branch is None or branch.company_id != company.pk:
+        raise ValueError("الفرع لا ينتمي إلى هذه الشركة.")
+    if treasury_account.company_id != company.pk:
+        raise ValueError("حساب الخزينة لا ينتمي إلى هذه الشركة.")
+    if treasury_account.branch_id is not None and branch.pk != treasury_account.branch_id:
+        raise ValueError("فرع الدفعة المقدمة لا يطابق فرع حساب الخزينة — اختر خزينة من نفس الفرع.")
+    supplier = Supplier.objects.select_for_update().get(pk=supplier.pk)
+    if supplier.company_id != company.pk:
+        raise ValueError("المورّد لا يتبع هذه الشركة — لا يمكن تسجيل دفعة مقدمة له عليها.")
+    advance_date = advance_date or timezone.localdate()
+    number = next_number(company, "supplier_advance_counter", "SADV")
+    txn = post_treasury_transaction(
+        company=company,
+        treasury_account=treasury_account,
+        kind="PAYMENT",
+        amount=amount,
+        transaction_date=advance_date,
+        description=f"دفعة مقدمة للمورّد {supplier.name} — {number}",
+        counterpart_account=get_or_create_account(company, SUPPLIER_ADVANCE_CODE),
+        created_by=user,
+        confirm_negative_treasury=confirm_negative_treasury,
+    )
+    advance = SupplierAdvance.objects.create(
+        company=company,
+        branch=branch,
+        supplier=supplier,
+        treasury_account=treasury_account,
+        treasury_transaction=txn,
+        number=number,
+        advance_date=advance_date,
+        amount=amount,
+        notes=notes,
+        created_by=user,
+    )
+    log_action(
+        user=user,
+        company=company,
+        action="create",
+        resource_type="supplier_advance",
+        object_id=advance.pk,
+        label=advance.number,
+        details={"amount": str(amount), "supplier": supplier.name},
+    )
+    return advance
+
+
+@transaction.atomic
+def consume_supplier_advances(invoice, user=None):
+    """استهلاك أقدم الدفعات المقدمة على فاتورة مرحّلة: مدين 2000/دائن 1190.
+
+    نفس الشركة والمورّد والفرع، ودفعة بتاريخ لا يلي تاريخ الفاتورة.
+    الاستهلاك بقدر المستحق الصافي (الإجمالي − خصم المنبع) فقط،
+    فيبقى الفائض مقدمًا مفتوحًا لفاتورة لاحقة.
+    """
+    owed = (Decimal(str(invoice.total)) - (invoice.wht_amount or Decimal("0"))).quantize(CENT)
+    if owed <= 0:
+        return []
+    advances = (
+        SupplierAdvance.objects.select_for_update()
+        .filter(
+            company=invoice.company,
+            branch=invoice.branch,
+            supplier=invoice.supplier,
+            advance_date__lte=invoice.invoice_date,
+        )
+        .exclude(status=SupplierAdvance.Status.REVERSED)
+        .order_by("advance_date", "id")
+    )
+    consumptions = []
+    for advance in advances:
+        if owed <= 0:
+            break
+        remaining = advance.amount - advance.consumed_amount
+        if remaining <= 0:
+            continue
+        take = min(remaining, owed)
+        entry = post_journal(
+            company=invoice.company,
+            entry_date=invoice.invoice_date,
+            description=f"استهلاك دفعة مقدمة {advance.number} على فاتورة شراء {invoice.number}",
+            lines=[
+                {"account": get_account(invoice.company, "2000"), "debit": take, "credit": Decimal("0")},
+                {
+                    "account": get_or_create_account(invoice.company, SUPPLIER_ADVANCE_CODE),
+                    "debit": Decimal("0"),
+                    "credit": take,
+                },
+            ],
+            source_type="supplier_advance_consumption",
+            source_id=str(advance.pk),
+            created_by=user,
+            branch=invoice.branch,
+        )
+        consumptions.append(
+            SupplierAdvanceConsumption.objects.create(
+                advance=advance,
+                invoice=invoice,
+                amount=take,
+                consumption_date=invoice.invoice_date,
+                journal_entry=entry,
+                created_by=user,
+            )
+        )
+        advance.consumed_amount += take
+        advance.status = _supplier_advance_status(advance)
+        advance.save(update_fields=["consumed_amount", "status"])
+        owed -= take
+    return consumptions
+
+
+@transaction.atomic
+def reverse_supplier_advance_consumption(consumption, user=None):
+    """عكس استهلاك واحد: يعود المبلغ مقدمًا مفتوحًا وتعود الذمة."""
+    consumption = SupplierAdvanceConsumption.objects.select_for_update().get(pk=consumption.pk)
+    if consumption.reversed:
+        raise ValueError("استهلاك الدفعة المقدمة معكوس بالفعل.")
+    advance = SupplierAdvance.objects.select_for_update().get(pk=consumption.advance_id)
+    if advance.status == SupplierAdvance.Status.REVERSED:
+        raise ValueError("الدفعة المقدمة معكوسة — لا يمكن عكس استهلاك منها.")
+    if consumption.journal_entry_id:
+        reverse_journal(consumption.journal_entry, created_by=user)
+    consumption.reversed = True
+    consumption.save(update_fields=["reversed"])
+    advance.consumed_amount -= consumption.amount
+    advance.status = _supplier_advance_status(advance)
+    advance.save(update_fields=["consumed_amount", "status"])
+    return consumption
+
+
+def _reverse_invoice_advance_consumptions(invoice, user=None):
+    for consumption in invoice.advance_consumptions.filter(reversed=False).order_by("id"):
+        reverse_supplier_advance_consumption(consumption, user=user)
+
+
+@transaction.atomic
+def reverse_supplier_advance(advance, user=None, confirm_negative_treasury=None) -> SupplierAdvance:
+    """عكس الدفعة نفسها ورد النقدية — يُرفض مع استهلاك قائم."""
+    advance = SupplierAdvance.objects.select_for_update().get(pk=advance.pk)
+    if advance.status == SupplierAdvance.Status.REVERSED:
+        raise ValueError("الدفعة المقدمة معكوسة بالفعل.")
+    if advance.consumed_amount > 0:
+        raise ValueError("توجد استهلاكات قائمة على الدفعة — اعكس الفاتورة المستهلكة أولًا ثم اعكس الدفعة.")
+    txn = advance.treasury_transaction
+    if txn is not None and txn.journal_entry_id:
+        reverse_journal(txn.journal_entry, created_by=user, confirm_negative_treasury=confirm_negative_treasury)
+    advance.status = SupplierAdvance.Status.REVERSED
+    advance.save(update_fields=["status"])
+    log_action(
+        user=user,
+        company=advance.company,
+        action="reverse",
+        resource_type="supplier_advance",
+        object_id=advance.pk,
+        label=advance.number,
+        details={"amount": str(advance.amount)},
+    )
+    return advance

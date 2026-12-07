@@ -12,6 +12,7 @@ import contextvars
 import json
 
 _confirm_negative_treasury = contextvars.ContextVar("confirm_negative_treasury", default=False)
+_confirm_budget_overrun = contextvars.ContextVar("confirm_budget_overrun", default=False)
 
 _TRUE_VALUES = {"1", "true", "yes"}
 
@@ -28,8 +29,20 @@ def reset_negative_treasury_confirmed(token) -> None:
     _confirm_negative_treasury.reset(token)
 
 
-def _request_confirms(request) -> bool:
-    header = request.headers.get("X-Confirm-Negative-Treasury", "")
+def budget_overrun_confirmed() -> bool:
+    return bool(_confirm_budget_overrun.get())
+
+
+def set_budget_overrun_confirmed(value: bool):
+    return _confirm_budget_overrun.set(bool(value))
+
+
+def reset_budget_overrun_confirmed(token) -> None:
+    _confirm_budget_overrun.reset(token)
+
+
+def _request_confirms(request, header_name: str, field_name: str) -> bool:
+    header = request.headers.get(header_name, "")
     if str(header).strip().lower() in _TRUE_VALUES:
         return True
     content_type = request.headers.get("Content-Type", "")
@@ -39,7 +52,7 @@ def _request_confirms(request) -> bool:
         except (ValueError, UnicodeDecodeError):
             return False
         if isinstance(body, dict):
-            value = body.get("confirm_negative_treasury")
+            value = body.get(field_name)
             return value is True or str(value).strip().lower() in _TRUE_VALUES
     return False
 
@@ -51,8 +64,14 @@ class NegativeTreasuryConfirmationMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
-        token = set_negative_treasury_confirmed(_request_confirms(request))
+        token = set_negative_treasury_confirmed(
+            _request_confirms(request, "X-Confirm-Negative-Treasury", "confirm_negative_treasury")
+        )
+        budget_token = set_budget_overrun_confirmed(
+            _request_confirms(request, "X-Confirm-Budget-Overrun", "confirm_budget_overrun")
+        )
         try:
             return self.get_response(request)
         finally:
+            reset_budget_overrun_confirmed(budget_token)
             reset_negative_treasury_confirmed(token)

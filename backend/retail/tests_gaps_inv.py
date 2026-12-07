@@ -247,7 +247,7 @@ class TwoStepTransferTests(TestCase):
         client.force_authenticate(user=self.user)
         resp = client.get(f"/api/retail/stock/?company={self.company.pk}&branch={self.branch2.pk}&in_transit=1")
         self.assertEqual(resp.status_code, 200, resp.content)
-        rows = [r for r in resp.data if r["product"] == self.product.pk]
+        rows = [r for r in resp.data["results"] if r["product"] == self.product.pk]
         self.assertEqual(len(rows), 1)
         self.assertTrue(rows[0]["in_transit"])
         # استلام كامل.

@@ -82,6 +82,7 @@ class VatReturnSerializer(serializers.ModelSerializer):
             "filed_record",
             "submitted_by",
             "submitted_at",
+            "code_breakdown_snapshot",
             "created_at",
         ]
         read_only_fields = [
@@ -97,5 +98,6 @@ class VatReturnSerializer(serializers.ModelSerializer):
             "filed_record",
             "submitted_by",
             "submitted_at",
+            "code_breakdown_snapshot",
             "created_at",
         ]

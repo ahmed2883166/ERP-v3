@@ -427,11 +427,11 @@ class ScheduledBackupTests(TestCase):
         schedule = self._due_schedule()
         resp = self.client.get("/api/backup/schedules/")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(len(resp.json()), 1)
-        self.assertEqual(resp.json()[0]["id"], schedule.pk)
+        self.assertEqual(len(resp.json()["results"]), 1)
+        self.assertEqual(resp.json()["results"][0]["id"], schedule.pk)
         resp = self.client.get("/api/backup/runs/")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.json(), [])
+        self.assertEqual(resp.json()["results"], [])
         resp = self.client.post(
             "/api/backup/schedules/",
             {

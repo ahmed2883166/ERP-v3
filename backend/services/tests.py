@@ -481,6 +481,6 @@ class ReportsAndPermissionsTests(ServicesBase):
         other_branch = Branch.objects.create(company=self.company, name="فرع آخر")
         other = self.make_order(title="أمر فرع آخر", branch=other_branch.pk)
         resp = self.client.get("/api/services/orders/", HTTP_X_BRANCH=str(self.branch.pk))
-        self.assertNotIn(other["id"], [row["id"] for row in resp.data])
+        self.assertNotIn(other["id"], [row["id"] for row in resp.data["results"]])
         resp = self.client.get("/api/services/orders/", HTTP_X_BRANCH="all")
-        self.assertIn(other["id"], [row["id"] for row in resp.data])
+        self.assertIn(other["id"], [row["id"] for row in resp.data["results"]])

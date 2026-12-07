@@ -6,7 +6,7 @@
 
 import calendar
 import datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.db.models import Sum
 
@@ -14,7 +14,7 @@ from accounting.services import effective_journal_lines
 
 
 def _to_cents(value: Decimal) -> Decimal:
-    return Decimal(value).quantize(Decimal("0.01"))
+    return Decimal(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def _natural_net(kind: str, debit: Decimal, credit: Decimal) -> Decimal:

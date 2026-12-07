@@ -39,7 +39,7 @@ class AttachmentTests(BundleBBase):
         self._upload(object_id=inv["id"], name="other.pdf")
         resp = self.client.get(f"/api/attachments/files/?model=retail.salesinvoice&object_id={inv['id']}")
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(len(resp.data), 2)
+        self.assertEqual(len(resp.data["results"]), 2)
 
     def test_upload_to_other_company_document_refused(self):
         # شركة ثانية بفاتورة خاصة بها — رفع مرفق عليها من الشركة الأولى مرفوض

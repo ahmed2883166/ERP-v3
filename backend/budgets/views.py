@@ -1,6 +1,6 @@
 """واجهات الموازنات: سطور الموازنة وتقرير مخطط مقابل فعلي."""
 
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import transaction
 from rest_framework import status, viewsets
@@ -89,7 +89,9 @@ class BudgetLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             if not amount.is_finite() or amount < 0:
                 errors.append(f"الصف {index}: المبلغ يجب أن يكون صفرًا أو أكبر.")
                 continue
-            if amount != amount.quantize(Decimal("0.01")) or amount > Decimal("9999999999999.99"):
+            if amount != amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) or amount > Decimal(
+                "9999999999999.99"
+            ):
                 errors.append(f"الصف {index}: المبلغ غير صحيح.")
                 continue
             if isinstance(account_ref, str):

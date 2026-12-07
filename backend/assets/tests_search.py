@@ -27,36 +27,36 @@ class AssetSearchTests(AssetsTestBase):
     def test_search_by_code_finds(self):
         resp = self._list("&search=AST-00001")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual([a["id"] for a in resp.data], [self.a1["id"]])
+        self.assertEqual([a["id"] for a in resp.data["results"]], [self.a1["id"]])
 
     def test_search_by_name_finds(self):
         resp = self._list("&search=إسعاف")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual([a["id"] for a in resp.data], [self.a2["id"]])
+        self.assertEqual([a["id"] for a in resp.data["results"]], [self.a2["id"]])
 
     def test_search_by_serial_number_finds(self):
         resp = self._list("&search=SN-777")
-        self.assertEqual([a["id"] for a in resp.data], [self.a2["id"]])
+        self.assertEqual([a["id"] for a in resp.data["results"]], [self.a2["id"]])
 
     def test_search_miss_returns_empty(self):
         resp = self._list("&search=غيرموجود")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.data, [])
+        self.assertEqual(resp.data["results"], [])
 
     def test_status_filter(self):
         resp = self._list("&status=ACTIVE")
-        self.assertEqual([a["id"] for a in resp.data], [self.a2["id"]])
+        self.assertEqual([a["id"] for a in resp.data["results"]], [self.a2["id"]])
         resp = self._list("&status=DISPOSED")
-        self.assertEqual([a["id"] for a in resp.data], [self.a1["id"]])
+        self.assertEqual([a["id"] for a in resp.data["results"]], [self.a1["id"]])
 
     def test_date_range_on_acquisition_date(self):
         resp = self._list("&date_from=2027-03-01")
-        self.assertEqual([a["id"] for a in resp.data], [self.a2["id"]])
+        self.assertEqual([a["id"] for a in resp.data["results"]], [self.a2["id"]])
         resp = self._list("&date_from=2027-01-01&date_to=2027-01-31")
-        self.assertEqual([a["id"] for a in resp.data], [self.a1["id"]])
+        self.assertEqual([a["id"] for a in resp.data["results"]], [self.a1["id"]])
 
     def test_combined_search_and_status(self):
         resp = self._list("&search=إسعاف&status=ACTIVE")
-        self.assertEqual([a["id"] for a in resp.data], [self.a2["id"]])
+        self.assertEqual([a["id"] for a in resp.data["results"]], [self.a2["id"]])
         resp = self._list("&search=إسعاف&status=DISPOSED")
-        self.assertEqual(resp.data, [])
+        self.assertEqual(resp.data["results"], [])

@@ -37,7 +37,7 @@ from django.utils import timezone
 
 from accounting.services import get_or_create_account, post_journal, reverse_journal
 from audit.services import log_action
-from core.models import Company
+from core.services import next_number
 from retail.models import Product, SalesInvoice
 from retail.serializers import SalesInvoiceSerializer
 from treasury.models import TreasuryAccount
@@ -180,41 +180,11 @@ def refresh_waybill_snapshots(waybill, *, apply_agreement=True):
 
 
 def next_waybill_number(company) -> str:
-    Company.objects.select_for_update().get(pk=company.pk)
-    last = (
-        Waybill.objects.filter(company=company, number__startswith="WB-")
-        .order_by("-number")
-        .values_list("number", flat=True)
-        .first()
-    )
-    seq = 1
-    if last:
-        try:
-            seq = int(last.split("-")[-1]) + 1
-        except ValueError:
-            seq = Waybill.objects.filter(company=company).count() + 1
-    while Waybill.objects.filter(company=company, number=f"WB-{seq:05d}").exists():
-        seq += 1
-    return f"WB-{seq:05d}"
+    return next_number(company, "waybill_counter", "WB")
 
 
 def next_settlement_number(company) -> str:
-    Company.objects.select_for_update().get(pk=company.pk)
-    last = (
-        OwnerSettlement.objects.filter(company=company, number__startswith="OS-")
-        .order_by("-number")
-        .values_list("number", flat=True)
-        .first()
-    )
-    seq = 1
-    if last:
-        try:
-            seq = int(last.split("-")[-1]) + 1
-        except ValueError:
-            seq = OwnerSettlement.objects.filter(company=company).count() + 1
-    while OwnerSettlement.objects.filter(company=company, number=f"OS-{seq:05d}").exists():
-        seq += 1
-    return f"OS-{seq:05d}"
+    return next_number(company, "owner_settlement_counter", "OS")
 
 
 @transaction.atomic

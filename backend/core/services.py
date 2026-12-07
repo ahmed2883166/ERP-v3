@@ -5,7 +5,7 @@ from datetime import date
 
 from django.db import transaction
 
-from .models import Branch, Currency, FiscalYear, Period
+from .models import Branch, Currency, FiscalYear, Period, Sequence
 
 
 def get_or_create_currency(code: str) -> Currency:
@@ -61,14 +61,31 @@ def create_fiscal_year(company, year: int) -> FiscalYear:
 
 @transaction.atomic
 def next_number(company, counter_field: str, prefix: str) -> str:
-    """رقم متسلسل جديد من عدّاد الشركة (داخل معاملة ذرية)."""
+    """رقم متسلسل جديد من عدّاد (الشركة، نوع المستند).
+
+    يُقفل صف Sequence الخاص بهذا النوع وحده — لا صف الشركة — فلا
+    تتعطل أنواع المستندات الأخرى ولا عمليات الشركة عند التزامن.
+    ``counter_field`` هو doc_type (أسماء عدّادات Company القديمة
+    نفسها للتوافق، وتُبذر منها القيمة عند أول استخدام إن غاب الصف).
+    """
     from .models import Company
 
-    locked = Company.objects.select_for_update().get(pk=company.pk)
-    value = getattr(locked, counter_field) + 1
-    setattr(locked, counter_field, value)
-    locked.save(update_fields=[counter_field])
-    return f"{prefix}-{value:05d}"
+    sequence = Sequence.objects.select_for_update().filter(company_id=company.pk, doc_type=counter_field).first()
+    if sequence is None:
+        initial = 0
+        if counter_field in {field.name for field in Company._meta.fields}:
+            initial = Company.objects.filter(pk=company.pk).values_list(counter_field, flat=True).first() or 0
+        sequence, created = Sequence.objects.get_or_create(
+            company_id=company.pk,
+            doc_type=counter_field,
+            defaults={"value": initial},
+        )
+        if not created:
+            # سبقنا خيط آخر بإنشاء الصف: اقفله واقرأ قيمته الحالية.
+            sequence = Sequence.objects.select_for_update().get(pk=sequence.pk)
+    sequence.value += 1
+    sequence.save(update_fields=["value"])
+    return f"{prefix}-{sequence.value:05d}"
 
 
 @transaction.atomic

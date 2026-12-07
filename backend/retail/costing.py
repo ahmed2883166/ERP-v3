@@ -30,7 +30,7 @@ layer_id (AVG/STD/مخزون قديم) أو بعد حذف الطبقة. التف
 الافتراضي) توافقًا للخلف.
 """
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
 
@@ -223,14 +223,16 @@ def stock_value(company, branch, product, warehouse=None) -> Decimal:
         uncovered = sum((s.quantity for s in stocks), Decimal("0")) - layered_qty
         if uncovered > 0:
             total += uncovered * product.purchase_price
-        return total.quantize(CENT)
+        return total.quantize(CENT, rounding=ROUND_HALF_UP)
     if method == "AVG":
         total = Decimal("0")
         for stock in stocks:
             unit = stock.average_cost if stock.average_cost > 0 else product.purchase_price
             total += stock.quantity * unit
-        return total.quantize(CENT)
-    return (sum((s.quantity for s in stocks), Decimal("0")) * standard_unit_cost(product)).quantize(CENT)
+        return total.quantize(CENT, rounding=ROUND_HALF_UP)
+    return (sum((s.quantity for s in stocks), Decimal("0")) * standard_unit_cost(product)).quantize(
+        CENT, rounding=ROUND_HALF_UP
+    )
 
 
 @transaction.atomic
@@ -286,9 +288,11 @@ def receive_stock(
         old_qty = stock.quantity
         old_avg = stock.average_cost
         if old_qty + quantity > 0:
-            stock.average_cost = ((old_qty * old_avg + quantity * unit_cost) / (old_qty + quantity)).quantize(COST4)
+            stock.average_cost = ((old_qty * old_avg + quantity * unit_cost) / (old_qty + quantity)).quantize(
+                COST4, rounding=ROUND_HALF_UP
+            )
     elif method == "STD":
-        variance = ((unit_cost - standard_unit_cost(product)) * quantity).quantize(CENT)
+        variance = ((unit_cost - standard_unit_cost(product)) * quantity).quantize(CENT, rounding=ROUND_HALF_UP)
 
     stock.quantity += quantity
     stock.save(update_fields=["quantity", "average_cost"])
@@ -305,7 +309,7 @@ def receive_stock(
         warehouse=resolved,
         location=location,
     )
-    inventory_value = (quantity * unit_cost - variance).quantize(CENT)
+    inventory_value = (quantity * unit_cost - variance).quantize(CENT, rounding=ROUND_HALF_UP)
     return {"variance": variance, "unit_cost": unit_cost, "inventory_value": inventory_value}
 
 
@@ -409,10 +413,10 @@ def _consume_detail(
         )
         total = quantity * unit
 
-    total = total.quantize(CENT)
+    total = total.quantize(CENT, rounding=ROUND_HALF_UP)
     stock.quantity -= quantity
     stock.save(update_fields=["quantity"])
-    avg_unit = (total / quantity).quantize(COST4) if quantity else Decimal("0")
+    avg_unit = (total / quantity).quantize(COST4, rounding=ROUND_HALF_UP) if quantity else Decimal("0")
     _log_movement(
         company=company,
         branch=branch,
@@ -547,7 +551,7 @@ def consume_stock_at_cost(
     method = resolve_cost_method(company, product)
     if method == "STD":
         unit_cost = standard_unit_cost(product)
-    total = (quantity * unit_cost).quantize(CENT)
+    total = (quantity * unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
 
     if method == "FIFO":
         layers = list(
@@ -571,7 +575,7 @@ def consume_stock_at_cost(
         if remaining > 0:
             # مخزون قديم بلا طبقات: قيمته الدفترية بسعر الشراء.
             removed_value += remaining * product.purchase_price
-        diff = total - removed_value.quantize(CENT)
+        diff = total - removed_value.quantize(CENT, rounding=ROUND_HALF_UP)
         if diff != 0:
             # تسوية قيمة الطبقات المتبقية حتى تطابق نقص الأستاذ.
             for layer in layers:
@@ -579,9 +583,11 @@ def consume_stock_at_cost(
                     break
                 if layer.quantity <= 0:
                     continue
-                max_cut = (layer.quantity * layer.unit_cost).quantize(CENT)
+                max_cut = (layer.quantity * layer.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
                 cut = min(diff, max_cut) if diff > 0 else diff
-                new_cost = ((layer.quantity * layer.unit_cost - cut) / layer.quantity).quantize(COST4)
+                new_cost = ((layer.quantity * layer.unit_cost - cut) / layer.quantity).quantize(
+                    COST4, rounding=ROUND_HALF_UP
+                )
                 if new_cost < 0:
                     continue
                 layer.unit_cost = new_cost
@@ -598,8 +604,8 @@ def consume_stock_at_cost(
         if remaining_qty > 0:
             if remaining_value < 0:
                 raise ValueError(f"تكلفة تشغيلة {product.name} ({unit_cost}) تتجاوز قيمة رصيده — راجع بيانات التشغيلة.")
-            stock.average_cost = (remaining_value / remaining_qty).quantize(COST4)
-        elif remaining_value.quantize(CENT) != 0:
+            stock.average_cost = (remaining_value / remaining_qty).quantize(COST4, rounding=ROUND_HALF_UP)
+        elif remaining_value.quantize(CENT, rounding=ROUND_HALF_UP) != 0:
             raise ValueError(f"تكلفة تشغيلة {product.name} ({unit_cost}) لا تتسق مع قيمة رصيده — راجع بيانات التشغيلة.")
         else:
             stock.average_cost = Decimal("0")
@@ -787,12 +793,14 @@ def transfer_stock(
                 source_id=str(source_id),
             )
     elif method == "AVG":
-        avg_unit = (total / Decimal(str(quantity))).quantize(COST4)
+        avg_unit = (total / Decimal(str(quantity))).quantize(COST4, rounding=ROUND_HALF_UP)
         old_qty = dest_stock.quantity
         old_avg = dest_stock.average_cost
         qty = Decimal(str(quantity))
         if old_qty + qty > 0:
-            dest_stock.average_cost = ((old_qty * old_avg + qty * avg_unit) / (old_qty + qty)).quantize(COST4)
+            dest_stock.average_cost = ((old_qty * old_avg + qty * avg_unit) / (old_qty + qty)).quantize(
+                COST4, rounding=ROUND_HALF_UP
+            )
     dest_stock.quantity += Decimal(str(quantity))
     dest_stock.save(update_fields=["quantity", "average_cost"])
     _log_movement(
@@ -801,7 +809,7 @@ def transfer_stock(
         product=product,
         kind=StockMovement.Kind.TRANSFER_IN,
         quantity=Decimal(str(quantity)),
-        unit_cost=(total / Decimal(str(quantity))).quantize(COST4),
+        unit_cost=(total / Decimal(str(quantity))).quantize(COST4, rounding=ROUND_HALF_UP),
         source_type=source_type,
         source_id=source_id,
         created_by=created_by,
@@ -875,20 +883,20 @@ def remove_receipt_layers(
             layer.quantity -= take
             layer.save(update_fields=["quantity"])
             remaining -= take
-        total = total.quantize(CENT)
+        total = total.quantize(CENT, rounding=ROUND_HALF_UP)
     else:
-        total = (quantity * unit_cost).quantize(CENT)
+        total = (quantity * unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
         if method == "AVG":
             old_qty = stock.quantity
             old_avg = stock.average_cost
             new_qty = old_qty - quantity
-            if total > (old_qty * old_avg).quantize(CENT) + CENT:
+            if total > (old_qty * old_avg).quantize(CENT, rounding=ROUND_HALF_UP) + CENT:
                 raise ValueError(
                     f"قيمة الكمية المسحوبة من {product.name} ({total}) تتجاوز قيمة المخزون "
-                    f"الحالية ({(old_qty * old_avg).quantize(CENT)}) — لا يمكن السحب بتكلفة الاستلام الأصلية."
+                    f"الحالية ({(old_qty * old_avg).quantize(CENT, rounding=ROUND_HALF_UP)}) — لا يمكن السحب بتكلفة الاستلام الأصلية."
                 )
             if new_qty > 0 and old_qty > 0:
-                stock.average_cost = ((old_qty * old_avg - total) / new_qty).quantize(COST4)
+                stock.average_cost = ((old_qty * old_avg - total) / new_qty).quantize(COST4, rounding=ROUND_HALF_UP)
                 if stock.average_cost < 0:
                     stock.average_cost = Decimal("0")
     stock.quantity -= quantity
@@ -899,7 +907,7 @@ def remove_receipt_layers(
         product=product,
         kind=StockMovement.Kind.PURCHASE_RETURN,
         quantity=-quantity,
-        unit_cost=(total / quantity).quantize(COST4) if quantity else Decimal("0"),
+        unit_cost=(total / quantity).quantize(COST4, rounding=ROUND_HALF_UP) if quantity else Decimal("0"),
         source_type=source_type,
         source_id=source_id,
         created_by=created_by,
@@ -933,7 +941,7 @@ def restore_receipt_layers(
             created_by=created_by,
             warehouse=warehouse,
         )
-        return (quantity * unit_cost).quantize(CENT)
+        return (quantity * unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
     resolved = _resolve_warehouse(company, branch, warehouse)
     stock = _get_stock(company, branch, product, warehouse=resolved)
     layer = (
@@ -958,7 +966,7 @@ def restore_receipt_layers(
     layer.save(update_fields=["quantity"])
     stock.quantity += quantity
     stock.save(update_fields=["quantity"])
-    total = (quantity * layer.unit_cost).quantize(CENT)
+    total = (quantity * layer.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
     _log_movement(
         company=company,
         branch=branch,
@@ -1105,9 +1113,9 @@ def apply_nrv_write_down(
             else:
                 book_after += stock.quantity * effective_avg
 
-    book_before = book_before.quantize(CENT)
-    book_after = book_after.quantize(CENT)
-    adjustment = (book_before - book_after).quantize(CENT)
+    book_before = book_before.quantize(CENT, rounding=ROUND_HALF_UP)
+    book_after = book_after.quantize(CENT, rounding=ROUND_HALF_UP)
+    adjustment = (book_before - book_after).quantize(CENT, rounding=ROUND_HALF_UP)
     if adjustment <= 0:
         # داخل معاملة ذرية: الرفض يلغي أي طبقة أُنشئت للرصيد القديم.
         raise ValueError(
@@ -1207,7 +1215,7 @@ def adjust_stock_value(
     بنفس مقدار الوحدة المطبَّق حتى لا يبقى فرق جردها على التكلفة
     القديمة قبل الضريبة.
     """
-    amount = Decimal(str(amount)).quantize(CENT)
+    amount = Decimal(str(amount)).quantize(CENT, rounding=ROUND_HALF_UP)
 
     def _result(applied, quantity=Decimal("0")):
         return {"applied": applied, "quantity": quantity} if detail else applied
@@ -1236,7 +1244,7 @@ def adjust_stock_value(
 
     if method == "AVG":
         distributed_over = stock.quantity
-        stock.average_cost = (stock.average_cost + amount / stock.quantity).quantize(COST4)
+        stock.average_cost = (stock.average_cost + amount / stock.quantity).quantize(COST4, rounding=ROUND_HALF_UP)
         stock.save(update_fields=["average_cost"])
         _raise_batch_cost(distributed_over)
         return _result(amount, distributed_over)
@@ -1257,7 +1265,7 @@ def adjust_stock_value(
         return _result(Decimal("0"))
     layer = layers[0]
     distributed_over = layer.quantity
-    layer.unit_cost = (layer.unit_cost + amount / layer.quantity).quantize(COST4)
+    layer.unit_cost = (layer.unit_cost + amount / layer.quantity).quantize(COST4, rounding=ROUND_HALF_UP)
     layer.save(update_fields=["unit_cost"])
     _raise_batch_cost(distributed_over)
     return _result(amount, distributed_over)
@@ -1277,7 +1285,7 @@ def reverse_stock_value_adjustment(
     دقيقة: الجزء المصروف دخل تكلفة المبيعات أصلًا، وطرح المبلغ
     كاملًا من المتبقي يفسد تكلفة الوحدة ويخفي فرقًا حقيقيًا.
     """
-    amount = Decimal(str(amount)).quantize(CENT)
+    amount = Decimal(str(amount)).quantize(CENT, rounding=ROUND_HALF_UP)
     quantity = Decimal(str(quantity))
     if amount <= 0:
         return Decimal("0")
@@ -1298,7 +1306,7 @@ def reverse_stock_value_adjustment(
             )
         if stock.average_cost < per_unit:
             raise ValueError(f"متوسط تكلفة {product.name} أقل من نصيب الضريبة المرسملة — لا يمكن العكس بدقة.")
-        stock.average_cost = (stock.average_cost - per_unit).quantize(COST4)
+        stock.average_cost = (stock.average_cost - per_unit).quantize(COST4, rounding=ROUND_HALF_UP)
         stock.save(update_fields=["average_cost"])
         return amount
     layers = list(
@@ -1320,7 +1328,7 @@ def reverse_stock_value_adjustment(
         )
     if layer.unit_cost < per_unit:
         raise ValueError(f"تكلفة طبقة {product.name} أقل من نصيب الضريبة المرسملة — لا يمكن العكس بدقة.")
-    layer.unit_cost = (layer.unit_cost - per_unit).quantize(COST4)
+    layer.unit_cost = (layer.unit_cost - per_unit).quantize(COST4, rounding=ROUND_HALF_UP)
     layer.save(update_fields=["unit_cost"])
     return amount
 
@@ -1463,4 +1471,4 @@ def consume_stock_layers(
             warehouse=layer.warehouse,
         )
         total += quantity * unit_cost
-    return total.quantize(CENT)
+    return total.quantize(CENT, rounding=ROUND_HALF_UP)

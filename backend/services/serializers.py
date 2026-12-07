@@ -1,4 +1,4 @@
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from rest_framework import serializers
 
@@ -267,11 +267,17 @@ class ServiceOrderSerializer(serializers.ModelSerializer):
         ]
 
     def get_materials_cost(self, obj):
-        return str(sum((m.total_cost for m in obj.materials.all()), Decimal("0")).quantize(Decimal("0.01")))
+        return str(
+            sum((m.total_cost for m in obj.materials.all()), Decimal("0")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+        )
 
     def get_materials_charge(self, obj):
         return str(
-            sum((m.charge_amount for m in obj.materials.all() if m.consumed), Decimal("0")).quantize(Decimal("0.01"))
+            sum((m.charge_amount for m in obj.materials.all() if m.consumed), Decimal("0")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
         )
 
     def get_service_charge(self, obj):

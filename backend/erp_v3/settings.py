@@ -7,7 +7,9 @@
   DATABASE_URL  مثال: postgres://user:pass@localhost:5432/erp_v3
                 إلزامي — قاعدة البيانات PostgreSQL 19 فقط، بلا بديل.
   ALLOWED_HOSTS قائمة مفصولة بفواصل (الافتراضي: *)
-  CORS_ALLOWED_ORIGINS قائمة مفصولة بفواصل (الافتراضي: السماح للكل في التطوير)
+  CORS_ALLOWED_ORIGINS قائمة مفصولة بفواصل (إلزامية صريحة في الإنتاج؛
+                        السماح للكل في DEBUG فقط)
+  TRUSTED_PROXY_IPS     IPs/CIDRs للبروكسيات الموثوقة (لقراءة X-Forwarded-For)
 """
 
 import os
@@ -78,6 +80,11 @@ if DOMAIN and f"https://{DOMAIN}" not in CSRF_TRUSTED_ORIGINS:
 if os.environ.get("TRUST_PROXY", "").lower() in ("1", "true", "yes"):
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
     USE_X_FORWARDED_HOST = True
+
+# بروكسيات موثوقة صراحة (IP أو CIDR، مفصولة بفواصل): لا يُقرأ
+# X-Forwarded-For لاستخراج IP العميل إلا إذا كان REMOTE_ADDR واحدًا
+# منها — وإلا يستطيع أي عميل تزوير الترويسة وتجاوز حدود المعدل.
+TRUSTED_PROXY_IPS = [p.strip() for p in os.environ.get("TRUSTED_PROXY_IPS", "").split(",") if p.strip()]
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -208,14 +215,20 @@ REST_FRAMEWORK = {
     ],
     # أخطاء تحقق Django (full_clean / save) تصل للعميل كـ 400 لا 500.
     "EXCEPTION_HANDLER": "core.exceptions.erp_exception_handler",
+    "DEFAULT_PAGINATION_CLASS": "core.pagination.DefaultPagination",
+    "PAGE_SIZE": 100,
 }
 
-# CORS — في التطوير نسمح للكل؛ في الإنتاج اضبط CORS_ALLOWED_ORIGINS.
-_cors_origins = os.environ.get("CORS_ALLOWED_ORIGINS", "")
-if _cors_origins:
-    CORS_ALLOWED_ORIGINS = [o.strip() for o in _cors_origins.split(",") if o.strip()]
-else:
+# CORS — السماح للكل في DEBUG فقط. في الإنتاج قائمة أصول صريحة
+# إلزامية: غيابها أو "*" خطأ تشغيل فوري بدل فتح CORS بصمت.
+_cors_origins = [o.strip() for o in os.environ.get("CORS_ALLOWED_ORIGINS", "").split(",") if o.strip()]
+if _cors_origins and _cors_origins != ["*"]:
+    CORS_ALLOWED_ORIGINS = _cors_origins
+    CORS_ALLOW_ALL_ORIGINS = False
+elif DEBUG or _TESTING:
     CORS_ALLOW_ALL_ORIGINS = True
+else:
+    raise ImproperlyConfigured("CORS_ALLOWED_ORIGINS يجب ضبطها بأصول صريحة عند DEBUG=false — السماح للكل للتطوير فقط.")
 
 # عملة النظام الافتراضية
 DEFAULT_CURRENCY_CODE = os.environ.get("DEFAULT_CURRENCY_CODE", "EGP")

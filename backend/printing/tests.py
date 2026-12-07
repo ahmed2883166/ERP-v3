@@ -79,8 +79,8 @@ class PrintingTests(TestCase):
         set_template(self.company, "sales_invoice", "compact")
         resp = self.client.get(f"/api/printing/print-templates/{self.qs}")
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(len(resp.data), 1)
-        self.assertEqual(resp.data[0]["template"], "compact")
+        self.assertEqual(len(resp.data["results"]), 1)
+        self.assertEqual(resp.data["results"][0]["template"], "compact")
 
     def test_invalid_template_rejected(self):
         resp = self.client.post(

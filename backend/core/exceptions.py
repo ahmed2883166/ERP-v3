@@ -16,21 +16,15 @@ def erp_exception_handler(exc, context):
     # تحذير رصيد خزينة سالب: رد 409 منظم بكود تقرأه الواجهة فتطلب
     # تأكيد المستخدم وتعيد الطلب نفسه مع علم التأكيد. كشف بالسمات
     # لا باستيراد accounting (تجنبًا لاعتماد دائري عند تحميل الإعدادات).
-    if getattr(exc, "code", None) == "negative_treasury_confirmation_required":
+    if getattr(exc, "code", None) in (
+        "negative_treasury_confirmation_required",
+        "budget_overrun_confirmation_required",
+    ):
         return Response(
             {
                 "code": exc.code,
                 "detail": str(exc),
-                "warnings": [
-                    {
-                        "account_code": w["account_code"],
-                        "account_name": w["account_name"],
-                        "current_balance": str(w["current_balance"]),
-                        "resulting_balance": str(w["resulting_balance"]),
-                        "entry_date": str(w["entry_date"]),
-                    }
-                    for w in exc.warnings
-                ],
+                "warnings": [{k: str(v) for k, v in w.items()} for w in exc.warnings],
             },
             status=409,
         )

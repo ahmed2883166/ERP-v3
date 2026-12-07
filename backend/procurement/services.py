@@ -4,7 +4,7 @@
 retail.costing / purchasing) — لا مسار ترحيل موازٍ هنا.
 """
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
 from django.utils import timezone
@@ -215,7 +215,7 @@ def convert_requisition_to_order(req: PurchaseRequisition, supplier, user=None):
 
 def _line_base_value(invoice, line) -> Decimal:
     """قيمة بند فاتورة شراء بالعملة الأساسية (بند الفاتورة بعملتها)."""
-    return (line.line_total * invoice.exchange_rate).quantize(CENT)
+    return (line.line_total * invoice.exchange_rate).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def compute_landed_allocations(doc) -> list:
@@ -244,18 +244,18 @@ def compute_landed_allocations(doc) -> list:
 
     # توزيع بالقروش مع تصحيح الباقي على أكبر بند (حتى يساوي المجموع الإجمالي).
     raw = [(line, (total * weights[line.pk] / weight_total)) for line in lines]
-    allocated = [(line, amount.quantize(CENT)) for line, amount in raw]
+    allocated = [(line, amount.quantize(CENT, rounding=ROUND_HALF_UP)) for line, amount in raw]
     residual = total - sum((a for _, a in allocated), Decimal("0"))
     if residual != 0:
         biggest = max(range(len(allocated)), key=lambda i: allocated[i][1])
         line, amount = allocated[biggest]
-        allocated[biggest] = (line, (amount + residual).quantize(CENT))
+        allocated[biggest] = (line, (amount + residual).quantize(CENT, rounding=ROUND_HALF_UP))
 
     result = []
     for line, amount in allocated:
         product = line.product
         method = resolve_cost_method(doc.company, product)
-        unit_extra = (amount / line.quantity).quantize(COST4) if line.quantity else Decimal("0")
+        unit_extra = (amount / line.quantity).quantize(COST4, rounding=ROUND_HALF_UP) if line.quantity else Decimal("0")
         # الكمية المتبقية من هذا الاستلام بعينه — من طبقات الاستلام
         # (FIFO) أو من رصيد المنتج (AVG/STD: البضاعة قابلة للتبادل
         # فيُقدَّر المتبقي من الاستلام بما لا يتجاوز الرصيد الحالي).
@@ -290,12 +290,12 @@ def compute_landed_allocations(doc) -> list:
                 from currency.services import convert_to_base
 
                 old_unit = convert_to_base(line.unit_cost, invoice.exchange_rate)
-            new_unit = (old_unit + unit_extra).quantize(COST4)
+            new_unit = (old_unit + unit_extra).quantize(COST4, rounding=ROUND_HALF_UP)
             adjustments = [
                 {
                     "layer_id": l.pk,
                     "old_unit_cost": str(l.unit_cost),
-                    "new_unit_cost": str((l.unit_cost + unit_extra).quantize(COST4)),
+                    "new_unit_cost": str((l.unit_cost + unit_extra).quantize(COST4, rounding=ROUND_HALF_UP)),
                     "quantity": str(l.quantity),
                 }
                 for l in layers
@@ -308,7 +308,9 @@ def compute_landed_allocations(doc) -> list:
             ).first()
             old_avg = stock.average_cost if stock is not None else Decimal("0")
             if stock is not None and stock.quantity > 0:
-                new_avg = ((stock.quantity * old_avg + unit_extra * remaining) / stock.quantity).quantize(COST4)
+                new_avg = ((stock.quantity * old_avg + unit_extra * remaining) / stock.quantity).quantize(
+                    COST4, rounding=ROUND_HALF_UP
+                )
             else:
                 new_avg = old_avg
             old_unit, new_unit, adjustments = old_avg, new_avg, []
@@ -366,8 +368,10 @@ def post_landed_cost(doc, user=None):
         if method == "STD":
             std_portion += alloc["allocated_amount"]
         else:
-            inventory_portion += (alloc["unit_extra"] * alloc["remaining_quantity"]).quantize(CENT)
-            cogs_portion += (alloc["unit_extra"] * alloc["consumed_quantity"]).quantize(CENT)
+            inventory_portion += (alloc["unit_extra"] * alloc["remaining_quantity"]).quantize(
+                CENT, rounding=ROUND_HALF_UP
+            )
+            cogs_portion += (alloc["unit_extra"] * alloc["consumed_quantity"]).quantize(CENT, rounding=ROUND_HALF_UP)
         if method == "FIFO":
             for adj in alloc["layer_adjustments"]:
                 layer = StockCostLayer.objects.select_for_update().get(pk=adj["layer_id"])
@@ -402,7 +406,7 @@ def post_landed_cost(doc, user=None):
 
     # تصحيح تقريب: مجموع الأجزاء يجب أن يساوي الإجمالي تمامًا —
     # يُمتص الباقي (قروش) في أكبر جزء.
-    accounted = (inventory_portion + cogs_portion + std_portion).quantize(CENT)
+    accounted = (inventory_portion + cogs_portion + std_portion).quantize(CENT, rounding=ROUND_HALF_UP)
     residual = doc.total_amount - accounted
     if residual != 0:
         if inventory_portion >= cogs_portion and inventory_portion >= std_portion:
@@ -527,7 +531,7 @@ def customer_refunded_total(receipt) -> Decimal:
     return sum(
         (r.amount for r in CustomerRefund.objects.filter(receipt=receipt, status=CustomerRefund.Status.POSTED)),
         Decimal("0"),
-    ).quantize(CENT)
+    ).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def supplier_refunded_total(purchase_return) -> Decimal:
@@ -538,7 +542,7 @@ def supplier_refunded_total(purchase_return) -> Decimal:
             for r in SupplierRefund.objects.filter(purchase_return=purchase_return, status=SupplierRefund.Status.POSTED)
         ),
         Decimal("0"),
-    ).quantize(CENT)
+    ).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 @transaction.atomic
@@ -556,7 +560,7 @@ def post_customer_refund(ref, user=None):
     amount = Decimal(str(ref.amount))
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
-    remaining = (ref.receipt.amount - customer_refunded_total(ref.receipt)).quantize(CENT)
+    remaining = (ref.receipt.amount - customer_refunded_total(ref.receipt)).quantize(CENT, rounding=ROUND_HALF_UP)
     if amount > remaining:
         raise ValueError(f"المبلغ ({amount}) يتجاوز المتبقي من الإيصال {ref.receipt.number} ({remaining}).")
     txn = post_treasury_transaction(
@@ -626,7 +630,9 @@ def post_supplier_refund(ref, user=None):
     amount = Decimal(str(ref.amount))
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
-    remaining = (ref.purchase_return.total - supplier_refunded_total(ref.purchase_return)).quantize(CENT)
+    remaining = (ref.purchase_return.total - supplier_refunded_total(ref.purchase_return)).quantize(
+        CENT, rounding=ROUND_HALF_UP
+    )
     if amount > remaining:
         raise ValueError(f"المبلغ ({amount}) يتجاوز المتبقي من المرتجع {ref.purchase_return.number} ({remaining}).")
     expected_kind = "CASH" if ref.method == SupplierRefund.Method.CASH else "BANK"

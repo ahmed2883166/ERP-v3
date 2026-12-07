@@ -1,6 +1,6 @@
 """نماذج التجزئة: تصنيف، منتج، مخزون، فاتورة مبيعات وبنودها."""
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
 from django.db import models
@@ -274,7 +274,7 @@ class StockMovement(models.Model):
 
     @property
     def total_cost(self) -> Decimal:
-        return (self.quantity * self.unit_cost).quantize(Decimal("0.01"))
+        return (self.quantity * self.unit_cost).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
     def __str__(self):
         return f"{self.get_kind_display()} {self.product.name} {self.quantity}"
@@ -486,7 +486,9 @@ class SalesInvoiceLine(models.Model):
 
     def save(self, *args, **kwargs):
         gross = self.quantity * self.unit_price
-        self.line_total = (gross - (self.discount_amount or Decimal("0"))).quantize(Decimal("0.01"))
+        self.line_total = (gross - (self.discount_amount or Decimal("0"))).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -626,7 +628,9 @@ class SalesQuotationLine(models.Model):
 
     def save(self, *args, **kwargs):
         gross = self.quantity * self.unit_price
-        self.line_total = (gross - (self.discount_amount or Decimal("0"))).quantize(Decimal("0.01"))
+        self.line_total = (gross - (self.discount_amount or Decimal("0"))).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
         super().save(*args, **kwargs)
 
 
@@ -741,7 +745,9 @@ class SalesOrderLine(models.Model):
 
     def save(self, *args, **kwargs):
         gross = self.quantity * self.unit_price
-        self.line_total = (gross - (self.discount_amount or Decimal("0"))).quantize(Decimal("0.01"))
+        self.line_total = (gross - (self.discount_amount or Decimal("0"))).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
         super().save(*args, **kwargs)
 
 
@@ -881,7 +887,9 @@ class SalesReturnLine(models.Model):
 
     def save(self, *args, **kwargs):
         gross = self.quantity * self.unit_price
-        self.line_total = (gross - (self.discount_amount or Decimal("0"))).quantize(Decimal("0.01"))
+        self.line_total = (gross - (self.discount_amount or Decimal("0"))).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
         super().save(*args, **kwargs)
 
 
@@ -1201,7 +1209,7 @@ class StockAdjustmentLine(models.Model):
 
     @property
     def difference_value(self) -> Decimal:
-        return (self.difference * self.unit_cost).quantize(Decimal("0.01"))
+        return (self.difference * self.unit_cost).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 class PosSession(models.Model):

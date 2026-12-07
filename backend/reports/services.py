@@ -6,7 +6,7 @@
 
 import datetime
 from collections import defaultdict
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.core.exceptions import ValidationError
 from django.db.models import Count, Sum
@@ -14,6 +14,7 @@ from django.db.models import Count, Sum
 from accounting.models import ChartOfAccount, JournalEntry, JournalLine
 from accounting.services import (
     EFFECTIVE_STATUSES,
+    branch_line_q,
     effective_journal_lines,
     effective_linked_journal_q,
     trial_balance,
@@ -21,7 +22,13 @@ from accounting.services import (
 from hr.models import PayrollCycle, TaxTableVersion
 from hr.tax_packs import get_tax_pack, pack_insurance_config
 from partners.models import Customer, Supplier
-from purchasing.models import PurchaseInvoice, PurchaseReturn, SupplierPayment
+from purchasing.models import (
+    PurchaseInvoice,
+    PurchaseReturn,
+    SupplierAdvance,
+    SupplierAdvanceConsumption,
+    SupplierPayment,
+)
 from retail.costing import stock_value
 from retail.models import (
     CustomerReceipt,
@@ -57,6 +64,7 @@ ASSET_CODES = {
     "1160",  # عهد الموظفين
     "1170",  # عهد السائقين
     "1180",  # دفعات ومطالبات أصحاب العربيات
+    "1190",  # دفعات مقدمة للموردين
     "1200",
     "1210",  # بضاعة مسلّمة لم تُفوتر
     "1220",  # تكلفة نقل مؤجلة لبوالص مسلمة لم تُفوتر
@@ -93,6 +101,7 @@ CURRENT_ASSET_CODES = {
     "1160",
     "1170",
     "1180",
+    "1190",
     "1200",
     "1210",
     "1220",
@@ -158,16 +167,16 @@ def _origin_weights(company, cash_codes, section_of, date_to, branch=None):
     from collections import deque
 
     kinds = dict(ChartOfAccount.objects.filter(company=company).values_list("code", "kind"))
-    branch_q = {"entry__branch": branch} if branch is not None else {}
-    lines = (
-        JournalLine.objects.filter(
-            entry__company=company,
-            entry__status__in=EFFECTIVE_STATUSES,
-            entry__entry_date__lte=date_to,
-            **branch_q,
-        )
-        .values("entry_id", "entry__entry_date", "account__code", "debit", "credit")
-        .order_by("entry__entry_date", "entry_id", "id")
+    branch_q = branch_line_q(branch) if branch is not None else None
+    lines = JournalLine.objects.filter(
+        entry__company=company,
+        entry__status__in=EFFECTIVE_STATUSES,
+        entry__entry_date__lte=date_to,
+    )
+    if branch_q is not None:
+        lines = lines.filter(branch_q)
+    lines = lines.values("entry_id", "entry__entry_date", "account__code", "debit", "credit").order_by(
+        "entry__entry_date", "entry_id", "id"
     )
     by_entry = defaultdict(list)
     for line in lines:
@@ -225,7 +234,7 @@ def _origin_weights(company, cash_codes, section_of, date_to, branch=None):
 
 
 def _money(value) -> str:
-    return str(Decimal(value or "0").quantize(CENT))
+    return str(Decimal(value or "0").quantize(CENT, rounding=ROUND_HALF_UP))
 
 
 def _account_net(rows, codes):
@@ -238,7 +247,7 @@ def _account_net(rows, codes):
             if row["kind"] in ("liability", "equity", "revenue"):
                 net = -net
             total += net
-    return total.quantize(CENT)
+    return total.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def income_statement(company, date_from, date_to, branch=None) -> dict:
@@ -288,7 +297,7 @@ def _kind_net(rows, kind):
         if kind in ("liability", "equity", "revenue"):
             net = -net
         total += net
-    return total.quantize(CENT)
+    return total.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def balance_sheet(company, as_of_date, branch=None) -> dict:
@@ -412,7 +421,7 @@ def equity_statement(company, date_from, date_to, branch=None) -> dict:
                 key = component_of.get(row["code"], "other_equity")
                 balances[key] += Decimal(row["credit"] or "0") - Decimal(row["debit"] or "0")
         balances["current_profit"] = _kind_net(rows, "revenue") - _kind_net(rows, "expense")
-        return {key: value.quantize(CENT) for key, value in balances.items()}
+        return {key: value.quantize(CENT, rounding=ROUND_HALF_UP) for key, value in balances.items()}
 
     opening = _component_balances(opening_rows)
     closing = _component_balances(closing_rows)
@@ -426,7 +435,7 @@ def equity_statement(company, date_from, date_to, branch=None) -> dict:
         account__kind="equity",
     )
     if branch is not None:
-        equity_lines = equity_lines.filter(entry__branch_id=getattr(branch, "pk", branch))
+        equity_lines = equity_lines.filter(branch_line_q(branch))
     grouped = equity_lines.values("account__code", "entry__source_type").annotate(
         debit=Sum("debit"), credit=Sum("credit")
     )
@@ -449,7 +458,7 @@ def equity_statement(company, date_from, date_to, branch=None) -> dict:
     movements["current_profit"]["period_profit"] = period_profit
     movements["current_profit"]["profit_closing"] = (
         closing["current_profit"] - opening["current_profit"] - period_profit
-    ).quantize(CENT)
+    ).quantize(CENT, rounding=ROUND_HALF_UP)
 
     codes_of = {key: [] for key, _label, _root in _EQUITY_COMPONENTS}
     for code, key in component_of.items():
@@ -463,7 +472,7 @@ def equity_statement(company, date_from, date_to, branch=None) -> dict:
         "closing": Decimal("0"),
     }
     for key, label, _root in _EQUITY_COMPONENTS:
-        movement_total = sum(movements[key].values(), Decimal("0")).quantize(CENT)
+        movement_total = sum(movements[key].values(), Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
         components.append(
             {
                 "key": key,
@@ -1002,7 +1011,11 @@ def stock_report(company, branch_id=None) -> dict:
     for stock in stocks:
         value = stock_value(company, stock.branch, stock.product, warehouse=stock.warehouse)
         total_value += value
-        unit_cost = (value / stock.quantity).quantize(Decimal("0.0001")) if stock.quantity else Decimal("0")
+        unit_cost = (
+            (value / stock.quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+            if stock.quantity
+            else Decimal("0")
+        )
         rows.append(
             {
                 "product_id": stock.product_id,
@@ -1229,11 +1242,11 @@ def _cmp(current, prior):
     """مقارنة سطر: الحالي + السابق + الفرق + نسبة التغير (None إن كان السابق صفرًا)."""
     current = Decimal(current)
     prior = Decimal(prior)
-    variance = (current - prior).quantize(CENT)
+    variance = (current - prior).quantize(CENT, rounding=ROUND_HALF_UP)
     if prior == 0:
         change_pct = None
     else:
-        change_pct = str(((variance / prior) * Decimal("100")).quantize(CENT))
+        change_pct = str(((variance / prior) * Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP))
     return {
         "current": _money(current),
         "prior": _money(prior),
@@ -1251,12 +1264,12 @@ def _balance_map(company, date_from=None, date_to=None, branch=None):
         signed = Decimal(row["balance"])
         if row["kind"] in ("liability", "equity", "revenue"):
             signed = -signed
-        out[row["code"]] = signed.quantize(CENT)
+        out[row["code"]] = signed.quantize(CENT, rounding=ROUND_HALF_UP)
     return out
 
 
 def _sum_codes(balances, codes):
-    return sum((balances.get(code, ZERO) for code in codes), ZERO).quantize(CENT)
+    return sum((balances.get(code, ZERO) for code in codes), ZERO).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def income_statement_comparison(company, date_from, date_to, compare_year, branch=None):
@@ -1410,8 +1423,10 @@ def cash_flow(company, date_from, date_to, branch=None):
         entry__entry_date__gte=date_from,
         entry__entry_date__lte=date_to,
         account__code__in=cash_codes,
-        **({"entry__branch": branch} if branch is not None else {}),
-    ).select_related("entry")
+    )
+    if branch is not None:
+        cash_lines = cash_lines.filter(branch_line_q(branch))
+    cash_lines = cash_lines.select_related("entry")
     by_entry = defaultdict(list)
     for line in cash_lines:
         by_entry[line.entry_id].append(line)
@@ -1464,7 +1479,9 @@ def cash_flow(company, date_from, date_to, branch=None):
             # مساويًا للصافي تمامًا (فيبقى أول + صافي = آخر).
             shares = {}
             for key, weight in weights.items():
-                shares[key] = (net * weight / total_weight).quantize(CENT) if weight > 0 else Decimal("0")
+                shares[key] = (
+                    (net * weight / total_weight).quantize(CENT, rounding=ROUND_HALF_UP) if weight > 0 else Decimal("0")
+                )
             remainder = net - sum(shares.values(), Decimal("0"))
             if remainder:
                 biggest = max(weights, key=lambda k: weights[k])
@@ -1478,7 +1495,7 @@ def cash_flow(company, date_from, date_to, branch=None):
     out = {}
     total_net = ZERO
     for key, vals in sections.items():
-        net = (vals["inflows"] - vals["outflows"]).quantize(CENT)
+        net = (vals["inflows"] - vals["outflows"]).quantize(CENT, rounding=ROUND_HALF_UP)
         total_net += net
         out[key] = {
             "inflows": _money(vals["inflows"]),
@@ -1534,7 +1551,7 @@ def _div(numerator, denominator):
 
 
 def _ratio_str(value):
-    return None if value is None else str(value.quantize(FOUR_PLACES))
+    return None if value is None else str(value.quantize(FOUR_PLACES, rounding=ROUND_HALF_UP))
 
 
 def _ratio_components(company, date_from, date_to):
@@ -1589,7 +1606,7 @@ def _ratio_components(company, date_from, date_to):
     # يسقط حساب ثابت مخصص من إجمالي الأصول في النسب المالية.
     fixed_codes = {code for code, section in _account_section_map(company).items() if section == "investing"}
     fixed_net = sum((bal.get(code, ZERO) for code in fixed_codes), ZERO)
-    total_assets = (current_assets + fixed_net).quantize(CENT)
+    total_assets = (current_assets + fixed_net).quantize(CENT, rounding=ROUND_HALF_UP)
     total_liabilities = current_liabilities
     total_equity = Decimal(bsd["total_equity"])
     return {
@@ -1706,7 +1723,7 @@ def financial_ratios(company, date_from, date_to, compare_year):
         prior_value = fn(pri)
         change = None
         if value is not None and prior_value is not None:
-            change = str((value - prior_value).quantize(FOUR_PLACES))
+            change = str((value - prior_value).quantize(FOUR_PLACES, rounding=ROUND_HALF_UP))
         ratios.append(
             {
                 "key": key,
@@ -1809,7 +1826,7 @@ def _insurance_config(cycle, employee):
 
 def _capped_insurance_base(raw_base, cfg):
     """الأجر الخاضع للتأمينات: الأجر التأميني مقيدًا بالحدين الأدنى والأقصى."""
-    return min(max(raw_base, cfg["min_base"]), cfg["max_base"]).quantize(CENT)
+    return min(max(raw_base, cfg["min_base"]), cfg["max_base"]).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def _tax_version_label(country, on_date):
@@ -2029,10 +2046,10 @@ def _purchase_tax_split(model, company, date_from, date_to, date_field):
         subtotal += Decimal(doc.subtotal)
     return {
         "count": len(docs),
-        "subtotal": subtotal.quantize(CENT),
-        "tax": (recoverable + non_recoverable).quantize(CENT),
-        "recoverable": recoverable.quantize(CENT),
-        "non_recoverable": non_recoverable.quantize(CENT),
+        "subtotal": subtotal.quantize(CENT, rounding=ROUND_HALF_UP),
+        "tax": (recoverable + non_recoverable).quantize(CENT, rounding=ROUND_HALF_UP),
+        "recoverable": recoverable.quantize(CENT, rounding=ROUND_HALF_UP),
+        "non_recoverable": non_recoverable.quantize(CENT, rounding=ROUND_HALF_UP),
     }
 
 
@@ -2104,9 +2121,9 @@ def _purchase_tax_split_for_doc(doc, model):
     else:
         rate = Decimal(str(getattr(doc, "exchange_rate", None) or "1"))
     split = split_tax_totals(list(doc.lines.all()))
-    nonrec = (split["non_recoverable"] * rate).quantize(CENT)
+    nonrec = (split["non_recoverable"] * rate).quantize(CENT, rounding=ROUND_HALF_UP)
     return {
-        "recoverable": (Decimal(doc.tax_total) - nonrec).quantize(CENT),
+        "recoverable": (Decimal(doc.tax_total) - nonrec).quantize(CENT, rounding=ROUND_HALF_UP),
         "non_recoverable": nonrec,
     }
 
@@ -2175,7 +2192,7 @@ def _signed_balance(kind, debit, credit):
     net = Decimal(debit or "0") - Decimal(credit or "0")
     if kind in ("liability", "equity", "revenue"):
         net = -net
-    return net.quantize(CENT)
+    return net.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def general_ledger(company, account, date_from, date_to, branch=None) -> dict:
@@ -2191,14 +2208,14 @@ def general_ledger(company, account, date_from, date_to, branch=None) -> dict:
     """
     base = effective_journal_lines(company).filter(account=account)
     if branch is not None:
-        base = base.filter(entry__branch=branch)
+        base = base.filter(branch_line_q(branch))
     opening = sum(
         (
             _signed_balance(account.kind, line.debit, line.credit)
             for line in base.filter(entry__entry_date__lt=date_from)
         ),
         Decimal("0"),
-    ).quantize(CENT)
+    ).quantize(CENT, rounding=ROUND_HALF_UP)
     period = (
         base.filter(entry__entry_date__gte=date_from, entry__entry_date__lte=date_to)
         .select_related("entry")
@@ -2260,6 +2277,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
     from currency.models import FxInvoiceRevaluation
 
     events = []
+    advance_events = []
+    advance_opening = Decimal("0")
 
     def _opening_adjustments():
         """قيود تعديل الرصيد الافتتاحي للشريك مع فرقها الموقّع على
@@ -2326,7 +2345,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             base = alloc.settled_base if alloc.settled_base is not None else alloc.amount
             invoice = alloc.invoice
             if invoice.currency_id and invoice.currency_id != company.currency_id:
-                owed = (invoice.total - (invoice.wht_amount or Decimal("0"))).quantize(CENT)
+                owed = (invoice.total - (invoice.wht_amount or Decimal("0"))).quantize(CENT, rounding=ROUND_HALF_UP)
                 if owed > 0:
                     cumulative = FxInvoiceRevaluation.objects.filter(
                         **{field: invoice.pk},
@@ -2334,9 +2353,11 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                         journal_entry__status=JournalEntry.Status.POSTED,
                         as_of_date__lte=record_date,
                     ).aggregate(total=Sum("difference"))["total"] or Decimal("0")
-                    base = (base + (cumulative * base / owed).quantize(CENT)).quantize(CENT)
+                    base = (base + (cumulative * base / owed).quantize(CENT, rounding=ROUND_HALF_UP)).quantize(
+                        CENT, rounding=ROUND_HALF_UP
+                    )
             total += base
-        return total.quantize(CENT)
+        return total.quantize(CENT, rounding=ROUND_HALF_UP)
 
     def _settled_amount(record):
         """المبلغ المخصوم من الكشف عند غياب رابط القيد (BUG-046):
@@ -2358,7 +2379,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         rate = getattr(invoice, "wht_rate", None) if invoice is not None else None
         if rate:
             net_sales = ret.subtotal - getattr(ret, "discount_total", Decimal("0"))
-            return ret.total - (net_sales * rate / Decimal("100")).quantize(CENT)
+            return ret.total - (net_sales * rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
         return ret.total
 
     if partner_type == "customer":
@@ -2469,6 +2490,30 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             ),
             Decimal("0"),
         )
+        consumptions = SupplierAdvanceConsumption.objects.filter(
+            advance__company=company,
+            advance__supplier=partner,
+            reversed=False,
+            **({"advance__branch": branch} if branch is not None else {}),
+        ).select_related("advance", "invoice")
+        opening -= sum((c.amount for c in consumptions.filter(consumption_date__lt=date_from)), Decimal("0"))
+        # الدفعات المقدمة أصل 1190 منفصل: لا تخفض الذمة ولا تظهر
+        # رصيدًا سالبًا، بل رصيد مقدم مستقل في الكشف.
+        advances = SupplierAdvance.objects.filter(
+            company=company,
+            supplier=partner,
+            **({"branch": branch} if branch is not None else {}),
+        ).exclude(status=SupplierAdvance.Status.REVERSED)
+        advance_opening = sum((a.amount for a in advances.filter(advance_date__lt=date_from)), Decimal("0")) - sum(
+            (c.amount for c in consumptions.filter(consumption_date__lt=date_from)), Decimal("0")
+        )
+        for adv in advances.filter(advance_date__gte=date_from, advance_date__lte=date_to):
+            advance_events.append((adv.advance_date, 1, "دفعة مقدمة للمورّد", adv.number, adv.amount))
+        for c in consumptions.filter(consumption_date__gte=date_from, consumption_date__lte=date_to):
+            advance_events.append((c.consumption_date, 2, "استهلاك دفعة مقدمة", c.invoice.number, -c.amount))
+            events.append(
+                (c.consumption_date, 3, "استهلاك دفعة مقدمة", c.invoice.number, c.amount, Decimal("0"), -c.amount)
+            )
         opening += FxInvoiceRevaluation.objects.filter(
             company=company,
             invoice_kind="PURCHASE",
@@ -2518,7 +2563,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 debit, credit = (Decimal("0"), delta) if delta > 0 else (-delta, Decimal("0"))
             events.append((adj_date, 0, "تعديل رصيد افتتاحي", number, debit, credit, delta))
 
-    opening = opening.quantize(CENT)
+    opening = opening.quantize(CENT, rounding=ROUND_HALF_UP)
     running = opening
     total_debit = Decimal("0")
     total_credit = Decimal("0")
@@ -2537,6 +2582,19 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 "balance": _money(running),
             }
         )
+    advance_running = advance_opening.quantize(CENT)
+    advance_lines = []
+    for adv_date, _order, doc_type, number, delta in sorted(advance_events, key=lambda e: (e[0], e[1], e[3])):
+        advance_running += delta
+        advance_lines.append(
+            {
+                "date": str(adv_date),
+                "doc_type": doc_type,
+                "number": number,
+                "amount": _money(delta),
+                "balance": _money(advance_running),
+            }
+        )
     return {
         "company": company.id,
         "partner_type": partner_type,
@@ -2548,6 +2606,9 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         "lines": lines,
         "totals": {"debit": _money(total_debit), "credit": _money(total_credit)},
         "closing_balance": _money(running),
+        "advance_opening_balance": _money(advance_opening),
+        "advance_lines": advance_lines,
+        "advance_closing_balance": _money(advance_running),
     }
 
 
@@ -2579,7 +2640,7 @@ def analytical_expenses(company, date_from, date_to, cost_center=None) -> dict:
                 "total": Decimal("0"),
             },
         )
-        net = (line.debit - line.credit).quantize(CENT)
+        net = (line.debit - line.credit).quantize(CENT, rounding=ROUND_HALF_UP)
         acc = bucket["accounts"].setdefault(
             line.account.code,
             {
@@ -2764,7 +2825,11 @@ def purchase_price_variance(company, date_from, date_to) -> dict:
             continue
         old = prior.unit_cost
         new = line.unit_cost
-        variance = ((new - old) / old * Decimal("100")).quantize(Decimal("0.01")) if old > 0 else Decimal("0")
+        variance = (
+            ((new - old) / old * Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if old > 0
+            else Decimal("0")
+        )
         rows.append(
             {
                 "order_number": line.order.number,

@@ -291,8 +291,10 @@ def post_treasury_transfer(
         entry_date=transfer_date,
         description=description or f"تحويل من {sender.name} إلى {receiver.name}",
         lines=[
-            {"account": receiver.account, "debit": amount, "credit": Decimal("0")},
-            {"account": sender.account, "debit": Decimal("0"), "credit": amount},
+            # كل سطر على فرع حسابه: التحويل بين فرعين لا يُسند كله
+            # لفرع المرسِل في تقارير الفروع.
+            {"account": receiver.account, "debit": amount, "credit": Decimal("0"), "branch": receiver.branch},
+            {"account": sender.account, "debit": Decimal("0"), "credit": amount, "branch": sender.branch},
         ],
         source_type="treasury_transfer",
         created_by=created_by,
@@ -344,3 +346,52 @@ def reverse_treasury_transfer(transfer, *, created_by=None, confirm_negative_tre
         locked.reversal_entry = reversal
         locked.save(update_fields=["reversal_entry"])
     return locked
+
+
+def weekly_negative_treasury_report(company, *, days=7, end=None) -> dict:
+    """تقرير أسبوعي: الحركات المؤكَّدة التي أنزلت الخزينة تحت الصفر.
+
+    المصدر سجل التدقيق (confirm_negative_treasury) — كل تأكيد مسجل
+    بمن أكّده ومتى والحساب والرصيد قبل/بعد، فلا حركة سالبة مؤكدة
+    خارج التقرير. ``days`` نافذة التقرير (افتراضيًا أسبوع).
+    """
+    import datetime
+
+    from django.utils import timezone
+
+    from audit.models import AuditLog
+
+    end = end or timezone.now()
+    start = end - datetime.timedelta(days=days)
+    logs = (
+        AuditLog.objects.filter(
+            company=company,
+            action="confirm_negative_treasury",
+            created_at__gte=start,
+            created_at__lte=end,
+        )
+        .select_related("user")
+        .order_by("-created_at")
+    )
+    rows = []
+    for log in logs:
+        for warning in (log.details or {}).get("warnings", []):
+            rows.append(
+                {
+                    "confirmed_at": log.created_at.isoformat(),
+                    "confirmed_by": log.user.username if log.user else None,
+                    "journal_label": log.label,
+                    "account_code": warning.get("account_code"),
+                    "account_name": warning.get("account_name"),
+                    "current_balance": warning.get("current_balance"),
+                    "resulting_balance": warning.get("resulting_balance"),
+                    "entry_date": warning.get("entry_date"),
+                }
+            )
+    return {
+        "days": days,
+        "date_from": start.date().isoformat(),
+        "date_to": end.date().isoformat(),
+        "count": len(rows),
+        "rows": rows,
+    }

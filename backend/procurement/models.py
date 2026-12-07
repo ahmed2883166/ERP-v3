@@ -11,7 +11,7 @@
     فاتورة الخدمة لا تُرحَّل قبل استلام معتمد يغطي كمياتها.
 """
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
 from django.db import models
@@ -159,7 +159,7 @@ class PurchaseRequisitionLine(models.Model):
         verbose_name_plural = "بنود طلبات الشراء الداخلية"
 
     def save(self, *args, **kwargs):
-        self.line_total = (self.quantity * self.estimated_unit_cost).quantize(Decimal("0.01"))
+        self.line_total = (self.quantity * self.estimated_unit_cost).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         super().save(*args, **kwargs)
 
 

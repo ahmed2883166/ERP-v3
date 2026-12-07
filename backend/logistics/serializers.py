@@ -1,4 +1,4 @@
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from rest_framework import serializers
 from core.permissions import default_branch_for_create
 from .models import (
@@ -97,7 +97,9 @@ class DriverSerializer(serializers.ModelSerializer):
 
     def get_custody_balance(self, obj):
         return str(
-            sum((c.remaining for c in obj.custodies.exclude(status="REVERSED")), Decimal("0")).quantize(Decimal("0.01"))
+            sum((c.remaining for c in obj.custodies.exclude(status="REVERSED")), Decimal("0")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
         )
 
     def validate(self, attrs):

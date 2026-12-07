@@ -5,7 +5,7 @@
 منفردًا حتى لا تُحتسب الخدمة مرتين.
 """
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -428,7 +428,7 @@ class ServiceWorkOrderMaterial(models.Model):
     def charge_amount(self) -> Decimal:
         if not self.is_billable:
             return Decimal("0")
-        return (self.quantity * self.unit_price).quantize(Decimal("0.01"))
+        return (self.quantity * self.unit_price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
     def __str__(self):
         return f"{self.product.name} × {self.quantity}"

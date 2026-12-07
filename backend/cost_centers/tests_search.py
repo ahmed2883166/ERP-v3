@@ -26,24 +26,24 @@ class CostCenterSearchTests(TestCase):
     def test_search_by_name_finds(self):
         resp = self._list("&search=إدارة")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual({c["code"] for c in resp.data}, {"CC-1", "CC-3"})
+        self.assertEqual({c["code"] for c in resp.data["results"]}, {"CC-1", "CC-3"})
 
     def test_search_by_code_finds(self):
         resp = self._list("&search=CC-2")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual([c["code"] for c in resp.data], ["CC-2"])
+        self.assertEqual([c["code"] for c in resp.data["results"]], ["CC-2"])
 
     def test_search_miss_returns_empty(self):
         resp = self._list("&search=غيرموجود")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.data, [])
+        self.assertEqual(resp.data["results"], [])
 
     def test_search_combined_with_is_active(self):
         resp = self._list("&search=عامة&is_active=true")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual([c["code"] for c in resp.data], ["CC-1"])
+        self.assertEqual([c["code"] for c in resp.data["results"]], ["CC-1"])
         resp = self._list("&search=مخازن&is_active=false")
-        self.assertEqual([c["code"] for c in resp.data], ["CC-2"])
+        self.assertEqual([c["code"] for c in resp.data["results"]], ["CC-2"])
         # نفس البحث مع is_active=true لا يجد المخزن غير النشط.
         resp = self._list("&search=مخازن&is_active=true")
-        self.assertEqual(resp.data, [])
+        self.assertEqual(resp.data["results"], [])

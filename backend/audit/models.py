@@ -43,6 +43,10 @@ class AuditLog(models.Model):
             "confirm_negative_treasury",
             "تأكيد رصيد خزينة سالب",
         )
+        CONFIRM_BUDGET_OVERRUN = (
+            "confirm_budget_overrun",
+            "تأكيد تجاوز موازنة",
+        )
 
     company = models.ForeignKey(
         "core.Company",

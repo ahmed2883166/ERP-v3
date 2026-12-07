@@ -161,6 +161,16 @@ class JournalLine(models.Model):
     description = models.CharField("البيان", max_length=500, blank=True)
     # مركز التكلفة (المصروف التحليلي) — اختياري دائمًا؛ سطور قديمة بلا
     # مركز تدخل في سلة «بدون مركز تكلفة» في التقرير التحليلي.
+    # فرع السطر: يختلف عن فرع القيد في التحويل بين فرعين (مدين
+    # المستقبِل على فرعه ودائن المرسِل على فرعه)؛ فارغ = فرع القيد.
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="فرع السطر",
+        related_name="journal_lines",
+    )
     cost_center = models.ForeignKey(
         "cost_centers.CostCenter",
         on_delete=models.SET_NULL,

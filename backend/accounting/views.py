@@ -25,6 +25,7 @@ from cost_centers.models import CostCenter
 
 
 class ChartOfAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     queryset = ChartOfAccount.objects.select_related("parent")
     serializer_class = ChartOfAccountSerializer
     permission_map = {

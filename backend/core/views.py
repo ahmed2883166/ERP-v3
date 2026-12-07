@@ -1,6 +1,12 @@
 """واجهات النواة: المصادقة، الإعداد الأولي، وCRUD الشركات والفروع."""
 
-from django.db import transaction
+import hashlib
+import ipaddress
+import logging
+
+from django.conf import settings
+from django.core.cache import cache
+from django.db import connection, transaction
 from rest_framework import status, viewsets
 from rest_framework.authtoken.models import Token
 from rest_framework.decorators import action, api_view, permission_classes
@@ -9,7 +15,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .models import Branch, Company, Currency, FiscalYear, PasswordResetToken, Period, User
-from .permissions import CompanyScopedMixin
+from .permissions import CompanyScopedMixin, can_view_all_branches
 from .serializers import (
     BranchSerializer,
     CompanySerializer,
@@ -20,6 +26,61 @@ from .serializers import (
     UserSerializer,
 )
 from .services import create_company_with_setup
+
+logger = logging.getLogger(__name__)
+
+
+def _client_ip(request):
+    """IP العميل: X-Forwarded-For فقط من بروكسي موثوق صراحة.
+
+    REMOTE_ADDR هو الأصل دائمًا؛ ولا تُقرأ الترويسة إلا إذا كان
+    REMOTE_ADDR ضمن TRUSTED_PROXY_IPS (IP أو CIDR)، فيؤخذ أول عنوان
+    صالح فيها. أي تزوير من عميل مباشر يُتجاهل.
+    """
+    remote = (request.META.get("REMOTE_ADDR") or "").strip()
+    forwarded = (request.META.get("HTTP_X_FORWARDED_FOR") or "").strip()
+    if not forwarded or not remote:
+        return remote
+    try:
+        remote_ip = ipaddress.ip_address(remote)
+    except ValueError:
+        return remote
+    trusted = False
+    for entry in getattr(settings, "TRUSTED_PROXY_IPS", []) or []:
+        try:
+            network = ipaddress.ip_network(entry, strict=False)
+        except ValueError:
+            continue
+        if remote_ip.version == network.version and remote_ip in network:
+            trusted = True
+            break
+    if not trusted:
+        return remote
+    for candidate in forwarded.split(","):
+        candidate = candidate.strip()
+        try:
+            return str(ipaddress.ip_address(candidate))
+        except ValueError:
+            continue
+    return remote
+
+
+def _rate_limited(key, limit, timeout=3600):
+    """عداد حد معدل ذري قدر الإمكان (add/incr) — True عند التجاوز."""
+    digest = hashlib.sha256(key.encode()).hexdigest()
+    cache_key = f"rate-limit:{digest}"
+    try:
+        if cache.add(cache_key, 1, timeout=timeout):
+            return False
+        try:
+            count = cache.incr(cache_key)
+        except ValueError:
+            cache.set(cache_key, 1, timeout=timeout)
+            return False
+        return count > limit
+    except Exception:
+        logger.exception("تعذّر فحص حد المعدل")
+        return False
 
 
 @api_view(["GET"])
@@ -91,6 +152,18 @@ class SetupView(APIView):
 
     @transaction.atomic
     def post(self, request):
+        # حد معدل لكل IP: الإعداد الأولي عملية نادرة، والمحاولات
+        # المتكررة محاولة استيلاء أو إساءة.
+        if _rate_limited(f"setup:{_client_ip(request)}", limit=10):
+            return Response(
+                {"detail": "محاولات إعداد كثيرة — انتظر ثم حاول لاحقًا."},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        # قفل استشاري على مستوى المعاملة: طلبا إعداد متزامنان
+        # يتسلسلان، والثاني يعيد فحص وجود شركة بعد القفل فيُرفض —
+        # فلا تُنشأ شركتان/مديران في أول تشغيل.
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ["erp-v3-one-time-setup"])
         data = request.data
         company_data = data.get("company") or {}
         admin_data = data.get("admin") or {}
@@ -214,6 +287,7 @@ class SetupView(APIView):
 
 
 class CompanyViewSet(viewsets.ModelViewSet):
+    pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     queryset = Company.objects.all()
     serializer_class = CompanySerializer
     permission_map = {
@@ -235,6 +309,7 @@ class CompanyViewSet(viewsets.ModelViewSet):
 
 
 class BranchViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     queryset = Branch.objects.select_related("company")
     serializer_class = BranchSerializer
     permission_map = {
@@ -269,13 +344,22 @@ class UserViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def set_branch(self, request):
         """تعيين الفرع الافتراضي للمستخدم الحالي (يستخدمه مبدّل الفروع)."""
         branch_id = request.data.get("branch")
+        company = request.user.company
         if branch_id in (None, "", "all", 0, "0"):
+            # «كل الفروع» لمدير الشركة/صلاحية branch:all فقط؛ غيره
+            # يبقى على فرعه الحالي ولا يُصفَّر فرعه فيرى الكل.
+            if not can_view_all_branches(request.user, company):
+                own = request.user.branch
+                return Response({"branch": own.pk if own else None, "branch_name": own.name if own else None})
             request.user.branch = None
             request.user.save(update_fields=["branch"])
             return Response({"branch": None})
-        company = request.user.company
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            branch_id = int(branch_id)
+        except (TypeError, ValueError):
+            return Response({"detail": "قيمة الفرع غير صالحة."}, status=status.HTTP_400_BAD_REQUEST)
         branch = company.branches.filter(pk=branch_id).first()
         if branch is None:
             return Response({"detail": "الفرع غير موجود في شركتك."}, status=status.HTTP_400_BAD_REQUEST)
@@ -294,18 +378,25 @@ class UserViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 {"detail": "كلمة المرور المؤقتة 6 أحرف فأكثر."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        user.set_password(password)
-        user.save(update_fields=["password"])
+        with transaction.atomic():
+            user.set_password(password)
+            user.save(update_fields=["password"])
+            # T4: جلسات المستخدم القديمة تنتهي فورًا — التوكنات
+            # القائمة لا تبقى صالحة بعد إعادة تعيين المدير لكلمة المرور.
+            Token.objects.filter(user=user).delete()
+            PasswordResetToken.objects.filter(user=user, used_at__isnull=True).delete()
         return Response({"detail": f"تم تعيين كلمة مرور مؤقتة للمستخدم {user.username}."})
 
 
 class CurrencyViewSet(viewsets.ReadOnlyModelViewSet):
+    pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     queryset = Currency.objects.all()
     serializer_class = CurrencySerializer
     permission_map = {"list": ("core", "view"), "retrieve": ("core", "view")}
 
 
 class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     queryset = FiscalYear.objects.select_related("company", "closing_entry")
     serializer_class = FiscalYearSerializer
     permission_map = {
@@ -364,14 +455,21 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         from accounting.closing import reopen_fiscal_year
 
         fy = self.get_object()
+        period = None
+        period_id = request.data.get("period") if hasattr(request, "data") else None
+        if period_id:
+            period = fy.periods.filter(pk=period_id).first()
+            if period is None:
+                return Response({"detail": "الفترة المطلوبة لا تنتمي إلى هذه السنة المالية."}, status=400)
         try:
-            fy = reopen_fiscal_year(self.get_company(), fy, user=request.user)
+            fy = reopen_fiscal_year(self.get_company(), fy, user=request.user, period=period)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(FiscalYearSerializer(fy).data)
 
 
 class PeriodViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     queryset = Period.objects.select_related("fiscal_year")
     permission_map = {"list": ("accounting", "view"), "retrieve": ("accounting", "view")}
 
@@ -401,21 +499,14 @@ def forgot_password(request):
     from datetime import timedelta
 
     from django.conf import settings
-    from django.core.cache import cache
     from django.db.models import Q
     from django.utils import timezone
 
     identifier = (request.data.get("identifier") or "").strip()
-    # حد إساءة بسيط: 5 طلبات/ساعة لكل معرّف وعنوان، والرد يبقى عامًا.
-    ip = request.META.get("REMOTE_ADDR", "")
-    key = "forgot-password:" + hashlib.sha256(f"{identifier.lower()}|{ip}".encode()).hexdigest()
-    try:
-        count = cache.get(key, 0)
-        if count >= 5:
-            return Response({"detail": _FORGOT_GENERIC})
-        cache.set(key, count + 1, timeout=3600)
-    except Exception:
-        pass
+    # حد إساءة: 5 طلبات/ساعة لكل معرّف + IP عميل حقيقي (XFF من
+    # بروكسي موثوق فقط)، والرد يبقى عامًا دائمًا.
+    if _rate_limited(f"forgot-password:{identifier.lower()}|{_client_ip(request)}", limit=5):
+        return Response({"detail": _FORGOT_GENERIC})
     if identifier:
         user = (
             User.objects.filter(Q(username__iexact=identifier) | Q(email__iexact=identifier), is_active=True)
@@ -439,7 +530,7 @@ def forgot_password(request):
             link = request.build_absolute_uri(f"/reset-password?token={raw_token}")
             from notifications.services import send_notification_email
 
-            send_notification_email(
+            sent = send_notification_email(
                 company=user.company,
                 to=user.email,
                 subject="إعادة تعيين كلمة مرور ERP-v3",
@@ -453,6 +544,14 @@ def forgot_password(request):
                 related_type="user",
                 related_id=user.pk,
             )
+            if not sent:
+                # لا ابتلاع صامت: الرد يبقى عامًا للمستخدم، والفشل
+                # يُسجَّل للمدير (EmailLog يحمل التفاصيل أيضًا).
+                logger.error(
+                    "فشل إرسال بريد إعادة تعيين كلمة المرور للمستخدم %s (شركة %s)",
+                    user.pk,
+                    user.company_id,
+                )
     return Response({"detail": _FORGOT_GENERIC})
 
 

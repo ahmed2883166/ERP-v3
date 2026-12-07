@@ -164,8 +164,8 @@ class InvoiceFxRevaluationTests(TestCase):
         self.assertEqual(resp.data["posted"], 2)
         resp = self.client.get("/api/currency/invoice-revaluations/")
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(len(resp.data), 2)
-        row_id = resp.data[0]["id"]
+        self.assertEqual(len(resp.data["results"]), 2)
+        row_id = resp.data["results"][0]["id"]
         resp = self.client.post(f"/api/currency/invoice-revaluations/{row_id}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "REVERSED")

@@ -491,7 +491,7 @@ class LabOrderTests(MedicalBase):
 
     def test_cancel_billed_lab_refused(self):
         visit, posted, _ = self._full_visit()
-        orders = self.client.get("/api/medical/lab-orders/").data
+        orders = self.client.get("/api/medical/lab-orders/").data["results"]
         order = [o for o in orders if o["visit"] == visit["id"]][0]
         resp = self.client.post(f"/api/medical/lab-orders/{order['id']}/cancel/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
@@ -810,7 +810,7 @@ class InsuranceClaimTests(MedicalBase):
         visit, posted, _ = self._full_visit()
         claim = self._submit(posted["id"])
         self.assertEqual(claim["status"], "SUBMITTED")
-        claims = self.client.get("/api/medical/insurance-claims/").data
+        claims = self.client.get("/api/medical/insurance-claims/").data["results"]
         mine = [c for c in claims if c["invoice"] == posted["id"]]
         self.assertEqual(len(mine), 1)
         self.assertEqual(mine[0]["number"], "CLM-00001")

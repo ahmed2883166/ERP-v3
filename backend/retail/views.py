@@ -358,6 +358,7 @@ class SalesInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         "destroy": ("retail", "delete"),
         "post": ("retail", "post"),
         "reverse": ("retail", "reverse"),
+        "reverse_with_returns": ("retail", "reverse"),
         "submit": ("retail", "edit"),
         "approve": ("retail", "approve"),
         "reject": ("retail", "approve"),

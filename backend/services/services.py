@@ -11,7 +11,7 @@
 
 import calendar
 import datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
 from django.db.models import Count, Q, Sum
@@ -35,7 +35,7 @@ OPEN_ORDER_STATUSES = (
 
 
 def _money(value) -> Decimal:
-    return Decimal(str(value or "0")).quantize(CENT)
+    return Decimal(str(value or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def _log(user, company, action, resource_type, obj, label, details=None):
@@ -242,7 +242,7 @@ def consume_order_materials(order_id, actor=None, material_ids=None, issue_date=
         material.consumed = True
         material.consumed_at = timezone.now()
         material.total_cost = _money(total_cost)
-        material.unit_cost = (total_cost / material.quantity).quantize(Decimal("0.0001"))
+        material.unit_cost = (total_cost / material.quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
         material.journal_entry = journal
         material.save(
             update_fields=["consumed", "consumed_at", "total_cost", "unit_cost", "journal_entry", "updated_at"]

@@ -286,8 +286,8 @@ class CommercialFlowTests(TestCase):
         self.product.save(update_fields=["barcode"])
         resp = self.client.get("/api/retail/products/", {"barcode": "6221000123456"})
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(len(resp.data), 1)
-        self.assertEqual(resp.data[0]["sku"], "A1")
+        self.assertEqual(len(resp.data["results"]), 1)
+        self.assertEqual(resp.data["results"][0]["sku"], "A1")
 
     # ------------------------------------------------------------ إيصالات العملاء
     def test_customer_receipt_refused_over_outstanding(self):
@@ -312,5 +312,5 @@ class CommercialFlowTests(TestCase):
         self.product.save(update_fields=["reorder_level"])
         resp = self.client.get("/api/retail/stock/", {"low_stock": "1"})
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(len(resp.data), 1)
-        self.assertEqual(resp.data[0]["product"], self.product.pk)
+        self.assertEqual(len(resp.data["results"]), 1)
+        self.assertEqual(resp.data["results"][0]["product"], self.product.pk)

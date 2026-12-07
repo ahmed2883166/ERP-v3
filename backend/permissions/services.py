@@ -14,7 +14,7 @@ from .models import Permission, Role, RolePermission, UserRole
 
 # الإجراءات المتاحة لكل موديول
 PER_MODULE_ACTIONS = {
-    "core": ["view", "create", "edit", "delete", "manage"],
+    "core": ["view", "create", "edit", "delete", "manage", "branch_all"],
     "modules": ["view", "manage"],
     "accounting": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "treasury": ["view", "create", "edit", "delete", "post", "reverse"],

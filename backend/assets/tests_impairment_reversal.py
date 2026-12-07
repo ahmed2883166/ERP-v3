@@ -303,7 +303,7 @@ class ImpairmentReversalTests(TestCase):
 
         resp = self.client.get(f"/api/assets/impairment-reversals/?company={self.company.id}&asset={asset.id}")
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(len(resp.data), 1)
+        self.assertEqual(len(resp.data["results"]), 1)
 
         resp = self.client.post(
             f"/api/assets/impairment-reversals/{reversal_id}/reverse/",

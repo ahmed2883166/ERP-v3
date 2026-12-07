@@ -12,7 +12,7 @@
   ويُهلك كوحدة مستقلة ضمن قيد الشهر المجمّع للأصل.
 """
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -306,7 +306,7 @@ class Asset(models.Model):
                 if i == len(result) - 1:
                     share = shortfall - allocated
                 elif total_cost > 0:
-                    share = (shortfall * unit[1] / total_cost).quantize(Decimal("0.01"))
+                    share = (shortfall * unit[1] / total_cost).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                 else:
                     share = Decimal("0")
                 share = max(Decimal("0"), min(share, unit[1] - unit[2]))

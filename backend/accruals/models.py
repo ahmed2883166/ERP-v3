@@ -375,7 +375,7 @@ class AccrualInstallment(models.Model):
         total = self.payment_allocations.filter(payment__status=AccrualPayment.Status.POSTED).aggregate(
             total=Sum("amount")
         )["total"] or Decimal("0")
-        return total.quantize(CENT)
+        return total.quantize(CENT, rounding=ROUND_HALF_UP)
 
     @property
     def remaining_balance(self) -> Decimal:

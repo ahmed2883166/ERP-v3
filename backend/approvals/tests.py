@@ -316,11 +316,11 @@ class ApprovalTests(TestCase):
         self._create_request("PURCHASE_INVOICE", inv["id"])
         resp = self.client.get("/api/approvals/requests/?status=DRAFT")
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(len(resp.data), 1)
+        self.assertEqual(len(resp.data["results"]), 1)
         resp = self.client.get("/api/approvals/requests/?status=APPROVED")
-        self.assertEqual(len(resp.data), 0)
+        self.assertEqual(len(resp.data["results"]), 0)
         resp = self.client.get("/api/approvals/requests/?doc_type=SALES_INVOICE")
-        self.assertEqual(len(resp.data), 0)
+        self.assertEqual(len(resp.data["results"]), 0)
 
     # ------------------------------------------------------ بوابة الترحيل
     def test_discount_gate_blocks_posting_until_approved(self):

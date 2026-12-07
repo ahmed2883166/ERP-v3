@@ -18,7 +18,7 @@ effective_journal_lines (مرحّل + معكوس يلغيه قيد العكس) �
 
 import calendar
 import datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
 from django.db.models import Sum
@@ -67,7 +67,7 @@ def book_balance(company, treasury_account, date_to):
         credit=Sum("credit"),
     )
     journal_net = (total["debit"] or ZERO) - (total["credit"] or ZERO)
-    return ((treasury_account.opening_balance or ZERO) + journal_net).quantize(CENT)
+    return ((treasury_account.opening_balance or ZERO) + journal_net).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def draft_blockers(company, treasury_account, start, end):
@@ -149,7 +149,7 @@ def book_items(company, treasury_account, start, end):
     )
     items = []
     for row in grouped:
-        amount = _signed_amount(row).quantize(CENT)
+        amount = _signed_amount(row).quantize(CENT, rounding=ROUND_HALF_UP)
         if amount == 0:
             continue
         items.append(
@@ -211,32 +211,32 @@ def compute_summary(recon):
     for item in items:
         legacy = item["entry_id"] in matched_entry_ids
         allocated = item["amount"] if legacy else allocated_by_entry.get(item["entry_id"], ZERO)
-        item["allocated_amount"] = allocated.quantize(CENT)
-        item["unmatched_amount"] = (item["amount"] - allocated).quantize(CENT)
+        item["allocated_amount"] = allocated.quantize(CENT, rounding=ROUND_HALF_UP)
+        item["unmatched_amount"] = (item["amount"] - allocated).quantize(CENT, rounding=ROUND_HALF_UP)
         item["matched"] = item["unmatched_amount"] == 0
     # المعلّق هو الجزء غير المطابَق فقط (مطابقة جزئية تُحتسب بقدرها).
     deposits_in_transit = sum(
         (i["unmatched_amount"] for i in items if i["unmatched_amount"] > 0),
         ZERO,
-    ).quantize(CENT)
+    ).quantize(CENT, rounding=ROUND_HALF_UP)
     outstanding_cheques = sum(
         (-i["unmatched_amount"] for i in items if i["unmatched_amount"] < 0),
         ZERO,
-    ).quantize(CENT)
-    adjusted = (book - deposits_in_transit + outstanding_cheques).quantize(CENT)
-    statement = (recon.statement_balance or ZERO).quantize(CENT)
-    difference = (statement - adjusted).quantize(CENT)
+    ).quantize(CENT, rounding=ROUND_HALF_UP)
+    adjusted = (book - deposits_in_transit + outstanding_cheques).quantize(CENT, rounding=ROUND_HALF_UP)
+    statement = (recon.statement_balance or ZERO).quantize(CENT, rounding=ROUND_HALF_UP)
+    difference = (statement - adjusted).quantize(CENT, rounding=ROUND_HALF_UP)
 
     def _line_unmatched(line):
         if line.matched_entry_id:
             return ZERO
-        return (line.amount - allocated_by_line.get(line.pk, ZERO)).quantize(CENT)
+        return (line.amount - allocated_by_line.get(line.pk, ZERO)).quantize(CENT, rounding=ROUND_HALF_UP)
 
     unmatched_lines = [l for l in lines if _line_unmatched(l) != 0]
     statement_lines_total = sum(
         (l.amount for l in lines),
         ZERO,
-    ).quantize(CENT)
+    ).quantize(CENT, rounding=ROUND_HALF_UP)
     blockers = draft_blockers(recon.company, account, start, end)
     return {
         "book_balance": book,
@@ -655,7 +655,7 @@ def _parse_csv_amount(raw):
     cleaned = "".join(ch for ch in text if ch.isdigit() or ch in "+-.")
     if cleaned in ("", "+", "-", "."):
         raise ValueError(f"مبلغ غير صحيح: {raw!r}")
-    value = Decimal(cleaned).quantize(CENT)
+    value = Decimal(cleaned).quantize(CENT, rounding=ROUND_HALF_UP)
     return -abs(value) if negative else value
 
 
@@ -743,7 +743,7 @@ def parse_statement_csv(csv_text, *, mapping, delimiter=",", date_format="", has
                 credit = abs(credit) if credit is not None else ZERO
                 # في كشف البنك: الدائن إيداع (+) والمدين سحب (−) افتراضيًا.
                 amount = (credit - debit) if debit_is_negative else (debit - credit)
-                amount = amount.quantize(CENT)
+                amount = amount.quantize(CENT, rounding=ROUND_HALF_UP)
             if amount is None or amount == 0:
                 raise ValueError("المبلغ صفر أو فارغ.")
             rows.append(
@@ -762,7 +762,7 @@ def parse_statement_csv(csv_text, *, mapping, delimiter=",", date_format="", has
 
 def _duplicate_keys(recon):
     return {
-        (line.line_date, line.amount.quantize(CENT), (line.reference or "").strip())
+        (line.line_date, line.amount.quantize(CENT, rounding=ROUND_HALF_UP), (line.reference or "").strip())
         for line in recon.statement_lines.all()
     }
 
@@ -908,7 +908,10 @@ def match_proposals(recon, *, window_days=10, limit_per_line=5):
         pool = [c[1] for c in candidates[:12]]
         for size in (2, 3, 4):
             for combo in combinations(pool, size):
-                if sum((i["unmatched_amount"] for i in combo), ZERO).quantize(CENT) == remaining:
+                if (
+                    sum((i["unmatched_amount"] for i in combo), ZERO).quantize(CENT, rounding=ROUND_HALF_UP)
+                    == remaining
+                ):
                     group = [
                         {
                             "journal_entry": i["entry_id"],
@@ -960,7 +963,7 @@ def confirm_match_allocations(*, recon, line, allocations, user=None):
         entry_id = alloc.get("journal_entry") or alloc.get("entry_id")
         try:
             entry_id = int(entry_id)
-            amount = Decimal(str(alloc.get("amount"))).quantize(CENT)
+            amount = Decimal(str(alloc.get("amount"))).quantize(CENT, rounding=ROUND_HALF_UP)
         except (TypeError, ValueError, ArithmeticError) as exc:
             raise ValueError("توزيع غير صحيح (قيد/مبلغ).") from exc
         if entry_id in seen:
@@ -1007,7 +1010,7 @@ def confirm_match_allocations(*, recon, line, allocations, user=None):
     for entry_id, amount in checked:
         existing = existing_by_entry.get(entry_id)
         if existing is not None:
-            existing.amount = (existing.amount + amount).quantize(CENT)
+            existing.amount = (existing.amount + amount).quantize(CENT, rounding=ROUND_HALF_UP)
             existing.save(update_fields=["amount"])
             created.append(existing)
         else:

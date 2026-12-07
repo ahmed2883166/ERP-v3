@@ -525,6 +525,8 @@ class AssetCountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "update": ("assets", "edit"),
         "partial_update": ("assets", "edit"),
         "complete": ("assets", "post"),
+        "summary": READ,
+        "mark_line": ("assets", "post"),
     }
 
     @_service_error
@@ -686,6 +688,7 @@ class AssetPhysicalInventoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "complete": ("assets", "post"),
         "mark_line": ("assets", "post"),
         "resolve_line": ("assets", "post"),
+        "summary": READ,
     }
 
     def get_queryset(self):

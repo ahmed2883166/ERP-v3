@@ -1,7 +1,7 @@
 """مسلسلات الموارد البشرية — مع تحقق نموذج كامل (full_clean) لكل كتابة،
 فتتحول أخطاء النماذج إلى 400 واضحة بدل 500."""
 
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db.models import Q
 from rest_framework import serializers
@@ -1100,10 +1100,14 @@ class BusinessTripSerializer(ValidatedModelSerializer):
         ]
 
     def get_allowance_total(self, obj):
-        return str((Decimal(obj.days) * obj.daily_allowance).quantize(Decimal("0.01")))
+        return str((Decimal(obj.days) * obj.daily_allowance).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
     def get_allowance_total_base(self, obj):
-        return str((Decimal(obj.days) * obj.daily_allowance * obj.exchange_rate).quantize(Decimal("0.01")))
+        return str(
+            (Decimal(obj.days) * obj.daily_allowance * obj.exchange_rate).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+        )
 
     def validate(self, attrs):
         if self.instance and self.instance.status not in ("draft",):

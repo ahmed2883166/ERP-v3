@@ -255,7 +255,9 @@ class CashCommitmentPlanningTests(CashCommitmentTestBase):
         self._create(amount="12000", due="2027-02-15", payable="2100")
         self._create(amount="8000", due="2027-02-20", payable="2120", type="RENT", title="إيجار فبراير")
         self._create(amount="5000", due="2027-03-05", payable="2200", type="PAYROLL", title="مرتبات مارس")
-        com = self.client.get("/api/cash_commitments/commitments/?company=%s&search=ضريبة" % self.company.pk).data[0]
+        com = self.client.get("/api/cash_commitments/commitments/?company=%s&search=ضريبة" % self.company.pk).data[
+            "results"
+        ][0]
         self._pay(com["id"], "4000")
         resp = self.client.get("/api/cash_commitments/commitments/planning/?company=%s&year=2027" % self.company.pk)
         self.assertEqual(resp.status_code, 200, resp.content)

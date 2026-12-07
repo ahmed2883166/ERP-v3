@@ -1,6 +1,6 @@
 """مسلسلات المشتريات."""
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from rest_framework import serializers
 
@@ -18,6 +18,7 @@ from .models import (
     PurchaseOrderLine,
     PurchaseReturn,
     PurchaseReturnLine,
+    SupplierAdvance,
     SupplierPayment,
     SupplierQuote,
     SupplierQuoteLine,
@@ -608,7 +609,7 @@ class SupplierQuoteLineSerializer(serializers.ModelSerializer):
         read_only_fields = ["quote"]
 
     def get_line_total(self, obj):
-        return str((obj.unit_price * obj.rfq_line.quantity).quantize(Decimal("0.01")))
+        return str((obj.unit_price * obj.rfq_line.quantity).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
 class SupplierQuoteSerializer(serializers.ModelSerializer):
@@ -638,7 +639,7 @@ class SupplierQuoteSerializer(serializers.ModelSerializer):
 
     def get_total(self, obj):
         total = sum((l.unit_price * l.rfq_line.quantity for l in obj.lines.all()), Decimal("0"))
-        return str(total.quantize(Decimal("0.01")))
+        return str(total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
     def create(self, validated_data):
         lines_data = validated_data.pop("lines", [])
@@ -790,3 +791,67 @@ class BranchPurchasePolicySerializer(serializers.ModelSerializer):
 
     def get_allowed_supplier_names(self, obj):
         return [supplier.name for supplier in obj.allowed_suppliers.all()]
+
+
+class SupplierAdvanceConsumptionSerializer(serializers.ModelSerializer):
+    invoice_number = serializers.CharField(source="invoice.number", read_only=True)
+
+    class Meta:
+        model = SupplierAdvance.consumptions.rel.related_model
+        fields = ["id", "invoice", "invoice_number", "amount", "consumption_date", "reversed", "created_at"]
+        read_only_fields = fields
+
+
+class SupplierAdvanceSerializer(serializers.ModelSerializer):
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
+    remaining_amount = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
+    consumptions = SupplierAdvanceConsumptionSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = SupplierAdvance
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "branch_name",
+            "supplier",
+            "supplier_name",
+            "treasury_account",
+            "treasury_account_name",
+            "treasury_transaction",
+            "number",
+            "advance_date",
+            "amount",
+            "consumed_amount",
+            "remaining_amount",
+            "status",
+            "notes",
+            "created_at",
+            "consumptions",
+        ]
+        read_only_fields = [
+            "company",
+            "number",
+            "treasury_transaction",
+            "consumed_amount",
+            "status",
+            "created_at",
+            "consumptions",
+        ]
+
+    def create(self, validated_data):
+        from .services import create_supplier_advance
+
+        company = validated_data.pop("company", None) or self.context["request"].user.company
+        return create_supplier_advance(
+            company=company,
+            branch=validated_data["branch"],
+            supplier=validated_data["supplier"],
+            treasury_account=validated_data["treasury_account"],
+            amount=validated_data["amount"],
+            advance_date=validated_data.get("advance_date"),
+            notes=validated_data.get("notes", ""),
+            user=self.context["request"].user,
+        )

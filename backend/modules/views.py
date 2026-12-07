@@ -31,12 +31,16 @@ def _resolve_company(request):
 
 
 class ActivityListView(APIView):
+    required_permission = ("core", "view")
+
     def get(self, request):
         return Response(ActivityTypeSerializer(ActivityType.objects.all(), many=True).data)
 
 
 class AvailableModulesView(APIView):
     """كل الموديولات مع حالة تفعيلها للشركة: GET ?company=<id>"""
+
+    module_permission_exempt = True
 
     def get(self, request):
         company = _resolve_company(request)
@@ -106,6 +110,8 @@ class ActivateActivityView(APIView):
 
 class MyMenusView(APIView):
     """قوائم التنقل للشركة من موديولاتها المفعّلة: GET ?company=<id>"""
+
+    required_permission = ("core", "view")
 
     def get(self, request):
         company = _resolve_company(request)

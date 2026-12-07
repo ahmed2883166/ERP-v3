@@ -49,26 +49,26 @@ class EmployeePhoneSearchTests(TestCase):
     def test_search_by_phone_finds(self):
         resp = self._list("?search=01012345678")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual([e["id"] for e in resp.data], [self.emp1.pk])
+        self.assertEqual([e["id"] for e in resp.data["results"]], [self.emp1.pk])
 
     def test_search_by_phone_prefix_finds(self):
         resp = self._list("?search=0119")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual([e["id"] for e in resp.data], [self.emp2.pk])
+        self.assertEqual([e["id"] for e in resp.data["results"]], [self.emp2.pk])
 
     def test_search_by_phone_miss_returns_empty(self):
         resp = self._list("?search=09999999999")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.data, [])
+        self.assertEqual(resp.data["results"], [])
 
     def test_existing_search_still_works(self):
         resp = self._list("?search=E001")
-        self.assertEqual([e["id"] for e in resp.data], [self.emp1.pk])
+        self.assertEqual([e["id"] for e in resp.data["results"]], [self.emp1.pk])
         resp = self._list("?search=موظف ثانٍ")
-        self.assertEqual([e["id"] for e in resp.data], [self.emp2.pk])
+        self.assertEqual([e["id"] for e in resp.data["results"]], [self.emp2.pk])
 
     def test_phone_search_combined_with_status(self):
         resp = self._list("?search=01012345678&status=active")
-        self.assertEqual([e["id"] for e in resp.data], [self.emp1.pk])
+        self.assertEqual([e["id"] for e in resp.data["results"]], [self.emp1.pk])
         resp = self._list("?search=01012345678&status=resigned")
-        self.assertEqual(resp.data, [])
+        self.assertEqual(resp.data["results"], [])

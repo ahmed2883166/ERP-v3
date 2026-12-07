@@ -5,7 +5,7 @@
 """
 
 import datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
 from django.utils import timezone
@@ -19,7 +19,8 @@ from accounting.services import (
     treasury_journal_is_effective,
 )
 from audit.services import log_action
-from core.models import Branch, Company
+from core.models import Branch
+from core.services import next_number
 
 from .costing import (
     _NO_WAREHOUSE,
@@ -88,13 +89,9 @@ def _movement_warehouse(company, product, source_type, source_id, kind=None):
     return mv.warehouse if mv is not None else None
 
 
-def _next_number(company: Company, counter_field: str, prefix: str) -> str:
-    """رقم متسلسل جديد من عدّاد الشركة (داخل معاملة ذرية)."""
-    locked = Company.objects.select_for_update().get(pk=company.pk)
-    value = getattr(locked, counter_field) + 1
-    setattr(locked, counter_field, value)
-    locked.save(update_fields=[counter_field])
-    return f"{prefix}-{value:05d}"
+def _next_number(company, counter_field: str, prefix: str) -> str:
+    """ترقيم عبر عدّاد Sequence المركزي (قفل صف النوع وحده)."""
+    return next_number(company, counter_field, prefix)
 
 
 def compute_doc_totals(lines, invoice_discount=Decimal("0")):
@@ -107,19 +104,28 @@ def compute_doc_totals(lines, invoice_discount=Decimal("0")):
     subtotal = Decimal("0")
     for line in lines:
         subtotal += line.line_total or Decimal("0")
-    subtotal = subtotal.quantize(CENT)
-    discount_total = Decimal(str(invoice_discount or "0")).quantize(CENT)
+    subtotal = subtotal.quantize(CENT, rounding=ROUND_HALF_UP)
+    discount_total = Decimal(str(invoice_discount or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
     if discount_total < 0:
         raise ValueError("الخصم لا يمكن أن يكون سالبًا.")
     if discount_total > subtotal:
         raise ValueError("خصم المستند أكبر من إجمالي البنود.")
     tax_total = Decimal("0")
     for line in lines:
-        share = (line.line_total / subtotal * discount_total).quantize(CENT) if subtotal > 0 else Decimal("0")
+        share = (
+            (line.line_total / subtotal * discount_total).quantize(CENT, rounding=ROUND_HALF_UP)
+            if subtotal > 0
+            else Decimal("0")
+        )
         base = line.line_total - share
-        tax_total += (base * line.tax_rate / Decimal("100")).quantize(CENT)
+        tax_total += (base * line.tax_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
     net = subtotal - discount_total
-    return subtotal, discount_total, tax_total.quantize(CENT), (net + tax_total).quantize(CENT)
+    return (
+        subtotal,
+        discount_total,
+        tax_total.quantize(CENT, rounding=ROUND_HALF_UP),
+        (net + tax_total).quantize(CENT, rounding=ROUND_HALF_UP),
+    )
 
 
 def compute_invoice_totals(invoice: SalesInvoice) -> SalesInvoice:
@@ -245,7 +251,9 @@ def _customer_invoice_carrying_remaining(company, customer, as_of_date=None, bra
     advance_initial = advance
     result = {}
     for inv in posted:
-        owed_orig = (inv.total - (inv.wht_amount or Decimal("0")) - returns.get(inv.pk, Decimal("0"))).quantize(CENT)
+        owed_orig = (inv.total - (inv.wht_amount or Decimal("0")) - returns.get(inv.pk, Decimal("0"))).quantize(
+            CENT, rounding=ROUND_HALF_UP
+        )
         settled = stored.get(inv.pk, Decimal("0"))
         if owed_orig > settled and advance > 0:
             take = min(owed_orig - settled, advance)
@@ -267,13 +275,13 @@ def _customer_invoice_carrying_remaining(company, customer, as_of_date=None, bra
         # للمتبقي لا نصفه).
         unsettled_base = owed_orig - stored.get(inv.pk, Decimal("0"))
         adjustment = (
-            ((cumulative - settled_portion) * remaining_orig / unsettled_base).quantize(CENT)
+            ((cumulative - settled_portion) * remaining_orig / unsettled_base).quantize(CENT, rounding=ROUND_HALF_UP)
             if owed_orig > 0 and cumulative - settled_portion != 0 and unsettled_base > 0
             else Decimal("0")
         )
         result[inv.pk] = (
-            (owed_orig + cumulative).quantize(CENT),
-            (remaining_orig + adjustment).quantize(CENT),
+            (owed_orig + cumulative).quantize(CENT, rounding=ROUND_HALF_UP),
+            (remaining_orig + adjustment).quantize(CENT, rounding=ROUND_HALF_UP),
             remaining_orig,
         )
     opening_consumed -= advance_initial - advance
@@ -305,7 +313,9 @@ def customer_outstanding(company, customer) -> Decimal:
     carrying = _customer_invoice_carrying_remaining(company, customer)
     opening_consumed = carrying.pop("_opening_consumed", Decimal("0"))
     remaining = sum((rem for _owed, rem, _orig in carrying.values()), Decimal("0"))
-    return ((customer.opening_balance or Decimal("0")) - opening_consumed + remaining - unlinked_returns).quantize(CENT)
+    return ((customer.opening_balance or Decimal("0")) - opening_consumed + remaining - unlinked_returns).quantize(
+        CENT, rounding=ROUND_HALF_UP
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -445,15 +455,17 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None):
         # التخصيص: الأقدم أولًا، بما لا يتجاوز المتبقي على كل فاتورة.
         allocated = {}
         for inv in posted:
-            owed = (inv.total - (inv.wht_amount or Decimal("0")) - returns.get(inv.pk, Decimal("0"))).quantize(CENT)
+            owed = (inv.total - (inv.wht_amount or Decimal("0")) - returns.get(inv.pk, Decimal("0"))).quantize(
+                CENT, rounding=ROUND_HALF_UP
+            )
             paid_direct = direct.get(inv.pk, Decimal("0"))
             paid_stored = stored.get(inv.pk, Decimal("0"))
-            remaining = (owed - paid_direct - paid_stored).quantize(CENT)
+            remaining = (owed - paid_direct - paid_stored).quantize(CENT, rounding=ROUND_HALF_UP)
             take = Decimal("0")
             if remaining > 0 and pool > 0:
                 take = min(remaining, pool)
                 pool -= take
-            paid = (paid_direct + paid_stored + take).quantize(CENT)
+            paid = (paid_direct + paid_stored + take).quantize(CENT, rounding=ROUND_HALF_UP)
             if owed > 0 and paid > owed:
                 paid = owed
             allocated[inv.pk] = (owed, paid if owed > 0 else Decimal("0"))
@@ -478,7 +490,7 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None):
                 }
             else:
                 owed, paid = allocated.get(inv.pk, (inv.total, Decimal("0")))
-                remaining = (owed - paid).quantize(CENT)
+                remaining = (owed - paid).quantize(CENT, rounding=ROUND_HALF_UP)
                 if owed <= 0:
                     status = PAYMENT_STATUS_RETURNED
                 elif paid <= 0:
@@ -489,8 +501,8 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None):
                     status = PAYMENT_STATUS_PARTIAL
                 result[inv.pk] = {
                     "payment_status": status,
-                    "paid_amount": paid.quantize(CENT),
-                    "remaining_amount": max(remaining, Decimal("0")).quantize(CENT),
+                    "paid_amount": paid.quantize(CENT, rounding=ROUND_HALF_UP),
+                    "remaining_amount": max(remaining, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP),
                 }
     return result
 
@@ -780,11 +792,11 @@ def post_sales_invoice(
                     continue
                 take = min(qty_to_consume, remaining_delivered)
                 avg = (
-                    (ol.delivered_cost / ol.delivered_quantity).quantize(Decimal("0.0001"))
+                    (ol.delivered_cost / ol.delivered_quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
                     if ol.delivered_quantity > 0
                     else Decimal("0")
                 )
-                line_delivered_cogs += (take * avg).quantize(CENT)
+                line_delivered_cogs += (take * avg).quantize(CENT, rounding=ROUND_HALF_UP)
                 line_delivered_qty += take
                 ol.delivered_invoiced_quantity += take
                 ol.save(update_fields=["delivered_invoiced_quantity"])
@@ -829,8 +841,12 @@ def post_sales_invoice(
                 )
             elif tracking == Product.TrackingMode.SERIAL:
                 sell_serials(serial_rows)
-        line_cogs = (line_delivered_cogs + line_consumed_cogs).quantize(CENT)
-        line.unit_cost = (line_cogs / line.quantity).quantize(Decimal("0.0001")) if line.quantity else Decimal("0")
+        line_cogs = (line_delivered_cogs + line_consumed_cogs).quantize(CENT, rounding=ROUND_HALF_UP)
+        line.unit_cost = (
+            (line_cogs / line.quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+            if line.quantity
+            else Decimal("0")
+        )
         line.cogs_amount = line_cogs
         line.delivered_quantity = line_delivered_qty
         line.delivered_cogs = line_delivered_cogs
@@ -1076,7 +1092,11 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInv
         if restore_qty <= 0:
             continue
         consumed_cogs = line.cogs_amount - (line.delivered_cogs or Decimal("0"))
-        unit_cost = (consumed_cogs / restore_qty).quantize(Decimal("0.0001")) if restore_qty else Decimal("0")
+        unit_cost = (
+            (consumed_cogs / restore_qty).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+            if restore_qty
+            else Decimal("0")
+        )
         if not unit_cost:
             unit_cost = line.unit_cost or current_unit_cost(invoice.company, invoice.branch, line.product)
         # تُعاد الكمية إلى نفس المخزن الذي صُرفت منه عند البيع.
@@ -1193,10 +1213,7 @@ def pos_sale(
     warehouse/location (اختياريان): مخزن/موقع الصرف — المفقود يُحلّ
     إلى المخزن الافتراضي للفرع.
     """
-    locked = Company.objects.select_for_update().get(pk=company.pk)
-    locked.invoice_counter += 1
-    number = f"INV-{locked.invoice_counter:05d}"
-    locked.save(update_fields=["invoice_counter"])
+    number = next_number(company, "invoice_counter", "INV")
 
     invoice = SalesInvoice.objects.create(
         company=company,
@@ -1428,7 +1445,7 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                 line.layer_breakdown = taken
                 exact_cogs = sum(
                     (Decimal(str(c["quantity"])) * Decimal(str(c["unit_cost"])) for c in taken), Decimal("0")
-                ).quantize(CENT)
+                ).quantize(CENT, rounding=ROUND_HALF_UP)
                 restore_stock_layers(
                     company=sales_return.company,
                     branch=sales_return.branch,
@@ -1470,9 +1487,13 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
             )
         if exact_cogs is not None:
             line.cogs_amount = exact_cogs
-            line.unit_cost = (exact_cogs / line.quantity).quantize(Decimal("0.0001")) if line.quantity else Decimal("0")
+            line.unit_cost = (
+                (exact_cogs / line.quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+                if line.quantity
+                else Decimal("0")
+            )
         else:
-            line.cogs_amount = (line.quantity * line.unit_cost).quantize(CENT)
+            line.cogs_amount = (line.quantity * line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
         line.save(update_fields=["unit_cost", "cogs_amount", "layer_breakdown"])
         cogs_total += line.cogs_amount
 
@@ -1482,7 +1503,9 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
     # على 1140، والمردود للعميل/الخزينة هو الصافي بعد الخصم فقط.
     wht_return = Decimal("0")
     if sales_return.sales_invoice_id and (sales_return.sales_invoice.wht_rate or Decimal("0")) > 0:
-        wht_return = (net_sales * sales_return.sales_invoice.wht_rate / Decimal("100")).quantize(CENT)
+        wht_return = (net_sales * sales_return.sales_invoice.wht_rate / Decimal("100")).quantize(
+            CENT, rounding=ROUND_HALF_UP
+        )
     refund_total = sales_return.total - wht_return
     journal_lines = [
         {"account": get_account(company, "4000"), "debit": net_sales, "credit": Decimal("0")},
@@ -1618,7 +1641,7 @@ def reverse_sales_return(sales_return: SalesReturn, *, created_by=None) -> Sales
         _wht = Decimal("0")
         if sales_return.sales_invoice_id and (sales_return.sales_invoice.wht_rate or Decimal("0")) > 0:
             _net = sales_return.subtotal - sales_return.discount_total
-            _wht = (_net * sales_return.sales_invoice.wht_rate / Decimal("100")).quantize(CENT)
+            _wht = (_net * sales_return.sales_invoice.wht_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
         locked.current_balance += sales_return.total - _wht
         locked.save(update_fields=["current_balance"])
     reverse_journal(sales_return.journal_entry, created_by=created_by)
@@ -1740,7 +1763,7 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None) -> SalesInvo
             quantity=qty,
             unit_price=line.unit_price,
             tax_rate=line.tax_rate,
-            discount_amount=(line.discount_amount * qty / line.quantity).quantize(CENT)
+            discount_amount=(line.discount_amount * qty / line.quantity).quantize(CENT, rounding=ROUND_HALF_UP)
             if line.quantity
             else Decimal("0"),
         )
@@ -1777,7 +1800,7 @@ def invoice_remaining_for_allocation(company, invoice) -> Decimal:
 
     if invoice.status != SalesInvoice.Status.POSTED:
         raise ValueError(f"الفاتورة {invoice.number} ليست مرحّلة — لا تُسدَّد.")
-    owed = (invoice.total - (invoice.wht_amount or Decimal("0"))).quantize(CENT)
+    owed = (invoice.total - (invoice.wht_amount or Decimal("0"))).quantize(CENT, rounding=ROUND_HALF_UP)
     returns = SalesReturn.objects.filter(
         company=company,
         customer=invoice.customer,
@@ -1791,7 +1814,7 @@ def invoice_remaining_for_allocation(company, invoice) -> Decimal:
     stored = ReceiptAllocation.objects.filter(invoice=invoice).filter(
         effective_linked_journal_q("receipt__treasury_transaction__journal_entry")
     ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
-    return (owed - returns - direct - stored).quantize(CENT)
+    return (owed - returns - direct - stored).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def _validate_allocations(company, customer, allocations, amount, receipt_date=None):
@@ -2075,7 +2098,11 @@ def post_stock_transfer(
                 company=transfer.company,
                 product=line.product,
             )
-        line.unit_cost = (total / line.quantity).quantize(Decimal("0.0001")) if line.quantity else Decimal("0")
+        line.unit_cost = (
+            (total / line.quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+            if line.quantity
+            else Decimal("0")
+        )
         # خطوة واحدة: المشحون هو المستلم فورًا.
         line.shipped_quantity = line.quantity
         line.received_quantity = line.quantity
@@ -2249,12 +2276,12 @@ def post_stock_adjustment(
                 warehouse=resolved_wh,
                 location=location,
             )
-            gain_value += (diff * unit_cost).quantize(CENT)
+            gain_value += (diff * unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
         elif warehouse is None and location is None and locked_batch is None:
             # عجز على مستوى الفرع: توزيع على مخازن الفرع لا الافتراضي وحده.
             # بند التشغيلة المحددة لا يدخل هنا: عجزه بتكلفة تشغيلته.
             cogs = _consume_branch_shortage(adjustment=adjustment, line=line, quantity=-diff, created_by=created_by)
-            line.unit_cost = (cogs / (-diff)).quantize(Decimal("0.0001"))
+            line.unit_cost = (cogs / (-diff)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
             line.save(update_fields=["unit_cost"])
             loss_value += cogs
         else:
@@ -2288,7 +2315,7 @@ def post_stock_adjustment(
                     warehouse=resolved_wh,
                     location=location,
                 )
-            line.unit_cost = (cogs / (-diff)).quantize(Decimal("0.0001"))
+            line.unit_cost = (cogs / (-diff)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
             line.save(update_fields=["unit_cost"])
             loss_value += cogs
         # ضبط رصيد التشغيلة بالفرق نفسه (إن حُددت تشغيلة للبند) —
@@ -2374,16 +2401,16 @@ def z_report(*, company, branch, report_date):
         "date": str(report_date),
         "branch": branch.id,
         "sales_count": sales_count,
-        "sales_total": sales_total.quantize(CENT),
-        "discount_total": discount_total.quantize(CENT),
-        "tax_total": tax_total.quantize(CENT),
-        "cash_total": cash_total.quantize(CENT),
-        "bank_total": bank_total.quantize(CENT),
+        "sales_total": sales_total.quantize(CENT, rounding=ROUND_HALF_UP),
+        "discount_total": discount_total.quantize(CENT, rounding=ROUND_HALF_UP),
+        "tax_total": tax_total.quantize(CENT, rounding=ROUND_HALF_UP),
+        "cash_total": cash_total.quantize(CENT, rounding=ROUND_HALF_UP),
+        "bank_total": bank_total.quantize(CENT, rounding=ROUND_HALF_UP),
         "returns_count": returns_count,
-        "returns_total": returns_total.quantize(CENT),
-        "cash_returns": cash_returns.quantize(CENT),
-        "net_cash": (cash_total - cash_returns).quantize(CENT),
-        "net_total": (sales_total - returns_total).quantize(CENT),
+        "returns_total": returns_total.quantize(CENT, rounding=ROUND_HALF_UP),
+        "cash_returns": cash_returns.quantize(CENT, rounding=ROUND_HALF_UP),
+        "net_cash": (cash_total - cash_returns).quantize(CENT, rounding=ROUND_HALF_UP),
+        "net_total": (sales_total - returns_total).quantize(CENT, rounding=ROUND_HALF_UP),
     }
 
 
@@ -2421,9 +2448,9 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None) -> P
         Decimal("0"),
     )
     expected = session.opening_balance + cash_sales - cash_returns
-    session.expected_cash = expected.quantize(CENT)
-    session.counted_cash = counted_cash.quantize(CENT)
-    session.cash_difference = (counted_cash - expected).quantize(CENT)
+    session.expected_cash = expected.quantize(CENT, rounding=ROUND_HALF_UP)
+    session.counted_cash = counted_cash.quantize(CENT, rounding=ROUND_HALF_UP)
+    session.cash_difference = (counted_cash - expected).quantize(CENT, rounding=ROUND_HALF_UP)
     session.status = PosSession.Status.CLOSED
     session.closed_at = now
     session.closed_by = closed_by
@@ -2509,7 +2536,11 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
             location=location,
         )
         line.layer_breakdown = breakdown
-        line.unit_cost = (cogs / line.quantity).quantize(Decimal("0.0001")) if line.quantity else Decimal("0")
+        line.unit_cost = (
+            (cogs / line.quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+            if line.quantity
+            else Decimal("0")
+        )
         line.save(update_fields=["unit_cost", "layer_breakdown"])
         if tracking == Product.TrackingMode.BATCH:
             consume_batch(line.batch, line.quantity, product=line.product, branch=note.branch, company=note.company)
@@ -2768,7 +2799,7 @@ def count_session_variances(session: StockCountSession) -> list:
                 "counted_quantity": str(line.counted_quantity),
                 "difference": str(diff),
                 "unit_cost": str(unit_cost),
-                "difference_value": str((diff * unit_cost).quantize(CENT)),
+                "difference_value": str((diff * unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)),
             }
         )
     return rows
@@ -3068,7 +3099,7 @@ def ship_stock_transfer(transfer: StockTransfer, *, created_by=None, shipped_dat
             for row in rows:
                 row.status = ProductSerial.Status.IN_TRANSIT
                 row.save(update_fields=["status"])
-        line.unit_cost = (total / line.quantity).quantize(Decimal("0.0001"))
+        line.unit_cost = (total / line.quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
         line.shipped_quantity = line.quantity
         line.received_quantity = Decimal("0")
         line.received_serial_numbers = []
@@ -3461,13 +3492,7 @@ def create_customer_advance(
     if customer.company_id != company.pk:
         raise ValueError("العميل لا يتبع هذه الشركة — لا يمكن تسجيل دفعة مقدمة له عليها.")
     advance_date = advance_date or datetime.date.today()
-    # ترقيم تحت قفل صف الشركة حتى لا يتكرر الرقم عند التزامن.
-    Company.objects.select_for_update().get(pk=company.pk)
-    seq = CustomerAdvance.objects.filter(company=company).count() + 1
-    number = f"ADV-{seq:05d}"
-    while CustomerAdvance.objects.filter(company=company, number=number).exists():
-        seq += 1
-        number = f"ADV-{seq:05d}"
+    number = next_number(company, "customer_advance_counter", "ADV")
     txn = post_treasury_transaction(
         company=company,
         treasury_account=treasury_account,

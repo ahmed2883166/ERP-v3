@@ -4,8 +4,8 @@ from decimal import Decimal
 from django.db import transaction
 from rest_framework import serializers
 
-from core.models import Company
 from core.permissions import default_branch_for_create
+from core.services import next_number
 
 from .models import (
     Category,
@@ -448,10 +448,7 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
             validated_data["exchange_rate"] = Decimal("1")
         with transaction.atomic():
             company = validated_data["company"]
-            locked = Company.objects.select_for_update().get(pk=company.pk)
-            locked.invoice_counter += 1
-            number = f"INV-{locked.invoice_counter:05d}"
-            locked.save(update_fields=["invoice_counter"])
+            number = next_number(company, "invoice_counter", "INV")
             invoice = SalesInvoice.objects.create(number=number, **validated_data)
             if discount_input is not None:
                 invoice.discount_total_fc = Decimal(str(discount_input))

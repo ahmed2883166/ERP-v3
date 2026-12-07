@@ -21,11 +21,13 @@ from .services import (
     post_treasury_transfer,
     reverse_treasury_transfer,
     treasury_reconciliation,
+    weekly_negative_treasury_report,
     validate_treasury_account_links,
 )
 
 
 class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     queryset = TreasuryAccount.objects.select_related("account", "company")
     serializer_class = TreasuryAccountSerializer
     filter_backends = [SearchFilter]
@@ -90,7 +92,16 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
         "list": ("treasury", "view"),
         "retrieve": ("treasury", "view"),
         "create": ("treasury", "post"),
+        "negative_weekly": ("treasury", "view"),
     }
+
+    @action(detail=False, methods=["get"], url_path="negative-weekly")
+    def negative_weekly(self, request):
+        """تقرير أسبوعي بالحركات السالبة المؤكدة ومن أكّدها."""
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(weekly_negative_treasury_report(company))
 
     def get_queryset(self):
         qs = self.apply_branch_filter(super().get_queryset())
@@ -104,9 +115,18 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
         data = request.data
         try:
             account = TreasuryAccount.objects.get(pk=data.get("treasury_account"), company=company)
-        except TreasuryAccount.DoesNotExist:
+        except (TreasuryAccount.DoesNotExist, ValueError, TypeError):
             return Response(
                 {"detail": "حساب الخزينة غير موجود."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        # نطاق الفرع: مستخدم محدود بفرع (نشط/افتراضي) لا يرحّل قبضًا
+        # أو صرفًا على حساب فرع آخر ولو عرف رقمه. الحساب بلا فرع
+        # (قديم) يبقى متاحًا كظهوره في قوائم كل الفروع.
+        active_branch = self.get_active_branch()
+        if active_branch is not None and account.branch_id is not None and account.branch_id != active_branch.pk:
+            return Response(
+                {"detail": "حساب الخزينة تابع لفرع آخر خارج نطاقك."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         counterpart = None
@@ -138,7 +158,7 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
             action="post",
             resource_type="treasury_transaction",
             object_id=txn.pk,
-            label=f"{account.name_ar} — {txn.get_kind_display()}",
+            label=f"{account.name} — {txn.get_kind_display()}",
             details={"amount": str(txn.amount)},
         )
         return Response(TreasuryTransactionSerializer(txn).data, status=status.HTTP_201_CREATED)

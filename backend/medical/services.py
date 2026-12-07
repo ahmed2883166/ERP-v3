@@ -15,13 +15,14 @@
     تصنيف (مدين 1100 / دائن 1120) — لا شطب صامت أبدًا.
 """
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
 from django.db.models import Sum
 from django.utils import timezone
 
 from accounting.services import get_or_create_account, post_journal, reverse_journal
+from core.services import next_number
 from retail.costing import consume_stock
 from retail.models import Stock
 from treasury.models import TreasuryTransaction
@@ -46,14 +47,8 @@ APPOINTMENT_ACTIVE = (
 
 
 def _next_number(company, counter_field: str, prefix: str) -> str:
-    """رقم متسلسل جديد من عدّاد الشركة (داخل معاملة ذرية)."""
-    from core.models import Company
-
-    locked = Company.objects.select_for_update().get(pk=company.pk)
-    value = getattr(locked, counter_field) + 1
-    setattr(locked, counter_field, value)
-    locked.save(update_fields=[counter_field])
-    return f"{prefix}-{value:05d}"
+    """ترقيم عبر عدّاد Sequence المركزي (قفل صف النوع وحده)."""
+    return next_number(company, counter_field, prefix)
 
 
 def _accounts(company):
@@ -68,7 +63,7 @@ def _accounts(company):
 
 
 def _money(value) -> Decimal:
-    return Decimal(str(value)).quantize(CENT)
+    return Decimal(str(value)).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 # ---------------------------------------------------------------------------

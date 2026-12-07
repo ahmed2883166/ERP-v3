@@ -32,6 +32,7 @@ MANAGE = ("tax", "manage")
 
 
 class TaxCodeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     queryset = TaxCode.objects.all()
     serializer_class = TaxCodeSerializer
     permission_map = {
@@ -71,6 +72,7 @@ class TaxCodeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 
 class WithholdingTaxRateViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     queryset = WithholdingTaxRate.objects.all()
     serializer_class = WithholdingTaxRateSerializer
     permission_map = {

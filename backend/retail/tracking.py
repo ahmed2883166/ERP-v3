@@ -11,7 +11,7 @@
 """
 
 import datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 
 from .models import ProductBatch, ProductSerial
@@ -109,7 +109,7 @@ def adjust_batch_unit_cost(*, company, branch, product, batch_number, unit_delta
     )
     if batch is None or batch.quantity <= 0 or batch.unit_cost <= 0:
         return False
-    batch.unit_cost = (batch.unit_cost + unit_delta).quantize(Decimal("0.0001"))
+    batch.unit_cost = (batch.unit_cost + unit_delta).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
     batch.save(update_fields=["unit_cost"])
     return True
 

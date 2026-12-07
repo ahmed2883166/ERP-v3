@@ -16,6 +16,7 @@ class Permission(models.Model):
         REVERSE = "reverse", "عكس"
         APPROVE = "approve", "اعتماد"
         MANAGE = "manage", "إدارة"
+        BRANCH_ALL = "branch_all", "كل الفروع (branch:all)"
 
     module = models.ForeignKey(
         "modules.Module",

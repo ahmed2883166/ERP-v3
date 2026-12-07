@@ -29,35 +29,35 @@ class AccrualSearchTests(AccrualsTestBase):
     def test_search_by_description_finds(self):
         resp = self._list("&search=إيجار")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual([a["id"] for a in resp.data], [self.a1["id"]])
+        self.assertEqual([a["id"] for a in resp.data["results"]], [self.a1["id"]])
 
     def test_search_by_expense_account_name_finds(self):
         resp = self._list("&search=مصروفات")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(len(resp.data), 2)
+        self.assertEqual(len(resp.data["results"]), 2)
 
     def test_search_miss_returns_empty(self):
         resp = self._list("&search=غيرموجود")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.data, [])
+        self.assertEqual(resp.data["results"], [])
 
     def test_status_filter(self):
         resp = self._list("&status=PARTIALLY_PAID")
-        self.assertEqual([a["id"] for a in resp.data], [self.a1["id"]])
+        self.assertEqual([a["id"] for a in resp.data["results"]], [self.a1["id"]])
         resp = self._list("&status=OPEN")
-        self.assertEqual([a["id"] for a in resp.data], [self.a2["id"]])
+        self.assertEqual([a["id"] for a in resp.data["results"]], [self.a2["id"]])
 
     def test_date_range_on_record_date(self):
         resp = self._list("&date_from=2027-02-01")
-        self.assertEqual([a["id"] for a in resp.data], [self.a2["id"]])
+        self.assertEqual([a["id"] for a in resp.data["results"]], [self.a2["id"]])
         resp = self._list("&date_from=2027-01-01&date_to=2027-01-31")
-        self.assertEqual([a["id"] for a in resp.data], [self.a1["id"]])
+        self.assertEqual([a["id"] for a in resp.data["results"]], [self.a1["id"]])
 
     def test_combined_search_and_status(self):
         resp = self._list("&search=صيانة&status=OPEN")
-        self.assertEqual([a["id"] for a in resp.data], [self.a2["id"]])
+        self.assertEqual([a["id"] for a in resp.data["results"]], [self.a2["id"]])
         resp = self._list("&search=إيجار&status=OPEN")
-        self.assertEqual(resp.data, [])
+        self.assertEqual(resp.data["results"], [])
 
 
 class PrepaymentSearchTests(AccrualsTestBase):
@@ -81,27 +81,27 @@ class PrepaymentSearchTests(AccrualsTestBase):
     def test_search_by_description_finds(self):
         resp = self._list("&search=تأمين")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual([p["id"] for p in resp.data], [self.p2["id"]])
+        self.assertEqual([p["id"] for p in resp.data["results"]], [self.p2["id"]])
 
     def test_search_miss_returns_empty(self):
         resp = self._list("&search=غيرموجود")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.data, [])
+        self.assertEqual(resp.data["results"], [])
 
     def test_status_filter(self):
         resp = self._list("&status=ACTIVE")
-        self.assertEqual([p["id"] for p in resp.data], [self.p1["id"]])
+        self.assertEqual([p["id"] for p in resp.data["results"]], [self.p1["id"]])
         resp = self._list("&status=REVERSED")
-        self.assertEqual([p["id"] for p in resp.data], [self.p2["id"]])
+        self.assertEqual([p["id"] for p in resp.data["results"]], [self.p2["id"]])
 
     def test_date_range_on_record_date(self):
         resp = self._list("&date_from=2027-03-01")
-        self.assertEqual([p["id"] for p in resp.data], [self.p2["id"]])
+        self.assertEqual([p["id"] for p in resp.data["results"]], [self.p2["id"]])
         resp = self._list("&date_from=2027-01-01&date_to=2027-01-31")
-        self.assertEqual([p["id"] for p in resp.data], [self.p1["id"]])
+        self.assertEqual([p["id"] for p in resp.data["results"]], [self.p1["id"]])
 
     def test_combined_search_and_date(self):
         resp = self._list("&search=إيجار&date_from=2027-01-01&date_to=2027-01-31")
-        self.assertEqual([p["id"] for p in resp.data], [self.p1["id"]])
+        self.assertEqual([p["id"] for p in resp.data["results"]], [self.p1["id"]])
         resp = self._list("&search=إيجار&date_from=2027-02-01")
-        self.assertEqual(resp.data, [])
+        self.assertEqual(resp.data["results"], [])

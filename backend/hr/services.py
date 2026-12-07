@@ -1693,8 +1693,8 @@ def leave_balance(employee, year=None, as_of_date=None):
         # تطبيع لرقمين عشريين دائمًا: قيمة الاستحقاق تأتي int (21) عند
         # إنشاء السياسة في الذاكرة أول مرة، وDecimal (21.00) بعد قراءتها
         # من قاعدة البيانات — والواجهة يجب أن تعيد الشكل نفسه دائمًا.
-        entitlement = Decimal(str(entitlement)).quantize(Decimal("0.01"))
-        used_days = Decimal(str(used_days)).quantize(Decimal("0.01"))
+        entitlement = Decimal(str(entitlement)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        used_days = Decimal(str(used_days)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         result[kind] = {
             "entitlement": str(entitlement),
             "used": str(used_days),
@@ -1725,7 +1725,7 @@ def accumulated_annual_leave(employee, end_date=None) -> Decimal:
     years = Decimal(max(0, full_years)) + Decimal(max(0, (end_date - anniversary).days)) / Decimal("365.25")
     entitled = Decimal(str(policy.annual_days)) * years
     used = _approved_leave_days(employee, "annual", hire, end_date)
-    return max(Decimal("0"), entitled - used).quantize(Decimal("0.01"))
+    return max(Decimal("0"), entitled - used).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def _service_years(start, end_date) -> Decimal:
@@ -1812,7 +1812,7 @@ def end_of_service_amount(employee, end_date=None, salary=None, reason=None) -> 
             months = _half_then_full_months(post60_years)
             rule = "مصر قانون 14/2025 م172: نصف شهر لأول 5 سنوات بعد الستين ثم شهر كامل"
     salary = Decimal(str(salary if salary is not None else (employee.basic_salary or "0")))
-    amount = (salary * months).quantize(Decimal("0.01"))
+    amount = (salary * months).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     return {
         "employee": employee.pk,
         "hire_date": str(hire),
@@ -1820,8 +1820,8 @@ def end_of_service_amount(employee, end_date=None, salary=None, reason=None) -> 
         "country": country,
         "reason": reason or "",
         "rule": rule,
-        "years_of_service": str(years.quantize(Decimal("0.01"))),
-        "months_due": str(months.quantize(Decimal("0.01"))),
+        "years_of_service": str(years.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+        "months_due": str(months.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
         "basic_salary": str(salary),
         "amount": str(amount),
     }

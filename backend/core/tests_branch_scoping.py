@@ -70,7 +70,7 @@ class BranchScopingTests(TestCase):
         self._invoice(self.branch2)
         resp = self.client.get("/api/retail/invoices/", format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
-        branches = {row["branch"] for row in resp.data}
+        branches = {row["branch"] for row in resp.data["results"]}
         self.assertEqual(branches, {self.branch.pk})
 
     def test_header_switches_branch(self):
@@ -78,7 +78,7 @@ class BranchScopingTests(TestCase):
         self._invoice(self.branch2)
         resp = self.client.get("/api/retail/invoices/", HTTP_X_BRANCH=str(self.branch2.pk), format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
-        branches = {row["branch"] for row in resp.data}
+        branches = {row["branch"] for row in resp.data["results"]}
         self.assertEqual(branches, {self.branch2.pk})
 
     def test_header_all_shows_every_branch(self):
@@ -86,13 +86,13 @@ class BranchScopingTests(TestCase):
         self._invoice(self.branch2)
         resp = self.client.get("/api/retail/invoices/", HTTP_X_BRANCH="all", format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
-        branches = {row["branch"] for row in resp.data}
+        branches = {row["branch"] for row in resp.data["results"]}
         self.assertEqual(branches, {self.branch.pk, self.branch2.pk})
 
     def test_stock_scoped_by_header(self):
         resp = self.client.get("/api/retail/stock/", HTTP_X_BRANCH=str(self.branch2.pk), format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual({row["branch"] for row in resp.data}, {self.branch2.pk})
+        self.assertEqual({row["branch"] for row in resp.data["results"]}, {self.branch2.pk})
 
     def test_treasury_account_defaults_to_active_branch(self):
         resp = self.client.post(
@@ -135,7 +135,7 @@ class BranchScopingTests(TestCase):
         self._invoice(self.branch)
         self._invoice(self.branch2)
         resp = self.client.get("/api/retail/invoices/", format="json")
-        branches = {row["branch"] for row in resp.data}
+        branches = {row["branch"] for row in resp.data["results"]}
         self.assertEqual(branches, {self.branch2.pk})
 
     def test_set_branch_rejects_other_company_branch(self):

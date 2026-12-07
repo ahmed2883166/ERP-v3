@@ -366,5 +366,5 @@ class PettyCashSearchTests(PettyCashTestBase):
         self._create_fund(code="PC-02", custodian=self.emp2)
         resp = self.client.get("/api/petty_cash/funds/?company=%s&search=PC-02" % self.company.pk)
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(len(resp.data), 1)
-        self.assertEqual(resp.data[0]["code"], "PC-02")
+        self.assertEqual(len(resp.data["results"]), 1)
+        self.assertEqual(resp.data["results"][0]["code"], "PC-02")

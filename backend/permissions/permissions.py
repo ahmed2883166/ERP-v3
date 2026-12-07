@@ -12,7 +12,9 @@
 أو في APIView عادي:
     required_permission = ("core", "manage")
 
-الـ View الذي لا يعرّف خريطة يُسمح به (قراءات عامة مثل /me و /modules/available).
+الرفض هو الافتراضي: View بلا خريطة أو إجراء غير مربوط يُرفض،
+عدا قائمة سماح صريحة ضيقة (/me و /modules/available) أو
+module_permission_exempt = True على الـ View نفسه.
 """
 
 from rest_framework.permissions import BasePermission
@@ -28,6 +30,10 @@ _METHOD_FALLBACK = {
 }
 
 
+# قائمة سماح صريحة — مسارات ذاتية/عامة لأي مستخدم مسجّل فقط.
+_ALLOWLIST_PATH_SUFFIXES = ("/auth/me/", "/modules/available/")
+
+
 class ModulePermission(BasePermission):
     """يتحقق أن المستخدم يملك (الموديول:الإجراء) المطلوب لهذا الإجراء."""
 
@@ -39,22 +45,32 @@ class ModulePermission(BasePermission):
             return False
         if user.is_superuser:
             return True
+        if getattr(view, "module_permission_exempt", False):
+            return True
+        if request.path.endswith(_ALLOWLIST_PATH_SUFFIXES):
+            return True
 
         required = getattr(view, "required_permission", None)
         if required is not None:
             module_code, action = required
             return user_has_permission(user, self._company(request), module_code, action)
 
+        # طريقة غير منفذة أصلًا في الـ ViewSet (مثل PUT على ReadOnly)
+        # يرد عليها DRF بـ 405 — لا نحوّلها لرفض صلاحية 403.
+        actions = getattr(view, "action_map", None) or getattr(view, "actions", None)
+        if actions is not None and request.method.lower() not in actions:
+            return True
+
         perm_map = getattr(view, "permission_map", None)
         if not perm_map:
-            return True
+            return False
 
         action_key = getattr(view, "action", None)
         if action_key is None:
             action_key = _METHOD_FALLBACK.get(request.method, "view")
         required = perm_map.get(action_key)
         if required is None:
-            return True
+            return False
         module_code, action = required
         return user_has_permission(user, self._company(request), module_code, action)
 

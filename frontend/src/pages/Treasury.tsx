@@ -81,6 +81,20 @@ export default function TreasuryPage() {
     () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
     [companyId],
   );
+  const negativeWeekly = useLoad<{
+    count: number;
+    rows: {
+      confirmed_at: string;
+      confirmed_by: string | null;
+      journal_label: string;
+      account_name: string;
+      current_balance: string;
+      resulting_balance: string;
+    }[];
+  }>(
+    () => apiGet(`/treasury/transactions/negative-weekly/?company=${companyId}`),
+    [companyId],
+  );
   const currencies = useLoad<{
     base_currency: { id: number; code: string; name_ar: string };
     currencies: { id: number; code: string; name_ar: string }[];
@@ -452,6 +466,42 @@ export default function TreasuryPage() {
                     <td>{t.kind === "RECEIPT" ? "قبض" : t.kind === "PAYMENT" ? "صرف" : t.kind}</td>
                     <td>{fmtMoney(t.amount)}</td>
                     <td>{t.description ?? "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+      <Card title="الحركات السالبة المؤكدة — آخر أسبوع">
+        {negativeWeekly.loading ? (
+          <Loading />
+        ) : negativeWeekly.error ? (
+          <ErrorBox message={negativeWeekly.error} />
+        ) : (negativeWeekly.data?.rows ?? []).length === 0 ? (
+          <p className="muted">لا حركات سالبة مؤكدة في آخر أسبوع.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>وقت التأكيد</th>
+                  <th>أكّدها</th>
+                  <th>القيد</th>
+                  <th>الحساب</th>
+                  <th>الرصيد قبل</th>
+                  <th>الرصيد بعد</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(negativeWeekly.data?.rows ?? []).map((r, i) => (
+                  <tr key={i}>
+                    <td>{r.confirmed_at.slice(0, 16).replace("T", " ")}</td>
+                    <td>{r.confirmed_by ?? "—"}</td>
+                    <td>{r.journal_label}</td>
+                    <td>{r.account_name}</td>
+                    <td>{fmtMoney(r.current_balance)}</td>
+                    <td>{fmtMoney(r.resulting_balance)}</td>
                   </tr>
                 ))}
               </tbody>

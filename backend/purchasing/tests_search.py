@@ -145,7 +145,7 @@ class PurchasingSearchTests(TestCase):
     def _list(self, path):
         resp = self.client.get(path)
         self.assertEqual(resp.status_code, 200, resp.content)
-        return resp.data
+        return resp.data["results"] if isinstance(resp.data, dict) else resp.data
 
     def _numbers(self, rows):
         return {r["number"] for r in rows}

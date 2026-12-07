@@ -64,6 +64,7 @@ class Company(models.Model):
     purchase_invoice_counter = models.PositiveIntegerField("عدّاد فواتير الشراء", default=0)
     purchase_return_counter = models.PositiveIntegerField("عدّاد مرتجعات الموردين", default=0)
     supplier_payment_counter = models.PositiveIntegerField("عدّاد مدفوعات الموردين", default=0)
+    supplier_advance_counter = models.PositiveIntegerField("عدّاد الدفعات المقدمة للموردين", default=0)
     sales_return_counter = models.PositiveIntegerField("عدّاد مرتجعات المبيعات", default=0)
     quotation_counter = models.PositiveIntegerField("عدّاد عروض الأسعار", default=0)
     sales_order_counter = models.PositiveIntegerField("عدّاد أوامر البيع", default=0)
@@ -93,6 +94,29 @@ class Company(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class Sequence(models.Model):
+    """عدّاد ترقيم مستندات لكل (شركة، نوع مستند).
+
+    صف مستقل لكل نوع حتى يقفل الترقيم صف العدّاد وحده عند التزامن،
+    لا صف الشركة كله فيعطّل ترقيم الأنواع الأخرى وعمليات الشركة.
+    """
+
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, verbose_name="الشركة", related_name="sequences")
+    doc_type = models.CharField("نوع المستند", max_length=64)
+    value = models.PositiveIntegerField("القيمة", default=0)
+
+    class Meta:
+        verbose_name = "عدّاد ترقيم"
+        verbose_name_plural = "عدّادات الترقيم"
+        constraints = [
+            models.UniqueConstraint(fields=["company", "doc_type"], name="core_sequence_company_doc_type_uniq")
+        ]
+        ordering = ["company", "doc_type"]
+
+    def __str__(self):
+        return f"{self.company.name} — {self.doc_type}: {self.value}"
 
 
 class Branch(models.Model):
@@ -210,6 +234,9 @@ class Period(models.Model):
     start_date = models.DateField("تاريخ البداية")
     end_date = models.DateField("تاريخ النهاية")
     is_closed = models.BooleanField("مقفلة", default=False)
+    # A4: الفترة أُغلقت بقيد إقفال السنة نفسه (لا قبلها يدويًا) —
+    # إعادة فتح السنة تعيد فتح هذه فقط، فلا تُلغي إقفالًا شهريًا سابقًا.
+    closed_by_year_close = models.BooleanField("أُغلقت بإقفال السنة", default=False)
 
     class Meta:
         verbose_name = "فترة محاسبية"

@@ -1,6 +1,6 @@
 """مسلسلات المشتريات الداخلية."""
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from rest_framework import serializers
 
@@ -76,7 +76,7 @@ class PurchaseRequisitionSerializer(serializers.ModelSerializer):
     @staticmethod
     def _totals(lines):
         total = sum((Decimal(str(d["quantity"])) * Decimal(str(d["estimated_unit_cost"])) for d in lines), Decimal("0"))
-        return total.quantize(Decimal("0.01"))
+        return total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
     def create(self, validated_data):
         lines_data = validated_data.pop("lines")
@@ -179,7 +179,7 @@ class LandedCostDocumentSerializer(serializers.ModelSerializer):
         for d in cost_lines:
             LandedCostLine(document=doc, **d).save()
             total += Decimal(str(d["amount"]))
-        doc.total_amount = total.quantize(Decimal("0.01"))
+        doc.total_amount = total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         doc.save(update_fields=["total_amount"])
         return doc
 
@@ -195,7 +195,7 @@ class LandedCostDocumentSerializer(serializers.ModelSerializer):
             for d in cost_lines:
                 LandedCostLine(document=instance, **d).save()
                 total += Decimal(str(d["amount"]))
-            instance.total_amount = total.quantize(Decimal("0.01"))
+            instance.total_amount = total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         instance.save()
         return instance
 
@@ -238,7 +238,9 @@ class CustomerRefundSerializer(serializers.ModelSerializer):
         return None
 
     def get_receipt_remaining(self, obj):
-        remaining = (obj.receipt.amount - customer_refunded_total(obj.receipt)).quantize(Decimal("0.01"))
+        remaining = (obj.receipt.amount - customer_refunded_total(obj.receipt)).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
         return str(remaining)
 
     def create(self, validated_data):
@@ -290,7 +292,9 @@ class SupplierRefundSerializer(serializers.ModelSerializer):
         return None
 
     def get_return_remaining(self, obj):
-        remaining = (obj.purchase_return.total - supplier_refunded_total(obj.purchase_return)).quantize(Decimal("0.01"))
+        remaining = (obj.purchase_return.total - supplier_refunded_total(obj.purchase_return)).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
         return str(remaining)
 
     def create(self, validated_data):

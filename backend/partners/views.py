@@ -50,6 +50,7 @@ def _opening_balance_change_error(request, partner):
 
 
 class PaymentTermViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     queryset = PaymentTerm.objects.all()
     serializer_class = PaymentTermSerializer
     permission_map = {

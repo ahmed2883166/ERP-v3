@@ -25,6 +25,7 @@ EDIT = {
 
 
 class RoleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     queryset = Role.objects.prefetch_related("role_permissions__permission__module").all()
     permission_map = EDIT
 
@@ -35,6 +36,7 @@ class RoleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 
 class PermissionViewSet(viewsets.ReadOnlyModelViewSet):
+    pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     """قائمة الصلاحيات المتاحة (موديول:إجراء) — قراءة فقط."""
 
     queryset = Permission.objects.select_related("module").all()
@@ -53,6 +55,8 @@ class MyPermissionsView(APIView):
 
     الواجهة تستخدمها لإخفاء القوائم والأزرار التي لا يملكها المستخدم.
     """
+
+    required_permission = ("core", "view")
 
     def get(self, request):
         company = getattr(request.user, "company", None)

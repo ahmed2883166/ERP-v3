@@ -9,7 +9,7 @@
 العكس)، فالمحصلة صفر لقيد معكوس — لا يُستخدم أبدًا فلتر POSTED فقط.
 """
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
 from django.db.models import Sum
@@ -60,7 +60,7 @@ def _pl_balances(company, fiscal_year):
             balance = debit - credit
         if balance == 0:
             continue
-        balance = balance.quantize(CENT)
+        balance = balance.quantize(CENT, rounding=ROUND_HALF_UP)
         rows.append(
             {
                 "account_id": row["account__id"],
@@ -71,7 +71,7 @@ def _pl_balances(company, fiscal_year):
             }
         )
         net += balance if kind == ChartOfAccount.Kind.REVENUE else -balance
-    return rows, net.quantize(CENT)
+    return rows, net.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def _closing_sides(row):
@@ -349,8 +349,8 @@ def preview_close(company, fiscal_year):
                 "credit": credit,
             }
         )
-    total_debit = sum((l["debit"] for l in closing_lines), ZERO).quantize(CENT)
-    total_credit = sum((l["credit"] for l in closing_lines), ZERO).quantize(CENT)
+    total_debit = sum((l["debit"] for l in closing_lines), ZERO).quantize(CENT, rounding=ROUND_HALF_UP)
+    total_credit = sum((l["credit"] for l in closing_lines), ZERO).quantize(CENT, rounding=ROUND_HALF_UP)
     return {
         "fiscal_year": fiscal_year.pk,
         "fiscal_year_name": fiscal_year.name,
@@ -422,7 +422,13 @@ def close_fiscal_year(company, fiscal_year, *, user=None):
     fiscal_year.closing_entry = entry
     fiscal_year.is_closed = True
     fiscal_year.save(update_fields=["closing_entry", "is_closed"])
-    fiscal_year.periods.update(is_closed=True)
+    # A4: تذكُّر حالة كل فترة قبل إقفال السنة — المفتوحة تُغلق الآن
+    # وتُعلَّم، والمغلقة قبلها تبقى بلا علامة فلا تفتحها إعادة الفتح.
+    periods = list(fiscal_year.periods.all())
+    fiscal_year.periods.filter(pk__in=[p.pk for p in periods if not p.is_closed]).update(
+        is_closed=True, closed_by_year_close=True
+    )
+    fiscal_year.periods.filter(pk__in=[p.pk for p in periods if p.is_closed]).update(closed_by_year_close=False)
     log_action(
         user=user,
         company=company,
@@ -440,31 +446,67 @@ def close_fiscal_year(company, fiscal_year, *, user=None):
 
 
 @transaction.atomic
-def reopen_fiscal_year(company, fiscal_year, *, user=None):
-    """إعادة فتح سنة مقفلة: عكس قيد الإقفال + فتح السنة وفتراتها.
+def reopen_fiscal_year(company, fiscal_year, *, user=None, period=None):
+    """إعادة فتح سنة مقفلة: عكس قيد الإقفال + استعادة فتراتها.
 
-    يُعكس قيد الإقفال بتاريخ نهاية السنة نفسها (لا بتاريخ اليوم) حتى
-    تلغي أرصدة الإيرادات والمصروفات داخل السنة نفسها فتعود ظاهرة فيها.
-    تُفتح السنة وفتراتها أولًا داخل المعاملة نفسها حتى يقبل حارس الفترة
-    المفتوحة ترحيل قيد العكس بتاريخ نهاية السنة؛ فإن فشل العكس تتراجع
-    المعاملة كلها وتبقى السنة مقفلة.
-    سنة أُغلقت بلا نشاط (بلا قيد إقفال) تُفتح بلا عكس — بقلب العلم فقط.
+    A1: تُرفض إعادة الفتح إن كانت سنة لاحقة مقفلة — تُفتح السنوات
+    بالترتيب العكسي (الأحدث أولًا) وإلا اختلطت أرصدة الإقفال.
+    A4: تُفتح فقط الفترات التي أغلقها إقفال السنة نفسه؛ الفترة
+    المغلقة قبلها يدويًا تبقى مغلقة. وإن حُدِّدت فترة مطلوبة
+    (period) تُفتح هي وحدها. سنة قديمة بلا علامات: تُفتح فترة
+    نهاية السنة المطلوبة لعكس قيد الإقفال فقط، لا كل الفترات.
+    يُعكس قيد الإقفال بتاريخ نهاية السنة نفسها حتى تلغي أرصدة
+    الإيرادات والمصروفات داخل السنة نفسها.
     """
     # نفس قفل الإقفال: إعادة فتح متزامنة تتسلسل والثانية تُرفض.
     type(fiscal_year).objects.select_for_update().get(pk=fiscal_year.pk)
-    list(fiscal_year.periods.select_for_update().order_by("pk"))
+    periods = list(fiscal_year.periods.select_for_update().order_by("pk"))
     fiscal_year.refresh_from_db()
     if fiscal_year.company_id != company.pk:
         raise ValueError("السنة المالية لا تنتمي إلى هذه الشركة.")
     if not fiscal_year.is_closed:
         raise ValueError("السنة المالية ليست مقفلة.")
+    # A1: قفل السنوات اللاحقة وفحصها — تحذير صريح بسلسلة الفتح.
+    later_closed = list(
+        type(fiscal_year)
+        .objects.select_for_update()
+        .filter(company=company, start_date__gt=fiscal_year.end_date, is_closed=True)
+        .order_by("start_date")
+    )
+    if later_closed:
+        names = "، ".join(y.name for y in later_closed)
+        raise ValueError(
+            f"تحذير: لا يمكن إعادة فتح {fiscal_year.name} وسنة لاحقة مقفلة ({names}) — "
+            "أعد فتح السنوات بالترتيب العكسي، الأحدث أولًا، ثم هذه السنة."
+        )
+    if period is not None and period.fiscal_year_id != fiscal_year.pk:
+        raise ValueError("الفترة المطلوبة لا تنتمي إلى هذه السنة المالية.")
     entry = fiscal_year.closing_entry
+    end_period = next(
+        (p for p in periods if p.start_date <= fiscal_year.end_date <= p.end_date),
+        periods[-1] if periods else None,
+    )
+    if period is not None:
+        to_open = [period]
+    else:
+        to_open = [p for p in periods if p.closed_by_year_close]
+        if not to_open and end_period is not None:
+            # سنة أُغلقت قبل علامات A4: الفترة المطلوبة فقط.
+            to_open = [end_period]
     fiscal_year.is_closed = False
     fiscal_year.closing_entry = None
     fiscal_year.save(update_fields=["is_closed", "closing_entry"])
-    fiscal_year.periods.update(is_closed=False)
+    # فترة نهاية السنة تُفتح مؤقتًا لعكس قيد الإقفال بتاريخها إن لم
+    # تكن ضمن المطلوب فتحها، ثم تعود مغلقة كما كانت.
+    reopen_end_after = end_period is not None and end_period not in to_open and end_period.is_closed
+    open_ids = [p.pk for p in to_open]
+    if reopen_end_after:
+        open_ids.append(end_period.pk)
+    fiscal_year.periods.filter(pk__in=open_ids).update(is_closed=False, closed_by_year_close=False)
     if entry is not None:
         reverse_journal(entry, created_by=user, entry_date=fiscal_year.end_date)
+    if reopen_end_after:
+        fiscal_year.periods.filter(pk=end_period.pk).update(is_closed=True)
     log_action(
         user=user,
         company=company,
@@ -472,6 +514,9 @@ def reopen_fiscal_year(company, fiscal_year, *, user=None):
         resource_type="fiscal_year",
         object_id=fiscal_year.pk,
         label=fiscal_year.name,
-        details={"closing_entry": entry.number if entry else None},
+        details={
+            "closing_entry": entry.number if entry else None,
+            "reopened_periods": [p.name for p in to_open],
+        },
     )
     return fiscal_year

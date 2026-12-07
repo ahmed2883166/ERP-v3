@@ -60,9 +60,41 @@ async function handle<T>(res: Response): Promise<T> {
   return data as T;
 }
 
+interface Paginated<T> {
+  count: number;
+  next: string | null;
+  previous: string | null;
+  results: T[];
+}
+
+function isPaginated(data: unknown): data is Paginated<unknown> {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return false;
+  const d = data as Record<string, unknown>;
+  return (
+    Array.isArray(d.results) &&
+    typeof d.count === "number" &&
+    "next" in d &&
+    "previous" in d &&
+    Object.keys(d).length === 4
+  );
+}
+
 export async function apiGet<T>(path: string): Promise<T> {
   const res = await fetch(`${base()}${path}`, { headers: headers() });
-  return handle<T>(res);
+  const data = await handle<unknown>(res);
+  if (!isPaginated(data)) return data as T;
+  // غلاف تصفح الخادم (100/صفحة): نفكّه لقائمة كما تتوقع الشاشات،
+  // ونتابع next حتى لا تضيع صفوف بعد أول صفحة.
+  const rows = [...data.results];
+  let next = data.next;
+  for (let guard = 0; next && guard < 1000; guard += 1) {
+    const pageRes = await fetch(next, { headers: headers() });
+    const page = await handle<unknown>(pageRes);
+    if (!isPaginated(page)) break;
+    rows.push(...page.results);
+    next = page.next;
+  }
+  return rows as T;
 }
 
 /**
@@ -74,28 +106,35 @@ export async function apiGet<T>(path: string): Promise<T> {
  */
 export const NEGATIVE_TREASURY_CODE =
   "negative_treasury_confirmation_required";
+export const BUDGET_OVERRUN_CODE = "budget_overrun_confirmation_required";
+
+const CONFIRM_HEADERS: Record<string, string> = {
+  [NEGATIVE_TREASURY_CODE]: "X-Confirm-Negative-Treasury",
+  [BUDGET_OVERRUN_CODE]: "X-Confirm-Budget-Overrun",
+};
 
 async function withNegativeTreasuryConfirm<T>(
   doFetch: (extra: Record<string, string>) => Promise<Response>,
 ): Promise<T> {
-  const res = await doFetch({});
-  if (res.status === 409) {
+  // قد يجتمع تحذيران (خزينة سالبة + تجاوز موازنة): تأكيد لكلٍّ على
+  // حدة وإعادة الطلب بالترويستين معًا.
+  const confirmed: Record<string, string> = {};
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const res = await doFetch(confirmed);
+    if (res.status !== 409) return handle<T>(res);
     const data = (await res
       .clone()
       .json()
       .catch(() => null)) as { code?: string; detail?: string } | null;
-    if (data?.code === NEGATIVE_TREASURY_CODE) {
-      const message =
-        data.detail ??
-        "تحذير: هذا الترحيل سيُنزل رصيد الخزينة تحت الصفر. هل أنت متأكد؟";
-      if (!window.confirm(message)) throw new Error(message);
-      const retry = await doFetch({
-        "X-Confirm-Negative-Treasury": "true",
-      });
-      return handle<T>(retry);
-    }
+    const header = data?.code ? CONFIRM_HEADERS[data.code] : undefined;
+    if (!header || confirmed[header]) return handle<T>(res);
+    const message =
+      data?.detail ??
+      "تحذير: هذا الترحيل يحتاج تأكيدًا صريحًا. هل أنت متأكد؟";
+    if (!window.confirm(message)) throw new Error(message);
+    confirmed[header] = "true";
   }
-  return handle<T>(res);
+  return handle<T>(await doFetch(confirmed));
 }
 
 export async function apiPost<T>(path: string, body: unknown): Promise<T> {
@@ -1109,6 +1148,34 @@ export interface CustomerAdvance {
   status: "OPEN" | "PARTIALLY_RECOGNIZED" | "RECOGNIZED" | "REVERSED";
   notes?: string;
   recognitions?: CustomerAdvanceRecognition[];
+}
+
+export interface SupplierAdvanceConsumption {
+  id: number;
+  invoice: number;
+  invoice_number?: string;
+  amount: number;
+  consumption_date: string;
+  reversed: boolean;
+  created_at?: string;
+}
+
+export interface SupplierAdvance {
+  id: number;
+  number?: string;
+  branch?: number | null;
+  branch_name?: string;
+  supplier?: number | null;
+  supplier_name?: string;
+  treasury_account?: number | null;
+  treasury_account_name?: string;
+  advance_date: string;
+  amount: number;
+  consumed_amount: number;
+  remaining_amount: number;
+  status: "OPEN" | "PARTIALLY_CONSUMED" | "CONSUMED" | "REVERSED";
+  notes?: string;
+  consumptions?: SupplierAdvanceConsumption[];
 }
 
 export interface StockTransferLine {

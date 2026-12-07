@@ -64,6 +64,9 @@ interface PartnerStatementData {
   lines: StatementLine[];
   totals: { debit: string; credit: string };
   closing_balance: string;
+  advance_opening_balance?: string;
+  advance_lines?: { date: string; doc_type: string; number: string; amount: string; balance: string }[];
+  advance_closing_balance?: string;
 }
 
 export function PartnerStatementPage() {
@@ -209,7 +212,30 @@ export function PartnerStatementPage() {
                   <span>رصيد ختامي</span>
                   <strong>{fmtMoney(report.closing_balance)}</strong>
                 </div>
+                {report.partner_type === "supplier" && (
+                  <div className="kpi">
+                    <span>دفعات مقدمة (1190)</span>
+                    <strong>{fmtMoney(report.advance_closing_balance ?? "0")}</strong>
+                  </div>
+                )}
               </div>
+              {report.partner_type === "supplier" && (report.advance_lines ?? []).length > 0 && (
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead>
+                      <tr><th>التاريخ</th><th>حركة الدفعة المقدمة</th><th>الرقم</th><th>المبلغ</th><th>رصيد المقدم</th></tr>
+                    </thead>
+                    <tbody>
+                      {(report.advance_lines ?? []).map((line, i) => (
+                        <tr key={`adv-${line.date}-${line.number}-${i}`}>
+                          <td>{line.date}</td><td>{line.doc_type}</td><td>{line.number}</td>
+                          <td>{fmtMoney(line.amount)}</td><td><strong>{fmtMoney(line.balance)}</strong></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
               {report.lines.length === 0 ? (
                 <p className="muted">لا حركات في هذه الفترة.</p>
               ) : (

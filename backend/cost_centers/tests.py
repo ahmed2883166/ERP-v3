@@ -35,7 +35,7 @@ class CostCenterTests(TestCase):
         self.assertEqual(resp.status_code, 400)
         resp = self.client.get(f"/api/cost_centers/cost-centers/?company={self.company.id}")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(len(resp.data), 1)
+        self.assertEqual(len(resp.data["results"]), 1)
         resp = self.client.delete(f"/api/cost_centers/cost-centers/{center_id}/")
         self.assertEqual(resp.status_code, 204)
         self.assertFalse(CostCenter.objects.filter(pk=center_id).exists())

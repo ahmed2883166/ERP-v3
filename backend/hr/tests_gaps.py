@@ -381,7 +381,7 @@ class FamilyInsuranceBenefitsTests(HrTestBase):
         for path in ("employee-family-members", "employee-insurance-events", "employee-benefits"):
             resp = self.client.get(f"/api/hr/{path}/?employee={emp.pk}")
             self.assertEqual(resp.status_code, 200, resp.content)
-            self.assertEqual(len(resp.data), 1)
+            self.assertEqual(len(resp.data["results"]), 1)
 
 
 class AnnualLedgerTests(HrTestBase):

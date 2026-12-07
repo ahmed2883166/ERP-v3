@@ -15,6 +15,7 @@ from .models import (
     PurchaseInvoice,
     PurchaseOrder,
     PurchaseReturn,
+    SupplierAdvance,
     SupplierPayment,
     SupplierQuote,
     SupplierRFQ,
@@ -25,6 +26,7 @@ from .serializers import (
     PurchaseInvoiceSerializer,
     PurchaseOrderSerializer,
     PurchaseReturnSerializer,
+    SupplierAdvanceSerializer,
     SupplierPaymentSerializer,
     SupplierQuoteSerializer,
     SupplierRFQSerializer,
@@ -34,6 +36,7 @@ from .services import (
     award_rfq,
     cancel_purchase_order,
     create_supplier_payment,
+    reverse_supplier_advance,
     post_goods_receipt,
     post_purchase_invoice,
     post_purchase_return,
@@ -507,3 +510,55 @@ class BranchPurchasePolicyViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save(company=self.get_company())
+
+
+class SupplierAdvanceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """دفعات مقدمة للموردين: إنشاء (1190) + عكس؛ الاستهلاك تلقائي عند الفاتورة."""
+
+    queryset = (
+        SupplierAdvance.objects.select_related("supplier", "branch", "treasury_account")
+        .prefetch_related("consumptions__invoice")
+        .all()
+    )
+    serializer_class = SupplierAdvanceSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "supplier__name"]
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {
+        "list": ("purchasing", "view"),
+        "retrieve": ("purchasing", "view"),
+        "create": ("purchasing", "post"),
+        "reverse": ("purchasing", "post"),
+    }
+
+    def get_queryset(self):
+        return filter_by_date_range(super().get_queryset(), self.request, "advance_date")
+
+    def perform_create(self, serializer):
+        advance = serializer.save(company=self.get_company())
+        log_action(
+            user=self.request.user,
+            company=self.get_company(),
+            action="create",
+            resource_type="supplier_advance",
+            object_id=advance.pk,
+            label=advance.number,
+            details={"amount": str(advance.amount), "supplier": advance.supplier.name},
+        )
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            self.perform_create(serializer)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        try:
+            reverse_supplier_advance(self.get_object(), user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)

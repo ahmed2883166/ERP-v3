@@ -471,7 +471,7 @@ class WarehouseApiTests(TestCase):
         self.assertTrue(resp.data["is_default"])
         resp = self.client.get(f"/api/warehouses/warehouses/?company={self.company.pk}&branch={self.branch.pk}")
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(len(resp.data), 1)
+        self.assertEqual(len(resp.data["results"]), 1)
 
     def test_stock_endpoint_filters_by_warehouse(self):
         wh_a = Warehouse.objects.create(
@@ -482,9 +482,9 @@ class WarehouseApiTests(TestCase):
         _receive(self.company, self.branch, self.product, 3, 50, warehouse=wh_b)
         resp = self.client.get(f"/api/retail/stock/?company={self.company.pk}&warehouse={wh_b.pk}")
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(len(resp.data), 1)
-        self.assertEqual(resp.data[0]["quantity"], "3.000")
-        self.assertEqual(resp.data[0]["warehouse"], wh_b.pk)
+        self.assertEqual(len(resp.data["results"]), 1)
+        self.assertEqual(resp.data["results"][0]["quantity"], "3.000")
+        self.assertEqual(resp.data["results"][0]["warehouse"], wh_b.pk)
 
     def test_create_and_post_warehouse_transfer_via_api(self):
         wh_a = Warehouse.objects.create(
@@ -543,7 +543,7 @@ class WarehouseApiTests(TestCase):
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(resp.data["full_path"], "A / Z1 / S1")
         resp = self.client.get(f"/api/warehouses/locations/?company={self.company.pk}&warehouse={wh.pk}&parent=null")
-        self.assertEqual(len(resp.data), 1)
+        self.assertEqual(len(resp.data["results"]), 1)
 
 
 class WarehouseTransferTrackingScenarioTests(TestCase):

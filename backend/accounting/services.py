@@ -8,12 +8,14 @@ from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
+from django.db.models import Q
 
 from core.models import Branch, Company, Currency, FiscalYear, Period
 
 from audit.services import log_action
 from core.cache_utils import bump_company_cache_version
-from core.confirmations import negative_treasury_confirmed
+from core.confirmations import budget_overrun_confirmed, negative_treasury_confirmed
+from core.services import next_number
 from cost_centers.models import CostCenter
 
 from .models import ChartOfAccount, JournalEntry, JournalLine
@@ -24,8 +26,13 @@ CENT = Decimal("0.01")
 FX_DUST = Decimal("0.05")
 
 
+def money(value) -> Decimal:
+    """سياسة التقريب النقدي الموحدة: نصف لأعلى (HALF_UP) لخانتين."""
+    return Decimal(str(value)).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
 def _to_cents(value: Decimal) -> Decimal:
-    return Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
+    return money(value)
 
 
 # الحالات الداخلة في الأرصدة: المرحّل والمعكوس معًا.
@@ -35,6 +42,17 @@ def _to_cents(value: Decimal) -> Decimal:
 # الحالة REVERSED علامة حالة وعرض فقط، وليست استبعادًا من المجاميع —
 # استبعاد الأصل مع احتساب قيد العكس كان يقلب أثره سالبًا مضاعفًا (−2×).
 EFFECTIVE_STATUSES = (JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED)
+
+
+def branch_line_q(branch):
+    """نطاق فرع واحد لسطور القيود: فرع السطر إن وُجد وإلا فرع القيد.
+
+    التحويل بين فرعين قيد واحد بسطرين على فرعين، فتصفية التقارير
+    بفرع القيد وحده كانت تُسند التحويل كله لفرع المرسِل وتخفي نصيب
+    المستقبِل. السطور القديمة بلا فرع سطر تتبع فرع قيدها كما كانت.
+    """
+    pk = getattr(branch, "pk", branch)
+    return Q(branch_id=pk) | Q(branch__isnull=True, entry__branch_id=pk)
 
 
 class NegativeTreasuryConfirmationRequired(Exception):
@@ -62,6 +80,30 @@ class NegativeTreasuryConfirmationRequired(Exception):
 
     def __reduce__(self):
         # قابلية التسلسل (مشغّل اختبارات متوازٍ/عمليات فرعية).
+        return (self.__class__, (self.warnings,))
+
+
+class BudgetOverrunConfirmationRequired(Exception):
+    """تحذير إلزامي: مصروف يتجاوز سطر الموازنة المعتمد لشهره.
+
+    ليس منعًا نهائيًا ولا مرورًا صامتًا: بلا تأكيد صريح يتوقف
+    الترحيل برد 409، وبالتأكيد يُرحَّل ويُسجَّل المؤكِّد في التدقيق
+    ويُشعَر مديرو الشركة (المدير المالي) بالبريد إن وُجد.
+    """
+
+    code = "budget_overrun_confirmation_required"
+
+    def __init__(self, warnings):
+        self.warnings = warnings
+        parts = [
+            f"حساب «{w['account_name']}» ({w['account_code']}) موازنة شهره "
+            f"{w['budget_amount']} والفعلي قبله {w['actual_before']} "
+            f"وسيصبح {w['actual_after']}"
+            for w in warnings
+        ]
+        super().__init__("تحذير: هذا المصروف يتجاوز الموازنة المعتمدة — " + "؛ ".join(parts) + ". هل أنت متأكد؟")
+
+    def __reduce__(self):
         return (self.__class__, (self.warnings,))
 
 
@@ -162,6 +204,7 @@ DEFAULT_CHART = [
     # وتأمين/ادخار محتجَز مستحق لصاحب العربية (التزام لا إيراد).
     ("1170", "عهد السائقين", ChartOfAccount.Kind.ASSET),
     ("1180", "دفعات ومطالبات أصحاب العربيات", ChartOfAccount.Kind.ASSET),
+    ("1190", "دفعات مقدمة للموردين", ChartOfAccount.Kind.ASSET),
     ("1220", "تكلفة نقل مؤجلة — بوالص مسلمة لم تُفوتر", ChartOfAccount.Kind.ASSET),
     ("2320", "تأمين وادخار أصحاب العربيات المحتجَز", ChartOfAccount.Kind.LIABILITY),
 ]
@@ -226,6 +269,7 @@ _KNOWN_ACCOUNTS = {
     "1210": ("بضاعة مسلّمة لم تُفوتر", ChartOfAccount.Kind.ASSET),
     "1170": ("عهد السائقين", ChartOfAccount.Kind.ASSET),
     "1180": ("دفعات ومطالبات أصحاب العربيات", ChartOfAccount.Kind.ASSET),
+    "1190": ("دفعات مقدمة للموردين", ChartOfAccount.Kind.ASSET),
     "1220": ("تكلفة نقل مؤجلة — بوالص مسلمة لم تُفوتر", ChartOfAccount.Kind.ASSET),
     "2320": ("تأمين وادخار أصحاب العربيات المحتجَز", ChartOfAccount.Kind.LIABILITY),
 }
@@ -369,6 +413,117 @@ def _negative_treasury_warnings(company, entry_date, prepared):
     return warnings
 
 
+def _budget_overrun_warnings(company, entry_date, prepared):
+    """حسابات مصروف سيتجاوز بها هذا القيد سطر موازنة شهره المعتمد.
+
+    الفعلي محسوب داخل شهر القيد فقط (سطر الموازنة شهري) من السطور
+    الفعّالة حتى تاريخ القيد، مستبعدًا قيود الإقفال. حساب بلا سطر
+    موازنة لشهره لا تحذير عليه، وقيد يُنقص المصروف (عكس/تسوية)
+    لا تحذير عليه.
+    """
+    from django.db.models import Sum
+
+    from budgets.models import BudgetLine
+
+    if isinstance(entry_date, str):
+        entry_date = date.fromisoformat(entry_date)
+    deltas = {}
+    accounts = {}
+    for account, debit, credit, *_rest in prepared:
+        if account.kind != "expense":
+            continue
+        deltas[account.pk] = deltas.get(account.pk, ZERO) + debit - credit
+        accounts[account.pk] = account
+    deltas = {pk: d for pk, d in deltas.items() if d > 0}
+    if not deltas:
+        return []
+    fiscal_year = (
+        FiscalYear.objects.filter(company=company, start_date__lte=entry_date, end_date__gte=entry_date)
+        .order_by("start_date")
+        .first()
+    )
+    if fiscal_year is None:
+        return []
+    month = (entry_date.year - fiscal_year.start_date.year) * 12 + entry_date.month - fiscal_year.start_date.month + 1
+    if not 1 <= month <= 12:
+        return []
+    lines = {
+        line.account_id: line.amount
+        for line in BudgetLine.objects.filter(
+            company=company, fiscal_year=fiscal_year, month=month, account_id__in=list(deltas)
+        )
+    }
+    if not lines:
+        return []
+    month_index = (fiscal_year.start_date.month - 1) + (month - 1)
+    month_start = date(fiscal_year.start_date.year + month_index // 12, month_index % 12 + 1, 1)
+    actuals = {
+        row["account_id"]: (row["debit"] or ZERO) - (row["credit"] or ZERO)
+        for row in effective_journal_lines(company)
+        .filter(
+            account_id__in=list(lines),
+            entry__entry_date__gte=month_start,
+            entry__entry_date__lte=entry_date,
+        )
+        .exclude(entry__source_type="closing")
+        .values("account_id")
+        .annotate(debit=Sum("debit"), credit=Sum("credit"))
+    }
+    warnings = []
+    for pk in sorted(lines, key=lambda p: accounts[p].code):
+        before = actuals.get(pk, ZERO)
+        after = before + deltas[pk]
+        if after > lines[pk]:
+            warnings.append(
+                {
+                    "account_code": accounts[pk].code,
+                    "account_name": accounts[pk].name_ar,
+                    "month": month,
+                    "budget_amount": _to_cents(lines[pk]),
+                    "actual_before": _to_cents(before),
+                    "actual_after": _to_cents(after),
+                    "overrun_amount": _to_cents(after - lines[pk]),
+                    "entry_date": entry_date,
+                }
+            )
+    return warnings
+
+
+def _notify_budget_overrun(company, entry, warnings, created_by):
+    """إشعار بريد لمديري الشركة (المدير المالي) بتجاوز مؤكَّد."""
+    from core.models import User
+
+    recipients = list(
+        User.objects.filter(company=company, role=User.Role.ADMIN, is_active=True)
+        .exclude(email="")
+        .values_list("email", flat=True)
+    )
+    if not recipients:
+        return
+    details = "؛ ".join(
+        f"{w['account_name']} ({w['account_code']}): موازنة {w['budget_amount']}، "
+        f"فعلي بعد الترحيل {w['actual_after']}، تجاوز {w['overrun_amount']}"
+        for w in warnings
+    )
+    who = getattr(created_by, "username", "") or "—"
+
+    def _send():
+        from notifications.services import send_notification_email
+
+        for email in recipients:
+            send_notification_email(
+                company=company,
+                to=email,
+                subject=f"تجاوز موازنة مؤكَّد — قيد {entry.number}",
+                body=f"رحّل {who} قيدًا يتجاوز الموازنة المعتمدة: {details}.",
+                event="budget_overrun_confirmed",
+                related_type="journal_entry",
+                related_id=entry.pk,
+            )
+
+    transaction.on_commit(_send)
+
+
 @transaction.atomic
 def post_journal(
     *,
@@ -383,6 +538,8 @@ def post_journal(
     exchange_rate=None,
     confirm_negative_treasury=None,
     check_negative_treasury=True,
+    confirm_budget_overrun=None,
+    check_budget_overrun=True,
     branch=None,
 ) -> JournalEntry:
     """ترحيل قيد متوازن. lines: قائمة dicts فيها account (كائن أو كود) وdebit وcredit
@@ -505,11 +662,21 @@ def post_journal(
                 raise ValueError("مركز التكلفة غير موجود.") from None
         elif isinstance(cost_center, CostCenter) and cost_center.company_id != company.pk:
             raise ValueError("مركز التكلفة لا ينتمي إلى هذه الشركة.")
+        line_branch = raw.get("branch", branch)
+        if line_branch is not None and not isinstance(line_branch, Branch):
+            try:
+                line_branch = Branch.objects.get(pk=line_branch, company=company)
+            except Branch.DoesNotExist:
+                raise ValueError("فرع سطر القيد غير موجود في هذه الشركة.") from None
+        elif isinstance(line_branch, Branch) and line_branch.company_id != company.pk:
+            raise ValueError("فرع سطر القيد لا ينتمي إلى هذه الشركة.")
         total_debit += debit
         total_credit += credit
         total_debit_fc += debit_fc
         total_credit_fc += credit_fc
-        prepared.append([account, debit, credit, raw.get("description") or "", cost_center, debit_fc, credit_fc])
+        prepared.append(
+            [account, debit, credit, raw.get("description") or "", cost_center, debit_fc, credit_fc, line_branch]
+        )
     if not is_base and abs(total_debit_fc - total_credit_fc) > Decimal("0.02"):
         raise ValueError(f"القيد غير متوازن بالعملة الأجنبية: مدين {total_debit_fc} ≠ دائن {total_credit_fc}.")
     if total_debit <= 0 or total_debit != total_credit:
@@ -537,10 +704,16 @@ def post_journal(
         if negative_warnings and not confirmed:
             raise NegativeTreasuryConfirmationRequired(negative_warnings)
 
-    locked_company = Company.objects.select_for_update().get(pk=company.pk)
-    locked_company.journal_counter += 1
-    locked_company.save(update_fields=["journal_counter"])
-    number = f"JE-{locked_company.journal_counter:05d}"
+    budget_warnings = []
+    if check_budget_overrun:
+        budget_warnings = _budget_overrun_warnings(company, entry_date, prepared)
+        budget_confirmed = (
+            budget_overrun_confirmed() if confirm_budget_overrun is None else bool(confirm_budget_overrun)
+        )
+        if budget_warnings and not budget_confirmed:
+            raise BudgetOverrunConfirmationRequired(budget_warnings)
+
+    number = next_number(company, "journal_counter", "JE")
 
     entry = JournalEntry.objects.create(
         company=company,
@@ -566,8 +739,9 @@ def post_journal(
                 cost_center=cc,
                 debit_fc=dfc,
                 credit_fc=cfc,
+                branch=lb,
             )
-            for acc, d, c, desc, cc, dfc, cfc in prepared
+            for acc, d, c, desc, cc, dfc, cfc, lb in prepared
         ]
     )
     log_action(
@@ -602,6 +776,17 @@ def post_journal(
                 ]
             },
         )
+    if budget_warnings:
+        log_action(
+            user=created_by,
+            company=company,
+            action="confirm_budget_overrun",
+            resource_type="journal_entry",
+            object_id=entry.pk,
+            label=entry.number,
+            details={"warnings": [{k: str(v) for k, v in w.items()} for w in budget_warnings]},
+        )
+        _notify_budget_overrun(company, entry, budget_warnings, created_by)
     # إبطال قراءات الشركة المخزّنة (ميزان المراجعة) — القيد الجديد
     # يغيّر الأرصدة فورًا فلا يصح أن يبقى الميزان القديم دقيقة كاملة.
     bump_company_cache_version(company.pk)
@@ -650,6 +835,7 @@ def reverse_journal(
             # مركز التكلفة يُنسخ مع السطر حتى يلغي قيد العكس أثره
             # تحليليًا أيضًا (المحصلة صفر في مركز التكلفة نفسه).
             "cost_center": line.cost_center,
+            "branch": line.branch,
         }
         for line in entry.lines.all()
     ]
@@ -1019,7 +1205,7 @@ def trial_balance(company: Company, date_from=None, date_to=None, exclude_closin
 
     lines = effective_journal_lines(company)
     if branch is not None:
-        lines = lines.filter(entry__branch_id=getattr(branch, "pk", branch))
+        lines = lines.filter(branch_line_q(branch))
     if exclude_closing:
         lines = lines.exclude(entry__source_type="closing")
     if date_from:

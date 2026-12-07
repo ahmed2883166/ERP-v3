@@ -1,9 +1,9 @@
 """مساعِدات النطاق حسب الشركة — كل بيانات شركة معزولة عن غيرها.
 
 والنطاق حسب الفرع: الفرع النشط للطلب يأتي من ترويسة X-Branch أو
-من ?branch=، وإلا من فرع المستخدم، وإلا بلا تصفية (كل الفروع —
-للمدير صراحة بقيمة all، ولمن بلا فرع). قيمة غير صالحة تُتجاهل
-(بلا تصفية) حتى لا يكسر عميل قديم القوائم.
+من ?branch=، وإلا من فرع المستخدم. قيمة all (كل الفروع) لمدير
+الشركة أو حامل صلاحية branch:all (core:branch_all) فقط؛ غيره يبقى
+على فرعه. قيمة غير صالحة أو فرع من شركة أخرى = 400 صريح.
 """
 
 from django.db.models import Q
@@ -25,29 +25,57 @@ def company_from_request(request):
     return user.company
 
 
+def can_view_all_branches(user, company):
+    """مدير الشركة أو صلاحية branch:all — وحدهما يريان كل الفروع."""
+    if not user or not user.is_authenticated:
+        return False
+    if user.is_superuser or getattr(user, "role", "") == "admin":
+        return True
+    if company is None:
+        return False
+    from permissions.services import get_user_permissions
+
+    perms = get_user_permissions(user, company)
+    return "branch:all" in perms or "core:branch_all" in perms
+
+
 def branch_from_request(request, explicit_only=False):
     """الفرع النشط للطلب — None تعني كل فروع الشركة.
 
     explicit_only: للتقارير — بلا اختيار صريح (X-Branch/?branch=)
     النطاق هو الشركة كلها شاملًا القيود بلا فرع، لا فرع المستخدم
     الافتراضي؛ وإلا اختفت القيود بلا فرع من تقرير لم يُطلب له فرع.
+    اختيار all صراحةً مقيد بمدير الشركة/صلاحية branch:all، وغيره
+    يبقى على فرعه. قيمة غير صالحة ترفع ValidationError (400).
     """
+    from rest_framework.exceptions import ValidationError
+
     user = request.user
     if not user or not user.is_authenticated:
         return None
     raw = request.headers.get("X-Branch") or request.query_params.get("branch")
     if raw is not None:
         raw = str(raw).strip()
-        if raw.lower() in ("", "all", "0"):
-            return None
         company = company_from_request(request)
-        if company is None:
+        if raw.lower() in ("", "all", "0"):
+            if can_view_all_branches(user, company):
+                return None
+            own = getattr(user, "branch", None)
+            if own is not None:
+                return own
+            if company is not None:
+                return company.branches.filter(is_main=True).first() or company.branches.first()
             return None
         try:
             branch_id = int(raw)
         except (TypeError, ValueError):
-            return None
-        return company.branches.filter(pk=branch_id).first()
+            raise ValidationError({"branch": "قيمة الفرع غير صالحة."}) from None
+        if company is None:
+            raise ValidationError({"branch": "قيمة الفرع غير صالحة."})
+        branch = company.branches.filter(pk=branch_id).first()
+        if branch is None:
+            raise ValidationError({"branch": "الفرع غير موجود في شركتك."})
+        return branch
     return None if explicit_only else getattr(user, "branch", None)
 
 

@@ -1,7 +1,7 @@
 """خدمة الشركاء: إنشاء عميل/مورّد مع ترحيل رصيده الافتتاحي إن وُجد."""
 
 import datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
 from django.utils import timezone
@@ -71,9 +71,9 @@ def customer_discount_amount(customer, subtotal: Decimal) -> Decimal:
         return Decimal("0")
     percent = customer.discount_percent or Decimal("0")
     if percent > 0:
-        return (subtotal * percent / Decimal("100")).quantize(Decimal("0.01"))
+        return (subtotal * percent / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     fixed = customer.discount_fixed or Decimal("0")
-    return min(fixed, subtotal).quantize(Decimal("0.01"))
+    return min(fixed, subtotal).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def _validate_payment_term_company(company, fields):
@@ -181,7 +181,7 @@ def _adjust_opening_balance(*, partner, kind: str, new_opening_balance, reason, 
     if not reason:
         raise ValueError("سبب تعديل الرصيد الافتتاحي مطلوب — يُحفظ في سجل التدقيق.")
     old_balance = Decimal(str(locked.opening_balance or "0"))
-    diff = (new_balance - old_balance).quantize(Decimal("0.01"))
+    diff = (new_balance - old_balance).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     if diff == 0:
         raise ValueError("الرصيد الافتتاحي الجديد يساوي الحالي — لا يوجد فرق لتعديله.")
     gl_account = get_or_create_account(locked.company, gl_code)

@@ -4,10 +4,8 @@ import datetime
 from decimal import Decimal
 
 from django.test import TestCase
-from django.utils import timezone
 
 from core.models import Branch
-from hr.models import Employee
 from retail.models import Stock
 
 from .models import Patient, Visit

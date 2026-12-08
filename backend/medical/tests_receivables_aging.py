@@ -21,5 +21,7 @@ class MedicalReceivablesAgingTests(MedicalBase):
         self.assertEqual(Decimal(medical["patient_total"]), Decimal("300.00"))
         self.assertEqual(Decimal(medical["insurance_total"]), Decimal("700.00"))
         self.assertEqual(Decimal(medical["total"]), Decimal("1000.00"))
+        self.assertEqual(Decimal(medical["patient_buckets"]["current"]), Decimal("300.00"))
+        self.assertEqual(Decimal(medical["insurance_buckets"]["current"]), Decimal("700.00"))
         self.assertEqual(medical["patients"][0]["patient_name"], "محمد أحمد")
         self.assertEqual(medical["insurance_companies"][0]["insurance_company"], "شركة التأمين الأهلية")

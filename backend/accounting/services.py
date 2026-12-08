@@ -869,7 +869,11 @@ def reverse_journal(
     if entry_date is not None:
         reversal_date = entry_date
     elif getattr(root, "treasury_transaction", None) is not None:
-        reversal_date = timezone.localdate()
+        # تاريخ التنفيذ الفعلي، لكن لا يسبق تاريخ القيد الأصلي:
+        # قيد مؤرخ مستقبلًا (مسموح) عكسه اليوم كان يقع قبل القبض
+        # نفسه فيُحسب رصيد الخزينة كما في تاريخ العكس بلا القبض
+        # فيُرفض بتحذير رصيد سالب وهمي.
+        reversal_date = max(timezone.localdate(), entry.entry_date)
     else:
         reversal_date = entry.entry_date
     _check_period_open(entry.company, reversal_date)

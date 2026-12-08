@@ -331,14 +331,19 @@ def reverse_waybill_costs_for_invoice(invoice, *, actor=None):
     return waybills
 
 
-def _transport_product(company) -> Product:
+def _transport_product(company, tax_rate=Decimal("0")) -> Product:
+    # بند فاتورة البيع فريد على (فاتورة، منتج): فاتورة تجمع بوالص
+    # بنسب ضريبة مختلفة تحتاج بندًا لكل نسبة، وكل بند بمنتج خدمة
+    # خاص بنسبته حتى لا يصطدم البندان بالقيد ولا تختلط الضريبة.
+    rate = Decimal(tax_rate or 0).normalize()
+    sku = "__TRANSPORT__" if rate == 0 else f"__TRANSPORT_{str(rate).replace('.', '_')}__"
     product, _ = Product.objects.get_or_create(
         company=company,
-        sku="__TRANSPORT__",
+        sku=sku,
         defaults={"name": "نقل بضائع", "unit": "بوليصة", "is_service": True, "is_active": True},
     )
     if not product.is_service:
-        raise ValueError("كود الصنف __TRANSPORT__ مستخدم لمنتج مخزني — غيّره قبل فوترة النقل.")
+        raise ValueError(f"كود الصنف {sku} مستخدم لمنتج مخزني — غيّره قبل فوترة النقل.")
     return product
 
 
@@ -360,7 +365,6 @@ def create_invoice_from_waybills(*, company, waybill_ids, invoice_date=None, act
     first = waybills[0]
     if first.branch_id is None:
         raise ValueError("البوليصة تحتاج فرعًا قبل الفوترة.")
-    product = _transport_product(company)
     lines = []
     for waybill in waybills:
         if waybill.shipper_id != first.shipper_id:
@@ -374,7 +378,7 @@ def create_invoice_from_waybills(*, company, waybill_ids, invoice_date=None, act
             raise ValueError(f"البوليصة {waybill.number} بلا مبلغ قابل للفوترة.")
         lines.append(
             {
-                "product": product,
+                "product": None,
                 "quantity": Decimal("1"),
                 "unit_price": waybill.client_price,
                 "description": (
@@ -390,7 +394,7 @@ def create_invoice_from_waybills(*, company, waybill_ids, invoice_date=None, act
                 continue
             lines.append(
                 {
-                    "product": product,
+                    "product": None,
                     "quantity": Decimal("1"),
                     "unit_price": charge.amount,
                     "description": f"بوليصة {waybill.number} — {charge.get_kind_display()} {charge.description}"[:255],
@@ -398,6 +402,26 @@ def create_invoice_from_waybills(*, company, waybill_ids, invoice_date=None, act
                     "discount_amount": ZERO,
                 }
             )
+    # تجميع البنود حسب نسبة الضريبة في بند واحد لكل نسبة: القيد
+    # الفريد (فاتورة، منتج) يرفض بندًا لكل بوليصة/إضافة بنفس منتج
+    # النقل، والتجميع بالمبلغ الكلي (كمية 1) يحفظ الإجمالي والضريبة
+    # بالمليم، وأوصاف البوالص والإضافات تبقى في وصف البند.
+    grouped = {}
+    for line in lines:
+        group = grouped.setdefault(line["tax_rate"], {"amount": ZERO, "descriptions": []})
+        group["amount"] += line["unit_price"]
+        group["descriptions"].append(line["description"])
+    lines = [
+        {
+            "product": _transport_product(company, tax_rate),
+            "quantity": Decimal("1"),
+            "unit_price": group["amount"],
+            "description": "؛ ".join(group["descriptions"])[:255],
+            "tax_rate": tax_rate,
+            "discount_amount": ZERO,
+        }
+        for tax_rate, group in grouped.items()
+    ]
     invoice = SalesInvoiceSerializer().create(
         {
             "company": company,

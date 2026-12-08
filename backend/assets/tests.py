@@ -18,7 +18,7 @@ from accounting.services import (
 )
 from core.models import User
 from core.services import create_company_with_setup, create_fiscal_year
-from modules.services import activate_core_modules
+from modules.services import activate_core_modules, activate_module
 from partners.models import Supplier
 from permissions.services import assign_role, seed_default_roles
 from purchasing.models import PurchaseInvoice
@@ -38,6 +38,9 @@ def make_company(username="admin"):
     company = create_company_with_setup(name="شركة الاختبار", currency_code="EGP", country="EG")
     seed_default_chart(company)
     activate_core_modules(company)
+    # عكس فاتورة اقتناء الأصل يمر بمسار purchasing، وبوابة الوحدة
+    # المعطلة ترفضه 403 إن لم تكن مفعّلة (ليست من النواة).
+    activate_module(company, "purchasing")
     roles = seed_default_roles(company)
     branch = company.branches.filter(is_main=True).first()
     admin = User.objects.create_user(

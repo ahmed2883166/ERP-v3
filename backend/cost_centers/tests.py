@@ -21,7 +21,7 @@ class CostCenterTests(TestCase):
     def test_crud_and_duplicate_code(self):
         resp = self.client.post(
             "/api/cost_centers/cost-centers/",
-            {"company": self.company.id, "code": "CC-1", "name": "إدارة"},
+            {"code": "CC-1", "name": "إدارة"},
             format="json",
         )
         self.assertEqual(resp.status_code, 201)
@@ -29,7 +29,7 @@ class CostCenterTests(TestCase):
         # كود مكرر في الشركة نفسها — مرفوض.
         resp = self.client.post(
             "/api/cost_centers/cost-centers/",
-            {"company": self.company.id, "code": "CC-1", "name": "مكرر"},
+            {"code": "CC-1", "name": "مكرر"},
             format="json",
         )
         self.assertEqual(resp.status_code, 400)

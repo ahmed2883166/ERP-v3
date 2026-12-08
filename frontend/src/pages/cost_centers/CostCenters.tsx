@@ -52,7 +52,6 @@ export default function CostCentersPage() {
     setSaving(true);
     try {
       await costCentersApi.create({
-        company: companyId,
         code: code.trim(),
         name: name.trim(),
       });

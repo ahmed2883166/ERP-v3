@@ -9,6 +9,7 @@ from django.utils import timezone
 from accounting.models import JournalEntry
 from accounting.services import get_account, reverse_journal
 from core.models import Period
+from core.services import create_fiscal_year
 from retail.tests import make_company
 
 from .models import TreasuryAccount, TreasuryTransaction
@@ -48,5 +49,36 @@ class CollectionReversalDateTests(TestCase):
 
         self.assertEqual(reversal.entry_date, today)
         self.assertIn(str(original_date), reversal.description)
+        cash.refresh_from_db()
+        self.assertEqual(cash.current_balance, Decimal("0"))
+
+
+class FutureDatedCollectionReversalTests(TestCase):
+    def test_reversal_not_before_future_dated_receipt(self):
+        # قبض مؤرخ مستقبلًا: عكسه بتاريخ اليوم يسبق القبض نفسه،
+        # فيظهر رصيد الخزينة سالبًا وهميًا ويُرفض العكس.
+        company, branch, user = make_company()
+        cash = TreasuryAccount.objects.create(
+            company=company,
+            branch=branch,
+            name="صندوق",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(company, "1000"),
+        )
+        future = timezone.localdate() + datetime.timedelta(days=60)
+        create_fiscal_year(company, future.year)
+        receipt = post_treasury_transaction(
+            company=company,
+            treasury_account=cash,
+            kind="RECEIPT",
+            amount=Decimal("5000"),
+            transaction_date=future,
+            description="تحصيل مستقبلي",
+            created_by=user,
+        )
+
+        reversal = reverse_journal(receipt.journal_entry, created_by=user)
+
+        self.assertEqual(reversal.entry_date, future)
         cash.refresh_from_db()
         self.assertEqual(cash.current_balance, Decimal("0"))

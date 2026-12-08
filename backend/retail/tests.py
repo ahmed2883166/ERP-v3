@@ -13,7 +13,7 @@ from core.services import create_company_with_setup
 from modules.services import activate_activity, activate_core_modules
 from partners.services import create_customer_with_opening
 from permissions.services import assign_role, seed_default_roles
-from retail.models import Product, SalesInvoice, Stock
+from retail.models import PosSession, Product, SalesInvoice, Stock
 from treasury.models import TreasuryAccount
 
 
@@ -167,6 +167,7 @@ class RetailInvoiceTests(TestCase):
         self.assertEqual(invoice.journal_entry.status, JournalEntry.Status.REVERSED)
 
     def test_pos_sale(self):
+        PosSession.objects.create(company=self.company, branch=self.branch, treasury_account=self.cash)
         resp = self.client.post(
             "/api/retail/pos-sale/",
             {

@@ -13,6 +13,7 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { statusAr, today, useLookups } from "./commercial";
+import { computePosTotals } from "./posTotals";
 
 interface CartLine {
   product: Product;
@@ -83,13 +84,8 @@ export default function PosPage() {
       .slice(0, 8);
   }, [search, products]);
 
-  const subtotal = cart.reduce((s, l) => s + l.quantity * l.unit_price, 0);
-  const lineDiscounts = cart.reduce((s, l) => s + (l.discount_amount || 0), 0);
-  const taxTotal = cart.reduce(
-    (s, l) => s + ((l.quantity * l.unit_price - (l.discount_amount || 0)) * (l.tax_rate || 0)) / 100,
-    0,
-  );
-  const total = subtotal - lineDiscounts - (invoiceDiscount || 0) + taxTotal;
+  const { subtotal, lineDiscounts, taxTotal, total, lineTotals } =
+    computePosTotals(cart, invoiceDiscount || 0);
 
   const addProduct = (p: Product, qty = 1) => {
     setCart((prev) => {
@@ -484,10 +480,8 @@ export default function PosPage() {
                       <tr><th>المنتج</th><th>الكمية</th><th>السعر</th><th>خصم</th><th>المجموع</th><th></th></tr>
                     </thead>
                     <tbody>
-                      {cart.map((l) => {
-                        const lineTotal =
-                          (l.quantity * l.unit_price - (l.discount_amount || 0)) *
-                          (1 + (l.tax_rate || 0) / 100);
+                      {cart.map((l, lineIndex) => {
+                        const lineTotal = lineTotals[lineIndex] ?? 0;
                         return (
                           <tr key={l.product.id}>
                             <td>{l.product.name}</td>

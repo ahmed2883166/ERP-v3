@@ -12,7 +12,7 @@ from accounting.services import get_account
 from core.models import User
 from partners.services import create_customer_with_opening
 from permissions.services import assign_role, seed_default_roles
-from retail.models import Product, SalesInvoice, Stock
+from retail.models import PosSession, Product, SalesInvoice, Stock
 from retail.tests import (
     make_approver,
     make_company,
@@ -146,6 +146,7 @@ class InvoiceApprovalTests(TestCase):
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_pos_sale_exempt_from_approval(self):
+        PosSession.objects.create(company=self.company, branch=self.branch, treasury_account=self.cash)
         resp = self.client.post(
             "/api/retail/pos-sale/",
             {

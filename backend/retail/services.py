@@ -1419,39 +1419,37 @@ def pos_sale(
     warehouse/location (اختياريان): مخزن/موقع الصرف — المفقود يُحلّ
     إلى المخزن الافتراضي للفرع.
 
-    درج واحد للوردية: إن وُجدت جلسة مفتوحة للفرع فالنقدية لا تدخل
-    إلا خزينة الجلسة نفسها — اختيار خزينة نقدية أخرى مرفوض حتى لا
+    وردية مفتوحة شرط للبيع، ودرج واحد لها: النقدية لا تدخل إلا
+    خزينة الجلسة نفسها — اختيار خزينة نقدية أخرى مرفوض حتى لا
     تختلط نقدية درجين في مطابقة إغلاق واحدة.
     """
+    payment_method = str(payment_method or SalesInvoice.PaymentMethod.CASH).upper()
     session = (
         PosSession.objects.filter(company=company, branch=branch, status=PosSession.Status.OPEN)
         .order_by("-opened_at")
         .first()
     )
-    if session is not None:
-        from treasury.models import TreasuryAccount
+    if session is None:
+        raise ValueError("لا توجد وردية نقطة بيع مفتوحة لهذا الفرع — افتح جلسة أولًا.")
+    from treasury.models import TreasuryAccount
 
-        def _check_cash(account, method):
-            if account is None:
-                return
-            account_id = account.pk if hasattr(account, "pk") else int(account)
-            kind = getattr(account, "kind", None)
-            if kind is None:
-                kind = (
-                    TreasuryAccount.objects.filter(pk=account_id, company=company)
-                    .values_list("kind", flat=True)
-                    .first()
-                )
-            if (method == SalesPayment.Method.CASH or kind == TreasuryAccount.Kind.CASH) and (
-                account_id != session.treasury_account_id
-            ):
-                raise ValueError("النقدية في الوردية تدخل خزينة الجلسة فقط — لا يمكن اختيار خزينة نقدية أخرى.")
+    def _check_cash(account, method):
+        if account is None:
+            return
+        account_id = account.pk if hasattr(account, "pk") else int(account)
+        kind = getattr(account, "kind", None)
+        if kind is None:
+            kind = TreasuryAccount.objects.filter(pk=account_id, company=company).values_list("kind", flat=True).first()
+        if (str(method or "").upper() == SalesPayment.Method.CASH or kind == TreasuryAccount.Kind.CASH) and (
+            account_id != session.treasury_account_id
+        ):
+            raise ValueError("النقدية في الوردية تدخل خزينة الجلسة فقط — لا يمكن اختيار خزينة نقدية أخرى.")
 
-        _check_cash(treasury_account, payment_method)
-        for pay in payments or []:
-            _check_cash(pay.get("treasury_account"), pay.get("method", SalesPayment.Method.CASH))
-        if payment_method == SalesInvoice.PaymentMethod.CASH and treasury_account is None:
-            treasury_account = session.treasury_account
+    _check_cash(treasury_account, payment_method)
+    for pay in payments or []:
+        _check_cash(pay.get("treasury_account"), pay.get("method", SalesPayment.Method.CASH))
+    if payment_method == SalesInvoice.PaymentMethod.CASH and treasury_account is None:
+        treasury_account = session.treasury_account
     number = next_number(company, "invoice_counter", "INV")
 
     invoice = SalesInvoice.objects.create(
@@ -1463,6 +1461,7 @@ def pos_sale(
         payment_method=payment_method,
         treasury_account=treasury_account,
         discount_total=Decimal(str(invoice_discount or "0")),
+        discount_total_fc=Decimal(str(invoice_discount or "0")),
         created_by=created_by,
     )
     for item in items:
@@ -1487,7 +1486,7 @@ def pos_sale(
             SalesPayment.objects.create(
                 invoice=invoice,
                 treasury_account=account,
-                method=pay.get("method", "CASH"),
+                method=str(pay.get("method", "CASH")).upper(),
                 amount=Decimal(str(pay["amount"])),
             )
     apply_sales_invoice_adjustments(invoice)

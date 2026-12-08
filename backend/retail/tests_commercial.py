@@ -11,6 +11,7 @@ from accounting.models import JournalEntry
 from accounting.services import get_account
 from partners.services import create_customer_with_opening
 from retail.models import (
+    PosSession,
     Product,
     SalesInvoice,
     Stock,
@@ -332,6 +333,39 @@ class CommercialFlowTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(Decimal(resp.data["expected_cash"]), Decimal("1500.00"))
         self.assertEqual(Decimal(resp.data["cash_difference"]), Decimal("700.00"))
+
+    def test_pos_sale_requires_open_shift(self):
+        resp = self.client.post(
+            "/api/retail/pos-sale/",
+            {
+                "branch": self.branch.pk,
+                "payment_method": "CASH",
+                "treasury_account": self.cash.pk,
+                "items": [{"product": self.product.pk, "quantity": "1", "unit_price": "100", "tax_rate": "0"}],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(SalesInvoice.objects.count(), 0)
+        self.assertEqual(self._stock(), Decimal("10"))
+
+    def test_pos_invoice_discount_applied_before_tax(self):
+        PosSession.objects.create(company=self.company, branch=self.branch, treasury_account=self.cash)
+        resp = self.client.post(
+            "/api/retail/pos-sale/",
+            {
+                "branch": self.branch.pk,
+                "payment_method": "CASH",
+                "treasury_account": self.cash.pk,
+                "invoice_discount": "10",
+                "items": [{"product": self.product.pk, "quantity": "1", "unit_price": "100", "tax_rate": "14"}],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(Decimal(resp.data["discount_total"]), Decimal("10.00"))
+        self.assertEqual(Decimal(resp.data["tax_total"]), Decimal("12.60"))
+        self.assertEqual(Decimal(resp.data["total"]), Decimal("102.60"))
 
     def test_pos_barcode_lookup(self):
         self.product.barcode = "6221000123456"

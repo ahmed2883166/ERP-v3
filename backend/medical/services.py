@@ -15,7 +15,7 @@
     تصنيف (مدين 1100 / دائن 1120) — لا شطب صامت أبدًا.
 """
 
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import transaction
 from django.db.models import Sum
@@ -32,6 +32,8 @@ from .models import (
     Appointment,
     InsuranceClaim,
     LabOrder,
+    MedicalInvoiceAdjustment,
+    MedicalInvoiceAdjustmentItem,
     Prescription,
     Visit,
     VisitInvoice,
@@ -59,6 +61,7 @@ def _accounts(company):
         "revenue": get_or_create_account(company, "4310"),
         "inventory": get_or_create_account(company, "1200"),
         "cogs": get_or_create_account(company, "5000"),
+        "tax": get_or_create_account(company, "2100"),
     }
 
 
@@ -369,8 +372,92 @@ def invoice_lines_total(invoice: VisitInvoice) -> Decimal:
     return _money(total)
 
 
+def refresh_visit_invoice_totals(invoice):
+    adjustments = list(invoice.adjustments.all()) if invoice.pk else []
+    invoice.adjustments_total = _money(sum((a.signed_amount for a in adjustments), Decimal("0")))
+    invoice.tax_total = _money(sum((a.signed_tax for a in adjustments), Decimal("0")))
+    invoice.total_amount = _money(invoice_lines_total(invoice) + invoice.adjustments_total + invoice.tax_total)
+    return invoice
+
+
+def apply_visit_invoice_adjustments(invoice, adjustments=None):
+    """بنود المريض المرنة كلقطات: None افتراضية، قائمة محددة، فارغة بلا بنود."""
+    if invoice.status != VisitInvoice.Status.DRAFT:
+        raise ValueError("لا يمكن تعديل بنود فاتورة غير مسودة.")
+    gross = invoice_lines_total(invoice)
+    patient_id = invoice.visit.patient_id
+    if adjustments is None:
+        items = list(
+            MedicalInvoiceAdjustmentItem.objects.filter(
+                company=invoice.company,
+                patient_id=patient_id,
+                is_active=True,
+                apply_by_default=True,
+                account__company=invoice.company,
+                account__is_active=True,
+            ).order_by("sort_order", "id")
+        )
+        chosen = [(item, None) for item in items]
+    else:
+        if not isinstance(adjustments, (list, tuple)):
+            raise ValueError("بنود الإضافة والخصم يجب أن تكون قائمة.")
+        chosen, seen = [], set()
+        for entry in adjustments:
+            item_id = entry.get("item") if isinstance(entry, dict) else entry
+            if item_id in seen:
+                raise ValueError("بند مكرر في الفاتورة.")
+            seen.add(item_id)
+            item = MedicalInvoiceAdjustmentItem.objects.filter(
+                pk=item_id,
+                company=invoice.company,
+                patient_id=patient_id,
+                is_active=True,
+                account__company=invoice.company,
+                account__is_active=True,
+            ).first()
+            if item is None:
+                raise ValueError("بند لا يخص مريض الفاتورة أو حسابه تابع لشركة أخرى أو غير نشط.")
+            chosen.append((item, entry.get("amount") if isinstance(entry, dict) else None))
+    prepared = []
+    for item, override in chosen:
+        if override is not None:
+            if isinstance(override, bool):
+                raise ValueError("مبلغ البند غير صالح — أدخل رقمًا.")
+            try:
+                amount = _money(override)
+            except (InvalidOperation, ValueError, TypeError) as exc:
+                raise ValueError("مبلغ البند غير صالح — أدخل رقمًا.") from exc
+            if not amount.is_finite():
+                raise ValueError("مبلغ البند غير صالح — أدخل رقمًا.")
+        elif item.calc_type == MedicalInvoiceAdjustmentItem.CalcType.PERCENT:
+            amount = _money(gross * item.value / Decimal("100"))
+        else:
+            amount = _money(item.value)
+        if amount < 0:
+            raise ValueError("مبلغ البند لا يكون سالبًا.")
+        prepared.append((item, amount))
+    invoice.adjustments.all().delete()
+    created = [
+        MedicalInvoiceAdjustment.objects.create(
+            invoice=invoice,
+            item=item,
+            name=item.name,
+            kind=item.kind,
+            amount=amount,
+            account=item.account,
+            tax_rate=item.tax_rate,
+        )
+        for item, amount in prepared
+    ]
+    refresh_visit_invoice_totals(invoice)
+    invoice.save(update_fields=("adjustments_total", "tax_total", "total_amount"))
+    return created
+
+
 @transaction.atomic
-def create_visit_invoice(*, company, branch, visit, invoice_date, examination_fee, notes="", user=None) -> VisitInvoice:
+def create_visit_invoice(
+    *, company, branch, visit, invoice_date, examination_fee, notes="", user=None, adjustments=None
+) -> VisitInvoice:
     """إنشاء مسودة فاتورة زيارة — فاتورة واحدة لكل زيارة.
 
     السطور تُلتقط لحظة الإنشاء: رسوم الكشف + كل طلب فحص غير ملغي (بسعره)
@@ -379,21 +466,43 @@ def create_visit_invoice(*, company, branch, visit, invoice_date, examination_fe
     visit = Visit.objects.select_for_update().get(pk=visit.pk)
     if visit.status == Visit.Status.CANCELLED:
         raise ValueError("لا يمكن فوترة زيارة ملغاة.")
-    if hasattr(visit, "invoice"):
+    existing = getattr(visit, "invoice", None)
+    if existing is not None and existing.status != VisitInvoice.Status.REVERSED:
         raise ValueError("هذه الزيارة لها فاتورة بالفعل — لا فوترة مزدوجة.")
     examination_fee = _money(examination_fee)
     if examination_fee < 0:
         raise ValueError("رسوم الكشف لا يمكن أن تكون سالبة.")
-    invoice = VisitInvoice.objects.create(
-        company=company,
-        branch=branch,
-        visit=visit,
-        number=_next_number(company, "medical_invoice_counter", "MINV"),
-        invoice_date=invoice_date,
-        examination_fee=examination_fee,
-        notes=notes,
-        created_by=user,
-    )
+    if existing is not None:
+        # إعادة إصدار بعد العكس على السجل نفسه: تُستبدل السطور واللقطات
+        # مرة واحدة فلا تتكرر الإضافات، ويبقى قيد العكس في الدفاتر.
+        invoice = existing
+        invoice.lines.all().delete()
+        invoice.adjustments.all().delete()
+        invoice.company = company
+        invoice.branch = branch
+        invoice.invoice_date = invoice_date
+        invoice.examination_fee = examination_fee
+        invoice.notes = notes
+        invoice.status = VisitInvoice.Status.DRAFT
+        invoice.journal_entry = None
+        invoice.patient_share = Decimal("0")
+        invoice.insurance_share = Decimal("0")
+        invoice.insurance_coverage_pct = Decimal("0")
+        invoice.adjustments_total = Decimal("0")
+        invoice.tax_total = Decimal("0")
+        invoice.total_amount = Decimal("0")
+        invoice.save()
+    else:
+        invoice = VisitInvoice.objects.create(
+            company=company,
+            branch=branch,
+            visit=visit,
+            number=_next_number(company, "medical_invoice_counter", "MINV"),
+            invoice_date=invoice_date,
+            examination_fee=examination_fee,
+            notes=notes,
+            created_by=user,
+        )
     VisitInvoiceLine.objects.create(
         invoice=invoice,
         kind=VisitInvoiceLine.Kind.EXAMINATION,
@@ -425,8 +534,7 @@ def create_visit_invoice(*, company, branch, visit, invoice_date, examination_fe
                 amount=price,
                 prescription_line=line,
             )
-    invoice.total_amount = invoice_lines_total(invoice)
-    invoice.save(update_fields=("total_amount",))
+    apply_visit_invoice_adjustments(invoice, adjustments)
     return invoice
 
 
@@ -444,7 +552,16 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     )
     if invoice.status != VisitInvoice.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل فاتورة ليست مسودة.")
-    total = invoice_lines_total(invoice)
+    for adj in invoice.adjustments.select_related("item", "account").all():
+        if (
+            adj.item.patient_id != invoice.visit.patient_id
+            or adj.account.company_id != invoice.company_id
+            or not adj.account.is_active
+        ):
+            raise ValueError("بند إضافة/خصم لا يخص مريض الفاتورة أو حسابه تابع لشركة أخرى أو غير نشط.")
+    refresh_visit_invoice_totals(invoice)
+    lines_total = invoice_lines_total(invoice)
+    total = invoice.total_amount
     if total <= 0:
         raise ValueError("إجمالي الفاتورة يجب أن يكون أكبر من صفر.")
     patient = invoice.visit.patient
@@ -455,8 +572,23 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     patient_share = _money(total - insurance_share)
     accounts = _accounts(invoice.company)
     lines = [
-        {"account": accounts["revenue"], "debit": Decimal("0"), "credit": total},
+        {"account": accounts["revenue"], "debit": Decimal("0"), "credit": lines_total},
     ]
+    for adj in invoice.adjustments.select_related("account").all():
+        if adj.amount <= 0:
+            continue
+        if adj.kind == MedicalInvoiceAdjustmentItem.Kind.ADDITION:
+            lines.append({"account": adj.account, "debit": Decimal("0"), "credit": adj.amount})
+        else:
+            lines.append({"account": adj.account, "debit": adj.amount, "credit": Decimal("0")})
+    if invoice.tax_total != 0:
+        lines.append(
+            {
+                "account": accounts["tax"],
+                "debit": -invoice.tax_total if invoice.tax_total < 0 else Decimal("0"),
+                "credit": invoice.tax_total if invoice.tax_total > 0 else Decimal("0"),
+            }
+        )
     if patient_share > 0:
         lines.insert(0, {"account": accounts["receivable"], "debit": patient_share, "credit": Decimal("0")})
     if insurance_share > 0:
@@ -474,7 +606,7 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
         created_by=actor,
         branch=invoice.branch,
     )
-    invoice.total_amount = total
+    invoice.total_amount = total  # adjustments/tax totals refreshed above
     invoice.patient_share = patient_share
     invoice.insurance_share = insurance_share
     invoice.insurance_coverage_pct = pct
@@ -482,6 +614,8 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     invoice.status = VisitInvoice.Status.POSTED
     invoice.save(
         update_fields=(
+            "adjustments_total",
+            "tax_total",
             "total_amount",
             "patient_share",
             "insurance_share",

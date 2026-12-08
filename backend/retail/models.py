@@ -1974,3 +1974,78 @@ class CustomerAdvanceRecognition(models.Model):
 
     def __str__(self):
         return f"{self.advance.number} — {self.amount}"
+
+
+class SalesInvoiceAdjustmentItem(models.Model):
+    """بند إضافة/خصم مرن خاص بعميل على فواتير البيع والخدمات."""
+
+    class Kind(models.TextChoices):
+        ADDITION = "ADDITION", "إضافة"
+        DEDUCTION = "DEDUCTION", "خصم"
+
+    class CalcType(models.TextChoices):
+        FIXED = "FIXED", "مبلغ ثابت"
+        PERCENT = "PERCENT", "نسبة من قيمة الفاتورة قبل الضريبة"
+
+    company = models.ForeignKey("core.Company", on_delete=models.CASCADE, related_name="sales_adjustment_items")
+    customer = models.ForeignKey(
+        "partners.Customer", on_delete=models.CASCADE, verbose_name="العميل", related_name="sales_adjustment_items"
+    )
+    name = models.CharField("الاسم", max_length=128)
+    kind = models.CharField("النوع", max_length=12, choices=Kind.choices)
+    calc_type = models.CharField("طريقة الحساب", max_length=12, choices=CalcType.choices, default=CalcType.FIXED)
+    value = models.DecimalField("القيمة", max_digits=14, decimal_places=4, default=Decimal("0"))
+    account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        verbose_name="الحساب المقابل",
+        related_name="sales_adjustment_items",
+    )
+    tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=7, decimal_places=4, default=Decimal("0"))
+    apply_by_default = models.BooleanField("يُطبق افتراضيًا", default=False)
+    is_active = models.BooleanField("نشط", default=True)
+    sort_order = models.PositiveIntegerField("الترتيب", default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "بند إضافة/خصم فاتورة بيع"
+        verbose_name_plural = "بنود إضافات وخصومات فواتير البيع"
+        ordering = ["customer__name", "sort_order", "id"]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(value__gte=0), name="sales_adj_item_value_nonneg"),
+            models.CheckConstraint(condition=models.Q(tax_rate__gte=0), name="sales_adj_item_tax_nonneg"),
+        ]
+
+
+class SalesInvoiceAdjustment(models.Model):
+    """لقطة بند مطبق على فاتورة بيع/خدمة — لا تتغير بتعديل التعريف."""
+
+    invoice = models.ForeignKey(SalesInvoice, on_delete=models.CASCADE, related_name="adjustments")
+    item = models.ForeignKey(SalesInvoiceAdjustmentItem, on_delete=models.PROTECT, related_name="applied_adjustments")
+    name = models.CharField("الاسم", max_length=128)
+    kind = models.CharField("النوع", max_length=12, choices=SalesInvoiceAdjustmentItem.Kind.choices)
+    amount = models.DecimalField("المبلغ", **MONEY)
+    account = models.ForeignKey(
+        "accounting.ChartOfAccount", on_delete=models.PROTECT, related_name="applied_sales_adjustments"
+    )
+    tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=7, decimal_places=4, default=Decimal("0"))
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "إضافة/خصم مطبق على فاتورة بيع"
+        ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(fields=["invoice", "item"], name="uniq_sales_adj_invoice_item"),
+            models.CheckConstraint(condition=models.Q(amount__gte=0), name="sales_adj_amount_nonneg"),
+        ]
+
+    @property
+    def signed_amount(self):
+        return self.amount if self.kind == SalesInvoiceAdjustmentItem.Kind.ADDITION else -self.amount
+
+    @property
+    def signed_tax(self):
+        tax = (self.amount * self.tax_rate / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        return tax if self.kind == SalesInvoiceAdjustmentItem.Kind.ADDITION else -tax

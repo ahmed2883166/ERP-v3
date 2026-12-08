@@ -11,6 +11,7 @@ import {
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
+import { AdjustmentSelection, useAdjustmentSelection } from "../../components/InvoiceAdjustments";
 import {
   LAB_KIND_AR,
   LAB_STATUS_AR,
@@ -267,6 +268,7 @@ export default function VisitsPage() {
 
       {selected && (
         <VisitDetail
+          companyId={companyId}
           visit={selected}
           rx={selectedRx}
           labs={selectedLabs}
@@ -344,6 +346,7 @@ export default function VisitsPage() {
 }
 
 function VisitDetail({
+  companyId,
   visit,
   rx,
   labs,
@@ -355,6 +358,7 @@ function VisitDetail({
   setDetailError,
   onRefresh,
 }: {
+  companyId: number | null;
   visit: MedicalVisit;
   rx?: Prescription;
   labs: LabOrder[];
@@ -375,6 +379,9 @@ function VisitDetail({
   const [labName, setLabName] = useState("");
   const [labPrice, setLabPrice] = useState("");
   const [busy, setBusy] = useState(false);
+  const adjustmentSelection = useAdjustmentSelection(
+    "/medical/invoice-adjustment-items/", companyId, "patient", visit.patient,
+  );
 
   const wrap = async (fn: () => Promise<unknown>) => {
     setDetailError(null);
@@ -572,9 +579,10 @@ function VisitDetail({
             <span>رسوم الكشف *</span>
             <input type="number" step="0.01" min="0" value={examFee} onChange={(e) => setExamFee(e.target.value)} />
           </label>
+          <AdjustmentSelection items={adjustmentSelection.items} selected={adjustmentSelection.selected} setSelected={adjustmentSelection.setSelected} />
           <div className="form-actions">
             <button type="button" className="btn btn-primary" onClick={() => void wrap(async () => {
-              const inv = await medicalApi.visits.createInvoice(visit.id, { examination_fee: Number(examFee) });
+              const inv = await medicalApi.visits.createInvoice(visit.id, { examination_fee: Number(examFee), adjustments: adjustmentSelection.payload });
               await medicalApi.invoices.post(inv.id);
             })} disabled={busy}>
               إنشاء الفاتورة وترحيلها

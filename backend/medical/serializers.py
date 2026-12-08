@@ -8,6 +8,8 @@ from .models import (
     Appointment,
     InsuranceClaim,
     LabOrder,
+    MedicalInvoiceAdjustment,
+    MedicalInvoiceAdjustmentItem,
     Patient,
     Prescription,
     PrescriptionLine,
@@ -236,8 +238,84 @@ class VisitInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
         read_only_fields = ["invoice"]
 
 
+class MedicalInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    patient_name = serializers.CharField(source="patient.name", read_only=True)
+    account_name = serializers.CharField(source="account.name_ar", read_only=True)
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
+    calc_type_display = serializers.CharField(source="get_calc_type_display", read_only=True)
+
+    class Meta:
+        model = MedicalInvoiceAdjustmentItem
+        fields = [
+            "id",
+            "company",
+            "patient",
+            "patient_name",
+            "name",
+            "kind",
+            "kind_display",
+            "calc_type",
+            "calc_type_display",
+            "value",
+            "account",
+            "account_name",
+            "tax_rate",
+            "apply_by_default",
+            "is_active",
+            "sort_order",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["company", "created_at", "updated_at"]
+
+    def validate(self, attrs):
+        patient = attrs.get("patient", getattr(self.instance, "patient", None))
+        account = attrs.get("account", getattr(self.instance, "account", None))
+        if patient is not None and account is not None and patient.company_id != account.company_id:
+            raise serializers.ValidationError({"account": "الحساب تابع لشركة أخرى."})
+        if account is not None and not account.is_active:
+            raise serializers.ValidationError({"account": "الحساب غير نشط — اختر حسابًا نشطًا."})
+        for field in ("value", "tax_rate"):
+            value = attrs.get(field, getattr(self.instance, field, 0))
+            if value is not None and value < 0:
+                raise serializers.ValidationError({field: "القيمة لا يمكن أن تكون سالبة."})
+        return attrs
+
+
+class MedicalInvoiceAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    account_name = serializers.CharField(source="account.name_ar", read_only=True)
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
+
+    class Meta:
+        model = MedicalInvoiceAdjustment
+        fields = [
+            "id",
+            "invoice",
+            "item",
+            "name",
+            "kind",
+            "kind_display",
+            "amount",
+            "account",
+            "account_name",
+            "tax_rate",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["invoice", "item", "name", "kind", "account", "tax_rate", "created_at", "updated_at"]
+
+    def validate(self, attrs):
+        if self.instance is not None and self.instance.invoice.status != VisitInvoice.Status.DRAFT:
+            raise serializers.ValidationError("لا يمكن تعديل بند فاتورة غير مسودة.")
+        amount = attrs.get("amount", getattr(self.instance, "amount", None))
+        if amount is not None and amount < 0:
+            raise serializers.ValidationError({"amount": "مبلغ البند لا يكون سالبًا."})
+        return attrs
+
+
 class VisitInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     lines = VisitInvoiceLineSerializer(many=True, read_only=True)
+    adjustments_detail = MedicalInvoiceAdjustmentSerializer(source="adjustments", many=True, read_only=True)
     patient_name = serializers.CharField(source="visit.patient.name", read_only=True)
     visit_number = serializers.CharField(source="visit.number", read_only=True)
 
@@ -254,6 +332,8 @@ class VisitInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "invoice_date",
             "examination_fee",
             "insurance_coverage_pct",
+            "adjustments_total",
+            "tax_total",
             "total_amount",
             "patient_share",
             "insurance_share",
@@ -261,12 +341,15 @@ class VisitInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "status",
             "notes",
             "lines",
+            "adjustments_detail",
             "created_at",
         ]
         read_only_fields = [
             "company",
             "number",
             "insurance_coverage_pct",
+            "adjustments_total",
+            "tax_total",
             "total_amount",
             "patient_share",
             "insurance_share",

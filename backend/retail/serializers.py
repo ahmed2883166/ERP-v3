@@ -1,4 +1,4 @@
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from django.db import transaction
 from django.db.models import F, Sum
@@ -24,6 +24,8 @@ from .models import (
     ProductSerial,
     ReceiptAllocation,
     SalesInvoice,
+    SalesInvoiceAdjustment,
+    SalesInvoiceAdjustmentItem,
     SalesInvoiceLine,
     SalesOrder,
     SalesOrderLine,
@@ -43,7 +45,7 @@ from .models import (
     StockTransferLine,
     StockTransferReceipt,
 )
-from .services import compute_invoice_totals, sales_invoice_payment_for
+from .services import apply_sales_invoice_adjustments, compute_invoice_totals, sales_invoice_payment_for
 from django.utils import timezone
 
 
@@ -282,9 +284,89 @@ class SalesPaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
         read_only_fields = ["invoice"]
 
 
+class SalesInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    customer_name = serializers.CharField(source="customer.name", read_only=True)
+    account_name = serializers.CharField(source="account.name_ar", read_only=True)
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
+    calc_type_display = serializers.CharField(source="get_calc_type_display", read_only=True)
+
+    class Meta:
+        model = SalesInvoiceAdjustmentItem
+        fields = [
+            "id",
+            "company",
+            "customer",
+            "customer_name",
+            "name",
+            "kind",
+            "kind_display",
+            "calc_type",
+            "calc_type_display",
+            "value",
+            "account",
+            "account_name",
+            "tax_rate",
+            "apply_by_default",
+            "is_active",
+            "sort_order",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["company", "created_at", "updated_at"]
+
+    def validate(self, attrs):
+        customer = attrs.get("customer", getattr(self.instance, "customer", None))
+        account = attrs.get("account", getattr(self.instance, "account", None))
+        if customer is not None and account is not None and customer.company_id != account.company_id:
+            raise serializers.ValidationError({"account": "الحساب تابع لشركة أخرى."})
+        if account is not None and not account.is_active:
+            raise serializers.ValidationError({"account": "الحساب غير نشط — اختر حسابًا نشطًا."})
+        for field in ("value", "tax_rate"):
+            value = attrs.get(field, getattr(self.instance, field, 0))
+            if value is not None and value < 0:
+                raise serializers.ValidationError({field: "القيمة لا يمكن أن تكون سالبة."})
+        return attrs
+
+
+class SalesInvoiceAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    account_name = serializers.CharField(source="account.name_ar", read_only=True)
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
+
+    class Meta:
+        model = SalesInvoiceAdjustment
+        fields = [
+            "id",
+            "invoice",
+            "item",
+            "name",
+            "kind",
+            "kind_display",
+            "amount",
+            "account",
+            "account_name",
+            "tax_rate",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["invoice", "item", "name", "kind", "account", "tax_rate", "created_at", "updated_at"]
+
+    def validate(self, attrs):
+        if self.instance is not None and self.instance.invoice.status not in (
+            SalesInvoice.Status.DRAFT,
+            SalesInvoice.Status.REJECTED,
+        ):
+            raise serializers.ValidationError("لا يمكن تعديل بند فاتورة غير مسودة.")
+        amount = attrs.get("amount", getattr(self.instance, "amount", None))
+        if amount is not None and amount < 0:
+            raise serializers.ValidationError({"amount": "مبلغ البند لا يكون سالبًا."})
+        return attrs
+
+
 class SalesInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     lines = SalesInvoiceLineSerializer(many=True)
     payments = SalesPaymentSerializer(many=True, required=False)
+    adjustments = serializers.ListField(child=serializers.DictField(), required=False, write_only=True)
+    adjustments_detail = serializers.SerializerMethodField()
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     approved_by_name = serializers.SerializerMethodField()
@@ -331,6 +413,8 @@ class SalesInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "notes",
             "lines",
             "payments",
+            "adjustments",
+            "adjustments_detail",
             "created_at",
             "rejection_reason",
             "approved_by",
@@ -370,6 +454,9 @@ class SalesInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "remaining_amount",
             "excess_amount",
         ]
+
+    def get_adjustments_detail(self, obj):
+        return SalesInvoiceAdjustmentSerializer(obj.adjustments.all(), many=True).data
 
     def _payment(self, obj):
         return sales_invoice_payment_for(self.context, obj)
@@ -452,11 +539,26 @@ class SalesInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             raise serializers.ValidationError(
                 {"wht_rate": "خصم المنبع للفاتورة الآجلة فقط — لا يُحسب في فاتورة نقدي/بنك/مختلط."}
             )
+        for entry in attrs.get("adjustments", []):
+            if not entry.get("item"):
+                raise serializers.ValidationError({"adjustments": "اختر بند الإضافة/الخصم."})
+            if entry.get("amount") is not None:
+                if isinstance(entry["amount"], bool):
+                    raise serializers.ValidationError({"adjustments": "مبلغ البند غير صالح — أدخل رقمًا."})
+                try:
+                    amount = Decimal(str(entry["amount"]))
+                except (InvalidOperation, ValueError, TypeError):
+                    raise serializers.ValidationError({"adjustments": "مبلغ البند غير صالح — أدخل رقمًا."})
+                if not amount.is_finite():
+                    raise serializers.ValidationError({"adjustments": "مبلغ البند غير صالح — أدخل رقمًا."})
+                if amount < 0:
+                    raise serializers.ValidationError({"adjustments": "مبلغ البند لا يكون سالبًا."})
         return attrs
 
     def create(self, validated_data):
         lines_data = validated_data.pop("lines", [])
         payments_data = validated_data.pop("payments", [])
+        adjustments_data = validated_data.pop("adjustments", None)
         if not lines_data:
             raise serializers.ValidationError("الفاتورة تحتاج بندًا واحدًا على الأقل.")
         validated_data.setdefault("invoice_date", timezone.localdate())
@@ -526,6 +628,10 @@ class SalesInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
 
                 subtotal = sum((line.line_total for line in invoice.lines.all()), Decimal("0"))
                 invoice.discount_total_fc = customer_discount_amount(invoice.customer, subtotal)
+            try:
+                apply_sales_invoice_adjustments(invoice, adjustments_data)
+            except ValueError as exc:
+                raise serializers.ValidationError({"adjustments": str(exc)})
             compute_invoice_totals(invoice)
             invoice.save(
                 update_fields=[
@@ -552,6 +658,8 @@ class SalesInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             raise serializers.ValidationError("لا يمكن تعديل فاتورة بانتظار الاعتماد أو معتمدة أو مرحّلة أو معكوسة.")
         lines_data = validated_data.pop("lines", None)
         payments_data = validated_data.pop("payments", None)
+        adjustments_data = validated_data.pop("adjustments", None)
+        customer_changed = "customer" in validated_data and validated_data["customer"] != instance.customer
         # الخصم المُدخل بعملة الفاتورة — يُحفظ في discount_total_fc.
         discount_input = validated_data.pop("discount_total", None)
         # تغيير العملة أو التاريخ بلا سعر صريح: سعر الصرف الفعّال،
@@ -609,6 +717,11 @@ class SalesInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
                 instance.payments.all().delete()
                 for pay_data in payments_data:
                     SalesPayment.objects.create(invoice=instance, **pay_data)
+            if adjustments_data is not None or customer_changed:
+                try:
+                    apply_sales_invoice_adjustments(instance, adjustments_data)
+                except ValueError as exc:
+                    raise serializers.ValidationError({"adjustments": str(exc)})
             compute_invoice_totals(instance)
             instance.save()
         return instance

@@ -5,7 +5,7 @@
 """
 
 import datetime
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import transaction
 from django.utils import timezone
@@ -50,6 +50,8 @@ from .models import (
     ProductSerial,
     ReceiptAllocation,
     SalesInvoice,
+    SalesInvoiceAdjustment,
+    SalesInvoiceAdjustmentItem,
     SalesInvoiceLine,
     SalesOrder,
     SalesOrderLine,
@@ -144,7 +146,7 @@ def compute_invoice_totals(invoice: SalesInvoice) -> SalesInvoice:
     )
     # إضافات/خصومات نقل مرنة لكل عميل: قبل الضريبة، وضريبتها
     # بحسب نسبة كل بند، وتدخل إجماليات الفاتورة (محلية العملة).
-    adjustments = list(invoice.transport_adjustments.all()) if invoice.pk else []
+    adjustments = list(invoice.transport_adjustments.all()) + list(invoice.adjustments.all()) if invoice.pk else []
     adj_signed = sum((a.signed_amount for a in adjustments), Decimal("0"))
     adj_tax = sum((a.signed_tax for a in adjustments), Decimal("0"))
     invoice.subtotal = split["subtotal"] + adj_signed
@@ -164,6 +166,84 @@ def compute_invoice_totals(invoice: SalesInvoice) -> SalesInvoice:
     invoice.wht_amount_fc = wht_fc
     invoice.wht_amount = wht_base
     return invoice
+
+
+def apply_sales_invoice_adjustments(invoice, adjustments=None):
+    """تطبيق بنود العميل المرنة على مسودة بيع/خدمة كلقطات.
+
+    None = الافتراضية النشطة، قائمة صريحة = المحدد فقط، فارغة = بلا بنود.
+    النسبة من إجمالي البنود بعد خصم المستند وقبل الضريبة والبنود المرنة.
+    """
+    if invoice.status not in (SalesInvoice.Status.DRAFT, SalesInvoice.Status.REJECTED):
+        raise ValueError("لا يمكن تعديل بنود فاتورة غير مسودة.")
+    gross = sum((line.line_total or Decimal("0") for line in invoice.lines.all()), Decimal("0"))
+    gross -= invoice.discount_total_fc or Decimal("0")
+    if adjustments is None:
+        if invoice.customer_id is None:
+            invoice.adjustments.all().delete()
+            return []
+        items = list(
+            SalesInvoiceAdjustmentItem.objects.filter(
+                company=invoice.company,
+                customer_id=invoice.customer_id,
+                is_active=True,
+                apply_by_default=True,
+                account__company=invoice.company,
+                account__is_active=True,
+            ).order_by("sort_order", "id")
+        )
+        chosen = [(item, None) for item in items]
+    else:
+        if not isinstance(adjustments, (list, tuple)):
+            raise ValueError("بنود الإضافة والخصم يجب أن تكون قائمة.")
+        chosen, seen = [], set()
+        for entry in adjustments:
+            item_id = entry.get("item") if isinstance(entry, dict) else entry
+            if item_id in seen:
+                raise ValueError("بند مكرر في الفاتورة.")
+            seen.add(item_id)
+            item = SalesInvoiceAdjustmentItem.objects.filter(
+                pk=item_id,
+                company=invoice.company,
+                customer_id=invoice.customer_id,
+                is_active=True,
+                account__company=invoice.company,
+                account__is_active=True,
+            ).first()
+            if item is None:
+                raise ValueError("بند لا يخص عميل الفاتورة أو حسابه تابع لشركة أخرى أو غير نشط.")
+            chosen.append((item, entry.get("amount") if isinstance(entry, dict) else None))
+    prepared = []
+    for item, override in chosen:
+        if override is not None:
+            if isinstance(override, bool):
+                raise ValueError("مبلغ البند غير صالح — أدخل رقمًا.")
+            try:
+                amount = Decimal(str(override)).quantize(CENT, rounding=ROUND_HALF_UP)
+            except (InvalidOperation, ValueError, TypeError) as exc:
+                raise ValueError("مبلغ البند غير صالح — أدخل رقمًا.") from exc
+            if not amount.is_finite():
+                raise ValueError("مبلغ البند غير صالح — أدخل رقمًا.")
+        elif item.calc_type == SalesInvoiceAdjustmentItem.CalcType.PERCENT:
+            amount = (gross * item.value / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
+        else:
+            amount = item.value.quantize(CENT, rounding=ROUND_HALF_UP)
+        if amount < 0:
+            raise ValueError("مبلغ البند لا يكون سالبًا.")
+        prepared.append((item, amount))
+    invoice.adjustments.all().delete()
+    return [
+        SalesInvoiceAdjustment.objects.create(
+            invoice=invoice,
+            item=item,
+            name=item.name,
+            kind=item.kind,
+            amount=amount,
+            account=item.account,
+            tax_rate=item.tax_rate,
+        )
+        for item, amount in prepared
+    ]
 
 
 def _customer_invoice_carrying_remaining(company, customer, as_of_date=None, branch=None):
@@ -805,6 +885,13 @@ def post_sales_invoice(
     # المسلسل: غير الآجل يُحصَّل كاملًا فلا مكان للخصم في قيده.
     if invoice.payment_method != SalesInvoice.PaymentMethod.CREDIT and (invoice.wht_rate or Decimal("0")) > 0:
         raise ValueError("خصم المنبع للفاتورة الآجلة فقط — لا يُحسب في فاتورة نقدي/بنك/مختلط.")
+    for adj in invoice.adjustments.select_related("item", "account").all():
+        if (
+            adj.item.customer_id != invoice.customer_id
+            or adj.account.company_id != invoice.company_id
+            or not adj.account.is_active
+        ):
+            raise ValueError("بند إضافة/خصم لا يخص عميل الفاتورة أو حسابه تابع لشركة أخرى أو غير نشط.")
     compute_invoice_totals(invoice)
     from approvals.models import FinancialApprovalRequest
     from approvals.services import assert_approval_gate
@@ -951,7 +1038,9 @@ def post_sales_invoice(
             journal_lines.append(
                 {"account": payment.treasury_account.account, "debit": payment.amount, "credit": Decimal("0")}
             )
-    transport_adjustments = list(invoice.transport_adjustments.select_related("account").all())
+    transport_adjustments = list(invoice.transport_adjustments.select_related("account").all()) + list(
+        invoice.adjustments.select_related("account").all()
+    )
     adj_signed = sum((a.signed_amount for a in transport_adjustments), Decimal("0"))
     journal_lines.append(
         {
@@ -985,14 +1074,14 @@ def post_sales_invoice(
                     "credit_fc": Decimal("0"),
                 }
             )
-    if invoice.tax_total > 0:
+    if invoice.tax_total != 0:
         journal_lines.append(
             {
                 "account": get_account(company, "2100"),
-                "debit": Decimal("0"),
-                "credit": invoice.tax_total,
-                "debit_fc": Decimal("0"),
-                "credit_fc": invoice.tax_total_fc,
+                "debit": -invoice.tax_total if invoice.tax_total < 0 else Decimal("0"),
+                "credit": invoice.tax_total if invoice.tax_total > 0 else Decimal("0"),
+                "debit_fc": -invoice.tax_total_fc if invoice.tax_total_fc < 0 else Decimal("0"),
+                "credit_fc": invoice.tax_total_fc if invoice.tax_total_fc > 0 else Decimal("0"),
             }
         )
     if cogs_total > 0:
@@ -1339,6 +1428,7 @@ def pos_sale(
                 method=pay.get("method", "CASH"),
                 amount=Decimal(str(pay["amount"])),
             )
+    apply_sales_invoice_adjustments(invoice)
     compute_invoice_totals(invoice)
     invoice.save(update_fields=["subtotal", "discount_total", "tax_total", "total"])
     log_action(
@@ -1892,6 +1982,7 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date
         )
         line.invoiced_quantity = line.quantity
         line.save(update_fields=["invoiced_quantity"])
+    apply_sales_invoice_adjustments(invoice)
     compute_invoice_totals(invoice)
     invoice.save(
         update_fields=[

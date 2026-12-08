@@ -12,6 +12,8 @@ from .views import (
     ProductBatchViewSet,
     ProductSerialViewSet,
     ProductViewSet,
+    SalesInvoiceAdjustmentItemViewSet,
+    SalesInvoiceAdjustmentViewSet,
     SalesInvoiceViewSet,
     SalesOrderViewSet,
     SalesQuotationViewSet,
@@ -32,6 +34,8 @@ router.register("stock", StockViewSet)
 router.register("cost-layers", StockCostLayerViewSet)
 router.register("stock-movements", StockMovementViewSet)
 router.register("invoices", SalesInvoiceViewSet)
+router.register("invoice-adjustment-items", SalesInvoiceAdjustmentItemViewSet, basename="sales-adjustment-item")
+router.register("invoice-adjustments", SalesInvoiceAdjustmentViewSet, basename="sales-adjustment")
 router.register("quotations", SalesQuotationViewSet)
 router.register("orders", SalesOrderViewSet)
 router.register("returns", SalesReturnViewSet)

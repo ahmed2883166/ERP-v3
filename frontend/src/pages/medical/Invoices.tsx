@@ -6,6 +6,7 @@ import {
 } from "../../api";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { AdjustmentItemsCard } from "../../components/InvoiceAdjustments";
 import {
   INVOICE_LINE_KIND_AR,
   INVOICE_STATUS_AR,
@@ -19,7 +20,7 @@ export default function InvoicesPage() {
   const canPost = hasPerm("medical:post");
   const canReverse = hasPerm("medical:reverse");
   const canDelete = hasPerm("medical:delete");
-  const { companyId, treasury, branches } = useMedicalLookups();
+  const { companyId, treasury, branches, patients } = useMedicalLookups();
 
   const [formError, setFormError] = useState<string | null>(null);
   const [selected, setSelected] = useState<VisitInvoice | null>(null);
@@ -105,6 +106,12 @@ export default function InvoicesPage() {
               </table>
             </div>
           )}
+          {(selected.adjustments_detail ?? []).length > 0 && (
+            <p className="muted">
+              البنود المرنة: {(selected.adjustments_detail ?? []).map((a) => `${a.name} ${a.kind === "DEDUCTION" ? "-" : "+"}${fmtMoney(a.amount)}`).join("، ")}
+              {" — "}صافيها {fmtMoney(selected.adjustments_total ?? 0)} وضريبتها {fmtMoney(selected.tax_total ?? 0)}
+            </p>
+          )}
           <div className="form-actions">
             {canPost && selected.status === "DRAFT" && (
               <button type="button" className="btn btn-primary" onClick={() => void wrap(() => medicalApi.invoices.post(selected.id))} disabled={busy}>
@@ -165,6 +172,7 @@ export default function InvoicesPage() {
         </Card>
       )}
 
+      <AdjustmentItemsCard endpoint="/medical/invoice-adjustment-items/" companyId={companyId} ownerField="patient" ownerLabel="المريض" owners={patients.data ?? []} title="بنود إضافات وخصومات كل مريض" />
       <Card title="قائمة فواتير الزيارات">
         {invoices.loading ? (
           <Loading />

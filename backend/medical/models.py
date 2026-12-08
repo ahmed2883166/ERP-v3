@@ -389,6 +389,8 @@ class VisitInvoice(models.Model):
         decimal_places=2,
         default=Decimal("0"),
     )
+    adjustments_total = models.DecimalField("صافي الإضافات والخصومات", **MONEY, default=Decimal("0"))
+    tax_total = models.DecimalField("ضريبة البنود المرنة", **MONEY, default=Decimal("0"))
     total_amount = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
     patient_share = models.DecimalField("حصة المريض", **MONEY, default=Decimal("0"))
     insurance_share = models.DecimalField("حصة التأمين", **MONEY, default=Decimal("0"))
@@ -598,3 +600,80 @@ class InsuranceClaim(models.Model):
 
     def __str__(self):
         return f"{self.number or self.pk} — {self.get_status_display()}"
+
+
+class MedicalInvoiceAdjustmentItem(models.Model):
+    """بند إضافة/خصم مرن خاص بمريض على فواتير الزيارات."""
+
+    class Kind(models.TextChoices):
+        ADDITION = "ADDITION", "إضافة"
+        DEDUCTION = "DEDUCTION", "خصم"
+
+    class CalcType(models.TextChoices):
+        FIXED = "FIXED", "مبلغ ثابت"
+        PERCENT = "PERCENT", "نسبة من قيمة الفاتورة قبل الضريبة"
+
+    company = models.ForeignKey("core.Company", on_delete=models.CASCADE, related_name="medical_adjustment_items")
+    patient = models.ForeignKey(
+        Patient, on_delete=models.CASCADE, verbose_name="المريض", related_name="medical_adjustment_items"
+    )
+    name = models.CharField("الاسم", max_length=128)
+    kind = models.CharField("النوع", max_length=12, choices=Kind.choices)
+    calc_type = models.CharField("طريقة الحساب", max_length=12, choices=CalcType.choices, default=CalcType.FIXED)
+    value = models.DecimalField("القيمة", max_digits=14, decimal_places=4, default=Decimal("0"))
+    account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        verbose_name="الحساب المقابل",
+        related_name="medical_adjustment_items",
+    )
+    tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=7, decimal_places=4, default=Decimal("0"))
+    apply_by_default = models.BooleanField("يُطبق افتراضيًا", default=False)
+    is_active = models.BooleanField("نشط", default=True)
+    sort_order = models.PositiveIntegerField("الترتيب", default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "بند إضافة/خصم فاتورة طبية"
+        verbose_name_plural = "بنود إضافات وخصومات الفواتير الطبية"
+        ordering = ["patient__name", "sort_order", "id"]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(value__gte=0), name="medical_adj_item_value_nonneg"),
+            models.CheckConstraint(condition=models.Q(tax_rate__gte=0), name="medical_adj_item_tax_nonneg"),
+        ]
+
+
+class MedicalInvoiceAdjustment(models.Model):
+    """لقطة بند مطبق على فاتورة زيارة — لا تتغير بتعديل التعريف."""
+
+    invoice = models.ForeignKey(VisitInvoice, on_delete=models.CASCADE, related_name="adjustments")
+    item = models.ForeignKey(MedicalInvoiceAdjustmentItem, on_delete=models.PROTECT, related_name="applied_adjustments")
+    name = models.CharField("الاسم", max_length=128)
+    kind = models.CharField("النوع", max_length=12, choices=MedicalInvoiceAdjustmentItem.Kind.choices)
+    amount = models.DecimalField("المبلغ", **MONEY)
+    account = models.ForeignKey(
+        "accounting.ChartOfAccount", on_delete=models.PROTECT, related_name="applied_medical_adjustments"
+    )
+    tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=7, decimal_places=4, default=Decimal("0"))
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "إضافة/خصم مطبق على فاتورة طبية"
+        ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(fields=["invoice", "item"], name="uniq_medical_adj_invoice_item"),
+            models.CheckConstraint(condition=models.Q(amount__gte=0), name="medical_adj_amount_nonneg"),
+        ]
+
+    @property
+    def signed_amount(self):
+        return self.amount if self.kind == MedicalInvoiceAdjustmentItem.Kind.ADDITION else -self.amount
+
+    @property
+    def signed_tax(self):
+        from decimal import ROUND_HALF_UP
+
+        tax = (self.amount * self.tax_rate / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        return tax if self.kind == MedicalInvoiceAdjustmentItem.Kind.ADDITION else -tax

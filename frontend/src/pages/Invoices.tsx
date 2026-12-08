@@ -22,6 +22,7 @@ import { AttachmentsCard } from "../components/Attachments";
 import { Card, ErrorBox, Loading, PageHeader, PaymentStatusBadge, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { PrintPreview } from "../components/PrintPreview";
+import { AdjustmentItemsCard, AdjustmentSelection, useAdjustmentSelection } from "../components/InvoiceAdjustments";
 
 interface DraftLine {
   product: string;
@@ -147,6 +148,9 @@ export default function InvoicesPage() {
     () => apiGet<ProductBatch[]>(`/retail/batches/?company=${companyId}`),
     [companyId],
   );
+  const adjustmentSelection = useAdjustmentSelection(
+    "/retail/invoice-adjustment-items/", companyId, "customer", customer,
+  );
   const selectedCustomer = (customers.data ?? []).find(
     (c) => String(c.id) === customer,
   );
@@ -198,6 +202,7 @@ export default function InvoicesPage() {
         currency: currency ? Number(currency) : null,
         wht_rate: whtRate ? Number(whtRate) : 0,
         price_list: priceList ? Number(priceList) : null,
+        adjustments: adjustmentSelection.payload,
         lines: validLines.map((l) => ({
           product: Number(l.product),
           quantity: l.quantity,
@@ -479,6 +484,7 @@ export default function InvoicesPage() {
           >
             + إضافة سطر
           </button>
+          <AdjustmentSelection items={adjustmentSelection.items} selected={adjustmentSelection.selected} setSelected={adjustmentSelection.setSelected} />
           <div className="total-bar">
             الإجمالي: <strong>{fmtMoney(total)}</strong>
           </div>
@@ -492,6 +498,7 @@ export default function InvoicesPage() {
         </Card>
       )}
 
+      <AdjustmentItemsCard endpoint="/retail/invoice-adjustment-items/" companyId={companyId} ownerField="customer" ownerLabel="العميل" owners={customers.data ?? []} title="بنود إضافات وخصومات كل عميل (بيع وخدمات)" />
       <Card title="قائمة الفواتير">
         <ErrorBox message={rowError} />
         <ListFilters

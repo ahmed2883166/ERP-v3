@@ -25,6 +25,8 @@ from .models import (
     ProductBatch,
     ProductSerial,
     SalesInvoice,
+    SalesInvoiceAdjustment,
+    SalesInvoiceAdjustmentItem,
     SalesOrder,
     SalesQuotation,
     SalesReturn,
@@ -46,6 +48,8 @@ from .serializers import (
     ProductBatchSerializer,
     ProductSerializer,
     ProductSerialSerializer,
+    SalesInvoiceAdjustmentItemSerializer,
+    SalesInvoiceAdjustmentSerializer,
     SalesInvoiceSerializer,
     SalesOrderSerializer,
     SalesQuotationSerializer,
@@ -65,6 +69,7 @@ from .services import (
     cancel_count_session,
     cancel_delivery_note,
     close_pos_session,
+    compute_invoice_totals,
     convert_order_to_invoice,
     delete_sales_invoice_draft,
     convert_quotation_to_order,
@@ -338,6 +343,83 @@ def _invoice_diff(old, new):
                         }
                     )
     return changes
+
+
+class SalesInvoiceAdjustmentItemViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = SalesInvoiceAdjustmentItem.objects.select_related("customer", "account").all()
+    serializer_class = SalesInvoiceAdjustmentItemSerializer
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        customer = self.request.query_params.get("customer")
+        return qs.filter(customer_id=customer) if customer else qs
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company())
+
+    def perform_destroy(self, instance):
+        if instance.applied_adjustments.exists():
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError("البند مستخدم على فواتير — لا يُحذف، أوقفه بدلًا من حذفه.")
+        instance.delete()
+
+
+class SalesInvoiceAdjustmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = SalesInvoiceAdjustment.objects.select_related("invoice", "item", "account").all()
+    serializer_class = SalesInvoiceAdjustmentSerializer
+    company_field = "invoice__company"
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        invoice = self.request.query_params.get("invoice")
+        return qs.filter(invoice_id=invoice) if invoice else qs
+
+    def _recompute(self, invoice):
+        compute_invoice_totals(invoice)
+        invoice.save(
+            update_fields=[
+                "subtotal",
+                "discount_total",
+                "tax_total",
+                "total",
+                "subtotal_fc",
+                "discount_total_fc",
+                "tax_total_fc",
+                "total_fc",
+                "wht_amount",
+                "wht_amount_fc",
+            ]
+        )
+
+    def perform_update(self, serializer):
+        instance = serializer.save()
+        self._recompute(instance.invoice)
+
+    def perform_destroy(self, instance):
+        if instance.invoice.status not in (SalesInvoice.Status.DRAFT, SalesInvoice.Status.REJECTED):
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError("لا يمكن حذف بند فاتورة غير مسودة.")
+        invoice = instance.invoice
+        instance.delete()
+        self._recompute(invoice)
 
 
 class SalesInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):

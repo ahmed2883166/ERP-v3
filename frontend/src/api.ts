@@ -740,6 +740,7 @@ export interface Invoice {
   customer_name?: string;
   customer?: number | null;
   lines: InvoiceLine[];
+  adjustments_detail?: { id: number; item: number; name: string; kind: string; amount: number | string; account_name?: string; tax_rate: number | string }[];
   rejection_reason?: string | null;
   approved_by?: number | null;
   approved_by_name?: string | null;
@@ -2647,6 +2648,9 @@ export interface VisitInvoice {
   invoice_date: string;
   examination_fee: number | string;
   insurance_coverage_pct?: number | string;
+  adjustments_total?: number | string;
+  tax_total?: number | string;
+  adjustments_detail?: { id: number; item: number; name: string; kind: string; amount: number | string; account_name?: string; tax_rate: number | string }[];
   total_amount: number | string;
   patient_share: number | string;
   insurance_share: number | string;

@@ -19,6 +19,8 @@ from .models import (
     Appointment,
     InsuranceClaim,
     LabOrder,
+    MedicalInvoiceAdjustment,
+    MedicalInvoiceAdjustmentItem,
     Patient,
     Prescription,
     PrescriptionLine,
@@ -30,6 +32,8 @@ from .serializers import (
     AppointmentSerializer,
     InsuranceClaimSerializer,
     LabOrderSerializer,
+    MedicalInvoiceAdjustmentItemSerializer,
+    MedicalInvoiceAdjustmentSerializer,
     PatientSerializer,
     PrescriptionLineSerializer,
     PrescriptionSerializer,
@@ -50,6 +54,7 @@ from .services import (
     dispute_insurance_claim,
     mark_no_show,
     post_visit_invoice,
+    refresh_visit_invoice_totals,
     record_lab_result,
     resubmit_insurance_claim,
     reverse_visit_invoice,
@@ -235,6 +240,7 @@ class VisitViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
             examination_fee=examination_fee,
             notes=request.data.get("notes", ""),
             user=request.user,
+            adjustments=request.data.get("adjustments"),
         )
         return Response(VisitInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
 
@@ -344,6 +350,52 @@ class LabOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def cancel(self, request, pk=None):
         order = cancel_lab_order(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(order).data)
+
+
+class MedicalInvoiceAdjustmentItemViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = MedicalInvoiceAdjustmentItem.objects.select_related("patient", "account").all()
+    serializer_class = MedicalInvoiceAdjustmentItemSerializer
+    permission_map = EDIT
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        patient = self.request.query_params.get("patient")
+        return qs.filter(patient_id=patient) if patient else qs
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company())
+
+    def perform_destroy(self, instance):
+        if instance.applied_adjustments.exists():
+            raise DRFValidationError("البند مستخدم على فواتير — لا يُحذف، أوقفه بدلًا من حذفه.")
+        instance.delete()
+
+
+class MedicalInvoiceAdjustmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = MedicalInvoiceAdjustment.objects.select_related("invoice", "item", "account").all()
+    serializer_class = MedicalInvoiceAdjustmentSerializer
+    permission_map = EDIT
+    company_field = "invoice__company"
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        invoice = self.request.query_params.get("invoice")
+        return qs.filter(invoice_id=invoice) if invoice else qs
+
+    def _recompute(self, invoice):
+        refresh_visit_invoice_totals(invoice)
+        invoice.save(update_fields=("adjustments_total", "tax_total", "total_amount"))
+
+    def perform_update(self, serializer):
+        instance = serializer.save()
+        self._recompute(instance.invoice)
+
+    def perform_destroy(self, instance):
+        if instance.invoice.status != VisitInvoice.Status.DRAFT:
+            raise DRFValidationError("لا يمكن حذف بند فاتورة غير مسودة.")
+        invoice = instance.invoice
+        instance.delete()
+        self._recompute(invoice)
 
 
 class VisitInvoiceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):

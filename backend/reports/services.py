@@ -621,7 +621,7 @@ def _medical_ar_aging(company, as_of_date, branch=None) -> dict:
             entry["total"] += insurance_balance
             insurance_buckets[bucket] += insurance_balance
 
-    def serialize_rows(rows, key):
+    def serialize_rows(rows):
         return [
             {
                 **row,
@@ -639,8 +639,8 @@ def _medical_ar_aging(company, as_of_date, branch=None) -> dict:
         "patient_total": _money(patient_total),
         "insurance_total": _money(insurance_total),
         "total": _money(patient_total + insurance_total),
-        "patients": serialize_rows(patients, "patient_id"),
-        "insurance_companies": serialize_rows(insurers, "insurance_company"),
+        "patients": serialize_rows(patients),
+        "insurance_companies": serialize_rows(insurers),
     }
 
 

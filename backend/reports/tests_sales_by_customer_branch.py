@@ -18,7 +18,7 @@ class SalesByCustomerBranchTests(TestCase):
     def test_selected_branch_filters_both_invoices_and_returns(self):
         company, branch_a, user = make_company()
         branch_b = Branch.objects.create(company=company, name="فرع ب")
-        approver = make_approver(company, branch_a)
+        approvers = {branch_a.pk: make_approver(company, branch_a), branch_b.pk: make_approver(company, branch_b)}
         customer = create_customer_with_opening(company=company, name="عميل الفروع", opening_balance=0)
         product = Product.objects.create(
             company=company, name="صنف", sku="BR-SALES-1",
@@ -38,7 +38,7 @@ class SalesByCustomerBranchTests(TestCase):
                 unit_price=Decimal("100"), tax_rate=Decimal("0"),
             )
             submit_sales_invoice(invoice, user=user)
-            approve_sales_invoice(invoice, user=approver)
+            approve_sales_invoice(invoice, user=approvers[branch.pk])
             post_sales_invoice(invoice, created_by=user)
             invoices.append((invoice, line))
 

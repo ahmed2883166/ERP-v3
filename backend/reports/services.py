@@ -535,6 +535,115 @@ def _opening_remaining_as_of(company, source_type, partner, as_of_date, opening_
     return (partner.opening_balance or Decimal("0")) - opening_consumed
 
 
+def _medical_ar_aging(company, as_of_date, branch=None) -> dict:
+    """أعمار ذمم فواتير الزيارات: حصة المريض وحصة التأمين كلٌ على حدة."""
+    from medical.models import VisitInvoice, VisitPayment
+
+    invoices = (
+        VisitInvoice.objects.filter(
+            company=company,
+            status=VisitInvoice.Status.POSTED,
+            invoice_date__lte=as_of_date,
+            **({"branch": branch} if branch is not None else {}),
+        )
+        .select_related("visit__patient", "insurance_claim", "insurance_claim__journal_entry")
+        .prefetch_related("payments")
+        .order_by("invoice_date", "id")
+    )
+    patient_buckets = {key: Decimal("0") for key in ("current", "1_30", "31_60", "61_90", "over_90")}
+    insurance_buckets = {key: Decimal("0") for key in ("current", "1_30", "31_60", "61_90", "over_90")}
+    patients, insurers = {}, {}
+
+    def age_bucket(invoice_date):
+        age = (as_of_date - invoice_date).days
+        if age <= 0:
+            return "current"
+        if age <= 30:
+            return "1_30"
+        if age <= 60:
+            return "31_60"
+        if age <= 90:
+            return "61_90"
+        return "over_90"
+
+    for invoice in invoices:
+        patient_due = Decimal(invoice.patient_share or 0)
+        insurance_due = Decimal(invoice.insurance_share or 0)
+        claim = getattr(invoice, "insurance_claim", None)
+        # قرار رفض التأمين يُعاد تصنيفه في تاريخ القرار؛ عند تقرير
+        # تاريخ أسبق منه نعيد الجزء المرفوض إلى ذمة التأمين تاريخيًا.
+        if (
+            claim is not None
+            and claim.journal_entry_id
+            and claim.journal_entry.status == "POSTED"
+            and claim.decision_date
+            and claim.decision_date > as_of_date
+        ):
+            rejected = Decimal(claim.claimed_amount or 0) - Decimal(claim.approved_amount or 0)
+            patient_due -= rejected
+            insurance_due += rejected
+
+        paid = invoice.payments.filter(
+            status=VisitPayment.Status.POSTED,
+            payment_date__lte=as_of_date,
+        ).values("kind").annotate(total=Sum("amount"))
+        paid_by_kind = {row["kind"]: Decimal(row["total"] or 0) for row in paid}
+        patient_balance = max(Decimal("0"), patient_due - paid_by_kind.get(VisitPayment.Kind.PATIENT, Decimal("0")))
+        insurance_balance = max(
+            Decimal("0"), insurance_due - paid_by_kind.get(VisitPayment.Kind.INSURANCE, Decimal("0"))
+        )
+        bucket = age_bucket(invoice.invoice_date)
+        patient = invoice.visit.patient
+        if patient_balance > 0:
+            entry = patients.setdefault(
+                patient.pk,
+                {
+                    "patient_id": patient.pk,
+                    "patient_name": patient.name,
+                    **{key: Decimal("0") for key in patient_buckets},
+                    "total": Decimal("0"),
+                },
+            )
+            entry[bucket] += patient_balance
+            entry["total"] += patient_balance
+            patient_buckets[bucket] += patient_balance
+        if insurance_balance > 0:
+            insurer_name = (claim.insurance_company if claim and claim.insurance_company else patient.insurance_company) or "غير محدد"
+            entry = insurers.setdefault(
+                insurer_name,
+                {
+                    "insurance_company": insurer_name,
+                    **{key: Decimal("0") for key in insurance_buckets},
+                    "total": Decimal("0"),
+                },
+            )
+            entry[bucket] += insurance_balance
+            entry["total"] += insurance_balance
+            insurance_buckets[bucket] += insurance_balance
+
+    def serialize_rows(rows, key):
+        return [
+            {
+                **row,
+                **{bucket: _money(row[bucket]) for bucket in patient_buckets},
+                "total": _money(row["total"]),
+            }
+            for row in sorted(rows.values(), key=lambda item: -item["total"])
+        ]
+
+    patient_total = sum(patient_buckets.values(), Decimal("0"))
+    insurance_total = sum(insurance_buckets.values(), Decimal("0"))
+    return {
+        "patient_buckets": {key: _money(value) for key, value in patient_buckets.items()},
+        "insurance_buckets": {key: _money(value) for key, value in insurance_buckets.items()},
+        "patient_total": _money(patient_total),
+        "insurance_total": _money(insurance_total),
+        "total": _money(patient_total + insurance_total),
+        "patients": serialize_rows(patients, "patient_id"),
+        "insurance_companies": serialize_rows(insurers, "insurance_company"),
+    }
+
+
 def ar_aging(company, as_of_date, branch=None) -> dict:
     """أعمار الذمم المدينة: تحصيلات ومرتجعات تُوزَّع على أقدم الفواتير أولًا (FIFO).
 
@@ -753,6 +862,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         "net_total": _money(total - advances_total),
         "overdue": _money(overdue_total),
         "customers": customers,
+        "medical": _medical_ar_aging(company, as_of_date, branch=branch),
     }
 
 

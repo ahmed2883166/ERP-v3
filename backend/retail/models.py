@@ -142,6 +142,9 @@ class Stock(models.Model):
     quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3, default=Decimal("0"))
     # متوسط التكلفة المرجح المتحرك لهذا المخزن (لطريقة AVG) — يُعاد حسابه عند كل استلام.
     average_cost = models.DecimalField("متوسط التكلفة", max_digits=14, decimal_places=4, default=Decimal("0"))
+    # متوسط صفر قد يكون صحيحًا (تخفيض NRV كامل) أو غير مهيأ (رصيد
+    # قديم بلا متوسط فيُقيَّم بسعر الشراء) — العلم يفرّق بينهما.
+    average_cost_initialized = models.BooleanField("متوسط التكلفة مهيأ", default=False)
 
     class Meta:
         verbose_name = "مخزون"

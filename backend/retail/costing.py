@@ -148,6 +148,15 @@ def _get_stock(company, branch, product, warehouse=None, lock=True) -> Stock:
     return stock
 
 
+def _avg_unit_cost(stock, product) -> Decimal:
+    """تكلفة وحدة AVG: المتوسط المحفوظ إن كان مهيأً — وصفره عندها
+    صحيح (تخفيض NRV كامل) لا يُستبدل بسعر الشراء — وإلا سعر
+    الشراء بديلًا لرصيد قديم لم يُهيأ متوسطه قط."""
+    if stock.average_cost_initialized or stock.average_cost > 0:
+        return stock.average_cost
+    return product.purchase_price
+
+
 def _log_movement(
     *,
     company,
@@ -185,8 +194,8 @@ def current_unit_cost(company, branch, product, warehouse=None) -> Decimal:
     resolved = _resolve_warehouse(company, branch, warehouse)
     stock = Stock.objects.filter(company=company, branch=branch, warehouse=resolved, product=product).first()
     if method == "AVG":
-        if stock and stock.average_cost > 0:
-            return stock.average_cost
+        if stock:
+            return _avg_unit_cost(stock, product)
         return product.purchase_price
     # FIFO: آخر طبقة متبقية في المخزن، وإلا سعر الشراء.
     layer = (
@@ -243,7 +252,7 @@ def stock_value(company, branch, product, warehouse=None) -> Decimal:
     if method == "AVG":
         total = Decimal("0")
         for stock in stocks:
-            unit = stock.average_cost if stock.average_cost > 0 else product.purchase_price
+            unit = _avg_unit_cost(stock, product)
             total += stock.quantity * unit
         return total.quantize(CENT, rounding=ROUND_HALF_UP)
     return (sum((s.quantity for s in stocks), Decimal("0")) * standard_unit_cost(product)).quantize(
@@ -302,16 +311,17 @@ def receive_stock(
         )
     elif method == "AVG":
         old_qty = stock.quantity
-        old_avg = stock.average_cost
+        old_avg = _avg_unit_cost(stock, product) if old_qty > 0 else Decimal("0")
         if old_qty + quantity > 0:
             stock.average_cost = ((old_qty * old_avg + quantity * unit_cost) / (old_qty + quantity)).quantize(
                 COST4, rounding=ROUND_HALF_UP
             )
+        stock.average_cost_initialized = True
     elif method == "STD":
         variance = ((unit_cost - standard_unit_cost(product)) * quantity).quantize(CENT, rounding=ROUND_HALF_UP)
 
     stock.quantity += quantity
-    stock.save(update_fields=["quantity", "average_cost"])
+    stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized"])
     _log_movement(
         company=company,
         branch=branch,
@@ -407,7 +417,7 @@ def _consume_detail(
             )
             total += remaining * product.purchase_price
     elif method == "AVG":
-        unit = stock.average_cost if stock.average_cost > 0 else product.purchase_price
+        unit = _avg_unit_cost(stock, product)
         chunks.append(
             {
                 "layer_id": None,
@@ -614,7 +624,7 @@ def consume_stock_at_cost(
                     f"تكلفة تشغيلة {product.name} ({unit_cost}) لا تتسق مع قيمة طبقاته — راجع بيانات التشغيلة."
                 )
     elif method == "AVG":
-        old_unit = stock.average_cost if stock.average_cost > 0 else product.purchase_price
+        old_unit = _avg_unit_cost(stock, product)
         remaining_qty = stock.quantity - quantity
         remaining_value = stock.quantity * old_unit - total
         if remaining_qty > 0:
@@ -627,7 +637,7 @@ def consume_stock_at_cost(
             stock.average_cost = Decimal("0")
 
     stock.quantity -= quantity
-    stock.save(update_fields=["quantity", "average_cost"])
+    stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized"])
     _log_movement(
         company=company,
         branch=branch,
@@ -812,14 +822,15 @@ def transfer_stock(
     if method == "AVG":
         avg_unit = (total / Decimal(str(quantity))).quantize(COST4, rounding=ROUND_HALF_UP)
         old_qty = dest_stock.quantity
-        old_avg = dest_stock.average_cost
+        old_avg = _avg_unit_cost(dest_stock, product) if old_qty > 0 else Decimal("0")
         qty = Decimal(str(quantity))
         if old_qty + qty > 0:
             dest_stock.average_cost = ((old_qty * old_avg + qty * avg_unit) / (old_qty + qty)).quantize(
                 COST4, rounding=ROUND_HALF_UP
             )
+        dest_stock.average_cost_initialized = True
     dest_stock.quantity += Decimal(str(quantity))
-    dest_stock.save(update_fields=["quantity", "average_cost"])
+    dest_stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized"])
     _log_movement(
         company=company,
         branch=to_branch,
@@ -905,7 +916,7 @@ def remove_receipt_layers(
         total = (quantity * unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
         if method == "AVG":
             old_qty = stock.quantity
-            old_avg = stock.average_cost
+            old_avg = _avg_unit_cost(stock, product)
             new_qty = old_qty - quantity
             if total > (old_qty * old_avg).quantize(CENT, rounding=ROUND_HALF_UP) + CENT:
                 raise ValueError(
@@ -917,7 +928,7 @@ def remove_receipt_layers(
                 if stock.average_cost < 0:
                     stock.average_cost = Decimal("0")
     stock.quantity -= quantity
-    stock.save(update_fields=["quantity", "average_cost"])
+    stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized"])
     _log_movement(
         company=company,
         branch=branch,
@@ -1114,7 +1125,7 @@ def apply_nrv_write_down(
             book_after += layer.quantity * layer.unit_cost
     else:  # AVG
         for stock in stocks:
-            effective_avg = stock.average_cost if stock.average_cost > 0 else product.purchase_price
+            effective_avg = _avg_unit_cost(stock, product)
             book_before += stock.quantity * effective_avg
             if effective_avg > nrv:
                 snapshot["stocks"].append(
@@ -1122,10 +1133,12 @@ def apply_nrv_write_down(
                         "stock_id": stock.pk,
                         "quantity": str(stock.quantity),
                         "old_average_cost": str(stock.average_cost),
+                        "old_average_cost_initialized": stock.average_cost_initialized,
                     }
                 )
                 stock.average_cost = nrv
-                stock.save(update_fields=["average_cost"])
+                stock.average_cost_initialized = True
+                stock.save(update_fields=["average_cost", "average_cost_initialized"])
                 book_after += stock.quantity * nrv
             else:
                 book_after += stock.quantity * effective_avg
@@ -1209,7 +1222,8 @@ def restore_nrv_write_down(*, company, branch, product, snapshot, nrv_per_unit) 
                     "لا يمكن عكس التخفيض بدقة؛ سجّل تقييمًا جديدًا بدلًا من العكس."
                 )
             stock.average_cost = Decimal(str(entry["old_average_cost"]))
-            stock.save(update_fields=["average_cost"])
+            stock.average_cost_initialized = bool(entry.get("old_average_cost_initialized", stock.average_cost > 0))
+            stock.save(update_fields=["average_cost", "average_cost_initialized"])
     else:
         raise ValueError("لقطة التقييم غير صالحة — لا يمكن عكس التخفيض.")
 
@@ -1261,8 +1275,11 @@ def adjust_stock_value(
 
     if method == "AVG":
         distributed_over = stock.quantity
-        stock.average_cost = (stock.average_cost + amount / stock.quantity).quantize(COST4, rounding=ROUND_HALF_UP)
-        stock.save(update_fields=["average_cost"])
+        stock.average_cost = (_avg_unit_cost(stock, product) + amount / stock.quantity).quantize(
+            COST4, rounding=ROUND_HALF_UP
+        )
+        stock.average_cost_initialized = True
+        stock.save(update_fields=["average_cost", "average_cost_initialized"])
         _raise_batch_cost(distributed_over)
         return _result(amount, distributed_over)
     layers = list(
@@ -1324,7 +1341,8 @@ def reverse_stock_value_adjustment(
         if stock.average_cost < per_unit:
             raise ValueError(f"متوسط تكلفة {product.name} أقل من نصيب الضريبة المرسملة — لا يمكن العكس بدقة.")
         stock.average_cost = (stock.average_cost - per_unit).quantize(COST4, rounding=ROUND_HALF_UP)
-        stock.save(update_fields=["average_cost"])
+        stock.average_cost_initialized = True
+        stock.save(update_fields=["average_cost", "average_cost_initialized"])
         return amount
     layers = list(
         _layer_filter(company=company, branch=branch, product=product, warehouse=resolved)

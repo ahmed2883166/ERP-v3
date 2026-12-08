@@ -13,7 +13,7 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from accounting.services import get_account
+from accounting.services import get_account, reverse_journal
 from assets.models import Asset, AssetComponent, AssetReplacement
 from assets.services import (
     acquire_asset_cash,
@@ -206,6 +206,41 @@ class ReplacementReversalTests(TestCase):
         replacement.refresh_from_db()
         self.assertEqual(replacement.status, AssetReplacement.Status.POSTED)
         self.assertEqual(gl_balance(self.company, "1400"), Decimal("110000"))
+
+    def test_direct_journal_reversal_of_either_leg_blocked(self):
+        # عكس قيد الشراء أو التقاعد منفردًا من اليومية كان يحرّك
+        # 1400 دون مزامنة السجل: الجديد يبقى ACTIVE والقديم REPLACED.
+        replacement = self._replace()
+        self.assertEqual(gl_balance(self.company, "1400"), Decimal("110000"))
+        for journal in (replacement.purchase_journal, replacement.retirement_journal):
+            with self.assertRaises(ValueError) as ctx:
+                reverse_journal(journal, created_by=self.user)
+            self.assertIn("مسارها المخصص", str(ctx.exception))
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+        resp = client.post(
+            f"/api/accounting/journals/{replacement.purchase_journal_id}/reverse/?company={self.company.id}"
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("مسارها المخصص", resp.data["detail"])
+        # لا شيء تغيّر: القيود والسجل والمكوّنان والدفتر.
+        replacement.refresh_from_db()
+        self.eng.refresh_from_db()
+        new = AssetComponent.objects.get(asset=self.asset, code="ENG2")
+        self.assertEqual(replacement.purchase_journal.status, "POSTED")
+        self.assertEqual(replacement.retirement_journal.status, "POSTED")
+        self.assertEqual(replacement.status, AssetReplacement.Status.POSTED)
+        self.assertEqual(self.eng.status, AssetComponent.Status.REPLACED)
+        self.assertEqual(new.status, AssetComponent.Status.ACTIVE)
+        self.assertEqual(gl_balance(self.company, "1400"), Decimal("110000"))
+        # المسار المخصص ما زال يعكس الكل ويطابق السجل الدفتر.
+        reverse_replacement(replacement, user=self.user)
+        self._assert_restored()
+        # وعكس قيد العكس منفردًا مرفوض أيضًا فلا تعود رجل وحدها.
+        replacement.refresh_from_db()
+        with self.assertRaises(ValueError):
+            reverse_journal(replacement.purchase_reversal_journal, created_by=self.user)
+        self._assert_restored()
 
     def test_reverse_via_api(self):
         replacement = self._replace()

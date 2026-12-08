@@ -1655,11 +1655,18 @@ def reverse_sales_return(sales_return: SalesReturn, *, created_by=None) -> Sales
                 created_by=created_by,
             )
         else:
-            consume_stock(
+            # بلا تفصيل طبقات: الخصم بقيمة المرتجع المحاسبية الأصلية
+            # (cogs_amount) لا بالمتوسط الحالي بعد حركات لاحقة، حتى
+            # تنقص قيمة المخزون بمقدار عكس القيد نفسه على 1200.
+            original_unit_cost = (
+                line.cogs_amount / line.quantity if line.quantity and line.cogs_amount else line.unit_cost
+            )
+            consume_stock_at_cost(
                 company=sales_return.company,
                 branch=sales_return.branch,
                 product=line.product,
                 quantity=line.quantity,
+                unit_cost=original_unit_cost,
                 kind=StockMovement.Kind.SALES_RETURN,
                 source_type="sales_return_reverse",
                 source_id=sales_return.number,

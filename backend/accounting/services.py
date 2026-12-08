@@ -835,7 +835,12 @@ def post_journal(
 
 @transaction.atomic
 def reverse_journal(
-    entry: JournalEntry, *, created_by=None, entry_date=None, confirm_negative_treasury=None
+    entry: JournalEntry,
+    *,
+    created_by=None,
+    entry_date=None,
+    confirm_negative_treasury=None,
+    _asset_replacement_reversal=False,
 ) -> JournalEntry:
     """عكس قيد مرحّل: قيد جديد معكوس + القيد الأصلي يصبح REVERSED.
 
@@ -866,6 +871,20 @@ def reverse_journal(
     while root.reversal_of_id is not None:
         root = root.reversal_of
         depth += 1
+    # قيدا استبدال مكوّن أصل (شراء الجديد وتقاعد القديم) لا يُعكسان
+    # منفردين من دفتر اليومية: عكس أحدهما وحده يحرّك حساب الأصل
+    # 1400 دون مزامنة سجل الاستبدال وحالتي المكوّنين وتكلفة السجل،
+    # فينفصل سجل الأصول عن الأستاذ. يُعكس الاستبدال كاملًا من
+    # مساره المخصص، وهو وحده الذي يمرر _asset_replacement_reversal
+    # عند عكس قيوده داخليًا. الفحص على جذر سلسلة العكس فيشمل
+    # عكس قيد العكس نفسه بعد عكس المستند.
+    if not _asset_replacement_reversal and (
+        root.asset_replacement_purchases.exists() or root.asset_replacement_retirements.exists()
+    ):
+        raise ValueError(
+            "هذا القيد مرتبط باستبدال مكوّن أصل — لا يمكن عكسه منفردًا من دفتر اليومية؛ "
+            "اعكس عملية الاستبدال كاملة من مسارها المخصص في الأصول الثابتة."
+        )
     if entry_date is not None:
         reversal_date = entry_date
     elif getattr(root, "treasury_transaction", None) is not None:
@@ -996,6 +1015,19 @@ def reverse_journal(
             else:
                 advance.status = SupplierAdvance.Status.PARTIALLY_CONSUMED
         advance.save(update_fields=["consumed_amount", "status"])
+    # عكس قيد استبعاد أصل/مكوّن من شاشة القيود يزامن مستند
+    # الاستبعاد وحالة الأصل في المعاملة نفسها، وإلا عاد الأستاذ
+    # وبقي الأصل DISPOSED خارج الإهلاك. زوجية العمق كالاستهلاك:
+    # عكس الأصل يلغي الاستبعاد، وعكس العكس يعيد تطبيقه.
+    for disposal in root.asset_disposals.all():
+        from assets.services import _sync_disposal_journal_reversal
+
+        _sync_disposal_journal_reversal(
+            disposal,
+            new_entry,
+            applied=depth % 2 == 0,
+            user=created_by,
+        )
     txn = getattr(root, "treasury_transaction", None)
     if txn is not None:
         from treasury.models import TreasuryAccount, TreasuryTransaction

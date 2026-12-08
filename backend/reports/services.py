@@ -602,13 +602,17 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
 
     # مرتجعات بلا فاتورة مربوطة تُوزَّع FIFO على فواتير العميل (بقيمتها
     # الدفترية)؛ المربوطة بفاتورة خصمها المساعد أصلًا من مستحقها.
-    returns = SalesReturn.objects.filter(
-        company=company,
-        status=SalesReturn.Status.POSTED,
-        return_date__lte=as_of_date,
-        sales_invoice__isnull=True,
-        **({"branch": branch} if branch is not None else {}),
-    ).order_by("return_date", "id")
+    returns = (
+        SalesReturn.objects.filter(
+            company=company,
+            status=SalesReturn.Status.POSTED,
+            return_date__lte=as_of_date,
+            sales_invoice__isnull=True,
+            **({"branch": branch} if branch is not None else {}),
+        )
+        .filter(effective_linked_journal_q("journal_entry"))
+        .order_by("return_date", "id")
+    )
     for ret in returns:
         _allocate(ret.customer_id, ret.total)
 

@@ -778,7 +778,7 @@ def reverse_purchase_invoice(
         is_replacement = invoice.asset_replacements.exists()
         sync_asset_cost_from_invoice_reversal(invoice.asset, invoice.pk, is_replacement=is_replacement)
         unmark_asset_acquired_by_invoice(invoice.asset, invoice.journal_entry)
-        reverse_journal(invoice.journal_entry, created_by=user)
+        reverse_journal(invoice.journal_entry, created_by=user, _asset_replacement_reversal=_asset_replacement_reversal)
         invoice.status = PurchaseInvoice.Status.REVERSED
         invoice.save(update_fields=["status"])
         return invoice

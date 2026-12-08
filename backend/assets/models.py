@@ -319,7 +319,7 @@ class Asset(models.Model):
         + انخفاضات القيمة المرحّلة (الاضمحلال يخفض القيمة الدفترية عبر
         المجمع، مثل الإهلاك) − عكسات الاضمحلال المرحّلة (العكس مدين
         المجمع فيعيد القيمة الدفترية). المسودة والمعكوس لا يؤثران."""
-        rows = self.depreciations.filter(component=component)
+        rows = self.depreciations.filter(component=component, journal_entry__status="POSTED")
         total = rows.aggregate(total=Sum("amount"))["total"] or Decimal("0")
         impair = self.adjustments.filter(
             component=component,

@@ -127,6 +127,8 @@ class StockSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
         return bool(obj.warehouse_id and obj.warehouse.is_transit)
 
     def get_average_cost(self, obj):
+        if obj.average_cost_initialized:
+            return str(obj.average_cost or Decimal("0.0000"))
         if obj.average_cost and obj.average_cost > 0:
             return str(obj.average_cost)
         layers = StockCostLayer.objects.filter(

@@ -461,6 +461,15 @@ class VisitInvoiceLine(models.Model):
         verbose_name = "سطر فاتورة زيارة"
         verbose_name_plural = "سطور فواتير الزيارات"
         ordering = ["id"]
+        constraints = [
+            # طلب فحص واحد لا يُفوتر مرتين: سطر فاتورة واحد له على
+            # الأكثر (إعادة الإصدار بعد العكس تستبدل السطور).
+            models.UniqueConstraint(
+                fields=["lab_order"],
+                condition=models.Q(lab_order__isnull=False),
+                name="uniq_visit_invoice_line_lab_order",
+            )
+        ]
 
     def __str__(self):
         return f"{self.get_kind_display()} — {self.description}: {self.amount}"

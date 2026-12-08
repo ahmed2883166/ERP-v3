@@ -18,6 +18,7 @@ from .models import (
     DeliveryNoteLine,
     InventoryValuationAssessment,
     InvoiceLineSerial,
+    OpeningStock,
     PosSession,
     Product,
     ProductBatch,
@@ -102,6 +103,8 @@ class StockSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
     # ظاهر في تقارير المخزون لكنه غير متاح للبيع.
     warehouse_is_transit = serializers.BooleanField(source="warehouse.is_transit", read_only=True, default=False)
     in_transit = serializers.SerializerMethodField()
+    branch_quantity = serializers.SerializerMethodField()
+    low_stock = serializers.SerializerMethodField()
     # متوسط التكلفة المعروض: حقل AVG إن وُجد، وإلا المتوسط المرجح
     # لطبقات التكلفة المتبقية (FIFO/الافتتاحي) — لا يظهر 0.0000
     # وبالمخزون قيمة فعلية.
@@ -121,12 +124,29 @@ class StockSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
             "product",
             "product_name",
             "quantity",
+            "branch_quantity",
+            "low_stock",
             "average_cost",
         ]
-        read_only_fields = ["company", "average_cost"]
+        read_only_fields = ["company", "branch", "warehouse", "product", "quantity", "average_cost"]
 
     def get_in_transit(self, obj):
         return bool(obj.warehouse_id and obj.warehouse.is_transit)
+
+    def _branch_quantity(self, obj):
+        annotated = getattr(obj, "branch_quantity", None)
+        if annotated is not None:
+            return annotated
+        return Stock.objects.filter(
+            company_id=obj.company_id, branch_id=obj.branch_id, product_id=obj.product_id
+        ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
+
+    def get_branch_quantity(self, obj):
+        return str(self._branch_quantity(obj))
+
+    def get_low_stock(self, obj):
+        reorder_level = obj.product.reorder_level
+        return bool(reorder_level > 0 and self._branch_quantity(obj) <= reorder_level)
 
     def get_average_cost(self, obj):
         if obj.average_cost_initialized:
@@ -145,6 +165,46 @@ class StockSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
             avg = (layers["value"] or Decimal("0")) / qty
             return str(avg.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
         return str(obj.average_cost or Decimal("0.0000"))
+
+
+class OpeningStockSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
+
+    class Meta:
+        model = OpeningStock
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "branch_name",
+            "warehouse",
+            "warehouse_name",
+            "product",
+            "product_name",
+            "quantity",
+            "unit_cost",
+            "value",
+            "opening_date",
+            "status",
+            "journal_entry",
+            "reversal_journal_entry",
+            "notes",
+            "reversal_reason",
+            "created_at",
+            "reversed_at",
+        ]
+        read_only_fields = [
+            "company",
+            "value",
+            "status",
+            "journal_entry",
+            "reversal_journal_entry",
+            "reversal_reason",
+            "created_at",
+            "reversed_at",
+        ]
 
 
 class StockCostLayerSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -289,6 +349,7 @@ class SalesInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin, seri
     account_name = serializers.CharField(source="account.name_ar", read_only=True)
     kind_display = serializers.CharField(source="get_kind_display", read_only=True)
     calc_type_display = serializers.CharField(source="get_calc_type_display", read_only=True)
+    return_policy_display = serializers.CharField(source="get_return_policy_display", read_only=True)
 
     class Meta:
         model = SalesInvoiceAdjustmentItem
@@ -306,6 +367,8 @@ class SalesInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin, seri
             "account",
             "account_name",
             "tax_rate",
+            "return_policy",
+            "return_policy_display",
             "apply_by_default",
             "is_active",
             "sort_order",
@@ -331,6 +394,7 @@ class SalesInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin, seri
 class SalesInvoiceAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     account_name = serializers.CharField(source="account.name_ar", read_only=True)
     kind_display = serializers.CharField(source="get_kind_display", read_only=True)
+    return_policy_display = serializers.CharField(source="get_return_policy_display", read_only=True)
 
     class Meta:
         model = SalesInvoiceAdjustment
@@ -345,10 +409,22 @@ class SalesInvoiceAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, serializ
             "account",
             "account_name",
             "tax_rate",
+            "return_policy",
+            "return_policy_display",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["invoice", "item", "name", "kind", "account", "tax_rate", "created_at", "updated_at"]
+        read_only_fields = [
+            "invoice",
+            "item",
+            "name",
+            "kind",
+            "account",
+            "tax_rate",
+            "return_policy",
+            "created_at",
+            "updated_at",
+        ]
 
     def validate(self, attrs):
         if self.instance is not None and self.instance.invoice.status not in (
@@ -1022,6 +1098,9 @@ class SalesReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
             "status",
             "subtotal",
             "discount_total",
+            "adjustments_total",
+            "adjustments_tax_total",
+            "adjustments_detail",
             "tax_total",
             "total",
             "journal_entry",
@@ -1034,6 +1113,9 @@ class SalesReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
             "number",
             "status",
             "subtotal",
+            "adjustments_total",
+            "adjustments_tax_total",
+            "adjustments_detail",
             "tax_total",
             "total",
             "journal_entry",
@@ -1085,7 +1167,17 @@ class SalesReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
                     serial_numbers=line_data.get("serial_numbers") or [],
                 )
             compute_return_totals(sales_return)
-            sales_return.save(update_fields=["subtotal", "discount_total", "tax_total", "total"])
+            sales_return.save(
+                update_fields=[
+                    "subtotal",
+                    "discount_total",
+                    "adjustments_total",
+                    "adjustments_tax_total",
+                    "adjustments_detail",
+                    "tax_total",
+                    "total",
+                ]
+            )
         return sales_return
 
 
@@ -1495,6 +1587,18 @@ class DeliveryNoteLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "total_cost",
         ]
         read_only_fields = ["delivery_note", "unit_cost", "total_cost"]
+        # المنتج مشتق من بند الأمر؛ يُقبل إرساله فقط إن طابقه.
+        extra_kwargs = {"product": {"required": False, "allow_null": True}}
+
+    def validate(self, attrs):
+        order_line = attrs.get("order_line") or getattr(self.instance, "order_line", None)
+        product = attrs.get("product", getattr(self.instance, "product", None))
+        if order_line is not None and product is not None and product.pk != order_line.product_id:
+            raise serializers.ValidationError({"product": "منتج بند التسليم يجب أن يكون منتج بند أمر البيع نفسه."})
+        batch = attrs.get("batch", getattr(self.instance, "batch", None))
+        if order_line is not None and batch is not None and batch.product_id != order_line.product_id:
+            raise serializers.ValidationError({"batch": "تشغيلة بند التسليم لا تخص منتج بند أمر البيع."})
+        return attrs
 
 
 class DeliveryNoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -1530,8 +1634,34 @@ class DeliveryNoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
         warehouse = attrs.get("warehouse", getattr(self.instance, "warehouse", None))
         branch = attrs.get("branch", getattr(self.instance, "branch", None))
         order = attrs.get("sales_order", getattr(self.instance, "sales_order", None))
-        if branch is None and order is not None:
-            branch = order.branch
+        if order is not None:
+            company = self._company()
+            if company is not None and order.company_id != company.pk:
+                raise serializers.ValidationError({"sales_order": "أمر البيع تابع لشركة أخرى."})
+            if branch is None:
+                branch = order.branch
+                if self.instance is None:
+                    attrs["branch"] = branch
+            elif branch.pk != order.branch_id:
+                raise serializers.ValidationError({"branch": "فرع إذن التسليم يجب أن يكون فرع أمر البيع نفسه."})
+            if branch.company_id != order.company_id:
+                raise serializers.ValidationError({"branch": "فرع إذن التسليم تابع لشركة أخرى."})
+            lines = attrs.get("lines")
+            if lines is None and self.instance is not None and self.instance.sales_order_id != order.pk:
+                raise serializers.ValidationError(
+                    {"sales_order": "لا يمكن تغيير أمر البيع دون بنود التسليم التابعة له."}
+                )
+            for line_data in lines or []:
+                order_line = line_data["order_line"]
+                if order_line.order_id != order.pk:
+                    raise serializers.ValidationError({"lines": "بند إذن التسليم لا ينتمي لأمر البيع المختار."})
+                product = line_data.get("product")
+                if product is not None and product.pk != order_line.product_id:
+                    raise serializers.ValidationError(
+                        {"lines": "منتج بند التسليم يجب أن يكون منتج بند أمر البيع نفسه."}
+                    )
+                if order_line.product.company_id != order.company_id:
+                    raise serializers.ValidationError({"lines": "منتج بند أمر البيع تابع لشركة أخرى."})
         if warehouse is not None:
             if order is not None and warehouse.company_id != order.company_id:
                 raise serializers.ValidationError({"warehouse": "المستودع من شركة أخرى."})
@@ -1555,7 +1685,7 @@ class DeliveryNoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
                 DeliveryNoteLine.objects.create(
                     delivery_note=note,
                     order_line=order_line,
-                    product=line_data.get("product") or order_line.product,
+                    product=order_line.product,
                     quantity=line_data["quantity"],
                     batch=line_data.get("batch"),
                     serial_numbers=line_data.get("serial_numbers") or [],

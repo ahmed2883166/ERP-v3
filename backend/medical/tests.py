@@ -655,7 +655,7 @@ class PaymentTests(MedicalBase):
         )
         self.assertEqual(resp.status_code, 400, resp.content)
 
-    def test_reverse_payment_uses_original_payment_date(self):
+    def test_reverse_payment_uses_reversal_date_and_keeps_original(self):
         from medical.models import VisitPayment
 
         _, posted, _ = self._full_visit()
@@ -675,8 +675,12 @@ class PaymentTests(MedicalBase):
         resp = self.client.post(f"/api/medical/visit-payments/{resp.data['id']}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         payment = VisitPayment.objects.get(pk=resp.data["id"])
-        self.assertEqual(payment.reversal_transaction.transaction_date, original_date)
-        self.assertEqual(payment.reversal_transaction.journal_entry.entry_date, original_date)
+        # تاريخ التحصيل الأصلي محفوظ، والعكس بتاريخ تنفيذه الفعلي
+        # (تحصيل ديسمبر المعكوس في يناير يُسجَّل في يناير).
+        self.assertEqual(payment.payment_date, original_date)
+        reversal_date = max(timezone.localdate(), original_date)
+        self.assertEqual(payment.reversal_transaction.transaction_date, reversal_date)
+        self.assertEqual(payment.reversal_transaction.journal_entry.entry_date, reversal_date)
 
 
 class InsuranceClaimTests(MedicalBase):

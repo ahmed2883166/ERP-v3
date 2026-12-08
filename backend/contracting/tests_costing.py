@@ -504,7 +504,7 @@ class AccrualSubcontractorTests(TestCase):
         self.assertEqual(data["subcontractor_cost"], Decimal("200000.00"))
         self.assertEqual(data["total_cost"], Decimal("400000.00"))
         self.assertEqual(data["gross_profit"], Decimal("100000.00"))
-        # الأستاذ: 6300 مدين 400,000؛ و2000 دائن بالمتبقي 100,000.
+        # الأستاذ: 6300 مدين 400,000؛ و2000 دائن بالمتبقي بعد محجوز 5% (10,000) ودفعة 100,000.
         from accounting.services import effective_journal_lines
 
         def gl(code):
@@ -512,7 +512,8 @@ class AccrualSubcontractorTests(TestCase):
             return sum((r.debit - r.credit for r in rows), Decimal("0"))
 
         self.assertEqual(gl("6300"), Decimal("400000"))
-        self.assertEqual(gl("2000"), Decimal("-100000"))
+        self.assertEqual(gl("2000"), Decimal("-90000"))
+        self.assertEqual(gl("2300"), Decimal("-10000"))
 
     def test_payment_beyond_certificate_rejected(self):
         sub = self.client.post(

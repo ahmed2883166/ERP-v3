@@ -776,7 +776,7 @@ export function StockReportPage() {
   return (
     <ReportShell
       title="تقرير المخزون"
-      subtitle="قيمة المخزون حسب المنتج والفرع"
+      subtitle="قيمة المخزون حسب المنتج والفرع والمخزن"
       filters={
         <div className="form-grid">
           <label className="field">
@@ -811,16 +811,18 @@ export function StockReportPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>المنتج</th><th>الكود</th><th>الفرع</th><th>الكمية</th><th>التكلفة</th><th>القيمة</th><th>حد إعادة الطلب</th><th>الحالة</th>
+                  <th>المنتج</th><th>الكود</th><th>الفرع</th><th>المخزن</th><th>كمية المخزن</th><th>إجمالي الفرع</th><th>التكلفة</th><th>القيمة</th><th>حد إعادة الطلب</th><th>الحالة</th>
                 </tr>
               </thead>
               <tbody>
                 {(rep.data?.rows ?? []).map((r, i) => (
-                  <tr key={`${r.product_name}-${r.branch_name ?? ""}-${i}`}>
+                  <tr key={`${r.product_id ?? r.product_name}-${r.branch_id ?? ""}-${r.warehouse_id ?? "none"}-${i}`}>
                     <td>{r.product_name}</td>
                     <td>{r.sku ?? "—"}</td>
                     <td>{r.branch_name ?? "—"}</td>
+                    <td>{r.warehouse_name ? `${r.warehouse_name}${r.warehouse_code ? ` (${r.warehouse_code})` : ""}` : "—"}</td>
                     <td>{r.quantity}</td>
+                    <td>{r.branch_quantity ?? r.quantity}</td>
                     <td>{fmtMoney(r.unit_cost)}</td>
                     <td>{fmtMoney(r.value)}</td>
                     <td>{r.reorder_level ?? "—"}</td>

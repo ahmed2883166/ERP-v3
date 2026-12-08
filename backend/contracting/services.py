@@ -88,12 +88,15 @@ def _unlinked_payments_total(contract: SubcontractorContract) -> Decimal:
 
 
 def certificate_paid_total(certificate: SubcontractorCertificate) -> Decimal:
-    """المسدَّد من شهادة (نقدي + محجوز) من دفعات مرحّلة مرتبطة بها."""
+    """المسدَّد من شهادة = نقدي دفعاتها + محجوزها المحتجَز عند الاعتماد
+    (+ محجوز يدوي قديم على دفعات شهادات ما قبل الاحتجاز التلقائي)."""
     paid = SubcontractorPayment.objects.filter(
         certificate=certificate,
         status=SubcontractorPayment.Status.POSTED,
     ).aggregate(cash=Sum("amount"), held=Sum("retention_held"))
-    return _money((paid["cash"] or Decimal("0")) + (paid["held"] or Decimal("0")))
+    return _money(
+        (paid["cash"] or Decimal("0")) + (paid["held"] or Decimal("0")) + (certificate.retention_amount or Decimal("0"))
+    )
 
 
 def subcontractor_outstanding(company, contract: SubcontractorContract) -> Decimal:
@@ -130,7 +133,7 @@ def create_subcontractor_certificate(
 
 @transaction.atomic
 def approve_subcontractor_certificate(certificate_id, actor=None) -> SubcontractorCertificate:
-    """اعتماد شهادة أعمال: قيد استحقاق مدين 6300 / دائن 2000.
+    """اعتماد شهادة أعمال: مدين 6300 / دائن 2000 بالصافي + دائن 2300 بالمحجوز.
 
     التكلفة تُعترف بها هنا (أساس الاستحقاق) لا عند الدفع؛ والدفعة
     المرتبطة بالشهادة بعد ذلك تسدّد الذمة فقط.
@@ -155,15 +158,26 @@ def approve_subcontractor_certificate(certificate_id, actor=None) -> Subcontract
             f"قيمة الشهادة ({certificate.amount}) تتجاوز المستحق للعقد "
             f"({subcontractor_outstanding(certificate.company, certificate.contract)})."
         )
+    rate = certificate.contract.retention_rate or Decimal("0")
+    if rate < 0 or rate > 100:
+        raise ValueError("نسبة محجوز الضمان في العقد يجب أن تكون بين 0 و 100.")
+    retention = _money(certificate.amount * rate / Decimal("100"))
     accounts = _accounts(certificate.company)
+    lines = [
+        {"account": accounts["project_cost"], "debit": certificate.amount, "credit": Decimal("0")},
+        {
+            "account": accounts["payable"],
+            "debit": Decimal("0"),
+            "credit": _money(certificate.amount - retention),
+        },
+    ]
+    if retention > 0:
+        lines.append({"account": accounts["retention_payable"], "debit": Decimal("0"), "credit": retention})
     entry = post_journal(
         company=certificate.company,
         entry_date=certificate.certificate_date,
         description=f"استحقاق أعمال مقاول باطن — شهادة {certificate.number} عقد {certificate.contract.number}",
-        lines=[
-            {"account": accounts["project_cost"], "debit": certificate.amount, "credit": Decimal("0")},
-            {"account": accounts["payable"], "debit": Decimal("0"), "credit": certificate.amount},
-        ],
+        lines=lines,
         source_type="subcontractor_certificate",
         source_id=certificate.pk,
         created_by=actor,
@@ -171,8 +185,9 @@ def approve_subcontractor_certificate(certificate_id, actor=None) -> Subcontract
         branch=certificate.contract.project.branch,
     )
     certificate.journal_entry = entry
+    certificate.retention_amount = retention
     certificate.status = SubcontractorCertificate.Status.APPROVED
-    certificate.save(update_fields=("journal_entry", "status"))
+    certificate.save(update_fields=("journal_entry", "retention_amount", "status"))
     return certificate
 
 
@@ -221,6 +236,8 @@ def create_subcontractor_payment(
             raise ValueError("الشهادة لا تنتمي إلى هذا العقد.")
         if locked_certificate.status != SubcontractorCertificate.Status.APPROVED:
             raise ValueError("لا يمكن الدفع على شهادة غير معتمَدة.")
+        if retention_held > 0 and (locked_certificate.retention_amount or Decimal("0")) > 0:
+            raise ValueError("محجوز الشهادة احتُجز عند اعتمادها — ادفع الصافي فقط بلا محجوز إضافي.")
         remaining = _money(locked_certificate.amount - certificate_paid_total(locked_certificate))
         if certified > remaining:
             raise ValueError(f"المبلغ المعتمَد ({certified}) يتجاوز المتبقي من الشهادة ({remaining}).")
@@ -507,6 +524,8 @@ def approve_billing(billing_id, actor=None) -> ProgressBilling:
     list(BOQItem.objects.select_for_update().filter(pk__in=[line.boq_item_id for line in lines]).order_by("pk"))
     if billing.retention_rate < 0 or billing.retention_rate > 100:
         raise ValueError("نسبة محجوز الضمان يجب أن تكون بين 0 و 100.")
+    if billing.tax_rate < 0 or billing.tax_rate > 100:
+        raise ValueError("نسبة الضريبة يجب أن تكون بين 0 و 100.")
     # تجميع سطور البند نفسه داخل المستخلص: سطران 60+60 على بند 100
     # يجب أن يُرفضا معًا ولو مرّ كل سطر وحده.
     qty_by_item = {}
@@ -560,7 +579,10 @@ def approve_billing(billing_id, actor=None) -> ProgressBilling:
         if adj.item.customer_id != billing.project.client_id:
             raise ValueError("بنود المستخلص تخص عميلًا سابقًا للمشروع — أعد تطبيق بنود العميل الحالي.")
     adj_total = _money(sum((a.signed_amount for a in adjustments), Decimal("0")))
-    tax_total = _money(sum((a.signed_tax for a in adjustments), Decimal("0")))
+    # ضريبة الإيراد على إجمالي المنفَّذ + ضريبة بنود الإضافة/الخصم
+    # بإشارتها — الكل على 2100 ويدخل إقرار المخرجات.
+    revenue_tax = _money(gross * billing.tax_rate / Decimal("100"))
+    tax_total = _money(revenue_tax + sum((a.signed_tax for a in adjustments), Decimal("0")))
     net = _money(gross + adj_total + tax_total - retention)
     if net < 0:
         raise ValueError("صافي المستخلص بعد الخصومات سالب.")

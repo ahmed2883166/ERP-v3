@@ -34,10 +34,10 @@ from django.db import transaction
 from django.db.models import Q, Sum
 from django.utils import timezone
 
-from accounting.services import get_or_create_account, post_journal, reverse_journal
+from accounting.services import get_or_create_account, journal_entry_is_effective, post_journal, reverse_journal
 from audit.services import log_action
 from core.services import assert_not_self_approval, next_number
-from retail.models import Product, SalesInvoice
+from retail.models import Product, SalesInvoice, SalesReturn
 from retail.serializers import SalesInvoiceSerializer
 from treasury.models import TreasuryAccount
 from treasury.services import post_treasury_transaction
@@ -1045,14 +1045,174 @@ def reverse_insurance_release(release_id, *, company, actor=None):
 
 
 def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
-    waybills = Waybill.objects.filter(company=company).select_related("shipper", "owner", "delegate", "sales_invoice")
+    """تقارير نقل مطابقة للدفاتر.
+
+    الإيراد/التكلفة/الربح (client_total/owner_gross/profit) لا تُحسب
+    إلا لبوليصة فاتورتها مرحّلة وقيدها سارٍ، بعد بنود الإضافة/الخصم
+    المرنة والمرتجعات المرحّلة سارية القيد. البوليصة في الطريق أو
+    المسلمة غير المفوترة (ومنها فاتورة معكوسة لم تُحرَّر بعد) تظهر في
+    أعمدة منفصلة، لا إيرادًا وربحًا وهميين.
+    """
+    waybills_qs = Waybill.objects.filter(company=company).select_related(
+        "shipper",
+        "owner",
+        "delegate",
+        "sales_invoice",
+        "sales_invoice__journal_entry",
+        "owner_journal",
+        "cost_recognition_journal",
+    )
     if branch is not None:
-        waybills = waybills.filter(branch=branch)
+        waybills_qs = waybills_qs.filter(branch=branch)
     if date_from:
-        waybills = waybills.filter(pickup_date__gte=date_from)
+        waybills_qs = waybills_qs.filter(pickup_date__gte=date_from)
     if date_to:
-        waybills = waybills.filter(pickup_date__lte=date_to)
-    waybills = list(waybills.prefetch_related("extra_charges"))
+        waybills_qs = waybills_qs.filter(pickup_date__lte=date_to)
+    waybills = list(
+        waybills_qs.prefetch_related(
+            "extra_charges",
+            "owner_journal__lines__account",
+            "sales_invoice__transport_adjustments",
+            "sales_invoice__adjustments",
+            "sales_invoice__returns__journal_entry",
+        )
+    )
+
+    def invoice_is_effective(wb):
+        invoice = wb.sales_invoice
+        return bool(
+            invoice
+            and invoice.status == SalesInvoice.Status.POSTED
+            and journal_entry_is_effective(invoice.journal_entry)
+        )
+
+    def effective_status(wb):
+        if wb.status == Waybill.Status.CANCELLED:
+            return wb.status
+        if invoice_is_effective(wb):
+            return Waybill.Status.SETTLED if wb.settlement_id else Waybill.Status.INVOICED
+        if wb.status in (Waybill.Status.DELIVERED, Waybill.Status.INVOICED, Waybill.Status.SETTLED):
+            # فاتورة معكوسة/مسودة لا تجعلها مفوترة أو مسوّاة في التقرير.
+            return Waybill.Status.DELIVERED
+        return wb.status
+
+    # توزيع مبالغ الفاتورة (بنود مرنة ومرتجعات) على بوالصها بنسبة
+    # قيمة كل بوليصة من إجمالي بوالص الفاتورة كلها، لا المختارة فقط.
+    effective_invoice_ids = {wb.sales_invoice_id for wb in waybills if invoice_is_effective(wb)}
+    invoice_weights = {}
+    if effective_invoice_ids:
+        for other in Waybill.objects.filter(
+            company=company, sales_invoice_id__in=effective_invoice_ids
+        ).prefetch_related("extra_charges"):
+            if other.status == Waybill.Status.CANCELLED:
+                continue
+            invoice_weights.setdefault(other.sales_invoice_id, {})[other.pk] = compute_waybill_amounts(other)[
+                "client_total"
+            ]
+
+    def allocate(invoice_id, total):
+        """{waybill_id: share} بمليم مضبوط حين كل بوالص الفاتورة مختارة."""
+        weights = invoice_weights.get(invoice_id) or {}
+        selected = [wb.pk for wb in waybills if wb.sales_invoice_id == invoice_id and wb.pk in weights]
+        denominator = sum(weights.values(), ZERO)
+        shares = {}
+        for pk in selected:
+            weight = weights[pk]
+            shares[pk] = money(total * weight / denominator) if denominator > 0 else money(total / len(selected))
+        if selected and set(selected) == set(weights):
+            residual = money(total - sum(shares.values(), ZERO))
+            if residual:
+                shares[selected[-1]] = money(shares[selected[-1]] + residual)
+        return shares
+
+    # مبالغ كل فاتورة سارية: صافي قبل الضريبة شامل البنود المرنة،
+    # والبنود وحدها، والمرتجعات قبل الضريبة وبإجماليها.
+    invoice_amounts = {}
+    for wb in waybills:
+        invoice = wb.sales_invoice
+        if not invoice_is_effective(wb) or invoice.pk in invoice_amounts:
+            continue
+        adjustments = list(invoice.transport_adjustments.all()) + list(invoice.adjustments.all())
+        rate = Decimal(str(invoice.exchange_rate or "1"))
+        adjustments_total = sum(
+            (money(adj.signed_amount * rate) for adj in adjustments),
+            ZERO,
+        )
+        returns = [
+            ret
+            for ret in invoice.returns.all()
+            if ret.status == SalesReturn.Status.POSTED and journal_entry_is_effective(ret.journal_entry)
+        ]
+        invoice_amounts[invoice.pk] = {
+            "net_pretax": money(invoice.subtotal - invoice.discount_total),
+            "adjustments": money(adjustments_total),
+            "returns_pretax": money(sum((ret.subtotal - ret.discount_total for ret in returns), ZERO)),
+            "returns_total": money(sum((ret.total for ret in returns), ZERO)),
+        }
+    allocated = {
+        invoice_id: {key: allocate(invoice_id, amounts[key]) for key in ("net_pretax", "adjustments", "returns_pretax")}
+        for invoice_id, amounts in invoice_amounts.items()
+    }
+
+    metrics = {}
+    for wb in waybills:
+        amounts = compute_waybill_amounts(wb)
+        status = effective_status(wb)
+        deferred = _deferred_waybill_cost(wb)
+        cost_recognized = bool(wb.cost_recognition_journal_id and wb.cost_recognition_journal.status == "POSTED")
+        row = {
+            "status": status,
+            "client_total": ZERO,
+            "owner_gross": ZERO,
+            "profit": ZERO,
+            "adjustments_total": ZERO,
+            "returns_total": ZERO,
+            "additions_subtotal": ZERO,
+            "in_transit_client_total": ZERO,
+            "in_transit_owner_gross": ZERO,
+            "in_transit_profit": ZERO,
+            "uninvoiced_client_total": ZERO,
+            "deferred_cost": ZERO,
+        }
+        if status == Waybill.Status.CANCELLED:
+            pass
+        elif invoice_is_effective(wb):
+            shares = allocated.get(wb.sales_invoice_id, {})
+            row["adjustments_total"] = shares.get("adjustments", {}).get(wb.pk, ZERO)
+            row["returns_total"] = shares.get("returns_pretax", {}).get(wb.pk, ZERO)
+            row["client_total"] = money(shares.get("net_pretax", {}).get(wb.pk, ZERO) - row["returns_total"])
+            # التكلفة المثبتة في 6100 فعلًا؛ بوليصة قديمة بلا قيد
+            # تسليم تأخذ مستحقها الاسمي حتى لا يختفي الربح.
+            if cost_recognized:
+                row["owner_gross"] = deferred
+            elif wb.owner_journal_id:
+                row["deferred_cost"] = deferred
+            else:
+                row["owner_gross"] = amounts["owner_gross"]
+            row["additions_subtotal"] = amounts["additions_subtotal"]
+            row["profit"] = money(row["client_total"] - row["owner_gross"])
+        elif status == Waybill.Status.DELIVERED:
+            row["uninvoiced_client_total"] = amounts["client_total"]
+            row["deferred_cost"] = deferred if wb.owner_journal_id else amounts["owner_gross"]
+        elif status == Waybill.Status.IN_TRANSIT:
+            row["in_transit_client_total"] = amounts["client_total"]
+            row["in_transit_owner_gross"] = amounts["owner_gross"]
+            row["in_transit_profit"] = amounts["profit_amount"]
+        metrics[wb.pk] = row
+
+    money_keys = (
+        "client_total",
+        "owner_gross",
+        "profit",
+        "adjustments_total",
+        "returns_total",
+        "additions_subtotal",
+        "in_transit_client_total",
+        "in_transit_owner_gross",
+        "in_transit_profit",
+        "uninvoiced_client_total",
+        "deferred_cost",
+    )
 
     def grouped(key_fn, name_fn):
         rows = {}
@@ -1062,23 +1222,14 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
             key = key_fn(wb)
             row = rows.setdefault(
                 key,
-                {
-                    "id": key,
-                    "name": name_fn(wb),
-                    "waybills": 0,
-                    "client_total": ZERO,
-                    "owner_gross": ZERO,
-                    "profit": ZERO,
-                },
+                {"id": key, "name": name_fn(wb), "waybills": 0, **{k: ZERO for k in money_keys}},
             )
-            amounts = compute_waybill_amounts(wb)
             row["waybills"] += 1
-            row["client_total"] += amounts["client_total"]
-            row["owner_gross"] += amounts["owner_gross"]
-            row["profit"] += amounts["profit_amount"]
+            for key_name in money_keys:
+                row[key_name] += metrics[wb.pk][key_name]
         return [
-            {**row, **{k: str(money(row[k])) for k in ("client_total", "owner_gross", "profit")}}
-            for row in sorted(rows.values(), key=lambda r: r["name"])
+            {**row, **{k: str(money(row[k])) for k in money_keys}}
+            for row in sorted(rows.values(), key=lambda r: str(r["name"]))
         ]
 
     uninvoiced = [
@@ -1086,25 +1237,32 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
             "id": wb.pk,
             "number": wb.number,
             "shipper": wb.shipper.name,
+            "shipper_name": wb.shipper.name,
             "delegate": wb.delegate_name,
             "owner": wb.owner.name,
+            "owner_name": wb.owner.name,
             "route": f"{wb.origin} → {wb.destination}",
-            "client_total": str(compute_waybill_amounts(wb)["client_total"]),
+            "status": Waybill.Status.DELIVERED,
+            "status_display": Waybill.Status.DELIVERED.label,
+            "client_total": str(metrics[wb.pk]["uninvoiced_client_total"]),
+            "grand_total": str(metrics[wb.pk]["uninvoiced_client_total"]),
+            "deferred_cost": str(metrics[wb.pk]["deferred_cost"]),
+            "additions_subtotal": str(compute_waybill_amounts(wb)["additions_subtotal"]),
             "profit": str(wb.profit_amount),
         }
         for wb in waybills
-        if wb.status in (Waybill.Status.DELIVERED, Waybill.Status.SETTLED) and not wb.sales_invoice_id
+        if metrics[wb.pk]["status"] == Waybill.Status.DELIVERED
     ]
 
-    # مستحقات الشركات من فواتير النقل المرحّلة عبر مسار التحصيل الحالي.
+    # مستحقات الشركات من فواتير النقل السارية فقط، بعد المرتجعات.
     from retail.services import sales_invoice_payment_map
 
-    invoice_ids = {wb.sales_invoice_id for wb in waybills if wb.sales_invoice_id}
-    invoices = list(
-        SalesInvoice.objects.filter(
-            company=company, pk__in=invoice_ids, status=SalesInvoice.Status.POSTED
-        ).select_related("customer")
-    )
+    invoices = []
+    seen_invoices = set()
+    for wb in waybills:
+        if invoice_is_effective(wb) and wb.sales_invoice_id not in seen_invoices:
+            seen_invoices.add(wb.sales_invoice_id)
+            invoices.append(wb.sales_invoice)
     payments = sales_invoice_payment_map(company, invoices)
     company_rows = {}
     for invoice in invoices:
@@ -1114,15 +1272,19 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
                 "id": invoice.customer_id,
                 "name": invoice.customer.name if invoice.customer else "",
                 "invoiced": ZERO,
+                "returns": ZERO,
                 "collected": ZERO,
                 "outstanding": ZERO,
             },
         )
         paid = payments.get(invoice.pk, {}).get("paid_amount", ZERO)
-        net_total = invoice.total - (invoice.wht_amount or ZERO)
+        remaining = payments.get(invoice.pk, {}).get("remaining_amount")
+        returns_total = invoice_amounts.get(invoice.pk, {}).get("returns_total", ZERO)
+        net_total = invoice.total - (invoice.wht_amount or ZERO) - returns_total
         row["invoiced"] += net_total
+        row["returns"] += returns_total
         row["collected"] += paid
-        row["outstanding"] += max(net_total - paid, ZERO)
+        row["outstanding"] += remaining if remaining is not None else max(net_total - paid, ZERO)
 
     owners = {}
     for wb in waybills:
@@ -1134,7 +1296,7 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
                 compute_waybill_amounts(wb)["owner_gross"]
                 for wb in waybills
                 if wb.owner_id == owner.pk
-                and wb.status in (Waybill.Status.DELIVERED, Waybill.Status.INVOICED)
+                and metrics[wb.pk]["status"] in (Waybill.Status.DELIVERED, Waybill.Status.INVOICED)
                 and not wb.settlement_id
             ),
             ZERO,
@@ -1175,25 +1337,46 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
         if wb.status == Waybill.Status.CANCELLED or not wb.pickup_date:
             continue
         period = wb.pickup_date.strftime("%Y-%m")
-        row = period_rows.setdefault(period, {"period": period, "waybills": 0, "profit": ZERO, "client_total": ZERO})
+        row = period_rows.setdefault(period, {"period": period, "waybills": 0, **{k: ZERO for k in money_keys}})
         row["waybills"] += 1
-        row["profit"] += wb.profit_amount
-        row["client_total"] += compute_waybill_amounts(wb)["client_total"]
+        for key_name in money_keys:
+            row[key_name] += metrics[wb.pk][key_name]
 
+    by_status = grouped(
+        lambda wb: metrics[wb.pk]["status"],
+        lambda wb: Waybill.Status(metrics[wb.pk]["status"]).label,
+    )
+    for row in by_status:
+        row["status"] = row["id"]
+        row["status_display"] = row["name"]
+
+    summary = {
+        key_name: str(
+            money(
+                sum(
+                    (metrics[wb.pk][key_name] for wb in waybills if wb.status != Waybill.Status.CANCELLED),
+                    ZERO,
+                )
+            )
+        )
+        for key_name in money_keys
+    }
     return {
+        "summary": summary,
         "by_shipper": grouped(lambda wb: wb.shipper_id, lambda wb: wb.shipper.name),
         "by_delegate": grouped(lambda wb: wb.delegate_id or 0, lambda wb: wb.delegate_name or "بدون مندوب"),
         "by_owner": grouped(lambda wb: wb.owner_id, lambda wb: wb.owner.name),
         "by_route": grouped(lambda wb: f"{wb.origin}→{wb.destination}", lambda wb: f"{wb.origin} → {wb.destination}"),
-        "by_status": grouped(lambda wb: wb.status, lambda wb: wb.get_status_display()),
+        "by_status": by_status,
         "profit_by_period": [
-            {**row, "profit": str(money(row["profit"])), "client_total": str(money(row["client_total"]))}
+            {**row, **{k: str(money(row[k])) for k in money_keys}}
             for row in sorted(period_rows.values(), key=lambda r: r["period"])
         ],
         "uninvoiced_delivered": uninvoiced,
         "uninvoiced_total": str(money(sum((Decimal(r["client_total"]) for r in uninvoiced), ZERO))),
+        "uninvoiced_deferred_cost_total": str(money(sum((Decimal(r["deferred_cost"]) for r in uninvoiced), ZERO))),
         "shipper_receivables": [
-            {**row, **{k: str(money(row[k])) for k in ("invoiced", "collected", "outstanding")}}
+            {**row, **{k: str(money(row[k])) for k in ("invoiced", "returns", "collected", "outstanding")}}
             for row in sorted(company_rows.values(), key=lambda r: r["name"])
         ],
         "owner_balances": sorted(owner_balances, key=lambda r: r["name"]),

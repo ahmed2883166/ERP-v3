@@ -417,14 +417,40 @@ export interface TrialBalanceRow {
   account: string;
   code?: string;
   kind?: string;
-  debit: number;
-  credit: number;
-  balance: number;
+  /** رصيد أول المدة موقَّعًا: موجب مدين وسالب دائن. */
+  opening_balance?: number | string;
+  opening_debit?: number | string;
+  opening_credit?: number | string;
+  /** حركة الفترة (الاسمان القديم والجديد بالقيمة نفسها). */
+  debit: number | string;
+  credit: number | string;
+  movement_debit?: number | string;
+  movement_credit?: number | string;
+  /** رصيد آخر المدة موقَّعًا: موجب مدين وسالب دائن. */
+  balance: number | string;
+  closing_balance?: number | string;
+  closing_debit?: number | string;
+  closing_credit?: number | string;
+}
+
+export interface TrialBalanceSectionTotals {
+  debit: number | string;
+  credit: number | string;
 }
 
 export interface TrialBalance {
   rows: TrialBalanceRow[];
-  totals: { debit: number; credit: number };
+  totals: TrialBalanceSectionTotals & {
+    opening_debit?: number | string;
+    opening_credit?: number | string;
+    movement_debit?: number | string;
+    movement_credit?: number | string;
+    closing_debit?: number | string;
+    closing_credit?: number | string;
+    opening?: TrialBalanceSectionTotals;
+    movement?: TrialBalanceSectionTotals;
+    closing?: TrialBalanceSectionTotals;
+  };
 }
 
 export interface TreasuryAccount {
@@ -433,6 +459,9 @@ export interface TreasuryAccount {
   kind: string;
   current_balance: number;
   is_active?: boolean;
+  /** فرع الخزينة (فارغ = خزينة عامة للشركة) — لتصفية قوائم التحصيل. */
+  branch?: number | null;
+  branch_name?: string | null;
   /** عملة الحساب (فارغة = عملة الشركة) — للعرض ولإعادة التقييم. */
   currency?: number | null;
 }
@@ -740,7 +769,7 @@ export interface Invoice {
   customer_name?: string;
   customer?: number | null;
   lines: InvoiceLine[];
-  adjustments_detail?: { id: number; item: number; name: string; kind: string; amount: number | string; account_name?: string; tax_rate: number | string }[];
+  adjustments_detail?: { id: number; item: number; name: string; kind: string; amount: number | string; account_name?: string; tax_rate: number | string; return_policy?: string; return_policy_display?: string }[];
   rejection_reason?: string | null;
   approved_by?: number | null;
   approved_by_name?: string | null;
@@ -792,6 +821,21 @@ export interface SecondaryBackupInfo {
   last_at: string | null;
 }
 
+export interface BackupSchedulerStatus {
+  configured: boolean;
+  active_schedules: number;
+  setup_ok: boolean;
+  overdue: boolean;
+  failed_schedules: number;
+  last_run_at: string | null;
+  last_status: string;
+  last_error: string;
+  last_success_at: string | null;
+  next_due_at: string | null;
+  command: string;
+  setup_hint: string;
+}
+
 export interface BackupStatus {
   database: string;
   host: string;
@@ -799,6 +843,7 @@ export interface BackupStatus {
   pg_tools: { pg_dump: boolean; pg_restore: boolean };
   auto_backups: AutoBackupInfo[];
   secondary?: SecondaryBackupInfo | null;
+  scheduler?: BackupSchedulerStatus | null;
 }
 
 export interface BackupSchedule {
@@ -811,6 +856,13 @@ export interface BackupSchedule {
   keep_n: number;
   is_active: boolean;
   last_run_at: string | null;
+  last_success_at: string | null;
+  last_status: string;
+  last_error: string;
+  consecutive_failures: number;
+  next_retry_at: string | null;
+  next_due_at: string | null;
+  overdue: boolean;
   created_at: string;
 }
 
@@ -821,6 +873,7 @@ export interface BackupRun {
   status: string;
   status_display: string;
   error: string;
+  attempts?: number;
   secondary_status?: string;
   secondary_error?: string;
   started_at: string;
@@ -1110,6 +1163,9 @@ export interface SalesReturn {
   branch_name?: string;
   subtotal?: number;
   discount_total?: number;
+  adjustments_total?: number | string;
+  adjustments_tax_total?: number | string;
+  adjustments_detail?: { name: string; kind: string; return_policy: string; amount: string; tax: string }[];
   tax_total?: number;
   total?: number;
   lines: SalesReturnLine[];
@@ -1324,10 +1380,16 @@ export interface SalesByPeriodRow {
 }
 
 export interface StockReportRow {
+  product_id?: number;
   product_name: string;
   sku?: string;
+  branch_id?: number;
   branch_name?: string;
+  warehouse_id?: number | null;
+  warehouse_name?: string | null;
+  warehouse_code?: string | null;
   quantity: number;
+  branch_quantity?: number;
   unit_cost: number;
   value: number;
   reorder_level?: number;
@@ -1986,6 +2048,7 @@ export interface ProgressBilling {
   number: string;
   billing_date: string;
   retention_rate: number;
+  tax_rate?: number;
   amount: number;
   retention_amount: number;
   net_amount: number;

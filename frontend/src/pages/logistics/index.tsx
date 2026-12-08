@@ -458,13 +458,13 @@ export function LogisticsReportsPage() {
   return <div><PageHeader title="تقارير النقل" subtitle="بوالص وربح وتحصيل شركات وأرصدة أصحاب عربيات وعهد سائقين."/>
     <Card title="الفترة"><div className="form-grid"><Field label="من" type="date" value={dateFrom} onChange={setDateFrom}/><Field label="إلى" type="date" value={dateTo} onChange={setDateTo}/></div></Card>
     {report.loading?<Loading/>:<>
-      {table("حسب الشركة المشحون لها",report.data?.by_shipper,[["name","الشركة"],["waybills","بوالص"],["client_total","إجمالي شامل الإضافات"],["additions_subtotal","مجموع الإضافات"],["profit","الربح"]])}
-      {table("حسب المندوب",report.data?.by_delegate,[["name","المندوب"],["waybills","بوالص"],["client_total","الإجمالي"],["profit","الربح"]])}
-      {table("حسب صاحب العربية",report.data?.by_owner,[["name","صاحب العربية"],["waybills","بوالص"],["owner_gross","المستحق"],["profit","الربح"]])}
-      {table("حسب الخط",report.data?.by_route,[["route","الخط"],["waybills","بوالص"],["client_total","الإجمالي"],["profit","الربح"]])}
-      {table("حسب الحالة",report.data?.by_status,[["status_display","الحالة"],["waybills","بوالص"],["client_total","الإجمالي"],["profit","الربح"]])}
-      {table("ربح الفترة",report.data?.profit_by_period,[["period","الشهر"],["waybills","بوالص"],["profit","الربح"]])}
-      {table("بوالص مسلمة غير مفوترة",report.data?.uninvoiced_delivered,[["number","البوليصة"],["shipper_name","الشركة"],["owner_name","صاحب العربية"],["route","الخط"],["additions_subtotal","مجموع الإضافات"],["grand_total","الإجمالي"]])}
+      {table("حسب الشركة المشحون لها",report.data?.by_shipper,[["name","الشركة"],["waybills","بوالص"],["client_total","صافي إيراد مفوتر"],["adjustments_total","إضافات/خصومات"],["returns_total","مرتجعات"],["in_transit_client_total","في الطريق"],["uninvoiced_client_total","مسلم غير مفوتر"],["deferred_cost","تكلفة مؤجلة"],["profit","الربح"]])}
+      {table("حسب المندوب",report.data?.by_delegate,[["name","المندوب"],["waybills","بوالص"],["client_total","صافي إيراد مفوتر"],["returns_total","مرتجعات"],["in_transit_client_total","في الطريق"],["profit","الربح"]])}
+      {table("حسب صاحب العربية",report.data?.by_owner,[["name","صاحب العربية"],["waybills","بوالص"],["owner_gross","تكلفة مثبتة"],["deferred_cost","تكلفة مؤجلة"],["in_transit_owner_gross","في الطريق"],["profit","الربح"]])}
+      {table("حسب الخط",report.data?.by_route,[["name","الخط"],["waybills","بوالص"],["client_total","صافي إيراد مفوتر"],["returns_total","مرتجعات"],["in_transit_client_total","في الطريق"],["profit","الربح"]])}
+      {table("حسب الحالة",report.data?.by_status,[["status_display","الحالة"],["waybills","بوالص"],["client_total","صافي إيراد مفوتر"],["in_transit_client_total","في الطريق"],["uninvoiced_client_total","مسلم غير مفوتر"],["deferred_cost","تكلفة مؤجلة"],["profit","الربح"]])}
+      {table("ربح الفترة",report.data?.profit_by_period,[["period","الشهر"],["waybills","بوالص"],["client_total","صافي إيراد مفوتر"],["returns_total","مرتجعات"],["profit","الربح"]])}
+      {table("بوالص مسلمة غير مفوترة",report.data?.uninvoiced_delivered,[["number","البوليصة"],["shipper_name","الشركة"],["owner_name","صاحب العربية"],["route","الخط"],["additions_subtotal","مجموع الإضافات"],["grand_total","الإجمالي"],["deferred_cost","تكلفة مؤجلة"]])}
       {table("تحصيل الشركات",report.data?.shipper_receivables,[["name","الشركة"],["invoiced","مفوتر"],["collected","محصّل"],["outstanding","متبقٍ"]])}
       {table("أرصدة أصحاب العربيات",report.data?.owner_balances,[["name","صاحب العربية"],["insurance_balance","تأمين/ادخار"],["claims_remaining","مطالبات"],["custody_remaining","عهد"],["advances_remaining","دفعات مقدمة"]])}
       {table("عهد السائقين",report.data?.driver_custody,[["name","السائق"],["owner_name","صاحب العربية"],["balance","رصيد العهدة"]])}

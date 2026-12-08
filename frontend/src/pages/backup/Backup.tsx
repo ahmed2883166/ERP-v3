@@ -388,6 +388,28 @@ export default function BackupPage() {
               من cron في لينكس (كل ساعة مثلًا) أو Task Scheduler في ويندوز؛
               لا يوجد خادم خلفية دائم.
             </p>
+            {st?.scheduler ? (
+              st.scheduler.setup_ok ? (
+                <div className="success-box">
+                  المجدول يعمل: آخر نجاح{" "}
+                  {st.scheduler.last_success_at ? fmtDate(st.scheduler.last_success_at) : "—"}،
+                  التشغيل التالي{" "}
+                  {st.scheduler.next_due_at ? fmtDate(st.scheduler.next_due_at) : "—"}.
+                </div>
+              ) : (
+                <div className="error-box">
+                  {!st.scheduler.configured
+                    ? "لا يوجد جدول مفعّل بعد — أنشئ جدولًا، ثم شغّل الأمر كل ساعة من Task Scheduler/cron."
+                    : st.scheduler.failed_schedules > 0
+                      ? `تنبيه للمدير: فشلت النسخة المجدولة — ${st.scheduler.last_error || "خطأ غير معروف"} (تُعاد المحاولة تلقائيًا).`
+                      : "تنبيه للمدير: الجدول متأخر ولم يُنفَّذ — المجدول الخارجي (Task Scheduler/cron) لا يعمل غالبًا."}{" "}
+                  آخر تشغيل: {st.scheduler.last_run_at ? fmtDate(st.scheduler.last_run_at) : "لم يُنفَّذ أبدًا"}،
+                  آخر نجاح: {st.scheduler.last_success_at ? fmtDate(st.scheduler.last_success_at) : "—"}،
+                  التالي: {st.scheduler.next_due_at ? fmtDate(st.scheduler.next_due_at) : "—"}.{" "}
+                  {st.scheduler.setup_hint}
+                </div>
+              )
+            ) : null}
             <ErrorBox message={schedError} />
             <form onSubmit={saveSchedule} className="form-grid">
               <label>
@@ -439,6 +461,8 @@ export default function BackupPage() {
                     <th>الوقت</th>
                     <th>الاحتفاظ</th>
                     <th>آخر تشغيل</th>
+                    <th>آخر نجاح</th>
+                    <th>التالي</th>
                     <th>الحالة</th>
                     <th>إجراءات</th>
                   </tr>
@@ -452,7 +476,17 @@ export default function BackupPage() {
                       </td>
                       <td dir="ltr">{s.time_of_day}</td>
                       <td>{s.keep_n}</td>
-                      <td>{s.last_run_at ? fmtDate(s.last_run_at) : "—"}</td>
+                      <td>
+                        {s.last_run_at ? fmtDate(s.last_run_at) : "—"}
+                        {s.consecutive_failures > 0 ? (
+                          <div className="muted small">
+                            فاشلة ({s.consecutive_failures}) — {s.last_error}
+                          </div>
+                        ) : null}
+                        {s.overdue ? <div className="muted small">متأخرة — المجدول لا يعمل غالبًا</div> : null}
+                      </td>
+                      <td>{s.last_success_at ? fmtDate(s.last_success_at) : "—"}</td>
+                      <td>{s.next_due_at ? fmtDate(s.next_due_at) : "—"}</td>
                       <td>{s.is_active ? "مفعّل" : "موقوف"}</td>
                       <td>
                         <div className="row-actions">
@@ -492,7 +526,7 @@ export default function BackupPage() {
                       <td>{r.filename || "—"}</td>
                       <td>{fmtSize(r.size_bytes)}</td>
                       <td>
-                        {r.status_display}
+                        {r.status_display}{r.attempts && r.attempts > 1 ? ` (${r.attempts} محاولات)` : ""}
                         {r.error ? <div className="muted small">{r.error}</div> : null}
                         {r.secondary_status ? (
                           <div className="muted small">

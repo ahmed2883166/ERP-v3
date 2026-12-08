@@ -194,7 +194,7 @@ class ContractingReconciliationTests(TestCase):
             treasury_account=self.cash,
             payment_date=datetime.date(YEAR, 2, 15),
             amount=D("30000"),
-            retention_held=D("5000"),
+            retention_held=D("0"),
             certificate=first_certificate,
         )
         second_certificate = create_subcontractor_certificate(
@@ -212,9 +212,11 @@ class ContractingReconciliationTests(TestCase):
         self.assertEqual(billing_outstanding(billing), D("22000.00"))
         self.assertEqual(retention_remaining(billing), D("5000.00"))
 
-        self.assertEqual(payment.amount + payment.retention_held, D("35000.00"))
-        self.assertEqual(certificate_paid_total(first_certificate), D("35000.00"))
-        self.assertEqual(certificate_paid_total(second_certificate), D("0.00"))
+        self.assertEqual(payment.amount + payment.retention_held, D("30000.00"))
+        # محجوز الشهادة الأولى 10% من 45,000 احتُجز عند الاعتماد.
+        self.assertEqual(first_certificate.retention_amount, D("4500.00"))
+        self.assertEqual(certificate_paid_total(first_certificate), D("34500.00"))
+        self.assertEqual(certificate_paid_total(second_certificate), D("1000.00"))
         self.assertEqual(
             subcontractor_outstanding(self.company, self.subcontract),
             D("5000.00"),
@@ -238,7 +240,7 @@ class ContractingReconciliationTests(TestCase):
             debit_total=Sum("lines__debit"),
             credit_total=Sum("lines__credit"),
         )
-        self.assertEqual(entries.count(), 9)
+        self.assertEqual(entries.count(), 8)
         for entry in entries:
             self.assertEqual(entry.branch_id, self.branch.pk)
             self.assertEqual(entry.debit_total, entry.credit_total)
@@ -250,9 +252,10 @@ class ContractingReconciliationTests(TestCase):
             "1100": D("22000.00"),
             # محجوز عميل 8,000 - إفراج 3,000.
             "1310": D("5000.00"),
-            # شهادتان 55,000 - مسدد/محجوز من الأولى 35,000.
-            "2000": D("-20000.00"),
-            "2300": D("-5000.00"),
+            # ذمة الشهادتين بعد محجوزيهما (40,500+9,000) - نقدي 30,000.
+            "2000": D("-19500.00"),
+            # محجوزا الشهادتين 4,500 + 1,000 عند الاعتماد.
+            "2300": D("-5500.00"),
             "3000": D("-200000.00"),
             "4300": D("-80000.00"),
             # تكلفة الشهادتين مرة واحدة، لا تكلفة إضافية عند الدفع.
@@ -274,10 +277,7 @@ class ContractingReconciliationTests(TestCase):
         self.assertEqual(self.cash.current_balance, rows["1000"]["balance"])
         self.assertEqual(billing_outstanding(billing), rows["1100"]["balance"])
         self.assertEqual(retention_remaining(billing), rows["1310"]["balance"])
-        self.assertEqual(
-            D("55000") - certificate_paid_total(first_certificate),
-            -rows["2000"]["balance"],
-        )
-        self.assertEqual(payment.retention_held, -rows["2300"]["balance"])
+        self.assertEqual(D("19500.00"), -rows["2000"]["balance"])
+        self.assertEqual(D("5500.00"), -rows["2300"]["balance"])
         self.assertEqual(report["revenue"], -rows["4300"]["balance"])
         self.assertEqual(report["subcontractor_cost"], rows["6300"]["balance"])

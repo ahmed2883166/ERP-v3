@@ -329,7 +329,9 @@ class EmployeeContract(models.Model):
 
     def clean(self):
         super().clean()
-        if self.salary < 0:
+        if self.end_date and self.start_date and self.end_date < self.start_date:
+            raise ValidationError({"end_date": "تاريخ نهاية العقد لا يمكن أن يسبق تاريخ بدايته."})
+        if self.salary is not None and self.salary < 0:
             raise ValidationError({"salary": "راتب العقد لا يمكن أن يكون سالبًا."})
 
 

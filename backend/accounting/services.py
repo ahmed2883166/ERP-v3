@@ -1220,6 +1220,83 @@ def _month_range(date_from, date_to):
     return months
 
 
+def _trial_balance_result(totals_by_account):
+    """تشكيل نتيجة ميزان المراجعة بأقسامه الثلاثة.
+
+    لكل حساب: رصيد أول المدة، وحركة الفترة (مدين/دائن)، ورصيد آخر
+    المدة. الرصيدان الافتتاحي والختامي موقَّعان (موجب = مدين، سالب =
+    دائن) ويُعرضان أيضًا مفككين إلى مدين/دائن حتى تتطابق إجماليات
+    كل قسم على حدة. حقول debit/credit/balance وtotals.debit/credit
+    القديمة محفوظة بمعناها نفسه (حركة الفترة والرصيد الختامي الموقَّع)
+    حتى لا تنكسر التقارير والواجهات القائمة.
+    """
+    rows = []
+    totals = {
+        "opening_debit": ZERO,
+        "opening_credit": ZERO,
+        "movement_debit": ZERO,
+        "movement_credit": ZERO,
+        "closing_debit": ZERO,
+        "closing_credit": ZERO,
+    }
+    for agg in sorted(totals_by_account.values(), key=lambda a: a["code"]):
+        opening = agg["opening"]
+        debit = agg["debit"]
+        credit = agg["credit"]
+        if debit == 0 and credit == 0 and opening == 0:
+            continue
+        closing = opening + debit - credit
+        opening_debit = opening if opening > 0 else ZERO
+        opening_credit = -opening if opening < 0 else ZERO
+        closing_debit = closing if closing > 0 else ZERO
+        closing_credit = -closing if closing < 0 else ZERO
+        totals["opening_debit"] += opening_debit
+        totals["opening_credit"] += opening_credit
+        totals["movement_debit"] += debit
+        totals["movement_credit"] += credit
+        totals["closing_debit"] += closing_debit
+        totals["closing_credit"] += closing_credit
+        rows.append(
+            {
+                "account": agg["account"],
+                "code": agg["code"],
+                "kind": agg["kind"],
+                "opening_balance": opening,
+                "opening_debit": opening_debit,
+                "opening_credit": opening_credit,
+                "debit": debit,
+                "credit": credit,
+                "movement_debit": debit,
+                "movement_credit": credit,
+                "balance": closing,
+                "closing_balance": closing,
+                "closing_debit": closing_debit,
+                "closing_credit": closing_credit,
+            }
+        )
+    return {
+        "rows": rows,
+        "totals": {
+            # توافق خلفي: إجمالي حركة الفترة.
+            "debit": totals["movement_debit"],
+            "credit": totals["movement_credit"],
+            **totals,
+            "opening": {
+                "debit": totals["opening_debit"],
+                "credit": totals["opening_credit"],
+            },
+            "movement": {
+                "debit": totals["movement_debit"],
+                "credit": totals["movement_credit"],
+            },
+            "closing": {
+                "debit": totals["closing_debit"],
+                "credit": totals["closing_credit"],
+            },
+        },
+    }
+
+
 def _stored_trial_balance(company, date_from, date_to):
     """ميزان المراجعة من الأرصدة الشهرية المخزّنة — أو None إن كان
     النطاق ليس شهورًا كاملة أو كان أي شهر فيه نشاط بلا صفوف مخزّنة
@@ -1268,32 +1345,13 @@ def _stored_trial_balance(company, date_from, date_to):
                 agg["opening_set"] = True
             agg["debit"] += row.debit
             agg["credit"] += row.credit
-    rows = []
-    total_debit = Decimal("0")
-    total_credit = Decimal("0")
-    for agg in sorted(totals.values(), key=lambda a: a["code"]):
-        debit = agg["debit"]
-        credit = agg["credit"]
-        if debit == 0 and credit == 0 and agg["opening"] == 0:
-            continue
-        total_debit += debit
-        total_credit += credit
-        rows.append(
-            {
-                "account": agg["account"],
-                "code": agg["code"],
-                "kind": agg["kind"],
-                "debit": debit,
-                "credit": credit,
-                "balance": agg["opening"] + debit - credit,
-            }
-        )
-    return {"rows": rows, "totals": {"debit": total_debit, "credit": total_credit}}
+    return _trial_balance_result(totals)
 
 
 def trial_balance(company: Company, date_from=None, date_to=None, exclude_closing=False, branch=None):
-    """ميزان المراجعة: مجاميع المدين/الدائن لكل حساب من القيود الفعّالة
-    (مرحّلة + معكوسة يلغيها قيد العكس؛ المسودة مستبعدة).
+    """ميزان المراجعة: رصيد أول المدة وحركة الفترة ورصيد آخر المدة
+    لكل حساب من القيود الفعّالة (مرحّلة + معكوسة يلغيها قيد العكس؛
+    المسودة مستبعدة)، بإجماليات مدين/دائن متطابقة لكل قسم.
 
     إن كان النطاق شهرًا كاملًا (أو شهورًا كاملة) وكانت الأرصدة
     الشهرية المخزّنة مكتملة لذلك النطاق، تُستخدم هي بدل الحساب الحي؛
@@ -1361,27 +1419,4 @@ def trial_balance(company: Company, date_from=None, date_to=None, exclude_closin
                 },
             )
             agg["opening"] = (row["debit"] or Decimal("0")) - (row["credit"] or Decimal("0"))
-    rows = []
-    total_debit = Decimal("0")
-    total_credit = Decimal("0")
-    for agg in sorted(totals_by_account.values(), key=lambda a: a["code"]):
-        debit = agg["debit"]
-        credit = agg["credit"]
-        if debit == 0 and credit == 0 and agg["opening"] == 0:
-            continue
-        total_debit += debit
-        total_credit += credit
-        rows.append(
-            {
-                "account": agg["account"],
-                "code": agg["code"],
-                "kind": agg["kind"],
-                "debit": debit,
-                "credit": credit,
-                "balance": agg["opening"] + debit - credit,
-            }
-        )
-    return {
-        "rows": rows,
-        "totals": {"debit": total_debit, "credit": total_credit},
-    }
+    return _trial_balance_result(totals_by_account)

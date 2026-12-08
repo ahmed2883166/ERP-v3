@@ -2,7 +2,7 @@ from decimal import Decimal
 
 from accounting.services import get_account, seed_default_chart
 from core.services import create_company_with_setup
-from retail.models import SalesInvoice
+from retail.models import SalesInvoice, SalesReturn
 from retail.services import reverse_sales_invoice
 
 from .models import TransportInvoiceAdjustmentItem
@@ -56,6 +56,79 @@ class TransportFlexAdjustmentTests(LogisticsBase):
         # 6100: تكلفة النقل 9000 + خصم التعاقد 200
         self.assertEqual(self.gl("6100"), Decimal("9200.00"))
         self.assertEqual(self.gl("2100"), Decimal("-1442.00"))
+
+    def _transport_return(self, invoice, unit_price, tax_rate="14"):
+        resp = self.client.post(
+            "/api/retail/returns/",
+            {
+                "branch": invoice.branch_id,
+                "customer": self.shipper.pk,
+                "sales_invoice": invoice.pk,
+                "return_date": str(self.today),
+                # بلا invoice_line عمدًا: هذا مسار مرتجع فاتورة النقل
+                # المجمّعة الذي كان يتخطى فحص كمية بند الفاتورة.
+                "lines": [
+                    {
+                        "product": invoice.lines.get().product_id,
+                        "quantity": "1",
+                        "unit_price": unit_price,
+                        "tax_rate": tax_rate,
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        return resp.data["id"]
+
+    def _balances(self):
+        return {code: self.gl(code) for code in ("1100", "2100", "4000", "4200", "6100")}
+
+    def test_second_identical_transport_return_rejected_balances_unchanged(self):
+        add = self._item(name="رسوم إدارية")
+        ded = self._item(
+            name="خصم تعاقد",
+            kind="DEDUCTION",
+            calc_type="PERCENT",
+            value=Decimal("2"),
+            account=get_account(self.company, "6100"),
+        )
+        invoice = self._invoice([{"item": add.pk}, {"item": ded.pk}])
+        self.assertEqual(invoice.total, Decimal("11742.00"))
+        self.post_invoice(invoice.pk)
+
+        first_id = self._transport_return(invoice, "10300")
+        resp = self.client.post(f"/api/retail/returns/{first_id}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(Decimal(resp.data["total"]), Decimal("11742.00"))
+        balances = self._balances()
+
+        second_id = self._transport_return(invoice, "10300")
+        resp = self.client.post(f"/api/retail/returns/{second_id}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        second = SalesReturn.objects.get(pk=second_id)
+        self.assertEqual(second.status, SalesReturn.Status.DRAFT)
+        self.assertIsNone(second.journal_entry_id)
+        self.assertEqual(self._balances(), balances)
+
+    def test_partial_transport_returns_capped_cumulatively_at_invoice_total(self):
+        invoice = self._invoice([])
+        self.assertEqual(invoice.total, Decimal("11400.00"))
+        self.post_invoice(invoice.pk)
+
+        for amount in ("6000", "5400"):
+            return_id = self._transport_return(invoice, amount, tax_rate="0")
+            resp = self.client.post(f"/api/retail/returns/{return_id}/post/", {}, format="json")
+            self.assertEqual(resp.status_code, 200, resp.content)
+        balances = self._balances()
+
+        excess_id = self._transport_return(invoice, "0.01", tax_rate="0")
+        resp = self.client.post(f"/api/retail/returns/{excess_id}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        excess = SalesReturn.objects.get(pk=excess_id)
+        self.assertEqual(excess.status, SalesReturn.Status.DRAFT)
+        self.assertIsNone(excess.journal_entry_id)
+        self.assertEqual(self._balances(), balances)
 
     def test_default_applies_and_empty_selection_skips_and_override_editable(self):
         self._item(apply_by_default=True, tax_rate=Decimal("0"))

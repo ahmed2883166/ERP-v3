@@ -222,6 +222,30 @@ class LabOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
             raise serializers.ValidationError("السعر لا يمكن أن يكون سالبًا.")
         return value
 
+    def validate(self, attrs):
+        instance = self.instance
+        if instance is None:
+            visit = attrs.get("visit")
+            if visit is not None and visit.status == Visit.Status.CANCELLED:
+                raise serializers.ValidationError({"visit": "الزيارة ملغاة — لا طلبات فحص جديدة عليها."})
+            if visit is not None and hasattr(visit, "invoice") and visit.invoice.status != VisitInvoice.Status.REVERSED:
+                raise serializers.ValidationError({"visit": "الزيارة مفوترة بالفعل — لا طلبات فحص جديدة عليها."})
+            return attrs
+        # الزيارة ثابتة بعد الإنشاء: نقل الطلب لزيارة أخرى ينقل
+        # نتيجته وسعره لمريض/فاتورة آخرين.
+        visit = attrs.get("visit")
+        if visit is not None and visit.pk != instance.visit_id:
+            raise serializers.ValidationError({"visit": "لا يمكن نقل طلب الفحص إلى زيارة أخرى."})
+        # البيانات المالية (السعر والنوع والاسم كما ستظهر على
+        # الفاتورة) تتجمد بعد صدور النتيجة أو الربط بسطر فاتورة،
+        # وإلا اختلف الطلب عن المبلغ المفوتر فعلًا.
+        locked = instance.status == LabOrder.Status.RESULT_READY or instance.invoice_lines.exists()
+        if locked:
+            for field in ("price", "kind", "test_name"):
+                if field in attrs and attrs[field] != getattr(instance, field):
+                    raise serializers.ValidationError({field: "بيانات طلب الفحص مجمدة بعد صدور النتيجة أو فوترته."})
+        return attrs
+
 
 class VisitInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:

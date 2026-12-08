@@ -103,7 +103,6 @@ export default function SalesReturnsPage() {
     setSaving(true);
     try {
       await apiPost<SalesReturn>("/retail/returns/", {
-        company: companyId,
         branch: Number(branch),
         customer: Number(customer),
         sales_invoice: salesInvoice ? Number(salesInvoice) : null,

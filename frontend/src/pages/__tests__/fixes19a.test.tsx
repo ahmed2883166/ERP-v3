@@ -84,4 +84,81 @@ describe("fixes19a — المنتجات وميزان المراجعة", () => {
     rerender(<TrialBalancePage />);
     expect(apiGet).toHaveBeenCalledTimes(1);
   });
+
+  it("ميزان المراجعة يعرض أول المدة والحركة وآخر المدة بإجماليات كل قسم", async () => {
+    vi.mocked(apiGet).mockResolvedValue({
+      rows: [
+        {
+          account: "النقدية",
+          code: "1000",
+          kind: "asset",
+          opening_balance: "1000.00",
+          opening_debit: "1000.00",
+          opening_credit: "0.00",
+          debit: "200.00",
+          credit: "300.00",
+          movement_debit: "200.00",
+          movement_credit: "300.00",
+          balance: "900.00",
+          closing_balance: "900.00",
+          closing_debit: "900.00",
+          closing_credit: "0.00",
+        },
+        {
+          account: "الإيرادات",
+          code: "4000",
+          kind: "revenue",
+          opening_balance: "-1000.00",
+          opening_debit: "0.00",
+          opening_credit: "1000.00",
+          debit: "0.00",
+          credit: "200.00",
+          movement_debit: "0.00",
+          movement_credit: "200.00",
+          balance: "-1200.00",
+          closing_balance: "-1200.00",
+          closing_debit: "0.00",
+          closing_credit: "1200.00",
+        },
+        {
+          account: "المصروفات",
+          code: "6000",
+          kind: "expense",
+          opening_balance: "0.00",
+          opening_debit: "0.00",
+          opening_credit: "0.00",
+          debit: "300.00",
+          credit: "0.00",
+          movement_debit: "300.00",
+          movement_credit: "0.00",
+          balance: "300.00",
+          closing_balance: "300.00",
+          closing_debit: "300.00",
+          closing_credit: "0.00",
+        },
+      ],
+      totals: {
+        debit: "500.00",
+        credit: "500.00",
+        opening: { debit: "1000.00", credit: "1000.00" },
+        movement: { debit: "500.00", credit: "500.00" },
+        closing: { debit: "1200.00", credit: "1200.00" },
+      },
+    });
+
+    render(<TrialBalancePage />);
+
+    await waitFor(() => expect(screen.getByText("النقدية")).toBeInTheDocument());
+    expect(screen.getByRole("columnheader", { name: "رصيد أول المدة" })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "حركة الفترة" })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "رصيد آخر المدة" })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "رصيد أول المدة — مدين" })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "حركة الفترة — دائن" })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "رصيد آخر المدة — دائن" })).toBeInTheDocument();
+    expect(screen.getByText("900.00")).toBeInTheDocument();
+    // إجماليا المدين والدائن متطابقان في كل قسم من الأقسام الثلاثة.
+    expect(screen.getAllByText("1,000.00")).toHaveLength(4);
+    expect(screen.getAllByText("500.00")).toHaveLength(2);
+    expect(screen.getAllByText("1,200.00")).toHaveLength(3);
+  });
 });

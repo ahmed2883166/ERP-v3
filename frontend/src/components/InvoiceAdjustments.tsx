@@ -15,6 +15,8 @@ export interface InvoiceAdjustmentItem {
   account: number;
   account_name?: string;
   tax_rate: number | string;
+  return_policy?: string;
+  return_policy_display?: string;
   apply_by_default: boolean;
   is_active: boolean;
   sort_order: number;
@@ -28,6 +30,8 @@ export interface InvoiceAdjustmentSnapshot {
   amount: number | string;
   account_name?: string;
   tax_rate: number | string;
+  return_policy?: string;
+  return_policy_display?: string;
 }
 
 type OwnerField = "customer" | "patient";
@@ -93,6 +97,9 @@ export function AdjustmentSelection({
             />{" "}
             {item.name} ({item.kind === "DEDUCTION" ? "خصم" : "إضافة"} —{" "}
             {item.calc_type === "PERCENT" ? `${item.value}%` : fmtMoney(item.value)})
+            {item.return_policy
+              ? ` — عند المرتجع: ${item.return_policy === "KEEP" ? "يبقى" : "يُعكس بنسبة المرتجع"}`
+              : ""}
           </span>
           {item.id in selected && (
             <input
@@ -117,6 +124,7 @@ export function AdjustmentItemsCard({
   ownerLabel,
   owners,
   title,
+  showReturnPolicy = false,
 }: {
   endpoint: string;
   companyId: number | null;
@@ -124,6 +132,7 @@ export function AdjustmentItemsCard({
   ownerLabel: string;
   owners: { id: number; name: string }[];
   title: string;
+  showReturnPolicy?: boolean;
 }) {
   const [items, setItems] = useState<InvoiceAdjustmentItem[]>([]);
   const [accounts, setAccounts] = useState<
@@ -132,7 +141,8 @@ export function AdjustmentItemsCard({
   const [ownerFilter, setOwnerFilter] = useState("");
   const empty = {
     owner: "", name: "", kind: "ADDITION", calc_type: "FIXED", value: "",
-    account: "", tax_rate: "0", apply_by_default: true, is_active: true, sort_order: "0",
+    account: "", tax_rate: "0", return_policy: "REVERSE_PROPORTIONALLY",
+    apply_by_default: true, is_active: true, sort_order: "0",
   };
   const [form, setForm] = useState(empty);
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -162,9 +172,10 @@ export function AdjustmentItemsCard({
   };
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    const { owner, ...rest } = form;
+    const { owner, return_policy, ...rest } = form;
     const payload = {
       ...rest,
+      ...(showReturnPolicy ? { return_policy } : {}),
       [ownerField]: Number(owner),
       account: Number(form.account),
       sort_order: Number(form.sort_order || 0),
@@ -193,7 +204,7 @@ export function AdjustmentItemsCard({
         <div className="table-wrap">
           <table className="table">
             <thead>
-              <tr><th>{ownerLabel}</th><th>البند</th><th>النوع</th><th>القيمة</th><th>الحساب</th><th>ضريبة %</th><th>افتراضي</th><th>نشط</th><th></th></tr>
+              <tr><th>{ownerLabel}</th><th>البند</th><th>النوع</th><th>القيمة</th><th>الحساب</th><th>ضريبة %</th>{showReturnPolicy && <th>عند المرتجع</th>}<th>افتراضي</th><th>نشط</th><th></th></tr>
             </thead>
             <tbody>
               {items.map((item) => (
@@ -204,6 +215,9 @@ export function AdjustmentItemsCard({
                   <td>{item.calc_type === "PERCENT" ? `${item.value}%` : fmtMoney(item.value)}</td>
                   <td>{item.account_name}</td>
                   <td>{item.tax_rate}</td>
+                  {showReturnPolicy && (
+                    <td>{item.return_policy === "KEEP" ? "يبقى" : "يُعكس بنسبة المرتجع"}</td>
+                  )}
                   <td>{item.apply_by_default ? "نعم" : "لا"}</td>
                   <td>{item.is_active ? "نعم" : "لا"}</td>
                   <td style={{ whiteSpace: "nowrap" }}>
@@ -213,6 +227,7 @@ export function AdjustmentItemsCard({
                         owner: String(item.customer ?? item.patient ?? ""), name: item.name,
                         kind: item.kind, calc_type: item.calc_type, value: String(item.value),
                         account: String(item.account), tax_rate: String(item.tax_rate),
+                        return_policy: item.return_policy ?? "REVERSE_PROPORTIONALLY",
                         apply_by_default: item.apply_by_default, is_active: item.is_active,
                         sort_order: String(item.sort_order),
                       });
@@ -266,6 +281,14 @@ export function AdjustmentItemsCard({
         <label className="field"><span>نسبة الضريبة %</span>
           <input type="number" step="any" min="0" value={form.tax_rate} onChange={(e) => setForm({ ...form, tax_rate: e.target.value })} />
         </label>
+        {showReturnPolicy && (
+          <label className="field"><span>سياسة المرتجع</span>
+            <select value={form.return_policy} onChange={(e) => setForm({ ...form, return_policy: e.target.value })}>
+              <option value="REVERSE_PROPORTIONALLY">يُعكس بنسبة المرتجع</option>
+              <option value="KEEP">يبقى ولا يُعكس</option>
+            </select>
+          </label>
+        )}
         <label className="field"><span>الترتيب</span>
           <input type="number" min="0" value={form.sort_order} onChange={(e) => setForm({ ...form, sort_order: e.target.value })} />
         </label>

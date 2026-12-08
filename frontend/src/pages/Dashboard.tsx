@@ -636,20 +636,30 @@ export default function DashboardPage() {
                         <tr>
                           <th>المنتج</th>
                           <th>الفرع</th>
-                          <th className="dash-num">الكمية</th>
+                          <th>المخزن</th>
+                          <th className="dash-num">كمية المخزن</th>
+                          <th className="dash-num">إجمالي الفرع</th>
                           <th className="dash-num">حد إعادة الطلب</th>
                         </tr>
                       </thead>
                       <tbody>
                         {data.lowStock.slice(0, 10).map((r) => (
-                          <tr key={`${r.product_name}-${r.branch_name ?? ""}`}>
+                          <tr key={`${r.product_id ?? r.product_name}-${r.branch_id ?? ""}-${r.warehouse_id ?? "none"}`}>
                             <td style={{ fontWeight: 600 }}>{r.product_name}</td>
                             <td className="muted">{r.branch_name ?? "—"}</td>
+                            <td className="muted">
+                              {r.warehouse_name
+                                ? `${r.warehouse_name}${r.warehouse_code ? ` (${r.warehouse_code})` : ""}`
+                                : "—"}
+                            </td>
+                            <td className="dash-num">
+                              {num(r.quantity).toLocaleString("en-US")}
+                            </td>
                             <td
                               className="dash-num"
                               style={{ color: "#dc2626", fontWeight: 700 }}
                             >
-                              {num(r.quantity).toLocaleString("en-US")}
+                              {num(r.branch_quantity ?? r.quantity).toLocaleString("en-US")}
                             </td>
                             <td className="dash-num">
                               {num(r.reorder_level).toLocaleString("en-US")}
@@ -690,7 +700,7 @@ export default function DashboardPage() {
                         <div className="stat-num">
                           {fmtMoney(data.medicalToday.visitRevenue)}
                         </div>
-                        <div className="muted">إيراد زيارات اليوم</div>
+                        <div className="muted">إيراد زيارات اليوم المحاسبي (بلا ضريبة وبنود)</div>
                       </div>
                     </div>
                   )}

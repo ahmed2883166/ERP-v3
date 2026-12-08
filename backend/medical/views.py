@@ -6,6 +6,7 @@
 import functools
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
@@ -105,7 +106,8 @@ class PatientViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         instance.delete()
 
 
-class AppointmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class AppointmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    branch_field = "doctor__branch"
     queryset = Appointment.objects.select_related("patient", "doctor", "department").all()
     serializer_class = AppointmentSerializer
     filter_backends = [SearchFilter]
@@ -123,7 +125,18 @@ class AppointmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         # appointment_date حقل DateTime — الفلترة على الجزء التاريخي
         # حتى لا يستبعد date_to مواعيد اليوم نفسه بعد منتصف الليل.
         qs = filter_by_date_range(qs, self.request, "appointment_date__date")
-        return qs
+        return self.apply_branch_filter(qs)
+
+    # الإنشاء والتعديل داخل معاملة واحدة تشمل فحص التداخل في
+    # الـSerializer والحفظ معًا، فيبقى قفل الطبيب (advisory) محتجزًا
+    # حتى الالتزام ولا يتسلل حجز متزامن متداخل بين الفحص والحفظ.
+    def create(self, request, *args, **kwargs):
+        with transaction.atomic():
+            return super().create(request, *args, **kwargs)
+
+    def update(self, request, *args, **kwargs):
+        with transaction.atomic():
+            return super().update(request, *args, **kwargs)
 
     def perform_create(self, serializer):
         serializer.save(company=self.get_company(), created_by=self.request.user)
@@ -245,7 +258,8 @@ class VisitViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
         return Response(VisitInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
 
 
-class PrescriptionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class PrescriptionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    branch_field = "visit__branch"
     queryset = Prescription.objects.select_related("visit").prefetch_related("lines")
     serializer_class = PrescriptionSerializer
     filter_backends = [SearchFilter]
@@ -259,7 +273,7 @@ class PrescriptionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def get_queryset(self):
         qs = super().get_queryset()
         qs = filter_by_status(qs, self.request)
-        return qs
+        return self.apply_branch_filter(qs)
 
     def perform_create(self, serializer):
         serializer.save(company=self.get_company(), created_by=self.request.user)
@@ -283,13 +297,17 @@ class PrescriptionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(self.get_serializer(rx).data)
 
 
-class PrescriptionLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class PrescriptionLineViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    branch_field = "prescription__visit__branch"
     queryset = PrescriptionLine.objects.select_related("prescription", "product")
     serializer_class = PrescriptionLineSerializer
     filter_backends = [SearchFilter]
     search_fields = ["medicine_name", "product__name"]
     permission_map = EDIT
     company_field = "prescription__visit__company"
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
 
     def _check_draft(self, prescription):
         if prescription.status != Prescription.Status.DRAFT:
@@ -308,7 +326,8 @@ class PrescriptionLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         instance.delete()
 
 
-class LabOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class LabOrderViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    branch_field = "visit__branch"
     queryset = LabOrder.objects.select_related("visit").all()
     serializer_class = LabOrderSerializer
     filter_backends = [SearchFilter]
@@ -323,7 +342,7 @@ class LabOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def get_queryset(self):
         qs = super().get_queryset()
         qs = filter_by_status(qs, self.request)
-        return qs
+        return self.apply_branch_filter(qs)
 
     def perform_create(self, serializer):
         serializer.save(company=self.get_company(), created_by=self.request.user)
@@ -331,6 +350,8 @@ class LabOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def perform_destroy(self, instance):
         if instance.status != LabOrder.Status.ORDERED:
             raise DRFValidationError("لا يمكن حذف طلب فحص ليس مطلوبًا — ألغه بدلًا من ذلك.")
+        if instance.invoice_lines.exists():
+            raise DRFValidationError("لا يمكن حذف طلب فحص مرتبط بفاتورة.")
         instance.delete()
 
     @_service_error
@@ -505,7 +526,8 @@ class VisitPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
         return Response(self.get_serializer(payment).data)
 
 
-class InsuranceClaimViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class InsuranceClaimViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    branch_field = "invoice__branch"
     queryset = InsuranceClaim.objects.select_related("invoice__visit__patient", "company", "journal_entry").all()
     serializer_class = InsuranceClaimSerializer
     permission_map = {
@@ -521,6 +543,9 @@ class InsuranceClaimViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "settle": ("medical", "approve"),
     }
     http_method_names = ["get", "post", "delete", "head", "options"]
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
 
     def create(self, request, *args, **kwargs):
         # المطالبة تُقدَّم من الفاتورة نفسها (POST /visit-invoices/{id}/submit_claim/).

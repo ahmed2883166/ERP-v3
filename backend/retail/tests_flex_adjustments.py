@@ -7,7 +7,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.services import get_account, seed_default_chart
-from core.services import create_company_with_setup
+from core.services import create_company_with_setup, get_or_create_currency
 from partners.services import create_customer_with_opening
 
 from .models import Product, SalesInvoice, SalesInvoiceAdjustmentItem
@@ -89,6 +89,41 @@ class SalesFlexAdjustmentTests(TestCase):
         self.assertEqual(lines["6100"], (Decimal("200.00"), Decimal("0.00")))
         self.assertEqual(lines["2100"], (Decimal("0.00"), Decimal("1442.00")))
 
+    def test_foreign_invoice_adjustment_converted_at_exchange_rate(self):
+        # فاتورة أجنبية بسعر صرف 50 وإضافة 10 دولارات: القيد 500 جنيه.
+        usd = get_or_create_currency("USD")
+        body = {
+            "branch": self.branch.pk,
+            "customer": self.customer.pk,
+            "payment_method": "CREDIT",
+            "invoice_date": self.today,
+            "currency": usd.pk,
+            "exchange_rate": "50",
+            "lines": [{"product": self.service.pk, "quantity": "1", "price": "100", "tax_rate": "0"}],
+            "adjustments": [{"item": self.add_item.pk, "amount": "10"}],
+        }
+        resp = self.client.post("/api/retail/invoices/", body, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        # أجنبي: 100 + 10، ضريبة البند 1.40؛ أساسي ×50.
+        self.assertEqual(Decimal(resp.data["subtotal_fc"]), Decimal("110.00"))
+        self.assertEqual(Decimal(resp.data["tax_total_fc"]), Decimal("1.40"))
+        self.assertEqual(Decimal(resp.data["total_fc"]), Decimal("111.40"))
+        self.assertEqual(Decimal(resp.data["subtotal"]), Decimal("5500.00"))
+        self.assertEqual(Decimal(resp.data["tax_total"]), Decimal("70.00"))
+        self.assertEqual(Decimal(resp.data["total"]), Decimal("5570.00"))
+        resp = self._post(resp.data["id"])
+        self.assertEqual(resp.status_code, 200, resp.content)
+        invoice = SalesInvoice.objects.get(pk=resp.data["id"])
+        lines = {
+            line.account.code: (line.debit, line.credit, line.debit_fc, line.credit_fc)
+            for line in invoice.journal_entry.lines.all()
+        }
+        self.assertEqual(lines["1100"], (Decimal("5570.00"), Decimal("0.00"), Decimal("111.40"), Decimal("0.00")))
+        self.assertEqual(lines["4000"], (Decimal("0.00"), Decimal("5000.00"), Decimal("0.00"), Decimal("100.00")))
+        # الإضافة 10$ × 50 = 500 جنيه دائن حسابها المقابل.
+        self.assertEqual(lines["4200"], (Decimal("0.00"), Decimal("500.00"), Decimal("0.00"), Decimal("10.00")))
+        self.assertEqual(lines["2100"], (Decimal("0.00"), Decimal("70.00"), Decimal("0.00"), Decimal("1.40")))
+
     def test_explicit_amount_edit_and_empty(self):
         resp = self._create([{"item": self.add_item.pk, "amount": "100"}])
         self.assertEqual(resp.status_code, 201, resp.content)
@@ -157,3 +192,102 @@ class SalesFlexAdjustmentTests(TestCase):
         self._create()
         resp = self.client.delete(f"/api/retail/invoice-adjustment-items/{self.add_item.pk}/")
         self.assertEqual(resp.status_code, 400, resp.content)
+
+    def _return(self, invoice_id, quantity="1"):
+        invoice = SalesInvoice.objects.get(pk=invoice_id)
+        resp = self.client.post(
+            "/api/retail/returns/",
+            {
+                "branch": self.branch.pk,
+                "customer": self.customer.pk,
+                "sales_invoice": invoice.pk,
+                "return_date": self.today,
+                "lines": [
+                    {
+                        "product": self.service.pk,
+                        "invoice_line": invoice.lines.get().pk,
+                        "quantity": quantity,
+                        "unit_price": "10000",
+                        "tax_rate": "14",
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        return resp
+
+    def _post_return(self, return_id):
+        resp = self.client.post(f"/api/retail/returns/{return_id}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        return resp
+
+    def test_full_return_reverses_net_adjustments_and_tax(self):
+        resp = self._create()
+        invoice_id = resp.data["id"]
+        self.assertEqual(resp.data["adjustments_detail"][0]["return_policy"], "REVERSE_PROPORTIONALLY")
+        self._post(invoice_id)
+        # تعديل سياسة التعريف بعد الفاتورة لا يغيّر لقطتها.
+        resp = self.client.patch(
+            f"/api/retail/invoice-adjustment-items/{self.add_item.pk}/",
+            {"return_policy": "KEEP"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        invoice = SalesInvoice.objects.get(pk=invoice_id)
+        self.assertEqual(invoice.adjustments.get(item=self.add_item).return_policy, "REVERSE_PROPORTIONALLY")
+        resp = self._return(invoice_id)
+        # منتجات 10000 + صافي بنود 300 (500-200)، ضريبة 1400+42.
+        self.assertEqual(Decimal(resp.data["adjustments_total"]), Decimal("300.00"))
+        self.assertEqual(Decimal(resp.data["adjustments_tax_total"]), Decimal("42.00"))
+        self.assertEqual(Decimal(resp.data["subtotal"]), Decimal("10300.00"))
+        self.assertEqual(Decimal(resp.data["tax_total"]), Decimal("1442.00"))
+        self.assertEqual(Decimal(resp.data["total"]), Decimal("11742.00"))
+        self.assertEqual(len(resp.data["adjustments_detail"]), 2)
+        resp = self._post_return(resp.data["id"])
+        from .models import SalesReturn
+
+        sales_return = SalesReturn.objects.get(pk=resp.data["id"])
+        lines = {line.account.code: (line.debit, line.credit) for line in sales_return.journal_entry.lines.all()}
+        self.assertEqual(lines["4000"], (Decimal("10000.00"), Decimal("0.00")))
+        self.assertEqual(lines["4200"], (Decimal("500.00"), Decimal("0.00")))
+        self.assertEqual(lines["6100"], (Decimal("0.00"), Decimal("200.00")))
+        self.assertEqual(lines["2100"], (Decimal("1442.00"), Decimal("0.00")))
+        self.assertEqual(lines["1100"], (Decimal("0.00"), Decimal("11742.00")))
+
+    def test_partial_returns_reverse_proportionally_without_exceeding(self):
+        resp = self._create()
+        invoice_id = resp.data["id"]
+        self._post(invoice_id)
+        for _ in range(2):
+            resp = self._return(invoice_id, quantity="0.5")
+            self.assertEqual(Decimal(resp.data["adjustments_total"]), Decimal("150.00"))
+            self.assertEqual(Decimal(resp.data["adjustments_tax_total"]), Decimal("21.00"))
+            self.assertEqual(Decimal(resp.data["subtotal"]), Decimal("5150.00"))
+            self.assertEqual(Decimal(resp.data["tax_total"]), Decimal("721.00"))
+            self.assertEqual(Decimal(resp.data["total"]), Decimal("5871.00"))
+            self._post_return(resp.data["id"])
+
+    def test_keep_policy_leaves_adjustment_on_return(self):
+        self.add_item.return_policy = "KEEP"
+        self.add_item.save(update_fields=["return_policy"])
+        resp = self._create()
+        invoice_id = resp.data["id"]
+        self.assertEqual(resp.data["adjustments_detail"][0]["return_policy"], "KEEP")
+        self._post(invoice_id)
+        resp = self._return(invoice_id)
+        # الإضافة 500 تبقى؛ الخصم 200 وحده يُعكس بضريبته -28.
+        self.assertEqual(Decimal(resp.data["adjustments_total"]), Decimal("-200.00"))
+        self.assertEqual(Decimal(resp.data["adjustments_tax_total"]), Decimal("-28.00"))
+        self.assertEqual(Decimal(resp.data["subtotal"]), Decimal("9800.00"))
+        self.assertEqual(Decimal(resp.data["tax_total"]), Decimal("1372.00"))
+        self.assertEqual(Decimal(resp.data["total"]), Decimal("11172.00"))
+        resp = self._post_return(resp.data["id"])
+        from .models import SalesReturn
+
+        sales_return = SalesReturn.objects.get(pk=resp.data["id"])
+        codes = {line.account.code for line in sales_return.journal_entry.lines.all()}
+        self.assertNotIn("4200", codes)
+        lines = {line.account.code: (line.debit, line.credit) for line in sales_return.journal_entry.lines.all()}
+        self.assertEqual(lines["6100"], (Decimal("0.00"), Decimal("200.00")))
+        self.assertEqual(lines["1100"], (Decimal("0.00"), Decimal("11172.00")))

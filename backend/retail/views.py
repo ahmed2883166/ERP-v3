@@ -1,4 +1,4 @@
-from django.db.models import F, Q
+from django.db.models import DecimalField, F, OuterRef, Q, Subquery, Sum
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
@@ -20,6 +20,7 @@ from .models import (
     CustomerReceipt,
     DeliveryNote,
     InventoryValuationAssessment,
+    OpeningStock,
     PosSession,
     Product,
     ProductBatch,
@@ -44,6 +45,7 @@ from .serializers import (
     CustomerReceiptSerializer,
     DeliveryNoteSerializer,
     InventoryValuationAssessmentSerializer,
+    OpeningStockSerializer,
     PosSessionSerializer,
     ProductBatchSerializer,
     ProductSerializer,
@@ -70,6 +72,8 @@ from .services import (
     cancel_delivery_note,
     close_pos_session,
     compute_invoice_totals,
+    create_opening_stock,
+    reverse_opening_stock,
     convert_order_to_invoice,
     delete_sales_invoice_draft,
     convert_quotation_to_order,
@@ -134,29 +138,36 @@ class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return qs
 
 
-class StockViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+class StockViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
     queryset = Stock.objects.select_related("product", "branch", "warehouse").all()
     serializer_class = StockSerializer
     filter_backends = [SearchFilter]
     search_fields = ["product__name", "product__sku", "product__barcode"]
-    permission_map = {
-        "list": RETAIL_READ,
-        "retrieve": RETAIL_READ,
-        "create": ("retail", "create"),
-        "update": ("retail", "edit"),
-        "partial_update": ("retail", "edit"),
-        "destroy": ("retail", "delete"),
-    }
+    permission_map = {"list": RETAIL_READ, "retrieve": RETAIL_READ}
 
     def get_queryset(self):
         # الفرع النشط (ترويسة/معامل/فرع المستخدم) يحل محل مرشح ?branch=
         # القديم — نفس المعامل يقرأه المزيج، فلا ازدواج.
         qs = self.apply_branch_filter(super().get_queryset())
+        # حد إعادة الطلب على المنتج، فيُقارن بإجمالي الفرع عبر مخازنه.
+        branch_totals = (
+            Stock.objects.filter(
+                company_id=OuterRef("company_id"),
+                branch_id=OuterRef("branch_id"),
+                product_id=OuterRef("product_id"),
+            )
+            .values("company_id", "branch_id", "product_id")
+            .annotate(total=Sum("quantity"))
+            .values("total")
+        )
+        qs = qs.annotate(
+            branch_quantity=Subquery(branch_totals, output_field=DecimalField(max_digits=14, decimal_places=3))
+        )
         low = self.request.query_params.get("low_stock")
         if low == "1":
             qs = qs.filter(
                 product__reorder_level__gt=0,
-                quantity__lte=F("product__reorder_level"),
+                branch_quantity__lte=F("product__reorder_level"),
             )
         warehouse = self.request.query_params.get("warehouse")
         if warehouse:
@@ -167,6 +178,53 @@ class StockViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet)
             # لم تُستلم) ظاهرة هنا ولا تُحتسب متاحة للبيع.
             qs = qs.filter(warehouse__is_transit=(in_transit == "1"))
         return qs
+
+
+class OpeningStockViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    """افتتاح مخزون مخصص — إنشاء بالخدمة، لا تعديل/حذف مباشر، العكس موثق."""
+
+    queryset = OpeningStock.objects.select_related("product", "branch", "warehouse").all()
+    serializer_class = OpeningStockSerializer
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "reverse": ("retail", "edit"),
+    }
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        try:
+            entry = create_opening_stock(
+                company=self.get_company(),
+                branch=data["branch"],
+                product=data["product"],
+                quantity=data["quantity"],
+                unit_cost=data["unit_cost"],
+                opening_date=data["opening_date"],
+                warehouse=data.get("warehouse"),
+                notes=data.get("notes", ""),
+                created_by=request.user,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(entry).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        try:
+            entry = reverse_opening_stock(
+                self.get_object(), reason=request.data.get("reason", ""), created_by=request.user
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(entry).data)
 
 
 class StockCostLayerViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
@@ -1012,17 +1070,15 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
     def post(self, request, pk=None):
         adjustment = self.get_object()
         try:
-            from warehouses.models import StorageLocation, Warehouse
-
-            company = self.get_company()
-            warehouse = None
-            location = None
-            if request.data.get("warehouse"):
-                warehouse = Warehouse.objects.filter(pk=request.data.get("warehouse"), company=company).first()
-            if request.data.get("location"):
-                location = StorageLocation.objects.filter(pk=request.data.get("location"), company=company).first()
-            post_stock_adjustment(adjustment, created_by=request.user, warehouse=warehouse, location=location)
-        except ValueError as exc:
+            # تمرير المعرفات كما هي للخدمة: هي تتحقق من وجود المخزن
+            # والموقع وتبعيتهما، فلا يتحول معرف خاطئ صامتًا إلى تسوية فرع.
+            post_stock_adjustment(
+                adjustment,
+                created_by=request.user,
+                warehouse=request.data.get("warehouse") or None,
+                location=request.data.get("location") or None,
+            )
+        except (TypeError, ValueError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(adjustment).data)
 

@@ -55,7 +55,12 @@ class BackupSchedule(models.Model):
         default=7,
     )
     is_active = models.BooleanField("مفعّل", default=True)
-    last_run_at = models.DateTimeField("آخر تشغيل", null=True, blank=True)
+    last_run_at = models.DateTimeField("آخر محاولة تشغيل", null=True, blank=True)
+    last_success_at = models.DateTimeField("آخر نسخة ناجحة", null=True, blank=True)
+    last_status = models.CharField("آخر حالة", max_length=10, blank=True, default="")
+    last_error = models.TextField("آخر خطأ", blank=True, default="")
+    consecutive_failures = models.PositiveIntegerField("فشل متتالٍ", default=0)
+    next_retry_at = models.DateTimeField("إعادة المحاولة التالية", null=True, blank=True)
     created_at = models.DateTimeField("أنشئ", auto_now_add=True)
 
     class Meta:
@@ -68,18 +73,56 @@ class BackupSchedule(models.Model):
         return f"نسخ {freq} {self.time_of_day} — {self.company}"
 
     def is_due(self, now=None):
-        """مستحق إذا كان مفعّلًا، ولم يُنفَّذ اليوم، وحلّ وقته."""
+        """مستحق إذا حلّ وقته ولم تنجح نسخة اليوم، أو حان وقت إعادة محاولة فاشلة."""
         from django.utils import timezone
 
         if not self.is_active:
             return False
-        now = now or timezone.now()
-        if self.last_run_at and self.last_run_at.date() == now.date():
+        now = timezone.localtime(now or timezone.now())
+        if self.next_retry_at:
+            return now >= timezone.localtime(self.next_retry_at)
+        if self.last_success_at and timezone.localtime(self.last_success_at).date() == now.date():
             return False
         if self.frequency == self.FREQUENCY_WEEKLY:
             if self.weekday is not None and now.weekday() != self.weekday:
                 return False
         return now.time() >= self.time_of_day
+
+    def next_due_at(self, now=None):
+        """موعد التشغيل التالي (أو المستحق المتأخر) بالتوقيت المحلي."""
+        import datetime
+
+        from django.utils import timezone
+
+        if not self.is_active:
+            return None
+        if self.next_retry_at:
+            return timezone.localtime(self.next_retry_at)
+        now = timezone.localtime(now or timezone.now())
+        candidate = datetime.datetime.combine(now.date(), self.time_of_day, tzinfo=now.tzinfo)
+        if self.frequency == self.FREQUENCY_WEEKLY and self.weekday is not None:
+            candidate += datetime.timedelta(days=(self.weekday - now.weekday()) % 7)
+        period = datetime.timedelta(days=7 if self.frequency == self.FREQUENCY_WEEKLY else 1)
+        if candidate <= now and self.last_success_at:
+            if timezone.localtime(self.last_success_at) >= candidate:
+                candidate += period
+        return candidate
+
+    def is_overdue(self, now=None, grace_hours=2):
+        """المجدول الخارجي غالبًا لا يعمل: استحقاق قديم بلا محاولة بعده."""
+        import datetime
+
+        from django.utils import timezone
+
+        if not self.is_active:
+            return False
+        now = timezone.localtime(now or timezone.now())
+        due = self.next_due_at(now)
+        if due is None or due > now - datetime.timedelta(hours=grace_hours):
+            return False
+        # محاولة بعد الاستحقاق (حتى لو فشلت) تثبت أن المجدول يعمل؛
+        # الفشل نفسه له تنبيه مستقل.
+        return self.last_run_at is None or timezone.localtime(self.last_run_at) < due
 
 
 class BackupRun(models.Model):
@@ -117,6 +160,7 @@ class BackupRun(models.Model):
         default=STATUS_RUNNING,
     )
     error = models.TextField("الخطأ", blank=True, default="")
+    attempts = models.PositiveIntegerField("عدد المحاولات", default=1)
     secondary_status = models.CharField("حالة النسخة الثانية", max_length=16, blank=True, default="")
     secondary_error = models.TextField("خطأ النسخة الثانية", blank=True, default="")
     started_at = models.DateTimeField("بدأ", auto_now_add=True)

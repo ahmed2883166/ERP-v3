@@ -64,6 +64,7 @@ class BackupStatusView(_BackupBase):
                 "pg_tools": services.pg_tools_available(),
                 "auto_backups": (services.list_auto_backups() if can_manage else []),
                 "secondary": _secondary_payload(request) if can_manage else None,
+                "scheduler": services.scheduler_status(_admin_company(request)) if can_manage else None,
             }
         )
 

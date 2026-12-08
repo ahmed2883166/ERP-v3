@@ -442,6 +442,39 @@ def collect_alerts(company, today=None):
                 )
             )
 
+    # 11) النسخ الاحتياطي المجدول: فشل أو مجدول خارجي لا يعمل.
+    #     تنبيه واضح للمدير — وجود الجدول وحده لا يعني أن النسخ تعمل.
+    from backup.models import BackupSchedule
+
+    for schedule in BackupSchedule.objects.filter(company=company, is_active=True):
+        if schedule.consecutive_failures > 0:
+            alerts.append(
+                _alert(
+                    "backup_failed",
+                    "danger",
+                    "فشلت النسخة الاحتياطية المجدولة",
+                    f"فشل متتالٍ {schedule.consecutive_failures} — آخر خطأ: {schedule.last_error or '—'}"
+                    + (
+                        f" — إعادة المحاولة {timezone.localtime(schedule.next_retry_at):%Y-%m-%d %H:%M}"
+                        if schedule.next_retry_at
+                        else ""
+                    ),
+                    "/backup",
+                )
+            )
+        elif schedule.is_overdue():
+            due = schedule.next_due_at()
+            alerts.append(
+                _alert(
+                    "backup_scheduler_overdue",
+                    "danger",
+                    "النسخ الاحتياطي المجدول متأخر — المجدول لا يعمل غالبًا",
+                    f"كان مستحقًا {due:%Y-%m-%d %H:%M} ولم يُنفَّذ — تأكد أن Task Scheduler/cron "
+                    "يشغّل run_scheduled_backups كل ساعة",
+                    "/backup",
+                )
+            )
+
     order = {"danger": 0, "warning": 1, "info": 2}
     alerts.sort(key=lambda a: order[a["severity"]])
     return {

@@ -17,7 +17,7 @@
 
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import Sum
 from django.utils import timezone
 
@@ -80,9 +80,20 @@ def _overlaps(a_start, a_end, b_start, b_end) -> bool:
 
 @transaction.atomic
 def check_doctor_free(*, company, doctor, start, duration_minutes, exclude_id=None) -> None:
-    """يرفض حجزًا يتداخل مع موعد فعّال لنفس الطبيب."""
+    """يرفض حجزًا يتداخل مع موعد فعّال لنفس الطبيب.
+
+    قفل advisory على (الشركة، الطبيب) يُحتجز حتى نهاية المعاملة
+    الخارجية (إنشاء/تعديل الموعد) فيتسلسل الحجزان المتزامنان لنفس
+    الطبيب: الثاني ينتظر التزام الأول ثم يرى موعده فيُرفض، بدل أن
+    يمر الفحصان معًا قبل أن يلتزم أيٌّ منهما.
+    """
     from datetime import timedelta
 
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s))",
+            [f"medical-appointment:{company.pk}:{doctor.pk}"],
+        )
     end = start + timedelta(minutes=duration_minutes)
     qs = Appointment.objects.filter(
         company=company,
@@ -513,6 +524,8 @@ def create_visit_invoice(
     # الفحوصات ذات النتيجة الجاهزة فقط؛ المطلوب ولم تظهر نتيجته بعد
     # لا يدخل الفاتورة حتى تُسجَّل نتيجته.
     for order in visit.lab_orders.filter(status=LabOrder.Status.RESULT_READY).order_by("id"):
+        if order.invoice_lines.exists():
+            raise ValueError("طلب فحص مفوتر بالفعل — لا فوترة مزدوجة.")
         VisitInvoiceLine.objects.create(
             invoice=invoice,
             kind=(VisitInvoiceLine.Kind.LAB if order.kind == LabOrder.Kind.LAB else VisitInvoiceLine.Kind.RADIOLOGY),
@@ -753,7 +766,12 @@ def collect_visit_payment(
 @transaction.atomic
 def reverse_visit_payment(payment_id, *, company, actor=None) -> VisitPayment:
     """عكس تحصيل زيارة: حركة خزينة عكسية (صرف) — مرفوضة عند عدم كفاية
-    رصيد الخزينة."""
+    رصيد الخزينة.
+
+    تاريخ العكس هو تاريخ تنفيذه الفعلي لا تاريخ التحصيل الأصلي:
+    تحصيل ديسمبر المعكوس في يناير بعد إقفال ديسمبر يُسجَّل في يناير،
+    ويبقى تاريخ التحصيل الأصلي محفوظًا على مستند التحصيل نفسه.
+    """
     payment = (
         VisitPayment.objects.select_for_update()
         .select_related(
@@ -774,7 +792,7 @@ def reverse_visit_payment(payment_id, *, company, actor=None) -> VisitPayment:
         treasury_account=payment.treasury_account,
         kind=TreasuryTransaction.Kind.PAYMENT,
         amount=payment.amount,
-        transaction_date=payment.payment_date,
+        transaction_date=max(timezone.localdate(), payment.payment_date),
         description=f"عكس تحصيل زيارة {payment.invoice.number}",
         counterpart_account=get_or_create_account(payment.company, counterpart_code),
         created_by=actor,

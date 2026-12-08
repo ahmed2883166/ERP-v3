@@ -1667,16 +1667,22 @@ def _approved_leave_days(employee, kind, period_start, period_end):
         start_date__lte=period_end,
         end_date__gte=period_start,
     )
-    total = Decimal("0")
+    # اتحاد الأيام: اليوم المتداخل بين طلبين معتمدين يُحسب مرة واحدة
+    # (بأعلى نصيب يومي) لا مرتين.
+    per_day = {}
     for request in requests:
         request_working_days = _leave_working_days(employee, request.start_date, request.end_date)
         if request_working_days <= 0:
             continue
-        segment_start = max(request.start_date, period_start)
-        segment_end = min(request.end_date, period_end)
-        segment_working_days = _leave_working_days(employee, segment_start, segment_end)
         recorded_days = min(Decimal(str(request.days)), request_working_days)
-        total += recorded_days * segment_working_days / request_working_days
+        daily = recorded_days / request_working_days
+        current = max(request.start_date, period_start)
+        segment_end = min(request.end_date, period_end)
+        while current <= segment_end:
+            if _leave_working_days(employee, current, current) > 0:
+                per_day[current] = max(per_day.get(current, Decimal("0")), daily)
+            current += timedelta(days=1)
+    total = sum(per_day.values(), Decimal("0"))
     return total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
@@ -2149,9 +2155,9 @@ def create_eos_settlement(
         raise ValidationError("أيام الإجازة غير المستخدمة لا يمكن أن تكون سالبة.")
     unused_leave_amount = money(salary / Decimal("30") * unused_leave_days)
     loan_deduction = money(
-        EmployeeLoan.objects.filter(employee=employee, status=EmployeeLoan.Status.ACTIVE).aggregate(
-            total=Sum("outstanding_balance")
-        )["total"]
+        EmployeeLoan.objects.filter(
+            employee=employee, status=EmployeeLoan.Status.ACTIVE, disbursed_at__isnull=False
+        ).aggregate(total=Sum("outstanding_balance"))["total"]
         or Decimal("0")
     )
     eos_amount = money(calc["amount"])
@@ -2244,7 +2250,7 @@ def post_eos_settlement(settlement_id, actor=None):
     remaining = settlement.loan_deduction
     loans = (
         EmployeeLoan.objects.select_for_update()
-        .filter(employee=employee, status=EmployeeLoan.Status.ACTIVE)
+        .filter(employee=employee, status=EmployeeLoan.Status.ACTIVE, disbursed_at__isnull=False)
         .order_by("issue_date", "id")
     )
     for loan in loans:
@@ -2823,7 +2829,10 @@ def employee_annual_ledger(employee, year=None):
         "company_cost": Decimal("0"),
     }
     results = (
-        employee.payroll_results.filter(cycle__period_start__range=(year_start, year_end))
+        employee.payroll_results.filter(
+            cycle__period_start__range=(year_start, year_end),
+            cycle__status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+        )
         .select_related("cycle")
         .order_by("cycle__period_start")
     )
@@ -2871,14 +2880,16 @@ def employee_annual_ledger(employee, year=None):
     ]
     bonuses += [
         {
-            "date": str(line.included_at.date()),
+            "date": str(line.included_cycle.period_start),
             "amount": str(line.amount),
             "reason": line.run.title,
             "source": "bonus_run",
         }
         for line in BonusLine.objects.filter(
-            employee=employee, included_at__date__range=(year_start, year_end)
-        ).select_related("run")
+            employee=employee,
+            included_cycle__period_start__range=(year_start, year_end),
+            included_cycle__status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+        ).select_related("run", "included_cycle")
     ]
     disciplinary = [
         {
@@ -2935,9 +2946,9 @@ def employee_annual_ledger(employee, year=None):
         "loan_repayments_total": str(money(repayments)),
         "loans_outstanding_total": str(
             money(
-                employee.loans.filter(status=EmployeeLoan.Status.ACTIVE).aggregate(total=Sum("outstanding_balance"))[
-                    "total"
-                ]
+                employee.loans.filter(status=EmployeeLoan.Status.ACTIVE, disbursed_at__isnull=False).aggregate(
+                    total=Sum("outstanding_balance")
+                )["total"]
                 or Decimal("0")
             )
         ),

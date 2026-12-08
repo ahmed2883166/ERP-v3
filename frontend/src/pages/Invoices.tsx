@@ -498,7 +498,7 @@ export default function InvoicesPage() {
         </Card>
       )}
 
-      <AdjustmentItemsCard endpoint="/retail/invoice-adjustment-items/" companyId={companyId} ownerField="customer" ownerLabel="العميل" owners={customers.data ?? []} title="بنود إضافات وخصومات كل عميل (بيع وخدمات)" />
+      <AdjustmentItemsCard endpoint="/retail/invoice-adjustment-items/" companyId={companyId} ownerField="customer" ownerLabel="العميل" owners={customers.data ?? []} title="بنود إضافات وخصومات كل عميل (بيع وخدمات)" showReturnPolicy />
       <Card title="قائمة الفواتير">
         <ErrorBox message={rowError} />
         <ListFilters

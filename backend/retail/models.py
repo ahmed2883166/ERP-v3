@@ -3,6 +3,7 @@
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
 
@@ -219,6 +220,7 @@ class StockMovement(models.Model):
         ADJUSTMENT_LOSS = "ADJUSTMENT_LOSS", "تسوية (عجز)"
         PROJECT_ISSUE = "PROJECT_ISSUE", "صرف لمشروع مقاولات"
         OPENING = "OPENING", "رصيد افتتاحي"
+        OPENING_REVERSAL = "OPENING_REVERSAL", "عكس رصيد افتتاحي"
         # تخفيض قيمة مخزون لصافي القيمة البيعية (NRV) — حركة بكمية صفر
         # توثّق إعادة التقييم؛ الكمية لا تتغير، التكلفة فقط.
         NRV_WRITE_DOWN = "NRV_WRITE_DOWN", "تخفيض قيمة مخزون (NRV)"
@@ -284,6 +286,76 @@ class StockMovement(models.Model):
 
     def __str__(self):
         return f"{self.get_kind_display()} {self.product.name} {self.quantity}"
+
+
+class OpeningStock(models.Model):
+    """رصيد مخزون افتتاحي موثق — يُنشأ ويُعكس بالخدمة فقط."""
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة", related_name="opening_stock"
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع", related_name="opening_stock"
+    )
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="المخزن",
+        related_name="opening_stock",
+    )
+    product = models.ForeignKey(Product, on_delete=models.PROTECT, verbose_name="المنتج", related_name="opening_stock")
+    quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3)
+    unit_cost = models.DecimalField("تكلفة الوحدة", max_digits=14, decimal_places=4)
+    value = models.DecimalField("القيمة", max_digits=14, decimal_places=2, default=Decimal("0"))
+    opening_date = models.DateField("تاريخ الافتتاح")
+    status = models.CharField("الحالة", max_length=10, choices=Status.choices, default=Status.POSTED)
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="القيد",
+        related_name="opening_stock",
+    )
+    reversal_journal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="قيد العكس",
+        related_name="opening_stock_reversal",
+    )
+    notes = models.TextField("ملاحظات", blank=True)
+    reversal_reason = models.TextField("سبب العكس", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأها",
+        related_name="opening_stock_created",
+    )
+    reversed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="عكسها",
+        related_name="opening_stock_reversed",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+    reversed_at = models.DateTimeField("تاريخ العكس", null=True, blank=True)
+
+    class Meta:
+        verbose_name = "رصيد مخزون افتتاحي"
+        verbose_name_plural = "أرصدة المخزون الافتتاحية"
+        ordering = ["-opening_date", "-id"]
 
 
 class SalesInvoice(models.Model):
@@ -827,6 +899,11 @@ class SalesReturn(models.Model):
     )
     subtotal = models.DecimalField("الإجمالي قبل الضريبة", **MONEY, default=Decimal("0"))
     discount_total = models.DecimalField("الخصم", **MONEY, default=Decimal("0"))
+    # صافي بنود الإضافة/الخصم المرنة المعكوسة مع هذا المرتجع
+    # (إضافة موجبة وخصم سالب) وضريبتها وتفصيلها — داخل subtotal/tax_total.
+    adjustments_total = models.DecimalField("صافي البنود المرنة المعكوسة", **MONEY, default=Decimal("0"))
+    adjustments_tax_total = models.DecimalField("ضريبة البنود المرنة المعكوسة", **MONEY, default=Decimal("0"))
+    adjustments_detail = models.JSONField("تفصيل البنود المرنة المعكوسة", default=list, blank=True)
     tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
     total = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
     journal_entry = models.OneToOneField(
@@ -1547,6 +1624,16 @@ class DeliveryNoteLine(models.Model):
         verbose_name = "بند إذن تسليم"
         verbose_name_plural = "بنود أذونات التسليم"
 
+    def save(self, *args, **kwargs):
+        # المنتج مشتق دائمًا من بند الأمر: اختلافه يعني خروج بضاعة
+        # غير التي ستُفوتر محاسبيًا، فيُرفض ولا يُصحَّح بصمت.
+        if self.order_line_id:
+            expected_product_id = self.order_line.product_id
+            if self.product_id and self.product_id != expected_product_id:
+                raise ValidationError("منتج بند التسليم يجب أن يكون منتج بند أمر البيع نفسه.")
+            self.product_id = expected_product_id
+        super().save(*args, **kwargs)
+
     def __str__(self):
         return f"{self.product.name} × {self.quantity}"
 
@@ -1987,6 +2074,10 @@ class SalesInvoiceAdjustmentItem(models.Model):
         FIXED = "FIXED", "مبلغ ثابت"
         PERCENT = "PERCENT", "نسبة من قيمة الفاتورة قبل الضريبة"
 
+    class ReturnPolicy(models.TextChoices):
+        REVERSE_PROPORTIONALLY = "REVERSE_PROPORTIONALLY", "يُعكس بنسبة المرتجع"
+        KEEP = "KEEP", "يبقى ولا يُعكس عند المرتجع"
+
     company = models.ForeignKey("core.Company", on_delete=models.CASCADE, related_name="sales_adjustment_items")
     customer = models.ForeignKey(
         "partners.Customer", on_delete=models.CASCADE, verbose_name="العميل", related_name="sales_adjustment_items"
@@ -2002,6 +2093,12 @@ class SalesInvoiceAdjustmentItem(models.Model):
         related_name="sales_adjustment_items",
     )
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=7, decimal_places=4, default=Decimal("0"))
+    return_policy = models.CharField(
+        "سياسة المرتجع",
+        max_length=24,
+        choices=ReturnPolicy.choices,
+        default=ReturnPolicy.REVERSE_PROPORTIONALLY,
+    )
     apply_by_default = models.BooleanField("يُطبق افتراضيًا", default=False)
     is_active = models.BooleanField("نشط", default=True)
     sort_order = models.PositiveIntegerField("الترتيب", default=0)
@@ -2019,7 +2116,11 @@ class SalesInvoiceAdjustmentItem(models.Model):
 
 
 class SalesInvoiceAdjustment(models.Model):
-    """لقطة بند مطبق على فاتورة بيع/خدمة — لا تتغير بتعديل التعريف."""
+    """لقطة بند مطبق على فاتورة بيع/خدمة — لا تتغير بتعديل التعريف.
+
+    amount بعملة الفاتورة؛ الإجماليات والقيد بالعملة الأساسية بعد
+    التحويل بسعر صرف الفاتورة.
+    """
 
     invoice = models.ForeignKey(SalesInvoice, on_delete=models.CASCADE, related_name="adjustments")
     item = models.ForeignKey(SalesInvoiceAdjustmentItem, on_delete=models.PROTECT, related_name="applied_adjustments")
@@ -2030,6 +2131,12 @@ class SalesInvoiceAdjustment(models.Model):
         "accounting.ChartOfAccount", on_delete=models.PROTECT, related_name="applied_sales_adjustments"
     )
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=7, decimal_places=4, default=Decimal("0"))
+    return_policy = models.CharField(
+        "سياسة المرتجع",
+        max_length=24,
+        choices=SalesInvoiceAdjustmentItem.ReturnPolicy.choices,
+        default=SalesInvoiceAdjustmentItem.ReturnPolicy.REVERSE_PROPORTIONALLY,
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

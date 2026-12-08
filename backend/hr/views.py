@@ -432,6 +432,17 @@ class LeaveRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         leave = self.get_object()
         if leave.status != LeaveRequest.Status.PENDING:
             raise DRFValidationError("طلب الإجازة ليس قيد المراجعة.")
+        if (
+            LeaveRequest.objects.filter(
+                employee=leave.employee,
+                status=LeaveRequest.Status.APPROVED,
+                start_date__lte=leave.end_date,
+                end_date__gte=leave.start_date,
+            )
+            .exclude(pk=leave.pk)
+            .exists()
+        ):
+            raise DRFValidationError("توجد إجازة معتمدة متداخلة مع هذه الفترة لنفس الموظف.")
         leave.status = LeaveRequest.Status.APPROVED
         leave.approved_by = request.user
         leave.approved_at = timezone.now()

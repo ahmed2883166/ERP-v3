@@ -47,6 +47,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import time
 from datetime import timedelta
 from pathlib import Path
 
@@ -303,11 +304,52 @@ def prune_scheduled_backups(keep=7):
     _prune_dir(backup_dir(), SCHEDULED_BACKUP_PREFIX, keep)
 
 
-def run_scheduled_backup(schedule):
-    """تشغيل جدول نسخ واحد وتسجيله في BackupRun.
+SCHEDULED_BACKUP_MAX_ATTEMPTS = 3
+SCHEDULED_BACKUP_RETRY_DELAY_SECONDS = 60
+SCHEDULED_BACKUP_RETRY_AFTER_MINUTES = 60
 
-    لا يرفع الاستثناء عند فشل pg_dump — يسجّل FAILED ويعيد السجل،
-    حتى يكمل الأمر بقية الجداول.
+
+def scheduler_status(company, now=None):
+    """حالة إعداد المجدول الخارجي كما يراها المدير (آخر/التالي/فشل/تأخر)."""
+    from .models import BackupRun, BackupSchedule
+
+    now = now or timezone.now()
+    schedules = list(BackupSchedule.objects.filter(company=company).order_by("id")) if company else []
+    active = [s for s in schedules if s.is_active]
+    last_run = BackupRun.objects.filter(company=company).order_by("-started_at").first() if company else None
+    last_success = (
+        BackupRun.objects.filter(company=company, status=BackupRun.STATUS_OK).order_by("-started_at").first()
+        if company
+        else None
+    )
+    next_due = min((s.next_due_at(now) for s in active if s.next_due_at(now)), default=None)
+    overdue = [s for s in active if s.is_overdue(now)]
+    failed = [s for s in active if s.consecutive_failures > 0]
+    return {
+        "configured": bool(active),
+        "active_schedules": len(active),
+        "setup_ok": bool(active) and not overdue and not failed,
+        "overdue": bool(overdue),
+        "failed_schedules": len(failed),
+        "last_run_at": last_run.started_at.isoformat() if last_run else None,
+        "last_status": last_run.status if last_run else "",
+        "last_error": last_run.error if last_run else "",
+        "last_success_at": last_success.finished_at.isoformat() if last_success and last_success.finished_at else None,
+        "next_due_at": next_due.isoformat() if next_due else None,
+        "command": "python manage.py run_scheduled_backups",
+        "setup_hint": (
+            "شغّل الأمر كل ساعة من Task Scheduler في ويندوز أو cron في لينكس — وجود الجدول وحده لا يشغّل النسخ."
+        ),
+    }
+
+
+def run_scheduled_backup(schedule):
+    """تشغيل جدول نسخ واحد مع إعادة محاولة عند الفشل وتسجيله في BackupRun.
+
+    pg_dump يُعاد حتى SCHEDULED_BACKUP_MAX_ATTEMPTS مرة بفاصل قصير؛
+    وإن فشلت كلها يُضبط next_retry_at بعد ساعة فيعيد الأمر المحاولة
+    في نفس اليوم (لا انتظار لليوم التالي). لا يرفع الاستثناء حتى
+    يكمل الأمر بقية الجداول، لكن الفشل يظهر في حالة الجدول والتنبيهات.
     """
     from .models import BackupRun
 
@@ -318,8 +360,24 @@ def run_scheduled_backup(schedule):
     )
     filename = backup_filename_now(prefix=SCHEDULED_BACKUP_PREFIX)
     path = backup_dir() / filename
-    try:
-        run_pg_dump(path)
+    delay = getattr(settings, "BACKUP_RETRY_DELAY_SECONDS", SCHEDULED_BACKUP_RETRY_DELAY_SECONDS)
+    last_error = None
+    for attempt in range(1, SCHEDULED_BACKUP_MAX_ATTEMPTS + 1):
+        run.attempts = attempt
+        try:
+            run_pg_dump(path)
+            last_error = None
+            break
+        except BackupError as exc:
+            last_error = exc
+            try:
+                if path.exists():
+                    path.unlink()
+            except OSError:
+                pass
+            if attempt < SCHEDULED_BACKUP_MAX_ATTEMPTS and delay:
+                time.sleep(delay)
+    if last_error is None:
         run.filename = filename
         run.size_bytes = path.stat().st_size
         run.status = BackupRun.STATUS_OK
@@ -329,14 +387,9 @@ def run_scheduled_backup(schedule):
             run.secondary_error = secondary["error"]
             if not secondary["ok"]:
                 run.error = f"النسخة الأساسية نجحت، لكن النسخة الثانية فشلت: {secondary['error']}"
-    except BackupError as exc:
+    else:
         run.status = BackupRun.STATUS_FAILED
-        run.error = str(exc)
-        try:
-            if path.exists():
-                path.unlink()
-        except OSError:
-            pass
+        run.error = str(last_error)
     run.finished_at = timezone.now()
     run.save(
         update_fields=[
@@ -344,13 +397,38 @@ def run_scheduled_backup(schedule):
             "size_bytes",
             "status",
             "error",
+            "attempts",
             "secondary_status",
             "secondary_error",
             "finished_at",
         ]
     )
     schedule.last_run_at = run.finished_at
-    schedule.save(update_fields=["last_run_at"])
+    schedule.last_status = run.status
+    schedule.last_error = run.error
+    if run.status == BackupRun.STATUS_OK:
+        schedule.last_success_at = run.finished_at
+        schedule.consecutive_failures = 0
+        schedule.next_retry_at = None
+    else:
+        schedule.consecutive_failures = (schedule.consecutive_failures or 0) + 1
+        schedule.next_retry_at = run.finished_at + timedelta(minutes=SCHEDULED_BACKUP_RETRY_AFTER_MINUTES)
+        logger.error(
+            "فشلت النسخة المجدولة لشركة %s بعد %s محاولات: %s — إعادة بعد ساعة",
+            schedule.company_id,
+            run.attempts,
+            run.error,
+        )
+    schedule.save(
+        update_fields=[
+            "last_run_at",
+            "last_success_at",
+            "last_status",
+            "last_error",
+            "consecutive_failures",
+            "next_retry_at",
+        ]
+    )
     if run.status == BackupRun.STATUS_OK:
         prune_scheduled_backups(keep=schedule.keep_n)
     return run

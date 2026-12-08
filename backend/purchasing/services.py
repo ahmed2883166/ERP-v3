@@ -554,7 +554,14 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             # نصيبه منهما، لا ضريبة الوحدة الأصلية كاملة.
             line.nonrec_tax_applied_to_stock = applied_detail["applied"]
             line.nonrec_tax_applied_quantity = applied_detail["quantity"]
-            line.save(update_fields=["nonrec_tax_applied_to_stock", "nonrec_tax_applied_quantity"])
+            # فرق سعر هذا البند عن تكلفة استلامه كما سيُرحَّل على
+            # 5100 — يُربط بالبند (وبند الإذن) ليعكس المرتجع نصيبه.
+            _rate = Decimal(str(invoice.exchange_rate)) if invoice.exchange_rate else Decimal("1")
+            line.price_variance = (
+                (line.quantity * line.unit_cost * _rate).quantize(CENT, rounding=ROUND_HALF_UP)
+                - (line.quantity * line.goods_receipt_line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+            ).quantize(CENT, rounding=ROUND_HALF_UP)
+            line.save(update_fields=["nonrec_tax_applied_to_stock", "nonrec_tax_applied_quantity", "price_variance"])
             continue
         # تكلفة المخزون بالعملة الأساسية دائمًا: سعر الوحدة في البند
         # بعملة الفاتورة، فيُحوَّل قبل الاستلام.
@@ -576,7 +583,9 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         else:
             line.nonrec_tax_applied_to_stock = line_nonrec_base
             line.nonrec_tax_applied_quantity = line.quantity
-        line.save(update_fields=["nonrec_tax_applied_to_stock", "nonrec_tax_applied_quantity"])
+        # فاتورة مباشرة: المخزون دخل بسعر الفاتورة نفسه فلا فرق سعر.
+        line.price_variance = Decimal("0")
+        line.save(update_fields=["nonrec_tax_applied_to_stock", "nonrec_tax_applied_quantity", "price_variance"])
         result = receive_stock(
             company=invoice.company,
             branch=invoice.branch,
@@ -621,6 +630,13 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             {"account": grni_account(invoice.company), "debit": grni_clearing, "credit": Decimal("0")},
         ]
         price_variance = (totals["subtotal"] - grni_clearing).quantize(CENT, rounding=ROUND_HALF_UP)
+        # مجموع فروق البنود المحفوظة يساوي فرق القيد بالضبط: فرق
+        # تقريب التحويل (سنت) يُحمَّل على أكبر بند فرقًا.
+        _stored = sum((line.price_variance or Decimal("0") for line in lines), Decimal("0"))
+        if lines and _stored != price_variance:
+            _biggest = max(lines, key=lambda line: abs(line.price_variance or Decimal("0")))
+            _biggest.price_variance = (_biggest.price_variance or Decimal("0")) + (price_variance - _stored)
+            _biggest.save(update_fields=["price_variance"])
         if price_variance > 0:
             entry_lines.append(
                 {"account": get_account(invoice.company, "5100"), "debit": price_variance, "credit": Decimal("0")}
@@ -1043,6 +1059,58 @@ def _applied_nonrec_share(invoice_line, return_quantity):
     return min(applied - prior_share, return_quantity * per_unit).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+def _price_variance_share(invoice_line, return_quantity, prior_quantity=Decimal("0")):
+    """نصيب مرتجع من فرق سعر الفاتورة الأصلي المرحَّل على 5100.
+
+    الفرق محفوظ على بند الفاتورة المرتبط ببند إذن الاستلام؛ وبند
+    قديم بلا حفظ يُشتق فرقه من سعر الفاتورة وتكلفة الاستلام.
+    النصيب بنسبة الكمية المرتجعة إلى كمية بند الفاتورة، بسقف
+    المتبقي بعد مرتجعات مرحّلة سابقة (وprior_quantity لبنود
+    المرتجع نفسه على البند نفسه) — فعكس المرتجعات كلها يعيد
+    5100 لصفر بالضبط بلا بقايا تقريب. بلا إذن استلام: صفر.
+    """
+    if invoice_line is None or not invoice_line.goods_receipt_line_id:
+        return Decimal("0")
+    total_variance = invoice_line.price_variance
+    if total_variance is None:
+        rate = invoice_line.invoice.exchange_rate or Decimal("1")
+        total_variance = (
+            (invoice_line.quantity * invoice_line.unit_cost * Decimal(str(rate))).quantize(CENT, rounding=ROUND_HALF_UP)
+            - (invoice_line.quantity * invoice_line.goods_receipt_line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+        ).quantize(CENT, rounding=ROUND_HALF_UP)
+    if total_variance == 0 or invoice_line.quantity <= 0:
+        return Decimal("0")
+    prior_posted = Decimal("0")
+    for rl in (
+        PurchaseReturnLine.objects.filter(purchase_return__status=PurchaseReturn.Status.POSTED)
+        .filter(
+            Q(invoice_line_id=invoice_line.pk)
+            | Q(
+                invoice_line__isnull=True,
+                purchase_return__purchase_invoice_id=invoice_line.invoice_id,
+                product_id=invoice_line.product_id,
+            )
+        )
+        .select_related("purchase_return")
+    ):
+        if rl.invoice_line_id == invoice_line.pk:
+            prior_posted += rl.quantity
+            continue
+        try:
+            if _return_invoice_line(rl.purchase_return, rl).pk == invoice_line.pk:
+                prior_posted += rl.quantity
+        except ValueError:
+            continue
+    prior = prior_posted + prior_quantity
+
+    def _cumulative(qty):
+        if qty >= invoice_line.quantity:
+            return total_variance
+        return (total_variance * qty / invoice_line.quantity).quantize(CENT, rounding=ROUND_HALF_UP)
+
+    return (_cumulative(prior + return_quantity) - _cumulative(prior)).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
 @transaction.atomic
 def _grn_warehouse(invoice_line, company=None, branch=None):
     """مخزن إذن الاستلام الذي استلم بند الفاتورة.
@@ -1072,6 +1140,10 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     فاتورة: صرف عادي بطريقة تقييم المنتج، وفرقه عن سعر المورّد
     على 4200/5200 كما كان (قاعدة موثقة). منتج STD: الإزالة
     بالتكلفة المعيارية وفرقها عن سعر الفاتورة فرق تكلفة على 5100.
+    مرتجع فاتورة إذن استلام بسعر يختلف عن تكلفة الاستلام: نصيب
+    الكمية المرتجعة من فرق السعر الأصلي المحفوظ على بند الفاتورة
+    يُعكَس من 5100، وما زاد (اختلاف سعر المرتجع عن الفاتورة)
+    وحده على 4200/5200.
     """
     # قفل صف المرتجع قبل فحص الحالة: ترحيلان متزامنان يتسلسلان،
     # والثاني يرى الحالة بعد الأول فيُرفض.
@@ -1117,6 +1189,8 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     removed_total = Decimal("0")
     std_diff = Decimal("0")
     other_diff = Decimal("0")
+    variance_diff = Decimal("0")
+    variance_prior_qty = {}
     nonrec_shortfall = Decimal("0")
     for line in lines:
         invoice_line = resolved_invoice_lines[line.pk]
@@ -1198,8 +1272,24 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             nonrec_shortfall += shortfall
         if method == "STD":
             std_diff += expected_removed - removed
-        elif not is_fc:
-            other_diff += expected_removed - removed - shortfall
+        else:
+            # نصيب فرق سعر الفاتورة الأصلي يُعكَس من 5100 بنسبة
+            # الكمية، لا يُخلق إيراد/مصروف على 4200/5200؛ والباقي
+            # (سعر مرتجع يختلف عن سعر الفاتورة مثلًا) فرق عادي.
+            line_diff = expected_removed - removed - shortfall
+            share = Decimal("0")
+            if invoice_line is not None and invoice_line.goods_receipt_line_id:
+                share = _price_variance_share(
+                    invoice_line,
+                    line.quantity,
+                    prior_quantity=variance_prior_qty.get(invoice_line.pk, Decimal("0")),
+                )
+                variance_prior_qty[invoice_line.pk] = (
+                    variance_prior_qty.get(invoice_line.pk, Decimal("0")) + line.quantity
+                )
+            variance_diff += share
+            if not is_fc:
+                other_diff += line_diff - share
         # تتبع التشغيلة/السيريال عند الارتجاع — التشغيلة إلزامية
         # لمنتج متتبع بها (حتى يُعاد إليها عند عكس المرتجع)،
         # والسيريالات إلزامية لمنتج متتبع بها.
@@ -1300,9 +1390,9 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     if is_fc:
         # فرق العملة المحقق: القيمة الدفترية للذمة مقابل المخزون
         # والضريبة المزالين بسعر الفاتورة الأصلي.
-        fx_diff = (ap_debit + wht_return_base - removed_total - nonrec_shortfall - return_rec_base - std_diff).quantize(
-            CENT
-        )
+        fx_diff = (
+            ap_debit + wht_return_base - removed_total - nonrec_shortfall - return_rec_base - std_diff - variance_diff
+        ).quantize(CENT)
         if fx_diff > 0:
             entry_lines.append({"account": get_account(pr.company, "4710"), "debit": Decimal("0"), "credit": fx_diff})
         elif fx_diff < 0:
@@ -1312,6 +1402,13 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         entry_lines.append({"account": get_account(pr.company, "5100"), "debit": Decimal("0"), "credit": std_diff})
     elif std_diff < 0:
         entry_lines.append({"account": get_account(pr.company, "5100"), "debit": -std_diff, "credit": Decimal("0")})
+    variance_diff = variance_diff.quantize(CENT, rounding=ROUND_HALF_UP)
+    if variance_diff > 0:
+        entry_lines.append({"account": get_account(pr.company, "5100"), "debit": Decimal("0"), "credit": variance_diff})
+    elif variance_diff < 0:
+        entry_lines.append(
+            {"account": get_account(pr.company, "5100"), "debit": -variance_diff, "credit": Decimal("0")}
+        )
     other_diff = other_diff.quantize(CENT, rounding=ROUND_HALF_UP)
     if other_diff > 0:
         entry_lines.append({"account": get_account(pr.company, "4200"), "debit": Decimal("0"), "credit": other_diff})

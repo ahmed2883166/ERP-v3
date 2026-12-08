@@ -433,21 +433,52 @@ class StoredBalanceTests(TestCase):
             account_opening = opening.get(row["account__code"], Decimal("0"))
             if debit == 0 and credit == 0 and account_opening == 0:
                 continue
+            closing = account_opening + debit - credit
             expected_rows.append(
                 {
                     "account": row["account__name_ar"],
                     "code": row["account__code"],
                     "kind": row["account__kind"],
+                    "opening_balance": account_opening,
+                    "opening_debit": account_opening if account_opening > 0 else Decimal("0"),
+                    "opening_credit": -account_opening if account_opening < 0 else Decimal("0"),
                     "debit": debit,
                     "credit": credit,
-                    "balance": account_opening + debit - credit,
+                    "movement_debit": debit,
+                    "movement_credit": credit,
+                    "balance": closing,
+                    "closing_balance": closing,
+                    "closing_debit": closing if closing > 0 else Decimal("0"),
+                    "closing_credit": -closing if closing < 0 else Decimal("0"),
                 }
             )
+
+        def section_total(field):
+            return sum((row[field] for row in expected_rows), Decimal("0"))
+
         expected = {
             "rows": expected_rows,
             "totals": {
-                "debit": sum((row["debit"] for row in expected_rows), Decimal("0")),
-                "credit": sum((row["credit"] for row in expected_rows), Decimal("0")),
+                "debit": section_total("movement_debit"),
+                "credit": section_total("movement_credit"),
+                "opening_debit": section_total("opening_debit"),
+                "opening_credit": section_total("opening_credit"),
+                "movement_debit": section_total("movement_debit"),
+                "movement_credit": section_total("movement_credit"),
+                "closing_debit": section_total("closing_debit"),
+                "closing_credit": section_total("closing_credit"),
+                "opening": {
+                    "debit": section_total("opening_debit"),
+                    "credit": section_total("opening_credit"),
+                },
+                "movement": {
+                    "debit": section_total("movement_debit"),
+                    "credit": section_total("movement_credit"),
+                },
+                "closing": {
+                    "debit": section_total("closing_debit"),
+                    "credit": section_total("closing_credit"),
+                },
             },
         }
         stored = _stored_trial_balance(self.company, date_from=date_from, date_to=date_to)
@@ -693,7 +724,20 @@ class StoredBalanceBackdatedTests(StoredBalanceTests):
         by_code = {row["code"]: row for row in feb_mar["rows"]}
         self.assertEqual(by_code["1000"]["balance"], Decimal("1700.00"))
         self.assertEqual(by_code["4000"]["balance"], Decimal("-1700.00"))
-        self.assertEqual(feb_mar["totals"], {"debit": Decimal("500.00"), "credit": Decimal("500.00")})
+        self.assertEqual(feb_mar["totals"]["debit"], Decimal("500.00"))
+        self.assertEqual(feb_mar["totals"]["credit"], Decimal("500.00"))
+        self.assertEqual(
+            feb_mar["totals"]["opening"],
+            {"debit": Decimal("1200.00"), "credit": Decimal("1200.00")},
+        )
+        self.assertEqual(
+            feb_mar["totals"]["movement"],
+            {"debit": Decimal("500.00"), "credit": Decimal("500.00")},
+        )
+        self.assertEqual(
+            feb_mar["totals"]["closing"],
+            {"debit": Decimal("1700.00"), "credit": Decimal("1700.00")},
+        )
 
 
 class CrossCompanyJournalTests(TestCase):

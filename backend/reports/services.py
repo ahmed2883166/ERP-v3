@@ -610,7 +610,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
             sales_invoice__isnull=True,
             **({"branch": branch} if branch is not None else {}),
         )
-        .filter(effective_linked_journal_q("journal_entry"))
+        .filter(journal_entry__status="POSTED")
         .order_by("return_date", "id")
     )
     for ret in returns:
@@ -826,7 +826,7 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
             purchase_invoice__isnull=True,
             **({"branch": branch} if branch is not None else {}),
         )
-        .filter(effective_linked_journal_q("journal_entry"))
+        .filter(journal_entry__status="POSTED")
         .order_by("return_date", "id")
     )
     for ret in returns:
@@ -997,35 +997,53 @@ def sales_by_product(company, date_from, date_to, branch=None) -> dict:
             sales_return__return_date__lte=date_to,
             **({"sales_return__branch": branch} if branch is not None else {}),
         )
-        .values("product__id")
+        .values("product__id", "product__name", "product__sku")
         .annotate(
             quantity=Sum("quantity"),
             revenue=Sum("line_total"),
             cogs=Sum("cogs_amount"),
         )
     )
-    returns_by_product = {r["product__id"]: r for r in returns}
-    rows = []
+    # اتحاد منتجات الفواتير ومنتجات المرتجعات في الفترة: منتج له مرتجع
+    # بلا بيع جديد في الفترة يظهر بكمية وإيراد وتكلفة سالبة صافية،
+    # ويدخل في الإجمالي وفي أعلى منتجات لوحة المعلومات.
+    by_product = {}
     for row in lines:
-        ret = returns_by_product.get(row["product__id"])
-        revenue = Decimal(row["revenue"] or "0")
-        cogs = Decimal(row["cogs"] or "0")
-        quantity = Decimal(row["quantity"] or "0")
-        if ret:
-            revenue -= Decimal(ret["revenue"] or "0")
-            cogs -= Decimal(ret["cogs"] or "0")
-            quantity -= Decimal(ret["quantity"] or "0")
-        rows.append(
+        by_product[row["product__id"]] = {
+            "product_id": row["product__id"],
+            "product_name": row["product__name"],
+            "sku": row["product__sku"],
+            "quantity": Decimal(row["quantity"] or "0"),
+            "revenue": Decimal(row["revenue"] or "0"),
+            "cogs": Decimal(row["cogs"] or "0"),
+        }
+    for row in returns:
+        entry = by_product.setdefault(
+            row["product__id"],
             {
                 "product_id": row["product__id"],
                 "product_name": row["product__name"],
                 "sku": row["product__sku"],
-                "quantity": str(quantity),
-                "revenue": _money(revenue),
-                "cogs": _money(cogs),
-                "gross_profit": _money(revenue - cogs),
-            }
+                "quantity": Decimal("0"),
+                "revenue": Decimal("0"),
+                "cogs": Decimal("0"),
+            },
         )
+        entry["quantity"] -= Decimal(row["quantity"] or "0")
+        entry["revenue"] -= Decimal(row["revenue"] or "0")
+        entry["cogs"] -= Decimal(row["cogs"] or "0")
+    rows = [
+        {
+            "product_id": entry["product_id"],
+            "product_name": entry["product_name"],
+            "sku": entry["sku"],
+            "quantity": str(entry["quantity"]),
+            "revenue": _money(entry["revenue"]),
+            "cogs": _money(entry["cogs"]),
+            "gross_profit": _money(entry["revenue"] - entry["cogs"]),
+        }
+        for entry in by_product.values()
+    ]
     rows.sort(key=lambda r: Decimal(r["revenue"]), reverse=True)
     total_revenue = sum((Decimal(r["revenue"]) for r in rows), Decimal("0"))
     return {
@@ -1057,24 +1075,45 @@ def sales_by_customer(company, date_from, date_to) -> dict:
             return_date__gte=date_from,
             return_date__lte=date_to,
         )
-        .values("customer__id")
+        .values("customer__id", "customer__name")
         .annotate(total=Sum("total"))
     )
-    returns_by_customer = {r["customer__id"]: Decimal(r["total"] or "0") for r in returns}
-    rows = []
+    # اتحاد عملاء الفواتير وعملاء المرتجعات في الفترة: عميل له مرتجع
+    # بلا فاتورة جديدة في الفترة يظهر بمبيعات صفر وصافي سالب، ويدخل
+    # مرتجعه في إجمالي التقرير.
+    by_customer = {}
     for row in invoices:
-        inv_total = Decimal(row["total"] or "0")
-        ret_total = returns_by_customer.get(row["customer__id"], Decimal("0"))
-        rows.append(
+        by_customer[row["customer__id"]] = {
+            "customer_id": row["customer__id"],
+            "customer_name": row["customer__name"],
+            "invoices_count": row["count"],
+            "sales_total": Decimal(row["total"] or "0"),
+            "returns_total": Decimal("0"),
+        }
+    for row in returns:
+        entry = by_customer.setdefault(
+            row["customer__id"],
             {
                 "customer_id": row["customer__id"],
                 "customer_name": row["customer__name"],
-                "invoices_count": row["count"],
-                "sales": _money(inv_total),
-                "returns": _money(ret_total),
-                "net_sales": _money(inv_total - ret_total),
-            }
+                "invoices_count": 0,
+                "sales_total": Decimal("0"),
+                "returns_total": Decimal("0"),
+            },
         )
+        entry["returns_total"] += Decimal(row["total"] or "0")
+    rows = [
+        {
+            "customer_id": entry["customer_id"],
+            "customer_name": entry["customer_name"],
+            "invoices_count": entry["invoices_count"],
+            "sales": _money(entry["sales_total"]),
+            "returns": _money(entry["returns_total"]),
+            "net_sales": _money(entry["sales_total"] - entry["returns_total"]),
+        }
+        for entry in by_customer.values()
+    ]
+    rows.sort(key=lambda r: Decimal(r["net_sales"]), reverse=True)
     total_net = sum((Decimal(r["net_sales"]) for r in rows), Decimal("0"))
     return {
         "company": company.id,
@@ -1117,12 +1156,23 @@ def sales_by_period(company, date_from, date_to, group="month", branch=None) -> 
 
 def stock_report(company, branch_id=None) -> dict:
     """تقرير المخزون: الكمية + قيمة التكلفة (بطريقة التكلفة المختارة لكل منتج)."""
-    stocks = Stock.objects.filter(company=company).select_related("product", "branch")
+    stocks = (
+        Stock.objects.filter(company=company)
+        .select_related("product", "branch", "warehouse")
+        .order_by("product__name", "branch__name", "warehouse__name", "warehouse_id")
+    )
     if branch_id:
         stocks = stocks.filter(branch_id=branch_id)
+    stocks = list(stocks)
+    # حد إعادة الطلب معرّف على المنتج لا على المخزن؛ لذلك يُقارن
+    # بإجمالي رصيد المنتج في الفرع عبر كل مخازنه، لا برصيد كل مخزن وحده.
+    branch_quantities = defaultdict(Decimal)
+    for stock in stocks:
+        branch_quantities[(stock.branch_id, stock.product_id)] += stock.quantity
     rows = []
     total_value = Decimal("0")
     for stock in stocks:
+        branch_quantity = branch_quantities[(stock.branch_id, stock.product_id)]
         value = stock_value(company, stock.branch, stock.product, warehouse=stock.warehouse)
         total_value += value
         unit_cost = (
@@ -1137,11 +1187,15 @@ def stock_report(company, branch_id=None) -> dict:
                 "sku": stock.product.sku,
                 "branch_id": stock.branch_id,
                 "branch_name": stock.branch.name,
+                "warehouse_id": stock.warehouse_id,
+                "warehouse_name": stock.warehouse.name if stock.warehouse_id else None,
+                "warehouse_code": stock.warehouse.code if stock.warehouse_id else None,
                 "quantity": str(stock.quantity),
+                "branch_quantity": str(branch_quantity),
                 "unit_cost": str(unit_cost),
                 "value": _money(value),
                 "reorder_level": str(stock.product.reorder_level),
-                "low_stock": bool(stock.product.reorder_level > 0 and stock.quantity <= stock.product.reorder_level),
+                "low_stock": bool(stock.product.reorder_level > 0 and branch_quantity <= stock.product.reorder_level),
             }
         )
     return {
@@ -1253,10 +1307,16 @@ def dashboard_summary(company, branch=None) -> dict:
             appointment_date__date=today,
             **({"doctor__branch": branch} if branch is not None else {}),
         ).exclude(status="CANCELLED")
+        # إيراد زيارات اليوم = الإيراد المحاسبي الفعلي (سطور الفاتورة
+        # المرحّلة على 4310) لا إجمالي الفاتورة: الضريبة التزام على
+        # 2100، والبنود المرنة على حساباتها المقابلة، فلا يدخل أيٌّ
+        # منهما المؤشر. الفاتورة التي عُكس قيدها مباشرة لا تُحتسب.
         visit_rev = sum(
             (
-                Decimal(v.total_amount)
-                for v in VisitInvoice.objects.filter(company=company, invoice_date=today, status="POSTED", **bfilter)
+                Decimal(v.total_amount) - Decimal(v.adjustments_total) - Decimal(v.tax_total)
+                for v in VisitInvoice.objects.filter(
+                    company=company, invoice_date=today, status="POSTED", **bfilter
+                ).filter(effective_linked_journal_q("journal_entry"))
             ),
             Decimal("0"),
         )
@@ -2168,6 +2228,33 @@ def _purchase_tax_split(model, company, date_from, date_to, date_field):
     }
 
 
+def _contracting_tax_totals(company, date_from, date_to):
+    """ضريبة مستخلصات المقاولات المعتمَدة/المدفوعة بقيد فعّال — مخرجات.
+
+    الأساس = المنفَّذ + صافي الإضافات/الخصومات، والضريبة هي
+    tax_total المخزَّنة (إيراد + بنود) كما رُحّلت على 2100.
+    المعكوسة مستبعدة، والمعتمَدة التي عُكس قيدها مباشرة مستبعدة
+    بفحص القيد الفعّال فتطابق الدفاتر.
+    """
+    from contracting.models import ProgressBilling
+
+    agg = (
+        ProgressBilling.objects.filter(
+            company=company,
+            status__in=[ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID],
+            billing_date__gte=date_from,
+            billing_date__lte=date_to,
+        )
+        .filter(journal_entry__status="POSTED")
+        .aggregate(count=Count("id"), amount=Sum("amount"), adj=Sum("adjustments_total"), tax=Sum("tax_total"))
+    )
+    return {
+        "count": agg["count"] or 0,
+        "subtotal": (agg["amount"] or Decimal("0")) + (agg["adj"] or Decimal("0")),
+        "tax": agg["tax"] or Decimal("0"),
+    }
+
+
 def _sales_tax_monthly(company, date_from, date_to):
     """ضريبة المخرجات/المدخلات شهريًا — المرتجع يُحسب في شهر تاريخه.
 
@@ -2199,6 +2286,23 @@ def _sales_tax_monthly(company, date_from, date_to):
 
     add(SalesInvoice, "invoice_date", 1, "output_tax")
     add(SalesReturn, "return_date", -1, "output_tax")
+    from contracting.models import ProgressBilling
+
+    for row in (
+        ProgressBilling.objects.filter(
+            company=company,
+            status__in=[ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID],
+            billing_date__gte=date_from,
+            billing_date__lte=date_to,
+        )
+        .filter(journal_entry__status="POSTED")
+        .values("billing_date")
+        .annotate(tax=Sum("tax_total"))
+        .order_by("billing_date")
+    ):
+        month = row["billing_date"].strftime("%Y-%m")
+        bucket = months.setdefault(month, {"output_tax": Decimal("0"), "input_tax": Decimal("0")})
+        bucket["output_tax"] += row["tax"] or Decimal("0")
     # المدخلات شهريًا من التقسيم لكل مستند (قابلة فقط).
     from purchasing.models import PurchaseInvoice as _PI
     from purchasing.models import PurchaseReturn as _PR
@@ -2247,7 +2351,7 @@ def sales_tax(company, date_from, date_to) -> dict:
     """ملخص ضريبة المبيعات والمشتريات — من الضريبة المخزنة على الفواتير
     المرحّلة فقط (مسودة/معكوسة تُستبعد؛ المعكوسة أُلغي أثرها بقيد عكسي).
 
-    ضريبة المخرجات = ضريبة فواتير المبيعات − ضريبة مرتجعات المبيعات.
+    ضريبة المخرجات = ضريبة فواتير المبيعات − مرتجعاتها + ضريبة مستخلصات المقاولات المعتمَدة.
     ضريبة المدخلات = ضريبة فواتير الشراء − ضريبة مرتجعات الموردين،
     والقابلة للاسترداد منها فقط — غير القابلة (مثل ضريبة جدول 5%)
     تكلفة مرسملة على المخزون (1200) لا على ضريبة المدخلات (2100)،
@@ -2259,7 +2363,8 @@ def sales_tax(company, date_from, date_to) -> dict:
     sales_ret = _posted_tax_totals(SalesReturn, company, date_from, date_to, "return_date")
     purch = _purchase_tax_split(PurchaseInvoice, company, date_from, date_to, "invoice_date")
     purch_ret = _purchase_tax_split(PurchaseReturn, company, date_from, date_to, "return_date")
-    output_tax = sales["tax"] - sales_ret["tax"]
+    contracting = _contracting_tax_totals(company, date_from, date_to)
+    output_tax = sales["tax"] - sales_ret["tax"] + contracting["tax"]
     input_tax = purch["recoverable"] - purch_ret["recoverable"]
     net = output_tax - input_tax
     return {
@@ -2277,6 +2382,9 @@ def sales_tax(company, date_from, date_to) -> dict:
             "sales_tax": _money(sales["tax"]),
             "sales_returns": sales_ret["count"],
             "sales_returns_tax": _money(sales_ret["tax"]),
+            "contracting_billings": contracting["count"],
+            "contracting_subtotal": _money(contracting["subtotal"]),
+            "contracting_tax": _money(contracting["tax"]),
             "net_output_tax": _money(output_tax),
         },
         "input": {

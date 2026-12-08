@@ -307,6 +307,7 @@ class SubcontractorCertificate(models.Model):
     number = models.CharField("رقم الشهادة", max_length=64)
     certificate_date = models.DateField("تاريخ الشهادة")
     amount = models.DecimalField("قيمة الأعمال المعتمَدة", **MONEY)
+    retention_amount = models.DecimalField("محجوز الضمان المحتجَز", **MONEY, default=Decimal("0"))
     notes = models.TextField("ملاحظات", blank=True)
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
     journal_entry = models.ForeignKey(
@@ -466,10 +467,16 @@ class ProgressBilling(models.Model):
     amount = models.DecimalField("الإجمالي المنفَّذ", max_digits=15, decimal_places=2, default=Decimal("0"))
     retention_amount = models.DecimalField("المحجوز", max_digits=15, decimal_places=2, default=Decimal("0"))
     net_amount = models.DecimalField("الصافي القابل للتحصيل", max_digits=15, decimal_places=2, default=Decimal("0"))
+    tax_rate = models.DecimalField(
+        "نسبة ضريبة القيمة المضافة %",
+        max_digits=7,
+        decimal_places=4,
+        default=Decimal("0"),
+    )
     adjustments_total = models.DecimalField(
         "صافي الإضافات والخصومات", max_digits=15, decimal_places=2, default=Decimal("0")
     )
-    tax_total = models.DecimalField("ضريبة البنود", max_digits=15, decimal_places=2, default=Decimal("0"))
+    tax_total = models.DecimalField("إجمالي الضريبة", max_digits=15, decimal_places=2, default=Decimal("0"))
     journal_entry = models.OneToOneField(
         "accounting.JournalEntry",
         on_delete=models.SET_NULL,

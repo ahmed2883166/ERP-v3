@@ -8,6 +8,15 @@ from .models import BackupRun, BackupSchedule
 class BackupScheduleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     frequency_display = serializers.CharField(source="get_frequency_display", read_only=True)
     weekday_display = serializers.CharField(source="get_weekday_display", read_only=True)
+    next_due_at = serializers.SerializerMethodField()
+    overdue = serializers.SerializerMethodField()
+
+    def get_next_due_at(self, obj):
+        due = obj.next_due_at()
+        return due.isoformat() if due else None
+
+    def get_overdue(self, obj):
+        return obj.is_overdue()
 
     class Meta:
         model = BackupSchedule
@@ -22,9 +31,25 @@ class BackupScheduleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             "keep_n",
             "is_active",
             "last_run_at",
+            "last_success_at",
+            "last_status",
+            "last_error",
+            "consecutive_failures",
+            "next_retry_at",
+            "next_due_at",
+            "overdue",
             "created_at",
         ]
-        read_only_fields = ["id", "last_run_at", "created_at"]
+        read_only_fields = [
+            "id",
+            "last_run_at",
+            "last_success_at",
+            "last_status",
+            "last_error",
+            "consecutive_failures",
+            "next_retry_at",
+            "created_at",
+        ]
 
     def validate(self, attrs):
         frequency = attrs.get("frequency", getattr(self.instance, "frequency", None))
@@ -50,6 +75,7 @@ class BackupRunSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
             "status",
             "status_display",
             "error",
+            "attempts",
             "secondary_status",
             "secondary_error",
             "started_at",

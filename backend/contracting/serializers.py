@@ -258,11 +258,12 @@ class SubcontractorCertificateSerializer(CompanyScopedRelatedFieldsMixin, serial
             "number",
             "certificate_date",
             "amount",
+            "retention_amount",
             "notes",
             "status",
             "journal_entry",
         ]
-        read_only_fields = ["company", "number", "status", "journal_entry"]
+        read_only_fields = ["company", "number", "status", "journal_entry", "retention_amount"]
 
 
 class BillingLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -319,6 +320,7 @@ class ProgressBillingSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "number",
             "billing_date",
             "retention_rate",
+            "tax_rate",
             "amount",
             "retention_amount",
             "net_amount",
@@ -398,6 +400,7 @@ class ProgressBillingSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
                 "contract": "العقد",
                 "billing_date": "تاريخ المستخلص",
                 "retention_rate": "نسبة محجوز الضمان",
+                "tax_rate": "نسبة الضريبة",
             }
             for field, label in locked.items():
                 if field in attrs:

@@ -36,7 +36,6 @@ export default function PosPage() {
   const [invoiceDiscount, setInvoiceDiscount] = useState(0);
   const [paymentMethod, setPaymentMethod] = useState("CASH");
   const [customer, setCustomer] = useState("");
-  const [cashAccount, setCashAccount] = useState("");
   const [bankAccount, setBankAccount] = useState("");
   const [cashAmount, setCashAmount] = useState("");
   const [bankAmount, setBankAmount] = useState("");
@@ -230,7 +229,7 @@ export default function PosPage() {
     let payments: { treasury_account: number; method: string; amount: number }[] = [];
     let treasuryAccount: number | null = null;
     if (paymentMethod === "CASH") {
-      const acc = Number(cashAccount || sessionTreasury);
+      const acc = Number(sessionTreasury);
       if (!acc) return setError("اختر حساب الخزينة للنقدية.");
       treasuryAccount = acc;
       payments = [{ treasury_account: acc, method: "CASH", amount: total }];
@@ -242,13 +241,12 @@ export default function PosPage() {
     } else if (paymentMethod === "MIXED") {
       const cash = Number(cashAmount);
       const bank = Number(bankAmount);
-      if (!cashAccount) return setError("اختر حساب الخزينة للنقدية.");
       if (!bankAccount) return setError("اختر حساب البنك.");
       if (!(cash > 0) || !(bank > 0)) return setError("أدخل مبلغي النقدية والبنك.");
       if (Math.abs(cash + bank - total) > 0.01)
         return setError(`مجموع النقدية والبنك (${fmtMoney(cash + bank)}) لا يساوي الإجمالي (${fmtMoney(total)}).`);
       payments = [
-        { treasury_account: Number(cashAccount), method: "CASH", amount: cash },
+        { treasury_account: Number(sessionTreasury), method: "CASH", amount: cash },
         { treasury_account: Number(bankAccount), method: "BANK", amount: bank },
       ];
     }
@@ -560,8 +558,8 @@ export default function PosPage() {
                 </label>
                 {(paymentMethod === "CASH" || paymentMethod === "MIXED") && (
                   <label className="field">
-                    <span>حساب النقدية {paymentMethod === "CASH" ? "(افتراضي: خزينة الجلسة)" : "*"}</span>
-                    {treasuryOptions(cashAccount, setCashAccount, paymentMethod === "CASH" ? "— خزينة الجلسة —" : "— اختر الحساب —")}
+                    <span>حساب النقدية (خزينة الجلسة)</span>
+                    <input value={openSession?.treasury_account_name ?? "— افتح جلسة أولًا —"} disabled />
                   </label>
                 )}
                 {(paymentMethod === "BANK" || paymentMethod === "MIXED") && (

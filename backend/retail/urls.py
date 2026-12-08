@@ -7,6 +7,7 @@ from .views import (
     CustomerReceiptViewSet,
     DeliveryNoteViewSet,
     InventoryValuationAssessmentViewSet,
+    OpeningStockViewSet,
     PosSaleView,
     PosSessionViewSet,
     ProductBatchViewSet,
@@ -31,6 +32,7 @@ router = DefaultRouter()
 router.register("categories", CategoryViewSet)
 router.register("products", ProductViewSet)
 router.register("stock", StockViewSet)
+router.register("opening-stock", OpeningStockViewSet)
 router.register("cost-layers", StockCostLayerViewSet)
 router.register("stock-movements", StockMovementViewSet)
 router.register("invoices", SalesInvoiceViewSet)

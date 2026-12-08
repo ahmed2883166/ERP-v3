@@ -2,21 +2,58 @@
 
 الاستخدام (يُشغَّل من cron في لينكس أو Task Scheduler في ويندوز):
     python manage.py run_scheduled_backups
+    python manage.py run_scheduled_backups --check   # فحص الإعداد فقط
     # cron — كل ساعة مثلًا:
     # 0 * * * * cd /path/to/erp-v3/backend && /path/to/.venv/bin/python manage.py run_scheduled_backups >> /var/log/erp-v3-backup.log 2>&1
+
+الفشل يُعاد تلقائيًا داخل التشغيل، ثم بعد ساعة عبر next_retry_at،
+والأمر يخرج بكود غير صفري عند أي فشل حتى يظهر في Task Scheduler/cron.
+--check يخرج بكود غير صفري إن لم يوجد جدول مفعّل أو كان جدول متأخرًا
+(المجدول الخارجي لا يعمل) أو فاشلًا — لفحص الإعداد بعد التثبيت.
 """
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from backup.models import BackupRun, BackupSchedule
-from backup.services import run_scheduled_backup
+from backup.services import run_scheduled_backup, scheduler_status
 
 
 class Command(BaseCommand):
     help = "تشغيل جداول النسخ الاحتياطي المستحقة (daily/weekly) وتسجيلها في BackupRun."
 
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--check",
+            action="store_true",
+            help="فحص إعداد المجدول فقط (آخر/التالي/فشل/تأخر) دون تشغيل نسخ.",
+        )
+
+    def _check(self):
+        companies = {}
+        problems = []
+        for schedule in BackupSchedule.objects.filter(is_active=True).select_related("company"):
+            companies.setdefault(schedule.company_id, schedule.company)
+        if not companies:
+            raise CommandError("لا يوجد أي جدول نسخ مفعّل — أنشئ جدولًا من صفحة النسخ الاحتياطي أولًا.")
+        for company in companies.values():
+            st = scheduler_status(company)
+            self.stdout.write(
+                f"{company}: آخر تشغيل {st['last_run_at'] or '—'} ({st['last_status'] or '—'})، "
+                f"آخر نجاح {st['last_success_at'] or '—'}، التالي {st['next_due_at'] or '—'}"
+            )
+            if st["overdue"]:
+                problems.append(f"{company}: جدول متأخر — المجدول الخارجي (Task Scheduler/cron) لا يعمل غالبًا.")
+            if st["failed_schedules"]:
+                problems.append(f"{company}: آخر نسخة فاشلة — {st['last_error']}")
+        if problems:
+            raise CommandError("فحص المجدول فشل:\n" + "\n".join(problems))
+        self.stdout.write(self.style.SUCCESS("إعداد المجدول سليم."))
+
     def handle(self, *args, **options):
+        if options["check"]:
+            self._check()
+            return
         now = timezone.now()
         schedules = BackupSchedule.objects.filter(is_active=True).select_related("company")
         due = [s for s in schedules if s.is_due(now)]
@@ -33,5 +70,11 @@ class Command(BaseCommand):
                 )
             else:
                 failed += 1
-                self.stdout.write(self.style.ERROR(f"FAILED: {schedule.company} — {run.error}"))
+                self.stdout.write(
+                    self.style.ERROR(
+                        f"FAILED: {schedule.company} — {run.error} (محاولات {run.attempts}، إعادة بعد ساعة)"
+                    )
+                )
         self.stdout.write(f"انتهى: {ok} ناجحة، {failed} فاشلة من {len(due)} جدولًا.")
+        if failed:
+            raise CommandError(f"فشلت {failed} نسخة مجدولة — راجع صفحة النسخ الاحتياطي والتنبيهات.")

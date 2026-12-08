@@ -12,7 +12,7 @@
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Q, Sum
 
 from audit.services import log_action
 
@@ -145,7 +145,7 @@ def pre_close_check(company, fiscal_year):
     from retail.models import SalesInvoice, SalesReturn
     from purchasing.models import PurchaseInvoice, PurchaseReturn
     from hr.models import PayrollCycle
-    from medical.models import VisitInvoice
+    from medical.models import LabOrder, Visit, VisitInvoice
     from contracting.models import ProgressBilling
     from accruals.services import due_prepayment_amortization
     from assets.services import due_depreciation
@@ -281,17 +281,71 @@ def pre_close_check(company, fiscal_year):
         },
     )
 
+    # زيارات منفذة غير مفوترة: زيارة مفتوحة داخل السنة بلا فاتورة
+    # فعّالة (أو فاتورتها معكوسة) — إيرادها وخدماتها المنفذة
+    # (فحوصات صدرت نتيجتها وأدوية صُرفت) لم تُسجَّل بعد، وإقفال
+    # السنة قبل فوترتها يُسقط إيرادها من السنة.
+    uninvoiced = list(
+        Visit.objects.filter(
+            company=company,
+            status=Visit.Status.OPEN,
+            visit_date__gte=start,
+            visit_date__lte=end,
+        )
+        .exclude(invoice__status__in=[VisitInvoice.Status.DRAFT, VisitInvoice.Status.POSTED])
+        .select_related("branch", "patient")
+        .prefetch_related("lab_orders", "prescription__lines__product")
+        .order_by("visit_date", "id")
+    )
+
+    def _uninvoiced_label(v):
+        services = []
+        total = ZERO
+        for order in v.lab_orders.all():
+            if order.status == LabOrder.Status.RESULT_READY:
+                services.append(f"{order.test_name}: {order.price}")
+                total += Decimal(order.price)
+        rx = getattr(v, "prescription", None)
+        if rx is not None:
+            for line in rx.lines.all():
+                if line.dispensed:
+                    unit = line.unit_sale_price
+                    if unit is None and line.product_id:
+                        unit = line.product.sale_price
+                    amount = (Decimal(line.quantity) * Decimal(unit or 0)).quantize(CENT)
+                    services.append(f"{line.medicine_name}: {amount}")
+                    total += amount
+        detail = f"الفرع: {v.branch.name if v.branch else ''} — {v.patient.name}"
+        detail += f" — خدمات منفذة: {('، '.join(services)) if services else 'كشف'} — الإجمالي: {total}"
+        return {
+            "label": v.number or str(v.pk),
+            "date": str(v.visit_date),
+            "detail": detail,
+        }
+
+    _block(
+        "uninvoiced_visits",
+        "زيارات طبية منفذة غير مفوترة",
+        "/medical/visits",
+        uninvoiced,
+        _uninvoiced_label,
+    )
+
+    # المعتمَد قيده مرحّل أصلًا (APPROVED = إيراد معترف به وذمة
+    # قائمة) — عدم تحصيله بالكامل أو بقاء محجوزه لا يمنع الإقفال،
+    # فالأرصدة ترحّل. المانع: مسودة/مقدَّم، أو معتمَد بلا قيد مرحّل
+    # فعّال (بيانات قديمة/قيد عُكس مباشرة).
     billings = list(
         ProgressBilling.objects.filter(
             company=company,
-            status__in=[
-                ProgressBilling.Status.DRAFT,
-                ProgressBilling.Status.SUBMITTED,
-                ProgressBilling.Status.APPROVED,
-            ],
             billing_date__gte=start,
             billing_date__lte=end,
-        ).order_by("billing_date", "id")
+        )
+        .filter(
+            Q(status__in=[ProgressBilling.Status.DRAFT, ProgressBilling.Status.SUBMITTED])
+            | Q(status=ProgressBilling.Status.APPROVED) & ~Q(journal_entry__status=JournalEntry.Status.POSTED)
+        )
+        .order_by("billing_date", "id")
     )
     _block(
         "progress_billings",

@@ -281,6 +281,58 @@ class CommercialFlowTests(TestCase):
         self.assertEqual(Decimal(resp.data["expected_cash"]), Decimal("620.00"))
         self.assertEqual(Decimal(resp.data["cash_difference"]), Decimal("0.00"))
 
+    def test_pos_cash_only_into_shift_treasury(self):
+        # درج واحد: افتتاح 500، بيع نقدي 1,000 على خزينة الوردية،
+        # ومحاولة 700 على خزينة نقدية أخرى تُرفض بلا فاتورة.
+        Stock.objects.filter(branch=self.branch, product=self.product).update(quantity=Decimal("30"))
+        other_cash = TreasuryAccount.objects.create(
+            company=self.company,
+            name="صندوق آخر",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.company, "1000"),
+            current_balance=Decimal("0"),
+        )
+        resp = self.client.post(
+            "/api/retail/pos-sessions/",
+            {"branch": self.branch.pk, "treasury_account": self.cash.pk, "opening_balance": "500"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        session_id = resp.data["id"]
+        resp = self.client.post(
+            "/api/retail/pos-sale/",
+            {
+                "branch": self.branch.pk,
+                "payment_method": "CASH",
+                "treasury_account": self.cash.pk,
+                "items": [{"product": self.product.pk, "quantity": "10", "unit_price": "100", "tax_rate": "0"}],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        invoices_before = SalesInvoice.objects.count()
+        resp = self.client.post(
+            "/api/retail/pos-sale/",
+            {
+                "branch": self.branch.pk,
+                "payment_method": "CASH",
+                "treasury_account": other_cash.pk,
+                "items": [{"product": self.product.pk, "quantity": "7", "unit_price": "100", "tax_rate": "0"}],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(SalesInvoice.objects.count(), invoices_before)
+        other_cash.refresh_from_db()
+        self.assertEqual(other_cash.current_balance, Decimal("0"))
+        # المتوقع من خزينة الوردية فقط: 500 + 1,000 = 1,500 (لا 2,200)
+        resp = self.client.post(
+            f"/api/retail/pos-sessions/{session_id}/close/", {"counted_cash": "2200"}, format="json"
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(Decimal(resp.data["expected_cash"]), Decimal("1500.00"))
+        self.assertEqual(Decimal(resp.data["cash_difference"]), Decimal("700.00"))
+
     def test_pos_barcode_lookup(self):
         self.product.barcode = "6221000123456"
         self.product.save(update_fields=["barcode"])

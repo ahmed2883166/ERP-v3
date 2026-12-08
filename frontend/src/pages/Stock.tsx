@@ -1,16 +1,19 @@
 import { useState } from "react";
-import { apiGet, companyIdOf, type Branch, type Product, type StockRow } from "../api";
+import { apiGet, apiPost, companyIdOf, type Branch, type Product, type StockRow } from "../api";
 import { useAuth } from "../auth";
 import { Card, ErrorBox, Loading, PageHeader, StockStatusBadge, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { InventoryNrvPanel } from "./InventoryNrv";
 
 // صف المخزون مع المخزن (الحقول تأتي من retail/serializers — بلا تعديل على api.ts المركزي).
+type OpeningStockRow = { id: number; product_name: string; branch: number; branch_name?: string; warehouse_name?: string | null; quantity: string; unit_cost: string; value: string; opening_date: string; status: string; reversal_reason?: string };
 type StockRowWithWarehouse = StockRow & {
   warehouse?: number | null;
   warehouse_name?: string | null;
   warehouse_is_transit?: boolean;
   in_transit?: boolean;
+  branch_quantity?: number | string;
+  low_stock?: boolean;
 };
 
 export default function StockPage() {
@@ -50,6 +53,27 @@ export default function StockPage() {
     () => apiGet<Product[]>(`/retail/products/?company=${companyId}`),
     [companyId],
   );
+  const openings = useLoad<OpeningStockRow[]>(() => apiGet<OpeningStockRow[]>(`/retail/opening-stock/?company=${companyId}`), [companyId]);
+  const [opForm, setOpForm] = useState({ branch: "", warehouse: "", product: "", quantity: "", unit_cost: "", opening_date: new Date().toISOString().slice(0, 10), notes: "" });
+  const [opError, setOpError] = useState<string | null>(null);
+  const submitOpening = async () => {
+    setOpError(null);
+    try {
+      await apiPost("/retail/opening-stock/", { branch: Number(opForm.branch), warehouse: opForm.warehouse ? Number(opForm.warehouse) : null, product: Number(opForm.product), quantity: opForm.quantity, unit_cost: opForm.unit_cost, opening_date: opForm.opening_date, notes: opForm.notes });
+      openings.setData(await apiGet<OpeningStockRow[]>(`/retail/opening-stock/?company=${companyId}`));
+      stock.setData(await apiGet<StockRowWithWarehouse[]>(`/retail/stock/?company=${companyId}`));
+    } catch (e) { setOpError(e instanceof Error ? e.message : "تعذر إنشاء الرصيد الافتتاحي"); }
+  };
+  const reverseOpening = async (id: number) => {
+    const reason = window.prompt("سبب عكس الرصيد الافتتاحي؟");
+    if (!reason) return;
+    setOpError(null);
+    try {
+      await apiPost(`/retail/opening-stock/${id}/reverse/`, { reason });
+      openings.setData(await apiGet<OpeningStockRow[]>(`/retail/opening-stock/?company=${companyId}`));
+      stock.setData(await apiGet<StockRowWithWarehouse[]>(`/retail/stock/?company=${companyId}`));
+    } catch (e) { setOpError(e instanceof Error ? e.message : "تعذر العكس"); }
+  };
   const reorderOf = (productId?: number): number | null => {
     if (productId == null) return null;
     const p = (products.data ?? []).find((x) => x.id === productId);
@@ -129,7 +153,8 @@ export default function StockPage() {
                   <th>المنتج</th>
                   <th>الفرع</th>
                   <th>المخزن</th>
-                  <th>الكمية</th>
+                  <th>كمية المخزن</th>
+                  <th>إجمالي الفرع</th>
                   <th>حد إعادة الطلب</th>
                   <th>الحالة</th>
                 </tr>
@@ -146,9 +171,13 @@ export default function StockPage() {
                         {r.in_transit ? " (في الطريق)" : ""}
                       </td>
                       <td>{r.quantity}</td>
+                      <td>{r.branch_quantity ?? r.quantity}</td>
                       <td>{rl != null ? rl : "—"}</td>
                       <td>
-                        <StockStatusBadge quantity={Number(r.quantity)} reorderLevel={rl} />
+                        <StockStatusBadge
+                          quantity={Number(r.branch_quantity ?? r.quantity)}
+                          reorderLevel={rl}
+                        />
                       </td>
                     </tr>
                   );
@@ -157,6 +186,26 @@ export default function StockPage() {
             </table>
           </div>
         )}
+      </Card>
+
+      <Card title="رصيد مخزون افتتاحي">
+        <p className="muted">يُنشأ الرصيد والحركة وطبقة التكلفة والقيد مقابل حساب الأرصدة الافتتاحية 3100 في معاملة واحدة. لا تعديل أو حذف مباشر — الإلغاء بالعكس الموثق.</p>
+        {opError ? <ErrorBox message={opError} /> : null}
+        <div className="form-grid">
+          <label className="field"><span>الفرع</span><select value={opForm.branch} onChange={(e) => setOpForm({ ...opForm, branch: e.target.value, warehouse: "" })}><option value="">— اختر —</option>{(branches.data ?? []).map((b) => <option key={b.id} value={String(b.id)}>{b.name}</option>)}</select></label>
+          <label className="field"><span>المخزن (اختياري)</span><select value={opForm.warehouse} onChange={(e) => setOpForm({ ...opForm, warehouse: e.target.value })}><option value="">— الافتراضي —</option>{(warehouses.data ?? []).filter((w) => !opForm.branch || String(w.branch) === opForm.branch).map((w) => <option key={w.id} value={String(w.id)}>{w.code} — {w.name}</option>)}</select></label>
+          <label className="field"><span>المنتج</span><select value={opForm.product} onChange={(e) => setOpForm({ ...opForm, product: e.target.value })}><option value="">— اختر —</option>{(products.data ?? []).map((p) => <option key={p.id} value={String(p.id)}>{p.name}</option>)}</select></label>
+          <label className="field"><span>الكمية</span><input type="number" min="0" step="any" value={opForm.quantity} onChange={(e) => setOpForm({ ...opForm, quantity: e.target.value })} /></label>
+          <label className="field"><span>تكلفة الوحدة</span><input type="number" min="0" step="any" value={opForm.unit_cost} onChange={(e) => setOpForm({ ...opForm, unit_cost: e.target.value })} /></label>
+          <label className="field"><span>التاريخ</span><input type="date" value={opForm.opening_date} onChange={(e) => setOpForm({ ...opForm, opening_date: e.target.value })} /></label>
+          <label className="field"><span>ملاحظات</span><input value={opForm.notes} onChange={(e) => setOpForm({ ...opForm, notes: e.target.value })} /></label>
+        </div>
+        <button className="btn" onClick={submitOpening}>إنشاء الرصيد الافتتاحي</button>
+        {(openings.data ?? []).length ? (
+          <div className="table-wrap"><table className="table"><thead><tr><th>المنتج</th><th>الفرع/المخزن</th><th>الكمية × التكلفة</th><th>القيمة</th><th>الحالة</th><th></th></tr></thead><tbody>
+            {(openings.data ?? []).map((o) => <tr key={o.id}><td>{o.product_name}</td><td>{o.branch_name ?? ""}{o.warehouse_name ? ` / ${o.warehouse_name}` : ""}</td><td>{o.quantity} × {o.unit_cost}</td><td>{o.value}</td><td>{o.status === "REVERSED" ? `معكوس: ${o.reversal_reason ?? ""}` : "مرحّل"}</td><td>{o.status !== "REVERSED" ? <button className="btn" onClick={() => reverseOpening(o.id)}>عكس</button> : null}</td></tr>)}
+          </tbody></table></div>
+        ) : null}
       </Card>
       <InventoryNrvPanel />
     </div>

@@ -20,7 +20,7 @@ export default function InvoicesPage() {
   const canPost = hasPerm("medical:post");
   const canReverse = hasPerm("medical:reverse");
   const canDelete = hasPerm("medical:delete");
-  const { companyId, treasury, branches, patients } = useMedicalLookups();
+  const { companyId, treasury, patients } = useMedicalLookups();
 
   const [formError, setFormError] = useState<string | null>(null);
   const [selected, setSelected] = useState<VisitInvoice | null>(null);
@@ -57,11 +57,17 @@ export default function InvoicesPage() {
     }
   };
 
+  // خزائن فرع الفاتورة فقط (والعامة بلا فرع) — الخادم يرفض خزينة
+  // فرع آخر، فلا تُعرض أصلًا في قائمة التحصيل.
+  const collectTreasury = (treasury.data ?? []).filter(
+    (t) => t.is_active && (t.branch == null || t.branch === selected?.branch),
+  );
+
   const submitCollect = async (e: FormEvent) => {
     e.preventDefault();
     if (!selected || !companyId) return;
-    const branchId = (branches.data ?? []).find((b) => b.is_main)?.id
-      ?? branches.data?.[0]?.id;
+    // فرع التحصيل هو فرع الفاتورة نفسه، لا الفرع الرئيسي.
+    const branchId = selected.branch;
     if (!branchId || !collectAccount || !collectAmount) {
       setFormError("اختر حساب الخزينة وأدخل المبلغ.");
       return;
@@ -148,7 +154,7 @@ export default function InvoicesPage() {
                 <span>حساب الخزينة *</span>
                 <select value={collectAccount} onChange={(e) => setCollectAccount(e.target.value)} required>
                   <option value="">— اختر الحساب —</option>
-                  {(treasury.data ?? []).filter((t) => t.is_active).map((t) => (
+                  {collectTreasury.map((t) => (
                     <option key={t.id} value={String(t.id)}>{t.name} — {fmtMoney(t.current_balance)}</option>
                   ))}
                 </select>
@@ -208,7 +214,7 @@ export default function InvoicesPage() {
                     <td>{fmtMoney(inv.insurance_share)}</td>
                     <td><StatusPill status={inv.status} labels={INVOICE_STATUS_AR} /></td>
                     <td>
-                      <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => setSelected(inv)}>
+                      <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => { setSelected(inv); setCollectAccount(""); }}>
                         التفاصيل
                       </button>
                     </td>

@@ -52,6 +52,7 @@ export default function BillingsPage() {
   const [contract, setContract] = useState("");
   const [billingDate, setBillingDate] = useState(today());
   const [retentionRate, setRetentionRate] = useState("5");
+  const [taxRate, setTaxRate] = useState("0");
   const [lines, setLines] = useState<BillingLineDraft[]>([EMPTY_LINE]);
   const [adjItems, setAdjItems] = useState<ContractingAdjustmentItem[]>([]);
   const [adjSelected, setAdjSelected] = useState<Record<number, string>>({});
@@ -165,6 +166,7 @@ export default function BillingsPage() {
         contract: contract ? Number(contract) : null,
         billing_date: billingDate,
         retention_rate: Number(retentionRate || 0),
+        tax_rate: Number(taxRate || 0),
         lines: payloadLines,
         adjustments: Object.entries(adjSelected).map(([item, amount]) => ({
           item: Number(item),
@@ -175,6 +177,7 @@ export default function BillingsPage() {
       setContract("");
       setBillingDate(today());
       setRetentionRate("5");
+      setTaxRate("0");
       setLines([EMPTY_LINE]);
       await refresh();
     } catch (err) {
@@ -326,6 +329,10 @@ export default function BillingsPage() {
             <label className="field">
               <span>نسبة محجوز الضمان %</span>
               <input type="number" step="0.01" min="0" max="100" value={retentionRate} onChange={(e) => setRetentionRate(e.target.value)} />
+            </label>
+            <label className="field">
+              <span>نسبة ضريبة القيمة المضافة %</span>
+              <input type="number" step="0.01" min="0" max="100" value={taxRate} onChange={(e) => setTaxRate(e.target.value)} />
             </label>
             <div className="form-actions">
               <button className="btn btn-primary" type="submit" disabled={saving || !project}>
@@ -513,7 +520,7 @@ export default function BillingsPage() {
                 <tr><th>الإجمالي المنفَّذ</th><td>{fmtMoney(selected.amount)}</td><th>المحجوز</th><td>{fmtMoney(selected.retention_amount)}</td></tr>
                 <tr><th>الصافي القابل للتحصيل</th><td>{fmtMoney(selected.net_amount)}</td><th>المحصَّل</th><td>{fmtMoney(selected.collected)}</td></tr>
                 <tr><th>المستحق المتبقي</th><td>{fmtMoney(selected.outstanding)}</td><th>المحجوز المتبقي</th><td>{fmtMoney(selected.retention_remaining)}</td></tr>
-                <tr><th>نسبة المحجوز</th><td>{Number(selected.retention_rate ?? 0)}%</td><th>الحالة</th><td><StatusPill status={selected.status} labels={BILLING_STATUS_AR} /></td></tr>
+                <tr><th>الضريبة</th><td>{fmtMoney(selected.tax_total)} ({Number(selected.tax_rate ?? 0)}%)</td><th>نسبة المحجوز</th><td>{Number(selected.retention_rate ?? 0)}%</td><th>الحالة</th><td><StatusPill status={selected.status} labels={BILLING_STATUS_AR} /></td></tr>
               </tbody>
             </table>
           </div>

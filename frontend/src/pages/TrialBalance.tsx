@@ -9,6 +9,19 @@ function isoDate(d: Date): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+function moneyValue(value: number | string | null | undefined): number {
+  const parsed = typeof value === "string" ? Number.parseFloat(value) : value;
+  return parsed == null || Number.isNaN(parsed) ? 0 : parsed;
+}
+
+function debitPart(signedBalance: number): number {
+  return signedBalance > 0 ? signedBalance : 0;
+}
+
+function creditPart(signedBalance: number): number {
+  return signedBalance < 0 ? -signedBalance : 0;
+}
+
 export default function TrialBalancePage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
@@ -50,9 +63,52 @@ export default function TrialBalancePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [companyId]);
 
+  const rows = (data?.rows ?? []).map((row) => {
+    const movementDebit = moneyValue(row.movement_debit ?? row.debit);
+    const movementCredit = moneyValue(row.movement_credit ?? row.credit);
+    const closingBalance = moneyValue(row.closing_balance ?? row.balance);
+    const openingBalance = moneyValue(
+      row.opening_balance ?? closingBalance - movementDebit + movementCredit,
+    );
+    return {
+      ...row,
+      openingDebit: moneyValue(row.opening_debit ?? debitPart(openingBalance)),
+      openingCredit: moneyValue(row.opening_credit ?? creditPart(openingBalance)),
+      movementDebit,
+      movementCredit,
+      closingDebit: moneyValue(row.closing_debit ?? debitPart(closingBalance)),
+      closingCredit: moneyValue(row.closing_credit ?? creditPart(closingBalance)),
+    };
+  });
+  const sumRows = (pick: (row: (typeof rows)[number]) => number) =>
+    rows.reduce((total, row) => total + pick(row), 0);
+  const totals = {
+    openingDebit: moneyValue(
+      data?.totals.opening?.debit ?? data?.totals.opening_debit ?? sumRows((row) => row.openingDebit),
+    ),
+    openingCredit: moneyValue(
+      data?.totals.opening?.credit ?? data?.totals.opening_credit ?? sumRows((row) => row.openingCredit),
+    ),
+    movementDebit: moneyValue(
+      data?.totals.movement?.debit ?? data?.totals.movement_debit ?? data?.totals.debit,
+    ),
+    movementCredit: moneyValue(
+      data?.totals.movement?.credit ?? data?.totals.movement_credit ?? data?.totals.credit,
+    ),
+    closingDebit: moneyValue(
+      data?.totals.closing?.debit ?? data?.totals.closing_debit ?? sumRows((row) => row.closingDebit),
+    ),
+    closingCredit: moneyValue(
+      data?.totals.closing?.credit ?? data?.totals.closing_credit ?? sumRows((row) => row.closingCredit),
+    ),
+  };
+
   return (
     <div>
-      <PageHeader title="ميزان المراجعة" subtitle="أرصدة الحسابات في فترة محددة" />
+      <PageHeader
+        title="ميزان المراجعة"
+        subtitle="رصيد أول المدة وحركة الفترة ورصيد آخر المدة لكل حساب"
+      />
       <Card title="الفترة">
         <form className="form-grid" onSubmit={(e) => void load(e)}>
           <label className="field">
@@ -80,23 +136,34 @@ export default function TrialBalancePage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>الحساب</th>
-                  <th>الكود</th>
-                  <th>النوع</th>
-                  <th>مدين</th>
-                  <th>دائن</th>
-                  <th>الرصيد</th>
+                  <th rowSpan={2}>الحساب</th>
+                  <th rowSpan={2}>الكود</th>
+                  <th rowSpan={2}>النوع</th>
+                  <th colSpan={2}>رصيد أول المدة</th>
+                  <th colSpan={2}>حركة الفترة</th>
+                  <th colSpan={2}>رصيد آخر المدة</th>
+                </tr>
+                <tr>
+                  <th aria-label="رصيد أول المدة — مدين">مدين</th>
+                  <th aria-label="رصيد أول المدة — دائن">دائن</th>
+                  <th aria-label="حركة الفترة — مدين">مدين</th>
+                  <th aria-label="حركة الفترة — دائن">دائن</th>
+                  <th aria-label="رصيد آخر المدة — مدين">مدين</th>
+                  <th aria-label="رصيد آخر المدة — دائن">دائن</th>
                 </tr>
               </thead>
               <tbody>
-                {data.rows.map((r, i) => (
+                {rows.map((r, i) => (
                   <tr key={`${r.code ?? r.account}-${i}`}>
                     <td>{r.account}</td>
                     <td>{r.code ?? "—"}</td>
                     <td>{r.kind ?? "—"}</td>
-                    <td>{fmtMoney(r.debit)}</td>
-                    <td>{fmtMoney(r.credit)}</td>
-                    <td>{fmtMoney(r.balance)}</td>
+                    <td>{fmtMoney(r.openingDebit)}</td>
+                    <td>{fmtMoney(r.openingCredit)}</td>
+                    <td>{fmtMoney(r.movementDebit)}</td>
+                    <td>{fmtMoney(r.movementCredit)}</td>
+                    <td>{fmtMoney(r.closingDebit)}</td>
+                    <td>{fmtMoney(r.closingCredit)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -106,13 +173,22 @@ export default function TrialBalancePage() {
                     <strong>الإجمالي</strong>
                   </td>
                   <td>
-                    <strong>{fmtMoney(data.totals.debit)}</strong>
+                    <strong>{fmtMoney(totals.openingDebit)}</strong>
                   </td>
                   <td>
-                    <strong>{fmtMoney(data.totals.credit)}</strong>
+                    <strong>{fmtMoney(totals.openingCredit)}</strong>
                   </td>
                   <td>
-                    <strong>{fmtMoney(data.totals.debit - data.totals.credit)}</strong>
+                    <strong>{fmtMoney(totals.movementDebit)}</strong>
+                  </td>
+                  <td>
+                    <strong>{fmtMoney(totals.movementCredit)}</strong>
+                  </td>
+                  <td>
+                    <strong>{fmtMoney(totals.closingDebit)}</strong>
+                  </td>
+                  <td>
+                    <strong>{fmtMoney(totals.closingCredit)}</strong>
                   </td>
                 </tr>
               </tfoot>

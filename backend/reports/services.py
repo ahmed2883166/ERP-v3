@@ -1055,14 +1055,15 @@ def sales_by_product(company, date_from, date_to, branch=None) -> dict:
     }
 
 
-def sales_by_customer(company, date_from, date_to) -> dict:
-    """المبيعات حسب العميل: فواتير مرحّلة − مرتجعات مرحّلة."""
+def sales_by_customer(company, date_from, date_to, branch=None) -> dict:
+    """المبيعات حسب العميل: فواتير مرحّلة − مرتجعات مرحّلة، مع تصفية الفرع."""
     invoices = (
         SalesInvoice.objects.filter(
             company=company,
             status=SalesInvoice.Status.POSTED,
             invoice_date__gte=date_from,
             invoice_date__lte=date_to,
+            **({"branch": branch} if branch is not None else {}),
         )
         .values("customer__id", "customer__name")
         .annotate(total=Sum("total"), count=Count("id"))
@@ -1074,6 +1075,7 @@ def sales_by_customer(company, date_from, date_to) -> dict:
             status=SalesReturn.Status.POSTED,
             return_date__gte=date_from,
             return_date__lte=date_to,
+            **({"branch": branch} if branch is not None else {}),
         )
         .values("customer__id", "customer__name")
         .annotate(total=Sum("total"))

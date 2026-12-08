@@ -178,6 +178,9 @@ def create_visit(
     ):
         if obj is not None and getattr(obj, "company_id", None) != company.pk:
             raise ValueError(f"{label} تابع لشركة أخرى.")
+    # الطبيب المعيّن على فرع محدد لا ينشئ زيارة في فرع آخر.
+    if doctor.branch_id is not None and doctor.branch_id != branch.pk:
+        raise ValueError("الطبيب لا يتبع فرع الزيارة المختار.")
     if appointment is not None:
         locked = Appointment.objects.select_for_update().get(pk=appointment.pk)
         if locked.status not in APPOINTMENT_ACTIVE:
@@ -247,6 +250,10 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
     if rx.status != Prescription.Status.DRAFT:
         raise ValueError("لا يمكن صرف روشتة ليست مسودة.")
     visit = rx.visit
+    if visit.status == Visit.Status.CANCELLED:
+        raise ValueError("لا يمكن صرف روشتة زيارة ملغاة.")
+    if visit.status == Visit.Status.BILLED:
+        raise ValueError("لا يمكن صرف روشتة بعد فوترة الزيارة — اعكس الفاتورة أولًا ثم راجع الزيارة.")
     lines = list(rx.lines.select_related("product").order_by("id"))
     if not lines:
         raise ValueError("الروشتة بلا سطور — أضف أدوية أولًا.")

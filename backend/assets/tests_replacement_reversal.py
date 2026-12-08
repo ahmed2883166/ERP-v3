@@ -27,6 +27,7 @@ from assets.services import (
 )
 from assets.tests import gl_balance, make_company
 from core.services import create_fiscal_year
+from modules.services import activate_module
 from partners.models import Supplier
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
@@ -35,6 +36,7 @@ from treasury.services import post_treasury_transaction
 class ReplacementReversalTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user, self.roles = make_company()
+        activate_module(self.company, "purchasing")
         create_fiscal_year(self.company, 2027)
         seed_asset_categories(self.company)
         self.cash = TreasuryAccount.objects.create(

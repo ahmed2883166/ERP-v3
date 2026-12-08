@@ -436,6 +436,7 @@ class SupplierPayment(models.Model):
     """دفعة لمورّد — صرف خزينة مقابل الذمم الدائنة (حساب 2000)."""
 
     class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
         POSTED = "POSTED", "مرحّلة"
         REVERSED = "REVERSED", "معكوسة"
 

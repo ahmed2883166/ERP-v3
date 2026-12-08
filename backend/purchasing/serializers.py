@@ -794,6 +794,9 @@ class GoodsReceiptNoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
 
     @transaction.atomic
     def update(self, instance, validated_data):
+        # قفل الرأس وإعادة فحص الحالة على النسخة المقفلة: تحديث
+        # متزامن مع الترحيل لا يحذف بنود إذن صار مرحّلًا.
+        instance = GoodsReceiptNote.objects.select_for_update().get(pk=instance.pk)
         if instance.status != GoodsReceiptNote.Status.DRAFT:
             raise serializers.ValidationError("لا يمكن تعديل إذن استلام بعد ترحيله.")
         lines_data = validated_data.pop("lines", None)

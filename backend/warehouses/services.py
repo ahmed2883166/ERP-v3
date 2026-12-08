@@ -65,7 +65,11 @@ def resolve_warehouse(company, branch, warehouse=None):
         default = get_default_warehouse(company, branch)
         if default is not None:
             return default
-        active = list(Warehouse.objects.filter(company=company, branch=branch, is_active=True).order_by("pk")[:2])
+        active = list(
+            Warehouse.objects.filter(company=company, branch=branch, is_active=True, is_transit=False).order_by("pk")[
+                :2
+            ]
+        )
         if len(active) == 1:
             return active[0]
         if len(active) > 1:

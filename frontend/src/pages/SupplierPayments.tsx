@@ -32,6 +32,7 @@ export default function SupplierPaymentsPage() {
   const [paymentDate, setPaymentDate] = useState(today());
   const [amount, setAmount] = useState("");
   const [notes, setNotes] = useState("");
+  const [draft, setDraft] = useState(false);
   const [outstanding, setOutstanding] = useState<number | null>(null);
   const [outstandingError, setOutstandingError] = useState<string | null>(null);
   // سداد مجموعة فواتير (الحزمة ب): تخصيص مخزَّن على فواتير محددة.
@@ -102,6 +103,19 @@ export default function SupplierPaymentsPage() {
     }
   };
 
+  const post = async (p: SupplierPayment) => {
+    setListError(null);
+    setReversingId(p.id);
+    try {
+      await apiPostNoBody<SupplierPayment>(`/purchasing/payments/${p.id}/post/`);
+      payments.setData(await apiGet<SupplierPayment[]>(listUrl()));
+    } catch (err) {
+      setListError(err instanceof Error ? err.message : "تعذّر ترحيل الدفعة");
+    } finally {
+      setReversingId(null);
+    }
+  };
+
   useEffect(() => {
     if (!supplier || !companyId) {
       setOutstanding(null);
@@ -156,6 +170,7 @@ export default function SupplierPaymentsPage() {
         payment_date: paymentDate,
         amount: amountNum,
         notes: notes || undefined,
+        draft: draft || undefined,
         allocations_input: hasAllocations
           ? Object.entries(allocations).map(([invoice, amt]) => ({
               invoice: Number(invoice),
@@ -312,6 +327,10 @@ export default function SupplierPaymentsPage() {
                 )}
               </>
             )}
+            <label className="form-check">
+              <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} />{" "}
+              حفظ كمسودة بلا صرف — لطلب الاعتماد المالي قبل الترحيل
+            </label>
             <ErrorBox message={formError} />
             <div className="form-actions">
               <button className="btn btn-primary" type="submit" disabled={saving || exceeds}>
@@ -373,6 +392,16 @@ export default function SupplierPaymentsPage() {
                     <td>{p.notes ?? "—"}</td>
                     {canReverse && (
                       <td>
+                        {p.status === "DRAFT" && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            disabled={reversingId === p.id}
+                            onClick={() => void post(p)}
+                          >
+                            {reversingId === p.id ? "جارٍ الترحيل…" : "ترحيل"}
+                          </button>
+                        )}
                         {(p.status ?? "POSTED") === "POSTED" && (
                           <button
                             type="button"

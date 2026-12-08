@@ -33,6 +33,14 @@ class Fixes24g2Tests(TestCase):
         self.assertEqual(r.status_code, 400)
         self.assertIn("bogus_field", r.data)
 
+    def test_confirmation_meta_fields_accepted(self):
+        r = self.client.post(
+            "/api/core/branches/",
+            {"name": "فرع مؤكد", "confirm_negative_treasury": True, "confirm_budget_overrun": True},
+            format="json",
+        )
+        self.assertEqual(r.status_code, 201, r.data)
+
     def test_read_only_field_refused_not_silently_replaced(self):
         r = self.client.post("/api/core/branches/", {"name": "فرع", "company": 99999}, format="json")
         self.assertEqual(r.status_code, 400)

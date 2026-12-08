@@ -1025,7 +1025,7 @@ export interface SupplierPayment {
   treasury_name?: string;
   branch_name?: string;
   notes?: string;
-  status?: "POSTED" | "REVERSED";
+  status?: "DRAFT" | "POSTED" | "REVERSED";
   reversal_entry?: number | null;
   allocations?: Allocation[];
 }

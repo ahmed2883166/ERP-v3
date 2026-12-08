@@ -66,13 +66,18 @@ def _resolve_warehouse(company, branch, warehouse=None, *, allow_inactive=False)
             branch=branch,
             is_default=True,
             is_active=True,
+            is_transit=False,
         ).first()
         if default is not None:
             return default
         # فرع بمخزن نشط وحيد لم يُعلَّم افتراضيًا (أُنشئ من الشاشة):
         # هو مخزن الفرع عمليًا — استعماله بدل قراءة رصيد صف NULL
         # صفرًا ورفض الترحيل برسالة مضللة والمخزون موجود فيه.
-        active = list(Warehouse.objects.filter(company=company, branch=branch, is_active=True).order_by("pk")[:2])
+        active = list(
+            Warehouse.objects.filter(company=company, branch=branch, is_active=True, is_transit=False).order_by("pk")[
+                :2
+            ]
+        )
         if len(active) == 1:
             return active[0]
         if len(active) > 1:

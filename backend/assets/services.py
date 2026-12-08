@@ -212,15 +212,9 @@ def acquire_asset_cash(asset: Asset, treasury_account_id, user=None) -> Asset:
         raise ValueError("تم تسجيل اقتناء هذا الأصل بالفعل.")
     # بوابة الاعتماد المالي قبل أي قيد أو حركة خزينة.
     from approvals.models import FinancialApprovalRequest
-    from approvals.services import enforce_approval_gate
+    from approvals.services import assert_approval_gate
 
-    enforce_approval_gate(
-        asset.company,
-        FinancialApprovalRequest.DocType.ASSET_PURCHASE,
-        asset.pk,
-        asset.original_cost,
-        asset.code,
-    )
+    assert_approval_gate(asset, FinancialApprovalRequest.DocType.ASSET_PURCHASE)
     if asset.status != Asset.Status.ACTIVE:
         raise ValueError("الأصل مستبعد — لا يمكن تسجيل اقتنائه.")
     treasury_account = _treasury_account_or_raise(asset.company, treasury_account_id)
@@ -293,15 +287,9 @@ def acquire_asset_via_invoice(asset: Asset, *, supplier, invoice_number=None, in
     # بوابة الاعتماد المالي قبل إنشاء فاتورة الاقتناء وترحيلها،
     # وبالمبلغ الفعلي للفاتورة لا بتكلفة الأصل المسجلة.
     from approvals.models import FinancialApprovalRequest
-    from approvals.services import enforce_approval_gate
+    from approvals.services import assert_approval_gate
 
-    enforce_approval_gate(
-        asset.company,
-        FinancialApprovalRequest.DocType.ASSET_PURCHASE,
-        asset.pk,
-        amount,
-        asset.code,
-    )
+    assert_approval_gate(asset, FinancialApprovalRequest.DocType.ASSET_PURCHASE, amount=amount)
     invoice_date = invoice_date or asset.acquisition_date
     if invoice_number:
         if PurchaseInvoice.objects.filter(company=asset.company, number=invoice_number).exists():
@@ -1627,6 +1615,8 @@ def reverse_replacement(replacement: AssetReplacement, user=None) -> AssetReplac
             "reversed_at",
         ]
     )
+    replacement.purchase_journal.refresh_from_db()
+    replacement.retirement_journal.refresh_from_db()
     log_action(
         user=user,
         company=asset.company,

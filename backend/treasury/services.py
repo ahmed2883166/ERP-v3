@@ -151,21 +151,100 @@ def post_treasury_transaction(
     # أُوقف بعد تحميله. الرفض قبل أي قيد أو حركة أو تغيير رصيد.
     if not locked.is_active:
         raise ValueError(f"حساب الخزينة «{locked.name}» غير نشط.")
+    counterpart = counterpart_account or get_account(
+        company, "4200" if kind == TreasuryTransaction.Kind.RECEIPT else "6000"
+    )
+    # تُنشأ الحركة أولًا بلا قيد ثم تُرحَّل بدالة الترحيل نفسها،
+    # فبوابة الاعتماد داخل الدالة لا على إشارة pre_save. أي فشل
+    # (بوابة/رصيد سالب/قيد) يتراجع بالصف كله داخل المعاملة.
+    txn = TreasuryTransaction.objects.create(
+        company=company,
+        treasury_account=locked,
+        kind=kind,
+        amount=amount,
+        transaction_date=transaction_date,
+        description=description,
+        counterpart_account=counterpart,
+        created_by=created_by,
+    )
+    return _execute_treasury_posting(
+        txn,
+        locked,
+        counterpart_lines=counterpart_lines,
+        confirm_negative_treasury=confirm_negative_treasury,
+        created_by=created_by,
+    )
+
+
+@transaction.atomic
+def post_treasury_movement(movement, *, counterpart_lines=None, confirm_negative_treasury=None, created_by=None):
+    """ترحيل حركة خزينة قائمة غير مرحّلة (بلا قيد بعد).
+
+    بوابة الاعتماد المالي داخل دالة الترحيل نفسها
+    (assert_approval_gate) قبل أي قيد أو تحديث رصيد — لا اعتماد
+    على إشارة pre_save التي تُتخطى بالإنشاء بالحالة النهائية أو
+    queryset.update. حركة مرحّلة أصلًا تُرفض.
+    """
+    txn = (
+        TreasuryTransaction.objects.select_for_update()
+        .select_related("company", "treasury_account", "counterpart_account")
+        .get(pk=movement.pk)
+    )
+    if txn.journal_entry_id is not None:
+        raise ValueError("حركة الخزينة مرحّلة بالفعل.")
+    if txn.treasury_account.company_id != txn.company_id:
+        raise ValueError("حساب الخزينة لا ينتمي إلى هذه الشركة.")
+    from approvals.models import FinancialApprovalRequest
+    from approvals.services import assert_approval_gate
+
+    assert_approval_gate(txn, FinancialApprovalRequest.DocType.TREASURY_MOVEMENT)
+    locked = (
+        TreasuryAccount.objects.select_for_update(of=("self",))
+        .select_related("account", "branch")
+        .get(pk=txn.treasury_account_id)
+    )
+    if not locked.is_active:
+        raise ValueError(f"حساب الخزينة «{locked.name}» غير نشط.")
+    return _execute_treasury_posting(
+        txn,
+        locked,
+        counterpart_lines=counterpart_lines,
+        confirm_negative_treasury=confirm_negative_treasury,
+        created_by=created_by,
+        gate_checked=True,
+    )
+
+
+def _execute_treasury_posting(
+    txn, locked, *, counterpart_lines=None, confirm_negative_treasury=None, created_by=None, gate_checked=False
+):
+    """تنفيذ ترحيل حركة: بوابة اعتماد، فحص رصيد سالب، قيد، رصيد.
+
+    يُستدعى داخل معاملة المستدعي وقفل حساب الخزينة محتفظ به.
+    """
+    company = txn.company
+    kind = txn.kind
+    amount = txn.amount
+    transaction_date = txn.transaction_date
+    description = txn.description
+    if not gate_checked:
+        from approvals.models import FinancialApprovalRequest
+        from approvals.services import assert_approval_gate
+
+        assert_approval_gate(txn, FinancialApprovalRequest.DocType.TREASURY_MOVEMENT)
+    counterpart = txn.counterpart_account or get_account(
+        company, "4200" if kind == TreasuryTransaction.Kind.RECEIPT else "6000"
+    )
     if kind == TreasuryTransaction.Kind.RECEIPT:
-        counterpart = counterpart_account or get_account(company, "4200")
         lines = [{"account": locked.account, "debit": amount, "credit": Decimal("0")}]
         lines += counterpart_lines or [{"account": counterpart, "debit": Decimal("0"), "credit": amount}]
     else:
-        counterpart = counterpart_account or get_account(company, "6000")
         lines = list(counterpart_lines or [{"account": counterpart, "debit": amount, "credit": Decimal("0")}])
         lines.append({"account": locked.account, "debit": Decimal("0"), "credit": amount})
 
     confirmed_negative = None
     if kind == TreasuryTransaction.Kind.PAYMENT:
         if locked.current_balance < amount:
-            # ليس منعًا نهائيًا: تحذير رصيد سالب يحتاج تأكيدًا صريحًا
-            # (نفس آلية post_journal، لكن على رصيد حساب الخزينة نفسه
-            # الذي قد يختلف عن رصيد حساب الدليل بقيود يدوية).
             confirmed = (
                 negative_treasury_confirmed() if confirm_negative_treasury is None else bool(confirm_negative_treasury)
             )
@@ -199,17 +278,8 @@ def post_treasury_transaction(
         confirm_negative_treasury=confirm_negative_treasury,
         branch=locked.branch,
     )
-    txn = TreasuryTransaction.objects.create(
-        company=company,
-        treasury_account=locked,
-        kind=kind,
-        amount=amount,
-        transaction_date=transaction_date,
-        description=description,
-        counterpart_account=counterpart,
-        journal_entry=entry,
-        created_by=created_by,
-    )
+    txn.journal_entry = entry
+    txn.save(update_fields=["journal_entry"])
     if kind == TreasuryTransaction.Kind.RECEIPT:
         locked.current_balance += amount
     else:

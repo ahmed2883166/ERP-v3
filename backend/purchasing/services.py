@@ -1900,7 +1900,7 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
     إعادة التحقق من المستحق والتخصيصات تحت قفل المورّد، ثم حركة
     الخزينة والقيد وتحويل الحالة إلى POSTED."""
     from approvals.models import FinancialApprovalRequest
-    from approvals.services import enforce_approval_gate
+    from approvals.services import assert_approval_gate
 
     payment = (
         SupplierPayment.objects.select_for_update()
@@ -1911,13 +1911,7 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
         raise ValueError("دفعة المورّد مرحّلة بالفعل.")
     if payment.status == SupplierPayment.Status.REVERSED:
         raise ValueError("دفعة المورّد معكوسة — لا تُرحَّل.")
-    enforce_approval_gate(
-        payment.company,
-        FinancialApprovalRequest.DocType.SUPPLIER_PAYMENT,
-        payment.pk,
-        payment.amount,
-        payment.number,
-    )
+    assert_approval_gate(payment, FinancialApprovalRequest.DocType.SUPPLIER_PAYMENT)
     stored_allocations = [
         {"invoice": alloc.invoice_id, "amount": alloc.amount, "amount_fc": alloc.amount_fc}
         for alloc in payment.allocations.all()

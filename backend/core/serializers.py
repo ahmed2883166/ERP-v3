@@ -54,6 +54,12 @@ class CompanyScopedRelatedFieldsMixin:
         # بصمت (21 حقلًا كانت تُستبدل + حقول مجهولة تُهمل): العميل
         # الذي أرسل قيمة يجب أن يعلم أنها لن تُحفظ كما أرسلها.
         if hasattr(data, "keys"):
+            # حقول تأكيد الطلب (وسيط core.confirmations يقرأها من
+            # الجسم نفسه) ليست حقول مستند — تُقبل وتُحذف هنا بدل
+            # رفضها كحقول مجهولة فتكسر إعادة المحاولة المؤكدة.
+            meta = {"confirm_negative_treasury", "confirm_budget_overrun"}
+            if meta & set(data.keys()):
+                data = {k: v for k, v in data.items() if k not in meta}
             errors = {}
             for key in data.keys():
                 field = self.fields.get(key)

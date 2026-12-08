@@ -366,7 +366,7 @@ def _settled_revaluation_portion(kind, invoice_id, as_of_date=None):
     else:
         from purchasing.models import PaymentAllocation
 
-        rows = PaymentAllocation.objects.filter(invoice_id=invoice_id)
+        rows = PaymentAllocation.objects.filter(invoice_id=invoice_id, payment__status="POSTED")
         if as_of_date is not None:
             rows = rows.filter(payment__payment_date__lte=as_of_date)
     total = Decimal("0")

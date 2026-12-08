@@ -248,14 +248,15 @@ def enforce_approval_gate(company, doc_type: str, document_id: int, amount, labe
     )
 
 
-def assert_approval_gate(doc, doc_type: str) -> None:
+def assert_approval_gate(doc, doc_type: str, amount=None) -> None:
     """بوابة الاعتماد داخل دالة الترحيل نفسها — لا تعتمد على إشارة
     pre_save وحدها (تخطّي الإنشاء بالحالة النهائية وqueryset.update).
     تشمل حد الخصم وبوابة طلب الاعتماد بمبلغ المستند الحالي."""
     if doc is None or doc.pk is None:
         return
     enforce_discount_cap(doc, doc_type)
-    amount = getattr(doc, "total", None)
+    if amount is None:
+        amount = getattr(doc, "total", None)
     if amount is None:
         amount = getattr(doc, "amount", None)
     if amount is None:

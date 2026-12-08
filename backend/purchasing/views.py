@@ -37,6 +37,7 @@ from .services import (
     award_rfq,
     cancel_purchase_order,
     create_supplier_payment,
+    post_supplier_payment,
     reverse_supplier_advance,
     post_goods_receipt,
     post_purchase_invoice,
@@ -226,6 +227,7 @@ class SupplierPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         "destroy": ("purchasing", "delete"),
         "outstanding": ("purchasing", "view"),
         "reverse": ("purchasing", "reverse"),
+        "post": ("purchasing", "post"),
     }
     http_method_names = ["get", "post", "delete", "head", "options"]
 
@@ -255,11 +257,24 @@ class SupplierPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
             notes=serializer.validated_data.get("notes", ""),
             user=self.request.user,
             allocations=serializer.validated_data.get("allocations_input"),
+            draft=serializer.validated_data.get("draft", False),
         )
         serializer.instance = payment
 
     def perform_destroy(self, instance):
         raise ValueError("لا يمكن حذف دفعة مورّد مسجلة — اعكسها بإجراء العكس.")
+
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        try:
+            post_supplier_payment(
+                self.get_object(),
+                user=request.user,
+                confirm_negative_treasury=request.data.get("confirm_negative_treasury"),
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
 
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):

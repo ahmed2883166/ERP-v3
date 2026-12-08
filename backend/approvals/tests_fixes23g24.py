@@ -10,7 +10,6 @@ from decimal import Decimal
 
 from django.test import TestCase
 
-from accounting.models import JournalEntry
 from accounting.services import get_account
 from approvals.models import FinancialApprovalRequest
 from approvals.tests import make_company
@@ -36,7 +35,11 @@ class ApprovalGateTests(TestCase):
             kind=TreasuryAccount.Kind.CASH,
             account=get_account(self.company, "1000"),
             current_balance=Decimal("100000"),
+            opening_balance=Decimal("100000"),
         )
+        from treasury.services import post_treasury_opening
+
+        post_treasury_opening(self.cash)
 
     def _request(self, doc_type, document_id, amount, status=STATUS.PENDING):
         return FinancialApprovalRequest.objects.create(
@@ -106,22 +109,27 @@ class ApprovalGateTests(TestCase):
         self.assertEqual(PurchaseOrder.objects.get(pk=order.pk).status, "APPROVED")
 
     def test_supplier_payment_posting_blocked_until_approved(self):
-        payment = SupplierPayment.objects.create(
+        # البوابة داخل post_supplier_payment لا إشارة pre_save.
+        from purchasing.services import create_supplier_payment, post_supplier_payment
+
+        supplier = create_supplier_with_opening(
+            company=self.company, name="مورّد دفعة", opening_balance=Decimal("10000")
+        )
+        payment = create_supplier_payment(
             company=self.company,
             branch=self.branch,
-            supplier=self.supplier,
+            supplier=supplier,
             treasury_account=self.cash,
-            number="SP-1",
             payment_date=self.today,
             amount=Decimal("4000"),
-            status=SupplierPayment.Status.REVERSED,
+            user=self.user,
+            draft=True,
         )
         req = self._request(DOC.SUPPLIER_PAYMENT, payment.pk, "4000")
-        payment.status = SupplierPayment.Status.POSTED
         with self.assertRaises(ValueError):
-            payment.save(update_fields=["status"])
+            post_supplier_payment(payment, user=self.user)
         self._approve(req)
-        payment.save(update_fields=["status"])
+        post_supplier_payment(payment, user=self.user)
         self.assertEqual(SupplierPayment.objects.get(pk=payment.pk).status, "POSTED")
 
     def test_treasury_movement_posting_blocked_until_approved(self):
@@ -133,14 +141,16 @@ class ApprovalGateTests(TestCase):
             transaction_date=self.today,
             counterpart_account=get_account(self.company, "6000"),
         )
-        entry = JournalEntry.objects.create(company=self.company, number="JE-1", entry_date=self.today)
+        # البوابة داخل post_treasury_movement لا إشارة pre_save.
+        from treasury.services import post_treasury_movement
+
         req = self._request(DOC.TREASURY_MOVEMENT, txn.pk, "5000")
-        txn.journal_entry = entry
         with self.assertRaises(ValueError):
-            txn.save(update_fields=["journal_entry"])
+            post_treasury_movement(txn, created_by=self.user)
+        self.assertIsNone(TreasuryTransaction.objects.get(pk=txn.pk).journal_entry_id)
         self._approve(req)
-        txn.save(update_fields=["journal_entry"])
-        self.assertEqual(TreasuryTransaction.objects.get(pk=txn.pk).journal_entry_id, entry.pk)
+        post_treasury_movement(txn, created_by=self.user)
+        self.assertIsNotNone(TreasuryTransaction.objects.get(pk=txn.pk).journal_entry_id)
 
     def test_asset_purchase_blocked_until_approved(self):
         category = AssetCategory.objects.create(company=self.company, code="CAT-1", name_ar="فئة")
@@ -161,12 +171,14 @@ class ApprovalGateTests(TestCase):
             disposal_gain_account=account,
             disposal_loss_account=account,
         )
+        # البوابة داخل acquire_asset_cash لا إشارة pre_save.
+        from assets.services import acquire_asset_cash
+
         req = self._request(DOC.ASSET_PURCHASE, asset.pk, "6000")
-        asset.acquisition_source = Asset.AcquisitionSource.CASH
         with self.assertRaises(ValueError):
-            asset.save(update_fields=["acquisition_source"])
+            acquire_asset_cash(asset, self.cash.pk, user=self.user)
         self._approve(req)
-        asset.save(update_fields=["acquisition_source"])
+        acquire_asset_cash(asset, self.cash.pk, user=self.user)
         self.assertEqual(Asset.objects.get(pk=asset.pk).acquisition_source, "CASH")
 
     def test_rejected_or_insufficient_approval_blocks_and_no_request_passes(self):

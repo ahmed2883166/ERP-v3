@@ -2,6 +2,7 @@
 
 from decimal import Decimal, ROUND_HALF_UP
 
+from django.db import transaction
 from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
@@ -185,6 +186,7 @@ class LandedCostDocumentSerializer(CompanyScopedRelatedFieldsMixin, serializers.
         doc.save(update_fields=["total_amount"])
         return doc
 
+    @transaction.atomic
     def update(self, instance, validated_data):
         if instance.status != LandedCostDocument.Status.DRAFT:
             raise serializers.ValidationError("لا يمكن تعديل مستند تكاليف بعد ترحيله.")

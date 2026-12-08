@@ -28,7 +28,9 @@ from .tests import make_company
 class Fixes15bContractingTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user, _ = make_company()
-        self.approver = User.objects.create_user(username="approver", password="x", company=self.company, branch=self.branch)
+        self.approver = User.objects.create_user(
+            username="approver", password="x", company=self.company, branch=self.branch
+        )
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.today = datetime.date.today()

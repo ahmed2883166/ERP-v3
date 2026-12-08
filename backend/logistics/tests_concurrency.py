@@ -146,7 +146,7 @@ class InsuranceClaimReleaseConcurrencyTests(TransactionTestCase):
                 actor=user,
             ).pk
 
-        ops = iter([release, lambda: approve_claim(claim.pk, actor=user).pk])
+        ops = iter([release, lambda: approve_claim(claim.pk, company=company, actor=user).pk])
         lock = threading.Lock()
 
         def dispatch():

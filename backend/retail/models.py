@@ -4,6 +4,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 MONEY = {"max_digits": 14, "decimal_places": 2}
 
@@ -519,6 +520,7 @@ class SalesPayment(models.Model):
     )
     method = models.CharField("الطريقة", max_length=8, choices=Method.choices, default=Method.CASH)
     amount = models.DecimalField("المبلغ", **MONEY)
+    payment_date = models.DateField("تاريخ الدفع", default=timezone.localdate)
 
     class Meta:
         verbose_name = "دفعة فاتورة"
@@ -1328,9 +1330,8 @@ class ProductBatch(models.Model):
 
     @property
     def is_expired(self) -> bool:
-        import datetime
 
-        return self.expiry_date is not None and self.expiry_date < datetime.date.today()
+        return self.expiry_date is not None and self.expiry_date < timezone.localdate()
 
 
 class ProductSerial(models.Model):

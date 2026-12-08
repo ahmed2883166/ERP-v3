@@ -1119,7 +1119,7 @@ def reverse_payroll_payment(cycle_id, actor=None):
             treasury_account=txn.treasury_account,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=txn.amount,
-            transaction_date=timezone.now().date(),
+            transaction_date=timezone.localdate(),
             description=f"عكس صرف مرتبات دورة {cycle.pk} — {posting.branch.name}",
             counterpart_account=accounts["payable"],
             created_by=actor,
@@ -1307,7 +1307,7 @@ def reverse_liability_settlement(settlement_id, actor=None):
         treasury_account=txn.treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=txn.amount,
-        transaction_date=timezone.now().date(),
+        transaction_date=timezone.localdate(),
         description=f"عكس تسوية التزام مرتبات {settlement.pk}",
         counterpart_account=accounts["payable"],
         created_by=actor,
@@ -1368,7 +1368,7 @@ def seed_default_ruleset(company):
         company=company,
         country=company.country,
         name=f"قواعد افتراضية — {pack['name_ar']}",
-        effective_from=date.today(),
+        effective_from=timezone.localdate(),
         effective_to=None,
         configuration={"insurance": dict(pack["insurance"])}
         if company.country == "EG"
@@ -1687,11 +1687,11 @@ def leave_balance(employee, year=None, as_of_date=None):
     الافتراضي اليوم للسنة الجارية ونهاية السنة لغيرها. الطلبات قيد
     المراجعة والمرفوضة لا تُخصم.
     """
-    year = year or date.today().year
+    year = year or timezone.localdate().year
     period_start = date(year, 1, 1)
     period_end = date(year, 12, 31)
     if as_of_date is None:
-        as_of_date = min(period_end, date.today()) if year == date.today().year else period_end
+        as_of_date = min(period_end, timezone.localdate()) if year == timezone.localdate().year else period_end
     elif isinstance(as_of_date, str):
         as_of_date = date.fromisoformat(as_of_date)
     period_end = min(period_end, as_of_date)
@@ -1721,7 +1721,7 @@ def accumulated_annual_leave(employee, end_date=None) -> Decimal:
     استحقاق كل سنة خدمة كاملة/جزئية تناسبيًا − المعتمد بأيام العمل
     منذ التعيين وحتى تاريخ نهاية الخدمة/التقرير فقط.
     رصيد السنة الواحدة (leave_balance) لا يكفي لبدل نهاية الخدمة."""
-    end_date = end_date or date.today()
+    end_date = end_date or timezone.localdate()
     if isinstance(end_date, str):
         end_date = date.fromisoformat(end_date)
     policy = leave_policy_for(employee.company)
@@ -1776,7 +1776,7 @@ def end_of_service_amount(employee, end_date=None, salary=None, reason=None) -> 
 
     سجل فقط — لا ترحّل قيدًا ولا تصرف تلقائيًا.
     """
-    end_date = end_date or date.today()
+    end_date = end_date or timezone.localdate()
     if isinstance(end_date, str):
         end_date = date.fromisoformat(end_date)
     hire = employee.hire_date
@@ -2349,7 +2349,7 @@ def pay_eos_settlement(settlement_id, treasury_account=None, actor=None):
             treasury_account=treasury_account,
             kind=TreasuryTransaction.Kind.PAYMENT,
             amount=settlement.net_amount,
-            transaction_date=timezone.now().date(),
+            transaction_date=timezone.localdate(),
             description=f"صرف صافي نهاية خدمة {settlement.employee.full_name_ar}",
             counterpart_account=accounts["payable"],
             created_by=actor,
@@ -2380,7 +2380,7 @@ def reverse_eos_settlement(settlement_id, actor=None):
                 treasury_account=txn.treasury_account,
                 kind=TreasuryTransaction.Kind.RECEIPT,
                 amount=txn.amount,
-                transaction_date=timezone.now().date(),
+                transaction_date=timezone.localdate(),
                 description=f"عكس صرف نهاية خدمة {settlement.employee.full_name_ar}",
                 counterpart_account=accounts["payable"],
                 created_by=actor,
@@ -2803,7 +2803,7 @@ def record_insurance_event(employee, *, action, event_date, insurance_wage=None,
 
 def employee_annual_ledger(employee, year=None):
     """كشف سنوي واحد: رواتب وإجازات وسلف ومكافآت وجزاءات واستحقاق نهاية خدمة."""
-    year = int(year or date.today().year)
+    year = int(year or timezone.localdate().year)
     year_start, year_end = date(year, 1, 1), date(year, 12, 31)
     history = [
         {

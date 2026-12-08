@@ -164,7 +164,7 @@ def _validate_invoice_link(kind, invoice_id, *, company):
 def refresh_due_cheques(company):
     """نقل الشيكات بانتظار الاستحقاق التي بلغت تاريخ استحقاقها إلى
     حالة «مستحق». يُستدعى عند عرض القوائم — لا تحصيل تلقائي أبدًا."""
-    today = datetime.date.today()
+    today = timezone.localdate()
     return Cheque.objects.filter(
         company=company,
         status=Cheque.Status.PENDING,
@@ -197,7 +197,7 @@ def clear_cheque(
     _require_bank_account(account)
     if account.company_id != cheque.company_id:
         raise ValueError("حساب البنك لا ينتمي إلى هذه الشركة.")
-    clear_date = clear_date or datetime.date.today()
+    clear_date = clear_date or timezone.localdate()
     if isinstance(clear_date, str):
         from django.utils.dateparse import parse_date
 
@@ -396,7 +396,7 @@ def cancel_cheque(cheque, *, user=None):
 def due_cheques(company):
     """الشيكات المستحقة اليوم + المتأخرة (بعد تحديث حالة الاستحقاق)."""
     refresh_due_cheques(company)
-    today = datetime.date.today()
+    today = timezone.localdate()
     qs = Cheque.objects.filter(
         company=company,
         status=Cheque.Status.DUE,

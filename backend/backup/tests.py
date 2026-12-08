@@ -267,7 +267,8 @@ class BackupTests(TestCase):
             ADMIN_PASSWORD,
             "شركة الاختبار",
         )
-        self.assertEqual(Company.objects.count(), 0)
+        # التصفير مقيّد بشركة الطالب: الشركة الثانية لا تُمسّ.
+        self.assertEqual(Company.objects.count(), 1)
         self.assertEqual(Product.objects.count(), 0)
         self.assertGreater(summary["total_deleted"], 0)
         self.assertEqual(summary["remaining"], {})
@@ -314,7 +315,7 @@ class BackupTests(TestCase):
     # -- المسح المباشر (وحدة perform_wipe) ----------------------------------
 
     def test_perform_wipe_keeps_system_tables(self):
-        summary = perform_wipe()
+        summary = perform_wipe(self.company)
         self.assertEqual(Company.objects.count(), 0)
         self.assertEqual(Product.objects.count(), 0)
         self.assertTrue(User.objects.filter(username="admin").exists())

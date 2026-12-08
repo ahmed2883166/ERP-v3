@@ -257,12 +257,20 @@ class WaybillViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
     @action(detail=True, methods=["post"])
     @_err
     def confirm(self, request, pk=None):
-        return self._response(transition_waybill(self.get_object().pk, Waybill.Status.CONFIRMED, actor=request.user))
+        return self._response(
+            transition_waybill(
+                self.get_object().pk, Waybill.Status.CONFIRMED, company=self.get_company(), actor=request.user
+            )
+        )
 
     @action(detail=True, methods=["post"], url_path="start-transit")
     @_err
     def start_transit(self, request, pk=None):
-        return self._response(transition_waybill(self.get_object().pk, Waybill.Status.IN_TRANSIT, actor=request.user))
+        return self._response(
+            transition_waybill(
+                self.get_object().pk, Waybill.Status.IN_TRANSIT, company=self.get_company(), actor=request.user
+            )
+        )
 
     @action(detail=True, methods=["post"])
     @_err
@@ -271,6 +279,7 @@ class WaybillViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
             transition_waybill(
                 self.get_object().pk,
                 Waybill.Status.DELIVERED,
+                company=self.get_company(),
                 actor=request.user,
                 delivery_date=_date(request.data.get("delivery_date"), "delivery_date"),
             )
@@ -279,7 +288,11 @@ class WaybillViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
     @action(detail=True, methods=["post"])
     @_err
     def cancel(self, request, pk=None):
-        return self._response(transition_waybill(self.get_object().pk, Waybill.Status.CANCELLED, actor=request.user))
+        return self._response(
+            transition_waybill(
+                self.get_object().pk, Waybill.Status.CANCELLED, company=self.get_company(), actor=request.user
+            )
+        )
 
     @action(detail=False, methods=["post"], url_path="create-invoice")
     @_err
@@ -298,7 +311,9 @@ class WaybillViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
     @action(detail=True, methods=["post"], url_path="release-invoice")
     @_err
     def release_invoice(self, request, pk=None):
-        return self._response(release_waybill_invoice(self.get_object().pk, actor=request.user))
+        return self._response(
+            release_waybill_invoice(self.get_object().pk, company=self.get_company(), actor=request.user)
+        )
 
 
 class WaybillExtraChargeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
@@ -366,13 +381,13 @@ class OwnerClaimViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
     @action(detail=True, methods=["post"])
     @_err
     def approve(self, request, pk=None):
-        claim = approve_claim(self.get_object().pk, actor=request.user)
+        claim = approve_claim(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(claim).data)
 
     @action(detail=True, methods=["post"])
     @_err
     def reject(self, request, pk=None):
-        claim = reject_claim(self.get_object().pk, actor=request.user)
+        claim = reject_claim(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(claim).data)
 
 
@@ -518,7 +533,7 @@ class OwnerSettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
     @action(detail=True, methods=["post"])
     @_err
     def reverse(self, request, pk=None):
-        settlement = reverse_owner_settlement(self.get_object().pk, actor=request.user)
+        settlement = reverse_owner_settlement(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(settlement).data)
 
 
@@ -557,7 +572,7 @@ class InsuranceReleaseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
     @action(detail=True, methods=["post"])
     @_err
     def reverse(self, request, pk=None):
-        release = reverse_insurance_release(self.get_object().pk, actor=request.user)
+        release = reverse_insurance_release(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(release).data)
 
 

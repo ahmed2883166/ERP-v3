@@ -48,9 +48,13 @@ class AuditLog(models.Model):
             "تأكيد تجاوز موازنة",
         )
 
+    # قابلة للفراغ: تصفير شركة يفصل سجلها التدقيقي عنها ولا يمحوه،
+    # فيبقى الدليل بعد حذف الشركة (company=NULL).
     company = models.ForeignKey(
         "core.Company",
-        on_delete=models.PROTECT,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         verbose_name="الشركة",
         related_name="audit_logs",
     )

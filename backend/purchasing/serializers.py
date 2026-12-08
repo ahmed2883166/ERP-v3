@@ -2,6 +2,7 @@
 
 from decimal import Decimal, ROUND_HALF_UP
 
+from django.db import transaction
 from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
@@ -28,6 +29,7 @@ from .models import (
     SupplierRFQLine,
 )
 from .services import purchase_invoice_payment_for
+from django.utils import timezone
 
 
 def _purchase_price_from_list(company, supplier, price_list, product, on_date):
@@ -331,15 +333,13 @@ class PurchaseInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         # وإن لم يوجد يُرفض الإنشاء (لا سعر خاطئ بصمت).
         currency = validated_data.get("currency")
         if currency is not None:
-            import datetime
-
             from currency.services import resolve_rate_for_invoice
 
             try:
                 _, rate = resolve_rate_for_invoice(
                     validated_data["company"],
                     currency,
-                    validated_data.get("invoice_date", datetime.date.today()),
+                    validated_data.get("invoice_date", timezone.localdate()),
                     validated_data.get("exchange_rate"),
                 )
             except ValueError as exc:
@@ -368,6 +368,7 @@ class PurchaseInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         )
         return invoice
 
+    @transaction.atomic
     def update(self, instance, validated_data):
         if instance.status != PurchaseInvoice.Status.DRAFT:
             raise serializers.ValidationError("لا يمكن تعديل فاتورة شراء بعد ترحيلها.")
@@ -483,6 +484,7 @@ class PurchaseReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
         pr.save(update_fields=["subtotal", "tax_total", "total"])
         return pr
 
+    @transaction.atomic
     def update(self, instance, validated_data):
         if instance.status != PurchaseReturn.Status.DRAFT:
             raise serializers.ValidationError("لا يمكن تعديل مرتجع بعد ترحيله.")
@@ -525,6 +527,9 @@ class SupplierPaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         write_only=True,
         required=False,
     )
+    # مسودة بلا حركة خزينة/قيد حتى يُعتمد طلب الاعتماد المالي عليها،
+    # ثم تُرحَّل بإجراء post. غيابه = السلوك القائم (ترحيل فوري).
+    draft = serializers.BooleanField(write_only=True, required=False, default=False)
 
     class Meta:
         model = SupplierPayment
@@ -547,6 +552,7 @@ class SupplierPaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "created_at",
             "allocations",
             "allocations_input",
+            "draft",
         ]
         read_only_fields = ["company", "number", "treasury_transaction", "status", "reversal_entry", "created_at"]
 
@@ -775,6 +781,7 @@ class GoodsReceiptNoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
                 line_data["unit_cost"] = pol.unit_cost
             GoodsReceiptLine.objects.create(goods_receipt=grn, **line_data)
 
+    @transaction.atomic
     def create(self, validated_data):
         lines_data = validated_data.pop("lines")
         if not lines_data:
@@ -785,6 +792,7 @@ class GoodsReceiptNoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
         self._create_lines(grn, lines_data)
         return grn
 
+    @transaction.atomic
     def update(self, instance, validated_data):
         if instance.status != GoodsReceiptNote.Status.DRAFT:
             raise serializers.ValidationError("لا يمكن تعديل إذن استلام بعد ترحيله.")

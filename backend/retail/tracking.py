@@ -17,12 +17,13 @@ from django.db import transaction
 
 
 from .models import ProductBatch, ProductSerial
+from django.utils import timezone
 
 CENT = Decimal("0.01")
 
 
 def _today():
-    return datetime.date.today()
+    return timezone.localdate()
 
 
 def _clean_serials(raw):

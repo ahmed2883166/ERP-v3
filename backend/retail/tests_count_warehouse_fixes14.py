@@ -34,7 +34,9 @@ def _product(company, sku):
 class StorageLocationCompanyTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
-        self.approver = User.objects.create_user(username="approver", password="x", company=self.company, branch=self.branch)
+        self.approver = User.objects.create_user(
+            username="approver", password="x", company=self.company, branch=self.branch
+        )
         self.wh = Warehouse.objects.create(
             company=self.company, branch=self.branch, code="A", name="مخزن أ", is_default=True
         )
@@ -76,7 +78,9 @@ class StorageLocationCompanyTests(TestCase):
 class CountShortageAllocationTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
-        self.approver = User.objects.create_user(username="approver", password="x", company=self.company, branch=self.branch)
+        self.approver = User.objects.create_user(
+            username="approver", password="x", company=self.company, branch=self.branch
+        )
         self.default_wh = Warehouse.objects.create(
             company=self.company, branch=self.branch, code="MAIN", name="الرئيسي", is_default=True
         )

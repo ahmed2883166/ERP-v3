@@ -41,7 +41,9 @@ class ContractingConcurrencyTests(TransactionTestCase):
 
     def setUp(self):
         self.company, self.branch, self.user, self.roles = make_company()
-        self.approver = User.objects.create_user(username="approver", password="x", company=self.company, branch=self.branch)
+        self.approver = User.objects.create_user(
+            username="approver", password="x", company=self.company, branch=self.branch
+        )
         self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
         self.cash = TreasuryAccount.objects.create(
             company=self.company,
@@ -170,7 +172,9 @@ class SubcontractorConcurrencyTests(TransactionTestCase):
 
     def setUp(self):
         self.company, self.branch, self.user, self.roles = make_company()
-        self.approver = User.objects.create_user(username="approver", password="x", company=self.company, branch=self.branch)
+        self.approver = User.objects.create_user(
+            username="approver", password="x", company=self.company, branch=self.branch
+        )
         from partners.services import create_supplier_with_opening
 
         self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)

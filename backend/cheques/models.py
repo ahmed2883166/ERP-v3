@@ -8,6 +8,7 @@
 
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 
 class Cheque(models.Model):
@@ -139,6 +140,5 @@ class Cheque(models.Model):
 
     @property
     def is_overdue(self):
-        import datetime
 
-        return self.status in (self.Status.PENDING, self.Status.DUE) and self.due_date < datetime.date.today()
+        return self.status in (self.Status.PENDING, self.Status.DUE) and self.due_date < timezone.localdate()

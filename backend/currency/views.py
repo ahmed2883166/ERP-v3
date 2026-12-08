@@ -17,6 +17,7 @@ from .services import (
     revaluation_preview,
     revalue_currency,
 )
+from django.utils import timezone
 
 READ = ("currency", "view")
 MANAGE = ("currency", "manage")
@@ -98,7 +99,7 @@ class RevaluationView(APIView):
         if company is None:
             return None, None, None, Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
         code = request.query_params.get("currency") or request.data.get("currency")
-        raw_date = request.query_params.get("date") or request.data.get("date") or str(datetime.date.today())
+        raw_date = request.query_params.get("date") or request.data.get("date") or str(timezone.localdate())
         if not code:
             return None, None, None, Response({"detail": "أدخل العملة."}, status=status.HTTP_400_BAD_REQUEST)
         try:

@@ -600,7 +600,7 @@ def reverse_collection(collection_id, actor=None) -> BillingCollection:
         treasury_account=collection.treasury_account,
         kind=TreasuryTransaction.Kind.PAYMENT,
         amount=collection.amount,
-        transaction_date=timezone.now().date(),
+        transaction_date=timezone.localdate(),
         description=f"عكس تحصيل مستخلص {collection.billing.number}",
         counterpart_account=get_or_create_account(collection.company, "1100"),
         created_by=actor,
@@ -640,7 +640,7 @@ def release_retention(billing_id, amount, release_date=None, actor=None) -> Rete
     accounts = _accounts(billing.company)
     entry = post_journal(
         company=billing.company,
-        entry_date=release_date or timezone.now().date(),
+        entry_date=release_date or timezone.localdate(),
         description=f"إفراج عن محجوز ضمان مستخلص {billing.number}",
         lines=[
             {"account": accounts["receivable"], "debit": amount, "credit": Decimal("0")},
@@ -654,7 +654,7 @@ def release_retention(billing_id, amount, release_date=None, actor=None) -> Rete
     release = RetentionRelease.objects.create(
         company=billing.company,
         billing=billing,
-        release_date=release_date or timezone.now().date(),
+        release_date=release_date or timezone.localdate(),
         amount=amount,
         journal_entry=entry,
         created_by=actor,
@@ -851,7 +851,7 @@ def reverse_direct_expense(expense_id, actor=None) -> DirectExpense:
         treasury_account=expense.treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=expense.amount,
-        transaction_date=timezone.now().date(),
+        transaction_date=timezone.localdate(),
         description=f"عكس مصروف مباشر {expense.number}",
         counterpart_account=get_or_create_account(expense.company, "6300"),
         created_by=actor,

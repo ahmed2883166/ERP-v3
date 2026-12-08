@@ -39,6 +39,7 @@ from retail.models import (
     Stock,
 )
 from treasury.models import TreasuryAccount
+from django.utils import timezone
 
 CENT = Decimal("0.01")
 
@@ -1140,7 +1141,7 @@ def stock_report(company, branch_id=None) -> dict:
         "branch_id": branch_id,
         "rows": rows,
         "total_value": _money(total_value),
-        "generated_at": datetime.datetime.now().isoformat(),
+        "generated_at": timezone.localtime().isoformat(),
     }
 
 
@@ -1168,7 +1169,7 @@ def dashboard_summary(company, branch=None) -> dict:
     from medical.models import Appointment, VisitInvoice
     from modules.services import get_active_modules
 
-    today = datetime.date.today()
+    today = timezone.localdate()
     month_start = today.replace(day=1)
     bfilter = {"branch": branch} if branch is not None else {}
     active = {m.code for m in get_active_modules(company)}
@@ -2578,7 +2579,10 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         )
         payments = (
             SupplierPayment.objects.filter(
-                company=company, supplier=partner, **({"branch": branch} if branch is not None else {})
+                company=company,
+                supplier=partner,
+                status=SupplierPayment.Status.POSTED,
+                **({"branch": branch} if branch is not None else {}),
             )
             .filter(effective_linked_journal_q("treasury_transaction__journal_entry"))
             .select_related("treasury_transaction__journal_entry")

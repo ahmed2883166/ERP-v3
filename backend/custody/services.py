@@ -45,7 +45,7 @@ def _reversal_date(value):
     """تاريخ تنفيذ العكس: اليوم افتراضيًا، لا تاريخ المستند الأصلي —
     حركة العكس نقدية فعلية في فترة تنفيذها، وفترتها تُفحص عند الترحيل."""
     if value is None:
-        return timezone.now().date()
+        return timezone.localdate()
     if isinstance(value, str):
         try:
             return datetime.date.fromisoformat(value)
@@ -148,7 +148,7 @@ def settle_custody(
         raise ValidationError("لا يمكن تسوية عهدة مغلقة.")
     if locked.status == Custody.Status.REVERSED:
         raise ValidationError("لا يمكن تسوية عهدة معكوسة.")
-    settlement_date = settlement_date or timezone.now().date()
+    settlement_date = settlement_date or timezone.localdate()
     returned = _money(returned_amount or ZERO)
     if returned < 0:
         raise ValidationError("المبلغ المرتجع لا يمكن أن يكون سالبًا.")

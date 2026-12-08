@@ -89,6 +89,7 @@ from .services import (
     submit_sales_invoice,
     z_report,
 )
+from django.utils import timezone
 
 RETAIL_READ = ("retail", "view")
 
@@ -1007,7 +1008,7 @@ class ZReportView(APIView):
             branch = Branch.objects.get(pk=branch_id, company=company)
         except Branch.DoesNotExist:
             return Response({"detail": "الفرع غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
-        date_str = request.query_params.get("date") or str(datetime.date.today())
+        date_str = request.query_params.get("date") or str(timezone.localdate())
         try:
             report_date = datetime.date.fromisoformat(date_str)
         except ValueError:
@@ -1040,7 +1041,7 @@ class ProductBatchViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
             qs = qs.filter(
                 quantity__gt=0,
                 expiry_date__isnull=False,
-                expiry_date__lte=datetime.date.today() + datetime.timedelta(days=30),
+                expiry_date__lte=timezone.localdate() + datetime.timedelta(days=30),
             )
         return qs.order_by("expiry_date", "id")
 
@@ -1161,6 +1162,10 @@ class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             batch = ProductBatch.objects.filter(pk=request.data["batch"], company=session.company).first()
             if batch is None:
                 return Response({"detail": "التشغيلة غير موجودة في هذه الشركة."}, status=status.HTTP_400_BAD_REQUEST)
+            if batch.product_id != product.pk:
+                return Response(
+                    {"detail": "تشغيلة بند الجرد لا تخص المنتج المختار."}, status=status.HTTP_400_BAD_REQUEST
+                )
         StockCountLine.objects.update_or_create(
             session=session,
             product=product,

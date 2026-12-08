@@ -131,19 +131,19 @@ class AppointmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @_service_error
     @action(detail=True, methods=["post"])
     def confirm(self, request, pk=None):
-        appt = confirm_appointment(pk, actor=request.user)
+        appt = confirm_appointment(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(appt).data)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
-        appt = cancel_appointment(pk, actor=request.user)
+        appt = cancel_appointment(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(appt).data)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def no_show(self, request, pk=None):
-        appt = mark_no_show(pk, actor=request.user)
+        appt = mark_no_show(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(appt).data)
 
 
@@ -217,7 +217,7 @@ class VisitViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
     @_service_error
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
-        visit = cancel_visit(pk, actor=request.user)
+        visit = cancel_visit(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(visit).data)
 
     @_service_error
@@ -273,7 +273,7 @@ class PrescriptionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @_service_error
     @action(detail=True, methods=["post"])
     def dispense(self, request, pk=None):
-        rx = dispense_prescription(pk, actor=request.user)
+        rx = dispense_prescription(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(rx).data)
 
 
@@ -331,9 +331,10 @@ class LabOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=["post"])
     def record_result(self, request, pk=None):
         order = record_lab_result(
-            pk,
+            self.get_object().pk,
             request.data.get("result_text", ""),
             attachment_ref=request.data.get("attachment_ref", ""),
+            company=self.get_company(),
             actor=request.user,
         )
         return Response(self.get_serializer(order).data)
@@ -341,7 +342,7 @@ class LabOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @_service_error
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
-        order = cancel_lab_order(pk, actor=request.user)
+        order = cancel_lab_order(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(order).data)
 
 
@@ -382,13 +383,13 @@ class VisitInvoiceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
     @_service_error
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
-        invoice = post_visit_invoice(pk, actor=request.user)
+        invoice = post_visit_invoice(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(invoice).data)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
-        invoice = reverse_visit_invoice(pk, actor=request.user)
+        invoice = reverse_visit_invoice(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(invoice).data)
 
     @_service_error
@@ -413,7 +414,7 @@ class VisitInvoiceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
     @_service_error
     @action(detail=True, methods=["post"])
     def submit_claim(self, request, pk=None):
-        claim = submit_insurance_claim(pk, actor=request.user)
+        claim = submit_insurance_claim(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(InsuranceClaimSerializer(claim).data, status=status.HTTP_201_CREATED)
 
 
@@ -447,8 +448,8 @@ class VisitPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
-        self.get_object()  # عزل الفرع: تحصيل فرع آخر = 404 قبل العكس
-        payment = reverse_visit_payment(pk, actor=request.user)
+        # get_object بالأسفل: عزل الشركة والفرع = 404 قبل العكس
+        payment = reverse_visit_payment(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(payment).data)
 
 
@@ -483,10 +484,11 @@ class InsuranceClaimViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=["post"])
     def decide(self, request, pk=None):
         claim = decide_insurance_claim(
-            pk,
+            self.get_object().pk,
             request.data.get("decision"),
             approved_amount=request.data.get("approved_amount"),
             notes=request.data.get("decision_notes", ""),
+            company=self.get_company(),
             actor=request.user,
         )
         return Response(self.get_serializer(claim).data)
@@ -495,8 +497,9 @@ class InsuranceClaimViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=["post"])
     def dispute(self, request, pk=None):
         claim = dispute_insurance_claim(
-            pk,
+            self.get_object().pk,
             notes=request.data.get("decision_notes", ""),
+            company=self.get_company(),
             actor=request.user,
         )
         return Response(self.get_serializer(claim).data)
@@ -504,11 +507,11 @@ class InsuranceClaimViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @_service_error
     @action(detail=True, methods=["post"])
     def resubmit(self, request, pk=None):
-        claim = resubmit_insurance_claim(pk, actor=request.user)
+        claim = resubmit_insurance_claim(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(claim).data)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def settle(self, request, pk=None):
-        claim = settle_insurance_claim(pk, actor=request.user)
+        claim = settle_insurance_claim(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(claim).data)

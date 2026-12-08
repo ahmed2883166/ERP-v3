@@ -50,7 +50,7 @@ def due_date_for(partner, invoice_date):
     الشريك بلا شرط محفوظ يأخذ الافتراضي؛ وإن لم يوجد افتراضي فاليوم نفسه.
     """
     if invoice_date is None:
-        invoice_date = timezone.now().date()
+        invoice_date = timezone.localdate()
     term = getattr(partner, "payment_term", None)
     if term is not None and partner is not None and term.company_id != partner.company_id:
         # شرط تابع لشركة أخرى (بيانات قديمة/خاطئة) لا يُستخدم.
@@ -107,7 +107,7 @@ def create_customer_with_opening(*, company: Company, name, opening_balance=Deci
         )
         post_journal(
             company=company,
-            entry_date=timezone.now().date(),
+            entry_date=timezone.localdate(),
             description=f"رصيد افتتاحي — عميل {name}",
             lines=lines,
             source_type="customer_opening",
@@ -140,7 +140,7 @@ def create_supplier_with_opening(*, company: Company, name, opening_balance=Deci
         )
         post_journal(
             company=company,
-            entry_date=timezone.now().date(),
+            entry_date=timezone.localdate(),
             description=f"رصيد افتتاحي — مورّد {name}",
             lines=lines,
             source_type="supplier_opening",
@@ -215,7 +215,7 @@ def _adjust_opening_balance(*, partner, kind: str, new_opening_balance, reason, 
         )
     journal = post_journal(
         company=locked.company,
-        entry_date=timezone.now().date(),
+        entry_date=timezone.localdate(),
         description=f"تعديل رصيد افتتاحي — {partner_label} {locked.name}: {old_balance} ← {new_balance} — {reason}",
         lines=lines,
         source_type=f"{resource_type}_opening_adjustment",

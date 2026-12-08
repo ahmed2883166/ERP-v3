@@ -22,6 +22,7 @@ from .serializers import (
 )
 from .services import post_journal, reverse_journal, trial_balance
 from cost_centers.models import CostCenter
+from django.utils import timezone
 
 
 class ChartOfAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
@@ -165,7 +166,7 @@ class OpeningEntryView(APIView):
         raw_lines = request.data.get("lines") or []
         raw_date = request.data.get("entry_date")
         try:
-            entry_date = datetime.date.fromisoformat(raw_date) if raw_date else datetime.date.today()
+            entry_date = datetime.date.fromisoformat(raw_date) if raw_date else timezone.localdate()
         except ValueError:
             return Response({"detail": "التاريخ غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
         lines = []

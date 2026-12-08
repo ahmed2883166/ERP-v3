@@ -125,7 +125,7 @@ def create_fund(
     _validate_treasury_account(company, funding_treasury_account)
     if PettyCashFund.objects.filter(company=company, code=str(code).strip()).exists():
         raise ValidationError(f"يوجد صندوق بالكود {code} بالفعل في هذه الشركة.")
-    funding_date = funding_date or timezone.now().date()
+    funding_date = funding_date or timezone.localdate()
 
     txn = post_treasury_transaction(
         company=company,
@@ -183,7 +183,7 @@ def add_expense(
     balance = locked.current_balance
     if amount > balance:
         raise ValidationError(f"المصروف ({amount}) يتجاوز رصيد الصندوق ({balance}) — أعد تعبئة الصندوق أولًا.")
-    expense_date = expense_date or timezone.now().date()
+    expense_date = expense_date or timezone.localdate()
     journal = post_journal(
         company=locked.company,
         entry_date=expense_date,
@@ -272,7 +272,7 @@ def settle_fund(
                 f"إعادة التعبئة ({amount}) تتجاوز ما يلزم لإعادة الصندوق إلى المبلغ المعتمد ({needed})."
             )
     _validate_treasury_account(locked.company, treasury_account)
-    settlement_date = settlement_date or timezone.now().date()
+    settlement_date = settlement_date or timezone.localdate()
     txn = post_treasury_transaction(
         company=locked.company,
         treasury_account=treasury_account,
@@ -336,7 +336,7 @@ def reverse_settlement(settlement_id, *, actor=None) -> PettyCashSettlement:
         treasury_account=txn.treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=txn.amount,
-        transaction_date=timezone.now().date(),
+        transaction_date=timezone.localdate(),
         description=f"عكس إعادة تعبئة صندوق {settlement.fund.name}",
         counterpart_account=_petty_cash_account(settlement.company),
         created_by=actor,
@@ -370,7 +370,7 @@ def count_fund(fund, *, counted_amount, count_date=None, notes="", created_by=No
     if counted < 0:
         raise ValidationError("المبلغ المعدود لا يمكن أن يكون سالبًا.")
     explicit_date = _parse_date(count_date)
-    count_date = explicit_date or timezone.now().date()
+    count_date = explicit_date or timezone.localdate()
     # بتاريخ صريح: المتوقع كما في تاريخ الجرد — حركات بعده لا تدخل
     # المقارنة. بلا تاريخ: المتوقع هو الرصيد الحالي كله.
     expected = locked.balance_as_of(count_date) if explicit_date else locked.current_balance
@@ -446,7 +446,7 @@ def handover_fund(
     if counted < 0:
         raise ValidationError("المبلغ المعدود لا يمكن أن يكون سالبًا.")
     explicit_date = _parse_date(handover_date)
-    handover_date = explicit_date or timezone.now().date()
+    handover_date = explicit_date or timezone.localdate()
     # بتاريخ صريح: المتوقع كما في تاريخ التسليم. بلا تاريخ: الرصيد الحالي.
     expected = locked.balance_as_of(handover_date) if explicit_date else locked.current_balance
     handover = PettyCashCustodianHandover.objects.create(
@@ -489,7 +489,7 @@ def close_fund(fund, *, treasury_account=None, created_by=None) -> PettyCashFund
             treasury_account=treasury_account,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=remaining,
-            transaction_date=timezone.now().date(),
+            transaction_date=timezone.localdate(),
             description=f"ردّ متبقي صندوق نثريات {locked.name} عند الإغلاق",
             counterpart_account=_petty_cash_account(locked.company),
             created_by=created_by,
@@ -499,7 +499,7 @@ def close_fund(fund, *, treasury_account=None, created_by=None) -> PettyCashFund
         PettyCashCount.objects.create(
             fund=locked,
             company=locked.company,
-            count_date=timezone.now().date(),
+            count_date=timezone.localdate(),
             counted_amount=ZERO,
             expected_amount=remaining,
             difference=-remaining,

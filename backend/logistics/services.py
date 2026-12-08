@@ -28,7 +28,6 @@
 - صرف التأمين/الادخار: مدين 2320 / دائن الخزينة.
 """
 
-import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
 from django.db import transaction
@@ -80,7 +79,7 @@ def _log(actor, company, action, resource, obj, label, details=None):
 
 def lookup_route_price(*, company, shipper, origin, destination, vehicle_type="", on_date=None):
     """أحدث سعر خط ساري لشركة بعينها؛ النوع المطابق يسبق السعر العام."""
-    on_date = on_date or datetime.date.today()
+    on_date = on_date or timezone.localdate()
     qs = RoutePrice.objects.filter(
         company=company,
         shipper=shipper,
@@ -188,9 +187,11 @@ def next_settlement_number(company) -> str:
 
 
 @transaction.atomic
-def transition_waybill(waybill_id, target, *, actor=None, delivery_date=None):
+def transition_waybill(waybill_id, target, *, company, actor=None, delivery_date=None):
     waybill = (
-        Waybill.objects.select_for_update(of=("self",)).select_related("company", "shipper", "owner").get(pk=waybill_id)
+        Waybill.objects.select_for_update(of=("self",))
+        .select_related("company", "shipper", "owner")
+        .get(pk=waybill_id, company=company)
     )
     allowed = {
         Waybill.Status.DRAFT: {Waybill.Status.CONFIRMED, Waybill.Status.CANCELLED},
@@ -210,7 +211,7 @@ def transition_waybill(waybill_id, target, *, actor=None, delivery_date=None):
     else:
         amounts = compute_waybill_amounts(waybill)
     if target == Waybill.Status.DELIVERED:
-        waybill.delivery_date = delivery_date or waybill.delivery_date or datetime.date.today()
+        waybill.delivery_date = delivery_date or waybill.delivery_date or timezone.localdate()
         waybill.delivered_at = timezone.now()
         if waybill.owner_journal_id is None:
             owner_extras_paid_by_us = sum(
@@ -402,7 +403,7 @@ def create_invoice_from_waybills(*, company, waybill_ids, invoice_date=None, act
             "company": company,
             "branch": first.branch,
             "customer": first.shipper,
-            "invoice_date": invoice_date or datetime.date.today(),
+            "invoice_date": invoice_date or timezone.localdate(),
             "payment_method": SalesInvoice.PaymentMethod.CREDIT,
             "discount_total": ZERO,
             "notes": (
@@ -433,8 +434,12 @@ def create_invoice_from_waybills(*, company, waybill_ids, invoice_date=None, act
 
 
 @transaction.atomic
-def release_waybill_invoice(waybill_id, *, actor=None):
-    waybill = Waybill.objects.select_for_update(of=("self",)).select_related("sales_invoice").get(pk=waybill_id)
+def release_waybill_invoice(waybill_id, *, company, actor=None):
+    waybill = (
+        Waybill.objects.select_for_update(of=("self",))
+        .select_related("sales_invoice")
+        .get(pk=waybill_id, company=company)
+    )
     if not waybill.sales_invoice_id:
         raise ValueError("البوليصة ليست مفوترة.")
     if waybill.sales_invoice.status != SalesInvoice.Status.REVERSED:
@@ -462,7 +467,7 @@ def insurance_balance(owner, company=None) -> Decimal:
     return money(withheld - released - claimed)
 
 
-def _lock_owner(owner_id):
+def _lock_owner(owner_id, company):
     """قفل موحّد على صف صاحب العربية لكل عملية تخصم من رصيد تأمينه.
 
     الصرف واعتماد المطالبة وعكس التسوية تتسلسل على هذا القفل، فالثاني
@@ -470,7 +475,7 @@ def _lock_owner(owner_id):
     """
     from partners.models import Supplier
 
-    return Supplier.objects.select_for_update().get(pk=owner_id)
+    return Supplier.objects.select_for_update().get(pk=owner_id, company=company)
 
 
 def _claim_destination_account(company, claim):
@@ -478,11 +483,11 @@ def _claim_destination_account(company, claim):
 
 
 @transaction.atomic
-def approve_claim(claim_id, *, actor=None):
+def approve_claim(claim_id, *, company, actor=None):
     claim = (
         OwnerClaim.objects.select_for_update(of=("self",))
         .select_related("company", "owner", "waybill")
-        .get(pk=claim_id)
+        .get(pk=claim_id, company=company)
     )
     if claim.status != OwnerClaim.Status.DRAFT:
         raise ValueError("المطالبة ليست مسودة.")
@@ -490,7 +495,7 @@ def approve_claim(claim_id, *, actor=None):
     if claim.amount <= 0 or not claim.reason.strip():
         raise ValueError("المطالبة تحتاج مبلغًا موجبًا وسببًا موثقًا.")
     if claim.deduction_source == OwnerClaim.Source.INSURANCE:
-        claim.owner = _lock_owner(claim.owner_id)
+        claim.owner = _lock_owner(claim.owner_id, claim.company)
         balance = insurance_balance(claim.owner, claim.company)
         if claim.amount > balance:
             raise ValueError(f"رصيد التأمين/الادخار ({balance}) لا يكفي لهذه المطالبة ({claim.amount}).")
@@ -519,8 +524,8 @@ def approve_claim(claim_id, *, actor=None):
 
 
 @transaction.atomic
-def reject_claim(claim_id, *, actor=None):
-    claim = OwnerClaim.objects.select_for_update().get(pk=claim_id)
+def reject_claim(claim_id, *, company, actor=None):
+    claim = OwnerClaim.objects.select_for_update().get(pk=claim_id, company=company)
     if claim.status != OwnerClaim.Status.DRAFT:
         raise ValueError("لا يمكن رفض مطالبة ليست مسودة.")
     claim.status = OwnerClaim.Status.REJECTED
@@ -559,7 +564,7 @@ def issue_driver_custody(
         driver=driver,
         owner=owner,
         amount=amount,
-        custody_date=custody_date or datetime.date.today(),
+        custody_date=custody_date or timezone.localdate(),
         treasury_account=treasury_account,
         notes=notes or "",
         created_by=actor,
@@ -590,7 +595,7 @@ def issue_owner_advance(*, company, branch, owner, amount, advance_date, treasur
         branch=branch,
         owner=owner,
         amount=amount,
-        advance_date=advance_date or datetime.date.today(),
+        advance_date=advance_date or timezone.localdate(),
         treasury_account=treasury_account,
         notes=notes or "",
         created_by=actor,
@@ -649,7 +654,7 @@ def create_owner_settlement(
     actor=None,
 ):
     """تسوية مرحّلة ذرية؛ الخصومات الزائدة تبقى أرصدة موثقة لا تختفي."""
-    settlement_date = settlement_date or datetime.date.today()
+    settlement_date = settlement_date or timezone.localdate()
     ids = sorted({int(i) for i in (waybill_ids or [])})
     if not ids:
         raise ValueError("اختر بوليصة واحدة على الأقل للتسوية.")
@@ -828,17 +833,17 @@ def create_owner_settlement(
 
 
 @transaction.atomic
-def reverse_owner_settlement(settlement_id, *, actor=None):
+def reverse_owner_settlement(settlement_id, *, company, actor=None):
     settlement = (
         OwnerSettlement.objects.select_for_update(of=("self",))
         .select_related("company", "owner", "treasury_account", "treasury_transaction", "journal_entry")
         .prefetch_related("lines__waybill", "deductions__claim", "deductions__custody", "deductions__advance")
-        .get(pk=settlement_id)
+        .get(pk=settlement_id, company=company)
     )
     if settlement.status != OwnerSettlement.Status.POSTED:
         raise ValueError("التسوية ليست مرحّلة.")
     if settlement.withholding_total > 0:
-        settlement.owner = _lock_owner(settlement.owner_id)
+        settlement.owner = _lock_owner(settlement.owner_id, settlement.company)
         remaining_insurance = money(
             insurance_balance(settlement.owner, settlement.company) - settlement.withholding_total
         )
@@ -895,7 +900,7 @@ def release_insurance(*, company, branch, owner, amount, release_date, treasury_
         raise ValueError("مبلغ صرف التأمين/الادخار يجب أن يكون أكبر من صفر.")
     # RISK-013: نفس قفل صاحب العربية الموحّد — العمليات المتزامنة
     # تتسلسل والثانية ترى الرصيد بعد الأولى فيُرفض ما يتجاوز المتبقي.
-    owner = _lock_owner(owner.pk)
+    owner = _lock_owner(owner.pk, company)
     balance = insurance_balance(owner, company)
     if amount > balance:
         raise ValueError(f"رصيد التأمين/الادخار ({balance}) لا يكفي للصرف ({amount}).")
@@ -904,7 +909,7 @@ def release_insurance(*, company, branch, owner, amount, release_date, treasury_
         branch=branch,
         owner=owner,
         amount=amount,
-        release_date=release_date or datetime.date.today(),
+        release_date=release_date or timezone.localdate(),
         treasury_account=treasury_account,
         notes=notes or "",
         created_by=actor,
@@ -925,15 +930,15 @@ def release_insurance(*, company, branch, owner, amount, release_date, treasury_
 
 
 @transaction.atomic
-def reverse_insurance_release(release_id, *, actor=None):
+def reverse_insurance_release(release_id, *, company, actor=None):
     release = (
         InsuranceRelease.objects.select_for_update(of=("self",))
         .select_related("treasury_account", "treasury_transaction")
-        .get(pk=release_id)
+        .get(pk=release_id, company=company)
     )
     if release.status != InsuranceRelease.Status.POSTED:
         raise ValueError("صرف التأمين/الادخار ليس مرحّلًا.")
-    _lock_owner(release.owner_id)
+    _lock_owner(release.owner_id, release.company)
     if release.treasury_transaction_id and release.treasury_transaction.journal_entry_id:
         # reverse_journal يردّ رصيد الخزينة في المعاملة نفسها.
         reverse_journal(release.treasury_transaction.journal_entry, created_by=actor, entry_date=release.release_date)

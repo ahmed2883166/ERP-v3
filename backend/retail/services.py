@@ -795,6 +795,10 @@ def post_sales_invoice(
     if invoice.payment_method != SalesInvoice.PaymentMethod.CREDIT and (invoice.wht_rate or Decimal("0")) > 0:
         raise ValueError("خصم المنبع للفاتورة الآجلة فقط — لا يُحسب في فاتورة نقدي/بنك/مختلط.")
     compute_invoice_totals(invoice)
+    from approvals.models import FinancialApprovalRequest
+    from approvals.services import assert_approval_gate
+
+    assert_approval_gate(invoice, FinancialApprovalRequest.DocType.SALES_INVOICE)
     # فحص حد الائتمان قبل أي خصم مخزون أو قيد.
     check_credit_limit(invoice, allow_over_limit=allow_over_limit)
 
@@ -1023,8 +1027,10 @@ def post_sales_invoice(
     return invoice
 
 
+@transaction.atomic
 def _refresh_order_status(order: SalesOrder):
     """تحديث حالة أمر البيع حسب الكميات المُفوترة (في الاتجاهين)."""
+    order = SalesOrder.objects.select_for_update().get(pk=order.pk)
     if order.status == SalesOrder.Status.CANCELLED:
         return
     fully = all(line.invoiced_quantity >= line.quantity for line in order.lines.all())
@@ -1266,7 +1272,7 @@ def pos_sale(
         branch=branch,
         customer=customer,
         number=number,
-        invoice_date=datetime.date.today(),
+        invoice_date=timezone.localdate(),
         payment_method=payment_method,
         treasury_account=treasury_account,
         discount_total=Decimal(str(invoice_discount or "0")),
@@ -1739,7 +1745,7 @@ def accept_quotation(quotation: SalesQuotation, *, created_by=None) -> SalesQuot
         SalesQuotation.Status.SENT,
     ):
         raise ValueError("لا يمكن قبول عرض بهذه الحالة.")
-    if quotation.valid_until and quotation.valid_until < datetime.date.today():
+    if quotation.valid_until and quotation.valid_until < timezone.localdate():
         quotation.status = SalesQuotation.Status.EXPIRED
         quotation.save(update_fields=["status"])
         raise ValueError("انتهت صلاحية العرض.")
@@ -1760,7 +1766,7 @@ def convert_quotation_to_order(quotation: SalesQuotation, *, created_by=None) ->
         customer=quotation.customer,
         quotation=quotation,
         number=number,
-        order_date=datetime.date.today(),
+        order_date=timezone.localdate(),
         status=SalesOrder.Status.CONFIRMED,
         discount_total=quotation.discount_total,
         created_by=created_by,
@@ -1962,7 +1968,7 @@ def create_customer_receipt(
     customer = _Customer.objects.select_for_update().get(pk=customer.pk)
     if customer.company_id != company.pk:
         raise ValueError("العميل لا يتبع هذه الشركة — لا يمكن تسجيل تحصيل له عليها.")
-    receipt_date = receipt_date or datetime.date.today()
+    receipt_date = receipt_date or timezone.localdate()
     checked_allocations = _validate_allocations(company, customer, allocations, amount, receipt_date=receipt_date)
     settled_total = sum(
         (fx["settled_original_base"] if fx else alloc for _inv, alloc, fx in checked_allocations),
@@ -2468,18 +2474,29 @@ def z_report(*, company, branch, report_date):
     sales_count = invoices.count()
     discount_total = sum((inv.discount_total for inv in invoices), Decimal("0"))
     tax_total = sum((inv.tax_total for inv in invoices), Decimal("0"))
+    # الدفعات بتاريخ دفعها لا تاريخ فاتورتها: دفعة اليوم على فاتورة
+    # أمس نقدية اليوم، ودفعة غدًا على فاتورة اليوم ليست نقدية اليوم.
     cash_total = Decimal("0")
     bank_total = Decimal("0")
-    for inv in invoices:
-        for pay in inv.payments.all():
-            if pay.method == SalesPayment.Method.CASH:
-                cash_total += pay.amount
-            else:
-                bank_total += pay.amount
+    for pay in SalesPayment.objects.filter(
+        invoice__company=company,
+        invoice__branch=branch,
+        invoice__status=SalesInvoice.Status.POSTED,
+        payment_date=report_date,
+    ).select_related("treasury_account"):
+        if pay.treasury_account.kind == "CASH":
+            cash_total += pay.amount
+        else:
+            bank_total += pay.amount
     returns_total = sum((r.total for r in returns), Decimal("0"))
     returns_count = returns.count()
+    # مرتجع على حساب بنكي لا يخفض نقدية الدرج.
     cash_returns = sum(
-        (r.total for r in returns if r.treasury_account_id is not None),
+        (
+            r.total
+            for r in returns.select_related("treasury_account")
+            if r.treasury_account_id is not None and r.treasury_account.kind == "CASH"
+        ),
         Decimal("0"),
     )
     return {
@@ -3318,7 +3335,7 @@ def receive_stock_transfer(
         company=transfer.company,
         transfer=transfer,
         number="",
-        receipt_date=receipt_date or datetime.date.today(),
+        receipt_date=receipt_date or timezone.localdate(),
         received_by=received_by,
         received_by_name=received_by_name or "",
         close_transfer=bool(close_transfer),
@@ -3604,7 +3621,7 @@ def create_customer_advance(
     customer = _Customer.objects.select_for_update().get(pk=customer.pk)
     if customer.company_id != company.pk:
         raise ValueError("العميل لا يتبع هذه الشركة — لا يمكن تسجيل دفعة مقدمة له عليها.")
-    advance_date = advance_date or datetime.date.today()
+    advance_date = advance_date or timezone.localdate()
     number = next_number(company, "customer_advance_counter", "ADV")
     txn = post_treasury_transaction(
         company=company,
@@ -3651,7 +3668,7 @@ def recognize_customer_advance(
     remaining = advance.amount - advance.recognized_amount
     if amount > remaining:
         raise ValueError(f"مبلغ الاعتراف ({amount}) أكبر من المتبقي من الدفعة المقدمة ({remaining}).")
-    recognition_date = recognition_date or datetime.date.today()
+    recognition_date = recognition_date or timezone.localdate()
     if recognition_date < advance.advance_date:
         raise ValueError("تاريخ الاعتراف بالإيراد لا يسبق تاريخ الدفعة المقدمة.")
     revenue_account = get_or_create_account(advance.company, revenue_account_code)

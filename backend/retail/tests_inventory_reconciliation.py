@@ -42,7 +42,9 @@ def _gl(company, code):
 class InventoryCostReconciliationTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
-        self.approver = User.objects.create_user(username="approver", password="x", company=self.company, branch=self.branch)
+        self.approver = User.objects.create_user(
+            username="approver", password="x", company=self.company, branch=self.branch
+        )
         self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
         self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
         self.wh_a = Warehouse.objects.create(

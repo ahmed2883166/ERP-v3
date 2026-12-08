@@ -99,8 +99,8 @@ def check_doctor_free(*, company, doctor, start, duration_minutes, exclude_id=No
 
 
 @transaction.atomic
-def confirm_appointment(appointment_id, actor=None) -> Appointment:
-    appt = Appointment.objects.select_for_update().get(pk=appointment_id)
+def confirm_appointment(appointment_id, *, company, actor=None) -> Appointment:
+    appt = Appointment.objects.select_for_update().get(pk=appointment_id, company=company)
     if appt.status != Appointment.Status.BOOKED:
         raise ValueError("لا يمكن تأكيد موعد ليس محجوزًا.")
     appt.status = Appointment.Status.CONFIRMED
@@ -109,9 +109,9 @@ def confirm_appointment(appointment_id, actor=None) -> Appointment:
 
 
 @transaction.atomic
-def cancel_appointment(appointment_id, actor=None) -> Appointment:
+def cancel_appointment(appointment_id, *, company, actor=None) -> Appointment:
     """إلغاء موعد — مرفوض إن اكتمل (له زيارة) أو أُلغي من قبل."""
-    appt = Appointment.objects.select_for_update().get(pk=appointment_id)
+    appt = Appointment.objects.select_for_update().get(pk=appointment_id, company=company)
     if appt.status == Appointment.Status.COMPLETED:
         raise ValueError("لا يمكن إلغاء موعد مكتمل — له زيارة مسجلة.")
     if appt.status not in APPOINTMENT_ACTIVE:
@@ -122,8 +122,8 @@ def cancel_appointment(appointment_id, actor=None) -> Appointment:
 
 
 @transaction.atomic
-def mark_no_show(appointment_id, actor=None) -> Appointment:
-    appt = Appointment.objects.select_for_update().get(pk=appointment_id)
+def mark_no_show(appointment_id, *, company, actor=None) -> Appointment:
+    appt = Appointment.objects.select_for_update().get(pk=appointment_id, company=company)
     if appt.status not in APPOINTMENT_ACTIVE:
         raise ValueError("لا يمكن تسجيل عدم حضور لموعد في هذه الحالة.")
     appt.status = Appointment.Status.NO_SHOW
@@ -198,9 +198,9 @@ def create_visit(
 
 
 @transaction.atomic
-def cancel_visit(visit_id, actor=None) -> Visit:
+def cancel_visit(visit_id, *, company, actor=None) -> Visit:
     """إلغاء زيارة — مرفوضة بعد الفوترة."""
-    visit = Visit.objects.select_for_update().get(pk=visit_id)
+    visit = Visit.objects.select_for_update().get(pk=visit_id, company=company)
     if visit.status == Visit.Status.BILLED:
         raise ValueError("لا يمكن إلغاء زيارة تمت فوترتها — اعكس فاتورتها أولًا.")
     if visit.status == Visit.Status.CANCELLED:
@@ -216,7 +216,7 @@ def cancel_visit(visit_id, actor=None) -> Visit:
 
 
 @transaction.atomic
-def dispense_prescription(prescription_id, actor=None) -> Prescription:
+def dispense_prescription(prescription_id, *, company, actor=None) -> Prescription:
     """صرف روشتة: استهلاك الأصناف المخزّنة من المخزون بتكلفة محرك الجرد
     + قيد مدين 5000 / دائن 1200 بإجمالي التكلفة.
 
@@ -228,7 +228,7 @@ def dispense_prescription(prescription_id, actor=None) -> Prescription:
             "company",
             "visit",
         )
-        .get(pk=prescription_id)
+        .get(pk=prescription_id, company=company)
     )
     if rx.status != Prescription.Status.DRAFT:
         raise ValueError("لا يمكن صرف روشتة ليست مسودة.")
@@ -332,8 +332,8 @@ def dispense_prescription(prescription_id, actor=None) -> Prescription:
 
 
 @transaction.atomic
-def record_lab_result(order_id, result_text, attachment_ref="", actor=None) -> LabOrder:
-    order = LabOrder.objects.select_for_update().get(pk=order_id)
+def record_lab_result(order_id, result_text, attachment_ref="", *, company, actor=None) -> LabOrder:
+    order = LabOrder.objects.select_for_update().get(pk=order_id, company=company)
     if order.status != LabOrder.Status.ORDERED:
         raise ValueError("لا يمكن تسجيل نتيجة لفحص في هذه الحالة.")
     order.result_text = result_text
@@ -344,9 +344,9 @@ def record_lab_result(order_id, result_text, attachment_ref="", actor=None) -> L
 
 
 @transaction.atomic
-def cancel_lab_order(order_id, actor=None) -> LabOrder:
+def cancel_lab_order(order_id, *, company, actor=None) -> LabOrder:
     """إلغاء طلب فحص — مرفوض إن كانت الزيارة مفوترة (الفحص على الفاتورة)."""
-    order = LabOrder.objects.select_for_update().select_related("visit").get(pk=order_id)
+    order = LabOrder.objects.select_for_update().select_related("visit").get(pk=order_id, company=company)
     if order.status == LabOrder.Status.CANCELLED:
         raise ValueError("طلب الفحص ملغي بالفعل.")
     if order.status == LabOrder.Status.RESULT_READY:
@@ -431,7 +431,7 @@ def create_visit_invoice(*, company, branch, visit, invoice_date, examination_fe
 
 
 @transaction.atomic
-def post_visit_invoice(invoice_id, actor=None) -> VisitInvoice:
+def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     """ترحيل فاتورة زيارة: مدين 1100 بحصة المريض + مدين 1120 بحصة التأمين
     / دائن 4310 بالإجمالي. نسبة التغطية من ملف المريض وقت الترحيل."""
     invoice = (
@@ -440,7 +440,7 @@ def post_visit_invoice(invoice_id, actor=None) -> VisitInvoice:
             "company",
             "visit__patient",
         )
-        .get(pk=invoice_id)
+        .get(pk=invoice_id, company=company)
     )
     if invoice.status != VisitInvoice.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل فاتورة ليست مسودة.")
@@ -497,7 +497,7 @@ def post_visit_invoice(invoice_id, actor=None) -> VisitInvoice:
 
 
 @transaction.atomic
-def reverse_visit_invoice(invoice_id, actor=None) -> VisitInvoice:
+def reverse_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     """عكس فاتورة زيارة — مرفوض بعد تقديم مطالبة تأمين أو بعد أي تحصيل.
     الأدوية المصروفة لا تعود للمخزون (صُرفت للمريض فعلًا)."""
     invoice = (
@@ -506,7 +506,7 @@ def reverse_visit_invoice(invoice_id, actor=None) -> VisitInvoice:
             "company",
             "visit",
         )
-        .get(pk=invoice_id)
+        .get(pk=invoice_id, company=company)
     )
     if invoice.status != VisitInvoice.Status.POSTED:
         raise ValueError("لا يوجد فاتورة مرحّلة لعكسها.")
@@ -617,7 +617,7 @@ def collect_visit_payment(
 
 
 @transaction.atomic
-def reverse_visit_payment(payment_id, actor=None) -> VisitPayment:
+def reverse_visit_payment(payment_id, *, company, actor=None) -> VisitPayment:
     """عكس تحصيل زيارة: حركة خزينة عكسية (صرف) — مرفوضة عند عدم كفاية
     رصيد الخزينة."""
     payment = (
@@ -627,7 +627,7 @@ def reverse_visit_payment(payment_id, actor=None) -> VisitPayment:
             "invoice",
             "treasury_account",
         )
-        .get(pk=payment_id)
+        .get(pk=payment_id, company=company)
     )
     if payment.status != VisitPayment.Status.POSTED:
         raise ValueError("لا يوجد تحصيل مرحّل لعكسه.")
@@ -657,7 +657,7 @@ def reverse_visit_payment(payment_id, actor=None) -> VisitPayment:
 
 
 @transaction.atomic
-def submit_insurance_claim(invoice_id, actor=None) -> InsuranceClaim:
+def submit_insurance_claim(invoice_id, *, company, actor=None) -> InsuranceClaim:
     """تقديم مطالبة تأمين على فاتورة مرحّلة لها حصة تأمين."""
     invoice = (
         VisitInvoice.objects.select_for_update()
@@ -665,7 +665,7 @@ def submit_insurance_claim(invoice_id, actor=None) -> InsuranceClaim:
             "company",
             "visit__patient",
         )
-        .get(pk=invoice_id)
+        .get(pk=invoice_id, company=company)
     )
     if invoice.status != VisitInvoice.Status.POSTED:
         raise ValueError("لا يمكن تقديم مطالبة على فاتورة غير مرحّلة.")
@@ -693,7 +693,9 @@ def submit_insurance_claim(invoice_id, actor=None) -> InsuranceClaim:
 
 
 @transaction.atomic
-def decide_insurance_claim(claim_id, decision, approved_amount=None, notes="", actor=None) -> InsuranceClaim:
+def decide_insurance_claim(
+    claim_id, decision, approved_amount=None, notes="", *, company, actor=None
+) -> InsuranceClaim:
     """قرار على مطالبة مقدَّمة: اعتماد كلي / جزئي / رفض.
 
     الجزء المرفوض يعود ذمة على المريض بقيد إعادة تصنيف
@@ -713,7 +715,7 @@ def decide_insurance_claim(claim_id, decision, approved_amount=None, notes="", a
             "company",
             "invoice",
         )
-        .get(pk=claim_id)
+        .get(pk=claim_id, company=company)
     )
     if claim.status != InsuranceClaim.Status.SUBMITTED:
         raise ValueError("لا يمكن البت في مطالبة ليست مقدَّمة.")
@@ -789,10 +791,10 @@ def decide_insurance_claim(claim_id, decision, approved_amount=None, notes="", a
 
 
 @transaction.atomic
-def dispute_insurance_claim(claim_id, notes="", actor=None) -> InsuranceClaim:
+def dispute_insurance_claim(claim_id, notes="", *, company, actor=None) -> InsuranceClaim:
     """الاعتراض على قرار المطالبة (اعتماد جزئي/رفض/تعديل قرار التأمين)
     — ينقلها إلى حالة مستقلة DISPUTED بدل بقائها على القرار القديم."""
-    claim = InsuranceClaim.objects.select_for_update().get(pk=claim_id)
+    claim = InsuranceClaim.objects.select_for_update().get(pk=claim_id, company=company)
     if claim.status not in (
         InsuranceClaim.Status.APPROVED,
         InsuranceClaim.Status.PARTIALLY_APPROVED,
@@ -807,13 +809,17 @@ def dispute_insurance_claim(claim_id, notes="", actor=None) -> InsuranceClaim:
 
 
 @transaction.atomic
-def resubmit_insurance_claim(claim_id, actor=None) -> InsuranceClaim:
+def resubmit_insurance_claim(claim_id, *, company, actor=None) -> InsuranceClaim:
     """إعادة تقديم مطالبة مرفوضة أو معترَض عليها — تعود SUBMITTED
     ليُبت فيها من جديد. المطالبة كان جزءها المرفوض قد أُعيد تصنيفه
     على المريض بقيد (رفض كامل أو اعتماد جزئي)؛ إعادة التقديم تعكس
     ذلك القيد وتعيد الحصص (مريض/تأمين) إلى ما كانت عليه قبل القرار،
     فالقرار الجديد يبدأ من المبلغ المطالَب به كاملًا بلا ازدواج."""
-    claim = InsuranceClaim.objects.select_for_update().select_related("company", "invoice").get(pk=claim_id)
+    claim = (
+        InsuranceClaim.objects.select_for_update()
+        .select_related("company", "invoice")
+        .get(pk=claim_id, company=company)
+    )
     if claim.status not in (InsuranceClaim.Status.REJECTED, InsuranceClaim.Status.DISPUTED):
         raise ValueError("لا يمكن إعادة تقديم مطالبة ليست مرفوضة أو معترَضًا عليها.")
     if claim.journal_entry_id:
@@ -847,10 +853,10 @@ def resubmit_insurance_claim(claim_id, actor=None) -> InsuranceClaim:
 
 
 @transaction.atomic
-def settle_insurance_claim(claim_id, actor=None) -> InsuranceClaim:
+def settle_insurance_claim(claim_id, *, company, actor=None) -> InsuranceClaim:
     """تسوية مطالبة معتمَدة بعد اكتمال تحصيل المستحق التأميني —
     حالة مستقلة SETTLED تغلق دورة المتابعة."""
-    claim = InsuranceClaim.objects.select_for_update().select_related("invoice").get(pk=claim_id)
+    claim = InsuranceClaim.objects.select_for_update().select_related("invoice").get(pk=claim_id, company=company)
     if claim.status not in (
         InsuranceClaim.Status.APPROVED,
         InsuranceClaim.Status.PARTIALLY_APPROVED,

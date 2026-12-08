@@ -93,7 +93,7 @@ def tax_due_periods(company, today=None):
     """فترات الإقرار غير المقدَّمة مع حالة كل منها (overdue/due_soon/ok)."""
     from .models import TaxFilingRecord, TaxFilingSetting
 
-    today = today or timezone.now().date()
+    today = today or timezone.localdate()
     setting, _ = TaxFilingSetting.objects.get_or_create(company=company)
     if not setting.enabled:
         return {"setting": setting, "periods": []}
@@ -168,7 +168,7 @@ def collect_alerts(company, today=None):
     from partners.models import Customer
     from retail.services import customer_outstanding
 
-    today = today or timezone.now().date()
+    today = today or timezone.localdate()
     soon = today + datetime.timedelta(days=DUE_SOON_DAYS)
     alerts = []
 

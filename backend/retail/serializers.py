@@ -1,4 +1,3 @@
-import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
 from django.db import transaction
@@ -45,6 +44,7 @@ from .models import (
     StockTransferReceipt,
 )
 from .services import compute_invoice_totals, sales_invoice_payment_for
+from django.utils import timezone
 
 
 def _price_from_list(company, customer, price_list, product, on_date):
@@ -457,7 +457,7 @@ class SalesInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
         payments_data = validated_data.pop("payments", [])
         if not lines_data:
             raise serializers.ValidationError("الفاتورة تحتاج بندًا واحدًا على الأقل.")
-        validated_data.setdefault("invoice_date", datetime.date.today())
+        validated_data.setdefault("invoice_date", timezone.localdate())
         # تاريخ الاستحقاق من شرط سداد العميل إن لم يُرسل صراحةً.
         if "due_date" not in validated_data:
             from partners.services import due_date_for
@@ -480,7 +480,7 @@ class SalesInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
                 _, rate = resolve_rate_for_invoice(
                     validated_data["company"],
                     currency,
-                    validated_data.get("invoice_date", datetime.date.today()),
+                    validated_data.get("invoice_date", timezone.localdate()),
                     validated_data.get("exchange_rate"),
                 )
             except ValueError as exc:
@@ -541,7 +541,9 @@ class SalesInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             )
         return invoice
 
+    @transaction.atomic
     def update(self, instance, validated_data):
+        instance = SalesInvoice.objects.select_for_update().get(pk=instance.pk)
         # التعديل مسموح في المسودة والمرفوضة فقط: الفاتورة بانتظار الاعتماد
         # مقفلة حتى يقرر المدير، والمعتمدة/المرحّلة/المعكوسة لا تُعدَّل.
         if instance.status not in (SalesInvoice.Status.DRAFT, SalesInvoice.Status.REJECTED):
@@ -676,7 +678,7 @@ class SalesQuotationSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
         lines_data = validated_data.pop("lines", [])
         if not lines_data:
             raise serializers.ValidationError("العرض يحتاج بندًا واحدًا على الأقل.")
-        validated_data.setdefault("quotation_date", datetime.date.today())
+        validated_data.setdefault("quotation_date", timezone.localdate())
         with transaction.atomic():
             company = validated_data["company"]
             number = _next_number(company, "quotation_counter", "QUOT")
@@ -801,7 +803,7 @@ class SalesOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         lines_data = validated_data.pop("lines", [])
         if not lines_data:
             raise serializers.ValidationError("الأمر يحتاج بندًا واحدًا على الأقل.")
-        validated_data.setdefault("order_date", datetime.date.today())
+        validated_data.setdefault("order_date", timezone.localdate())
         with transaction.atomic():
             company = validated_data["company"]
             number = _next_number(company, "sales_order_counter", "SO")
@@ -943,7 +945,7 @@ class SalesReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
         lines_data = validated_data.pop("lines", [])
         if not lines_data:
             raise serializers.ValidationError("المرتجع يحتاج بندًا واحدًا على الأقل.")
-        validated_data.setdefault("return_date", datetime.date.today())
+        validated_data.setdefault("return_date", timezone.localdate())
         with transaction.atomic():
             company = validated_data["company"]
             number = _next_number(company, "sales_return_counter", "SR")
@@ -1027,7 +1029,7 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         from .services import create_customer_receipt
 
         company = validated_data.pop("company", None) or self.context["request"].user.company
-        validated_data.setdefault("receipt_date", datetime.date.today())
+        validated_data.setdefault("receipt_date", timezone.localdate())
         allocations = validated_data.pop("allocations_input", None)
         return create_customer_receipt(
             company=company,
@@ -1135,6 +1137,7 @@ class StockTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             raise serializers.ValidationError("مخزن الوجهة لا ينتمي إلى فرع الوجهة.")
         return attrs
 
+    @transaction.atomic
     def update(self, instance, validated_data):
         if instance.status != StockTransfer.Status.DRAFT:
             raise serializers.ValidationError("لا يمكن تعديل تحويل بعد ترحيله أو شحنه.")
@@ -1154,7 +1157,7 @@ class StockTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
         lines_data = validated_data.pop("lines", [])
         if not lines_data:
             raise serializers.ValidationError("التحويل يحتاج بندًا واحدًا على الأقل.")
-        validated_data.setdefault("transfer_date", datetime.date.today())
+        validated_data.setdefault("transfer_date", timezone.localdate())
         with transaction.atomic():
             company = validated_data["company"]
             number = _next_number(company, "transfer_counter", "TRF")
@@ -1211,7 +1214,7 @@ class StockAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         lines_data = validated_data.pop("lines", [])
         if not lines_data:
             raise serializers.ValidationError("التسوية تحتاج بندًا واحدًا على الأقل.")
-        validated_data.setdefault("adjustment_date", datetime.date.today())
+        validated_data.setdefault("adjustment_date", timezone.localdate())
         with transaction.atomic():
             company = validated_data["company"]
             number = _next_number(company, "adjustment_counter", "ADJ")
@@ -1384,7 +1387,7 @@ class DeliveryNoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
         lines_data = validated_data.pop("lines", [])
         if not lines_data:
             raise serializers.ValidationError("إذن التسليم يحتاج بندًا واحدًا على الأقل.")
-        validated_data.setdefault("delivery_date", datetime.date.today())
+        validated_data.setdefault("delivery_date", timezone.localdate())
         with transaction.atomic():
             company = validated_data["company"]
             number = _next_number(company, "delivery_counter", "DN")
@@ -1421,6 +1424,13 @@ class StockCountLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             "difference",
         ]
         read_only_fields = ["session", "system_quantity", "difference"]
+
+    def validate(self, attrs):
+        product = attrs.get("product") or getattr(self.instance, "product", None)
+        batch = attrs.get("batch", getattr(self.instance, "batch", None))
+        if batch is not None and product is not None and batch.product_id != product.pk:
+            raise serializers.ValidationError("تشغيلة بند الجرد لا تخص المنتج المختار.")
+        return attrs
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -1471,6 +1481,8 @@ class StockCountSessionSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
             batch = None
             if item.get("batch"):
                 batch = ProductBatch.objects.get(pk=item["batch"], company=company)
+                if batch.product_id != product.pk:
+                    raise serializers.ValidationError("تشغيلة بند الجرد لا تخص المنتج المختار.")
             StockCountLine.objects.create(session=session, product=product, batch=batch)
         for line in lines_data:
             product = line["product"]
@@ -1479,6 +1491,8 @@ class StockCountSessionSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
             batch = line.get("batch")
             if batch is not None and batch.company_id != company.pk:
                 raise serializers.ValidationError("تشغيلة بند الجرد من شركة أخرى.")
+            if batch is not None and batch.product_id != product.pk:
+                raise serializers.ValidationError("تشغيلة بند الجرد لا تخص المنتج المختار.")
             StockCountLine.objects.create(
                 session=session,
                 product=product,
@@ -1491,7 +1505,7 @@ class StockCountSessionSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
 
         products_data = validated_data.pop("products", [])
         lines_data = validated_data.pop("lines", [])
-        validated_data.setdefault("count_date", datetime.date.today())
+        validated_data.setdefault("count_date", timezone.localdate())
         with transaction.atomic():
             company = validated_data["company"]
             number = _next_number(company, "count_counter", "CNT")
@@ -1572,7 +1586,7 @@ class InventoryValuationAssessmentSerializer(CompanyScopedRelatedFieldsMixin, se
         return attrs
 
     def create(self, validated_data):
-        validated_data.setdefault("assessment_date", datetime.date.today())
+        validated_data.setdefault("assessment_date", timezone.localdate())
         assessment = InventoryValuationAssessment.objects.create(number="", **validated_data)
         assessment.number = f"NRV-{assessment.pk:05d}"
         assessment.save(update_fields=["number"])

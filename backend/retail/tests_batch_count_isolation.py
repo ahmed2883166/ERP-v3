@@ -23,7 +23,9 @@ from retail.tracking import receive_batch
 class BatchCountIsolationTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
-        self.approver = User.objects.create_user(username="approver", password="x", company=self.company, branch=self.branch)
+        self.approver = User.objects.create_user(
+            username="approver", password="x", company=self.company, branch=self.branch
+        )
         self.product = Product.objects.create(
             company=self.company,
             name="صنف تشغيلات",

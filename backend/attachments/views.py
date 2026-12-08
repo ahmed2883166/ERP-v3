@@ -4,7 +4,9 @@
 /media/ مباشرة، فلا يصل مستخدم لملف شركة أخرى.
 """
 
+import io
 import os
+import zipfile
 
 from django.contrib.contenttypes.models import ContentType
 from django.http import FileResponse
@@ -18,6 +20,34 @@ from .models import ALLOWED_EXTENSIONS, ALLOWED_MODELS, MAX_SIZE_BYTES, Attachme
 from .serializers import AttachmentSerializer
 
 READ = ("attachments", "view")
+
+
+def _content_matches_extension(upload, ext):
+    """فحص بنيوي للمحتوى (magic bytes) لا الامتداد وحده."""
+    upload.seek(0)
+    head = upload.read(8)
+    upload.seek(0)
+    if ext == "pdf":
+        return head.startswith(b"%PDF-")
+    if ext in ("jpg", "jpeg"):
+        return head.startswith(b"\xff\xd8\xff")
+    if ext == "png":
+        return head.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext in ("doc", "xls"):
+        return head.startswith(bytes.fromhex("d0cf11e0a1b11ae1"))
+    if ext in ("docx", "xlsx"):
+        if not head.startswith(b"PK\x03\x04"):
+            return False
+        try:
+            upload.seek(0)
+            names = zipfile.ZipFile(io.BytesIO(upload.read())).namelist()
+        except zipfile.BadZipFile:
+            return False
+        finally:
+            upload.seek(0)
+        marker = "word/" if ext == "docx" else "xl/"
+        return "[Content_Types].xml" in names and any(n.startswith(marker) for n in names)
+    return False
 
 
 class AttachmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
@@ -56,6 +86,11 @@ class AttachmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         if ext not in ALLOWED_EXTENSIONS:
             return Response(
                 {"detail": f"نوع الملف غير مسموح ({ext}). الأنواع المسموحة: {', '.join(sorted(ALLOWED_EXTENSIONS))}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not _content_matches_extension(upload, ext):
+            return Response(
+                {"detail": "محتوى الملف لا يطابق نوعه المعلن."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         if upload.size > MAX_SIZE_BYTES:

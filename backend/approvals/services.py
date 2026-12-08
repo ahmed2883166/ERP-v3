@@ -136,6 +136,7 @@ def resolve_document(company, doc_type: str, document_id: int):
             "number": doc.number,
             "supplier": doc.supplier.name,
             "payment_date": str(doc.payment_date),
+            "status": doc.status,
             "amount": str(doc.amount),
         }
         return doc, snapshot, doc.amount, Decimal("0"), Decimal("0")
@@ -231,7 +232,11 @@ def enforce_approval_gate(company, doc_type: str, document_id: int, amount, labe
         for req in requests
     ):
         raise ValueError(f"تنفيذ {name} مرفوض: يوجد طلب اعتماد مالي لم يُعتمد بعد — اعتمده المدير أولًا.")
-    doc_amount = Decimal(amount or 0)
+    # التحقق من مبلغ المستند الحالي في قاعدة البيانات، لا من لقطة
+    # وقت الطلب: زيادة المستند بعد الاعتماد تحتاج اعتمادًا جديدًا.
+    # المبلغ الممرر قد يكون الفعلي الأكبر (فاتورة أصل) فيؤخذ الأكبر.
+    _, _, current_total, _, _ = resolve_document(company, doc_type, document_id)
+    doc_amount = max(Decimal(amount or 0), Decimal(current_total or 0))
     if any(
         req.status == FinancialApprovalRequest.Status.APPROVED and (req.requested_amount or Decimal("0")) >= doc_amount
         for req in requests
@@ -241,6 +246,22 @@ def enforce_approval_gate(company, doc_type: str, document_id: int, amount, labe
         f"تنفيذ {name} مرفوض: لا يوجد اعتماد مالي معتمد يغطي مبلغ المستند {doc_amount} — "
         "أنشئ طلب اعتماد مالي على هذا المستند واعتمده المدير أولًا."
     )
+
+
+def assert_approval_gate(doc, doc_type: str) -> None:
+    """بوابة الاعتماد داخل دالة الترحيل نفسها — لا تعتمد على إشارة
+    pre_save وحدها (تخطّي الإنشاء بالحالة النهائية وqueryset.update).
+    تشمل حد الخصم وبوابة طلب الاعتماد بمبلغ المستند الحالي."""
+    if doc is None or doc.pk is None:
+        return
+    enforce_discount_cap(doc, doc_type)
+    amount = getattr(doc, "total", None)
+    if amount is None:
+        amount = getattr(doc, "amount", None)
+    if amount is None:
+        amount = getattr(doc, "original_cost", None)
+    label = getattr(doc, "number", None) or getattr(doc, "code", None) or str(doc.pk)
+    enforce_approval_gate(doc.company, doc_type, doc.pk, amount, label)
 
 
 def enforce_discount_cap(invoice, doc_type: str) -> None:
@@ -280,8 +301,18 @@ def create_approval_request(company, *, doc_type, document_id, user=None, reason
     if not reason:
         raise ValueError("سبب طلب الاعتماد مطلوب.")
     _, snapshot, total, pct, amount = resolve_document(company, doc_type, document_id)
-    if requested_amount is not None and Decimal(str(requested_amount)) < 0:
-        raise ValueError("المبلغ المطلوب لا يمكن أن يكون سالبًا.")
+    if requested_amount is not None:
+        try:
+            requested = Decimal(str(requested_amount))
+        except Exception:
+            raise ValueError("المبلغ المطلوب غير صحيح.") from None
+        if not requested.is_finite() or requested < 0:
+            raise ValueError("المبلغ المطلوب لا يمكن أن يكون سالبًا.")
+        if _to_cents(requested) > _to_cents(total):
+            raise ValueError(
+                f"المبلغ المطلوب {_to_cents(requested)} يتجاوز قيمة المستند الفعلية {_to_cents(total)} — "
+                "لا يمكن طلب اعتماد بمبلغ أكبر من قيمة المستند وقت الطلب."
+            )
     if FinancialApprovalRequest.objects.filter(
         company=company,
         doc_type=doc_type,

@@ -7,17 +7,17 @@
 (سعر الكمية الأكبر يغلب). لا سعر = None (فيستخدم سعر المنتج).
 """
 
-import datetime
 from decimal import Decimal
 
 from django.db.models import Q
 
 from .models import PriceList, PriceListLine
+from django.utils import timezone
 
 
 def _valid_on(qs, on_date):
     if on_date is None:
-        on_date = datetime.date.today()
+        on_date = timezone.localdate()
     return qs.filter(
         Q(valid_from__isnull=True) | Q(valid_from__lte=on_date),
         Q(valid_to__isnull=True) | Q(valid_to__gte=on_date),
@@ -30,7 +30,7 @@ def price_from_list(price_list, product, on_date=None, quantity=Decimal("1")):
         return None
     # صلاحية القائمة الأم نفسها قبل صلاحية البند: قائمة انتهت في
     # 30 نوفمبر لا تُسعّر فاتورة 8 ديسمبر ولو كان البند بلا انتهاء.
-    effective_date = on_date if on_date is not None else datetime.date.today()
+    effective_date = on_date if on_date is not None else timezone.localdate()
     if price_list.valid_from is not None and price_list.valid_from > effective_date:
         return None
     if price_list.valid_to is not None and price_list.valid_to < effective_date:

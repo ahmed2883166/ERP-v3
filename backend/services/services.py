@@ -160,7 +160,7 @@ def start_order(order_id, actor=None) -> ServiceOrder:
 @transaction.atomic
 def consume_order_materials(order_id, actor=None, material_ids=None, issue_date=None) -> list[ServiceWorkOrderMaterial]:
     """صرف الخامات غير المصروفة مرة واحدة بتاريخ الصرف الفعلي؛ إعادة الاستدعاء بلا أثر."""
-    issue_date = issue_date or datetime.date.today()
+    issue_date = issue_date or timezone.localdate()
     if isinstance(issue_date, str):
         issue_date = datetime.date.fromisoformat(issue_date)
     order = _locked_order(order_id)
@@ -457,7 +457,7 @@ def create_invoice_from_orders(*, company, order_ids, invoice_date=None, actor=N
         company=company,
         branch=first.branch,
         customer=first.customer,
-        invoice_date=invoice_date or datetime.date.today(),
+        invoice_date=invoice_date or timezone.localdate(),
         notes="فاتورة خدمات — أوامر شغل: " + "، ".join(o.title for o in orders),
         lines=lines,
         actor=actor,
@@ -514,7 +514,7 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
         raise ValueError("عقد مكتمل بلا تاريخ انتهاء — لا تُولَّد له فواتير اشتراك.")
     if contract.customer_id is None or contract.branch_id is None or contract.start_date is None:
         raise ValueError("العقد يحتاج عميلًا وفرعًا وتاريخ بدء قبل الفوترة.")
-    period_day = period_day or datetime.date.today()
+    period_day = period_day or timezone.localdate()
     if isinstance(period_day, str):
         period_day = datetime.date.fromisoformat(period_day)
     start, end, amount = _cycle_period(contract, period_day)
@@ -583,7 +583,7 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
         contract=contract,
         period_start=start,
         period_end=end,
-        invoice_date=invoice_date or max(start, min(datetime.date.today(), end)),
+        invoice_date=invoice_date or max(start, min(timezone.localdate(), end)),
         amount=amount,
         created_by=actor,
     )
@@ -591,7 +591,7 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
         company=contract.company,
         branch=contract.branch,
         customer=contract.customer,
-        invoice_date=invoice_date or max(start, min(datetime.date.today(), end)),
+        invoice_date=invoice_date or max(start, min(timezone.localdate(), end)),
         notes=f"اشتراك خدمة شهري — {contract.title} ({start} إلى {end})",
         lines=lines,
         actor=actor,
@@ -649,7 +649,7 @@ def _due_periods(contract, as_of: datetime.date):
 
 def generate_due_invoices(*, company=None, as_of=None, actor=None) -> dict:
     """توليد كل دورات الاشتراك المستحقة حتى as_of — مسودات فقط."""
-    as_of = as_of or datetime.date.today()
+    as_of = as_of or timezone.localdate()
     if isinstance(as_of, str):
         as_of = datetime.date.fromisoformat(as_of)
     qs = (
@@ -821,7 +821,7 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         period_totals[key] = period_totals.get(key, Decimal("0")) + amount
     by_period = [{"period": key, "revenue": str(_money(period_totals[key]))} for key in sorted(period_totals)]
 
-    today = datetime.date.today()
+    today = timezone.localdate()
     open_rows = (
         orders.filter(status__in=(ServiceOrder.Status.ASSIGNED, ServiceOrder.Status.IN_PROGRESS))
         .values("technician_id", "technician__full_name_ar")

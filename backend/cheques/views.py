@@ -25,6 +25,7 @@ from .services import (
     due_cheques,
     refresh_due_cheques,
 )
+from django.utils import timezone
 
 READ = ("cheques", "view")
 
@@ -89,13 +90,9 @@ class ChequeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             qs = qs.filter(customer__name__icontains=partner) | qs.filter(supplier__name__icontains=partner)
         due = self.request.query_params.get("due")
         if due == "today":
-            import datetime
-
-            qs = qs.filter(due_date=datetime.date.today(), status__in=(Cheque.Status.PENDING, Cheque.Status.DUE))
+            qs = qs.filter(due_date=timezone.localdate(), status__in=(Cheque.Status.PENDING, Cheque.Status.DUE))
         elif due == "overdue":
-            import datetime
-
-            qs = qs.filter(due_date__lt=datetime.date.today(), status__in=(Cheque.Status.PENDING, Cheque.Status.DUE))
+            qs = qs.filter(due_date__lt=timezone.localdate(), status__in=(Cheque.Status.PENDING, Cheque.Status.DUE))
         return qs
 
     @_service_error

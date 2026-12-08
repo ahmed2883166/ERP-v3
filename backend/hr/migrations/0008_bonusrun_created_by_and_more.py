@@ -6,21 +6,34 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('hr', '0007_eos_previous_termination_pension_dates'),
+        ("hr", "0007_eos_previous_termination_pension_dates"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='bonusrun',
-            name='created_by',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='bonus_runs_created', to=settings.AUTH_USER_MODEL, verbose_name='المنشئ'),
+            model_name="bonusrun",
+            name="created_by",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="bonus_runs_created",
+                to=settings.AUTH_USER_MODEL,
+                verbose_name="المنشئ",
+            ),
         ),
         migrations.AddField(
-            model_name='salaryincreasedecision',
-            name='created_by',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='salary_increases_created', to=settings.AUTH_USER_MODEL, verbose_name='المنشئ'),
+            model_name="salaryincreasedecision",
+            name="created_by",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="salary_increases_created",
+                to=settings.AUTH_USER_MODEL,
+                verbose_name="المنشئ",
+            ),
         ),
     ]

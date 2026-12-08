@@ -280,13 +280,13 @@ class ApprovalTests(TestCase):
                 "doc_type": "PURCHASE_INVOICE",
                 "document_id": inv["id"],
                 "reason": "اختبار",
-                "requested_amount": "10000",
+                "requested_amount": "100",
             },
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
         req_id = resp.data["id"]
-        self.assertEqual(resp.data["requested_amount"], "10000.00")
+        self.assertEqual(resp.data["requested_amount"], "100.00")
         # تعديل المسودة لقيمة سالبة مرفوض كالإنشاء، والمبلغ لا يتغير.
         resp = self.client.patch(
             f"/api/approvals/requests/{req_id}/",
@@ -295,15 +295,15 @@ class ApprovalTests(TestCase):
         )
         self.assertEqual(resp.status_code, 400, resp.content)
         req = FinancialApprovalRequest.objects.get(pk=req_id)
-        self.assertEqual(req.requested_amount, Decimal("10000.00"))
+        self.assertEqual(req.requested_amount, Decimal("100.00"))
         # تعديل لقيمة موجبة ما زال يعمل.
         resp = self.client.patch(
             f"/api/approvals/requests/{req_id}/",
-            {"requested_amount": "9000"},
+            {"requested_amount": "90"},
             format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(resp.data["requested_amount"], "9000.00")
+        self.assertEqual(resp.data["requested_amount"], "90.00")
 
     def test_request_create_forbidden_for_viewer(self):
         inv = self._create_purchase_invoice()

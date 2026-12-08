@@ -21,7 +21,7 @@
 
 import calendar
 from datetime import date, timedelta
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import transaction
 from django.db.models import Q, Sum
@@ -282,7 +282,16 @@ def acquire_asset_via_invoice(asset: Asset, *, supplier, invoice_number=None, in
     asset = Asset.objects.select_for_update().get(pk=asset.pk)
     if asset.status != Asset.Status.ACTIVE:
         raise ValueError("الأصل مستبعد — لا يمكن ربط فاتورة شراء به.")
-    # بوابة الاعتماد المالي قبل إنشاء فاتورة الاقتناء وترحيلها.
+    if supplier is None or supplier.company_id != asset.company_id:
+        raise ValueError("المورّد من شركة أخرى — اختر مورّدًا من شركة الأصل.")
+    try:
+        amount = Decimal(str(amount))
+    except InvalidOperation:
+        raise ValueError("مبلغ فاتورة الأصل غير صحيح.") from None
+    if not amount.is_finite() or amount <= 0:
+        raise ValueError("مبلغ فاتورة الأصل يجب أن يكون أكبر من صفر.")
+    # بوابة الاعتماد المالي قبل إنشاء فاتورة الاقتناء وترحيلها،
+    # وبالمبلغ الفعلي للفاتورة لا بتكلفة الأصل المسجلة.
     from approvals.models import FinancialApprovalRequest
     from approvals.services import enforce_approval_gate
 
@@ -290,12 +299,9 @@ def acquire_asset_via_invoice(asset: Asset, *, supplier, invoice_number=None, in
         asset.company,
         FinancialApprovalRequest.DocType.ASSET_PURCHASE,
         asset.pk,
-        asset.original_cost,
+        amount,
         asset.code,
     )
-    amount = Decimal(str(amount))
-    if amount <= 0:
-        raise ValueError("مبلغ فاتورة الأصل يجب أن يكون أكبر من صفر.")
     invoice_date = invoice_date or asset.acquisition_date
     if invoice_number:
         if PurchaseInvoice.objects.filter(company=asset.company, number=invoice_number).exists():
@@ -1644,7 +1650,7 @@ def depreciation_schedule(asset: Asset, as_of=None):
     - وحدات الإنتاج: لا قسط شهري ثابت ولا إسقاط (يعتمد على الإنتاج
       الفعلي) — يُعرض قسط الوحدة الواحدة بدلًا منه.
     """
-    as_of = as_of or date.today()
+    as_of = as_of or timezone.localdate()
     units_out = []
     totals = {"cost": ZERO, "accumulated": ZERO, "net_book_value": ZERO, "monthly": ZERO}
     for component, cost, salvage, life, start in asset.units():
@@ -2609,7 +2615,7 @@ def create_asset_movement(
         raise ValueError("لا يمكن نقل أصل مستبعد.")
     if asset.movements.filter(status=AssetMovement.Status.OPEN).exists():
         raise ValueError("للأصل نقل مفتوح بالفعل — أكمله أو ألغه أولًا.")
-    movement_date = _as_date(movement_date or date.today(), "تاريخ النقل")
+    movement_date = _as_date(movement_date or timezone.localdate(), "تاريخ النقل")
     if to_branch is not None and to_branch.company_id != company.id:
         raise ValueError("فرع الوجهة لا يتبع الشركة.")
     if to_employee is not None and to_employee.company_id != company.id:

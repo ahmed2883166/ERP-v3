@@ -15,6 +15,7 @@ from audit.services import log_action
 from core.confirmations import negative_treasury_confirmed
 
 from .models import TreasuryAccount, TreasuryTransaction, TreasuryTransfer
+from django.utils import timezone
 
 
 class TreasuryLinkError(ValueError):
@@ -89,7 +90,7 @@ def post_treasury_opening(account, *, user=None, entry_date=None):
     }
     return post_journal(
         company=account.company,
-        entry_date=entry_date or datetime.date.today(),
+        entry_date=entry_date or timezone.localdate(),
         description=f"رصيد افتتاحي — {account.name}",
         lines=[cash_line, equity_line],
         source_type="treasury_opening",
@@ -410,7 +411,6 @@ def weekly_negative_treasury_report(company, *, days=7, end=None) -> dict:
     بمن أكّده ومتى والحساب والرصيد قبل/بعد، فلا حركة سالبة مؤكدة
     خارج التقرير. ``days`` نافذة التقرير (افتراضيًا أسبوع).
     """
-    import datetime
 
     from django.utils import timezone
 

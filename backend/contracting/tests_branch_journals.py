@@ -42,7 +42,9 @@ def tb_balance(company, code, branch=None):
 class ContractingBranchJournalTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user, self.roles = make_company()
-        self.approver = User.objects.create_user(username="approver", password="x", company=self.company, branch=self.branch)
+        self.approver = User.objects.create_user(
+            username="approver", password="x", company=self.company, branch=self.branch
+        )
         self.branch_b = Branch.objects.create(company=self.company, name="فرع ثانٍ", is_main=False)
         self.today = datetime.date.today()
         self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)

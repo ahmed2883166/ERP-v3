@@ -155,7 +155,9 @@ def line_non_recoverable_tax(line) -> Decimal:
     return (net * line.tax_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+@transaction.atomic
 def refresh_order_receipt_status(order: PurchaseOrder) -> None:
+    order = PurchaseOrder.objects.select_for_update().get(pk=order.pk)
     lines = list(order.lines.all())
     if not lines:
         return
@@ -176,6 +178,10 @@ def approve_purchase_order(order: PurchaseOrder, user=None) -> PurchaseOrder:
     if order.status != PurchaseOrder.Status.DRAFT:
         raise ValueError("لا يمكن اعتماد أمر شراء ليس في حالة مسودة.")
     assert_not_self_approval(order.company_id, order.created_by_id, user)
+    from approvals.models import FinancialApprovalRequest
+    from approvals.services import assert_approval_gate
+
+    assert_approval_gate(order, FinancialApprovalRequest.DocType.PURCHASE_ORDER)
     if not order.lines.exists():
         raise ValueError("أمر الشراء بلا بنود.")
     order.status = PurchaseOrder.Status.APPROVED
@@ -247,8 +253,14 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         invoice.total = _passed_total
     if invoice.branch_id is not None and invoice.branch.company_id != invoice.company_id:
         raise ValueError("فرع الفاتورة لا يتبع شركة الفاتورة — اختر فرعًا من فروعها.")
+    if invoice.supplier_id is None or invoice.supplier.company_id != invoice.company_id:
+        raise ValueError("المورّد من شركة أخرى — اختر مورّدًا من شركة الفاتورة.")
     if invoice.status != PurchaseInvoice.Status.DRAFT:
         raise ValueError("فاتورة الشراء هذه ليست في حالة مسودة.")
+    from approvals.models import FinancialApprovalRequest
+    from approvals.services import assert_approval_gate
+
+    assert_approval_gate(invoice, FinancialApprovalRequest.DocType.PURCHASE_INVOICE)
     if invoice.asset_id and invoice.goods_receipt_id:
         raise ValueError("فاتورة اقتناء أصل لا تُربط بإذن استلام بضاعة — افصل أحدهما عن الفاتورة.")
     if invoice.asset_id:
@@ -1333,6 +1345,7 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None)
         for row in returns_qs.values("purchase_invoice_id").annotate(total=Sum("total"))
     }
     stored_qs = PaymentAllocation.objects.filter(
+        payment__status=SupplierPayment.Status.POSTED,
         invoice__supplier_id=supplier.pk,
         invoice__company=company,
         **({"payment__branch": branch} if branch is not None else {}),
@@ -1365,7 +1378,10 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None)
     allocated_ids = set(allocated_qs.values_list("payment_id", flat=True))
     pool_qs = (
         SupplierPayment.objects.filter(
-            company=company, supplier=supplier, **({"branch": branch} if branch is not None else {})
+            company=company,
+            supplier=supplier,
+            status=SupplierPayment.Status.POSTED,
+            **({"branch": branch} if branch is not None else {}),
         )
         .exclude(pk__in=allocated_ids)
         .select_related("treasury_transaction__journal_entry")
@@ -1540,6 +1556,7 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None, branch=None
             SupplierPayment.objects.filter(
                 company=company,
                 supplier_id=supplier_id,
+                status=SupplierPayment.Status.POSTED,
             )
             .exclude(pk__in=allocated_payment_ids)
             .select_related("treasury_transaction__journal_entry")
@@ -1561,6 +1578,7 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None, branch=None
         from django.db.models.functions import Coalesce
 
         stored_qs = PaymentAllocation.objects.filter(
+            payment__status=SupplierPayment.Status.POSTED,
             invoice__supplier_id=supplier_id,
             invoice__company=company,
         ).filter(effective_linked_journal_q("payment__treasury_transaction__journal_entry"))
@@ -1712,8 +1730,10 @@ def purchase_invoice_remaining_for_allocation(company, invoice) -> Decimal:
     from django.db.models import F
     from django.db.models.functions import Coalesce
 
-    stored = PaymentAllocation.objects.filter(invoice=invoice).filter(
-        effective_linked_journal_q("payment__treasury_transaction__journal_entry")
+    stored = (
+        PaymentAllocation.objects.filter(invoice=invoice, payment__status=SupplierPayment.Status.POSTED).filter(
+            effective_linked_journal_q("payment__treasury_transaction__journal_entry")
+        )
     ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
     consumed = SupplierAdvanceConsumption.objects.filter(invoice=invoice, reversed=False).aggregate(
         total=Sum("amount")
@@ -1770,46 +1790,19 @@ def _validate_payment_allocations(company, supplier, allocations, amount, paymen
     return checked
 
 
-@transaction.atomic
-def create_supplier_payment(
-    *,
-    company,
-    branch,
-    supplier,
-    treasury_account,
-    payment_date,
-    amount,
-    notes="",
-    user=None,
-    allocations=None,
-    confirm_negative_treasury=None,
-) -> SupplierPayment:
-    """دفعة لمورّد عبر الخزينة — مرفوضة عند تجاوز المستحق.
-
-    allocations اختياري: [{invoice, amount, amount_fc?}] — تخصيص
-    مخزَّن على فواتير محددة (مجموعه يساوي مبلغ الدفعة)؛ بدونه تبقى
-    الدفعة على مستوى المورّد وتُوزَّع FIFO للعرض فقط كما كانت،
-    وبلا فرق عملة محقق لأن مزيج الفواتير غير محدد حينها.
-
-    فاتورة أجنبية مخصصة: تُقفل الذمة (2000) بقيمتها الدفترية بعد
-    إعادة التقييم، والفرق بين النقد المدفوع والقيمة الدفترية فرق
-    عملة محقق (خسارة مدين 5710 / ربح دائن 4710) في القيد نفسه.
-    """
-    from accounting.services import get_or_create_account
-
+def _validate_supplier_payment(company, branch, supplier, treasury_account, payment_date, amount, allocations):
+    """تحقق مشترك لإنشاء مسودة دفعة مورّد وترحيلها: فرع/خزينة/مورّد
+    من الشركة، تخصيصات سليمة، والمبلغ لا يتجاوز المستحق الحالي.
+    يقفل صف المورّد (RISK-011) ويعيد (supplier, checked, settled_total)."""
     amount = Decimal(str(amount))
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
-    # فرع الدفعة يجب أن يتبع الشركة نفسها — خزينة مشتركة بلا فرع
-    # لا تحجب فرعًا من شركة أخرى، فالفحص صريح هنا لا عبر الخزينة.
     if branch is not None and branch.company_id != company.pk:
         raise ValueError("فرع الدفعة لا يتبع هذه الشركة — اختر فرعًا من فروعها.")
-    # فرع الدفعة يجب أن يطابق فرع الخزينة: القيد يرحل بفرع
-    # الخزينة، فاختلافهما يفرّق الدفعة عن قيدها في تقارير الفروع.
     if branch is not None and treasury_account.branch_id is not None and branch.pk != treasury_account.branch_id:
         raise ValueError("فرع الدفعة لا يطابق فرع حساب الخزينة — اختر خزينة من نفس الفرع.")
-    # RISK-011: قفل صف المورّد — دفعتان متزامنتان تتسلسلان والثانية
-    # ترى المستحق بعد الأولى فتُرفض الزيادة عن المتبقي.
+    if treasury_account.company_id != company.pk:
+        raise ValueError("حساب الخزينة لا يتبع هذه الشركة.")
     from partners.models import Supplier as _Supplier
 
     supplier = _Supplier.objects.select_for_update().get(pk=supplier.pk)
@@ -1826,60 +1819,56 @@ def create_supplier_payment(
     guard_amount = settled_total if checked_allocations else amount
     if guard_amount > outstanding:
         raise ValueError(f"المبلغ ({amount}) يتجاوز المستحق للمورّد ({outstanding}).")
-    counterpart_lines = None
-    settled_carrying = None
-    if checked_allocations:
-        # BUG-046: القيمة الدفترية المسددة تُحفظ مع الدفعة ليخصمها كشف
-        # المورّد عند غياب رابط القيد (بدل القيمة الأصلية settled_base).
-        settled_carrying = settled_total
-    if any(fx for _inv, _alloc, fx in checked_allocations):
-        carrying_total = sum(
-            (fx["carrying_settled"] if fx else alloc for _inv, alloc, fx in checked_allocations),
-            Decimal("0"),
-        )
-        settled_carrying = carrying_total
-        losses = sum(
-            (fx["realized_signed"] for _inv, _alloc, fx in checked_allocations if fx and fx["realized_signed"] > 0),
-            Decimal("0"),
-        )
-        gains = sum(
-            (-fx["realized_signed"] for _inv, _alloc, fx in checked_allocations if fx and fx["realized_signed"] < 0),
-            Decimal("0"),
-        )
-        counterpart_lines = [{"account": get_account(company, "2000"), "debit": carrying_total, "credit": Decimal("0")}]
-        if losses > 0:
-            counterpart_lines.append(
-                {"account": get_or_create_account(company, "5710"), "debit": losses, "credit": Decimal("0")}
-            )
-        if gains > 0:
-            counterpart_lines.append(
-                {"account": get_or_create_account(company, "4710"), "debit": Decimal("0"), "credit": gains}
-            )
-    txn = post_treasury_transaction(
-        company=company,
-        treasury_account=treasury_account,
-        kind="PAYMENT",
-        amount=amount,
-        transaction_date=payment_date,
-        counterpart_account=get_account(company, "2000"),
-        counterpart_lines=counterpart_lines,
-        description=f"دفعة للمورّد {supplier.name}",
-        created_by=user,
-        confirm_negative_treasury=confirm_negative_treasury,
+    return supplier, checked_allocations, settled_total
+
+
+@transaction.atomic
+def create_supplier_payment(
+    *,
+    company,
+    branch,
+    supplier,
+    treasury_account,
+    payment_date,
+    amount,
+    notes="",
+    user=None,
+    allocations=None,
+    confirm_negative_treasury=None,
+    draft=False,
+) -> SupplierPayment:
+    """دفعة لمورّد عبر الخزينة — مرفوضة عند تجاوز المستحق.
+
+    draft=True: تُنشأ مسودة بلا حركة خزينة ولا قيد، فتتاح فرصة
+    إنشاء طلب اعتماد مالي عليها قبل التنفيذ؛ الترحيل لاحقًا بـ
+    post_supplier_payment وبوابة الاعتماد مفروضة عنده. الافتراضي
+    (draft=False) السلوك القائم: إنشاء وترحيل في خطوة واحدة.
+
+    allocations اختياري: [{invoice, amount, amount_fc?}] — تخصيص
+    مخزَّن على فواتير محددة (مجموعه يساوي مبلغ الدفعة)؛ بدونه تبقى
+    الدفعة على مستوى المورّد وتُوزَّع FIFO للعرض فقط كما كانت،
+    وبلا فرق عملة محقق لأن مزيج الفواتير غير محدد حينها.
+
+    فاتورة أجنبية مخصصة: تُقفل الذمة (2000) بقيمتها الدفترية بعد
+    إعادة التقييم، والفرق بين النقد المدفوع والقيمة الدفترية فرق
+    عملة محقق (خسارة مدين 5710 / ربح دائن 4710) في القيد نفسه.
+    """
+    amount = Decimal(str(amount))
+    supplier, checked_allocations, settled_total = _validate_supplier_payment(
+        company, branch, supplier, treasury_account, payment_date, amount, allocations
     )
     payment = SupplierPayment.objects.create(
         company=company,
         branch=branch,
         supplier=supplier,
         treasury_account=treasury_account,
-        treasury_transaction=txn,
         number=next_number(company, "supplier_payment_counter", "SP"),
         payment_date=payment_date,
         amount=amount,
         settled_base=settled_total if checked_allocations else None,
-        settled_carrying=settled_carrying,
         notes=notes,
         created_by=user,
+        status=SupplierPayment.Status.DRAFT,
     )
     for invoice, alloc_amount, fx in checked_allocations:
         PaymentAllocation.objects.create(
@@ -1897,7 +1886,110 @@ def create_supplier_payment(
         resource_type="supplier_payment",
         object_id=payment.pk,
         label=payment.number,
-        details={"amount": str(amount), "supplier": supplier.name},
+        details={"amount": str(amount), "supplier": supplier.name, "draft": bool(draft)},
+    )
+    if draft:
+        return payment
+    return post_supplier_payment(payment, user=user, confirm_negative_treasury=confirm_negative_treasury)
+
+
+@transaction.atomic
+def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_treasury=None) -> SupplierPayment:
+    """ترحيل مسودة دفعة مورّد: بوابة الاعتماد أولًا (طلب مفتوح/مرفوض
+    أو اعتماد لا يغطي المبلغ يرفض قبل أي حركة خزينة أو قيد)، ثم
+    إعادة التحقق من المستحق والتخصيصات تحت قفل المورّد، ثم حركة
+    الخزينة والقيد وتحويل الحالة إلى POSTED."""
+    from approvals.models import FinancialApprovalRequest
+    from approvals.services import enforce_approval_gate
+
+    payment = (
+        SupplierPayment.objects.select_for_update()
+        .select_related("company", "branch", "supplier", "treasury_account")
+        .get(pk=payment.pk)
+    )
+    if payment.status == SupplierPayment.Status.POSTED:
+        raise ValueError("دفعة المورّد مرحّلة بالفعل.")
+    if payment.status == SupplierPayment.Status.REVERSED:
+        raise ValueError("دفعة المورّد معكوسة — لا تُرحَّل.")
+    enforce_approval_gate(
+        payment.company,
+        FinancialApprovalRequest.DocType.SUPPLIER_PAYMENT,
+        payment.pk,
+        payment.amount,
+        payment.number,
+    )
+    stored_allocations = [
+        {"invoice": alloc.invoice_id, "amount": alloc.amount, "amount_fc": alloc.amount_fc}
+        for alloc in payment.allocations.all()
+    ]
+    supplier, checked_allocations, settled_total = _validate_supplier_payment(
+        payment.company,
+        payment.branch,
+        payment.supplier,
+        payment.treasury_account,
+        payment.payment_date,
+        payment.amount,
+        stored_allocations or None,
+    )
+    counterpart_lines = None
+    settled_carrying = None
+    if checked_allocations:
+        settled_carrying = settled_total
+    if any(fx for _inv, _alloc, fx in checked_allocations):
+        carrying_total = sum(
+            (fx["carrying_settled"] if fx else alloc for _inv, alloc, fx in checked_allocations),
+            Decimal("0"),
+        )
+        settled_carrying = carrying_total
+        losses = sum(
+            (fx["realized_signed"] for _inv, _alloc, fx in checked_allocations if fx and fx["realized_signed"] > 0),
+            Decimal("0"),
+        )
+        gains = sum(
+            (-fx["realized_signed"] for _inv, _alloc, fx in checked_allocations if fx and fx["realized_signed"] < 0),
+            Decimal("0"),
+        )
+        counterpart_lines = [
+            {"account": get_account(payment.company, "2000"), "debit": carrying_total, "credit": Decimal("0")}
+        ]
+        if losses > 0:
+            counterpart_lines.append(
+                {"account": get_or_create_account(payment.company, "5710"), "debit": losses, "credit": Decimal("0")}
+            )
+        if gains > 0:
+            counterpart_lines.append(
+                {"account": get_or_create_account(payment.company, "4710"), "debit": Decimal("0"), "credit": gains}
+            )
+    txn = post_treasury_transaction(
+        company=payment.company,
+        treasury_account=payment.treasury_account,
+        kind="PAYMENT",
+        amount=payment.amount,
+        transaction_date=payment.payment_date,
+        counterpart_account=get_account(payment.company, "2000"),
+        counterpart_lines=counterpart_lines,
+        description=f"دفعة للمورّد {supplier.name}",
+        created_by=user,
+        confirm_negative_treasury=confirm_negative_treasury,
+    )
+    for alloc, (_invoice, _alloc_amount, fx) in zip(payment.allocations.all(), checked_allocations, strict=True):
+        alloc.amount_fc = fx["fc_settled"] if fx else alloc.amount_fc
+        alloc.settled_base = fx["settled_original_base"] if fx else None
+        alloc.carrying_settled = fx["carrying_settled"] if fx else None
+        alloc.save(update_fields=["amount_fc", "settled_base", "carrying_settled"])
+    payment.treasury_transaction = txn
+    payment.settled_base = settled_total if checked_allocations else None
+    payment.settled_carrying = settled_carrying
+    payment.status = SupplierPayment.Status.POSTED
+    payment.save(update_fields=["treasury_transaction", "settled_base", "settled_carrying", "status"])
+    log_action(
+        user=user,
+        company=payment.company,
+        action="post",
+        resource_type="supplier_payment",
+        object_id=payment.pk,
+        label=payment.number,
+        details={"amount": str(payment.amount), "supplier": supplier.name},
     )
     return payment
 
@@ -1914,6 +2006,8 @@ def reverse_supplier_payment(payment: SupplierPayment, user=None) -> SupplierPay
     مطابَق في تسوية بنكية.
     """
     payment = SupplierPayment.objects.select_for_update().get(pk=payment.pk)
+    if payment.status == SupplierPayment.Status.DRAFT:
+        raise ValueError("دفعة المورّد مسودة لم تُرحَّل — لا عكس لها.")
     if payment.status == SupplierPayment.Status.REVERSED:
         raise ValueError("دفعة المورّد معكوسة بالفعل — لا تُعكس مرتين.")
     txn = payment.treasury_transaction

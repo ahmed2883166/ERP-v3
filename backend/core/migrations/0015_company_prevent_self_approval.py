@@ -4,15 +4,14 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('core', '0014_period_closed_by_year_close'),
+        ("core", "0014_period_closed_by_year_close"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='company',
-            name='prevent_self_approval',
-            field=models.BooleanField(default=True, verbose_name='منع اعتماد المنشئ لمستنده'),
+            model_name="company",
+            name="prevent_self_approval",
+            field=models.BooleanField(default=True, verbose_name="منع اعتماد المنشئ لمستنده"),
         ),
     ]

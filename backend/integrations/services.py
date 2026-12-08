@@ -36,6 +36,15 @@ def _money(value) -> Decimal:
     return Decimal(value or 0).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+def _decimal_str(value) -> str:
+    """Decimal كنص مضبوط الخانات — لا float في حمولة الضريبة."""
+    return str(_money(value))
+
+
+def _quantity_str(value) -> str:
+    return format(Decimal(value or 0).normalize(), "f")
+
+
 def get_settings(company) -> IntegrationSettings:
     obj, _ = IntegrationSettings.objects.get_or_create(company=company)
     return obj
@@ -119,21 +128,26 @@ def build_eta_payload(invoice, record) -> dict:
                 "itemType": "GS1",
                 "itemCode": line.product.sku or str(line.product_id),
                 "unitType": "EA",
-                "quantity": float(line.quantity),
+                "quantity": _quantity_str(line.quantity),
                 "internalCode": line.product.sku or "",
-                "salesTotal": float(net),
-                "total": float(net + tax),
+                "salesTotal": _decimal_str(net),
+                "total": _decimal_str(net + tax),
                 "valueDifference": 0,
                 "totalTaxableFees": 0,
-                "netTotal": float(net),
-                "itemsDiscount": float(_money(line.discount_amount)),
+                "netTotal": _decimal_str(net),
+                "itemsDiscount": _decimal_str(line.discount_amount),
                 "unitValue": {
                     "currencySold": (invoice.currency.code if invoice.currency_id else company.currency.code),
-                    "amountEGP": float(_money(line.unit_price)),
+                    "amountEGP": _decimal_str(line.unit_price),
                 },
-                "discount": {"rate": 0, "amount": float(_money(line.discount_amount))},
+                "discount": {"rate": 0, "amount": _decimal_str(line.discount_amount)},
                 "taxableItems": [
-                    {"taxType": "T1", "amount": float(tax), "subType": "V009", "rate": float(line.tax_rate or 0)}
+                    {
+                        "taxType": "T1",
+                        "amount": _decimal_str(tax),
+                        "subType": "V009",
+                        "rate": _quantity_str(line.tax_rate or 0),
+                    }
                 ],
             }
         )
@@ -191,13 +205,13 @@ def build_eta_payload(invoice, record) -> dict:
             "terms": "",
         },
         "invoiceLines": invoice_lines,
-        "totalDiscountAmount": float(_money(invoice.discount_total)),
-        "totalSalesAmount": float(_money(invoice.subtotal)),
-        "netAmount": float(_money(invoice.subtotal - invoice.discount_total)),
-        "taxTotals": [{"taxType": "T1", "amount": float(_money(invoice.tax_total))}],
-        "totalAmount": float(_money(invoice.total)),
+        "totalDiscountAmount": _decimal_str(invoice.discount_total),
+        "totalSalesAmount": _decimal_str(invoice.subtotal),
+        "netAmount": _decimal_str(invoice.subtotal - invoice.discount_total),
+        "taxTotals": [{"taxType": "T1", "amount": _decimal_str(invoice.tax_total)}],
+        "totalAmount": _decimal_str(invoice.total),
         "extraDiscountAmount": 0,
-        "totalItemsDiscountAmount": float(_money(invoice.discount_total)),
+        "totalItemsDiscountAmount": _decimal_str(invoice.discount_total),
     }
 
 

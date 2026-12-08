@@ -254,7 +254,7 @@ def reverse_accrual_payment(payment_id, *, actor=None) -> AccrualPayment:
         treasury_account=txn.treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=txn.amount,
-        transaction_date=timezone.now().date(),
+        transaction_date=timezone.localdate(),
         description=f"عكس دفعة من مصروف مستحق: {accrual.description}",
         counterpart_account=get_or_create_account(payment.company, "2120"),
         created_by=actor,
@@ -626,7 +626,7 @@ def reverse_prepayment(prepayment_id, *, actor=None) -> Prepayment:
         treasury_account=txn.treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=txn.amount,
-        transaction_date=timezone.now().date(),
+        transaction_date=timezone.localdate(),
         description=f"عكس مصروف مقدم: {prep.description}",
         counterpart_account=get_or_create_account(prep.company, "1300"),
         created_by=actor,
@@ -736,7 +736,7 @@ def set_accrual_installments(accrual, installments, *, actor=None):
 
 def accrual_installment_rows(accrual, *, today=None):
     """صفوف الجدول للعرض: مبلغ/مدفوع/متبقٍ/حالة/متأخر لكل قسط."""
-    today = today or timezone.now().date()
+    today = today or timezone.localdate()
     rows = []
     for inst in accrual.installments.all().order_by("due_date", "sequence", "id"):
         paid = inst.paid_amount

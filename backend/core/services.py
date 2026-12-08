@@ -6,6 +6,7 @@ from datetime import date
 from django.db import transaction
 
 from .models import Branch, Company, Currency, FiscalYear, Period, Sequence
+from django.utils import timezone
 
 
 def get_or_create_currency(code: str) -> Currency:
@@ -148,5 +149,5 @@ def create_company_with_setup(
         prevent_self_approval=prevent_self_approval,
     )
     Branch.objects.create(company=company, name="الفرع الرئيسي", is_main=True)
-    create_fiscal_year(company, date.today().year)
+    create_fiscal_year(company, timezone.localdate().year)
     return company

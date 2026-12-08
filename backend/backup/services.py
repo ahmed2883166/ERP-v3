@@ -25,9 +25,9 @@
   - تأكيد من خطوتين: رمز لمرة واحدة (10 دقائق) + كلمة سر مدير الشركة
     (تُتحقق من كلمة سره الفعلية عبر check_password) + كتابة اسم الشركة
     حرفيًا. نقرة واحدة لا تمسح شيئًا أبدًا.
-  - المسح داخل معاملة واحدة: حذف كل الشركات عبر جامع الحذف في Django
-    (Collector) فيحلّ كل التبعيات بالترتيب الصحيح، مع حذف سجل التدقيق
-    أولًا بـ _raw_delete لأنه غير قابل للحذف عبر مديره. يُحتفظ فقط
+  - المسح داخل معاملة واحدة ومقيّد بشركة الطالب وحدها: لا تُمسّ
+    بيانات أي شركة أخرى، وسجل التدقيق لا يُمحى أبدًا (يُفصل عن الشركة
+    المحذوفة ويبقى بدليله). يُحتفظ فقط
     بما يلزم للدخول والبدء من جديد: حسابات المستخدمين (وشركتهم تُصفَّر)،
     العملات، تعريفات الصلاحيات والموديولات، رموز الدخول، الجلسات،
     وسجلات طلبات التصفير نفسها. بعد التصفير يعود المستخدم المسؤول إلى
@@ -53,7 +53,7 @@ from pathlib import Path
 import psycopg
 from django.apps import apps
 from django.conf import settings
-from django.db import connection, transaction
+from django.db import connection, models, transaction
 from django.utils import timezone
 
 from audit.services import log_action
@@ -597,6 +597,7 @@ WIPE_EXCLUDE_TABLES = {
     "django_session",  # الجلسات — ليبقى المدير مسجلًا دخوله.
     "authtoken_token",  # رموز الدخول — ليبقى المدير مسجلًا دخوله.
     "backup_resetrequest",  # سجلات طلبات التصفير نفسها.
+    "audit_auditlog",  # سجل التدقيق — لا يُمحى أبدًا، حتى بالتصفير.
 }
 
 
@@ -604,14 +605,62 @@ def _hash_token(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def deletion_summary():
-    """عدد الصفوف التي سيمسحها التصفير، حسب النموذج (للعرض قبل التأكيد)."""
+def _company_scoped_querysets(company):
+    """استعلامات الصفوف التابعة لشركة واحدة لكل نموذج قابل للمسح.
+
+    البذرة: الشركة نفسها وكل نموذج يحمل حقل company. ثم تنتشر الملكية
+    للبنود بلا حقل شركة عبر مفاتيحها الخارجية إلى نماذج مملوكة:
+    مفاتيح CASCADE (البند تابع لرأسه) أولًا إن وُجدت، وإلا مفاتيح
+    PROTECT (مثال بنود الموارد البشرية التابعة للموظف). النماذج
+    العامة بلا أي مسار ملكية (جداول الضرائب، صلاحيات Django) لا
+    تدخل المسح أصلًا.
+    """
+    from core.models import Company
+
+    candidates = [m for m in apps.get_models() if m._meta.db_table not in WIPE_EXCLUDE_TABLES]
+    scoped = {}
+    for model in candidates:
+        if model is Company:
+            scoped[model] = model.objects.filter(pk=company.pk)
+            continue
+        field = next(
+            (f for f in model._meta.get_fields() if getattr(f, "concrete", False) and f.name == "company"),
+            None,
+        )
+        if field is not None and field.is_relation:
+            scoped[model] = model.objects.filter(company=company)
+    changed = True
+    while changed:
+        changed = False
+        for model in candidates:
+            if model in scoped:
+                continue
+            fks = [
+                f
+                for f in model._meta.get_fields()
+                if getattr(f, "concrete", False) and f.is_relation and f.many_to_one and f.related_model in scoped
+            ]
+            if not fks:
+                continue
+            owners = [f for f in fks if f.remote_field.on_delete is models.CASCADE] or [
+                f for f in fks if f.remote_field.on_delete is models.PROTECT
+            ]
+            if not owners:
+                continue
+            condition = models.Q()
+            for f in owners:
+                condition |= models.Q(**{f"{f.name}__in": scoped[f.related_model]})
+            scoped[model] = model.objects.filter(condition)
+            changed = True
+    return scoped
+
+
+def deletion_summary(company):
+    """عدد صفوف الشركة التي سيمسحها التصفير (للعرض قبل التأكيد)."""
     summary = {}
     total = 0
-    for model in apps.get_models():
-        if model._meta.db_table in WIPE_EXCLUDE_TABLES:
-            continue
-        count = model.objects.count()
+    for model, qs in _company_scoped_querysets(company).items():
+        count = qs.count()
         if count:
             summary[model._meta.label] = count
             total += count
@@ -640,7 +689,7 @@ def request_reset(user):
         raise BackupError("لا توجد شركة نشطة لهذا المستخدم.")
     # النسخة التلقائية قبل أي شيء — هي ضمان عدم فقدان البيانات.
     backup = create_auto_backup(company=company)
-    summary = deletion_summary()
+    summary = deletion_summary(company)
     sessions = active_sessions_count(company)
     token = secrets.token_urlsafe(32)
     expires_at = timezone.now() + timedelta(minutes=RESET_TOKEN_TTL_MINUTES)
@@ -702,32 +751,34 @@ def _wipe_order(models):
     return ordered
 
 
-def perform_wipe():
-    """مسح كل بيانات العمل في معاملة واحدة، مع الإبقاء على ما في
-    WIPE_EXCLUDE_TABLES. يعيد ملخص ما حُذف وما بقي من المستخدمين."""
-    from audit.models import AuditLog
+def perform_wipe(company):
+    """مسح بيانات شركة واحدة فقط في معاملة واحدة.
+
+    بيانات الشركات الأخرى لا تُمسّ، وسجل التدقيق لا يُمحى: صفوفه
+    تُفصل عن الشركة المحذوفة (company=NULL) وتبقى بفعلها وفاعلها
+    وبيانها وتفاصيلها — ومنها حدث التصفير نفسه. يعيد ملخص ما حُذف.
+    """
     from core.models import User
 
-    counts = {}
-    wipe_models = []
-    for model in apps.get_models():
-        if model._meta.db_table in WIPE_EXCLUDE_TABLES:
-            continue
-        wipe_models.append(model)
-        counts[model._meta.label] = model.objects.count()
+    scoped = _company_scoped_querysets(company)
+    counts = {model._meta.label: qs.count() for model, qs in scoped.items()}
     with transaction.atomic():
-        # سجل التدقيق غير قابل للحذف عبر مديره — حذف خام أولًا داخل
-        # المعاملة نفسها (وإلا منع PROTECT على الشركة حذفها).
-        AuditLog.objects.all()._raw_delete(using="default")
+        # فصل سجل التدقيق عن الشركة قبل حذفها (PROTECT يمنع الحذف
+        # وهو مرتبط بها) — تحديث خام مقصود هنا وحده، بلا حذف أي صف.
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE audit_auditlog SET company_id = NULL WHERE company_id = %s",
+                [company.pk],
+            )
         # حذف كل نموذج على حدة بالترتيب الطوبولوجي (الأبناء قبل الآباء):
         # جامع واحد لكل النماذج يفشل على PROTECT (مثل TaxTableVersion →
         # TaxTable) لأن الصفوف المحذوفة بسرعة لا تدخل مجموعة الجامع،
         # بينما الحذف المنفصل يجد قاعدة لم يعد فيها أي صف يشير للهدف.
-        for model in _wipe_order(wipe_models):
-            if model is AuditLog:
-                continue
-            model.objects.all().delete()
-    remaining = {model._meta.label: model.objects.count() for model in wipe_models if model.objects.count()}
+        for model in _wipe_order(list(scoped)):
+            scoped[model].delete()
+    remaining = {
+        model._meta.label: qs.count() for model, qs in _company_scoped_querysets(company).items() if qs.count()
+    }
     return {
         "deleted": counts,
         "total_deleted": sum(counts.values()),
@@ -760,6 +811,8 @@ def confirm_reset(user, token, password, confirmation):
         )
         if req is None:
             raise BackupError("رمز التصفير غير صحيح.")
+        if user.company_id is None or req.company_id != user.company_id:
+            raise BackupError("رمز التصفير لا يخص شركة هذا المستخدم.")
         if req.used_at is not None:
             raise BackupError("رمز التصفير مستخدم من قبل — اطلب رمزًا جديدًا.")
         if timezone.now() > req.expires_at:
@@ -774,8 +827,8 @@ def confirm_reset(user, token, password, confirmation):
         if reserved != 1:
             raise BackupError("رمز التصفير مستخدم من قبل — اطلب رمزًا جديدًا.")
         company = user.company
-        # تسجيل الحدث قبل المسح — الصف نفسه يُمسح مع الباقي (موثّق)،
-        # ويبقى تأكيد التصفير في رد العملية وسجل طلبات التصفير.
+        # تسجيل الحدث قبل المسح — سجل التدقيق لا يُمحى بالتصفير،
+        # فيبقى حدث التصفير نفسه دليلًا بعد حذف الشركة.
         log_action(
             user=user,
             company=company,
@@ -788,7 +841,7 @@ def confirm_reset(user, token, password, confirmation):
                 "company_id": req.company_id,
             },
         )
-        summary = perform_wipe()
+        summary = perform_wipe(company)
     summary["backup"] = {
         "filename": req.backup_filename,
         "size": req.backup_size,

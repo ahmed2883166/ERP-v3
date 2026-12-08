@@ -2,6 +2,8 @@
 
 from decimal import Decimal
 
+from django.utils import timezone
+
 from reports.services import ar_aging
 
 from .tests import MedicalBase
@@ -13,7 +15,7 @@ class MedicalReceivablesAgingTests(MedicalBase):
         invoice = self._make_invoice(visit["id"], fee="1000")
         self._post_invoice(invoice["id"])
 
-        report = ar_aging(self.company, self.company.created_at.date() if hasattr(self.company, "created_at") else __import__("django").utils.timezone.localdate())
+        report = ar_aging(self.company, timezone.localdate())
 
         medical = report["medical"]
         self.assertEqual(Decimal(medical["patient_total"]), Decimal("300.00"))

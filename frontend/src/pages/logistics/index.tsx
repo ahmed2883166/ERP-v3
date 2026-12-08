@@ -1,7 +1,8 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   apiDelete,
   apiGet,
+  apiPatch,
   apiPost,
   apiUploadForm,
   companyIdOf,
@@ -42,8 +43,113 @@ function useCommon() {
 function Select({ label, value, onChange, options, required }: { label: string; value: string; onChange: (v: string) => void; options: { id: number | string; name: string }[]; required?: boolean }) {
   return <label>{label}<select required={required} value={value} onChange={(e) => onChange(e.target.value)}><option value="">اختر…</option>{options.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></label>;
 }
-function Field({ label, value, onChange, type = "text", required }: { label: string; value: string; onChange: (v: string) => void; type?: string; required?: boolean }) {
-  return <label>{label}<input required={required} type={type} value={value} onChange={(e) => onChange(e.target.value)} /></label>;
+function Field({ label, value, onChange, type = "text", required, step, min }: { label: string; value: string; onChange: (v: string) => void; type?: string; required?: boolean; step?: string; min?: string }) {
+  return <label>{label}<input required={required} type={type} step={step} min={min} value={value} onChange={(e) => onChange(e.target.value)} /></label>;
+}
+
+// بنود إضافات/خصومات فاتورة النقل لكل شركة مشحون لها
+const asRows = (v: unknown): Row[] => (Array.isArray(v) ? (v as Row[]) : (((v as { results?: Row[] } | null)?.results) ?? []));
+const bySortOrder = (rows: Row[]) => [...rows].sort((a, b) => (Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0)) || (Number(a.id) - Number(b.id)));
+const adjKindLabel = (kind: string) => (kind === "DEDUCTION" ? "خصم" : "إضافة");
+const adjValueLabel = (item: Row) => (item.calc_type === "PERCENT" ? `نسبة ${money(item.value)}%` : `مبلغ ثابت ${money(item.value)}`);
+
+const EMPTY_ROWS: Row[] = [];
+/** customer: "" = كل الشركات، null = لا تحميل (لا شركة مختارة بعد). */
+function useAdjustmentItems(companyId: number | null, customer: string | number | null) {
+  const [items, setItems] = useState<Row[]>(EMPTY_ROWS);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [nonce, setNonce] = useState(0);
+  const skip = !companyId || customer === null;
+  useEffect(() => {
+    if (skip) return;
+    let alive = true; setLoading(true);
+    const q = `company=${companyId}${customer !== "" ? `&customer=${customer}` : ""}`;
+    apiGet(`/logistics/invoice-adjustment-items/?${q}`)
+      .then((v) => { if (alive) { setItems(bySortOrder(asRows(v))); setError(null); } })
+      .catch((e: unknown) => { if (alive) setError(e instanceof Error ? e.message : "تعذّر تحميل بنود الإضافات والخصومات"); })
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, [companyId, customer, nonce, skip]);
+  return { items: skip ? EMPTY_ROWS : items, loading: !skip && loading, error: skip ? null : error, reload: () => setNonce((n) => n + 1) };
+}
+
+function InvoiceAdjustmentItemsCard({ companyId, customers }: { companyId: number | null; customers: Partner[] }) {
+  const [customerFilter, setCustomerFilter] = useState("");
+  const adj = useAdjustmentItems(companyId, customerFilter);
+  const accounts = useLoad<Row[]>(() => apiGet(`/accounting/accounts/?company=${companyId ?? 0}`).then(asRows), [companyId]);
+  const blank: Row = { customer: "", name: "", kind: "ADDITION", calc_type: "FIXED", value: "", account: "", tax_rate: "0", apply_by_default: true, is_active: true, sort_order: "0" };
+  const [form, setForm] = useState<Row>(blank);
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const run = async (fn: () => Promise<unknown>, msg: string) => {
+    setError(null); setNotice(null);
+    try { await fn(); setNotice(msg); adj.reload(); }
+    catch (e) { setError(e instanceof Error ? e.message : "تعذّر تنفيذ العملية"); }
+  };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const payload = {
+      company: companyId, customer: Number(form.customer), name: String(form.name).trim(),
+      kind: form.kind, calc_type: form.calc_type, value: form.value,
+      account: form.account ? Number(form.account) : null,
+      tax_rate: form.tax_rate === "" ? "0" : form.tax_rate,
+      apply_by_default: Boolean(form.apply_by_default), is_active: Boolean(form.is_active),
+      sort_order: Number(form.sort_order || 0),
+    };
+    void run(async () => {
+      if (editingId) await apiPatch(`/logistics/invoice-adjustment-items/${editingId}/`, payload);
+      else await apiPost("/logistics/invoice-adjustment-items/", payload);
+      setEditingId(null); setForm({ ...blank, customer: customerFilter });
+    }, editingId ? "تم حفظ تعديل البند" : "تمت إضافة البند");
+  };
+  const startEdit = (item: Row) => {
+    setEditingId(item.id); setError(null); setNotice(null);
+    setForm({
+      customer: String(item.customer ?? ""), name: item.name ?? "", kind: item.kind ?? "ADDITION",
+      calc_type: item.calc_type ?? "FIXED", value: String(item.value ?? ""), account: item.account ? String(item.account) : "",
+      tax_rate: String(item.tax_rate ?? "0"), apply_by_default: Boolean(item.apply_by_default),
+      is_active: item.is_active !== false, sort_order: String(item.sort_order ?? "0"),
+    });
+  };
+  return <Card title="بنود إضافات وخصومات فاتورة كل شركة">
+    <p>بنود خاصة بكل شركة مشحون لها تظهر عند فوترة بوالصها (إضافة أو خصم، بمبلغ ثابت أو نسبة)، ولكل بند حسابه المقابل في دليل الحسابات. البند «الافتراضي» يُختار تلقائيًا عند الفوترة ويمكن إلغاء اختياره أو تعديل مبلغه قبل إنشاء الفاتورة.</p>
+    <ErrorBox message={error ?? adj.error ?? accounts.error} />{notice && <div className="success-box">{notice}</div>}
+    <div className="form-grid">
+      <Select label="عرض بنود شركة" value={customerFilter} onChange={(v) => { setCustomerFilter(v); if (!editingId) setForm({ ...form, customer: v }); }} options={customers} />
+    </div>
+    {adj.loading ? <Loading /> : adj.items.length === 0
+      ? <p>{customerFilter ? "لا بنود إضافات أو خصومات لهذه الشركة بعد — أضف أول بند من النموذج بالأسفل." : "لا بنود بعد — اختر الشركة وأضف أول بند من النموذج بالأسفل."}</p>
+      : <div className="table-wrap"><table><thead><tr><th>الشركة</th><th>البند</th><th>النوع</th><th>الحساب</th><th>الحساب المقابل</th><th>ضريبة %</th><th>افتراضي؟</th><th>الترتيب</th><th>الحالة</th><th></th></tr></thead><tbody>
+        {adj.items.map((item) => <tr key={item.id}>
+          <td><strong>{item.customer_name || "—"}</strong></td><td>{item.name}</td>
+          <td><StatusBadge tone={item.kind === "DEDUCTION" ? "red" : "green"}>{adjKindLabel(item.kind)}</StatusBadge></td>
+          <td>{adjValueLabel(item)}</td><td>{item.account_name || "—"}</td><td>{money(item.tax_rate)}</td>
+          <td>{item.apply_by_default ? "يُطبق تلقائيًا" : "اختياري"}</td><td>{item.sort_order ?? 0}</td>
+          <td><StatusBadge tone={item.is_active !== false ? "green" : "grey"}>{item.is_active !== false ? "نشط" : "موقوف"}</StatusBadge></td>
+          <td style={{ whiteSpace: "nowrap" }}>
+            <button className="btn btn-sm btn-outline-primary" onClick={() => startEdit(item)}>تعديل</button>{" "}
+            <button className="btn btn-sm btn-outline-secondary" onClick={() => void run(() => apiPatch(`/logistics/invoice-adjustment-items/${item.id}/`, { is_active: item.is_active === false }), item.is_active === false ? "تم تفعيل البند" : "تم إيقاف البند")}>{item.is_active === false ? "تفعيل" : "إيقاف"}</button>{" "}
+            <button className="btn btn-sm btn-outline-danger" onClick={() => { if (window.confirm(`حذف بند «${item.name}» نهائيًا؟`)) void run(() => apiDelete(`/logistics/invoice-adjustment-items/${item.id}/`), "تم حذف البند"); }}>حذف</button>
+          </td></tr>)}
+      </tbody></table></div>}
+    <h3>{editingId ? "تعديل بند" : "بند جديد"}</h3>
+    <form onSubmit={submit} className="form-grid">
+      <Select label="الشركة المشحون لها" required value={form.customer} onChange={(v) => setForm({ ...form, customer: v })} options={customers} />
+      <Field label="اسم البند" required value={form.name} onChange={(v) => setForm({ ...form, name: v })} />
+      <label>النوع<select value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value })}><option value="ADDITION">إضافة على الفاتورة</option><option value="DEDUCTION">خصم من الفاتورة</option></select></label>
+      <label>طريقة الحساب<select value={form.calc_type} onChange={(e) => setForm({ ...form, calc_type: e.target.value })}><option value="FIXED">مبلغ ثابت</option><option value="PERCENT">نسبة %</option></select></label>
+      <Field label={form.calc_type === "PERCENT" ? "النسبة %" : "المبلغ الثابت"} required type="number" step="any" min="0" value={form.value} onChange={(v) => setForm({ ...form, value: v })} />
+      <Select label="الحساب المقابل" required value={form.account} onChange={(v) => setForm({ ...form, account: v })} options={(accounts.data ?? []).filter((a) => a.is_active !== false).map((a) => ({ id: a.id, name: a.code ? `${a.code} — ${a.name_ar ?? a.name ?? ""}` : (a.name_ar ?? a.name ?? "") }))} />
+      <Field label="ضريبة البند %" type="number" step="any" min="0" value={form.tax_rate} onChange={(v) => setForm({ ...form, tax_rate: v })} />
+      <Field label="ترتيب العرض" type="number" step="1" value={form.sort_order} onChange={(v) => setForm({ ...form, sort_order: v })} />
+      <label><input type="checkbox" checked={Boolean(form.apply_by_default)} onChange={(e) => setForm({ ...form, apply_by_default: e.target.checked })} /> يُطبق تلقائيًا عند فوترة بوالص هذه الشركة</label>
+      <label><input type="checkbox" checked={Boolean(form.is_active)} onChange={(e) => setForm({ ...form, is_active: e.target.checked })} /> نشط</label>
+      <button className="btn btn-primary">{editingId ? "حفظ التعديل" : "إضافة البند"}</button>
+      {editingId && <button type="button" className="btn btn-outline-secondary" onClick={() => { setEditingId(null); setForm({ ...blank, customer: customerFilter }); }}>إلغاء التعديل</button>}
+    </form>
+  </Card>;
 }
 
 export function WaybillsPage() {
@@ -54,6 +160,7 @@ export function WaybillsPage() {
   const [shipperFilter, setShipperFilter] = useState(""); const [delegateFilter, setDelegateFilter] = useState(""); const [ownerFilter, setOwnerFilter] = useState("");
   const [selected, setSelected] = useState<Row | null>(null);
   const [invoiceIds, setInvoiceIds] = useState<number[]>([]);
+  const [invoiceAdjState, setInvoiceAdjState] = useState<{ src: Row[]; map: Record<number, { checked: boolean; amount: string }> }>({ src: EMPTY_ROWS, map: {} });
   const [error, setError] = useState<string | null>(null); const [notice, setNotice] = useState<string | null>(null);
   const [form, setForm] = useState<Row>({ branch: "", shipper: "", owner: "", vehicle: "", driver: "", origin: "", destination: "", pickup_date: today(), cargo_description: "", pieces: "", weight: "", volume: "", client_price: "", owner_price: "", pricing_mode: "SPREAD", commission_rate: "0", tax_rate: "0", notes: "" });
   const [addition, setAddition] = useState<Row>({ kind: "ROAD_SCALE", description: "ميزان طريق", amount: "", bearer: "CLIENT", charge_date: today(), paid_by: "DRIVER", reimburse_to: "OWNER_DRIVER", notes: "" });
@@ -66,6 +173,19 @@ export function WaybillsPage() {
     return q.toString();
   }, [common.companyId, debounced, status, dateFrom, dateTo, shipperFilter, delegateFilter, ownerFilter]);
   const list = useLoad<Row[]>(() => apiGet(`/logistics/waybills/?${query}`), [query]);
+  // بنود إضافات/خصومات شركة البوالص المختارة للفوترة
+  const selectedWaybills = (list.data ?? []).filter((w) => invoiceIds.includes(w.id));
+  const invoiceShipperIds = [...new Set(selectedWaybills.map((w) => w.shipper).filter(Boolean))];
+  const invoiceShipper = invoiceShipperIds.length === 1 ? invoiceShipperIds[0] : null;
+  const allSelectedVisible = selectedWaybills.length === invoiceIds.length;
+  const adj = useAdjustmentItems(common.companyId, invoiceShipper);
+  const adjItems = adj.items.filter((i) => i.is_active !== false);
+  // عند تغيّر بنود الشركة تُعاد الاختيارات للافتراضية (apply_by_default) بمبالغ فارغة = تلقائي
+  if (invoiceAdjState.src !== adj.items) {
+    setInvoiceAdjState({ src: adj.items, map: Object.fromEntries(adjItems.map((i) => [i.id, { checked: Boolean(i.apply_by_default), amount: "" }])) });
+  }
+  const invoiceAdj = invoiceAdjState.map;
+  const setInvoiceAdj = (map: Record<number, { checked: boolean; amount: string }>) => setInvoiceAdjState({ src: adj.items, map });
   const reload = async (id?: number) => {
     const rows = await apiGet<Row[]>(`/logistics/waybills/?${query}`); list.setData(rows);
     if (id) setSelected(rows.find((r) => r.id === id) ?? null);
@@ -87,10 +207,25 @@ export function WaybillsPage() {
     } else await apiPost("/logistics/waybill-additions/", payload);
     setReceipt(null);
   }, "تمت إضافة البند إلى «إضافات» وجمعه في الإجمالي", selected.id); };
-  const createInvoice = () => void act(async () => {
-    const invoice = await apiPost<Row>("/logistics/waybills/create-invoice/", { waybill_ids: invoiceIds, invoice_date: today() });
-    setNotice(`تم إنشاء فاتورة مسودة ${invoice.number ?? ""} بإجمالي ${money(invoice.total)}`); setInvoiceIds([]);
-  }, "تم إنشاء فاتورة الشركة");
+  const createInvoice = () => {
+    // مبلغ معدّل فارغ = يُحسب تلقائيًا؛ قائمة فارغة = بلا أي بنود (لا الافتراضية)
+    const adjustments = adjItems
+      .filter((i) => invoiceAdj[i.id]?.checked)
+      .map((i) => {
+        const amount = (invoiceAdj[i.id]?.amount ?? "").trim();
+        return amount ? { item: i.id, amount } : { item: i.id };
+      });
+    if (adjustments.some((a) => "amount" in a && (Number.isNaN(Number(a.amount)) || Number(a.amount) < 0))) {
+      setError("مبلغ البند المعدّل يجب أن يكون رقمًا موجبًا، أو اتركه فارغًا ليُحسب تلقائيًا"); return;
+    }
+    void act(async () => {
+      // إن تعذّر عرض بنود الشركة (بوالص خارج القائمة الحالية) لا نرسل adjustments فتُطبق الافتراضية
+      const payload: Row = { waybill_ids: invoiceIds, invoice_date: today() };
+      if (invoiceShipper && allSelectedVisible) payload.adjustments = adjustments;
+      const invoice = await apiPost<Row>("/logistics/waybills/create-invoice/", payload);
+      setNotice(`تم إنشاء فاتورة مسودة ${invoice.number ?? ""} بإجمالي ${money(invoice.total)}`); setInvoiceIds([]); setInvoiceAdj({});
+    }, "تم إنشاء فاتورة الشركة");
+  };
   const statuses = [["DRAFT","مسودة"],["CONFIRMED","مؤكدة"],["IN_TRANSIT","في الطريق"],["DELIVERED","مسلمة"],["INVOICED","مفوترة"],["SETTLED","مسوّاة"],["CANCELLED","ملغاة"]].map(([value,label])=>({value,label}));
   return <div>
     <PageHeader title="البوالص" subtitle="اسم الشركة المشحون لها ظاهر بوضوح في كل بوليصة حتى لا تختلط بوالص الشركات." />
@@ -124,7 +259,33 @@ export function WaybillsPage() {
         <Select label="فلتر المندوب" value={delegateFilter} onChange={setDelegateFilter} options={(common.employees.data ?? []).map((e)=>({id:e.id,name:e.full_name_ar}))} />
         <Select label="فلتر صاحب العربية" value={ownerFilter} onChange={setOwnerFilter} options={common.suppliers.data ?? []} />
       </div>
-      {invoiceIds.length > 0 && <button className="btn btn-primary" onClick={createInvoice}>فوترة البوالص المختارة لشركة واحدة ({invoiceIds.length})</button>}
+      {invoiceIds.length > 0 && <div>
+        <h3>فوترة {invoiceIds.length} بوليصة{selectedWaybills[0]?.shipper_name ? ` — ${selectedWaybills[0].shipper_name}` : ""}</h3>
+        {invoiceShipperIds.length > 1
+          ? <div className="error-box">البوالص المختارة لأكثر من شركة — لا تخلط بوالص الشركات في فاتورة واحدة؛ اختر بوالص شركة واحدة فقط.</div>
+          : !allSelectedVisible
+            ? <p>بعض البوالص المختارة خارج القائمة المعروضة حاليًا، فستُطبق بنود الإضافات والخصومات الافتراضية لشركتها تلقائيًا.</p>
+            : adj.loading ? <Loading />
+            : adj.error ? <div><ErrorBox message={adj.error} /><button className="btn btn-sm btn-outline-primary" onClick={adj.reload}>إعادة تحميل البنود</button></div>
+            : adjItems.length === 0
+              ? <p>لا بنود إضافات أو خصومات معرّفة لهذه الشركة (تُعرّف من صفحة أسعار خطوط السير وبيانات الشركات).</p>
+              : <>
+                <p>بنود إضافات وخصومات هذه الشركة: اختر ما يُطبق على الفاتورة، واترك مبلغ البند فارغًا ليُحسب تلقائيًا أو اكتب مبلغًا معدّلًا. إلغاء اختيار الكل يعني فاتورة بلا أي بنود.</p>
+                <div className="table-wrap"><table><thead><tr><th>يُطبق؟</th><th>البند</th><th>النوع</th><th>الحساب</th><th>الحساب المقابل</th><th>ضريبة %</th><th>المبلغ المعدّل (فارغ = تلقائي)</th></tr></thead><tbody>
+                  {adjItems.map((item) => {
+                    const sel = invoiceAdj[item.id] ?? { checked: false, amount: "" };
+                    return <tr key={item.id}>
+                      <td><input type="checkbox" checked={sel.checked} onChange={(e) => setInvoiceAdj({ ...invoiceAdj, [item.id]: { ...sel, checked: e.target.checked } })} /></td>
+                      <td>{item.name}{item.apply_by_default ? " (افتراضي)" : ""}</td>
+                      <td><StatusBadge tone={item.kind === "DEDUCTION" ? "red" : "green"}>{adjKindLabel(item.kind)}</StatusBadge></td>
+                      <td>{adjValueLabel(item)}</td><td>{item.account_name || "—"}</td><td>{money(item.tax_rate)}</td>
+                      <td><input type="number" step="any" min="0" disabled={!sel.checked} placeholder={item.calc_type === "PERCENT" ? "تلقائي (نسبة)" : `تلقائي (${money(item.value)})`} value={sel.amount} onChange={(e) => setInvoiceAdj({ ...invoiceAdj, [item.id]: { ...sel, amount: e.target.value } })} /></td>
+                    </tr>;
+                  })}
+                </tbody></table></div>
+              </>}
+        <button className="btn btn-primary" disabled={invoiceShipperIds.length > 1 || (allSelectedVisible && (adj.loading || Boolean(adj.error)))} onClick={createInvoice}>فوترة البوالص المختارة لشركة واحدة ({invoiceIds.length})</button>
+      </div>}
       {list.loading ? <Loading /> : <div className="table-wrap"><table><thead><tr><th>فوترة</th><th>البوليصة</th><th>الشركة المشحون لها</th><th>المندوب</th><th>صاحب العربية</th><th>الخط</th><th>سعر الشركة</th><th>مجموع الإضافات</th><th>الإجمالي</th><th>الربح</th><th>الحالة</th><th></th></tr></thead><tbody>
         {(list.data ?? []).map((w)=><tr key={w.id}>
           <td>{!w.sales_invoice && ["DELIVERED","SETTLED"].includes(w.status) && <input type="checkbox" checked={invoiceIds.includes(w.id)} onChange={(e)=>setInvoiceIds(e.target.checked?[...invoiceIds,w.id]:invoiceIds.filter((id)=>id!==w.id))} />}</td>
@@ -174,7 +335,7 @@ export function RoutePricesPage() {
   const [profile,setProfile]=useState<Row>({customer:"",delegate:"",notes:""});
   const [agreement,setAgreement]=useState<Row>({owner:"",withholding_type:"INSURANCE",withholding_rate:"0",withholding_fixed:"0",release_month:"12",release_day:"31",notes:""});
   const submit=async(e:FormEvent,url:string,payload:Row,msg:string,reload:()=>Promise<unknown>)=>{e.preventDefault();setError(null);try{await apiPost(url,payload);setNotice(msg);await reload();}catch(err){setError(err instanceof Error?err.message:"تعذّر الحفظ");}};
-  return <div><PageHeader title="أسعار خطوط السير وبيانات الشركات" subtitle="لكل شركة أسعارها ومندوبها؛ الأسعار القديمة تبقى محفوظة ولا تغيّر بوالص سابقة."/><ErrorBox message={error}/>{notice&&<div className="success-box">{notice}</div>}
+  return <div><PageHeader title="أسعار خطوط السير وبيانات الشركات" subtitle="لكل شركة أسعارها ومندوبها وبنود إضافات وخصومات فاتورتها؛ الأسعار القديمة تبقى محفوظة ولا تغيّر بوالص سابقة."/><ErrorBox message={error}/>{notice&&<div className="success-box">{notice}</div>}
     <Card title="سعر خط جديد"><form className="form-grid" onSubmit={(e)=>void submit(e,"/logistics/route-prices/",{...price,branch:price.branch?Number(price.branch):null,shipper:Number(price.shipper),effective_to:price.effective_to||null},"تم حفظ سعر الخط",async()=>prices.setData(await apiGet(`/logistics/route-prices/?company=${common.companyId ?? 0}`)))}>
       <Select label="الشركة" required value={price.shipper} onChange={(v)=>setPrice({...price,shipper:v})} options={common.customers.data??[]}/><Select label="الفرع" value={price.branch} onChange={(v)=>setPrice({...price,branch:v})} options={common.branches.data??[]}/>
       <Field label="من" required value={price.origin} onChange={(v)=>setPrice({...price,origin:v})}/><Field label="إلى" required value={price.destination} onChange={(v)=>setPrice({...price,destination:v})}/>
@@ -192,6 +353,7 @@ export function RoutePricesPage() {
       <Field label="شهر الصرف" type="number" value={agreement.release_month} onChange={(v)=>setAgreement({...agreement,release_month:v})}/><Field label="يوم الصرف" type="number" value={agreement.release_day} onChange={(v)=>setAgreement({...agreement,release_day:v})}/>
       <button className="btn btn-primary">حفظ الاتفاق</button></form>
       <ul>{(agreements.data??[]).map((a)=><li key={a.id}>{a.owner_name}: {a.withholding_type_display} {a.withholding_rate}% / {money(a.withholding_fixed)} — الرصيد المحتجَز {money(a.insurance_balance)}</li>)}</ul></Card>
+    <InvoiceAdjustmentItemsCard companyId={common.companyId} customers={common.customers.data ?? []} />
   </div>;
 }
 

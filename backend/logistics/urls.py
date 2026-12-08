@@ -13,6 +13,8 @@ from .views import (
     RoutePriceViewSet,
     ShipperProfileViewSet,
     ShipmentViewSet,
+    TransportInvoiceAdjustmentItemViewSet,
+    TransportInvoiceAdjustmentViewSet,
     TripViewSet,
     VehicleViewSet,
     WaybillExtraChargeViewSet,
@@ -35,5 +37,7 @@ router.register("driver-custodies", DriverCustodyViewSet)
 router.register("owner-advances", OwnerAdvanceViewSet)
 router.register("owner-settlements", OwnerSettlementViewSet)
 router.register("insurance-releases", InsuranceReleaseViewSet)
+router.register("invoice-adjustment-items", TransportInvoiceAdjustmentItemViewSet, basename="invoice-adjustment-item")
+router.register("invoice-adjustments", TransportInvoiceAdjustmentViewSet, basename="invoice-adjustment")
 
 urlpatterns = [path("reports/", LogisticsReportsView.as_view()), path("", include(router.urls))]

@@ -14,6 +14,8 @@ from .models import (
     RoutePrice,
     ShipperProfile,
     Shipment,
+    TransportInvoiceAdjustment,
+    TransportInvoiceAdjustmentItem,
     Trip,
     Vehicle,
     Waybill,
@@ -829,3 +831,66 @@ class InsuranceReleaseSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
 
     def get_insurance_balance(self, obj):
         return str(insurance_balance(obj.owner, obj.company))
+
+
+class TransportInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    customer_name = serializers.CharField(source="customer.name", read_only=True)
+    account_name = serializers.CharField(source="account.name_ar", read_only=True)
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
+    calc_type_display = serializers.CharField(source="get_calc_type_display", read_only=True)
+
+    class Meta:
+        model = TransportInvoiceAdjustmentItem
+        fields = [
+            "id",
+            "company",
+            "customer",
+            "customer_name",
+            "name",
+            "kind",
+            "kind_display",
+            "calc_type",
+            "calc_type_display",
+            "value",
+            "account",
+            "account_name",
+            "tax_rate",
+            "apply_by_default",
+            "is_active",
+            "sort_order",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["company", "created_at", "updated_at"]
+
+    def validate(self, attrs):
+        c = _company(self, attrs)
+        _check(c, "customer", attrs.get("customer", getattr(self.instance, "customer", None)))
+        _check(c, "account", attrs.get("account", getattr(self.instance, "account", None)))
+        value = attrs.get("value", getattr(self.instance, "value", 0))
+        if value is not None and value < 0:
+            raise serializers.ValidationError({"value": "القيمة لا يمكن أن تكون سالبة."})
+        return attrs
+
+
+class TransportInvoiceAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    account_name = serializers.CharField(source="account.name_ar", read_only=True)
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
+
+    class Meta:
+        model = TransportInvoiceAdjustment
+        fields = [
+            "id",
+            "invoice",
+            "item",
+            "name",
+            "kind",
+            "kind_display",
+            "amount",
+            "account",
+            "account_name",
+            "tax_rate",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["invoice", "item", "name", "kind", "account", "tax_rate", "created_at", "updated_at"]

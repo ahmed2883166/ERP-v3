@@ -142,18 +142,25 @@ def compute_invoice_totals(invoice: SalesInvoice) -> SalesInvoice:
     split = split_invoice_totals(
         invoice.company, invoice.currency, invoice.exchange_rate, subtotal_fc, discount_fc, tax_fc, total_fc
     )
-    invoice.subtotal = split["subtotal"]
+    # إضافات/خصومات نقل مرنة لكل عميل: قبل الضريبة، وضريبتها
+    # بحسب نسبة كل بند، وتدخل إجماليات الفاتورة (محلية العملة).
+    adjustments = list(invoice.transport_adjustments.all()) if invoice.pk else []
+    adj_signed = sum((a.signed_amount for a in adjustments), Decimal("0"))
+    adj_tax = sum((a.signed_tax for a in adjustments), Decimal("0"))
+    invoice.subtotal = split["subtotal"] + adj_signed
     invoice.discount_total = split["discount_total"]
-    invoice.tax_total = split["tax_total"]
-    invoice.total = split["total"]
-    invoice.subtotal_fc = split["subtotal_fc"]
+    invoice.tax_total = split["tax_total"] + adj_tax
+    invoice.total = invoice.subtotal - invoice.discount_total + invoice.tax_total
+    invoice.subtotal_fc = split["subtotal_fc"] + adj_signed
     invoice.discount_total_fc = split["discount_total_fc"]
-    invoice.tax_total_fc = split["tax_total_fc"]
-    invoice.total_fc = split["total_fc"]
+    invoice.tax_total_fc = split["tax_total_fc"] + adj_tax
+    invoice.total_fc = invoice.subtotal_fc - invoice.discount_total_fc + invoice.tax_total_fc
     # خصم المنبع: نسبة على الصافي قبل الضريبة بعملة الفاتورة.
     from currency.services import compute_wht_amounts
 
-    wht_fc, wht_base = compute_wht_amounts(subtotal_fc - discount_fc, invoice.wht_rate, invoice.exchange_rate)
+    wht_fc, wht_base = compute_wht_amounts(
+        subtotal_fc + adj_signed - discount_fc, invoice.wht_rate, invoice.exchange_rate
+    )
     invoice.wht_amount_fc = wht_fc
     invoice.wht_amount = wht_base
     return invoice
@@ -940,15 +947,40 @@ def post_sales_invoice(
             journal_lines.append(
                 {"account": payment.treasury_account.account, "debit": payment.amount, "credit": Decimal("0")}
             )
+    transport_adjustments = list(invoice.transport_adjustments.select_related("account").all())
+    adj_signed = sum((a.signed_amount for a in transport_adjustments), Decimal("0"))
     journal_lines.append(
         {
             "account": get_account(company, "4000"),
             "debit": Decimal("0"),
-            "credit": invoice.subtotal - invoice.discount_total,
+            "credit": invoice.subtotal - invoice.discount_total - adj_signed,
             "debit_fc": Decimal("0"),
-            "credit_fc": invoice.subtotal_fc - invoice.discount_total_fc,
+            "credit_fc": invoice.subtotal_fc - invoice.discount_total_fc - adj_signed,
         }
     )
+    for adj in transport_adjustments:
+        if adj.amount <= 0:
+            continue
+        if adj.kind == "ADDITION":
+            journal_lines.append(
+                {
+                    "account": adj.account,
+                    "debit": Decimal("0"),
+                    "credit": adj.amount,
+                    "debit_fc": Decimal("0"),
+                    "credit_fc": adj.amount,
+                }
+            )
+        else:
+            journal_lines.append(
+                {
+                    "account": adj.account,
+                    "debit": adj.amount,
+                    "credit": Decimal("0"),
+                    "debit_fc": adj.amount,
+                    "credit_fc": Decimal("0"),
+                }
+            )
     if invoice.tax_total > 0:
         journal_lines.append(
             {

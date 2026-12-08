@@ -28,6 +28,8 @@ from .models import (
     RoutePrice,
     ShipperProfile,
     Shipment,
+    TransportInvoiceAdjustment,
+    TransportInvoiceAdjustmentItem,
     Trip,
     Vehicle,
     Waybill,
@@ -44,6 +46,8 @@ from .serializers import (
     RoutePriceSerializer,
     ShipperProfileSerializer,
     ShipmentSerializer,
+    TransportInvoiceAdjustmentItemSerializer,
+    TransportInvoiceAdjustmentSerializer,
     TripSerializer,
     VehicleSerializer,
     WaybillExtraChargeSerializer,
@@ -305,6 +309,7 @@ class WaybillViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
             waybill_ids=request.data.get("waybill_ids") or request.data.get("waybills"),
             invoice_date=_date(request.data.get("invoice_date"), "invoice_date"),
             actor=request.user,
+            adjustments=request.data.get("adjustments") if "adjustments" in request.data else None,
         )
         return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
 
@@ -591,3 +596,64 @@ class LogisticsReportsView(CompanyScopedMixin, APIView):
                 date_to=_date(request.query_params.get("date_to"), "date_to"),
             )
         )
+
+
+class TransportInvoiceAdjustmentItemViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = TransportInvoiceAdjustmentItem.objects.select_related("customer", "account").all()
+    serializer_class = TransportInvoiceAdjustmentItemSerializer
+    permission_map = BASE
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        customer = self.request.query_params.get("customer")
+        return qs.filter(customer_id=customer) if customer else qs
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company())
+
+
+class TransportInvoiceAdjustmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = TransportInvoiceAdjustment.objects.select_related("invoice", "item", "account").all()
+    serializer_class = TransportInvoiceAdjustmentSerializer
+    company_field = "invoice__company"
+    permission_map = BASE
+    http_method_names = ["get", "patch", "delete", "head", "options"]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        invoice = self.request.query_params.get("invoice")
+        return qs.filter(invoice_id=invoice) if invoice else qs
+
+    def _recompute(self, invoice):
+        from retail.services import compute_invoice_totals
+
+        compute_invoice_totals(invoice)
+        if invoice.total < 0:
+            raise DRFValidationError({"amount": "إجمالي الفاتورة بعد الخصومات سالب."})
+        invoice.save(
+            update_fields=[
+                "subtotal",
+                "discount_total",
+                "tax_total",
+                "total",
+                "subtotal_fc",
+                "discount_total_fc",
+                "tax_total_fc",
+                "total_fc",
+                "wht_amount",
+                "wht_amount_fc",
+            ]
+        )
+
+    def perform_update(self, serializer):
+        if serializer.instance.invoice.status != "DRAFT":
+            raise DRFValidationError({"detail": "لا يمكن تعديل إضافة/خصم فاتورة غير مسودة."})
+        instance = serializer.save()
+        self._recompute(instance.invoice)
+
+    def perform_destroy(self, instance):
+        if instance.invoice.status != "DRAFT":
+            raise DRFValidationError({"detail": "لا يمكن حذف إضافة/خصم فاتورة غير مسودة."})
+        invoice = instance.invoice
+        instance.delete()
+        self._recompute(invoice)

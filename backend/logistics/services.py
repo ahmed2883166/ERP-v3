@@ -53,6 +53,8 @@ from .models import (
     RoutePrice,
     SettlementDeduction,
     ShipperProfile,
+    TransportInvoiceAdjustment,
+    TransportInvoiceAdjustmentItem,
     Waybill,
     WaybillExtraCharge,
 )
@@ -348,7 +350,9 @@ def _transport_product(company, tax_rate=Decimal("0")) -> Product:
 
 
 @transaction.atomic
-def create_invoice_from_waybills(*, company, waybill_ids, invoice_date=None, actor=None) -> SalesInvoice:
+def create_invoice_from_waybills(
+    *, company, waybill_ids, invoice_date=None, actor=None, adjustments=None
+) -> SalesInvoice:
     """فاتورة مسودة لشركة واحدة تجمع بوالص مسلمة غير مفوترة."""
     ids = sorted({int(i) for i in (waybill_ids or [])})
     if not ids:
@@ -439,6 +443,71 @@ def create_invoice_from_waybills(*, company, waybill_ids, invoice_date=None, act
             "lines": lines,
         }
     )
+    # إضافات/خصومات مرنة خاصة بالشركة المشحون لها: المحدد صراحة،
+    # أو الافتراضية عند عدم الإرسال. النسبة من قيمة النقل قبل الضريبة.
+    base_amount = sum((line["unit_price"] for line in lines), ZERO)
+    if adjustments is None:
+        selected = [
+            {"item": item.pk}
+            for item in TransportInvoiceAdjustmentItem.objects.filter(
+                company=company, customer=first.shipper, is_active=True, apply_by_default=True
+            ).order_by("sort_order", "id")
+        ]
+    else:
+        selected = adjustments
+    seen = set()
+    for entry in selected or []:
+        if isinstance(entry, dict):
+            item_id = entry.get("item") or entry.get("item_id") or entry.get("id")
+            override = entry.get("amount")
+        else:
+            item_id, override = entry, None
+        if item_id in seen:
+            raise ValueError("بند الإضافة/الخصم مكرر في الفاتورة.")
+        seen.add(item_id)
+        item = TransportInvoiceAdjustmentItem.objects.filter(
+            pk=item_id, company=company, customer=first.shipper, is_active=True
+        ).first()
+        if item is None:
+            raise ValueError("بند إضافة/خصم غير موجود لهذه الشركة المشحون لها.")
+        if override is not None and str(override) != "":
+            amount = Decimal(str(override))
+        elif item.calc_type == TransportInvoiceAdjustmentItem.CalcType.PERCENT:
+            amount = base_amount * item.value / Decimal("100")
+        else:
+            amount = item.value
+        amount = amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if amount < 0:
+            raise ValueError("مبلغ الإضافة/الخصم لا يمكن أن يكون سالبًا.")
+        TransportInvoiceAdjustment.objects.create(
+            invoice=invoice,
+            item=item,
+            name=item.name,
+            kind=item.kind,
+            amount=amount,
+            account=item.account,
+            tax_rate=item.tax_rate,
+        )
+    if seen:
+        from retail.services import compute_invoice_totals
+
+        compute_invoice_totals(invoice)
+        if invoice.total < 0:
+            raise ValueError("إجمالي الفاتورة بعد الخصومات سالب.")
+        invoice.save(
+            update_fields=[
+                "subtotal",
+                "discount_total",
+                "tax_total",
+                "total",
+                "subtotal_fc",
+                "discount_total_fc",
+                "tax_total_fc",
+                "total_fc",
+                "wht_amount",
+                "wht_amount_fc",
+            ]
+        )
     now = timezone.now()
     for waybill in waybills:
         waybill.sales_invoice = invoice

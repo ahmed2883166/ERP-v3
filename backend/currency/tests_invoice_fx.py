@@ -293,3 +293,48 @@ class RealizedFxSettlementTests(TestCase):
         self.assertEqual(allocation.settled_base, Decimal("2000"))
         remaining = sales_invoice_payment_map(self.company, [invoice])[invoice.pk]["remaining_amount"]
         self.assertEqual(remaining, Decimal("2000"))
+
+    def test_reversed_receipt_journal_restores_carrying_before_revalue(self):
+        from accounting.services import reverse_journal
+        from retail.services import create_customer_receipt
+
+        # بيع 100$ @40 = 4000، إعادة تقييم @42 = 4200 (فرق 200)،
+        # تحصيل 50$ @43 بقيمة دفترية 2100 ثم عكس قيد الإيصال من
+        # دفتر اليومية: الرصيد يرجع 4200 كاملة، فلا يُخصم نصيب
+        # التسوية الملغاة (100) من الفرق عند إعادة التقييم التالية.
+        invoice = SalesInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            number="S-USD-REV",
+            invoice_date=self.today,
+            payment_method=SalesInvoice.PaymentMethod.CREDIT,
+            status=SalesInvoice.Status.POSTED,
+            total=Decimal("4000"),
+            currency=self.usd,
+            exchange_rate=Decimal("40"),
+            total_fc=Decimal("100"),
+        )
+        self._journal("1100", "4000", 4000)
+        ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=self.day2, rate=Decimal("42"))
+        revalue_open_invoices(self.company, self.usd, self.day2, user=self.user)
+        ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=self.day3, rate=Decimal("43"))
+        receipt = create_customer_receipt(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            treasury_account=self.cash,
+            amount=Decimal("2150"),
+            receipt_date=self.day3,
+            allocations=[{"invoice": invoice.pk, "amount": "2150"}],
+            created_by=self.user,
+        )
+        reverse_journal(receipt.treasury_transaction.journal_entry, created_by=self.user)
+        preview = invoice_revaluation_preview(self.company, self.usd, self.day3)
+        detail = next(d for d in preview["details"] if d["invoice_id"] == invoice.pk)
+        # دفتري 4200 لا 4100، والفرق المستحق @43 هو 100 فقط لا 200.
+        self.assertEqual(detail["carrying_base"], "4200.00")
+        self.assertEqual(detail["difference"], "100.00")
+        rows, _ = revalue_open_invoices(self.company, self.usd, self.day3, user=self.user)
+        self.assertEqual([r.difference for r in rows], [Decimal("100")])
+        self.assertEqual(gl(self.company, "1100"), Decimal("4300"))

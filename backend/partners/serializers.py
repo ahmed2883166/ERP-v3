@@ -34,7 +34,29 @@ class _PaymentTermCompanyMixin:
         return term
 
 
-class CustomerSerializer(_PaymentTermCompanyMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class _OpeningBalanceEchoMixin:
+    """شاشة الشركاء ترسل الرصيد الافتتاحي الحالي مع كل تعديل.
+
+    الحقل للقراءة فقط عند التعديل، والمزيج العام يرفض حقول القراءة
+    فقط المرسلة — فإرسال القيمة نفسها يُحذف هنا قبل الفحص ويمرّ
+    التعديل دون أثر، وأي قيمة مختلفة تبقى مرفوضة (الواجهة ترد
+    بخطأ «استخدم إجراء تعديل الرصيد الافتتاحي» قبل المسلسل).
+    """
+
+    def to_internal_value(self, data):
+        if self.instance is not None and hasattr(data, "get") and data.get("opening_balance") is not None:
+            try:
+                sent = Decimal(str(data.get("opening_balance")))
+            except Exception:
+                sent = None
+            if sent is not None and sent == Decimal(str(self.instance.opening_balance or "0")):
+                data = {k: v for k, v in data.items() if k != "opening_balance"}
+        return super().to_internal_value(data)
+
+
+class CustomerSerializer(
+    _OpeningBalanceEchoMixin, _PaymentTermCompanyMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
     # المستحق الحالي + حالة حد الائتمان — للعرض في قوائم العملاء
     # (حساب لكل عميل؛ القوائم قصيرة عادةً).
     outstanding = serializers.SerializerMethodField()
@@ -90,7 +112,9 @@ class CustomerSerializer(_PaymentTermCompanyMixin, CompanyScopedRelatedFieldsMix
         return "ok"
 
 
-class SupplierSerializer(_PaymentTermCompanyMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class SupplierSerializer(
+    _OpeningBalanceEchoMixin, _PaymentTermCompanyMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         # الرصيد الافتتاحي يُضبط عند الإنشاء فقط؛ تعديله لاحقًا عبر

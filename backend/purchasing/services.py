@@ -3,6 +3,7 @@
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from accounting.services import (
@@ -35,6 +36,7 @@ from .models import (
     GoodsReceiptNote,
     PaymentAllocation,
     PurchaseInvoice,
+    PurchaseInvoiceLine,
     PurchaseOrder,
     PurchaseOrderLine,
     PurchaseReturn,
@@ -345,7 +347,14 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     # تُربط بالإذن صراحةً: اربطها تلقائيًا بالإذن الوحيد الذي يغطي
     # بنودها غير المفوترة — وإلا رُفضت بحالة الأمر RECEIVED وبقي
     # 2020 مفتوحًا وذمة المورد غير مثبتة رغم استلام البضاعة.
-    if not invoice.goods_receipt_id and invoice.purchase_order_id:
+    # الربط التلقائي بعد الاستلام الكامل فقط: أمر مستلم جزئيًا
+    # فاتورته المباشرة بالمتبقي تستلم مخزونًا، وربطها بإذن جزئي
+    # يغطي كميتها يمنع الاستلام فيبقى المخزون ناقصًا بالمتبقي.
+    _po_fully_received = (
+        invoice.purchase_order_id
+        and PurchaseOrder.objects.filter(pk=invoice.purchase_order_id, status=PurchaseOrder.Status.RECEIVED).exists()
+    )
+    if not invoice.goods_receipt_id and _po_fully_received:
         candidates = GoodsReceiptNote.objects.filter(
             purchase_order_id=invoice.purchase_order_id,
             company=invoice.company,
@@ -424,6 +433,12 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
                 raise ValueError(f"بند إذن الاستلام المرتبط بـ {line.product.name} لا ينتمي إلى إذن هذه الفاتورة.")
             if grl.product_id != line.product_id:
                 raise ValueError(f"بند إذن الاستلام لا يخص المنتج {line.product.name}.")
+            if not line.purchase_order_line_id:
+                # بند إذن الاستلام نفسه مرتبط ببند أمر شراء واحد
+                # لا لبس فيه؛ تثبيته على بند الفاتورة يجعل ربط
+                # الفاتورة بالأمر كاملًا قبل فحص الكمية والترحيل.
+                line.purchase_order_line_id = grl.purchase_order_line_id
+                line.save(update_fields=["purchase_order_line"])
             total_for_grl = invoiced_by_grl.get(grl.pk, Decimal("0")) + line.quantity
             invoiced_by_grl[grl.pk] = total_for_grl
             uninvoiced = grl.received_quantity - grl.invoiced_quantity
@@ -439,6 +454,12 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         # استلام متزامنان على البند نفسه لا يستلمان الكمية مرتين.
         po, locked_pols = _lock_purchase_order(invoice.purchase_order_id)
         invoice.purchase_order = po
+        if (
+            po.company_id != invoice.company_id
+            or po.branch_id != invoice.branch_id
+            or po.supplier_id != invoice.supplier_id
+        ):
+            raise ValueError("أمر الشراء لا يطابق شركة الفاتورة وفرعها ومورّدها.")
         for line in lines:
             if line.purchase_order_line_id in locked_pols:
                 line.purchase_order_line = locked_pols[line.purchase_order_line_id]
@@ -459,18 +480,37 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         )
         if po.status not in allowed_statuses:
             raise ValueError("أمر الشراء المرتبط غير معتمد أو مكتمل الاستلام.")
-        if grn is None:
-            received_by_pol = {}
-            for line in lines:
-                if line.purchase_order_line_id:
-                    pol = line.purchase_order_line
-                    total_for_pol = received_by_pol.get(pol.pk, Decimal("0")) + line.quantity
-                    received_by_pol[pol.pk] = total_for_pol
-                    remaining = pol.quantity - pol.received_quantity
-                    if total_for_pol > remaining:
-                        raise ValueError(
-                            f"الكمية المستلمة من {line.product.name} تتجاوز المتبقي من أمر الشراء ({remaining})."
-                        )
+        # فاتورة مرتبطة بأمر شراء: كل بند مخزني يجب أن يرتبط ببند
+        # صحيح من الأمر نفسه وبالمنتج نفسه. بلا هذا الربط كان البند
+        # يتجاوز فحص الكمية المتبقية ولا تُحدَّث كميته المستلمة في
+        # الأمر، فيمكن استلام كمية أكبر من المطلوبة وتكرارها.
+        quantity_by_pol = {}
+        for line in lines:
+            if not line.purchase_order_line_id:
+                if not line.product.is_service:
+                    raise ValueError(
+                        f"بند {line.product.name} في فاتورة مرتبطة بأمر شراء يحتاج ربطه ببند من أمر الشراء نفسه."
+                    )
+                continue
+            pol = locked_pols.get(line.purchase_order_line_id)
+            if pol is None:
+                raise ValueError(f"بند أمر الشراء المرتبط بـ {line.product.name} لا ينتمي إلى أمر شراء هذه الفاتورة.")
+            line.purchase_order_line = pol
+            if pol.product_id != line.product_id:
+                raise ValueError(f"بند أمر الشراء المرتبط لا يخص المنتج {line.product.name}.")
+            total_for_pol = quantity_by_pol.get(pol.pk, Decimal("0")) + line.quantity
+            quantity_by_pol[pol.pk] = total_for_pol
+            if total_for_pol > pol.quantity:
+                raise ValueError(
+                    f"الكمية المفوترة من {line.product.name} ({total_for_pol}) تتجاوز "
+                    f"كمية بند أمر الشراء ({pol.quantity})."
+                )
+            if grn is None:
+                remaining = pol.quantity - pol.received_quantity
+                if total_for_pol > remaining:
+                    raise ValueError(
+                        f"الكمية المستلمة من {line.product.name} تتجاوز المتبقي من أمر الشراء ({remaining})."
+                    )
         # بوابة استلام الخدمة (حزمة النواقص — البند 10): إن وُجد استلام
         # خدمة على أمر الشراء فيلزم استلام معتمد يغطي كميات الفاتورة؛
         # وأمر بلا أي استلام يُرحَّل عاديًا (بضاعة).
@@ -867,6 +907,23 @@ def reverse_purchase_invoice(
 
 
 # --------------------------------------------------------------- مرتجع مورّد
+def validate_purchase_return_invoice_match(company_id, branch_id, supplier_id, invoice) -> None:
+    """فاتورة مرتجع الشراء المرتبطة تطابق شركته وفرعه ومورّده حتمًا.
+
+    بلا هذا يُخصم مخزون فاتورة مورّد بينما تُخفَّض ذمة مورّد آخر،
+    أو يُردّ على فرع غير فرع الشراء فتنفصل تقارير الفروع. الفرع
+    مطابق تمامًا كمرتجع البيع (لا تحويل بين الفروع موثق هنا).
+    """
+    if invoice is None:
+        return
+    if invoice.company_id != company_id:
+        raise ValueError("فاتورة الشراء المرتبطة لا تنتمي إلى شركة المرتجع.")
+    if invoice.supplier_id != supplier_id:
+        raise ValueError("مورّد المرتجع لا يطابق مورّد فاتورة الشراء المرتبطة.")
+    if invoice.branch_id != branch_id:
+        raise ValueError("فرع المرتجع لا يطابق فرع فاتورة الشراء المرتبطة — يُردّ المرتجع على فرع الشراء نفسه.")
+
+
 def _return_invoice_line(pr, line):
     """بند فاتورة الشراء الذي يخصه بند المرتجع — أو None لمرتجع مستقل.
 
@@ -892,6 +949,70 @@ def _return_invoice_line(pr, line):
     raise ValueError(
         f"حدّد بند فاتورة الشراء الذي يخصه مرتجع {line.product.name} — الفاتورة فيها أكثر من بند للمنتج نفسه."
     )
+
+
+def _validate_return_quantities(pr, lines):
+    """سقف مرتجع كل بند فاتورة أصلية: كميتها ناقص مرتجعات مرحّلة سابقة.
+
+    AVG/STD يسحبان من رصيد المخزن العام، فبلا هذا السقف يمكن إرجاع
+    15 وحدة على فاتورة اشترت 10 لمجرد أن مخزون مورد آخر رفع الرصيد
+    العام إلى 20 — فينقص المخزون وتُخفَّض ذمة المورد الأول بكمية لم
+    يشترها أصلًا. FIFO محمي جزئيًا بطبقة الاستلام، لكن السقف واحد
+    لكل الطرق. بنود المرتجع الحالي على بند الفاتورة نفسه تُجمَع،
+    وبنود الفاتورة تُقفل حتى لا يتجاوز ترحيلان متزامنان السقف معًا.
+    يعيد {pk بند المرتجع: بند الفاتورة أو None لمرتجع مستقل}.
+    """
+    resolved = {line.pk: _return_invoice_line(pr, line) for line in lines}
+    invoice_line_ids = sorted({il.pk for il in resolved.values() if il is not None})
+    if not invoice_line_ids:
+        return resolved
+    locked = {
+        il.pk: il
+        for il in PurchaseInvoiceLine.objects.select_for_update().filter(pk__in=invoice_line_ids).order_by("pk")
+    }
+    requested = {}
+    for line in lines:
+        if line.quantity <= 0:
+            raise ValueError("كمية بند المرتجع يجب أن تكون أكبر من صفر.")
+        invoice_line = resolved[line.pk]
+        if invoice_line is not None:
+            resolved[line.pk] = locked[invoice_line.pk]
+            requested[invoice_line.pk] = requested.get(invoice_line.pk, Decimal("0")) + line.quantity
+    for invoice_line_id, quantity in requested.items():
+        invoice_line = locked[invoice_line_id]
+        prior = Decimal("0")
+        prior_lines = (
+            PurchaseReturnLine.objects.filter(purchase_return__status=PurchaseReturn.Status.POSTED)
+            .exclude(purchase_return=pr)
+            .filter(
+                Q(invoice_line_id=invoice_line_id)
+                | Q(
+                    invoice_line__isnull=True,
+                    purchase_return__purchase_invoice_id=invoice_line.invoice_id,
+                    product_id=invoice_line.product_id,
+                )
+            )
+            .select_related("purchase_return", "product", "invoice_line")
+        )
+        for prior_line in prior_lines:
+            if prior_line.invoice_line_id == invoice_line_id:
+                prior += prior_line.quantity
+                continue
+            # مرتجع قديم مرتبط بالفاتورة بلا بند صريح: يُحسب فقط إن
+            # كان يُحلّ إلى بند الفاتورة نفسه بقاعدة الربط نفسها.
+            try:
+                if _return_invoice_line(prior_line.purchase_return, prior_line).pk == invoice_line_id:
+                    prior += prior_line.quantity
+            except ValueError:
+                continue
+        returnable = invoice_line.quantity - prior
+        if quantity > returnable:
+            raise ValueError(
+                f"كمية مرتجع {invoice_line.product.name} ({quantity}) تتجاوز المتبقي القابل للإرجاع "
+                f"من بند فاتورة الشراء الأصلية ({returnable} من أصل {invoice_line.quantity}، "
+                f"بعد مرتجعات مرحّلة سابقة {prior})."
+            )
+    return resolved
 
 
 def _applied_nonrec_share(invoice_line, return_quantity):
@@ -960,11 +1081,27 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         raise ValueError("المرتجع ليس في حالة مسودة.")
     lines = list(
         pr.lines.select_related(
-            "product", "invoice_line", "invoice_line__tax_code", "invoice_line__goods_receipt_line__goods_receipt"
+            "product",
+            "invoice_line",
+            "invoice_line__invoice",
+            "invoice_line__tax_code",
+            "invoice_line__goods_receipt_line__goods_receipt",
         ).all()
     )
     if not lines:
         raise ValueError("المرتجع بلا بنود.")
+    # تطابق الفاتورة المرتبطة (رأسًا وبنودًا) قبل أي حركة مخزون/قيد.
+    validate_purchase_return_invoice_match(
+        pr.company_id, pr.branch_id, pr.supplier_id, pr.purchase_invoice if pr.purchase_invoice_id else None
+    )
+    for line in lines:
+        if line.invoice_line_id:
+            validate_purchase_return_invoice_match(
+                pr.company_id, pr.branch_id, pr.supplier_id, line.invoice_line.invoice
+            )
+    # سقف كمية بند الفاتورة الأصلية قبل أي خصم مخزون (AVG/STD
+    # يسحبان من الرصيد العام فلا يحميهما رصيد المخزن وحده).
+    resolved_invoice_lines = _validate_return_quantities(pr, lines)
     # مرتجع فاتورة أجنبية: بنود المرتجع بعملة الفاتورة؛ الإجماليات
     # بالأساسي بسعر صرف الفاتورة الأصلي، والذمة تُخفَّض بقيمتها
     # الدفترية (الأصلي + إعادة التقييم التراكمية) والفرق عملة محقق.
@@ -982,7 +1119,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     other_diff = Decimal("0")
     nonrec_shortfall = Decimal("0")
     for line in lines:
-        invoice_line = _return_invoice_line(pr, line)
+        invoice_line = resolved_invoice_lines[line.pk]
         applied_share = None
         method = resolve_cost_method(pr.company, line.product)
         if invoice_line is not None:
@@ -1337,7 +1474,7 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None)
         status=PurchaseReturn.Status.POSTED,
         purchase_invoice__isnull=False,
         **({"branch": branch} if branch is not None else {}),
-    )
+    ).filter(effective_linked_journal_q("journal_entry"))
     if as_of_date is not None:
         returns_qs = returns_qs.filter(return_date__lte=as_of_date)
     returns = {
@@ -1359,6 +1496,7 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None)
     # استهلاك الدفعات المقدمة تسوية للفاتورة كالدفع تمامًا، وإلا ظهرت
     # الفاتورة غير مسددة وسُمح بدفعها نقدًا مرة ثانية.
     consumption_qs = SupplierAdvanceConsumption.objects.filter(
+        effective_linked_journal_q("journal_entry"),
         invoice__supplier_id=supplier.pk,
         invoice__company=company,
         reversed=False,
@@ -1466,7 +1604,7 @@ def supplier_outstanding(company, supplier) -> Decimal:
 
     unlinked_returns = PurchaseReturn.objects.filter(
         company=company, supplier=supplier, status=PurchaseReturn.Status.POSTED, purchase_invoice__isnull=True
-    ).aggregate(total=Sum("total"))["total"] or Decimal("0")
+    ).filter(effective_linked_journal_q("journal_entry")).aggregate(total=Sum("total"))["total"] or Decimal("0")
     carrying = _invoice_carrying_remaining(company, supplier)
     opening_consumed = carrying.pop("_opening_consumed", Decimal("0"))
     remaining = sum((rem for _owed, rem, _orig in carrying.values()), Decimal("0"))
@@ -1529,7 +1667,7 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None, branch=None
             supplier_id=supplier_id,
             status=PurchaseReturn.Status.POSTED,
             purchase_invoice__isnull=False,
-        )
+        ).filter(effective_linked_journal_q("journal_entry"))
         if as_of_date is not None:
             returns_qs = returns_qs.filter(return_date__lte=as_of_date)
         if branch is not None:
@@ -1595,6 +1733,7 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None, branch=None
         # لاحق المستحق تحت المسدد. مجمع FIFO مسقَّف بالمستحق فلا فائض منه.
         explicit = dict(stored)
         consumption_qs = SupplierAdvanceConsumption.objects.filter(
+            effective_linked_journal_q("journal_entry"),
             invoice__supplier_id=supplier_id,
             invoice__company=company,
             reversed=False,
@@ -1636,7 +1775,7 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None, branch=None
             supplier_id=supplier_id,
             status=PurchaseReturn.Status.POSTED,
             purchase_invoice__isnull=True,
-        )
+        ).filter(effective_linked_journal_q("journal_entry"))
         if as_of_date is not None:
             unlinked_qs = unlinked_qs.filter(return_date__lte=as_of_date)
         if branch is not None:
@@ -1726,7 +1865,7 @@ def purchase_invoice_remaining_for_allocation(company, invoice) -> Decimal:
         supplier=invoice.supplier,
         status=PurchaseReturn.Status.POSTED,
         purchase_invoice=invoice,
-    ).aggregate(total=Sum("total"))["total"] or Decimal("0")
+    ).filter(effective_linked_journal_q("journal_entry")).aggregate(total=Sum("total"))["total"] or Decimal("0")
     from django.db.models import F
     from django.db.models.functions import Coalesce
 
@@ -1735,13 +1874,13 @@ def purchase_invoice_remaining_for_allocation(company, invoice) -> Decimal:
             effective_linked_journal_q("payment__treasury_transaction__journal_entry")
         )
     ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
-    consumed = SupplierAdvanceConsumption.objects.filter(invoice=invoice, reversed=False).aggregate(
-        total=Sum("amount")
-    )["total"] or Decimal("0")
+    consumed = SupplierAdvanceConsumption.objects.filter(
+        effective_linked_journal_q("journal_entry"), invoice=invoice, reversed=False
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
     return (owed - returns - stored - consumed).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
-def _validate_payment_allocations(company, supplier, allocations, amount, payment_date=None):
+def _validate_payment_allocations(company, branch, supplier, allocations, amount, payment_date=None):
     """تحقق من تخصيصات دفعة مورّد — مجموعها يساوي مبلغ الدفعة تمامًا.
 
     يعيد [(invoice, amount, fx)] حيث fx نتيجة settled_invoice_fx
@@ -1771,6 +1910,10 @@ def _validate_payment_allocations(company, supplier, allocations, amount, paymen
             raise ValueError("فاتورة غير موجودة في التخصيصات.")
         if invoice.supplier_id != supplier.pk:
             raise ValueError(f"الفاتورة {invoice.number} لا تخص المورّد {supplier.name}.")
+        if branch is None or invoice.branch_id != branch.pk:
+            raise ValueError(
+                f"فرع الفاتورة {invoice.number} لا يطابق فرع الدفعة — لا تُخصَّص دفعة فرع على فاتورة فرع آخر."
+            )
         remaining = purchase_invoice_remaining_for_allocation(company, invoice)
         fx = settled_invoice_fx(
             company,
@@ -1809,7 +1952,7 @@ def _validate_supplier_payment(company, branch, supplier, treasury_account, paym
     if supplier.company_id != company.pk:
         raise ValueError("المورّد لا يتبع هذه الشركة — لا يمكن تسجيل دفعة له عليها.")
     checked_allocations = _validate_payment_allocations(
-        company, supplier, allocations, amount, payment_date=payment_date
+        company, branch, supplier, allocations, amount, payment_date=payment_date
     )
     settled_total = sum(
         (fx["settled_original_base"] if fx else alloc for _inv, alloc, fx in checked_allocations),
@@ -2599,7 +2742,10 @@ def reverse_supplier_advance_consumption(consumption, user=None):
     if advance.status == SupplierAdvance.Status.REVERSED:
         raise ValueError("الدفعة المقدمة معكوسة — لا يمكن عكس استهلاك منها.")
     if consumption.journal_entry_id:
+        # reverse_journal يزامن الاستهلاك والدفعة بنفسه.
         reverse_journal(consumption.journal_entry, created_by=user)
+        consumption.refresh_from_db()
+        return consumption
     consumption.reversed = True
     consumption.save(update_fields=["reversed"])
     advance.consumed_amount -= consumption.amount

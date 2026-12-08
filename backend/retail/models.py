@@ -1535,6 +1535,9 @@ class DeliveryNoteLine(models.Model):
     )
     serial_numbers = models.JSONField("أرقام السيريال المُسلَّمة", default=list, blank=True)
     unit_cost = models.DecimalField("تكلفة الوحدة الفعلية", max_digits=14, decimal_places=4, default=Decimal("0"))
+    # الإجمالي الفعلي كما خرج من محرك التكلفة؛ لا يُعاد تكوينه من
+    # تكلفة وحدة مقربة لأربع خانات (1000 × 0.1000 ≠ 100.03).
+    total_cost = models.DecimalField("إجمالي تكلفة التسليم الفعلية", **MONEY, default=Decimal("0"))
     layer_breakdown = models.JSONField("تفصيل طبقات التكلفة المستهلَكة", default=list, blank=True)
 
     class Meta:

@@ -72,6 +72,12 @@ export default function StockCountsPage() {
     if (!branch) return setFormError("اختر الفرع.");
     const valid = items.filter((it) => it.product);
     if (valid.length === 0) return setFormError("أضف منتجًا واحدًا على الأقل.");
+    const missingBatch = valid.some((it) => {
+      const product = (lookups.products.data ?? []).find((p) => String(p.id) === it.product);
+      return product?.tracking_mode === "BATCH" && !it.batch;
+    });
+    if (missingBatch)
+      return setFormError("المنتج متتبع بالتشغيلة — حدّد التشغيلة في بند الجرد.");
     setFormError(null);
     setSaving(true);
     try {
@@ -174,8 +180,8 @@ export default function StockCountsPage() {
                     (p) => String(p.id) === it.product,
                   );
                   return product?.tracking_mode === "BATCH" ? (
-                    <select value={it.batch} onChange={(e) => setItem(i, { batch: e.target.value })}>
-                      <option value="">— كل التشغيلات —</option>
+                    <select value={it.batch} required onChange={(e) => setItem(i, { batch: e.target.value })}>
+                      <option value="">— اختر التشغيلة * —</option>
                       {(batches.data ?? [])
                         .filter((b) => String(b.product) === it.product)
                         .map((b) => (

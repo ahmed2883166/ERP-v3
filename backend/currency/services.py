@@ -11,6 +11,7 @@ from django.db.models import Q, Sum
 
 from accounting.services import (
     effective_journal_lines,
+    effective_linked_journal_q,
     get_account,
     get_or_create_account,
     post_journal,
@@ -356,17 +357,24 @@ def _settled_revaluation_portion(kind, invoice_id, as_of_date=None):
     التحصيل ومرة في إعادة التقييم التالية (أو في التحصيل التالي).
     الصفوف القديمة بلا carrying_settled تُستبعد (سلوك ما قبل الإصلاح).
     as_of_date اختياري: تخصيصات إيصال/دفعة حتى ذلك التاريخ فقط.
+    تخصيصات إيصال/دفعة قيدها غير فعّال (عُكس من دفتر اليومية)
+    مستثناة بنفس معيار احتساب الرصيد — أثرها المحاسبي ملغًى،
+    فلا يخرج نصيبها من الفرق مع تسوية لم تعد قائمة.
     """
     if kind == "SALES":
         from retail.models import ReceiptAllocation
 
-        rows = ReceiptAllocation.objects.filter(invoice_id=invoice_id)
+        rows = ReceiptAllocation.objects.filter(invoice_id=invoice_id).filter(
+            effective_linked_journal_q("receipt__treasury_transaction__journal_entry")
+        )
         if as_of_date is not None:
             rows = rows.filter(receipt__receipt_date__lte=as_of_date)
     else:
         from purchasing.models import PaymentAllocation
 
-        rows = PaymentAllocation.objects.filter(invoice_id=invoice_id, payment__status="POSTED")
+        rows = PaymentAllocation.objects.filter(invoice_id=invoice_id, payment__status="POSTED").filter(
+            effective_linked_journal_q("payment__treasury_transaction__journal_entry")
+        )
         if as_of_date is not None:
             rows = rows.filter(payment__payment_date__lte=as_of_date)
     total = Decimal("0")

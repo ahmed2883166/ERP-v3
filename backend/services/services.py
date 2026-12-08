@@ -346,10 +346,15 @@ def order_billable_amount(order: ServiceOrder, *, include_service=True) -> Decim
     return _money(total)
 
 
-def _service_product(company) -> Product:
+def _service_product(company, tax_rate=Decimal("0")) -> Product:
+    # بند فاتورة البيع فريد على (فاتورة، منتج): فاتورة تجمع أجرة
+    # وخامات بنسب ضريبة مختلفة تحتاج بندًا لكل نسبة، وكل بند بمنتج
+    # خدمة خاص بنسبته حتى لا يصطدم البندان بالقيد ولا تختلط الضريبة.
+    rate = Decimal(tax_rate or 0).normalize()
+    sku = "__SERVICE__" if rate == 0 else f"__SERVICE_{str(rate).replace('.', '_')}__"
     product, _ = Product.objects.get_or_create(
         company=company,
-        sku="__SERVICE__",
+        sku=sku,
         defaults={
             "name": "خدمة",
             "unit": "خدمة",
@@ -358,8 +363,52 @@ def _service_product(company) -> Product:
         },
     )
     if not product.is_service:
-        raise ValueError("كود الصنف __SERVICE__ مستخدم لمنتج مخزني — غيّره قبل فوترة الخدمات.")
+        raise ValueError(f"كود الصنف {sku} مستخدم لمنتج مخزني — غيّره قبل فوترة الخدمات.")
     return product
+
+
+def _aggregate_service_invoice_lines(company, lines):
+    """تجميع بنود الخدمة حسب نسبة الضريبة قبل إنشاء الفاتورة.
+
+    كل البنود (أجرة/اشتراك/ساعات/خامات) على منتج الخدمة نفسه،
+    والقيد الفريد (فاتورة، منتج) يرفض أكثر من بند له. التجميع
+    بالمبلغ الكلي (كمية 1) لكل نسبة يحفظ الإجمالي والضريبة،
+    والأوصاف تبقى مجمعة في وصف البند. مجموعة من بند واحد تبقى
+    كما هي بكمية وسعرها الأصليين.
+    """
+    grouped = {}
+    for line in lines:
+        rate = Decimal(str(line.get("tax_rate") or 0)).normalize()
+        grouped.setdefault(rate, []).append(line)
+    aggregated = []
+    for rate, group in grouped.items():
+        product = _service_product(company, rate)
+        if len(group) == 1:
+            aggregated.append({**group[0], "product": product, "tax_rate": rate})
+            continue
+        amount = sum(
+            (
+                (
+                    Decimal(str(line["quantity"])) * Decimal(str(line["unit_price"]))
+                    - Decimal(str(line.get("discount_amount") or 0))
+                ).quantize(CENT, rounding=ROUND_HALF_UP)
+                for line in group
+            ),
+            Decimal("0"),
+        )
+        aggregated.append(
+            {
+                "product": product,
+                "quantity": Decimal("1"),
+                "unit_price": amount,
+                "description": "؛ ".join(line.get("description", "") for line in group if line.get("description"))[
+                    :255
+                ],
+                "tax_rate": rate,
+                "discount_amount": Decimal("0"),
+            }
+        )
+    return aggregated
 
 
 def _create_sales_invoice(*, company, branch, customer, invoice_date, notes, lines, actor):
@@ -375,7 +424,7 @@ def _create_sales_invoice(*, company, branch, customer, invoice_date, notes, lin
             "discount_total": Decimal("0"),
             "notes": notes,
             "created_by": actor,
-            "lines": lines,
+            "lines": _aggregate_service_invoice_lines(company, lines),
         }
     )
 

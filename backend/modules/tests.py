@@ -107,6 +107,20 @@ class ActivationTests(TestCase):
         paths = {m["path"] for m in get_company_menus(self.company)}
         self.assertIn("/backup", paths)
 
+    def test_activate_activity_resyncs_flushed_registry(self):
+        # محاكاة تفريغ جداول السجل (بعد TransactionTestCase في CI):
+        # التفعيل يعيد مزامنة السجل بدل الصمت، فلا تُرفض الواجهات 403.
+        CompanyModule.objects.all().delete()
+        Module.objects.all().delete()
+        activate_core_modules(self.company)
+        activate_activity(self.company, "retail")
+        active = set(
+            CompanyModule.objects.filter(company=self.company, is_active=True).values_list("module__code", flat=True)
+        )
+        self.assertIn("retail", active)
+        self.assertIn("purchasing", active)
+        self.assertIn("accounting", active)
+
     def test_deactivate_activity_module(self):
         activate_module(self.company, "retail")
         deactivate_module(self.company, "retail")

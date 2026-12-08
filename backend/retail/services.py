@@ -1795,9 +1795,30 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date
     """
     if order.status == SalesOrder.Status.CANCELLED:
         raise ValueError("لا يمكن فوترة أمر ملغي.")
-    remaining = [line for line in order.lines.all() if line.quantity - line.invoiced_quantity > 0]
+    all_lines = list(order.lines.all())
+    remaining = [line for line in all_lines if line.quantity - line.invoiced_quantity > 0]
     if not remaining:
         raise ValueError("كل بنود الأمر مُفوترة بالفعل.")
+    # خصم المستند على الأمر يوزَّع على الفواتير بنسبة قيمة ما فُوتر:
+    # حصة هذه الفاتورة = الخصم الكلي − حصة ما سبق فوترته (مقربة)،
+    # فمجموع حصص الفواتير يساوي خصم الأمر بالمليم بلا ازدواج ولا بقايا.
+    # القيمة = إجمالي البند (بعد خصم البند) بنسبة الكمية المفوترة منه.
+    order_discount = (order.discount_total or Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
+    total_value = sum((line.line_total or Decimal("0") for line in all_lines), Decimal("0"))
+    before_value = sum(
+        (
+            (line.line_total or Decimal("0")) * min(line.invoiced_quantity, line.quantity) / line.quantity
+            for line in all_lines
+            if line.quantity
+        ),
+        Decimal("0"),
+    )
+    if total_value > 0 and order_discount > 0:
+        prior_share = (order_discount * before_value / total_value).quantize(CENT, rounding=ROUND_HALF_UP)
+        prior_share = min(max(prior_share, Decimal("0")), order_discount)
+        discount_share = order_discount - prior_share
+    else:
+        discount_share = order_discount
     number = _next_number(order.company, "invoice_counter", "INV")
     invoice = SalesInvoice.objects.create(
         company=order.company,
@@ -1807,7 +1828,11 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date
         number=number,
         invoice_date=invoice_date or order.order_date,
         payment_method=SalesInvoice.PaymentMethod.CREDIT,
-        discount_total=order.discount_total,
+        # أمر البيع بلا عملة أجنبية، فالفاتورة بالعملة الأساسية وحصة
+        # الخصم هي نفسها في discount_total_fc الذي يقرأه
+        # compute_invoice_totals — وإلا أُعيد حساب الخصم بصفر.
+        discount_total=discount_share,
+        discount_total_fc=discount_share,
         created_by=created_by,
     )
     for line in remaining:
@@ -1825,7 +1850,20 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date
         line.invoiced_quantity = line.quantity
         line.save(update_fields=["invoiced_quantity"])
     compute_invoice_totals(invoice)
-    invoice.save(update_fields=["subtotal", "discount_total", "tax_total", "total"])
+    invoice.save(
+        update_fields=[
+            "subtotal",
+            "discount_total",
+            "tax_total",
+            "total",
+            "subtotal_fc",
+            "discount_total_fc",
+            "tax_total_fc",
+            "total_fc",
+            "wht_amount",
+            "wht_amount_fc",
+        ]
+    )
     log_action(
         user=created_by,
         company=order.company,
@@ -1872,7 +1910,7 @@ def invoice_remaining_for_allocation(company, invoice) -> Decimal:
     return (owed - returns - direct - stored).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
-def _validate_allocations(company, customer, allocations, amount, receipt_date=None):
+def _validate_allocations(company, branch, customer, allocations, amount, receipt_date=None):
     """تحقق من قائمة تخصيصات إيصال.
 
     - كل فاتورة مرحّلة ولنفس العميل، والمبلغ > 0 ولا يتجاوز متبقيها
@@ -1904,6 +1942,10 @@ def _validate_allocations(company, customer, allocations, amount, receipt_date=N
             raise ValueError("فاتورة غير موجودة في التخصيصات.")
         if invoice.customer_id != customer.pk:
             raise ValueError(f"الفاتورة {invoice.number} لا تخص العميل {customer.name}.")
+        if branch is None or invoice.branch_id != branch.pk:
+            raise ValueError(
+                f"فرع الفاتورة {invoice.number} لا يطابق فرع الإيصال — لا يُخصَّص تحصيل فرع على فاتورة فرع آخر."
+            )
         remaining = invoice_remaining_for_allocation(company, invoice)
         fx = settled_invoice_fx(
             company,
@@ -1969,7 +2011,9 @@ def create_customer_receipt(
     if customer.company_id != company.pk:
         raise ValueError("العميل لا يتبع هذه الشركة — لا يمكن تسجيل تحصيل له عليها.")
     receipt_date = receipt_date or timezone.localdate()
-    checked_allocations = _validate_allocations(company, customer, allocations, amount, receipt_date=receipt_date)
+    checked_allocations = _validate_allocations(
+        company, branch, customer, allocations, amount, receipt_date=receipt_date
+    )
     settled_total = sum(
         (fx["settled_original_base"] if fx else alloc for _inv, alloc, fx in checked_allocations),
         Decimal("0"),
@@ -2654,12 +2698,13 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
             location=location,
         )
         line.layer_breakdown = breakdown
+        line.total_cost = cogs
         line.unit_cost = (
             (cogs / line.quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
             if line.quantity
             else Decimal("0")
         )
-        line.save(update_fields=["unit_cost", "layer_breakdown"])
+        line.save(update_fields=["unit_cost", "total_cost", "layer_breakdown"])
         if tracking == Product.TrackingMode.BATCH:
             consume_batch(line.batch, line.quantity, product=line.product, branch=note.branch, company=note.company)
         elif tracking == Product.TrackingMode.SERIAL:
@@ -2760,7 +2805,11 @@ def cancel_delivery_note(note: DeliveryNote, *, created_by=None) -> DeliveryNote
             )
         order_line = line.order_line
         order_line.delivered_quantity -= line.quantity
-        order_line.delivered_cost -= line.quantity * line.unit_cost
+        # الإجمالي الفعلي المحفوظ عند التسليم؛ البنود القديمة قبل
+        # حفظه (صفر) ترجع لأفضل متاح: الكمية × تكلفة الوحدة.
+        order_line.delivered_cost -= line.total_cost or (line.quantity * line.unit_cost).quantize(
+            CENT, rounding=ROUND_HALF_UP
+        )
         order_line.save(update_fields=["delivered_quantity", "delivered_cost"])
     if note.journal_entry_id:
         reverse_journal(note.journal_entry, created_by=created_by)
@@ -2834,6 +2883,14 @@ def start_count_session(session: StockCountSession, *, created_by=None) -> Stock
     if batch_products & plain_products:
         raise ValueError("لا يُجمع بند تشغيلة مع بند إجمالي لنفس المنتج في جلسة واحدة.")
     for line in session.lines.select_related("product", "batch").all():
+        if line.product.tracking_mode == Product.TrackingMode.BATCH and not line.batch_id:
+            raise ValueError(
+                f"المنتج {line.product.name} متتبع بالتشغيلة — حدّد التشغيلة "
+                "في بند الجرد؛ البند الإجمالي يحرّك المخزون العام وحده "
+                "ويترك أرصدة التشغيلات غير مطابقة."
+            )
+        if line.batch_id and line.batch.branch_id != session.branch_id:
+            raise ValueError(f"التشغيلة {line.batch.batch_number} ليست في فرع جلسة الجرد.")
         if line.product.tracking_mode == Product.TrackingMode.SERIAL:
             raise ValueError(
                 f"المنتج {line.product.name} متتبع بالسيريال — الجرد الكمي "
@@ -2939,6 +2996,11 @@ def approve_count_session(session: StockCountSession, *, created_by=None) -> Sto
         raise ValueError("لا يمكن اعتماد جلسة ليست بانتظار المراجعة.")
     assert_not_self_approval(session.company_id, session.created_by_id, created_by)
     lines = list(session.lines.select_related("product", "batch").all())
+    for line in lines:
+        if line.product.tracking_mode == Product.TrackingMode.BATCH and not line.batch_id:
+            raise ValueError(f"المنتج {line.product.name} متتبع بالتشغيلة — حدّد التشغيلة في بند الجرد قبل الاعتماد.")
+        if line.batch_id and line.batch.branch_id != session.branch_id:
+            raise ValueError(f"التشغيلة {line.batch.batch_number} ليست في فرع جلسة الجرد.")
     diff_lines = [line for line in lines if (line.counted_quantity or Decimal("0")) != line.system_quantity]
     if not diff_lines:
         # لا فروقات — اعتماد بلا تسوية.

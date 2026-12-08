@@ -1025,6 +1025,48 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
         extra_kwargs = {"branch": {"required": False}}
 
+    def validate(self, attrs):
+        # عزل الفروع: تخصيص التحصيل لا يعبر إلى فاتورة فرع آخر،
+        # وإلا اختفى أثره من أعمار ديون فرع الفاتورة. الخدمة تعيد
+        # الفحص عند الإنشاء حارسًا أخيرًا.
+        branch = attrs.get("branch", getattr(self.instance, "branch", None))
+        allocations = attrs.get("allocations_input")
+        invoice_ids = []
+        if allocations is not None:
+            invoice_ids = [item.get("invoice") or item.get("invoice_id") for item in allocations]
+        elif self.instance is not None and "branch" in attrs:
+            invoice_ids = list(self.instance.allocations.values_list("invoice_id", flat=True))
+        if invoice_ids:
+            if branch is None and self.instance is None:
+                request = self.context.get("request")
+                if request is not None:
+                    from core.permissions import branch_from_request
+
+                    branch = branch_from_request(request)
+                    if branch is not None:
+                        attrs["branch"] = branch
+            if branch is None:
+                raise serializers.ValidationError({"allocations_input": "حدد فرع الإيصال قبل تخصيصه على فواتير."})
+            try:
+                invoices = SalesInvoice.objects.filter(pk__in=invoice_ids, company=branch.company)
+                invoice_branches = dict(invoices.values_list("pk", "branch_id"))
+            except (TypeError, ValueError):
+                invoice_branches = {}
+            for invoice_id in invoice_ids:
+                try:
+                    invoice_branch_id = invoice_branches.get(int(invoice_id))
+                except (TypeError, ValueError):
+                    invoice_branch_id = None
+                if invoice_branch_id is not None and invoice_branch_id != branch.pk:
+                    raise serializers.ValidationError(
+                        {
+                            "allocations_input": (
+                                "فرع فاتورة في التخصيصات لا يطابق فرع الإيصال — لا يُخصَّص تحصيل فرع على فاتورة فرع آخر."
+                            )
+                        }
+                    )
+        return attrs
+
     def create(self, validated_data):
         from .services import create_customer_receipt
 
@@ -1335,8 +1377,9 @@ class DeliveryNoteLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "batch",
             "serial_numbers",
             "unit_cost",
+            "total_cost",
         ]
-        read_only_fields = ["delivery_note", "unit_cost"]
+        read_only_fields = ["delivery_note", "unit_cost", "total_cost"]
 
 
 class DeliveryNoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -1430,6 +1473,8 @@ class StockCountLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
         batch = attrs.get("batch", getattr(self.instance, "batch", None))
         if batch is not None and product is not None and batch.product_id != product.pk:
             raise serializers.ValidationError("تشغيلة بند الجرد لا تخص المنتج المختار.")
+        if product is not None and product.tracking_mode == Product.TrackingMode.BATCH and batch is None:
+            raise serializers.ValidationError("المنتج متتبع بالتشغيلة — حدّد التشغيلة في بند الجرد.")
         return attrs
 
     def to_representation(self, instance):
@@ -1483,6 +1528,10 @@ class StockCountSessionSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
                 batch = ProductBatch.objects.get(pk=item["batch"], company=company)
                 if batch.product_id != product.pk:
                     raise serializers.ValidationError("تشغيلة بند الجرد لا تخص المنتج المختار.")
+                if batch.branch_id != session.branch_id:
+                    raise serializers.ValidationError("تشغيلة بند الجرد ليست في فرع الجلسة.")
+            if product.tracking_mode == Product.TrackingMode.BATCH and batch is None:
+                raise serializers.ValidationError("المنتج متتبع بالتشغيلة — حدّد التشغيلة في بند الجرد.")
             StockCountLine.objects.create(session=session, product=product, batch=batch)
         for line in lines_data:
             product = line["product"]
@@ -1493,6 +1542,10 @@ class StockCountSessionSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
                 raise serializers.ValidationError("تشغيلة بند الجرد من شركة أخرى.")
             if batch is not None and batch.product_id != product.pk:
                 raise serializers.ValidationError("تشغيلة بند الجرد لا تخص المنتج المختار.")
+            if batch is not None and batch.branch_id != session.branch_id:
+                raise serializers.ValidationError("تشغيلة بند الجرد ليست في فرع الجلسة.")
+            if product.tracking_mode == Product.TrackingMode.BATCH and batch is None:
+                raise serializers.ValidationError("المنتج متتبع بالتشغيلة — حدّد التشغيلة في بند الجرد.")
             StockCountLine.objects.create(
                 session=session,
                 product=product,

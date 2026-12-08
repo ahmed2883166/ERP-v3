@@ -1166,6 +1166,13 @@ class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 return Response(
                     {"detail": "تشغيلة بند الجرد لا تخص المنتج المختار."}, status=status.HTTP_400_BAD_REQUEST
                 )
+            if batch.branch_id != session.branch_id:
+                return Response({"detail": "تشغيلة بند الجرد ليست في فرع الجلسة."}, status=status.HTTP_400_BAD_REQUEST)
+        if product.tracking_mode == Product.TrackingMode.BATCH and batch is None:
+            return Response(
+                {"detail": "المنتج متتبع بالتشغيلة — حدّد التشغيلة في بند الجرد."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         StockCountLine.objects.update_or_create(
             session=session,
             product=product,

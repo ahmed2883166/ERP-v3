@@ -106,11 +106,23 @@ def deactivate_module(company, code: str):
     return module
 
 
+def _ensure_registry():
+    """ضمان وجود صفوف السجل قبل التفعيل.
+
+    بذرها الأصلي عبر post_migrate؛ وغيابها (قاعدة فُرّغت جداولها
+    كما يحدث بعد اختبار TransactionTestCase) كان يجعل التفعيل
+    لا يفعل شيئًا بصمت، فتُرفض واجهات النشاط 403 رغم تفعيله.
+    """
+    if not Module.objects.exists():
+        sync_registry()
+
+
 @transaction.atomic
 def activate_activity(company, activity_code: str):
     """تفعيل كل موديولات نشاط معيّن (مثلاً retail → retail)."""
     if activity_code not in VALID_ACTIVITIES:
         raise ValueError(f"نشاط غير معروف: {activity_code}")
+    _ensure_registry()
     modules = Module.objects.filter(activity__code=activity_code, is_available=True)
     for module in modules:
         _activate_with_deps(company, module)
@@ -119,6 +131,7 @@ def activate_activity(company, activity_code: str):
 @transaction.atomic
 def activate_core_modules(company):
     """تفعيل كل موديولات النواة لشركة جديدة."""
+    _ensure_registry()
     for module in Module.objects.filter(is_core=True, is_available=True):
         _activate_with_deps(company, module)
 

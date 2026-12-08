@@ -469,6 +469,37 @@ class PurchaseReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             "created_at",
         ]
 
+    def validate(self, attrs):
+        # الفاتورة المرتبطة (رأسًا أو بندًا) تطابق شركة المرتجع
+        # وفرعه ومورّده — نفس فحص الخدمة عند الترحيل، مبكرًا هنا.
+        from .services import validate_purchase_return_invoice_match
+
+        company = attrs.get("company") or self._company()
+        branch = attrs.get("branch", getattr(self.instance, "branch", None))
+        supplier = attrs.get("supplier", getattr(self.instance, "supplier", None))
+        invoice = attrs.get("purchase_invoice", getattr(self.instance, "purchase_invoice", None))
+        invoices = [invoice] if invoice is not None else []
+        lines = attrs.get("lines")
+        if lines is not None:
+            invoices += [line["invoice_line"].invoice for line in lines if line.get("invoice_line") is not None]
+        elif self.instance is not None:
+            invoices += [
+                line.invoice_line.invoice
+                for line in self.instance.lines.select_related("invoice_line__invoice").all()
+                if line.invoice_line_id
+            ]
+        for linked in invoices:
+            try:
+                validate_purchase_return_invoice_match(
+                    company.pk if company is not None else None,
+                    branch.pk if branch is not None else None,
+                    supplier.pk if supplier is not None else None,
+                    linked,
+                )
+            except ValueError as exc:
+                raise serializers.ValidationError(str(exc)) from exc
+        return attrs
+
     def create(self, validated_data):
         lines_data = validated_data.pop("lines")
         validated_data["number"] = next_number(validated_data["company"], "purchase_return_counter", "PR")
@@ -557,6 +588,40 @@ class SupplierPaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "draft",
         ]
         read_only_fields = ["company", "number", "treasury_transaction", "status", "reversal_entry", "created_at"]
+
+    def validate(self, attrs):
+        # عزل الفروع: تخصيص الدفعة لا يعبر إلى فاتورة فرع آخر،
+        # وإلا اختفى أثره من أعمار ديون فرع الفاتورة. الخدمة تعيد
+        # الفحص عند الإنشاء والترحيل حارسًا أخيرًا.
+        branch = attrs.get("branch", getattr(self.instance, "branch", None))
+        allocations = attrs.get("allocations_input")
+        invoice_ids = []
+        if allocations is not None:
+            invoice_ids = [item.get("invoice") or item.get("invoice_id") for item in allocations]
+        elif self.instance is not None and "branch" in attrs:
+            invoice_ids = list(self.instance.allocations.values_list("invoice_id", flat=True))
+        if invoice_ids:
+            if branch is None:
+                raise serializers.ValidationError({"allocations_input": "حدد فرع الدفعة قبل تخصيصها على فواتير."})
+            try:
+                invoices = PurchaseInvoice.objects.filter(pk__in=invoice_ids, company=branch.company)
+                invoice_branches = dict(invoices.values_list("pk", "branch_id"))
+            except (TypeError, ValueError):
+                invoice_branches = {}
+            for invoice_id in invoice_ids:
+                try:
+                    invoice_branch_id = invoice_branches.get(int(invoice_id))
+                except (TypeError, ValueError):
+                    invoice_branch_id = None
+                if invoice_branch_id is not None and invoice_branch_id != branch.pk:
+                    raise serializers.ValidationError(
+                        {
+                            "allocations_input": (
+                                "فرع فاتورة في التخصيصات لا يطابق فرع الدفعة — لا تُخصَّص دفعة فرع على فاتورة فرع آخر."
+                            )
+                        }
+                    )
+        return attrs
 
 
 # ---------------------------------------------------------------------------

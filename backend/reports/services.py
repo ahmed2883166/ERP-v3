@@ -814,13 +814,17 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
 
     # مرتجعات بلا فاتورة مربوطة تُوزَّع FIFO على فواتير المورّد؛
     # المربوطة بفاتورة خصمها المساعد أصلًا من مستحقها.
-    returns = PurchaseReturn.objects.filter(
-        company=company,
-        status=PurchaseReturn.Status.POSTED,
-        return_date__lte=as_of_date,
-        purchase_invoice__isnull=True,
-        **({"branch": branch} if branch is not None else {}),
-    ).order_by("return_date", "id")
+    returns = (
+        PurchaseReturn.objects.filter(
+            company=company,
+            status=PurchaseReturn.Status.POSTED,
+            return_date__lte=as_of_date,
+            purchase_invoice__isnull=True,
+            **({"branch": branch} if branch is not None else {}),
+        )
+        .filter(effective_linked_journal_q("journal_entry"))
+        .order_by("return_date", "id")
+    )
     for ret in returns:
         _allocate(ret.supplier_id, ret.total)
 
@@ -2601,6 +2605,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             Decimal("0"),
         )
         consumptions = SupplierAdvanceConsumption.objects.filter(
+            effective_linked_journal_q("journal_entry"),
             advance__company=company,
             advance__supplier=partner,
             reversed=False,

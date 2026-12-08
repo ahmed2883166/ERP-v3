@@ -662,10 +662,12 @@ class AccrualsPrepaymentsScenarioTests(ActivityScenarioBase):
             "/api/accruals/prepayments/",
             {
                 "expense_account": expense.pk,
-                "total_amount": "12000",
-                "months": 12,
+                # ربع سنة فقط: أقساطه كلها مستحقة ومرحّلة قبل الإقفال،
+                # فلا يمنعه مانع الاستهلاك المستحق (fixes23).
+                "total_amount": "3000",
+                "months": 3,
                 "start_month": f"{YEAR}-01-01",
-                "description": "إيجار مقدم سنة",
+                "description": "إيجار مقدم ربع سنة",
                 "treasury_account": ctx.cash.pk,
                 "record_date": f"{YEAR}-01-02",
             },
@@ -681,7 +683,7 @@ class AccrualsPrepaymentsScenarioTests(ActivityScenarioBase):
             )
         # عكس قسط مارس ثم إعادة استهلاكه: أثر الفترة يبقى 1000 لا 2000.
         self.post_ok(ctx, f"/api/accruals/amortizations/{amortizations[3]['id']}/reverse/")
-        self.assert_money(self.gl(ctx.company, "1300"), "10000")
+        self.assert_money(self.gl(ctx.company, "1300"), "1000")
         self.assert_money(self.gl(ctx.company, "6000"), "14000")
         self.post_ok(
             ctx,
@@ -691,9 +693,9 @@ class AccrualsPrepaymentsScenarioTests(ActivityScenarioBase):
         )
 
         self.assert_money(self.gl(ctx.company, "2120"), "0")
-        self.assert_money(self.gl(ctx.company, "1300"), "9000")
+        self.assert_money(self.gl(ctx.company, "1300"), "0")
         self.assert_money(self.gl(ctx.company, "6000"), "15000")
-        self.assert_cash_matches_gl(ctx, "76000")
+        self.assert_cash_matches_gl(ctx, "85000")
         self.assert_statements_before_close(
             ctx,
             revenue="0",

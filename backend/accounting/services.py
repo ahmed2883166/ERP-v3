@@ -970,6 +970,32 @@ def reverse_journal(
         claim.approval_reversal_journal = new_entry if applied else None
         claim.status = AssetInsuranceClaim.Status.SUBMITTED if applied else AssetInsuranceClaim.Status.APPROVED
         claim.save(update_fields=["approval_reversal_journal", "status", "updated_at"])
+    # عكس قيد استهلاك دفعة مقدمة لمورّد من شاشة القيود يزامن
+    # الاستهلاك والدفعة في المعاملة نفسها، وإلا بقي الاستهلاك
+    # محسوبًا في كشف المورّد رغم عودة الذمة في الأستاذ. زوجية
+    # العمق: عكس الأصل يلغي الاستهلاك، وعكس العكس يعيده.
+    consumption = getattr(root, "supplier_advance_consumption", None)
+    if consumption is not None:
+        from purchasing.models import SupplierAdvance, SupplierAdvanceConsumption
+
+        consumption = SupplierAdvanceConsumption.objects.select_for_update().get(pk=consumption.pk)
+        advance = SupplierAdvance.objects.select_for_update().get(pk=consumption.advance_id)
+        applied = depth % 2 == 0
+        if applied and not consumption.reversed:
+            consumption.reversed = True
+            advance.consumed_amount -= consumption.amount
+        elif not applied and consumption.reversed:
+            consumption.reversed = False
+            advance.consumed_amount += consumption.amount
+        consumption.save(update_fields=["reversed"])
+        if advance.status != SupplierAdvance.Status.REVERSED:
+            if advance.consumed_amount <= 0:
+                advance.status = SupplierAdvance.Status.OPEN
+            elif advance.consumed_amount >= advance.amount:
+                advance.status = SupplierAdvance.Status.CONSUMED
+            else:
+                advance.status = SupplierAdvance.Status.PARTIALLY_CONSUMED
+        advance.save(update_fields=["consumed_amount", "status"])
     txn = getattr(root, "treasury_transaction", None)
     if txn is not None:
         from treasury.models import TreasuryAccount, TreasuryTransaction

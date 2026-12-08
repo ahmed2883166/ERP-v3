@@ -258,9 +258,12 @@ class ExecutionAndInvoiceTests(ServicesBase):
         invoice = resp.data
         self.assertEqual(invoice["status"], "DRAFT")
         self.assertEqual(invoice["total"], "660.00")
-        self.assertEqual(len(invoice["lines"]), 2)
-        self.assertTrue(all(line["product_name"] == "خدمة" for line in invoice["lines"]))
-        self.assertIn("خامة: قطعة غيار", invoice["lines"][1]["description"])
+        # الأجرة والخامة بنفس نسبة الضريبة تُجمَّعان في بند خدمة واحد
+        # (القيد الفريد فاتورة/منتج) بالمبلغ الكلي والأوصاف معًا.
+        self.assertEqual(len(invoice["lines"]), 1)
+        self.assertEqual(invoice["lines"][0]["product_name"], "خدمة")
+        self.assertEqual(invoice["lines"][0]["line_total"], "660.00")
+        self.assertIn("خامة: قطعة غيار", invoice["lines"][0]["description"])
 
         resp = self.client.post("/api/services/orders/create-invoice/", {"order_ids": [order["id"]]}, format="json")
         self.assertEqual(resp.status_code, 400)

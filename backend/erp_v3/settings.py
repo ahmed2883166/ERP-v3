@@ -146,6 +146,11 @@ if not _database_url:
         "من متغيرات POSTGRES_* عبر خدمة db."
     )
 _database_config = dj_database_url.parse(_database_url, conn_max_age=600)
+# كل طلب API في معاملة واحدة: العملية المالية/الإدارية وسجل تدقيقها
+# يثبتان معًا أو يتراجعان معًا، فلا تنجح عملية إذا فشل حفظ سجلها.
+# الاستثناءات المعلنة صراحة في backup/views (تنزيل/استعادة) لأنها
+# عمليات ملفات/تبديل قاعدة لا يمكن أن تعيش داخل معاملة الطلب.
+_database_config["ATOMIC_REQUESTS"] = True
 if _database_config.get("ENGINE") != "django.db.backends.postgresql":
     raise ImproperlyConfigured("DATABASE_URL يجب أن يشير إلى PostgreSQL — لا يُقبل أي محرك قواعد بيانات آخر.")
 DATABASES = {"default": _database_config}

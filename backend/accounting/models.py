@@ -3,6 +3,7 @@
 from decimal import Decimal
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 
 
@@ -44,6 +45,16 @@ class ChartOfAccount(models.Model):
 
     def __str__(self):
         return f"{self.code} — {self.name_ar}"
+
+    def save(self, *args, **kwargs):
+        # تغيير كود/نوع حساب عليه قيود يقسم الرصيد التاريخي (الكود
+        # النظامي يُعاد إنشاؤه فارغًا) أو يعيد تصنيفه بلا قيد إعادة
+        # تصنيف — يُمنع؛ الاسم والتنشيط يبقيان قابلين للتعديل.
+        if self.pk:
+            old = ChartOfAccount.objects.filter(pk=self.pk).values("code", "kind").first()
+            if old and (old["code"] != self.code or old["kind"] != self.kind) and self.journal_lines.exists():
+                raise ValidationError("لا يمكن تغيير كود أو نوع حساب عليه قيود مرحّلة.")
+        return super().save(*args, **kwargs)
 
 
 class JournalEntry(models.Model):

@@ -12,8 +12,13 @@ from django.utils import timezone
 
 from accounting.models import JournalEntry
 from partners.models import Customer
-from partners.services import create_customer_with_opening, create_supplier_with_opening
-from reports.services import ap_aging, ar_aging
+from partners.services import (
+    adjust_customer_opening_balance,
+    adjust_supplier_opening_balance,
+    create_customer_with_opening,
+    create_supplier_with_opening,
+)
+from reports.services import ap_aging, ar_aging, partner_statement
 from reports.tests_ap_aging import make_company
 
 
@@ -70,3 +75,54 @@ class AgingOpeningEffectiveDateTests(TestCase):
         )
         self.assertEqual(ar_aging(self.company, self.june)["total"], "0.00")
         self.assertEqual(ar_aging(self.company, datetime.date(self.year, 12, 31))["total"], "7000.00")
+
+
+class AgingOpeningAdjustmentHistoryTests(TestCase):
+    """تعديل افتتاحي مؤرخ بعد تاريخ التقرير لا يدخل أعمار ذلك
+    التاريخ — 10,000 في نوفمبر لا 15,000 بعد تعديل ديسمبر،
+    مطابقةً لكشف الشريك."""
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.year = datetime.date.today().year
+        self.october = datetime.date(self.year, 10, 1)
+        self.november = datetime.date(self.year, 11, 30)
+        self.december = datetime.date(self.year, 12, 31)
+        self.adj_date = datetime.date(self.year, 12, 15)
+
+    def _backdate(self, source_type, partner, entry_date):
+        JournalEntry.objects.filter(company=self.company, source_type=source_type, source_id=str(partner.pk)).update(
+            entry_date=entry_date
+        )
+
+    def test_customer_december_adjustment_excluded_from_november_aging(self):
+        customer = create_customer_with_opening(
+            company=self.company, name="عميل تعديل لاحق", opening_balance=Decimal("10000")
+        )
+        self._backdate("customer_opening", customer, self.october)
+        adjust_customer_opening_balance(customer=customer, new_opening_balance=Decimal("15000"), reason="تصحيح")
+        self._backdate("customer_opening_adjustment", customer, self.adj_date)
+        customer.refresh_from_db()
+        self.assertEqual(customer.opening_balance, Decimal("15000.00"))
+
+        november = ar_aging(self.company, self.november)
+        self.assertEqual(november["total"], "10000.00")
+        self.assertEqual(november["customers"][0]["total"], "10000.00")
+        statement = partner_statement(
+            self.company, "customer", customer, datetime.date(self.year, 11, 1), self.november
+        )
+        self.assertEqual(Decimal(statement["closing_balance"]), Decimal(november["total"]))
+
+        december = ar_aging(self.company, self.december)
+        self.assertEqual(december["total"], "15000.00")
+
+    def test_supplier_december_adjustment_excluded_from_november_aging(self):
+        supplier = create_supplier_with_opening(
+            company=self.company, name="مورّد تعديل لاحق", opening_balance=Decimal("10000")
+        )
+        self._backdate("supplier_opening", supplier, self.october)
+        adjust_supplier_opening_balance(supplier=supplier, new_opening_balance=Decimal("15000"), reason="تصحيح")
+        self._backdate("supplier_opening_adjustment", supplier, self.adj_date)
+
+        self.assertEqual(ap_aging(self.company, self.november)["total"], "10000.00")
+        self.assertEqual(ap_aging(self.company, self.december)["total"], "15000.00")

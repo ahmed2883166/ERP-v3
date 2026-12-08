@@ -14,6 +14,7 @@ from .models import (
     AssetCount,
     AssetCountLine,
     AssetDepreciation,
+    AssetEstimateChange,
     AssetDisposal,
     AssetImpairmentReversal,
     AssetInsuranceClaim,
@@ -113,6 +114,22 @@ class AssetComponentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
                     )
         if self.instance is not None and self.instance.depreciations.exists():
             raise serializers.ValidationError("لا يمكن تعديل مكوّن بعد ترحيل إهلاك عليه.")
+        if self.instance is not None and self.instance.asset.is_acquired:
+            # تقديرات الإهلاك بعد الاقتناء عبر حدث تغيير تقدير مؤرخ
+            # فقط — لا تعديل مباشر صامت.
+            for field in (
+                "original_cost",
+                "salvage_value",
+                "useful_life_months",
+                "total_units",
+                "depreciation_start_date",
+            ):
+                if field in attrs and attrs[field] != getattr(self.instance, field):
+                    raise serializers.ValidationError(
+                        {
+                            field: "لا يمكن تعديل تقديرات الإهلاك مباشرة بعد الاقتناء — استخدم تغيير تقدير مؤرخًا بسبب وتاريخ سريان."
+                        }
+                    )
         return attrs
 
 
@@ -208,13 +225,21 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
         if instance is not None and instance.is_acquired:
             for field in (
                 "original_cost",
+                "salvage_value",
                 "useful_life_months",
                 "depreciation_method",
+                "declining_rate",
+                "total_units",
                 "acquisition_date",
                 "depreciation_start_date",
             ):
                 if field in attrs and attrs[field] != getattr(instance, field):
-                    raise serializers.ValidationError({field: "لا يمكن تعديل هذا الحقل بعد تسجيل الاقتناء."})
+                    raise serializers.ValidationError(
+                        {
+                            field: "لا يمكن تعديل تقديرات الإهلاك مباشرة بعد الاقتناء — "
+                            "استخدم تغيير تقدير مؤرخًا بسبب وتاريخ سريان."
+                        }
+                    )
         comps = attrs.get("components_data") or []
         cost = attrs.get("original_cost", getattr(instance, "original_cost", None))
         if cost is not None and Decimal(str(cost)) <= 0:
@@ -304,6 +329,43 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
             )
         sync_asset_cost(asset)
         return asset
+
+
+class AssetEstimateChangeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    asset_code = serializers.CharField(source="asset.code", read_only=True)
+    asset_name = serializers.CharField(source="asset.name_ar", read_only=True)
+    component_code = serializers.CharField(source="component.code", read_only=True, default=None)
+    created_by_name = serializers.CharField(source="created_by.username", read_only=True, default=None)
+
+    class Meta:
+        model = AssetEstimateChange
+        fields = [
+            "id",
+            "asset",
+            "asset_code",
+            "asset_name",
+            "component",
+            "component_code",
+            "effective_date",
+            "reason",
+            "old_salvage_value",
+            "new_salvage_value",
+            "old_remaining_life_months",
+            "new_remaining_life_months",
+            "old_declining_rate",
+            "new_declining_rate",
+            "old_remaining_units",
+            "new_remaining_units",
+            "book_value_at_effective",
+            "accumulated_at_effective",
+            "previous_monthly_amount",
+            "new_monthly_amount",
+            "created_by",
+            "created_by_name",
+            "created_at",
+        ]
+        # اللقطة كلها من الخدمة — لا تُكتب من API مباشرة.
+        read_only_fields = fields
 
 
 class AssetDepreciationSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

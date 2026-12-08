@@ -274,3 +274,47 @@ export const insuranceClaimsApi = {
   reverseCollection: (id: number, collection: number) =>
     apiPost<AssetInsuranceClaim>(`/assets/insurance-claims/${id}/reverse-collection/`, { collection }),
 };
+
+export interface AssetEstimateChange {
+  id: number;
+  asset: number;
+  component?: number | null;
+  component_code?: string | null;
+  effective_date: string;
+  reason: string;
+  old_salvage_value: string;
+  new_salvage_value: string;
+  old_remaining_life_months: string;
+  new_remaining_life_months: string;
+  old_declining_rate?: string | null;
+  new_declining_rate?: string | null;
+  old_remaining_units?: string | null;
+  new_remaining_units?: string | null;
+  book_value_at_effective: string;
+  accumulated_at_effective: string;
+  previous_monthly_amount: string;
+  new_monthly_amount: string;
+  created_by_name?: string | null;
+  created_at?: string;
+}
+
+export const estimateChangesApi = {
+  list: (asset: number) =>
+    apiGet<AssetEstimateChange[]>(`/assets/assets/${asset}/estimate-changes/`),
+  create: (
+    asset: number,
+    body: {
+      component?: number | null;
+      effective_date: string;
+      reason: string;
+      new_salvage_value?: number;
+      new_remaining_life_months?: number;
+      new_declining_rate?: number;
+      new_remaining_units?: number;
+    },
+  ) =>
+    apiPost<AssetEstimateChange>(
+      `/assets/assets/${asset}/change-estimate/`,
+      body,
+    ),
+};

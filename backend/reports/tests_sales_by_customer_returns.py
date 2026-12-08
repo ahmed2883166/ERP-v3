@@ -99,3 +99,66 @@ class SalesByCustomerReturnOnlyTests(TestCase):
         self.assertEqual(len(top), 1, top)
         self.assertEqual(top[0]["product_id"], product.id)
         self.assertEqual(Decimal(top[0]["revenue"]), Decimal("-4000.00"))
+
+
+class SalesByCustomerBranchFilterTests(TestCase):
+    """اختيار فرع A يستبعد فواتير ومرتجعات فرع B من التقرير."""
+
+    def test_branch_a_excludes_branch_b_invoices_and_returns(self):
+        from core.models import Branch
+        from rest_framework.test import APIClient
+
+        company, branch_a, user = make_company()
+        branch_b = Branch.objects.create(company=company, name="فرع ب")
+        customer = create_customer_with_opening(company=company, name="عميل الفرعين", opening_balance=0)
+        today = datetime.date.today()
+        month_start = today.replace(day=1)
+
+        # فرع A: فاتورة 10,000 ومرتجع 2,000 → صافي 8,000.
+        # فرع B: فاتورة 7,000 ومرتجع 1,000 → يجب ألا يظهرا في تقرير A.
+        for branch, inv_number, inv_total, ret_number, ret_total in (
+            (branch_a, "INV-A", "10000", "SR-A", "2000"),
+            (branch_b, "INV-B", "7000", "SR-B", "1000"),
+        ):
+            SalesInvoice.objects.create(
+                company=company,
+                branch=branch,
+                customer=customer,
+                number=inv_number,
+                invoice_date=today,
+                status=SalesInvoice.Status.POSTED,
+                total=Decimal(inv_total),
+            )
+            SalesReturn.objects.create(
+                company=company,
+                branch=branch,
+                customer=customer,
+                number=ret_number,
+                return_date=today,
+                status=SalesReturn.Status.POSTED,
+                total=Decimal(ret_total),
+            )
+
+        result = sales_by_customer(company, month_start, today, branch=branch_a)
+        self.assertEqual(result["branch_id"], branch_a.id)
+        self.assertEqual(len(result["rows"]), 1, result)
+        row = result["rows"][0]
+        self.assertEqual(row["invoices_count"], 1)
+        self.assertEqual(Decimal(row["sales"]), Decimal("10000.00"))
+        self.assertEqual(Decimal(row["returns"]), Decimal("2000.00"))
+        self.assertEqual(Decimal(row["net_sales"]), Decimal("8000.00"))
+        self.assertEqual(Decimal(result["total_net_sales"]), Decimal("8000.00"))
+
+        # بلا فرع يبقى التقرير على كل الفروع: 17,000 − 3,000 = 14,000.
+        all_branches = sales_by_customer(company, month_start, today)
+        self.assertEqual(Decimal(all_branches["total_net_sales"]), Decimal("14000.00"))
+
+        # والـAPI يمرّر الفرع المختار (?branch=) إلى الخدمة.
+        client = APIClient()
+        client.force_authenticate(user=user)
+        response = client.get(
+            "/api/reports/sales-by-customer/",
+            {"company": company.id, "date_from": month_start, "date_to": today, "branch": branch_a.id},
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(Decimal(response.data["total_net_sales"]), Decimal("8000.00"))

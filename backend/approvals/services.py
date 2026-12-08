@@ -364,9 +364,31 @@ def submit_approval_request(req: FinancialApprovalRequest, *, user=None):
     return req
 
 
+def _lock_approval_request(req: FinancialApprovalRequest) -> FinancialApprovalRequest:
+    """إعادة جلب الطلب وقفله قبل قراءة حالته واتخاذ القرار.
+
+    يجب استدعاؤها داخل ``transaction.atomic``: القفل يبقى حتى نهاية
+    المعاملة، فلا يستطيع اعتماد ورفض متزامنان قراءة PENDING معًا؛
+    الثاني ينتظر ثم يرى الحالة النهائية فيُرفض، ويبقى قرار واحد
+    وسجل تدقيق واحد متسق معه.
+    """
+    try:
+        return FinancialApprovalRequest.objects.select_for_update().get(pk=req.pk)
+    except FinancialApprovalRequest.DoesNotExist:
+        raise ValueError("طلب الاعتماد غير موجود.") from None
+
+
+def _sync_request(original: FinancialApprovalRequest, locked: FinancialApprovalRequest) -> None:
+    """نسخ قيم الصف المقفل إلى النسخة التي مرّرها المستدعي."""
+    for field in FinancialApprovalRequest._meta.concrete_fields:
+        setattr(original, field.attname, getattr(locked, field.attname))
+
+
 @transaction.atomic
 def approve_approval_request(req: FinancialApprovalRequest, *, user=None):
     """اعتماد طلب بانتظار الاعتماد — المعتمِد فقط، وليس منشئ الطلب."""
+    original = req
+    req = _lock_approval_request(req)
     if req.status != FinancialApprovalRequest.Status.PENDING:
         raise ValueError("لا يمكن اعتماد طلب ليس بانتظار الاعتماد.")
     _require_approver(user, req.company)
@@ -385,12 +407,15 @@ def approve_approval_request(req: FinancialApprovalRequest, *, user=None):
         label=req.document_number,
         details={"doc_type": req.doc_type, "amount": str(req.requested_amount)},
     )
+    _sync_request(original, req)
     return req
 
 
 @transaction.atomic
 def reject_approval_request(req: FinancialApprovalRequest, *, user=None, reason=""):
     """رفض طلب بانتظار الاعتماد — سبب الرفض إلزامي ويظهر للطالب."""
+    original = req
+    req = _lock_approval_request(req)
     if req.status != FinancialApprovalRequest.Status.PENDING:
         raise ValueError("لا يمكن رفض طلب ليس بانتظار الاعتماد.")
     _require_approver(user, req.company)
@@ -413,4 +438,5 @@ def reject_approval_request(req: FinancialApprovalRequest, *, user=None, reason=
         label=req.document_number,
         details={"reason": req.rejection_reason},
     )
+    _sync_request(original, req)
     return req

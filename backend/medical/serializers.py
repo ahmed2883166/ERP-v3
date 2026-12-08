@@ -1,3 +1,4 @@
+from django.db import transaction
 from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
@@ -18,7 +19,7 @@ from .models import (
     VisitInvoiceLine,
     VisitPayment,
 )
-from .services import check_doctor_free
+from .services import check_doctor_free, ensure_visit_accepts_prescription
 
 
 class PatientSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -166,8 +167,27 @@ class PrescriptionLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
         return attrs
 
 
+class NestedPrescriptionLineSerializer(PrescriptionLineSerializer):
+    """سطر داخل روشتة: id قابل للإرسال لتمييز السطر القائم عند التعديل."""
+
+    id = serializers.IntegerField(required=False)
+
+    class Meta(PrescriptionLineSerializer.Meta):
+        pass
+
+
+def _normalize_prescription_line(line):
+    line.pop("prescription", None)
+    product = line.get("product")
+    if product is not None and not line.get("medicine_name"):
+        line["medicine_name"] = product.name
+    if product is None:
+        line["external"] = True
+    return line
+
+
 class PrescriptionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
-    lines = PrescriptionLineSerializer(many=True, required=False)
+    lines = NestedPrescriptionLineSerializer(many=True, required=False)
     visit_number = serializers.CharField(source="visit.number", read_only=True)
 
     class Meta:
@@ -184,17 +204,87 @@ class PrescriptionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
         ]
         read_only_fields = ["company", "status", "created_at"]
 
+    def _locked_visit(self, visit_id):
+        visit = Visit.objects.select_for_update().get(pk=visit_id)
+        try:
+            ensure_visit_accepts_prescription(visit)
+        except ValueError as exc:
+            raise serializers.ValidationError({"visit": str(exc)}) from exc
+        return visit
+
+    @transaction.atomic
     def create(self, validated_data):
         lines = validated_data.pop("lines", [])
+        # قفل الزيارة قبل الفحص: إلغاء/فوترة متزامنة لا تسبق الإنشاء.
+        self._locked_visit(validated_data["visit"].pk)
         prescription = super().create(validated_data)
         for line in lines:
-            product = line.get("product")
-            if product is not None and not line.get("medicine_name"):
-                line["medicine_name"] = product.name
-            if product is None:
-                line["external"] = True
-            PrescriptionLine.objects.create(prescription=prescription, **line)
+            line.pop("id", None)
+            PrescriptionLine.objects.create(prescription=prescription, **_normalize_prescription_line(line))
         return prescription
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        """تعديل روشتة مسودة بسطورها المتداخلة (PUT/PATCH).
+
+        بلا lines يبقى السطور كما هي (تعديل ملاحظات فقط). ومع lines
+        فهي المجموعة الكاملة: سطر بـid قائم يُعدَّل، وبلا id يُضاف،
+        وقائم غائب عن القائمة يُحذف. المصروفة مرفوضة، وكذلك زيارة
+        ملغاة أو مفوترة (بعد عكس الفاتورة يُسمح).
+        """
+        lines = validated_data.pop("lines", None)
+        visit = self._locked_visit(instance.visit_id)
+        locked = Prescription.objects.select_for_update().get(pk=instance.pk)
+        if locked.status != Prescription.Status.DRAFT:
+            raise serializers.ValidationError("لا يمكن تعديل روشتة ليست مسودة.")
+        if "visit" in validated_data and validated_data["visit"].pk != visit.pk:
+            raise serializers.ValidationError({"visit": "لا يمكن نقل الروشتة إلى زيارة أخرى."})
+        validated_data.pop("visit", None)
+        for attr, value in validated_data.items():
+            setattr(locked, attr, value)
+        locked.save()
+        if lines is not None:
+            existing = {line.pk: line for line in locked.lines.all()}
+            seen = set()
+            for data in lines:
+                line_id = data.pop("id", None)
+                data.pop("prescription", None)
+                if line_id is None:
+                    PrescriptionLine.objects.create(prescription=locked, **_normalize_prescription_line(data))
+                    continue
+                if line_id in seen:
+                    raise serializers.ValidationError({"lines": "سطر مكرر في الروشتة."})
+                seen.add(line_id)
+                line = existing.get(line_id)
+                if line is None:
+                    raise serializers.ValidationError({"lines": "سطر لا يخص هذه الروشتة."})
+                # الحقول الغائبة عن السطر تبقى كما هي؛ والحاضرة تُحدَّث.
+                merged = {
+                    "product": line.product,
+                    "medicine_name": line.medicine_name,
+                    "dosage": line.dosage,
+                    "duration": line.duration,
+                    "quantity": line.quantity,
+                    "unit_sale_price": line.unit_sale_price,
+                    "external": line.external,
+                }
+                merged.update(data)
+                if "product" in data and "external" not in data:
+                    merged["external"] = data["product"] is None
+                if data.get("product") is not None and "medicine_name" not in data:
+                    merged["medicine_name"] = data["product"].name
+                merged = _normalize_prescription_line(merged)
+                if merged["product"] is not None and merged["external"]:
+                    raise serializers.ValidationError(
+                        {"lines": "الدواء الخارجي لا يرتبط بمنتج من المخزون — ألغِ «خارجي» أو احذف المنتج."}
+                    )
+                for attr, value in merged.items():
+                    setattr(line, attr, value)
+                line.save()
+            for line_id, line in existing.items():
+                if line_id not in seen:
+                    line.delete()
+        return locked
 
 
 class LabOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

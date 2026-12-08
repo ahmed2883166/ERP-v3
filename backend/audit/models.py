@@ -32,6 +32,7 @@ class AuditLog(models.Model):
         REVERSE = "reverse", "عكس"
         APPROVE = "approve", "اعتماد"
         REJECT = "reject", "رفض"
+        CANCEL = "cancel", "إلغاء"
         SUBMIT = "submit", "إرسال للاعتماد"
         CLOSE = "close", "إقفال سنة مالية"
         REOPEN = "reopen", "إعادة فتح سنة مالية"

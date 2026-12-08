@@ -3,12 +3,16 @@
 
 import datetime
 from decimal import Decimal
+from unittest import mock
 
 from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.services import get_account
 from audit.models import AuditLog
+from audit.services import log_action
+from core.models import Branch, User
+from permissions.models import Role, UserRole
 from partners.services import create_customer_with_opening
 from retail.models import Product, SalesInvoice, Stock
 from retail.tests import make_approver, make_company, submit_and_approve_invoice
@@ -117,3 +121,255 @@ class AuditLogTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(len(resp.data["results"]), 4)
         self.assertEqual([row["action"] for row in resp.data["results"]], ["post", "approve", "submit", "create"])
+
+
+class AuditFailureAtomicityTests(TestCase):
+    """فشل حفظ سجل التدقيق يُفشل العملية ويتراجع بها، لا يبتلعه."""
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.approver = make_approver(self.company, self.branch)
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.customer = create_customer_with_opening(company=self.company, name="عميل اختبار", opening_balance=0)
+        self.product = Product.objects.create(
+            company=self.company,
+            name="صنف أ",
+            sku="A1",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
+            tax_rate=Decimal("0"),
+        )
+        Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=Decimal("10"))
+        self.today = str(datetime.date.today())
+
+    def _invoice_body(self):
+        return {
+            "branch": self.branch.pk,
+            "customer": self.customer.pk,
+            "payment_method": "CREDIT",
+            "invoice_date": self.today,
+            "lines": [{"product": self.product.pk, "quantity": "2", "price": "100"}],
+        }
+
+    def test_log_action_propagates_persistence_failure(self):
+        with (
+            mock.patch.object(AuditLog.objects, "create", side_effect=RuntimeError("audit db down")),
+            self.assertRaises(RuntimeError),
+        ):
+            log_action(
+                user=self.user,
+                company=self.company,
+                action="update",
+                resource_type="user",
+                object_id=self.user.pk,
+            )
+
+    def test_log_action_without_company_is_saved_not_ignored(self):
+        entry = log_action(
+            user=self.user,
+            company=None,
+            action="backup",
+            resource_type="backup",
+            label="system-backup",
+        )
+        self.assertIsNotNone(entry.pk)
+        self.assertIsNone(entry.company_id)
+        self.assertEqual(entry.user, self.user)
+
+    def test_log_action_rejects_unsaved_user_instead_of_anonymizing(self):
+        with self.assertRaises(ValueError):
+            log_action(
+                user=User(username="ghost"),
+                company=self.company,
+                action="update",
+                resource_type="user",
+            )
+        self.assertFalse(AuditLog.objects.filter(company=self.company, resource_type="user").exists())
+
+    def test_invoice_create_rolls_back_when_audit_fails(self):
+        with (
+            mock.patch.object(AuditLog.objects, "create", side_effect=RuntimeError("audit db down")),
+            self.assertRaises(RuntimeError),
+        ):
+            self.client.post("/api/retail/invoices/", self._invoice_body(), format="json")
+        self.assertFalse(SalesInvoice.objects.filter(company=self.company).exists())
+
+    def test_invoice_approve_rolls_back_when_audit_fails(self):
+        resp = self.client.post("/api/retail/invoices/", self._invoice_body(), format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        invoice_id = resp.data["id"]
+        resp = self.client.post(f"/api/retail/invoices/{invoice_id}/submit/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.client.force_authenticate(user=self.approver)
+        with (
+            mock.patch.object(AuditLog.objects, "create", side_effect=RuntimeError("audit db down")),
+            self.assertRaises(RuntimeError),
+        ):
+            self.client.post(f"/api/retail/invoices/{invoice_id}/approve/", {}, format="json")
+        invoice = SalesInvoice.objects.get(pk=invoice_id)
+        self.assertEqual(invoice.status, SalesInvoice.Status.PENDING_APPROVAL)
+        self.assertIsNone(invoice.approved_by_id)
+        self.assertFalse(
+            AuditLog.objects.filter(
+                company=self.company,
+                resource_type="sales_invoice",
+                object_id=invoice_id,
+                action="approve",
+            ).exists()
+        )
+
+
+class AdminChangeAuditTests(TestCase):
+    """تغييرات المستخدم/الفرع/الدور/الإسناد تُدقَّق قديمًا وجديدًا."""
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
+
+    def _entry(self, resource_type, object_id, action):
+        return AuditLog.objects.filter(
+            company=self.company,
+            resource_type=resource_type,
+            object_id=object_id,
+            action=action,
+        ).latest("id")
+
+    def test_branch_create_update_delete_audited(self):
+        resp = self.client.post("/api/core/branches/", {"name": "فرع جديد"}, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        branch_id = resp.data["id"]
+        entry = self._entry("branch", branch_id, "create")
+        self.assertEqual(entry.user, self.user)
+        self.assertEqual(entry.details["snapshot"]["name"], "فرع جديد")
+
+        resp = self.client.patch(f"/api/core/branches/{branch_id}/", {"name": "فرع معدّل"}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        entry = self._entry("branch", branch_id, "update")
+        self.assertIn({"field": "name", "old": "فرع جديد", "new": "فرع معدّل"}, entry.details["changes"])
+
+        resp = self.client.delete(f"/api/core/branches/{branch_id}/")
+        self.assertEqual(resp.status_code, 204, resp.content)
+        entry = self._entry("branch", branch_id, "delete")
+        self.assertEqual(entry.details["snapshot"]["name"], "فرع معدّل")
+        self.assertFalse(Branch.objects.filter(pk=branch_id).exists())
+
+    def test_user_create_update_delete_audited_without_password(self):
+        resp = self.client.post(
+            "/api/core/users/",
+            {
+                "username": "clerk",
+                "password": "secret123",
+                "role": User.Role.VIEWER,
+                "branch": self.branch.pk,
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        user_id = resp.data["id"]
+        entry = self._entry("user", user_id, "create")
+        self.assertEqual(entry.details["snapshot"]["role"], User.Role.VIEWER)
+        self.assertNotIn("secret123", str(entry.details))
+        self.assertNotIn("password", entry.details["snapshot"])
+
+        resp = self.client.patch(
+            f"/api/core/users/{user_id}/",
+            {"role": User.Role.ACCOUNTANT, "branch": self.branch2.pk, "is_active": False},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        entry = self._entry("user", user_id, "update")
+        self.assertIn(
+            {"field": "role", "old": User.Role.VIEWER, "new": User.Role.ACCOUNTANT},
+            entry.details["changes"],
+        )
+        self.assertIn(
+            {"field": "branch_id", "old": self.branch.pk, "new": self.branch2.pk},
+            entry.details["changes"],
+        )
+        self.assertIn({"field": "is_active", "old": True, "new": False}, entry.details["changes"])
+
+        # الحذف من فرع الإدارة: أعد المستخدم لفرع المدير أولًا حتى يظهر له.
+        User.objects.filter(pk=user_id).update(branch=self.branch)
+        resp = self.client.delete(f"/api/core/users/{user_id}/")
+        self.assertEqual(resp.status_code, 204, resp.content)
+        self.assertEqual(self._entry("user", user_id, "delete").details["snapshot"]["username"], "clerk")
+
+    def test_role_permissions_and_assignment_audited(self):
+        resp = self.client.post(
+            "/api/permissions/roles/",
+            {"code": "auditor", "name_ar": "مدقق", "permission_codes": ["core:view"]},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        role_id = resp.data["id"]
+        entry = self._entry("role", role_id, "create")
+        self.assertEqual(entry.details["snapshot"]["permissions"], ["core:view"])
+
+        resp = self.client.patch(
+            f"/api/permissions/roles/{role_id}/",
+            {"permission_codes": ["core:manage", "core:view"]},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        entry = self._entry("role", role_id, "update")
+        self.assertIn(
+            {"field": "permissions", "old": ["core:view"], "new": ["core:manage", "core:view"]},
+            entry.details["changes"],
+        )
+
+        target = User.objects.create_user(
+            username="assigned",
+            password="secret123",
+            role=User.Role.VIEWER,
+            company=self.company,
+            branch=self.branch,
+        )
+        resp = self.client.post(
+            "/api/permissions/user-roles/",
+            {"user": target.pk, "role": role_id, "branch": self.branch.pk},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        assignment_id = resp.data["id"]
+        entry = self._entry("user_role", assignment_id, "create")
+        self.assertEqual(entry.details["snapshot"]["username"], "assigned")
+        self.assertEqual(entry.details["snapshot"]["role_code"], "auditor")
+
+        resp = self.client.patch(
+            f"/api/permissions/user-roles/{assignment_id}/",
+            {"branch": self.branch2.pk},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        entry = self._entry("user_role", assignment_id, "update")
+        self.assertIn(
+            {"field": "branch_id", "old": self.branch.pk, "new": self.branch2.pk},
+            entry.details["changes"],
+        )
+        self.assertEqual(UserRole.objects.get(pk=assignment_id).branch_id, self.branch2.pk)
+
+    def test_role_permission_change_rolls_back_when_audit_fails(self):
+        resp = self.client.post(
+            "/api/permissions/roles/",
+            {"code": "limited", "name_ar": "محدود", "permission_codes": ["core:view"]},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        role_id = resp.data["id"]
+        with (
+            mock.patch.object(AuditLog.objects, "create", side_effect=RuntimeError("audit db down")),
+            self.assertRaises(RuntimeError),
+        ):
+            self.client.patch(
+                f"/api/permissions/roles/{role_id}/",
+                {"permission_codes": ["core:manage"]},
+                format="json",
+            )
+        role = Role.objects.get(pk=role_id)
+        self.assertEqual(
+            sorted(rp.permission.code for rp in role.role_permissions.select_related("permission__module")),
+            ["core:view"],
+        )

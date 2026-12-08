@@ -282,6 +282,94 @@ class FxPartialSettlementCarryingTests(FxPartnerStatementTests):
         )
 
 
+class FxUnallocatedPoolCarryingTests(FxPartnerStatementTests):
+    """تحصيل/دفعة بلا تخصيص بعد إعادة التقييم: النقد في التجمع
+    يُخصم من القيمة الدفترية كاملة، فالمستحق والأعمار وكشف الشريك
+    تطابق الدليل معًا (لا توزيع متناسب يخصم فرق إعادة التقييم مرتين)."""
+
+    def test_customer_unallocated_collection_after_revaluation(self):
+        from currency.services import revalue_open_invoices
+        from reports.services import ar_aging
+        from retail.services import customer_outstanding
+
+        self._sales_invoice("S-FX-POOL", "25000")
+        ExchangeRate.objects.filter(company=self.company, currency=self.usd, rate_date=self.settle_day).update(
+            rate=Decimal("42")
+        )
+        revalue_open_invoices(self.company, self.usd, self.settle_day, user=self.user)
+        self.assertEqual(gl(self.company, "1100"), Decimal("1050000"))
+        # تحصيل جزئي بلا تخصيص على فاتورة: نقد 210,000.
+        create_customer_receipt(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            treasury_account=self.cash,
+            amount=Decimal("210000"),
+            receipt_date=self.settle_day,
+            created_by=self.user,
+        )
+        self.assertEqual(gl(self.company, "1100"), Decimal("840000"))
+        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("840000.00"))
+        self.assertEqual(self._statement("customer", self.customer, self.settle_day)["closing_balance"], "840000.00")
+        self.assertEqual(Decimal(ar_aging(self.company, self.settle_day)["total"]), Decimal("840000.00"))
+        # إكمال التحصيل بلا تخصيص أيضًا: لا يبقى فرق إعادة تقييم معلق.
+        create_customer_receipt(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            treasury_account=self.cash,
+            amount=Decimal("840000"),
+            receipt_date=self.settle_day,
+            created_by=self.user,
+        )
+        self.assertEqual(gl(self.company, "1100"), Decimal("0"))
+        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("0.00"))
+        self.assertEqual(self._statement("customer", self.customer, self.settle_day)["closing_balance"], "0.00")
+        self.assertEqual(Decimal(ar_aging(self.company, self.settle_day)["total"]), Decimal("0.00"))
+
+    def test_supplier_unallocated_payment_after_revaluation(self):
+        from currency.services import revalue_open_invoices
+        from purchasing.services import supplier_outstanding
+        from reports.services import ap_aging
+
+        invoice = PurchaseInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            number="P-FX-POOL",
+            invoice_date=self.today,
+            currency=self.usd,
+            exchange_rate=Decimal("40"),
+        )
+        PurchaseInvoiceLine.objects.create(
+            invoice=invoice,
+            product=self.product,
+            quantity=Decimal("1"),
+            unit_cost=Decimal("25000"),
+            tax_rate=Decimal("0"),
+        )
+        post_purchase_invoice(invoice, user=self.user)
+        ExchangeRate.objects.filter(company=self.company, currency=self.usd, rate_date=self.settle_day).update(
+            rate=Decimal("42")
+        )
+        revalue_open_invoices(self.company, self.usd, self.settle_day, user=self.user)
+        self.assertEqual(gl(self.company, "2000"), Decimal("-1050000"))
+        create_supplier_payment(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            treasury_account=self.cash,
+            payment_date=self.settle_day,
+            amount=Decimal("210000"),
+            user=self.user,
+            confirm_negative_treasury=True,
+        )
+        self.assertEqual(gl(self.company, "2000"), Decimal("-840000"))
+        self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("840000.00"))
+        self.assertEqual(self._statement("supplier", self.supplier, self.settle_day)["closing_balance"], "840000.00")
+        self.assertEqual(Decimal(ap_aging(self.company, self.settle_day)["total"]), Decimal("840000.00"))
+
+
 class FxSupplierCarryingTests(FxPartnerStatementTests):
     def test_revalued_supplier_remaining_equals_gl_before_and_after_settlement(self):
         """فاتورة 50,000 أُعيد تقييمها إلى 55,000 ثم سُددت نقدًا 56,000:

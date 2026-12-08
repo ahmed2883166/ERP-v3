@@ -11,7 +11,9 @@ import re
 import tempfile
 from pathlib import Path
 
+from django.db import transaction
 from django.http import FileResponse
+from django.utils.decorators import method_decorator
 from rest_framework import status, viewsets
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -26,7 +28,7 @@ from .models import BackupRun, BackupSchedule
 from .serializers import BackupRunSerializer, BackupScheduleSerializer
 from .services import BackupError, backup_dir, is_test_database
 
-SAFE_FILENAME = re.compile(r"^erp-v3-(auto-)?backup-\d{8}_\d{6}\.dump$")
+SAFE_FILENAME = re.compile(r"^erp-v3-(auto-)?backup-\d{8}_\d{6}(_\d{6}-[0-9a-f]{8})?\.dump$")
 
 
 def _admin_company(request):
@@ -108,8 +110,13 @@ class BackupSettingsView(_BackupBase):
         return Response(payload)
 
 
+@method_decorator(transaction.non_atomic_requests, name="dispatch")
 class BackupDownloadView(_BackupBase):
-    """تحميل نسخة احتياطية جديدة (pg_dump -Fc) كملف."""
+    """تحميل نسخة احتياطية جديدة (pg_dump -Fc) كملف.
+
+    خارج معاملة الطلب حتى لا تبقى معاملة مفتوحة طوال pg_dump؛
+    سجل التدقيق يُكتب قبل تسليم الملف، وفشله يمنع التنزيل.
+    """
 
     def get(self, request):
         # تحميل النسخة قراءة فقط — مسموح حتى في الاختبارات (لا يغيّر شيئًا).
@@ -144,6 +151,7 @@ class BackupDownloadView(_BackupBase):
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
 
+@method_decorator(transaction.non_atomic_requests, name="dispatch")
 class AutoBackupDownloadView(_BackupBase):
     """تحميل نسخة تلقائية محفوظة (من طلبات التصفير) — إدارة فقط، لأن
     الملف نسخة كاملة من قاعدة البيانات."""
@@ -154,6 +162,15 @@ class AutoBackupDownloadView(_BackupBase):
         path = backup_dir() / filename
         if not path.exists():
             return Response({"detail": "ملف النسخة غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        # تنزيل نسخة كاملة عملية إدارية حساسة: لا ملف بلا سجل محفوظ.
+        log_action(
+            user=request.user,
+            company=_admin_company(request),
+            action="backup",
+            resource_type="backup",
+            label=filename,
+            details={"auto_backup_download": True},
+        )
         return FileResponse(
             open(path, "rb"),
             as_attachment=True,
@@ -162,8 +179,12 @@ class AutoBackupDownloadView(_BackupBase):
         )
 
 
+@method_decorator(transaction.non_atomic_requests, name="dispatch")
 class BackupRestoreView(_BackupBase):
     """استعادة قاعدة البيانات من ملف نسخة مرفوع.
+
+    خارج معاملة الطلب لأن الاستعادة تغلق اتصال Django وتبدّل قاعدة
+    البيانات نفسها؛ سجل التدقيق بعد التبديل يرفع خطأه ولا يبتلعه.
 
     يرفض في بيئة الاختبار، ويرفض أي ملف ليس نسخة صحيحة من هذا البرنامج
     قبل أي مسح. الاستعادة نفسها تتم في قاعدة مؤقتة ثم تبديل آمن.

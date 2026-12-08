@@ -213,12 +213,25 @@ def create_visit(
 
 @transaction.atomic
 def cancel_visit(visit_id, *, company, actor=None) -> Visit:
-    """إلغاء زيارة — مرفوضة بعد الفوترة."""
+    """إلغاء زيارة — مرفوضة بعد الفوترة أو تنفيذ خدمة عليها.
+
+    فحص صدرت نتيجته أو دواء صُرف من المخزون خدمة منفذة لها إيراد
+    مستحق (وتكلفة مرحّلة للدواء)؛ إلغاء الزيارة بعدها كان يُسقط
+    الإيراد ويترك التكلفة بلا مقابل، ولا تعود الزيارة قابلة للفوترة.
+    تُقفل صفوف الفحوصات والروشتة قبل الفحص حتى لا يسبق تسجيلُ نتيجة
+    أو صرفٌ متزامن الإلغاءَ فيمرّا معًا.
+    """
     visit = Visit.objects.select_for_update().get(pk=visit_id, company=company)
     if visit.status == Visit.Status.BILLED:
         raise ValueError("لا يمكن إلغاء زيارة تمت فوترتها — اعكس فاتورتها أولًا.")
     if visit.status == Visit.Status.CANCELLED:
         raise ValueError("الزيارة ملغاة بالفعل.")
+    lab_orders = list(LabOrder.objects.select_for_update().filter(visit=visit).order_by("id"))
+    if any(order.status == LabOrder.Status.RESULT_READY for order in lab_orders):
+        raise ValueError("لا يمكن إلغاء زيارة بها فحص صدرت نتيجته — فوتر الزيارة أولًا.")
+    prescription = Prescription.objects.select_for_update().filter(visit=visit).first()
+    if prescription is not None and prescription.lines.filter(dispensed=True).exists():
+        raise ValueError("لا يمكن إلغاء زيارة صُرف لها دواء من المخزون — فوتر الزيارة أولًا.")
     visit.status = Visit.Status.CANCELLED
     visit.save(update_fields=("status",))
     return visit
@@ -229,6 +242,23 @@ def cancel_visit(visit_id, *, company, actor=None) -> Visit:
 # ---------------------------------------------------------------------------
 
 
+def ensure_visit_accepts_prescription(visit) -> None:
+    """يمنع إنشاء/تعديل/صرف روشتة لزيارة ملغاة أو مفوترة.
+
+    فاتورة الزيارة تلتقط سطور الأدوية المصروفة لحظة إنشائها، فصرف
+    دواء بعد وجود فاتورة (مسودة أو مرحّلة) يرحّل تكلفته بلا إيراد
+    مقابل على تلك الفاتورة. بعد عكس الفاتورة تعود الزيارة مفتوحة
+    ويُسمح بالصرف، وإعادة إصدار الفاتورة تلتقط السطور المصروفة.
+    يُستدعى داخل معاملة بعد قفل صف الزيارة (وقفل الفاتورة إن وجدت)
+    حتى لا يسبق ترحيل/عكس متزامن الفحص.
+    """
+    if visit.status == Visit.Status.CANCELLED:
+        raise ValueError("الزيارة ملغاة — لا روشتات جديدة ولا صرف عليها.")
+    invoice = VisitInvoice.objects.select_for_update().filter(visit=visit).first()
+    if invoice is not None and invoice.status != VisitInvoice.Status.REVERSED:
+        raise ValueError("الزيارة مفوترة بالفعل — اعكس فاتورتها أولًا ثم اصرف وأعد إصدارها.")
+
+
 @transaction.atomic
 def dispense_prescription(prescription_id, *, company, actor=None) -> Prescription:
     """صرف روشتة: استهلاك الأصناف المخزّنة من المخزون بتكلفة محرك الجرد
@@ -236,6 +266,14 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
 
     يرفض الذرة كاملة إن نقص مخزون أي صنف (المعاملة الذرية تتراجع عن كل
     شيء)؛ السطور الخارجية تُتخطى بلا أثر على المخزون."""
+    # ترتيب الأقفال: الزيارة ثم الروشتة ثم الفاتورة — نفس ترتيب
+    # إلغاء الزيارة وإنشاء فاتورتها، فلا جمود مع عملية متزامنة.
+    visit_id = (
+        Prescription.objects.filter(pk=prescription_id, company=company).values_list("visit_id", flat=True).first()
+    )
+    if visit_id is None:
+        raise Prescription.DoesNotExist("الروشتة غير موجودة.")
+    visit = Visit.objects.select_for_update().get(pk=visit_id, company=company)
     rx = (
         Prescription.objects.select_for_update()
         .select_related(
@@ -246,7 +284,7 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
     )
     if rx.status != Prescription.Status.DRAFT:
         raise ValueError("لا يمكن صرف روشتة ليست مسودة.")
-    visit = rx.visit
+    ensure_visit_accepts_prescription(visit)
     lines = list(rx.lines.select_related("product").order_by("id"))
     if not lines:
         raise ValueError("الروشتة بلا سطور — أضف أدوية أولًا.")
@@ -646,7 +684,13 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
 @transaction.atomic
 def reverse_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     """عكس فاتورة زيارة — مرفوض بعد تقديم مطالبة تأمين أو بعد أي تحصيل.
-    الأدوية المصروفة لا تعود للمخزون (صُرفت للمريض فعلًا)."""
+    الأدوية المصروفة لا تعود للمخزون (صُرفت للمريض فعلًا).
+
+    قيد العكس بتاريخ تنفيذ العكس الفعلي لا تاريخ الفاتورة: فاتورة
+    ديسمبر المعكوسة في يناير بعد إقفال ديسمبر تُعكس في يناير، فتبقى
+    أرصدة ديسمبر التاريخية (مريض/تأمين/إيراد) كما كانت وتتصفّر
+    الأرصدة التراكمية من تاريخ العكس.
+    """
     invoice = (
         VisitInvoice.objects.select_for_update()
         .select_related(
@@ -663,7 +707,11 @@ def reverse_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
         raise ValueError("الفاتورة عليها تحصيلات — اعكسها أولًا.")
     if invoice.journal_entry is None:
         raise ValueError("الفاتورة بلا قيد مرحّل.")
-    reverse_journal(invoice.journal_entry, created_by=actor)
+    reverse_journal(
+        invoice.journal_entry,
+        created_by=actor,
+        entry_date=max(timezone.localdate(), invoice.journal_entry.entry_date),
+    )
     invoice.status = VisitInvoice.Status.REVERSED
     invoice.save(update_fields=("status",))
     visit = invoice.visit
@@ -966,7 +1014,13 @@ def resubmit_insurance_claim(claim_id, *, company, actor=None) -> InsuranceClaim
     ليُبت فيها من جديد. المطالبة كان جزءها المرفوض قد أُعيد تصنيفه
     على المريض بقيد (رفض كامل أو اعتماد جزئي)؛ إعادة التقديم تعكس
     ذلك القيد وتعيد الحصص (مريض/تأمين) إلى ما كانت عليه قبل القرار،
-    فالقرار الجديد يبدأ من المبلغ المطالَب به كاملًا بلا ازدواج."""
+    فالقرار الجديد يبدأ من المبلغ المطالَب به كاملًا بلا ازدواج.
+
+    قيد عكس إعادة التصنيف بتاريخ تنفيذ إعادة التقديم الفعلي لا تاريخ
+    القرار: رفض جزئي في ديسمبر أُعيد تقديمه في يناير بعد إقفال
+    ديسمبر يُعكس في يناير، فتبقى أرصدة ديسمبر التاريخية كما كانت
+    وتعود الحصص الحالية إلى ما قبل القرار.
+    """
     claim = (
         InsuranceClaim.objects.select_for_update()
         .select_related("company", "invoice")
@@ -978,7 +1032,11 @@ def resubmit_insurance_claim(claim_id, *, company, actor=None) -> InsuranceClaim
         entry = claim.journal_entry
         if entry.status == "POSTED":
             rejected = _money(claim.claimed_amount - (claim.approved_amount or Decimal("0")))
-            reverse_journal(entry, created_by=actor)
+            reverse_journal(
+                entry,
+                created_by=actor,
+                entry_date=max(timezone.localdate(), entry.entry_date),
+            )
             invoice = claim.invoice
             invoice.patient_share = _money(invoice.patient_share - rejected)
             invoice.insurance_share = _money(invoice.insurance_share + rejected)

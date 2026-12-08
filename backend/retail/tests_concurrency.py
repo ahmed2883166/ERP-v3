@@ -242,3 +242,118 @@ class SalesReturnConcurrencyTests(TransactionTestCase):
             SalesReturn.objects.filter(customer=self.customer, status=SalesReturn.Status.POSTED).count(),
             1,
         )
+
+
+class ReverseSalesReturnConcurrencyTests(TransactionTestCase):
+    """عكسان متزامنان لمرتجع مرحّل واحد: واحد فقط يخصم المخزون ويرد الخزينة."""
+
+    serialized_rollback = True
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.today = datetime.date.today()
+        self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
+        self.cash = TreasuryAccount.objects.create(
+            company=self.company,
+            branch=self.branch,
+            name="الصندوق",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.company, "1000"),
+            current_balance=Decimal("10000"),
+        )
+        # تمويل الخزينة في الأستاذ أيضًا، وإلا رفض قيد رد المرتجع
+        # لإنزاله حساب 1000 تحت الصفر رغم رصيد الخزينة التشغيلي.
+        from accounting.services import post_journal
+
+        post_journal(
+            company=self.company,
+            entry_date=self.today,
+            description="تمويل",
+            lines=[
+                {"account": get_account(self.company, "1000"), "debit": Decimal("10000"), "credit": Decimal("0")},
+                {"account": get_account(self.company, "3000"), "debit": Decimal("0"), "credit": Decimal("10000")},
+            ],
+            created_by=self.user,
+        )
+        self.product = Product.objects.create(
+            company=self.company,
+            name="صنف",
+            sku="REV-C-1",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
+            cost_method="AVG",
+            tax_rate=Decimal("0"),
+        )
+
+    def test_concurrent_double_reverse_moves_stock_and_treasury_once(self):
+        from accounting.models import JournalEntry
+        from retail.costing import receive_stock
+        from retail.models import SalesReturn, SalesReturnLine, Stock
+        from retail.services import post_sales_return, reverse_sales_return
+
+        receive_stock(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("10"),
+            unit_cost=Decimal("50"),
+            source_type="test",
+            source_id="rev-concurrency-receive",
+        )
+        invoice = SalesInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            number="S-REV-C-1",
+            invoice_date=self.today,
+            payment_method=SalesInvoice.PaymentMethod.CREDIT,
+            status=SalesInvoice.Status.APPROVED,
+        )
+        SalesInvoiceLine.objects.create(
+            invoice=invoice,
+            product=self.product,
+            quantity=Decimal("4"),
+            unit_price=Decimal("100"),
+            tax_rate=Decimal("0"),
+        )
+        post_sales_invoice(invoice, created_by=self.user)
+
+        ret = SalesReturn.objects.create(
+            company=self.company,
+            branch=self.branch,
+            customer=self.customer,
+            sales_invoice=invoice,
+            treasury_account=self.cash,
+            number="SR-REV-C-1",
+            return_date=self.today,
+        )
+        SalesReturnLine.objects.create(
+            sales_return=ret,
+            product=self.product,
+            invoice_line=invoice.lines.get(),
+            quantity=Decimal("2"),
+            unit_price=Decimal("100"),
+            tax_rate=Decimal("0"),
+        )
+        post_sales_return(ret, created_by=self.user)
+        # بعد المرتجع: مخزون 10 − 4 + 2 = 8، وخزينة 10000 − 200 = 9800.
+        self.assertEqual(Stock.objects.get(branch=self.branch, product=self.product).quantity, Decimal("8"))
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("9800"))
+
+        def reverse():
+            return reverse_sales_return(SalesReturn.objects.get(pk=ret.pk), created_by=self.user).pk
+
+        results = run_concurrent(reverse)
+        self.assertEqual(sorted(kind for kind, _ in results), ["err", "ok"], results)
+        # الثاني يُرفض على حالة المرتجع نفسها (قفل قبل فحص الحالة)،
+        # لا بعد تنفيذ آثار ثم فشل عكس القيد.
+        error = next(value for kind, value in results if kind == "err")
+        self.assertIn("لا يمكن عكس مرتجع غير مرحّل", error)
+        ret.refresh_from_db()
+        self.assertEqual(ret.status, SalesReturn.Status.REVERSED)
+        # الخصم والرد مرة واحدة فقط: مخزون 6 لا 4، وخزينة 10000 لا 10200.
+        self.assertEqual(Stock.objects.get(branch=self.branch, product=self.product).quantity, Decimal("6"))
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("10000"))
+        self.assertEqual(JournalEntry.objects.filter(reversal_of_id=ret.journal_entry_id).count(), 1)

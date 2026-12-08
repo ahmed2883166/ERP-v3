@@ -159,24 +159,38 @@ def line_non_recoverable_tax(line) -> Decimal:
 
 @transaction.atomic
 def refresh_order_receipt_status(order: PurchaseOrder) -> None:
-    order = PurchaseOrder.objects.select_for_update().get(pk=order.pk)
-    lines = list(order.lines.all())
-    if not lines:
+    """حالة الأمر من كميات بنوده المقفلة — نفس قفل مسارات الاستلام.
+
+    القفل الموحّد (_lock_purchase_order: الرأس ثم البنود بترتيب pk)
+    هو ما تستخدمه إذون الاستلام والفواتير المباشرة وعكسها، فلا
+    تُقرأ كمية مستلمة بلا قفل ولا تُكتب حالة من قراءة قديمة.
+    الحكم لكل بند على حدة لا بمجموع الكميات: بند تجاوز كميته لا
+    يعوّض بندًا لم يُستلم. صفر مستلم يعيد الأمر معتمدًا، والمسودة
+    والملغى لا تُبعث حالتهما من هنا.
+    """
+    locked, locked_lines = _lock_purchase_order(order.pk)
+    _adopt_locked(order, locked)
+    lines = list(locked_lines.values())
+    if not lines or order.status in (PurchaseOrder.Status.DRAFT, PurchaseOrder.Status.CANCELLED):
         return
-    received = sum((l.received_quantity for l in lines), Decimal("0"))
-    ordered = sum((l.quantity for l in lines), Decimal("0"))
-    if received <= 0:
-        return
-    if received >= ordered:
-        order.status = PurchaseOrder.Status.RECEIVED
+    if all(line.received_quantity >= line.quantity for line in lines):
+        status = PurchaseOrder.Status.RECEIVED
+    elif any(line.received_quantity > 0 for line in lines):
+        status = PurchaseOrder.Status.PARTIAL
     else:
-        order.status = PurchaseOrder.Status.PARTIAL
-    order.save(update_fields=["status"])
+        status = PurchaseOrder.Status.APPROVED
+    if order.status != status:
+        order.status = status
+        order.save(update_fields=["status"])
 
 
 # ---------------------------------------------------------------- أوامر الشراء
 @transaction.atomic
 def approve_purchase_order(order: PurchaseOrder, user=None) -> PurchaseOrder:
+    # قفل الرأس والبنود وإعادة القراءة قبل فحص الحالة: اعتماد
+    # وإلغاء/استلام متزامنان يتسلسلان، والثاني يرى الحالة الجديدة.
+    locked, locked_lines = _lock_purchase_order(order.pk)
+    order = _adopt_locked(order, locked)
     if order.status != PurchaseOrder.Status.DRAFT:
         raise ValueError("لا يمكن اعتماد أمر شراء ليس في حالة مسودة.")
     assert_not_self_approval(order.company_id, order.created_by_id, user)
@@ -184,7 +198,7 @@ def approve_purchase_order(order: PurchaseOrder, user=None) -> PurchaseOrder:
     from approvals.services import assert_approval_gate
 
     assert_approval_gate(order, FinancialApprovalRequest.DocType.PURCHASE_ORDER)
-    if not order.lines.exists():
+    if not locked_lines:
         raise ValueError("أمر الشراء بلا بنود.")
     order.status = PurchaseOrder.Status.APPROVED
     order.save(update_fields=["status"])
@@ -201,11 +215,30 @@ def approve_purchase_order(order: PurchaseOrder, user=None) -> PurchaseOrder:
 
 
 @transaction.atomic
-def cancel_purchase_order(order: PurchaseOrder) -> PurchaseOrder:
-    if order.status in (PurchaseOrder.Status.RECEIVED, PurchaseOrder.Status.PARTIAL):
+def cancel_purchase_order(order: PurchaseOrder, user=None) -> PurchaseOrder:
+    # نفس قفل مسارات الاستلام وإعادة قراءة الحالة والكميات
+    # المستلمة قبل الحكم: إلغاء متزامن مع إذن استلام لا يكتب
+    # CANCELLED فوق أمر استُلمت بنوده، ولا يعتمد على حالة قديمة.
+    locked, locked_lines = _lock_purchase_order(order.pk)
+    order = _adopt_locked(order, locked)
+    if order.status == PurchaseOrder.Status.CANCELLED:
+        raise ValueError("أمر الشراء ملغى أصلًا.")
+    if order.status in (PurchaseOrder.Status.RECEIVED, PurchaseOrder.Status.PARTIAL) or any(
+        line.received_quantity > 0 for line in locked_lines.values()
+    ):
         raise ValueError("لا يمكن إلغاء أمر شراء تم استلام بنود منه.")
+    previous_status = order.status
     order.status = PurchaseOrder.Status.CANCELLED
     order.save(update_fields=["status"])
+    log_action(
+        user=user,
+        company=order.company,
+        action="cancel",
+        resource_type="purchase_order",
+        object_id=order.pk,
+        label=order.number,
+        details={"total": str(order.total), "previous_status": previous_status},
+    )
     return order
 
 
@@ -914,11 +947,7 @@ def reverse_purchase_invoice(
                 pol.received_quantity -= line.quantity
                 pol.save(update_fields=["received_quantity"])
         invoice.purchase_order = po
-        if sum((l.received_quantity for l in po.lines.all()), Decimal("0")) == 0:
-            po.status = PurchaseOrder.Status.APPROVED
-            po.save(update_fields=["status"])
-        else:
-            refresh_order_receipt_status(po)
+        refresh_order_receipt_status(po)
     return invoice
 
 
@@ -1440,6 +1469,15 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             "status",
         ]
     )
+    log_action(
+        user=user,
+        company=pr.company,
+        action="post",
+        resource_type="purchase_return",
+        object_id=pr.pk,
+        label=pr.number,
+        details={"total": str(pr.total)},
+    )
     return pr
 
 
@@ -1504,6 +1542,15 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     reverse_journal(pr.journal_entry, created_by=user)
     pr.status = PurchaseReturn.Status.REVERSED
     pr.save(update_fields=["status"])
+    log_action(
+        user=user,
+        company=pr.company,
+        action="reverse",
+        resource_type="purchase_return",
+        object_id=pr.pk,
+        label=pr.number,
+        details={"total": str(pr.total)},
+    )
     return pr
 
 
@@ -1542,7 +1589,7 @@ def _returned_revaluation_portion(invoice, as_of_date=None) -> Decimal:
     return total
 
 
-def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None):
+def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None, opening_balance=None):
     """المتبقي بالقيمة الدفترية لكل فاتورة شراء مرحّلة لمورّد.
 
     فاتورة أجنبية أُعيد تقييمها: المستحق الأصلي + الفرق التراكمي
@@ -1631,7 +1678,8 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None)
         ),
         Decimal("0"),
     )
-    opening = supplier.opening_balance or Decimal("0")
+    # opening_balance: قيمة تاريخية من تقرير الأعمار (مرآة العملاء).
+    opening = opening_balance if opening_balance is not None else (supplier.opening_balance or Decimal("0"))
     # الرصيد الافتتاحي بلا فرع: لا يُستهلك في نطاق فرع واحد.
     opening_consumed = min(opening, pool) if branch is None and opening > 0 and pool > 0 else Decimal("0")
     pool -= opening_consumed
@@ -1650,11 +1698,7 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None)
             take = min(owed_orig - settled, advance)
             advance -= take
             settled += take
-        if owed_orig > settled and pool > 0:
-            take = min(owed_orig - settled, pool)
-            pool -= take
-            settled += take
-        remaining_orig = max(Decimal("0"), owed_orig - settled)
+        unsettled_orig = owed_orig - settled
         cumulative = Decimal("0")
         if inv.currency_id and inv.currency_id != company.currency_id:
             cumulative = _cumulative_invoice_difference("PURCHASE", inv.pk, as_of_date=as_of_date)
@@ -1665,20 +1709,20 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None)
 
             settled_portion = _settled_revaluation_portion("PURCHASE", inv.pk, as_of_date=as_of_date)
             returned_portion = _returned_revaluation_portion(inv, as_of_date=as_of_date)
-        # القيمة الدفترية للمتبقي = الأصلي المتبقي + الفرق التراكمي
-        # مطروحًا منه نصيب التسويات السابقة من الفرق. الجزء المسدَّد
-        # من تجمع بلا تخصيص (FIFO) لا يُعرف نصيبه بدقة فيُوزَّع الفرق
-        # المتبقي بنسبة المتبقي الأصلي إلى غير المسدد من التخصيصات.
-        unsettled_base = owed_orig - stored.get(inv.pk, Decimal("0"))
-        if owed_orig > 0 and cumulative - settled_portion - returned_portion != 0 and unsettled_base > 0:
-            adjustment = ((cumulative - settled_portion - returned_portion) * remaining_orig / unsettled_base).quantize(
-                CENT
-            )
-        else:
-            adjustment = Decimal("0")
+        # التجمع نقد مدفوع فعلًا، وقيدُه خفّض 2000 بكامل النقد؛ فيُوزَّع
+        # على القيمة الدفترية غير المسددة لا على الأصلي. توزيع فرق
+        # إعادة التقييم تناسبيًا بعد خصم النقد كاملًا من الأصلي كان
+        # يخصم نصيب الدفعة من الفرق مرتين (مرآة جانب العملاء).
+        carrying_unsettled = unsettled_orig + cumulative - settled_portion - returned_portion
+        pool_take = (
+            min(pool, max(carrying_unsettled, Decimal("0"))) if unsettled_orig > 0 and pool > 0 else Decimal("0")
+        )
+        pool -= pool_take
+        remaining_orig = max(Decimal("0"), unsettled_orig - pool_take)
+        remaining_carrying = carrying_unsettled - pool_take
         result[inv.pk] = (
             (owed_orig + cumulative).quantize(CENT, rounding=ROUND_HALF_UP),
-            (remaining_orig + adjustment).quantize(CENT, rounding=ROUND_HALF_UP),
+            remaining_carrying.quantize(CENT, rounding=ROUND_HALF_UP),
             remaining_orig,
         )
     # المستهلك من المقدم يُسجَّل سالبًا: المستحق = الافتتاحي −
@@ -2670,11 +2714,7 @@ def reverse_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
         pol = locked_pols.get(line.purchase_order_line_id, line.purchase_order_line)
         pol.received_quantity -= line.received_quantity
         pol.save(update_fields=["received_quantity"])
-    if sum((l.received_quantity for l in order.lines.all()), Decimal("0")) == 0:
-        order.status = PurchaseOrder.Status.APPROVED
-        order.save(update_fields=["status"])
-    else:
-        refresh_order_receipt_status(order)
+    refresh_order_receipt_status(order)
     log_action(
         user=user,
         company=grn.company,

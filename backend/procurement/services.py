@@ -219,17 +219,56 @@ def _line_base_value(invoice, line) -> Decimal:
     return (line.line_total * invoice.exchange_rate).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+def _receipt_source_and_warehouse(company, branch, line):
+    """هوية استلام بند الفاتورة ومخزنه الفعلي.
+
+    بفاتورة إذن استلام الطبقات/المتوسط دخلا بمصدر بند الإذن
+    (goods_receipt_line) لا بند الفاتورة؛ وبالفاتورة المباشرة بمصدر
+    بند الفاتورة. المخزن من حركة الاستلام نفسها (المخزن الذي دخلته
+    البضاعة فعلًا، ولو تغيّر الافتراضي بعدها)، وإلا مخزن الإذن،
+    وإلا حلّ الافتراضي كما فعل الاستلام المباشر.
+    يعيد (source_type, source_id, warehouse_id|None).
+    """
+    from retail.costing import _resolve_warehouse
+    from retail.models import StockMovement
+
+    grl = line.goods_receipt_line if line.goods_receipt_line_id else None
+    if grl is not None:
+        source_type, source_id = "goods_receipt_line", str(grl.pk)
+    else:
+        source_type, source_id = "purchase_invoice_line", str(line.pk)
+    movement = (
+        StockMovement.objects.filter(
+            company=company,
+            branch=branch,
+            product=line.product,
+            source_type=source_type,
+            source_id=source_id,
+            kind=StockMovement.Kind.PURCHASE_RECEIPT,
+        )
+        .order_by("id")
+        .first()
+    )
+    if movement is not None:
+        return source_type, source_id, movement.warehouse_id
+    if grl is not None and grl.goods_receipt.warehouse_id:
+        return source_type, source_id, grl.goods_receipt.warehouse_id
+    resolved = _resolve_warehouse(company, branch, None, allow_inactive=True)
+    return source_type, source_id, resolved.pk if resolved is not None else None
+
+
 def compute_landed_allocations(doc) -> list:
     """حساب توزيع إجمالي التكلفة على بنود الفاتورة (بلا حفظ).
 
-    يعيد قائمة dicts: {invoice_line, product, allocated_amount,
-    basis_weight, remaining_quantity, consumed_quantity, unit_extra,
-    method, old_unit_cost, new_unit_cost, layer_adjustments}.
+    يعيد قائمة dicts: {invoice_line, product, warehouse_id,
+    allocated_amount, basis_weight, remaining_quantity,
+    consumed_quantity, unit_extra, method, old_unit_cost,
+    new_unit_cost, layer_adjustments, batch_number, batch_unit_delta}.
     """
-    from retail.models import Stock, StockCostLayer
+    from retail.models import ProductBatch, Stock, StockCostLayer
 
     invoice = doc.purchase_invoice
-    lines = list(invoice.lines.select_related("product").all())
+    lines = list(invoice.lines.select_related("product", "goods_receipt_line__goods_receipt").all())
     if not lines:
         raise ValueError("فاتورة الشراء بلا بنود.")
     total = doc.total_amount
@@ -253,74 +292,127 @@ def compute_landed_allocations(doc) -> list:
         allocated[biggest] = (line, (amount + residual).quantize(CENT, rounding=ROUND_HALF_UP))
 
     result = []
+    # بنود تشترك في طبقة/صف مخزون واحد (بندان على بند إذن واحد أو
+    # منتج واحد بمخزن واحد): المتبقي يُطالب به مرة واحدة، ومتوسط
+    # AVG يتسلسل افتراضيًا حتى لا يمحو بندٌ أثرَ سابقه عند الترحيل.
+    claimed_layer_qty = {}
+    claimed_stock_qty = {}
+    virtual_avg = {}
     for line, amount in allocated:
         product = line.product
         method = resolve_cost_method(doc.company, product)
         unit_extra = (amount / line.quantity).quantize(COST4, rounding=ROUND_HALF_UP) if line.quantity else Decimal("0")
-        # الكمية المتبقية من هذا الاستلام بعينه — من طبقات الاستلام
-        # (FIFO) أو من رصيد المنتج (AVG/STD: البضاعة قابلة للتبادل
-        # فيُقدَّر المتبقي من الاستلام بما لا يتجاوز الرصيد الحالي).
+        source_type, source_id, warehouse_id = _receipt_source_and_warehouse(doc.company, doc.branch, line)
+        # طبقات هذا الاستلام بعينه في مخزنه: بند إذن الاستلام إن
+        # استُلم بإذن، وإلا بند الفاتورة المباشرة.
         layers = list(
             StockCostLayer.objects.filter(
                 company=doc.company,
                 branch=doc.branch,
+                warehouse_id=warehouse_id,
                 product=product,
-                source_type="purchase_invoice_line",
-                source_id=str(line.pk),
+                source_type=source_type,
+                source_id=source_id,
                 quantity__gt=0,
             ).order_by("created_at", "id")
         )
-        layer_qty = sum((l.quantity for l in layers), Decimal("0"))
+        # صف مخزون مخزن الاستلام بعينه — لا أول صف للمنتج في الفرع.
+        stock = Stock.objects.filter(
+            company=doc.company,
+            branch=doc.branch,
+            warehouse_id=warehouse_id,
+            product=product,
+        ).first()
         if method == "FIFO":
-            remaining = layer_qty
-        else:
-            stock = Stock.objects.filter(
-                company=doc.company,
-                branch=doc.branch,
-                product=product,
-            ).first()
-            on_hand = stock.quantity if stock is not None else Decimal("0")
-            remaining = min(on_hand, line.quantity)
-        consumed = max(line.quantity - remaining, Decimal("0"))
-        if method == "FIFO":
-            if layers:
-                old_unit = layers[0].unit_cost
+            # المتبقي من كمية هذا البند المفوترة: طبقة إذن قد تضم
+            # كمية لم تُفوتر بعد فلا تتجاوز كمية البند، وما طالبت به
+            # بنود سابقة من الطبقة نفسها لا يُطالب به ثانية.
+            remaining = Decimal("0")
+            adjustments = []
+            for layer in layers:
+                if remaining >= line.quantity:
+                    break
+                available = layer.quantity - claimed_layer_qty.get(layer.pk, Decimal("0"))
+                take = min(available, line.quantity - remaining)
+                if take <= 0:
+                    continue
+                claimed_layer_qty[layer.pk] = claimed_layer_qty.get(layer.pk, Decimal("0")) + take
+                remaining += take
+                adjustments.append(
+                    {
+                        "layer_id": layer.pk,
+                        "old_unit_cost": str(layer.unit_cost),
+                        "new_unit_cost": str((layer.unit_cost + unit_extra).quantize(COST4, rounding=ROUND_HALF_UP)),
+                        "quantity": str(take),
+                    }
+                )
+            if adjustments:
+                old_unit = Decimal(adjustments[0]["old_unit_cost"])
             else:
                 # بلا طبقات متبقية: تكلفة الاستلام الأصلية بالأساسي
-                # (بند الفاتورة بعملتها فيُحوَّل).
-                from currency.services import convert_to_base
+                # (بند الفاتورة بعملتها فيُحوَّل؛ وبند الإذن بالأساسي).
+                if line.goods_receipt_line_id:
+                    old_unit = line.goods_receipt_line.unit_cost
+                else:
+                    from currency.services import convert_to_base
 
-                old_unit = convert_to_base(line.unit_cost, invoice.exchange_rate)
+                    old_unit = convert_to_base(line.unit_cost, invoice.exchange_rate)
             new_unit = (old_unit + unit_extra).quantize(COST4, rounding=ROUND_HALF_UP)
-            adjustments = [
-                {
-                    "layer_id": l.pk,
-                    "old_unit_cost": str(l.unit_cost),
-                    "new_unit_cost": str((l.unit_cost + unit_extra).quantize(COST4, rounding=ROUND_HALF_UP)),
-                    "quantity": str(l.quantity),
-                }
-                for l in layers
-            ]
-        elif method == "AVG":
-            stock = Stock.objects.filter(
-                company=doc.company,
-                branch=doc.branch,
-                product=product,
-            ).first()
-            old_avg = stock.average_cost if stock is not None else Decimal("0")
-            if stock is not None and stock.quantity > 0:
-                new_avg = ((stock.quantity * old_avg + unit_extra * remaining) / stock.quantity).quantize(
-                    COST4, rounding=ROUND_HALF_UP
-                )
-            else:
-                new_avg = old_avg
-            old_unit, new_unit, adjustments = old_avg, new_avg, []
-        else:  # STD — المخزون بالتكلفة المعيارية؛ لا أثر على الطبقات.
-            old_unit, new_unit, adjustments = Decimal("0"), Decimal("0"), []
+        else:
+            # AVG/STD: البضاعة قابلة للتبادل داخل مخزن الاستلام،
+            # فيُقدَّر المتبقي من الاستلام بما لا يتجاوز رصيد ذلك
+            # المخزن وحده (لا مخزن آخر ولا مجموع الفرع).
+            on_hand = stock.quantity if stock is not None else Decimal("0")
+            stock_key = stock.pk if stock is not None else (warehouse_id, product.pk)
+            unclaimed = max(on_hand - claimed_stock_qty.get(stock_key, Decimal("0")), Decimal("0"))
+            remaining = min(unclaimed, line.quantity)
+            claimed_stock_qty[stock_key] = claimed_stock_qty.get(stock_key, Decimal("0")) + remaining
+            adjustments = []
+            if method == "AVG":
+                if stock_key in virtual_avg:
+                    old_avg = virtual_avg[stock_key]
+                else:
+                    old_avg = stock.average_cost if stock is not None else Decimal("0")
+                if stock is not None and stock.quantity > 0:
+                    new_avg = ((stock.quantity * old_avg + unit_extra * remaining) / stock.quantity).quantize(
+                        COST4, rounding=ROUND_HALF_UP
+                    )
+                else:
+                    new_avg = old_avg
+                virtual_avg[stock_key] = new_avg
+                old_unit, new_unit = old_avg, new_avg
+            else:  # STD — المخزون بالتكلفة المعيارية؛ لا أثر على الطبقات.
+                old_unit, new_unit = Decimal("0"), Decimal("0")
+        consumed = max(line.quantity - remaining, Decimal("0"))
+        # تشغيلة الاستلام: تكلفة وحدتها ترتفع بنصيب المتبقي منها
+        # حتى يُقيَّم عجز جردها بالتكلفة الكاملة (100 + 10 = 110)
+        # لا تكلفة الاستلام القديمة. إن ضمّت التشغيلة كميات من
+        # استلامات أخرى فالرفع موزون على كميتها كلها. STD يبقى
+        # بالمعياري فلا تُمسّ تشغيلته، وتشغيلة بلا تكلفة محفوظة
+        # (قديمة) تبقى على بديلها الموثق.
+        batch_number = ""
+        batch_unit_delta = Decimal("0")
+        if method != "STD" and remaining > 0:
+            grl = line.goods_receipt_line if line.goods_receipt_line_id else None
+            batch_number = ((grl.batch_number if grl is not None else line.batch_number) or "").strip()
+            if batch_number:
+                batch = ProductBatch.objects.filter(
+                    company=doc.company,
+                    branch=doc.branch,
+                    product=product,
+                    batch_number=batch_number,
+                ).first()
+                if batch is not None and batch.quantity > 0 and batch.unit_cost > 0:
+                    batch_unit_delta = (unit_extra * min(remaining, batch.quantity) / batch.quantity).quantize(
+                        COST4, rounding=ROUND_HALF_UP
+                    )
+                else:
+                    batch_number = ""
         result.append(
             {
                 "invoice_line": line,
                 "product": product,
+                "warehouse_id": warehouse_id,
                 "allocated_amount": amount,
                 "basis_weight": weights[line.pk],
                 "remaining_quantity": remaining,
@@ -330,6 +422,8 @@ def compute_landed_allocations(doc) -> list:
                 "old_unit_cost": old_unit,
                 "new_unit_cost": new_unit,
                 "layer_adjustments": adjustments,
+                "batch_number": batch_number,
+                "batch_unit_delta": batch_unit_delta,
             }
         )
     return result
@@ -376,22 +470,57 @@ def post_landed_cost(doc, user=None):
         if method == "FIFO":
             for adj in alloc["layer_adjustments"]:
                 layer = StockCostLayer.objects.select_for_update().get(pk=adj["layer_id"])
-                layer.unit_cost = Decimal(adj["new_unit_cost"])
-                layer.save(update_fields=["unit_cost"])
+                take = Decimal(adj["quantity"])
+                if take < layer.quantity:
+                    # طبقة إذن تضم كمية لم تُفوتر بعد: تُفصل كمية
+                    # هذا البند في طبقة بمصدر الاستلام نفسه وترتفع
+                    # وحدها، فلا ترتفع قيمة غير المفوتر بلا قيد.
+                    layer.quantity -= take
+                    layer.save(update_fields=["quantity"])
+                    layer = StockCostLayer.objects.create(
+                        company=layer.company,
+                        branch=layer.branch,
+                        warehouse_id=layer.warehouse_id,
+                        product=layer.product,
+                        quantity=take,
+                        unit_cost=Decimal(adj["new_unit_cost"]),
+                        source_type=layer.source_type,
+                        source_id=layer.source_id,
+                    )
+                    adj["layer_id"] = layer.pk
+                else:
+                    layer.unit_cost = Decimal(adj["new_unit_cost"])
+                    layer.save(update_fields=["unit_cost"])
         elif method == "AVG":
             stock = (
                 Stock.objects.select_for_update()
-                .filter(company=doc.company, branch=doc.branch, product=alloc["product"])
+                .filter(
+                    company=doc.company,
+                    branch=doc.branch,
+                    warehouse_id=alloc["warehouse_id"],
+                    product=alloc["product"],
+                )
                 .first()
             )
             if stock is not None:
                 stock.average_cost = alloc["new_unit_cost"]
                 stock.save(update_fields=["average_cost"])
+        if alloc["batch_number"] and alloc["batch_unit_delta"]:
+            from retail.tracking import adjust_batch_unit_cost
+
+            adjust_batch_unit_cost(
+                company=doc.company,
+                branch=doc.branch,
+                product=alloc["product"],
+                batch_number=alloc["batch_number"],
+                unit_delta=alloc["batch_unit_delta"],
+            )
         created_allocations.append(
             LandedCostAllocation(
                 document=doc,
                 invoice_line=alloc["invoice_line"],
                 product=alloc["product"],
+                warehouse_id=alloc["warehouse_id"],
                 allocated_amount=alloc["allocated_amount"],
                 cost_method=alloc["method"],
                 basis_weight=alloc["basis_weight"],
@@ -400,6 +529,8 @@ def post_landed_cost(doc, user=None):
                 unit_extra=alloc["unit_extra"],
                 old_unit_cost=alloc["old_unit_cost"],
                 new_unit_cost=alloc["new_unit_cost"],
+                batch_number=alloc["batch_number"],
+                batch_unit_delta=alloc["batch_unit_delta"],
                 layer_adjustments=alloc["layer_adjustments"],
             )
         )
@@ -468,7 +599,9 @@ def reverse_landed_cost(doc, user=None):
         raise ValueError("لا يمكن عكس مستند تكاليف غير مرحّل.")
     if not doc.journal_entry_id:
         raise ValueError("المستند بلا قيد.")
-    allocations = list(doc.allocations.select_related("product").all())
+    allocations = list(
+        doc.allocations.select_related("product", "invoice_line__goods_receipt_line__goods_receipt").all()
+    )
     # المنتجات التي مُسّ مخزونها فعلًا (FIFO بطبقات أو AVG بمتوسط):
     # تُرفض إعادة التكلفة إن تحرك مخزونها بعد الترحيل.
     fifo_or_avg = [
@@ -480,9 +613,15 @@ def reverse_landed_cost(doc, user=None):
     ]
     if doc.posted_at is not None and fifo_or_avg:
         for alloc in fifo_or_avg:
+            # الحراسة على مخزن الاستلام الذي مُسّ فعلًا: حركة في
+            # مخزن آخر للمنتج نفسه لا تمنع العكس.
+            warehouse_id = alloc.warehouse_id
+            if warehouse_id is None:
+                _, _, warehouse_id = _receipt_source_and_warehouse(doc.company, doc.branch, alloc.invoice_line)
             moved = StockMovement.objects.filter(
                 company=doc.company,
                 branch=doc.branch,
+                warehouse_id=warehouse_id,
                 product=alloc.product,
                 created_at__gt=doc.posted_at,
             ).exists()
@@ -490,21 +629,41 @@ def reverse_landed_cost(doc, user=None):
                 raise ValueError(
                     f"تغيّر مخزون {alloc.product.name} بعد ترحيل التكاليف الإضافية — لا يمكن عكسها بعد صرف أو استلام."
                 )
-    for alloc in allocations:
+    # عكس بترتيب معاكس: بنود AVG على صف مخزون واحد تسلسلت
+    # متوسطاتها عند الترحيل، فينتهي العكس بأقدم متوسط.
+    for alloc in reversed(allocations):
         for adj in alloc.layer_adjustments:
             layer = StockCostLayer.objects.select_for_update().get(pk=adj["layer_id"])
             layer.unit_cost = Decimal(adj["old_unit_cost"])
             layer.save(update_fields=["unit_cost"])
         if alloc.cost_method == "AVG" and alloc.old_unit_cost != alloc.new_unit_cost:
-            # AVG: إعادة المتوسط القديم.
+            # AVG: إعادة متوسط مخزن الاستلام بعينه.
+            warehouse_id = alloc.warehouse_id
+            if warehouse_id is None:
+                _, _, warehouse_id = _receipt_source_and_warehouse(doc.company, doc.branch, alloc.invoice_line)
             stock = (
                 Stock.objects.select_for_update()
-                .filter(company=doc.company, branch=doc.branch, product=alloc.product)
+                .filter(
+                    company=doc.company,
+                    branch=doc.branch,
+                    warehouse_id=warehouse_id,
+                    product=alloc.product,
+                )
                 .first()
             )
             if stock is not None:
                 stock.average_cost = alloc.old_unit_cost
                 stock.save(update_fields=["average_cost"])
+        if alloc.batch_number and alloc.batch_unit_delta:
+            from retail.tracking import adjust_batch_unit_cost
+
+            adjust_batch_unit_cost(
+                company=doc.company,
+                branch=doc.branch,
+                product=alloc.product,
+                batch_number=alloc.batch_number,
+                unit_delta=-alloc.batch_unit_delta,
+            )
     reverse_journal(doc.journal_entry, created_by=user)
     doc.status = doc.Status.REVERSED
     doc.save(update_fields=["status"])

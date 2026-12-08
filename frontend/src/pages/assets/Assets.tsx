@@ -16,6 +16,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import {
   IMPAIRMENT_REVERSAL_STATUS_LABELS,
+  estimateChangesApi,
   impairmentReversalsApi,
 } from "./api";
 
@@ -84,6 +85,14 @@ export default function RegisterPage() {
   const [revalueDate, setRevalueDate] = useState(today());
   const [prodUnits, setProdUnits] = useState("");
   const [prodDate, setProdDate] = useState(today());
+  const [estimateDate, setEstimateDate] = useState(today());
+  const [estimateReason, setEstimateReason] = useState("");
+  const [estimateComponent, setEstimateComponent] = useState("");
+  const [estimateSalvage, setEstimateSalvage] = useState("");
+  const [estimateRemainingLife, setEstimateRemainingLife] = useState("");
+  const [estimateRate, setEstimateRate] = useState("");
+  const [estimateRemainingUnits, setEstimateRemainingUnits] = useState("");
+  const [estimatesReloadKey, setEstimatesReloadKey] = useState(0);
 
   // استبعاد / استبدال
   const [disposalDate, setDisposalDate] = useState(today());
@@ -140,6 +149,14 @@ export default function RegisterPage() {
         ? impairmentReversalsApi.list(companyId, selectedId)
         : Promise.resolve([]),
     [selectedId, companyId, reversalsReloadKey],
+  );
+
+  const estimateChanges = useLoad(
+    () =>
+      selectedId != null
+        ? estimateChangesApi.list(selectedId)
+        : Promise.resolve([]),
+    [selectedId, estimatesReloadKey],
   );
 
   const refresh = async () => {
@@ -650,6 +667,110 @@ export default function RegisterPage() {
 
           {canPost && selected.is_acquired && selected.status === "ACTIVE" && (
             <div className="form-grid">
+              <h3>تغيير تقدير الإهلاك</h3>
+              <p className="muted">
+                التخريدية والعمر المتبقي والمعدل لا تُعدَّل مباشرة بعد
+                الاقتناء؛ يُسجَّل تغيير مؤرخ بسبب إلزامي وأثره مستقبلي
+                فقط من تاريخ السريان، دون مساس بالأقساط المرحّلة.
+              </p>
+              <label>
+                الوحدة
+                <select value={estimateComponent} onChange={(e) => setEstimateComponent(e.target.value)}>
+                  <option value="">الجزء الأساسي</option>
+                  {(selected.components ?? [])
+                    .filter((c) => c.status === "ACTIVE")
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.code} — {c.name_ar}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <label>
+                تاريخ السريان
+                <input type="date" value={estimateDate} onChange={(e) => setEstimateDate(e.target.value)} />
+              </label>
+              <label>
+                سبب التغيير (إلزامي)
+                <input type="text" value={estimateReason} onChange={(e) => setEstimateReason(e.target.value)} />
+              </label>
+              <label>
+                القيمة التخريدية الجديدة (اختياري)
+                <input type="number" min="0" step="0.01" value={estimateSalvage} onChange={(e) => setEstimateSalvage(e.target.value)} />
+              </label>
+              <label>
+                العمر المتبقي الجديد بالشهور (اختياري)
+                <input type="number" min="1" step="1" value={estimateRemainingLife} onChange={(e) => setEstimateRemainingLife(e.target.value)} />
+              </label>
+              {selected.depreciation_method === "DECLINING_BALANCE" && (
+                <label>
+                  معدل المتناقص الجديد % (اختياري)
+                  <input type="number" min="0" step="0.01" value={estimateRate} onChange={(e) => setEstimateRate(e.target.value)} />
+                </label>
+              )}
+              {selected.depreciation_method === "UNITS_OF_PRODUCTION" && (
+                <label>
+                  الوحدات المتبقية الجديدة (اختياري)
+                  <input type="number" min="0" step="0.01" value={estimateRemainingUnits} onChange={(e) => setEstimateRemainingUnits(e.target.value)} />
+                </label>
+              )}
+              <button
+                className="btn btn-primary"
+                disabled={!estimateReason.trim()}
+                onClick={() =>
+                  runAction(
+                    async () => {
+                      const record = await estimateChangesApi.create(selected.id, {
+                        component: estimateComponent ? Number(estimateComponent) : null,
+                        effective_date: estimateDate,
+                        reason: estimateReason.trim(),
+                        new_salvage_value: estimateSalvage ? Number(estimateSalvage) : undefined,
+                        new_remaining_life_months: estimateRemainingLife ? Number(estimateRemainingLife) : undefined,
+                        new_declining_rate: estimateRate ? Number(estimateRate) : undefined,
+                        new_remaining_units: estimateRemainingUnits ? Number(estimateRemainingUnits) : undefined,
+                      });
+                      setEstimatesReloadKey((k) => k + 1);
+                      return record;
+                    },
+                    "تم تسجيل تغيير التقدير — يسري مستقبليًا من تاريخه.",
+                  )
+                }
+              >
+                تسجيل تغيير التقدير
+              </button>
+              {(estimateChanges.data ?? []).length > 0 && (
+                <div className="table-wrap" style={{ gridColumn: "1 / -1" }}>
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>السريان</th>
+                        <th>الوحدة</th>
+                        <th>السبب</th>
+                        <th>التخريدية قبل/بعد</th>
+                        <th>المتبقي قبل/بعد</th>
+                        <th>القيمة الدفترية</th>
+                        <th>القسط قبل/بعد</th>
+                        <th>سجّلها</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(estimateChanges.data ?? []).map((r) => (
+                        <tr key={r.id}>
+                          <td>{r.effective_date}</td>
+                          <td>{r.component_code ?? "الجزء الأساسي"}</td>
+                          <td>{r.reason}</td>
+                          <td>{fmtMoney(r.old_salvage_value)} ← {fmtMoney(r.new_salvage_value)}</td>
+                          <td>{r.old_remaining_life_months} ← {r.new_remaining_life_months} شهر</td>
+                          <td>{fmtMoney(r.book_value_at_effective)}</td>
+                          <td>{fmtMoney(r.previous_monthly_amount)} ← {fmtMoney(r.new_monthly_amount)}</td>
+                          <td>{r.created_by_name ?? "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
               <h3>انخفاض قيمة (اضمحلال)</h3>
               <p className="muted">
                 قيد: مدين مصروف الإهلاك / دائن مجمع الإهلاك — يخفض القيمة

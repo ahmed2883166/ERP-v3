@@ -396,7 +396,8 @@ class AnnualLedgerTests(HrTestBase):
         emp.birth_date = datetime.date(1960, 1, 1)
         emp.save(update_fields=["birth_date"])
         jan = self._cycle()
-        self._run_cycle_to(jan, "calculated")
+        # الكشف السنوي يحسب الدورات المرحّلة فقط.
+        self._run_cycle_to(jan, "posted")
         self.client.post(
             "/api/hr/employee-bonuses/",
             {"employee": emp.pk, "bonus_date": "2027-03-01", "amount": "2000", "reason": "أداء"},

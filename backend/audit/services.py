@@ -1,15 +1,12 @@
 """مساعِد تسجيل أحداث التدقيق.
 
-القاعدة: التسجيل لا يكسر أبدًا العملية الأصلية — أي خطأ أثناء الكتابة
-يُسجَّل في سجل الأخطاء فقط، والعملية تكمل (نفس مبدأ البرنامج القديم:
-«Auditing must never turn a completed business request into a 500»).
+القاعدة: لا عملية مالية أو إدارية بلا سجل تدقيق محفوظ. فشل كتابة
+السجل يرفع الاستثناء إلى العملية الأصلية بدل ابتلاعه، فتتراجع
+المعاملة المحيطة بها (طلبات API معاملاتية، وخدمات الترحيل/الاعتماد
+داخل transaction.atomic) ولا تنجح العملية صامتة بلا أثر.
 """
 
-import logging
-
 from .models import AuditLog
-
-logger = logging.getLogger(__name__)
 
 # الاسم العربي لكل نوع مستند — يُستخدم في الواجهة.
 RESOURCE_LABELS = {
@@ -39,6 +36,10 @@ RESOURCE_LABELS = {
     "bank_reconciliation": "مطابقة بنك",
     "cheque": "شيك",
     "user": "مستخدم",
+    "branch": "فرع",
+    "role": "دور",
+    "user_role": "إسناد دور",
+    "company": "شركة",
 }
 
 
@@ -47,22 +48,45 @@ def resource_label(resource_type: str) -> str:
 
 
 def log_action(*, user=None, company=None, action, resource_type, object_id=None, label="", details=None):
-    """تسجيل حدث تدقيق واحد. لا يرفع استثناءً أبدًا."""
-    if company is None:
-        return None
+    """تسجيل حدث تدقيق واحد، أو رفع الخطأ لإفشال العملية الأصلية.
+
+    الشركة الفارغة لا تعني تجاهل الحدث: يُحفظ بلا شركة (كما تبقى
+    أحداث الشركة بعد تصفيرها)، حتى لا تختفي عملية إدارية على مستوى
+    النظام. والمستخدم الممرَّر بلا مفتاح محفوظ خطأ صريح بدل تحويله
+    صامتًا إلى فاعل مجهول.
+    """
     if user is not None and not getattr(user, "pk", None):
-        user = None
-    try:
-        return AuditLog.objects.create(
-            company=company,
-            user=user,
-            action=action,
-            resource_type=resource_type,
-            object_id=object_id,
-            label=str(label or "")[:120],
-            details=details or {},
-        )
-    except Exception:
-        # سجل التدقيق لا يكسر العملية الأصلية أبدًا.
-        logger.exception("Could not persist audit log event")
-        return None
+        raise ValueError("لا يمكن تسجيل حدث تدقيق لمستخدم غير محفوظ.")
+    if details is not None and not isinstance(details, dict):
+        raise TypeError("تفاصيل حدث التدقيق يجب أن تكون قاموسًا.")
+    return AuditLog.objects.create(
+        company=company,
+        user=user,
+        action=action,
+        resource_type=resource_type,
+        object_id=object_id,
+        label=str(label or "")[:120],
+        details=details or {},
+    )
+
+
+def audit_snapshot(instance, fields):
+    """لقطة JSON آمنة لحقول إدارية محددة — بلا كلمات مرور أو أسرار."""
+    snapshot = {}
+    for field in fields:
+        value = getattr(instance, field, None)
+        if hasattr(value, "pk"):
+            value = value.pk
+        elif isinstance(value, (list, tuple, set)):
+            value = sorted(str(item) for item in value)
+        snapshot[field] = value
+    return snapshot
+
+
+def audit_changes(old, new):
+    """قائمة قديم ← جديد للحقول التي تغيرت فعلًا بين لقطتين."""
+    return [
+        {"field": field, "old": old.get(field), "new": new.get(field)}
+        for field in new
+        if old.get(field) != new.get(field)
+    ]

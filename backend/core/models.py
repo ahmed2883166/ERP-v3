@@ -208,6 +208,21 @@ class FiscalYear(models.Model):
         ordering = ["company", "start_date"]
 
     def clean(self):
+        # سنة مقفلة: الاسم والحدود ثابتة — قيد الإقفال مؤرخ بنهايتها
+        # الأصلية، وتغييرها يجعل إعادة الفتح والفترات غير متوافقة معه.
+        # إعادة الفتح أولًا هي الطريق الوحيد للتعديل.
+        if self.pk:
+            original = FiscalYear.objects.filter(pk=self.pk).only("name", "start_date", "end_date", "is_closed").first()
+            if (
+                original is not None
+                and original.is_closed
+                and (
+                    self.name != original.name
+                    or self.start_date != original.start_date
+                    or self.end_date != original.end_date
+                )
+            ):
+                raise ValidationError("لا يمكن تعديل اسم أو حدود سنة مالية مقفلة؛ أعد فتحها أولًا.")
         # N-02: لا تداخل بين سنوات الشركة المالية، ولا نهاية قبل البداية.
         if self.start_date and self.end_date and self.end_date < self.start_date:
             raise ValidationError("تاريخ نهاية السنة المالية قبل تاريخ بدايتها.")
@@ -247,6 +262,22 @@ class Period(models.Model):
         ordering = ["fiscal_year", "start_date"]
 
     def clean(self):
+        # فترة مقفلة: تواريخها وسنتها ثابتة — القيود المرحّلة فيها
+        # وتقاريرها التاريخية مبنية على حدودها الأصلية.
+        if self.pk:
+            original = (
+                Period.objects.filter(pk=self.pk).only("fiscal_year", "start_date", "end_date", "is_closed").first()
+            )
+            if (
+                original is not None
+                and original.is_closed
+                and (
+                    self.fiscal_year_id != original.fiscal_year_id
+                    or self.start_date != original.start_date
+                    or self.end_date != original.end_date
+                )
+            ):
+                raise ValidationError("لا يمكن تعديل تواريخ فترة محاسبية مقفلة؛ أعد فتحها أولًا.")
         # N-02: الفترة داخل سنتها، ولا تداخل مع فترات الشركة الأخرى.
         if self.start_date and self.end_date and self.end_date < self.start_date:
             raise ValidationError("تاريخ نهاية الفترة قبل تاريخ بدايتها.")

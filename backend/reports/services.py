@@ -31,6 +31,8 @@ from purchasing.models import (
 )
 from retail.costing import stock_value
 from retail.models import (
+    CustomerAdvance,
+    CustomerAdvanceRecognition,
     CustomerReceipt,
     Product,
     SalesInvoice,
@@ -527,12 +529,54 @@ def _opening_effective_date(company, source_type, partner):
     return created.date() if created else None
 
 
-def _opening_remaining_as_of(company, source_type, partner, as_of_date, opening_consumed):
+def _opening_balance_as_of(company, partner_type, partner, as_of_date):
+    """الرصيد الافتتاحي كما كان في تاريخ التقرير: القيمة الحالية
+    ناقص فروق قيود التعديل المؤرخة بعد التقرير (مرآة كشف الشريك) —
+    تعديل ديسمبر لا يغيّر أعمار نوفمبر."""
+    code = "1100" if partner_type == "customer" else "2000"
+    entries = (
+        JournalEntry.objects.filter(
+            company=company,
+            source_type=f"{partner_type}_opening_adjustment",
+            source_id=str(partner.pk),
+            status__in=EFFECTIVE_STATUSES,
+            entry_date__gt=as_of_date,
+        )
+        .prefetch_related("lines__account")
+        .order_by("entry_date", "id")
+    )
+    future_delta = Decimal("0")
+    for entry in entries:
+        for line in entry.lines.all():
+            if line.account.code == code:
+                future_delta += line.debit - line.credit if partner_type == "customer" else line.credit - line.debit
+    return (partner.opening_balance or Decimal("0")) - future_delta
+
+
+def _opening_remaining_as_of(company, source_type, partner, as_of_date, opening_consumed, opening_balance=None):
     """الرصيد الافتتاحي المتبقي كما في تاريخ التقرير — صفر قبل السريان."""
     effective = _opening_effective_date(company, source_type, partner)
     if effective is not None and as_of_date < effective:
         return Decimal("0")
-    return (partner.opening_balance or Decimal("0")) - opening_consumed
+    if opening_balance is None:
+        opening_balance = _opening_balance_as_of(company, source_type.split("_")[0], partner, as_of_date)
+    return opening_balance - opening_consumed
+
+
+def _partners_with_future_opening_adjustment(company, partner_type, as_of_date):
+    """شركاء رصيدهم الحالي صفر لكن كان لهم رصيد في تاريخ التقرير
+    (تعديل لاحق صفّره) — يجب أن يظهروا في أعمار ذلك التاريخ."""
+    ids = (
+        JournalEntry.objects.filter(
+            company=company,
+            source_type=f"{partner_type}_opening_adjustment",
+            status__in=EFFECTIVE_STATUSES,
+            entry_date__gt=as_of_date,
+        )
+        .values_list("source_id", flat=True)
+        .distinct()
+    )
+    return {int(i) for i in ids if str(i).isdigit()}
 
 
 def ar_aging(company, as_of_date, branch=None) -> dict:
@@ -564,15 +608,22 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         partner_ids |= set(
             Customer.objects.filter(company=company).exclude(opening_balance=0).values_list("pk", flat=True)
         )
+        partner_ids |= _partners_with_future_opening_adjustment(company, "customer", as_of_date)
     balances = {}
     opening_remaining = {}
     for cust in Customer.objects.filter(company=company, pk__in=partner_ids):
-        carrying = _customer_invoice_carrying_remaining(company, cust, as_of_date=as_of_date, branch=branch)
+        historical_opening = _opening_balance_as_of(company, "customer", cust, as_of_date) if branch is None else None
+        carrying = _customer_invoice_carrying_remaining(
+            company, cust, as_of_date=as_of_date, branch=branch, opening_balance=historical_opening
+        )
         opening_consumed = carrying.pop("_opening_consumed", Decimal("0"))
         # الرصيد الافتتاحي بلا فرع: يظهر في «كل الفروع» فقط،
-        # ولا يظهر في تقرير سابق لتاريخ سريانه.
+        # ولا يظهر في تقرير سابق لتاريخ سريانه، وبقيمته في تاريخ
+        # التقرير لا بقيمته الحالية بعد تعديلات لاحقة.
         opening_remaining[cust.pk] = (
-            _opening_remaining_as_of(company, "customer_opening", cust, as_of_date, opening_consumed)
+            _opening_remaining_as_of(
+                company, "customer_opening", cust, as_of_date, opening_consumed, opening_balance=historical_opening
+            )
             if branch is None
             else Decimal("0")
         )
@@ -600,21 +651,27 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
                     break
         return remaining
 
-    # مرتجعات بلا فاتورة مربوطة تُوزَّع FIFO على فواتير العميل (بقيمتها
-    # الدفترية)؛ المربوطة بفاتورة خصمها المساعد أصلًا من مستحقها.
+    # مرتجعات آجلة بلا فاتورة مربوطة تُوزَّع FIFO على فواتير العميل
+    # بصافي خصم المنبع؛ المربوطة بفاتورة خصمها المساعد أصلًا من
+    # مستحقها. مرتجع الخزينة ردّ نقدًا ولم يمس 1100 فلا يدخل —
+    # بنفس شروط customer_outstanding وكشف العميل.
+    from retail.services import sales_return_net_amount
+
     returns = (
         SalesReturn.objects.filter(
             company=company,
             status=SalesReturn.Status.POSTED,
             return_date__lte=as_of_date,
             sales_invoice__isnull=True,
+            treasury_account__isnull=True,
             **({"branch": branch} if branch is not None else {}),
         )
         .filter(journal_entry__status="POSTED")
+        .select_related("sales_invoice")
         .order_by("return_date", "id")
     )
     for ret in returns:
-        _allocate(ret.customer_id, ret.total)
+        _allocate(ret.customer_id, sales_return_net_amount(ret))
 
     # التحصيلات استهلكها مساعد القيمة الدفترية أصلًا (مخصصة على
     # فواتيرها + تجمع FIFO بعد الرصيد الافتتاحي، ومصفّاة بفرعها
@@ -782,13 +839,19 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
         partner_ids |= set(
             Supplier.objects.filter(company=company).exclude(opening_balance=0).values_list("pk", flat=True)
         )
+        partner_ids |= _partners_with_future_opening_adjustment(company, "supplier", as_of_date)
     balances = {}
     opening_remaining = {}
     for sup in Supplier.objects.filter(company=company, pk__in=partner_ids):
-        carrying = _invoice_carrying_remaining(company, sup, as_of_date=as_of_date, branch=branch)
+        historical_opening = _opening_balance_as_of(company, "supplier", sup, as_of_date) if branch is None else None
+        carrying = _invoice_carrying_remaining(
+            company, sup, as_of_date=as_of_date, branch=branch, opening_balance=historical_opening
+        )
         opening_consumed = carrying.pop("_opening_consumed", Decimal("0"))
         opening_remaining[sup.pk] = (
-            _opening_remaining_as_of(company, "supplier_opening", sup, as_of_date, opening_consumed)
+            _opening_remaining_as_of(
+                company, "supplier_opening", sup, as_of_date, opening_consumed, opening_balance=historical_opening
+            )
             if branch is None
             else Decimal("0")
         )
@@ -1055,14 +1118,19 @@ def sales_by_product(company, date_from, date_to, branch=None) -> dict:
     }
 
 
-def sales_by_customer(company, date_from, date_to) -> dict:
-    """المبيعات حسب العميل: فواتير مرحّلة − مرتجعات مرحّلة."""
+def sales_by_customer(company, date_from, date_to, branch=None) -> dict:
+    """المبيعات حسب العميل: فواتير مرحّلة − مرتجعات مرحّلة.
+
+    branch: عند تحديده تُصفّى الفواتير والمرتجعات معًا بفرعها، فلا
+    تدخل أرقام فرع آخر في تقرير الفرع المختار؛ بلا فرع = كل الفروع.
+    """
     invoices = (
         SalesInvoice.objects.filter(
             company=company,
             status=SalesInvoice.Status.POSTED,
             invoice_date__gte=date_from,
             invoice_date__lte=date_to,
+            **({"branch": branch} if branch is not None else {}),
         )
         .values("customer__id", "customer__name")
         .annotate(total=Sum("total"), count=Count("id"))
@@ -1074,6 +1142,7 @@ def sales_by_customer(company, date_from, date_to) -> dict:
             status=SalesReturn.Status.POSTED,
             return_date__gte=date_from,
             return_date__lte=date_to,
+            **({"branch": branch} if branch is not None else {}),
         )
         .values("customer__id", "customer__name")
         .annotate(total=Sum("total"))
@@ -1117,6 +1186,7 @@ def sales_by_customer(company, date_from, date_to) -> dict:
     total_net = sum((Decimal(r["net_sales"]) for r in rows), Decimal("0"))
     return {
         "company": company.id,
+        "branch_id": branch.id if branch is not None else None,
         "date_from": str(date_from),
         "date_to": str(date_to),
         "rows": rows,
@@ -2648,6 +2718,87 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             status=FxInvoiceRevaluation.Status.POSTED,
             as_of_date__lt=date_from,
         ).aggregate(total=Sum("difference"))["total"] or Decimal("0")
+
+        # الدفعات المقدمة التزام إيراد مقدم 2140 منفصل عن ذمة 1100:
+        # لا تخفض المستحق ولا تظهر رصيدًا سالبًا، بل قسم مستقل
+        # حركاته الدفعة (+) والاعتراف بالإيراد (−) وقلبات عكس قيودهما
+        # بتاريخ قيد العكس نفسه، ورصيده الختامي هو المتبقي غير
+        # المعترف به كما في تاريخ نهاية الكشف — يطابق نصيب العميل
+        # من 2140 في ذلك التاريخ وفي فرع الدفعة. كشف ديسمبر بعد
+        # عكسٍ في يناير يبقى كما كان في 31 ديسمبر، وحركة العكس
+        # تظهر في يناير. الاعتراف/الدفعة بلا قيد ومعكوسة العلم
+        # مستثناة (لا تاريخ عكس معروف لها).
+        def _chain_flips(journal_ids):
+            """قلبات سلسلة عكس كل قيد: {الأصل: [(تاريخ العكس، ترتيبه)]}."""
+            flips = {jid: [] for jid in journal_ids if jid}
+            root_of = {jid: jid for jid in flips}
+            frontier = list(flips)
+            depth = 0
+            while frontier:
+                depth += 1
+                children = list(
+                    JournalEntry.objects.filter(reversal_of_id__in=frontier).values_list(
+                        "id", "reversal_of_id", "entry_date"
+                    )
+                )
+                frontier = []
+                for child_id, parent_id, entry_date in children:
+                    root = root_of[parent_id]
+                    root_of[child_id] = root
+                    flips[root].append((entry_date, depth))
+                    frontier.append(child_id)
+            return flips
+
+        advance_rows = list(
+            CustomerAdvance.objects.filter(
+                company=company,
+                customer=partner,
+                advance_date__lte=date_to,
+                **({"branch": branch} if branch is not None else {}),
+            ).select_related("treasury_transaction")
+        )
+        recognition_rows = list(
+            CustomerAdvanceRecognition.objects.filter(
+                advance__company=company,
+                advance__customer=partner,
+                recognition_date__lte=date_to,
+                **({"advance__branch": branch} if branch is not None else {}),
+            ).select_related("advance")
+        )
+        flips = _chain_flips(
+            [a.treasury_transaction.journal_entry_id if a.treasury_transaction_id else None for a in advance_rows]
+            + [r.journal_entry_id for r in recognition_rows]
+        )
+        all_advance_events = []
+        for adv in advance_rows:
+            journal_id = adv.treasury_transaction.journal_entry_id if adv.treasury_transaction_id else None
+            if not journal_id and adv.status == CustomerAdvance.Status.REVERSED:
+                continue
+            all_advance_events.append((adv.advance_date, 1, "دفعة مقدمة من العميل", adv.number, adv.amount))
+            for flip_date, flip_depth in flips.get(journal_id, []):
+                if flip_depth % 2 == 1:
+                    all_advance_events.append((flip_date, 3, "عكس دفعة مقدمة من العميل", adv.number, -adv.amount))
+                else:
+                    all_advance_events.append((flip_date, 3, "إعادة دفعة مقدمة من العميل", adv.number, adv.amount))
+        for rec in recognition_rows:
+            if not rec.journal_entry_id and rec.reversed:
+                continue
+            all_advance_events.append(
+                (rec.recognition_date, 2, "اعتراف بإيراد دفعة مقدمة", rec.advance.number, -rec.amount)
+            )
+            for flip_date, flip_depth in flips.get(rec.journal_entry_id, []):
+                if flip_depth % 2 == 1:
+                    all_advance_events.append(
+                        (flip_date, 4, "عكس اعتراف بإيراد دفعة مقدمة", rec.advance.number, rec.amount)
+                    )
+                else:
+                    all_advance_events.append(
+                        (flip_date, 4, "إعادة اعتراف بإيراد دفعة مقدمة", rec.advance.number, -rec.amount)
+                    )
+        advance_opening = sum(
+            (delta for ev_date, _o, _t, _n, delta in all_advance_events if ev_date < date_from), Decimal("0")
+        )
+        advance_events.extend(ev for ev in all_advance_events if date_from <= ev[0] <= date_to)
         for inv in invoices.filter(invoice_date__gte=date_from, invoice_date__lte=date_to):
             amount = inv.total - (inv.wht_amount or Decimal("0"))
             events.append((inv.invoice_date, 1, "فاتورة مبيعات", inv.number, amount, Decimal("0"), amount))

@@ -304,6 +304,17 @@ class LandedCostAllocation(models.Model):
         verbose_name="المنتج",
         related_name="landed_cost_allocations",
     )
+    # مخزن الاستلام الذي مُسّت طبقاته/متوسطه فعلًا — العكس والحراسة
+    # عليه بعينه، لا أول صف مخزون للمنتج في الفرع. فارغ = صف قديم
+    # بلا مخزن (أو توزيع قبل حفظ المخزن فيُشتق من الاستلام).
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="مخزن الاستلام",
+        related_name="landed_cost_allocations",
+    )
     allocated_amount = models.DecimalField("المبلغ الموزَّع", **MONEY)
     cost_method = models.CharField("طريقة تقييم المنتج عند الترحيل", max_length=8, default="FIFO")
     basis_weight = models.DecimalField(
@@ -323,6 +334,13 @@ class LandedCostAllocation(models.Model):
     )
     new_unit_cost = models.DecimalField(
         "تكلفة الوحدة بعد الترحيل", max_digits=14, decimal_places=4, default=Decimal("0")
+    )
+    # تشغيلة الاستلام ومقدار رفع تكلفة وحدتها فعليًا (موزونًا إن
+    # ضمّت التشغيلة كميات من استلامات أخرى) — حتى يُقيَّم عجز جردها
+    # بالتكلفة بعد التكلفة الإضافية ويُعكَس المقدار نفسه.
+    batch_number = models.CharField("رقم التشغيلة", max_length=64, blank=True)
+    batch_unit_delta = models.DecimalField(
+        "رفع تكلفة وحدة التشغيلة", max_digits=14, decimal_places=4, default=Decimal("0")
     )
     # تعديلات طبقات FIFO: [{layer_id, old_unit_cost, new_unit_cost, quantity}]
     layer_adjustments = models.JSONField("تعديلات الطبقات", default=list, blank=True)

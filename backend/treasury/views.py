@@ -11,7 +11,9 @@ from rest_framework.response import Response
 from accounting.models import ChartOfAccount
 from audit.services import log_action
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.permissions import BranchScopedMixin, CompanyScopedMixin
+from django.db.models import Q
+
+from core.permissions import BranchScopedMixin, CompanyScopedMixin, can_view_all_branches
 
 from .models import TreasuryAccount, TreasuryTransaction, TreasuryTransfer
 from .serializers import TreasuryAccountSerializer, TreasuryTransactionSerializer, TreasuryTransferSerializer
@@ -24,7 +26,14 @@ from .services import (
     treasury_reconciliation,
     weekly_negative_treasury_report,
     validate_treasury_account_links,
+    validate_treasury_account_relink,
 )
+
+
+class _NoBranch:
+    """نطاق فارغ: مستخدم محدود بلا فرع لا يرى أي فرع."""
+
+    pk = -1
 
 
 class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
@@ -46,13 +55,43 @@ class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
     def get_queryset(self):
         return self.apply_branch_filter(super().get_queryset())
 
+    def _report_branch(self, company):
+        """نطاق فرع تقرير: اختيار صريح يحكم، وبلا اختيار مدير/branch:all
+        يرى الشركة كلها ومستخدم الفرع يرى فرعه وحده. مستخدم محدود
+        بلا فرع: False = لا نطاق (تقرير فارغ لا كل الفروع)."""
+        raw = self.request.headers.get("X-Branch") or self.request.query_params.get("branch")
+        if raw is not None:
+            return self.get_active_branch()
+        if can_view_all_branches(self.request.user, company):
+            return None
+        return getattr(self.request.user, "branch", None) or False
+
     @action(detail=False, methods=["get"])
     def reconciliation(self, request):
-        """مطابقة أرصدة الخزينة مع الدليل — الفرق يُبلَّغ ولا يُخفى."""
+        """مطابقة أرصدة الخزينة مع الدليل — الفرق يُبلَّغ ولا يُخفى.
+        مستخدم فرع يرى خزائن فرعه وحده."""
         company = self.get_company()
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(treasury_reconciliation(company))
+        branch = self._report_branch(company)
+        if branch is False:
+            return Response([])
+        return Response(treasury_reconciliation(company, branch=branch))
+
+    def perform_update(self, serializer):
+        # إعادة فحص الربط تحت قفل صف الخزينة: حركة متزامنة قد تبدأ
+        # الاستخدام بين تحقق المسلسل والحفظ، فلا يمر تغيير الربط
+        # فوق حركات وُلدت للتو على الحساب القديم.
+        from django.db import transaction
+
+        with transaction.atomic():
+            locked = TreasuryAccount.objects.select_for_update().get(pk=serializer.instance.pk)
+            account = serializer.validated_data.get("account", locked.account)
+            try:
+                validate_treasury_account_relink(instance=locked, account=account)
+            except TreasuryLinkError as exc:
+                raise ValidationError({exc.field: str(exc)}) from exc
+            serializer.save()
 
     def perform_create(self, serializer):
         # الرصيد الحالي يبدأ من الافتتاحي؛ والفرع من النشط (أو فرع
@@ -113,7 +152,16 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
         company = self.get_company()
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(weekly_negative_treasury_report(company))
+        raw = request.headers.get("X-Branch") or request.query_params.get("branch")
+        if raw is not None:
+            branch = self.get_active_branch()
+        elif can_view_all_branches(request.user, company):
+            branch = None
+        else:
+            branch = getattr(request.user, "branch", None) or False
+        if branch is False:
+            return Response(weekly_negative_treasury_report(company, branch=_NoBranch()))
+        return Response(weekly_negative_treasury_report(company, branch=branch))
 
     def get_queryset(self):
         qs = self.apply_branch_filter(super().get_queryset())
@@ -193,7 +241,12 @@ class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
     }
 
     def get_queryset(self):
-        qs = self.apply_branch_filter(super().get_queryset())
+        # التحويل بين فرعين يراه الطرفان: المرسِل والمستقبِل.
+        # تصفية from_account وحده كانت تخفي الوارد عن فرع الاستقبال.
+        qs = CompanyScopedMixin.get_queryset(self)
+        branch = self.get_active_branch()
+        if branch is not None:
+            qs = qs.filter(Q(from_account__branch=branch) | Q(to_account__branch=branch))
         qs = filter_by_status(qs, self.request, "status")
         qs = filter_by_date_range(qs, self.request, "transfer_date")
         return qs
@@ -244,6 +297,18 @@ class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
         transfer = self.get_object()
+        # الرؤية للطرفين، لكن العكس لفرع المرسِل (أو كل الفروع):
+        # فرع الاستقبال لا يسحب تحويلًا واردًا من تلقاء نفسه.
+        active_branch = self.get_active_branch()
+        if (
+            active_branch is not None
+            and transfer.from_account.branch_id != active_branch.pk
+            and not can_view_all_branches(request.user, transfer.company)
+        ):
+            return Response(
+                {"detail": "عكس التحويل لفرع الإرسال أو إدارة كل الفروع."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         try:
             transfer = reverse_treasury_transfer(transfer, created_by=request.user)
         except ValueError as exc:

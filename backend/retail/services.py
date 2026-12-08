@@ -272,7 +272,22 @@ def apply_sales_invoice_adjustments(invoice, adjustments=None):
     ]
 
 
-def _customer_invoice_carrying_remaining(company, customer, as_of_date=None, branch=None):
+def sales_return_net_amount(sales_return) -> Decimal:
+    """صافي أثر المرتجع على ذمة العميل (1100): إجماليه ناقص جزء
+    خصم المنبع المعكوس على 1140 — مرآة refund_total في
+    post_sales_return و_return_net في partner_statement. خصم
+    الإجمالي من مستحق فاتورة صافي خصم المنبع كان يخصم جزء الخصم
+    مرتين، فتقل الأعمار والمستحق عن 1100 بمقدار خصم منبع المرتجع."""
+    invoice = sales_return.sales_invoice if sales_return.sales_invoice_id else None
+    rate = (invoice.wht_rate or Decimal("0")) if invoice is not None else Decimal("0")
+    if rate > 0:
+        net_sales = sales_return.subtotal - (sales_return.discount_total or Decimal("0"))
+        wht_return = (net_sales * rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
+        return (sales_return.total - wht_return).quantize(CENT, rounding=ROUND_HALF_UP)
+    return sales_return.total
+
+
+def _customer_invoice_carrying_remaining(company, customer, as_of_date=None, branch=None, opening_balance=None):
     """المتبقي بالقيمة الدفترية لكل فاتورة مبيعات آجلة مرحّلة لعميل —
     مرآة _invoice_carrying_remaining للموردين.
 
@@ -314,10 +329,11 @@ def _customer_invoice_carrying_remaining(company, customer, as_of_date=None, bra
         returns_qs = returns_qs.filter(return_date__lte=as_of_date)
     if branch is not None:
         returns_qs = returns_qs.filter(branch=branch)
-    returns = {
-        row["sales_invoice_id"]: row["total"] or Decimal("0")
-        for row in returns_qs.values("sales_invoice_id").annotate(total=Sum("total"))
-    }
+    # بصافي خصم المنبع لا بالإجمالي: المستحق الأصلي صافي الخصم
+    # أصلًا، وقيد المرتجع دائن 1100 بالصافي فقط.
+    returns = {}
+    for ret in returns_qs.select_related("sales_invoice"):
+        returns[ret.sales_invoice_id] = returns.get(ret.sales_invoice_id, Decimal("0")) + sales_return_net_amount(ret)
     stored_qs = ReceiptAllocation.objects.filter(invoice__customer_id=customer.pk, invoice__company=company).filter(
         effective_linked_journal_q("receipt__treasury_transaction__journal_entry")
     )
@@ -355,7 +371,13 @@ def _customer_invoice_carrying_remaining(company, customer, as_of_date=None, bra
         ),
         Decimal("0"),
     )
-    opening = (customer.opening_balance or Decimal("0")) if branch is None else Decimal("0")
+    # opening_balance: قيمة تاريخية يمرّرها تقرير الأعمار حتى لا
+    # يستهلك تحصيلٌ قديم تعديلًا افتتاحيًا مؤرخًا بعد تاريخ التقرير.
+    opening = (
+        (opening_balance if opening_balance is not None else (customer.opening_balance or Decimal("0")))
+        if branch is None
+        else Decimal("0")
+    )
     opening_consumed = min(opening, pool) if opening > 0 and pool > 0 else Decimal("0")
     pool -= opening_consumed
     # رصيد افتتاحي دائن (سالب) = مقدم من العميل: يُستهلك على أقدم
@@ -372,29 +394,27 @@ def _customer_invoice_carrying_remaining(company, customer, as_of_date=None, bra
             take = min(owed_orig - settled, advance)
             advance -= take
             settled += take
-        if owed_orig > settled and pool > 0:
-            take = min(owed_orig - settled, pool)
-            pool -= take
-            settled += take
-        remaining_orig = max(Decimal("0"), owed_orig - settled)
+        unsettled_orig = owed_orig - settled
         cumulative = Decimal("0")
         settled_portion = Decimal("0")
         if inv.currency_id and inv.currency_id != company.currency_id:
             cumulative = _cumulative_invoice_difference("SALES", inv.pk, as_of_date=as_of_date)
             settled_portion = _settled_revaluation_portion("SALES", inv.pk, as_of_date=as_of_date)
-        # نصيب التسويات من الفرق يُطرح — كما في جانب الموردين تمامًا:
-        # توزيع الفرق الكامل بنسبة المتبقي كان يخطئ حين يُحصَّل جزء
-        # قبل إعادة التقييم (التحصيل حينها بلا فرق، فيبقى الفرق كله
-        # للمتبقي لا نصفه).
-        unsettled_base = owed_orig - stored.get(inv.pk, Decimal("0"))
-        adjustment = (
-            ((cumulative - settled_portion) * remaining_orig / unsettled_base).quantize(CENT, rounding=ROUND_HALF_UP)
-            if owed_orig > 0 and cumulative - settled_portion != 0 and unsettled_base > 0
-            else Decimal("0")
+        # التجمع نقد محصّل فعلًا، وقيدُه خفّض 1100 بكامل النقد؛ فيُوزَّع
+        # على القيمة الدفترية غير المسددة لا على الأصلي. توزيع فرق
+        # إعادة التقييم تناسبيًا بعد خصم النقد كاملًا من الأصلي كان
+        # يخصم نصيب التحصيل من الفرق مرتين (مثال: دفترية 1,050,000
+        # وتحصيل غير مخصص 210,000 فيظهر 829,500 بدل 840,000).
+        carrying_unsettled = unsettled_orig + cumulative - settled_portion
+        pool_take = (
+            min(pool, max(carrying_unsettled, Decimal("0"))) if unsettled_orig > 0 and pool > 0 else Decimal("0")
         )
+        pool -= pool_take
+        remaining_orig = max(Decimal("0"), unsettled_orig - pool_take)
+        remaining_carrying = carrying_unsettled - pool_take
         result[inv.pk] = (
             (owed_orig + cumulative).quantize(CENT, rounding=ROUND_HALF_UP),
-            (remaining_orig + adjustment).quantize(CENT, rounding=ROUND_HALF_UP),
+            remaining_carrying.quantize(CENT, rounding=ROUND_HALF_UP),
             remaining_orig,
         )
     opening_consumed -= advance_initial - advance
@@ -409,8 +429,6 @@ def customer_outstanding(company, customer) -> Decimal:
     إيصال معكوس قيده مستثنًى — أثره المحاسبي ملغًى فيعود المستحق
     كما كان؛ فيطابق المستحق رصيد 1100 وكشف العميل وشاشة الشريك.
     """
-    from django.db.models import Sum
-
     posted_credit_ids = SalesInvoice.objects.filter(
         company=company,
         customer=customer,
@@ -426,7 +444,10 @@ def customer_outstanding(company, customer) -> Decimal:
         )
         .filter(effective_linked_journal_q("journal_entry"))
         .exclude(sales_invoice_id__in=posted_credit_ids)
-    ).aggregate(total=Sum("total"))["total"] or Decimal("0")
+        .select_related("sales_invoice")
+    )
+    # بصافي خصم المنبع كما في قيد المرتجع على 1100.
+    unlinked_returns = sum((sales_return_net_amount(ret) for ret in unlinked_returns), Decimal("0"))
     carrying = _customer_invoice_carrying_remaining(company, customer)
     opening_consumed = carrying.pop("_opening_consumed", Decimal("0"))
     remaining = sum((rem for _owed, rem, _orig in carrying.values()), Decimal("0"))
@@ -448,9 +469,14 @@ def customer_outstanding(company, customer) -> Decimal:
 # - إيصال التحصيل يستهلك أولًا الرصيد الافتتاحي للعميل (أقدم دين)،
 #   ثم الفواتير من الأقدم — لأن حارس التحصيل يحسب المستحق شاملًا
 #   الرصيد الافتتاحي، فالإيصال قد يكون سداده لا سداد فاتورة.
-# - أي مرتجع مرحّل مربوط بالفاتورة (آجل أو نقدي) يخفّض المستحق
-#   عليها: فاتورة أُرجعت بالكامل مستحقها صفر وحالتها "مرتجعة"، لا
-#   "غير مسددة". والمدفوع يُحسب بما لا يتجاوز المستحق بعد المرتجعات.
+# - مرتجع مرحّل مربوط بالفاتورة يخفّض المستحق عليها بصافي خصم
+#   المنبع — بشرط أن يمس الذمة فعلًا: مرتجع آجل (بلا خزينة) على
+#   فاتورة آجلة، كما في الأعمار وكشف العميل و1100. مرتجع نقدي
+#   (من الخزينة) على فاتورة آجلة ردّ نقدًا ولم يمس 1100، فلا
+#   يخفّض مستحقها هنا وإلا اختلفت الحالة عن الدفاتر. أما فاتورة
+#   نقدي/بنك/مختلط فمرتجعها النقدي يخفّض مستحقها: أُرجعت بالكامل
+#   فمستحقها صفر وحالتها "مرتجعة"، لا "غير مسددة". والمدفوع يُحسب
+#   بما لا يتجاوز المستحق بعد المرتجعات.
 # - فاتورة معكوسة ليست "غير مسددة" — حالتها معكوسة ومغلقة.
 # - فاتورة غير مرحّلة بعد (مسودة/بانتظار/معتمدة/مرفوضة) لا حالة سداد
 #   لها (لا شيء مستحق عليها بعد).
@@ -508,10 +534,22 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None):
             returns_qs = returns_qs.filter(return_date__lte=as_of_date)
         if branch is not None:
             returns_qs = returns_qs.filter(branch=branch)
-        returns = {
-            row["sales_invoice_id"]: row["total"] or Decimal("0")
-            for row in returns_qs.values("sales_invoice_id").annotate(total=Sum("total"))
-        }
+        # بصافي خصم المنبع، وبنفس شروط الأعمار/الكشف/1100: مرتجع
+        # الخزينة على فاتورة آجلة لا يمس الذمة فلا يخفّض مستحقها؛
+        # على فاتورة نقدي/بنك/مختلط يخفّضه (حالة "مرتجعة").
+        posted_by_id = {inv.pk: inv for inv in posted}
+        returns = {}
+        for ret in returns_qs.select_related("sales_invoice"):
+            inv = posted_by_id.get(ret.sales_invoice_id)
+            if (
+                ret.treasury_account_id is not None
+                and inv is not None
+                and inv.payment_method == SalesInvoice.PaymentMethod.CREDIT
+            ):
+                continue
+            returns[ret.sales_invoice_id] = returns.get(ret.sales_invoice_id, Decimal("0")) + sales_return_net_amount(
+                ret
+            )
         # الدفعات المباشرة على الفواتير.
         direct = {
             row["invoice_id"]: row["total"] or Decimal("0")
@@ -579,20 +617,24 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None):
         else:
             opening_balance = Decimal("0")
         pool -= min(pool, opening_balance)
-        # مرتجعات مرحّلة بلا فاتورة مربوطة: مجمع يُخصم FIFO من
+        # مرتجعات آجلة مرحّلة بلا فاتورة مربوطة: مجمع يُخصم FIFO من
         # متبقي فواتير العميل (كأعمار الديون) — قيدها خفّض 1100،
         # فبدون خصمها هنا يبقى مجموع المتبقي أكبر من رصيد 1100.
+        # مرتجع الخزينة بلا فاتورة ردّ نقدًا ولم يمس 1100 فلا يدخل.
         unlinked_qs = SalesReturn.objects.filter(
             company=company,
             customer_id=customer_id,
             status=SalesReturn.Status.POSTED,
             sales_invoice__isnull=True,
+            treasury_account__isnull=True,
         ).filter(effective_linked_journal_q("journal_entry"))
         if as_of_date is not None:
             unlinked_qs = unlinked_qs.filter(return_date__lte=as_of_date)
         if branch is not None:
             unlinked_qs = unlinked_qs.filter(branch=branch)
-        pool_returns = unlinked_qs.aggregate(total=Sum("total"))["total"] or Decimal("0")
+        pool_returns = sum(
+            (sales_return_net_amount(ret) for ret in unlinked_qs.select_related("sales_invoice")), Decimal("0")
+        )
         # التخصيص: الأقدم أولًا، بما لا يتجاوز المتبقي على كل فاتورة.
         allocated = {}
         for inv in posted:
@@ -2004,6 +2046,13 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
 @transaction.atomic
 def reverse_sales_return(sales_return: SalesReturn, *, created_by=None) -> SalesReturn:
     """عكس مرتجع مرحّل: خصم المخزون مجددًا + عكس قيده + رد مبلغ الخزينة."""
+    # قفل صف المرتجع قبل قراءة حالته — كترحيله تمامًا. عكسان متزامنان
+    # يتسلسلان على القفل، والثاني يقرأ REVERSED بعد حفظ الأول فيُرفض
+    # قبل أي خصم مخزون/تشغيلة أو رد خزينة ثانٍ؛ transaction.atomic
+    # وحدها لا تمنع قراءة الحالة القديمة POSTED في العمليتين.
+    locked = SalesReturn.objects.select_for_update().get(pk=sales_return.pk)
+    sales_return.__dict__.update(locked.__dict__)
+    sales_return._state.fields_cache.clear()
     if sales_return.status != SalesReturn.Status.POSTED:
         raise ValueError("لا يمكن عكس مرتجع غير مرحّل.")
     if sales_return.journal_entry is None:
@@ -2269,21 +2318,26 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date
 def invoice_remaining_for_allocation(company, invoice) -> Decimal:
     """المتبقي على فاتورة مبيعات مرحّلة قبل تخصيص إيصال جديد عليها.
 
-    = الإجمالي − خصم المنبع − المرتجعات المرحّلة − الدفعات المباشرة
-    − التخصيصات المخزَّنة السابقة. (تجمع FIFO للإيصالات بلا تخصيص
-    لا يُخصم هنا — الخريطة تقطع المدفوع عند المستحق.)
+    = الإجمالي − خصم المنبع − المرتجعات الآجلة المرحّلة بصافي خصم
+    منبعها − الدفعات المباشرة − التخصيصات المخزَّنة السابقة. مرتجع
+    الخزينة على فاتورة آجلة لم يمس 1100 فلا يخفّض المتبقي — بنفس
+    شروط الأعمار وكشف العميل وحالة السداد. (تجمع FIFO للإيصالات
+    بلا تخصيص لا يُخصم هنا — الخريطة تقطع المدفوع عند المستحق.)
     """
     from django.db.models import Sum
 
     if invoice.status != SalesInvoice.Status.POSTED:
         raise ValueError(f"الفاتورة {invoice.number} ليست مرحّلة — لا تُسدَّد.")
     owed = (invoice.total - (invoice.wht_amount or Decimal("0"))).quantize(CENT, rounding=ROUND_HALF_UP)
-    returns = SalesReturn.objects.filter(
+    returns_qs = SalesReturn.objects.filter(
         company=company,
         customer=invoice.customer,
         status=SalesReturn.Status.POSTED,
         sales_invoice=invoice,
-    ).filter(effective_linked_journal_q("journal_entry")).aggregate(total=Sum("total"))["total"] or Decimal("0")
+    ).filter(effective_linked_journal_q("journal_entry"))
+    if invoice.payment_method == SalesInvoice.PaymentMethod.CREDIT:
+        returns_qs = returns_qs.filter(treasury_account__isnull=True)
+    returns = sum((sales_return_net_amount(ret) for ret in returns_qs.select_related("sales_invoice")), Decimal("0"))
     direct = SalesPayment.objects.filter(invoice=invoice).aggregate(total=Sum("amount"))["total"] or Decimal("0")
     from django.db.models import F
     from django.db.models.functions import Coalesce
@@ -4250,8 +4304,12 @@ def create_customer_advance(
         counterpart_account=get_or_create_account(company, DEFERRED_REVENUE_CODE),
         created_by=created_by,
         confirm_negative_treasury=confirm_negative_treasury,
+        # قيد القبض لفرع الدفعة لا فرع الخزينة: خزينة عامة بلا فرع
+        # كانت تترك دائن 2140 بلا فرع ومدين الاعتراف في فرع الدفعة
+        # فيظهر ميزان الفرع مدينًا بدل الدائن المتبقي.
+        branch=branch,
     )
-    return CustomerAdvance.objects.create(
+    advance = CustomerAdvance.objects.create(
         company=company,
         branch=branch,
         customer=customer,
@@ -4263,6 +4321,16 @@ def create_customer_advance(
         notes=notes,
         created_by=created_by,
     )
+    log_action(
+        user=created_by,
+        company=company,
+        action="create",
+        resource_type="customer_advance",
+        object_id=advance.pk,
+        label=advance.number,
+        details={"amount": str(amount), "customer_id": customer.pk, "branch_id": branch.pk},
+    )
+    return advance
 
 
 @transaction.atomic
@@ -4320,25 +4388,94 @@ def recognize_customer_advance(
     advance.recognized_amount += amount
     advance.status = _advance_status(advance)
     advance.save(update_fields=["recognized_amount", "status"])
+    log_action(
+        user=created_by,
+        company=advance.company,
+        action="recognize",
+        resource_type="customer_advance",
+        object_id=advance.pk,
+        label=advance.number,
+        details={
+            "amount": str(amount),
+            "recognized_amount": str(advance.recognized_amount),
+            "customer_id": advance.customer_id,
+            "branch_id": advance.branch_id,
+            "journal_entry_id": entry.pk,
+        },
+    )
     return recognition
+
+
+def _log_advance_recognition_reversal(recognition, advance, created_by):
+    log_action(
+        user=created_by,
+        company=advance.company,
+        action="reverse_recognition",
+        resource_type="customer_advance",
+        object_id=advance.pk,
+        label=advance.number,
+        details={
+            "amount": str(recognition.amount),
+            "recognized_amount": str(advance.recognized_amount),
+            "customer_id": advance.customer_id,
+            "branch_id": advance.branch_id,
+        },
+    )
 
 
 @transaction.atomic
 def reverse_customer_advance_recognition(recognition, *, created_by=None) -> CustomerAdvanceRecognition:
-    """عكس اعتراف: قيد عكسي يعيد المبلغ إلى التزام الإيراد المقدم."""
+    """عكس اعتراف: قيد عكسي يعيد المبلغ إلى التزام الإيراد المقدم.
+
+    عكس القيد نفسه (reverse_journal) يزامن علم الاعتراف و
+    recognized_amount وحالة الدفعة في المعاملة ذاتها، سواء جاء من
+    هنا أو من دفتر اليومية مباشرة — فلا خصم مزدوج هنا. وإن كان
+    القيد قد عُكس من اليومية قبل هذه المزامنة وبقي السجل غير
+    متزامن (recognized_amount ما زال محسوبًا)، يُصلَح السجل وحده
+    بلا قيد جديد، فلا يبقى الاعتراف عالقًا لا يُعكس ولا تُعكس دفعته.
+    """
     recognition = CustomerAdvanceRecognition.objects.select_for_update().get(pk=recognition.pk)
-    if recognition.reversed:
-        raise ValueError("الاعتراف معكوس بالفعل.")
     advance = CustomerAdvance.objects.select_for_update().get(pk=recognition.advance_id)
+    if not recognition.journal_entry_id:
+        if recognition.reversed:
+            raise ValueError("الاعتراف معكوس بالفعل.")
+        if advance.status == CustomerAdvance.Status.REVERSED:
+            raise ValueError("الدفعة المقدمة معكوسة — لا يمكن عكس اعتراف منها.")
+        recognition.reversed = True
+        recognition.save(update_fields=["reversed"])
+        advance.recognized_amount -= recognition.amount
+        advance.status = _advance_status(advance)
+        advance.save(update_fields=["recognized_amount", "status"])
+        _log_advance_recognition_reversal(recognition, advance, created_by)
+        return recognition
+    # رأس سلسلة العكس وعدد قلباتها: فردي = أثر الاعتراف ملغًى في
+    # الأستاذ، زوجي = مطبَّق. العكس يكون على الرأس المرحّل وحده.
+    head = recognition.journal_entry
+    flips = 0
+    while True:
+        reversal = head.reversals.first()
+        if reversal is None:
+            break
+        head = reversal
+        flips += 1
+    if flips % 2 == 1:
+        if recognition.reversed:
+            raise ValueError("الاعتراف معكوس بالفعل.")
+        # حالة قديمة: القيد عُكس من اليومية ولم يُزامَن السجل.
+        recognition.reversed = True
+        recognition.save(update_fields=["reversed"])
+        advance.recognized_amount -= recognition.amount
+        if advance.status != CustomerAdvance.Status.REVERSED:
+            advance.status = _advance_status(advance)
+        advance.save(update_fields=["recognized_amount", "status"])
+        _log_advance_recognition_reversal(recognition, advance, created_by)
+        return recognition
     if advance.status == CustomerAdvance.Status.REVERSED:
         raise ValueError("الدفعة المقدمة معكوسة — لا يمكن عكس اعتراف منها.")
-    if recognition.journal_entry_id:
-        reverse_journal(recognition.journal_entry, created_by=created_by)
-    recognition.reversed = True
-    recognition.save(update_fields=["reversed"])
-    advance.recognized_amount -= recognition.amount
-    advance.status = _advance_status(advance)
-    advance.save(update_fields=["recognized_amount", "status"])
+    reverse_journal(head, created_by=created_by)
+    recognition.refresh_from_db()
+    advance.refresh_from_db()
+    _log_advance_recognition_reversal(recognition, advance, created_by)
     return recognition
 
 
@@ -4359,4 +4496,13 @@ def reverse_customer_advance(advance, *, created_by=None, confirm_negative_treas
         reverse_journal(txn.journal_entry, created_by=created_by, confirm_negative_treasury=confirm_negative_treasury)
     advance.status = CustomerAdvance.Status.REVERSED
     advance.save(update_fields=["status"])
+    log_action(
+        user=created_by,
+        company=advance.company,
+        action="reverse",
+        resource_type="customer_advance",
+        object_id=advance.pk,
+        label=advance.number,
+        details={"amount": str(advance.amount), "customer_id": advance.customer_id, "branch_id": advance.branch_id},
+    )
     return advance

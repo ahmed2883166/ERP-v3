@@ -36,6 +36,7 @@ from .serializers import (
     AssetCountLineSerializer,
     AssetCountSerializer,
     AssetDepreciationSerializer,
+    AssetEstimateChangeSerializer,
     AssetDisposalSerializer,
     AssetImpairmentReversalSerializer,
     AssetInsuranceClaimSerializer,
@@ -50,6 +51,7 @@ from .services import (
     acquire_asset_cash,
     acquire_asset_via_invoice,
     cancel_asset_movement,
+    change_asset_estimate,
     complete_asset_count,
     approve_insurance_claim,
     collect_insurance_claim,
@@ -145,6 +147,8 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
         "impair": ("assets", "post"),
         "revalue": ("assets", "post"),
         "schedule": READ,
+        "estimate_changes": READ,
+        "change_estimate": ("assets", "post"),
         "movements": READ,
     }
 
@@ -267,6 +271,38 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
             user=request.user,
         )
         return Response(AssetReplacementSerializer(replacement).data)
+
+    @action(detail=True, methods=["get"], url_path="estimate-changes")
+    def estimate_changes(self, request, pk=None):
+        """سجل تغييرات تقدير الإهلاك المؤرخة للأصل (الأحدث سريانًا أولًا)."""
+        asset = self.get_object()
+        changes = asset.estimate_changes.select_related("component", "created_by").order_by("-effective_date", "-id")
+        return Response(AssetEstimateChangeSerializer(changes, many=True).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="change-estimate")
+    def change_estimate(self, request, pk=None):
+        """تغيير تقدير إهلاك مؤرخ بسبب إلزامي — أثره مستقبلي فقط."""
+        asset = self.get_object()
+        component = None
+        component_id = request.data.get("component")
+        if component_id:
+            try:
+                component = AssetComponent.objects.get(pk=component_id, asset=asset)
+            except (AssetComponent.DoesNotExist, TypeError, ValueError):
+                return Response({"detail": "المكوّن غير موجود لهذا الأصل."}, status=status.HTTP_400_BAD_REQUEST)
+        record = change_asset_estimate(
+            asset,
+            component=component,
+            effective_date=request.data.get("effective_date"),
+            reason=request.data.get("reason"),
+            new_salvage_value=request.data.get("new_salvage_value"),
+            new_remaining_life_months=request.data.get("new_remaining_life_months"),
+            new_declining_rate=request.data.get("new_declining_rate"),
+            new_remaining_units=request.data.get("new_remaining_units"),
+            user=request.user,
+        )
+        return Response(AssetEstimateChangeSerializer(record).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["get"])
     def schedule(self, request, pk=None):

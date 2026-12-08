@@ -47,6 +47,9 @@ def branch_from_request(request, explicit_only=False):
     الافتراضي؛ وإلا اختفت القيود بلا فرع من تقرير لم يُطلب له فرع.
     اختيار all صراحةً مقيد بمدير الشركة/صلاحية branch:all، وغيره
     يبقى على فرعه. قيمة غير صالحة ترفع ValidationError (400).
+    مستخدم غير مدير بلا فرع (branch=None) لا نطاق له أصلًا:
+    يُرفض بـ403 صريح بدل أن تعني None له «كل الفروع» فيقرأ
+    بيانات فروع الشركة كلها (فواتير/مخزون/تقارير).
     """
     from rest_framework.exceptions import PermissionDenied, ValidationError
 
@@ -63,9 +66,9 @@ def branch_from_request(request, explicit_only=False):
             own = getattr(user, "branch", None)
             if own is not None:
                 return own
-            if company is not None:
-                return company.branches.filter(is_main=True).first() or company.branches.first()
-            return None
+            # بلا فرع وبلا صلاحية كل الفروع: لا يُمنح الفرع الرئيسي
+            # صامتًا ولا كل الفروع — يُرفض حتى يُربط حسابه بفرع.
+            raise PermissionDenied("حسابك غير مرتبط بفرع؛ اطلب من المدير ربطه بفرع.")
         try:
             branch_id = int(raw)
         except (TypeError, ValueError):
@@ -80,7 +83,10 @@ def branch_from_request(request, explicit_only=False):
         if branch.pk != getattr(user, "branch_id", None) and not can_view_all_branches(user, company):
             raise PermissionDenied("ليس لديك صلاحية عرض بيانات فرع آخر.")
         return branch
-    return None if explicit_only else getattr(user, "branch", None)
+    own = getattr(user, "branch", None)
+    if own is None and not can_view_all_branches(user, company_from_request(request)):
+        raise PermissionDenied("حسابك غير مرتبط بفرع؛ اطلب من المدير ربطه بفرع.")
+    return None if explicit_only else own
 
 
 class BranchScopedMixin:
@@ -99,7 +105,12 @@ class BranchScopedMixin:
     def apply_branch_filter(self, qs):
         branch = self.get_active_branch()
         if branch is None:
-            return qs
+            # None = كل الفروع لمدير/branch:all فقط؛ غيره (بلا فرع)
+            # نطاقه فارغ دفاعيًا حتى لو تجاوز مسارٌ فحصَ الفرع.
+            user = getattr(self.request, "user", None)
+            if can_view_all_branches(user, company_from_request(self.request)):
+                return qs
+            return qs.none()
         return qs.filter(Q(**{self.branch_field: branch}) | Q(**{f"{self.branch_field}__isnull": True}))
 
     def get_branch_for_create(self):

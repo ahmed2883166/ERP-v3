@@ -10,7 +10,13 @@ from audit.serializers import AuditLogSerializer
 from audit.services import log_action
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.models import Branch
-from core.permissions import BranchScopedMixin, CompanyScopedMixin, company_from_request, fill_branch
+from core.permissions import (
+    BranchScopedMixin,
+    CompanyScopedMixin,
+    can_view_all_branches,
+    company_from_request,
+    fill_branch,
+)
 from permissions.services import user_has_permission
 
 from .models import (
@@ -957,7 +963,9 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
         # (فيكون فتحه بمعرّفه 404 عبر get_object أيضًا).
         branch = self.get_active_branch()
         if branch is None:
-            return qs
+            if can_view_all_branches(self.request.user, company_from_request(self.request)):
+                return qs
+            return qs.none()
         return qs.filter(Q(from_branch=branch) | Q(to_branch=branch))
 
     def get_queryset(self):

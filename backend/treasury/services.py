@@ -60,6 +60,24 @@ def validate_treasury_account_links(*, company, kind, account, branch):
         raise TreasuryLinkError("account", "الحساب البنكي لا يُربط بحساب النقدية في الدليل.")
 
 
+def validate_treasury_account_relink(*, instance, account):
+    """منع تغيير ربط الخزينة بحساب الدليل بعد بدء الاستخدام.
+
+    الحركات القديمة تبقى على الحساب القديم والجديدة تذهب للجديد،
+    فينقسم الرصيد (مثال: 100,000 على 1025 ثم الربط بـ1026) ويخرج
+    الحساب القديم من نقدية التدفقات التاريخية. البديل الصحيح:
+    حساب خزينة جديد على الحساب الجديد وتحويل الرصيد إليه بقيد.
+    """
+    if instance is None or account is None or account.pk == instance.account_id:
+        return
+    if instance.has_account_movements():
+        raise TreasuryLinkError(
+            "account",
+            "لا يمكن تغيير حساب الدليل المرتبط بالخزينة بعد وجود حركات أو رصيد عليه؛ "
+            "أنشئ حساب خزينة جديدًا وحوّل الرصيد إليه.",
+        )
+
+
 @transaction.atomic
 def post_treasury_opening(account, *, user=None, entry_date=None):
     """قيد افتتاحي فعلي لحساب خزينة: مدين حسابه / دائن 3100.
@@ -114,6 +132,7 @@ def post_treasury_transaction(
     counterpart_lines=None,
     created_by=None,
     confirm_negative_treasury=None,
+    branch=None,
 ) -> TreasuryTransaction:
     """إنشاء حركة خزينة + ترحيل قيدها + تحديث الرصيد.
 
@@ -134,6 +153,8 @@ def post_treasury_transaction(
         raise ValueError("حساب الخزينة لا ينتمي إلى هذه الشركة.")
     if kind not in (TreasuryTransaction.Kind.RECEIPT, TreasuryTransaction.Kind.PAYMENT):
         raise ValueError("نوع الحركة غير صحيح.")
+    if branch is not None and branch.company_id != company.pk:
+        raise ValueError("الفرع لا ينتمي إلى هذه الشركة.")
     # قفل صف حساب الخزينة مرة واحدة في بداية العملية، ويبقى القفل
     # حتى نهاية المعاملة: فحص الرصيد السالب وترحيل القيد وإنشاء
     # الحركة وتحديث الرصيد كلها تحت القفل نفسه. صرفان متزامنان
@@ -173,6 +194,7 @@ def post_treasury_transaction(
         counterpart_lines=counterpart_lines,
         confirm_negative_treasury=confirm_negative_treasury,
         created_by=created_by,
+        branch=branch,
     )
 
 
@@ -216,7 +238,14 @@ def post_treasury_movement(movement, *, counterpart_lines=None, confirm_negative
 
 
 def _execute_treasury_posting(
-    txn, locked, *, counterpart_lines=None, confirm_negative_treasury=None, created_by=None, gate_checked=False
+    txn,
+    locked,
+    *,
+    counterpart_lines=None,
+    confirm_negative_treasury=None,
+    created_by=None,
+    gate_checked=False,
+    branch=None,
 ):
     """تنفيذ ترحيل حركة: بوابة اعتماد، فحص رصيد سالب، قيد، رصيد.
 
@@ -276,7 +305,11 @@ def _execute_treasury_posting(
         source_type="treasury_transaction",
         created_by=created_by,
         confirm_negative_treasury=confirm_negative_treasury,
-        branch=locked.branch,
+        # فرع المستند صاحب الحركة إن مُرّر (دفعة مقدمة بخزينة عامة
+        # بلا فرع: قيدها لفرع الدفعة وإلا ظهر التزامها بلا فرع
+        # واعترافها مدينًا في فرعها فيختلف ميزان الفرع)، وإلا فرع
+        # حساب الخزينة نفسه.
+        branch=branch if branch is not None else locked.branch,
     )
     txn.journal_entry = entry
     txn.save(update_fields=["journal_entry"])
@@ -298,43 +331,60 @@ def _execute_treasury_posting(
     return txn
 
 
-def treasury_reconciliation(company):
-    """مطابقة رصيد كل حساب خزينة (current_balance) مع رصيد حسابه في الدليل.
+def treasury_reconciliation(company, branch=None):
+    """مطابقة أرصدة الخزينة مع الدليل، مجمّعة بحساب الدليل.
 
-    الحركات النظامية (قبض/صرف/تسويات/عكوس) تحدّث الطرفين معًا فلا
-    فرق. الافتتاحي الجديد له قيد treasury_opening فيدخل صافي
-    القيود؛ والحسابات القديمة بلا قيد افتتاحي يُضاف حقلها مرة
-    واحدة حتى لا يتضاعف ولا يختفي. مصدر
-    الفرق المعروف: قيد يدوي مباشر على حساب الخزينة في الدليل
-    (يمس الدفاتر ولا يمس رصيد حساب الخزينة). الفرق يُبلَّغ كما
-    هو ولا يُخفى.
+    عدة خزائن قد تشترك في حساب دليل واحد (صندوق لكل فرع على 1000):
+    صف لكل خزينة كان يعرض رصيد الدليل كاملًا في كل صف (20,000 +
+    30,000 خزينتان مقابل 50,000 دليل تظهر فرقًا وهميًا في الصفين
+    وعدًّا مزدوجًا عند الجمع). التجميع: صف واحد لكل حساب دليل،
+    الرصيد التشغيلي مجموع خزائنه، والدليل مرة واحدة.
+    branch: خزائن الفرع وحده وقيود فرعه وحده (branch_line_q) —
+    مستخدم فرع لا يرى خزائن فرع آخر ولا أرصدتها؛ None = الشركة كلها.
+    الافتتاحي القديم بلا قيد يُضاف مرة لكل خزينة، والجديد بقيد
+    treasury_opening داخل صافي القيود فلا يتضاعف. الفرق يُبلَّغ
+    كما هو ولا يُخفى (مصدره المعروف: قيد يدوي على حساب الدليل).
     """
     from django.db.models import Sum
 
-    from accounting.services import effective_journal_lines
+    from accounting.models import JournalEntry
+    from accounting.services import branch_line_q, effective_journal_lines
+
+    treasuries = TreasuryAccount.objects.filter(company=company).select_related("account", "branch")
+    if branch is not None:
+        treasuries = treasuries.filter(branch=branch)
+    groups = {}
+    for account in treasuries.order_by("account__code", "pk"):
+        groups.setdefault(account.account_id, []).append(account)
 
     rows = []
-    for account in TreasuryAccount.objects.filter(company=company).select_related("account"):
-        agg = (
-            effective_journal_lines(company)
-            .filter(account=account.account)
-            .aggregate(debit=Sum("debit"), credit=Sum("credit"))
-        )
+    for accounts in groups.values():
+        gl_account = accounts[0].account
+        lines = effective_journal_lines(company).filter(account=gl_account)
+        if branch is not None:
+            lines = lines.filter(branch_line_q(branch))
+        agg = lines.aggregate(debit=Sum("debit"), credit=Sum("credit"))
         journal_net = (agg["debit"] or Decimal("0")) - (agg["credit"] or Decimal("0"))
-        from accounting.models import JournalEntry
-
-        has_opening_journal = JournalEntry.objects.filter(
-            company=company, source_type="treasury_opening", source_id=str(account.pk)
-        ).exists()
-        gl_balance = journal_net + (Decimal("0") if has_opening_journal else Decimal(account.opening_balance))
-        difference = Decimal(account.current_balance) - gl_balance
+        opening_total = sum((Decimal(a.opening_balance) for a in accounts), Decimal("0"))
+        current_total = sum((Decimal(a.current_balance) for a in accounts), Decimal("0"))
+        legacy_opening = Decimal("0")
+        for account in accounts:
+            has_opening_journal = JournalEntry.objects.filter(
+                company=company, source_type="treasury_opening", source_id=str(account.pk)
+            ).exists()
+            if not has_opening_journal:
+                legacy_opening += Decimal(account.opening_balance)
+        gl_balance = journal_net + legacy_opening
+        difference = current_total - gl_balance
         rows.append(
             {
-                "treasury_account": account.pk,
-                "name": account.name,
-                "gl_account_code": account.account.code,
-                "opening_balance": str(account.opening_balance),
-                "current_balance": str(account.current_balance),
+                "treasury_account": accounts[0].pk,
+                "treasury_accounts": [a.pk for a in accounts],
+                "name": " + ".join(a.name for a in accounts),
+                "branch_id": branch.pk if branch is not None else None,
+                "gl_account_code": gl_account.code,
+                "opening_balance": str(opening_total),
+                "current_balance": str(current_total),
                 "gl_balance": str(gl_balance),
                 "difference": str(difference),
                 "reconciled": difference == 0,
@@ -474,12 +524,46 @@ def reverse_treasury_transfer(transfer, *, created_by=None, confirm_negative_tre
     return locked
 
 
-def weekly_negative_treasury_report(company, *, days=7, end=None) -> dict:
+def _negative_log_branch_ids(log, warning):
+    """فروع حركة سالبة مؤكدة من مستندها الأصلي (التدقيق بلا فرع).
+
+    حركة خزينة: فرع خزينتها. تحويل: فرع المرسِل (هو السالب).
+    قيد: فرع القيد أو فروع سطور حساب النقدية فيه.
+    """
+    if warning.get("branch_id"):
+        return {warning["branch_id"]}
+    if log.object_id is None:
+        return set()
+    if log.resource_type == "treasury_transaction":
+        txn = TreasuryTransaction.objects.filter(pk=log.object_id).select_related("treasury_account").first()
+        return {txn.treasury_account.branch_id} if txn and txn.treasury_account.branch_id else set()
+    if log.resource_type == "treasury_transfer":
+        transfer = TreasuryTransfer.objects.filter(pk=log.object_id).select_related("from_account").first()
+        return {transfer.from_account.branch_id} if transfer and transfer.from_account.branch_id else set()
+    if log.resource_type == "journal_entry":
+        from accounting.models import JournalEntry
+
+        entry = JournalEntry.objects.filter(pk=log.object_id).first()
+        if entry is None:
+            return set()
+        if entry.branch_id:
+            return {entry.branch_id}
+        return set(
+            entry.lines.filter(account__code=warning.get("account_code"), branch__isnull=False).values_list(
+                "branch_id", flat=True
+            )
+        )
+    return set()
+
+
+def weekly_negative_treasury_report(company, *, days=7, end=None, branch=None) -> dict:
     """تقرير أسبوعي: الحركات المؤكَّدة التي أنزلت الخزينة تحت الصفر.
 
     المصدر سجل التدقيق (confirm_negative_treasury) — كل تأكيد مسجل
     بمن أكّده ومتى والحساب والرصيد قبل/بعد، فلا حركة سالبة مؤكدة
     خارج التقرير. ``days`` نافذة التقرير (افتراضيًا أسبوع).
+    branch: حركات فرع واحد وحده — مستخدم فرع لا يرى سالب فرع آخر؛
+    حركة بلا فرع معروف لا تظهر إلا في تقرير الشركة كلها (None).
     """
 
     from django.utils import timezone
@@ -500,7 +584,22 @@ def weekly_negative_treasury_report(company, *, days=7, end=None) -> dict:
     )
     rows = []
     for log in logs:
+        # قيد حركة/تحويل خزينة يسجّل تأكيده بنفسه (treasury_transaction/
+        # treasury_transfer) وpost_journal يسجّل القيد نفسه ثانية —
+        # عدّ الاثنين يضاعف الحركة الواحدة في التقرير.
+        if log.resource_type == "journal_entry" and log.object_id is not None:
+            from accounting.models import JournalEntry
+
+            entry = JournalEntry.objects.filter(pk=log.object_id).first()
+            if entry is not None and (
+                getattr(entry, "treasury_transaction", None) is not None
+                or getattr(entry, "treasury_transfer", None) is not None
+            ):
+                continue
         for warning in (log.details or {}).get("warnings", []):
+            branch_ids = _negative_log_branch_ids(log, warning)
+            if branch is not None and branch.pk not in branch_ids:
+                continue
             rows.append(
                 {
                     "confirmed_at": log.created_at.isoformat(),
@@ -508,6 +607,7 @@ def weekly_negative_treasury_report(company, *, days=7, end=None) -> dict:
                     "journal_label": log.label,
                     "account_code": warning.get("account_code"),
                     "account_name": warning.get("account_name"),
+                    "branch_id": next(iter(branch_ids)) if len(branch_ids) == 1 else None,
                     "current_balance": warning.get("current_balance"),
                     "resulting_balance": warning.get("resulting_balance"),
                     "entry_date": warning.get("entry_date"),
@@ -515,6 +615,7 @@ def weekly_negative_treasury_report(company, *, days=7, end=None) -> dict:
             )
     return {
         "days": days,
+        "branch_id": branch.pk if branch is not None else None,
         "date_from": start.date().isoformat(),
         "date_to": end.date().isoformat(),
         "count": len(rows),

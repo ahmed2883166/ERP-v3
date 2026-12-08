@@ -242,7 +242,7 @@ class SalesByCustomerView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        return Response(services.sales_by_customer(company, date_from, date_to))
+        return Response(services.sales_by_customer(company, date_from, date_to, branch=self._branch(request)))
 
 
 class SalesByPeriodView(_ReportView):

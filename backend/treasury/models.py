@@ -3,6 +3,7 @@
 from decimal import Decimal
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 
 
@@ -58,6 +59,49 @@ class TreasuryAccount(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.get_kind_display()}) — {self.current_balance}"
+
+    def has_account_movements(self):
+        """هل بدأ استخدام حساب الدليل المرتبط فعلًا؟
+
+        حركات الخزينة والتحويلات والرصيد الافتتاحي/الحالي وقيد
+        الافتتاح كلها تثبّت الربط. كذلك أي سطر قيد على حساب دليل
+        مخصص (خارج أكواد النقدية الثابتة 1000/1010/1020) لا يربطه
+        حساب خزينة آخر: فكّ الربط عنه يُخرجه من تصنيف النقدية في
+        التدفقات التاريخية رغم بقاء رصيده على الحساب القديم.
+        """
+        if (
+            self.opening_balance
+            or self.current_balance
+            or self.transactions.exists()
+            or self.transfers_out.exists()
+            or self.transfers_in.exists()
+        ):
+            return True
+        from accounting.models import JournalEntry, JournalLine
+
+        if JournalEntry.objects.filter(
+            company_id=self.company_id, source_type="treasury_opening", source_id=str(self.pk)
+        ).exists():
+            return True
+        account = self.account
+        if account.code in {"1000", "1010", "1020"}:
+            return False
+        if TreasuryAccount.objects.filter(account_id=self.account_id).exclude(pk=self.pk).exists():
+            return False
+        return JournalLine.objects.filter(entry__company_id=self.company_id, account_id=self.account_id).exists()
+
+    def save(self, *args, **kwargs):
+        update_fields = kwargs.get("update_fields")
+        if self.pk and (update_fields is None or "account" in update_fields):
+            old = TreasuryAccount.objects.filter(pk=self.pk).select_related("account").first()
+            if old is not None and old.account_id != self.account_id and old.has_account_movements():
+                raise ValidationError(
+                    {
+                        "account": "لا يمكن تغيير حساب الدليل المرتبط بالخزينة بعد وجود حركات أو رصيد عليه؛ "
+                        "أنشئ حساب خزينة جديدًا وحوّل الرصيد إليه."
+                    }
+                )
+        super().save(*args, **kwargs)
 
 
 class TreasuryTransaction(models.Model):

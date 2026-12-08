@@ -791,6 +791,84 @@ class AssetDepreciationRun(models.Model):
         return f"{self.asset.code}/{unit} {self.period_date}"
 
 
+class AssetEstimateChange(models.Model):
+    """تغيير تقدير إهلاك مؤرخ لوحدة أصل — أثره مستقبلي فقط (prospective).
+
+    بعد الاقتناء لا تُعدَّل التخريدية/العمر المتبقي/المعدل/الوحدات
+    المتبقية مباشرة على الأصل أو المكوّن؛ يُسجَّل هذا الحدث بتاريخ
+    سريان وسبب إلزامي ولقطة كاملة (قديم/جديد، القيمة الدفترية
+    والمجمع لحظة السريان، القسط قبل/بعد). الأقساط المرحّلة قبل
+    تاريخ السريان لا تُعاد كتابتها أبدًا، والإهلاك اللاحق يُحسب من
+    القيمة الدفترية عند السريان على التقدير الجديد. لا قيد محاسبي
+    لهذا الحدث بذاته — أثره يظهر في أقساط الإهلاك اللاحقة فقط.
+    """
+
+    asset = models.ForeignKey(
+        Asset,
+        on_delete=models.PROTECT,
+        verbose_name="الأصل",
+        related_name="estimate_changes",
+    )
+    component = models.ForeignKey(
+        AssetComponent,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="المكوّن (فارغ = الجزء الأساسي)",
+        related_name="estimate_changes",
+    )
+    effective_date = models.DateField("تاريخ السريان")
+    reason = models.TextField("سبب تغيير التقدير")
+    old_salvage_value = models.DecimalField("التخريدية قبل", **MONEY)
+    new_salvage_value = models.DecimalField("التخريدية بعد", **MONEY)
+    old_remaining_life_months = models.DecimalField("العمر المتبقي قبل (شهر)", max_digits=8, decimal_places=2)
+    new_remaining_life_months = models.DecimalField("العمر المتبقي بعد (شهر)", max_digits=8, decimal_places=2)
+    old_declining_rate = models.DecimalField(
+        "معدل المتناقص قبل %", max_digits=5, decimal_places=2, null=True, blank=True
+    )
+    new_declining_rate = models.DecimalField(
+        "معدل المتناقص بعد %", max_digits=5, decimal_places=2, null=True, blank=True
+    )
+    old_remaining_units = models.DecimalField(
+        "الوحدات المتبقية قبل", max_digits=14, decimal_places=3, null=True, blank=True
+    )
+    new_remaining_units = models.DecimalField(
+        "الوحدات المتبقية بعد", max_digits=14, decimal_places=3, null=True, blank=True
+    )
+    book_value_at_effective = models.DecimalField("القيمة الدفترية عند السريان", **MONEY)
+    accumulated_at_effective = models.DecimalField("المجمع عند السريان", **MONEY)
+    previous_monthly_amount = models.DecimalField("القسط الشهري/الوحدة قبل", **MONEY)
+    new_monthly_amount = models.DecimalField("القسط الشهري/الوحدة بعد", **MONEY)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="سجّلها",
+        related_name="asset_estimate_changes",
+    )
+    created_at = models.DateTimeField("تاريخ التسجيل", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تغيير تقدير إهلاك"
+        verbose_name_plural = "تغييرات تقدير الإهلاك"
+        ordering = ["effective_date", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(old_salvage_value__gte=0) & Q(new_salvage_value__gte=0),
+                name="ck_asset_estimate_salvage_nonneg",
+            ),
+            models.CheckConstraint(
+                condition=Q(old_remaining_life_months__gte=0) & Q(new_remaining_life_months__gt=0),
+                name="ck_asset_estimate_life_positive",
+            ),
+        ]
+
+    def __str__(self):
+        unit = self.component.code if self.component else "الجزء الأساسي"
+        return f"تقدير {self.asset.code}/{unit} من {self.effective_date}"
+
+
 class AssetAdjustment(models.Model):
     """تعديل على قيمة الأصل: انخفاض قيمة (اضمحلال) أو إعادة تقييم.
 

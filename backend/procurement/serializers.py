@@ -135,6 +135,9 @@ class LandedCostAllocationSerializer(CompanyScopedRelatedFieldsMixin, serializer
             "unit_extra",
             "old_unit_cost",
             "new_unit_cost",
+            "warehouse",
+            "batch_number",
+            "batch_unit_delta",
         ]
 
 

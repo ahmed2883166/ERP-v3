@@ -131,10 +131,12 @@ class BackupRun(models.Model):
     STATUS_RUNNING = "RUNNING"
     STATUS_OK = "OK"
     STATUS_FAILED = "FAILED"
+    STATUS_SKIPPED = "SKIPPED"
     STATUS_CHOICES = (
         (STATUS_RUNNING, "جارٍ"),
         (STATUS_OK, "ناجحة"),
         (STATUS_FAILED, "فاشلة"),
+        (STATUS_SKIPPED, "تم تخطيها — تشغيل آخر جارٍ"),
     )
 
     company = models.ForeignKey(

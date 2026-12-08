@@ -103,7 +103,7 @@ class PurchaseOrderViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Model
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         try:
-            cancel_purchase_order(self.get_object())
+            cancel_purchase_order(self.get_object(), user=request.user)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)

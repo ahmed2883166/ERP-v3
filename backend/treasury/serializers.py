@@ -5,7 +5,7 @@ from core.serializers import CompanyScopedRelatedFieldsMixin
 from core.permissions import company_from_request
 
 from .models import TreasuryAccount, TreasuryTransaction, TreasuryTransfer
-from .services import TreasuryLinkError, validate_treasury_account_links
+from .services import TreasuryLinkError, validate_treasury_account_links, validate_treasury_account_relink
 
 
 class TreasuryAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -50,6 +50,8 @@ class TreasuryAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             branch = attrs.get("branch", instance.branch if instance else None)
             try:
                 validate_treasury_account_links(company=company, kind=kind, account=account, branch=branch)
+                if instance is not None and "account" in attrs:
+                    validate_treasury_account_relink(instance=instance, account=attrs["account"])
             except TreasuryLinkError as exc:
                 raise serializers.ValidationError({exc.field: str(exc)}) from exc
         return attrs

@@ -25,9 +25,44 @@ from .serializers import (
     UserCreateSerializer,
     UserSerializer,
 )
+from audit.services import audit_changes, audit_snapshot, log_action
+
 from .services import build_periods, create_company_with_setup
 
 logger = logging.getLogger(__name__)
+
+_BRANCH_AUDIT_FIELDS = ("company_id", "name", "address", "phone", "is_main")
+_USER_AUDIT_FIELDS = (
+    "username",
+    "first_name",
+    "last_name",
+    "email",
+    "phone",
+    "role",
+    "company_id",
+    "branch_id",
+    "is_active",
+    "is_staff",
+    "is_superuser",
+    "theme",
+)
+
+
+def _log_admin_change(request, *, action, resource_type, instance, label, details):
+    """سجل إداري داخل معاملة الطلب؛ فشله يتراجع بالتغيير نفسه."""
+    return log_action(
+        user=request.user,
+        company=getattr(instance, "company", None),
+        action=action,
+        resource_type=resource_type,
+        object_id=instance.pk,
+        label=label,
+        details={
+            **details,
+            "actor_id": request.user.pk,
+            "actor_username": request.user.username,
+        },
+    )
 
 
 def _client_ip(request):
@@ -109,9 +144,6 @@ def change_password(request):
         user.save(update_fields=["password"])
         Token.objects.filter(user=user).delete()
         token = Token.objects.create(user=user)
-    if user.company_id:
-        from audit.services import log_action
-
         log_action(
             user=user,
             company=user.company,
@@ -281,7 +313,49 @@ class SetupView(APIView):
         from permissions.services import assign_role, seed_default_roles
 
         roles = seed_default_roles(company)
-        assign_role(user, roles["admin"], company, branch)
+        assignment = assign_role(user, roles["admin"], company, branch)
+        if branch is not None:
+            log_action(
+                user=user,
+                company=company,
+                action="create",
+                resource_type="branch",
+                object_id=branch.pk,
+                label=branch.name,
+                details={"snapshot": audit_snapshot(branch, _BRANCH_AUDIT_FIELDS), "event": "setup_main_branch"},
+            )
+        log_action(
+            user=user,
+            company=company,
+            action="update" if existing_admin is not None else "create",
+            resource_type="user",
+            object_id=user.pk,
+            label=user.username,
+            details={
+                "event": "setup_admin_linked" if existing_admin is not None else "setup_admin_created",
+                "company_id": company.pk,
+                "branch_id": branch.pk if branch else None,
+                "activities": activities,
+            },
+        )
+        log_action(
+            user=user,
+            company=company,
+            action="create",
+            resource_type="user_role",
+            object_id=assignment.pk,
+            label=f"{user.username} — {roles['admin'].name_ar}",
+            details={
+                "snapshot": {
+                    "user_id": user.pk,
+                    "username": user.username,
+                    "role_id": roles["admin"].pk,
+                    "role_code": roles["admin"].code,
+                    "company_id": company.pk,
+                    "branch_id": branch.pk if branch else None,
+                }
+            },
+        )
         # بذرة الموارد البشرية للشركة: مجموعة قواعد افتراضية + عناصر المرتبات
         # القانونية (ضريبة/تأمينات) حسب بلد الشركة — قبل أي احتساب مرتبات.
         from hr.services import seed_company_hr_defaults
@@ -341,6 +415,42 @@ class BranchViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "destroy": ("core", "delete"),
     }
 
+    def perform_create(self, serializer):
+        branch = serializer.save(company=self.get_company())
+        _log_admin_change(
+            self.request,
+            action="create",
+            resource_type="branch",
+            instance=branch,
+            label=branch.name,
+            details={"snapshot": audit_snapshot(branch, _BRANCH_AUDIT_FIELDS)},
+        )
+
+    def perform_update(self, serializer):
+        old = audit_snapshot(serializer.instance, _BRANCH_AUDIT_FIELDS)
+        branch = serializer.save()
+        _log_admin_change(
+            self.request,
+            action="update",
+            resource_type="branch",
+            instance=branch,
+            label=branch.name,
+            details={"changes": audit_changes(old, audit_snapshot(branch, _BRANCH_AUDIT_FIELDS))},
+        )
+
+    def perform_destroy(self, instance):
+        # السجل قبل الحذف داخل معاملة الطلب: فشل الحذف يتراجع به،
+        # وفشل السجل يمنع الحذف.
+        _log_admin_change(
+            self.request,
+            action="delete",
+            resource_type="branch",
+            instance=instance,
+            label=instance.name,
+            details={"snapshot": audit_snapshot(instance, _BRANCH_AUDIT_FIELDS)},
+        )
+        instance.delete()
+
 
 class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = User.objects.select_related("company", "branch")
@@ -363,11 +473,46 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
             return UserCreateSerializer
         return UserSerializer
 
+    def perform_create(self, serializer):
+        user = serializer.save(company=self.get_company())
+        _log_admin_change(
+            self.request,
+            action="create",
+            resource_type="user",
+            instance=user,
+            label=user.username,
+            details={"snapshot": audit_snapshot(user, _USER_AUDIT_FIELDS)},
+        )
+
+    def perform_update(self, serializer):
+        old = audit_snapshot(serializer.instance, _USER_AUDIT_FIELDS)
+        user = serializer.save()
+        _log_admin_change(
+            self.request,
+            action="update",
+            resource_type="user",
+            instance=user,
+            label=user.username,
+            details={"changes": audit_changes(old, audit_snapshot(user, _USER_AUDIT_FIELDS))},
+        )
+
+    def perform_destroy(self, instance):
+        _log_admin_change(
+            self.request,
+            action="delete",
+            resource_type="user",
+            instance=instance,
+            label=instance.username,
+            details={"snapshot": audit_snapshot(instance, _USER_AUDIT_FIELDS)},
+        )
+        instance.delete()
+
     @action(detail=False, methods=["post"], url_path="set-branch")
     def set_branch(self, request):
         """تعيين الفرع الافتراضي للمستخدم الحالي (يستخدمه مبدّل الفروع)."""
         branch_id = request.data.get("branch")
         company = request.user.company
+        old_branch_id = request.user.branch_id
         if branch_id in (None, "", "all", 0, "0"):
             # «كل الفروع» لمدير الشركة/صلاحية branch:all فقط؛ غيره
             # يبقى على فرعه الحالي ولا يُصفَّر فرعه فيرى الكل.
@@ -376,6 +521,18 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
                 return Response({"branch": own.pk if own else None, "branch_name": own.name if own else None})
             request.user.branch = None
             request.user.save(update_fields=["branch"])
+            if old_branch_id is not None:
+                _log_admin_change(
+                    request,
+                    action="update",
+                    resource_type="user",
+                    instance=request.user,
+                    label=request.user.username,
+                    details={
+                        "event": "active_branch_changed",
+                        "changes": [{"field": "branch_id", "old": old_branch_id, "new": None}],
+                    },
+                )
             return Response({"branch": None})
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
@@ -397,6 +554,18 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
             )
         request.user.branch = branch
         request.user.save(update_fields=["branch"])
+        if old_branch_id != branch.pk:
+            _log_admin_change(
+                request,
+                action="update",
+                resource_type="user",
+                instance=request.user,
+                label=request.user.username,
+                details={
+                    "event": "active_branch_changed",
+                    "changes": [{"field": "branch_id", "old": old_branch_id, "new": branch.pk}],
+                },
+            )
         return Response({"branch": branch.pk, "branch_name": branch.name})
 
     @action(detail=True, methods=["post"], url_path="reset-password")
@@ -417,6 +586,14 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
             # القائمة لا تبقى صالحة بعد إعادة تعيين المدير لكلمة المرور.
             Token.objects.filter(user=user).delete()
             PasswordResetToken.objects.filter(user=user, used_at__isnull=True).delete()
+            _log_admin_change(
+                request,
+                action="update",
+                resource_type="user",
+                instance=user,
+                label=user.username,
+                details={"event": "password_reset_by_admin"},
+            )
         return Response({"detail": f"تم تعيين كلمة مرور مؤقتة للمستخدم {user.username}."})
 
 
@@ -639,9 +816,6 @@ def reset_password(request):
         reset.save(update_fields=["used_at"])
         PasswordResetToken.objects.filter(user=user, used_at__isnull=True).update(used_at=timezone.now())
         Token.objects.filter(user=user).delete()
-    if user.company_id:
-        from audit.services import log_action
-
         log_action(
             user=user,
             company=user.company,

@@ -271,8 +271,10 @@ def run_pg_dump(output_path):
 
 
 def backup_filename_now(prefix="erp-v3-backup-"):
-    ts = timezone.now().strftime("%Y%m%d_%H%M%S")
-    return f"{prefix}{ts}.dump"
+    # ميكروثانية + رمز عشوائي: عمليتان تبدآن في الثانية نفسها لا
+    # تتشاركان اسم الملف أبدًا فلا تكتب إحداهما فوق نسخة الأخرى.
+    ts = timezone.now().strftime("%Y%m%d_%H%M%S_%f")
+    return f"{prefix}{ts}-{secrets.token_hex(4)}.dump"
 
 
 def create_auto_backup(company=None):
@@ -316,7 +318,14 @@ def scheduler_status(company, now=None):
     now = now or timezone.now()
     schedules = list(BackupSchedule.objects.filter(company=company).order_by("id")) if company else []
     active = [s for s in schedules if s.is_active]
-    last_run = BackupRun.objects.filter(company=company).order_by("-started_at").first() if company else None
+    last_run = (
+        BackupRun.objects.filter(company=company)
+        .exclude(status=BackupRun.STATUS_SKIPPED)
+        .order_by("-started_at")
+        .first()
+        if company
+        else None
+    )
     last_success = (
         BackupRun.objects.filter(company=company, status=BackupRun.STATUS_OK).order_by("-started_at").first()
         if company
@@ -343,7 +352,48 @@ def scheduler_status(company, now=None):
     }
 
 
+def _scheduled_backup_lock_key(schedule):
+    return f"erp-v3-scheduled-backup-{schedule.pk}"
+
+
 def run_scheduled_backup(schedule):
+    """تشغيل جدول نسخ واحد — عملية واحدة فقط للجدول نفسه في الوقت نفسه.
+
+    قفل استشاري على مستوى جلسة PostgreSQL (pg_try_advisory_lock) بمفتاح
+    الجدول: لو شُغّل الأمر مرتين بالتزامن (cron + Task Scheduler أو
+    تشغيل يدوي أثناء المجدول) تنفّذ واحدة فقط النسخ، والثانية تُسجَّل
+    SKIPPED فورًا بلا pg_dump وبلا مساس بحالة الجدول وبلا اعتبارها
+    فشلًا. القفل يتحرر صراحة في النهاية، وتلقائيًا إن ماتت العملية
+    أو انقطع اتصالها — فلا يبقى الجدول مقفلًا للأبد.
+    """
+    from .models import BackupRun
+
+    key = _scheduled_backup_lock_key(schedule)
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_try_advisory_lock(hashtext(%s))", [key])
+        acquired = cursor.fetchone()[0]
+    if not acquired:
+        logger.warning("تخطي نسخة مجدولة مكررة للجدول %s — تشغيل آخر جارٍ", schedule.pk)
+        return BackupRun.objects.create(
+            company=schedule.company,
+            schedule=schedule,
+            status=BackupRun.STATUS_SKIPPED,
+            attempts=0,
+            error="تشغيل آخر للجدول نفسه جارٍ الآن — تم تخطي هذا التشغيل المكرر.",
+            finished_at=timezone.now(),
+        )
+    try:
+        return _run_scheduled_backup_locked(schedule)
+    finally:
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_unlock(hashtext(%s))", [key])
+        except Exception:
+            # انقطاع الاتصال يحرر قفل الجلسة تلقائيًا في PostgreSQL.
+            logger.warning("تعذّر تحرير قفل النسخة المجدولة للجدول %s صراحة", schedule.pk, exc_info=True)
+
+
+def _run_scheduled_backup_locked(schedule):
     """تشغيل جدول نسخ واحد مع إعادة محاولة عند الفشل وتسجيله في BackupRun.
 
     pg_dump يُعاد حتى SCHEDULED_BACKUP_MAX_ATTEMPTS مرة بفاصل قصير؛

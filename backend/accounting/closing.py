@@ -12,7 +12,8 @@
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
-from django.db.models import Q, Sum
+from django.db.models import F, Q, Sum
+from django.db.models.functions import Coalesce
 
 from audit.services import log_action
 
@@ -32,19 +33,24 @@ RETAINED_EARNINGS_CODE = "3200"
 def _pl_balances(company, fiscal_year):
     """أرصدة حسابات الإيراد/المصروف داخل السنة، موقَّعة في اتجاه طبيعة الحساب.
 
-    يعيد list من dicts: {account, code, name, kind, balance} حيث balance
-    موجب دائمًا في اتجاه طبيعة الحساب (إيراد = دائن − مدين، مصروف =
-    مدين − دائن)، و net = مجموع الإيرادات − مجموع المصروفات (الربح الصافي).
-    الحسابات الصفرية تُستبعد.
+    يعيد list من dicts: {account, code, name, kind, balance, branch_id}
+    حيث balance موجب دائمًا في اتجاه طبيعة الحساب (إيراد = دائن − مدين،
+    مصروف = مدين − دائن)، و net = مجموع الإيرادات − مجموع المصروفات
+    (الربح الصافي). الحسابات الصفرية تُستبعد.
+    التجميع بحسب (الحساب، الفرع الفعلي للسطر) — فرع السطر أو فرع
+    قيده — حتى تُنسب سطور قيد الإقفال والأرباح المرحلة لكل فرع،
+    فيصفَّر P&L الفرع في ميزانه وميزانيته كما في الشركة كلها، لا أن
+    يبقى إيراد الفرع ظاهرًا وأرباحه المرحلة صفرًا.
     """
     lines = effective_journal_lines(company).filter(
         entry__entry_date__gte=fiscal_year.start_date,
         entry__entry_date__lte=fiscal_year.end_date,
     )
     grouped = (
-        lines.values("account__id", "account__code", "account__name_ar", "account__kind")
+        lines.annotate(effective_branch_id=Coalesce(F("branch_id"), F("entry__branch_id")))
+        .values("account__id", "account__code", "account__name_ar", "account__kind", "effective_branch_id")
         .annotate(debit=Sum("debit"), credit=Sum("credit"))
-        .order_by("account__code")
+        .order_by("account__code", "effective_branch_id")
     )
     rows = []
     net = Decimal("0")
@@ -68,6 +74,7 @@ def _pl_balances(company, fiscal_year):
                 "name": row["account__name_ar"],
                 "kind": kind,
                 "balance": balance,
+                "branch_id": row["effective_branch_id"],
             }
         )
         net += balance if kind == ChartOfAccount.Kind.REVENUE else -balance
@@ -284,17 +291,21 @@ def pre_close_check(company, fiscal_year):
     # زيارات منفذة غير مفوترة: زيارة مفتوحة داخل السنة بلا فاتورة
     # فعّالة (أو فاتورتها معكوسة) — إيرادها وخدماتها المنفذة
     # (فحوصات صدرت نتيجتها وأدوية صُرفت) لم تُسجَّل بعد، وإقفال
-    # السنة قبل فوترتها يُسقط إيرادها من السنة.
+    # السنة قبل فوترتها يُسقط إيرادها من السنة. والزيارة الملغاة
+    # (بيانات قديمة قبل منع إلغاء المنفذة) تمنع أيضًا إن عليها خدمة
+    # منفذة بلا فاتورة فعّالة — الإلغاء لا يُسقط الإيراد المستحق.
+    executed = Q(lab_orders__status=LabOrder.Status.RESULT_READY) | Q(prescription__lines__dispensed=True)
     uninvoiced = list(
         Visit.objects.filter(
             company=company,
-            status=Visit.Status.OPEN,
             visit_date__gte=start,
             visit_date__lte=end,
         )
+        .filter(Q(status=Visit.Status.OPEN) | (Q(status=Visit.Status.CANCELLED) & executed))
         .exclude(invoice__status__in=[VisitInvoice.Status.DRAFT, VisitInvoice.Status.POSTED])
         .select_related("branch", "patient")
         .prefetch_related("lab_orders", "prescription__lines__product")
+        .distinct()
         .order_by("visit_date", "id")
     )
 
@@ -315,7 +326,7 @@ def pre_close_check(company, fiscal_year):
                     amount = (Decimal(line.quantity) * Decimal(unit or 0)).quantize(CENT)
                     services.append(f"{line.medicine_name}: {amount}")
                     total += amount
-        detail = f"الفرع: {v.branch.name if v.branch else ''} — {v.patient.name}"
+        detail = f"الفرع: {v.branch.name if v.branch else ''} — {v.patient.name} — {v.get_status_display()}"
         detail += f" — خدمات منفذة: {('، '.join(services)) if services else 'كشف'} — الإجمالي: {total}"
         return {
             "label": v.number or str(v.pk),
@@ -556,6 +567,7 @@ def preview_close(company, fiscal_year):
                 "code": row["code"],
                 "name": row["name"],
                 "kind": row["kind"],
+                "branch_id": row["branch_id"],
                 "debit": debit,
                 "credit": credit,
             }
@@ -600,7 +612,7 @@ def close_fiscal_year(company, fiscal_year, *, user=None):
     # N-07: قفل فترات السنة قبل فحص الموانع وحساب الأرصدة، بنفس
     # ترتيب قفل الترحيل (سنة ثم فترات): ترحيل متزامن إما سبقنا
     # فيدخل في أرصدة الإقفال، أو ينتظر القفل فيرى السنة مقفلة.
-    list(fiscal_year.periods.select_for_update().order_by("pk"))
+    locked_periods = list(fiscal_year.periods.select_for_update().order_by("pk"))
     fiscal_year.refresh_from_db()
     if fiscal_year.company_id != company.pk:
         raise ValueError("السنة المالية لا تنتمي إلى هذه الشركة.")
@@ -614,14 +626,27 @@ def close_fiscal_year(company, fiscal_year, *, user=None):
         raise ValueError(f"لا يمكن الإقفال — توجد موانع يجب معالجتها أولًا: {summary}.")
     rows, net = _pl_balances(company, fiscal_year)
     entry = None
+    # إعادة إقفال بعد إعادة فتح فترة واحدة (يونيو مثلًا): فترة نهاية
+    # السنة (ديسمبر) ما زالت مغلقة، وقيد الإقفال مؤرخ بنهاية السنة
+    # فيرفضه فحص الفترة. تُفتح مؤقتًا لترحيل القيد فقط — داخل نفس
+    # المعاملة وبقفلها — ثم تُغلق مع باقي الفترات أدناه، مع حفظ
+    # علامتها الأصلية حتى لا تتحول فترة مغلقة يدويًا إلى مفتوحة
+    # عند إعادة الفتح التالية.
+    end_period = next(
+        (p for p in locked_periods if p.start_date <= fiscal_year.end_date <= p.end_date),
+        locked_periods[-1] if locked_periods else None,
+    )
+    end_period_flag = end_period.closed_by_year_close if end_period is not None else False
+    if rows and end_period is not None and end_period.is_closed and end_period.closed_by_year_close:
+        fiscal_year.periods.filter(pk=end_period.pk).update(is_closed=False)
     if rows:
         retained = get_or_create_account(company, RETAINED_EARNINGS_CODE)
         lines = []
         for row in rows:
             account = row["code"]
             debit, credit = _closing_sides(row)
-            lines.append({"account": account, "debit": debit, "credit": credit})
-            lines.append({"account": retained, "debit": credit, "credit": debit})
+            lines.append({"account": account, "debit": debit, "credit": credit, "branch": row["branch_id"]})
+            lines.append({"account": retained, "debit": credit, "credit": debit, "branch": row["branch_id"]})
         entry = post_journal(
             company=company,
             entry_date=fiscal_year.end_date,
@@ -635,12 +660,17 @@ def close_fiscal_year(company, fiscal_year, *, user=None):
     fiscal_year.is_closed = True
     fiscal_year.save(update_fields=["closing_entry", "is_closed"])
     # A4: تذكُّر حالة كل فترة قبل إقفال السنة — المفتوحة تُغلق الآن
-    # وتُعلَّم، والمغلقة قبلها تبقى بلا علامة فلا تفتحها إعادة الفتح.
+    # وتُعلَّم، والمغلقة قبلها تحتفظ بعلامتها كما هي: اليدوية بلا
+    # علامة فلا تفتحها إعادة الفتح، والمغلقة بإقفال سنة سابق (إعادة
+    # فتح فترة واحدة ثم إعادة إقفال) تبقى معلَّمة فتستعيدها إعادة
+    # الفتح الكاملة.
     periods = list(fiscal_year.periods.all())
     fiscal_year.periods.filter(pk__in=[p.pk for p in periods if not p.is_closed]).update(
         is_closed=True, closed_by_year_close=True
     )
-    fiscal_year.periods.filter(pk__in=[p.pk for p in periods if p.is_closed]).update(closed_by_year_close=False)
+    if rows and end_period is not None and end_period.is_closed and end_period.closed_by_year_close:
+        # فُتحت مؤقتًا لقيد الإقفال فقط — علامتها الأصلية كما كانت.
+        fiscal_year.periods.filter(pk=end_period.pk).update(closed_by_year_close=end_period_flag)
     log_action(
         user=user,
         company=company,
@@ -731,7 +761,11 @@ def reopen_fiscal_year(company, fiscal_year, *, user=None, period=None):
     if entry is not None:
         reverse_journal(entry, created_by=user, entry_date=fiscal_year.end_date)
     if reopen_end_after:
-        fiscal_year.periods.filter(pk=end_period.pk).update(is_closed=True)
+        # تعود مغلقة بعلامتها الأصلية — مسحها كان يجعلها تبدو مغلقة
+        # يدويًا فلا تستعيدها إعادة فتح كاملة ولا إعادة إقفال لاحقة.
+        fiscal_year.periods.filter(pk=end_period.pk).update(
+            is_closed=True, closed_by_year_close=end_period.closed_by_year_close
+        )
     log_action(
         user=user,
         company=company,

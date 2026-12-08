@@ -212,14 +212,16 @@ export function PartnerStatementPage() {
                   <span>رصيد ختامي</span>
                   <strong>{fmtMoney(report.closing_balance)}</strong>
                 </div>
-                {report.partner_type === "supplier" && (
-                  <div className="kpi">
-                    <span>دفعات مقدمة (1190)</span>
-                    <strong>{fmtMoney(report.advance_closing_balance ?? "0")}</strong>
-                  </div>
-                )}
+                <div className="kpi">
+                  <span>
+                    {report.partner_type === "supplier"
+                      ? "دفعات مقدمة (1190)"
+                      : "دفعات مقدمة متبقية (2140)"}
+                  </span>
+                  <strong>{fmtMoney(report.advance_closing_balance ?? "0")}</strong>
+                </div>
               </div>
-              {report.partner_type === "supplier" && (report.advance_lines ?? []).length > 0 && (
+              {(report.advance_lines ?? []).length > 0 && (
                 <div className="table-wrap">
                   <table className="table">
                     <thead>

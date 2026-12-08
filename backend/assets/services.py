@@ -47,6 +47,7 @@ from .models import (
     AssetCountLine,
     AssetDepreciation,
     AssetDepreciationRun,
+    AssetEstimateChange,
     AssetDisposal,
     AssetImpairmentReversal,
     AssetInsuranceClaim,
@@ -620,6 +621,101 @@ def _remaining_life_months(start, life, event_date) -> Decimal:
     return Decimal(life) - elapsed
 
 
+def _estimate_changes(asset: Asset, component):
+    return list(asset.estimate_changes.filter(component=component).order_by("effective_date", "id"))
+
+
+def _elapsed_months_between(start, on_date) -> Decimal:
+    """شهور منقضية كسرية بين تاريخين (نفس اليوم بعد شهر = 1)."""
+    if on_date <= start:
+        return ZERO
+    days_in_month = calendar.monthrange(on_date.year, on_date.month)[1]
+    return Decimal((on_date.year - start.year) * 12 + (on_date.month - start.month)) + Decimal(
+        on_date.day - start.day
+    ) / Decimal(days_in_month)
+
+
+def _remaining_months_at(asset, component, start, life, on_date, changes=None) -> Decimal:
+    """العمر المتبقي في تاريخ ما مع مراعاة تغييرات التقدير السارية."""
+    if changes is None:
+        changes = _estimate_changes(asset, component)
+    applicable = [c for c in changes if c.effective_date <= on_date]
+    if applicable:
+        latest = applicable[-1]
+        return Decimal(str(latest.new_remaining_life_months)) - _elapsed_months_between(latest.effective_date, on_date)
+    if changes:
+        # قبل أول تغيير: المتبقي الأصلي كما كان لحظة ذلك التغيير
+        # مضافًا إليه ما بين التاريخ وتاريخ السريان.
+        first = changes[0]
+        return Decimal(str(first.old_remaining_life_months)) + _elapsed_months_between(on_date, first.effective_date)
+    return _remaining_life_months(start, life, on_date)
+
+
+def _remaining_units_at(asset, component, on_date, changes=None) -> Decimal:
+    if changes is None:
+        changes = _estimate_changes(asset, component)
+    applicable = [c for c in changes if c.effective_date <= on_date and c.new_remaining_units is not None]
+    if applicable:
+        latest = applicable[-1]
+        produced_since = (
+            AssetProduction.objects.filter(
+                asset=asset,
+                component=component,
+                production_date__gte=latest.effective_date,
+                production_date__lte=on_date,
+            ).aggregate(total=Sum("units"))["total"]
+            or ZERO
+        )
+        return Decimal(str(latest.new_remaining_units)) - Decimal(str(produced_since))
+    produced = (
+        AssetProduction.objects.filter(asset=asset, component=component, production_date__lte=on_date).aggregate(
+            total=Sum("units")
+        )["total"]
+        or ZERO
+    )
+    # قبل أول تغيير وحدات: الإجمالي الأصلي = المتبقي القديم عند
+    # السريان + المنتج قبل السريان.
+    unit_changes = [c for c in changes if c.old_remaining_units is not None]
+    if unit_changes and on_date < unit_changes[0].effective_date:
+        first = unit_changes[0]
+        produced_before = (
+            AssetProduction.objects.filter(
+                asset=asset,
+                component=component,
+                production_date__lt=first.effective_date,
+            ).aggregate(total=Sum("units"))["total"]
+            or ZERO
+        )
+        total = Decimal(str(first.old_remaining_units)) + Decimal(str(produced_before))
+        return total - Decimal(str(produced))
+    return _unit_total_units(asset, component) - Decimal(str(produced))
+
+
+def _salvage_at(asset, component, on_date, changes=None) -> Decimal:
+    if changes is None:
+        changes = _estimate_changes(asset, component)
+    applicable = [c for c in changes if c.effective_date <= on_date]
+    if applicable:
+        return Decimal(str(applicable[-1].new_salvage_value))
+    if changes:
+        return Decimal(str(changes[0].old_salvage_value))
+    _cost, salvage, _life, _start = _unit_params(asset, component)
+    return Decimal(str(salvage))
+
+
+def _declining_rate_at(asset, component, on_date, changes=None) -> Decimal:
+    # المعدل على مستوى الأصل: تغييراته تُسجل على الجزء الأساسي.
+    if changes is None:
+        changes = _estimate_changes(asset, None)
+    applicable = [c for c in changes if c.effective_date <= on_date and c.new_declining_rate is not None]
+    if applicable:
+        return Decimal(str(applicable[-1].new_declining_rate)) / Decimal("100")
+    rate_changes = [c for c in changes if c.old_declining_rate is not None]
+    if rate_changes and on_date < rate_changes[0].effective_date:
+        return Decimal(str(rate_changes[0].old_declining_rate)) / Decimal("100")
+    return Decimal(str(asset.declining_rate or "0")) / Decimal("100")
+
+
 def _rates_from_book_value(asset, component, book_value, salvage, life, start, event_date):
     """معدلا الإهلاك المعدَّلان بعد حدث قيمة: (قسط شهري ثابت، قسط وحدة إنتاج).
 
@@ -627,15 +723,9 @@ def _rates_from_book_value(asset, component, book_value, salvage, life, start, e
     العمر/الوحدات المتبقية من تاريخ الحدث — لا على العمر الكلي الأصلي.
     """
     base = max(ZERO, Decimal(str(book_value)) - Decimal(str(salvage)))
-    remaining_months = _remaining_life_months(start, life, event_date)
+    remaining_months = _remaining_months_at(asset, component, start, life, event_date)
     monthly = base / remaining_months if remaining_months > 0 else base
-    produced = (
-        AssetProduction.objects.filter(asset=asset, component=component, production_date__lte=event_date).aggregate(
-            total=Sum("units")
-        )["total"]
-        or ZERO
-    )
-    remaining_units = _unit_total_units(asset, component) - Decimal(str(produced))
+    remaining_units = _remaining_units_at(asset, component, event_date)
     per_unit = base / remaining_units if remaining_units > 0 else base
     return monthly, per_unit
 
@@ -643,47 +733,133 @@ def _rates_from_book_value(asset, component, book_value, salvage, life, start, e
 def _depreciation_charge(asset: Asset, component, interval_start, interval_end) -> Decimal:
     """إهلاك وحدة عن فترة [البداية، النهاية] بالمعدلات السارية فيها.
 
-    يمشي مقاطع شهرية مقسومة عند أحداث تعديل القيمة: ما حتى تاريخ
-    الحدث بالمعدل القديم، وما بعده بالمعدل المعدَّل على القيمة
-    الدفترية الجديدة والعمر المتبقي. يُسقَف كل مقطع بالقيمة القابلة
-    للإهلاك المتبقية لحظتها فلا تنزل القيمة عن التخريدية.
+    يمشي مقاطع شهرية مقسومة عند أحداث تعديل القيمة وتغييرات
+    التقدير: ما قبل تاريخ سريان التقدير الجديد بالتقدير القديم،
+    وما من تاريخ السريان بالتقدير الجديد محسوبًا من القيمة
+    الدفترية لحظتها على العمر/الوحدات المتبقية الجديدة — أثر
+    مستقبلي فقط، والأقساط المرحّلة قبل السريان لا تُمس.
+    يُسقَف كل مقطع بالقيمة القابلة للإهلاك المتبقية لحظتها فلا
+    تنزل القيمة عن التخريدية السارية في المقطع.
     """
-    _cost_now, salvage, life, start = _unit_params(asset, component)
+    _cost_now, _salvage_now, life, start = _unit_params(asset, component)
     if interval_end < start or interval_end < interval_start:
         return ZERO
     interval_start = max(interval_start, start)
     method = asset.depreciation_method
-    if method == Asset.Method.DECLINING_BALANCE:
-        rate = Decimal(str(asset.declining_rate or "0")) / Decimal("100")
-        if rate <= 0:
-            raise ValueError("معدل الإهلاك المتناقص يجب أن يكون أكبر من صفر.")
-    if method == Asset.Method.UNITS_OF_PRODUCTION and _unit_total_units(asset, component) <= 0:
-        raise ValueError("طريقة وحدات الإنتاج تحتاج إجمالي وحدات متوقعة أكبر من صفر.")
+    changes = _estimate_changes(asset, component)
+    if method == Asset.Method.DECLINING_BALANCE and _declining_rate_at(asset, component, interval_start) <= 0:
+        raise ValueError("معدل الإهلاك المتناقص يجب أن يكون أكبر من صفر.")
+    if (
+        method == Asset.Method.UNITS_OF_PRODUCTION
+        and _remaining_units_at(asset, component, interval_start, changes) <= 0
+        and not any(c.effective_date > interval_start for c in changes)
+    ):
+        # وحدات متبقية صفر بلا تغيير قادم يعيدها: لا أساس للحساب.
+        # (إن نفدت الوحدات فعلًا فالسقف بالتخريدية يوقف الإهلاك.)
+        if _unit_total_units(asset, component) <= 0:
+            raise ValueError("طريقة وحدات الإنتاج تحتاج إجمالي وحدات متوقعة أكبر من صفر.")
     events = _adjustment_events(asset, component)
     cost_at_start, _salv, _acc, book_value = _historical_unit_value(
         asset, component, interval_start - timedelta(days=1)
     )
-    prior = [e for e in events if e["date"] < interval_start]
-    if prior:
-        monthly, per_unit = _rates_from_book_value(
-            asset, component, prior[-1]["snapshot"], salvage, life, start, prior[-1]["date"]
+
+    # حالة التقدير عند بداية الفترة، بمعالجة الأحداث السابقة زمنيًا:
+    # كل حدث (تعديل قيمة أو تغيير تقدير) يعيد اشتقاق المعدل من
+    # لقطة قيمته الدفترية على المتبقي الساري لحظته.
+    salvage = _salvage_at(asset, component, interval_start, changes)
+    # مقام المتناقص: العمر الكلي المعدَّل (المنقضي + المتبقي الجديد)
+    # مجمّدًا عند آخر تغيير، لا المتبقي المتقلص شهرًا بعد شهر.
+    declining_denominator = Decimal(life)
+    applicable_changes = [c for c in changes if c.effective_date <= interval_start]
+    if applicable_changes:
+        latest = applicable_changes[-1]
+        declining_denominator = _elapsed_months_between(start, latest.effective_date) + Decimal(
+            str(latest.new_remaining_life_months)
         )
+    elif changes:
+        first = changes[0]
+        declining_denominator = _elapsed_months_between(start, first.effective_date) + Decimal(
+            str(first.old_remaining_life_months)
+        )
+    if declining_denominator <= 0:
+        declining_denominator = Decimal(life)
+
+    def rates_at(book, on_date, salvage_value):
+        remaining_months = _remaining_months_at(asset, component, start, life, on_date, changes)
+        base = max(ZERO, Decimal(str(book)) - Decimal(str(salvage_value)))
+        monthly_rate = base / remaining_months if remaining_months > 0 else base
+        remaining_units = _remaining_units_at(asset, component, on_date, changes)
+        per_unit_rate = base / remaining_units if remaining_units > 0 else base
+        return monthly_rate, per_unit_rate
+
+    # المعدل الابتدائي: من آخر حدث سابق للفترة إن وجد، وإلا من
+    # التكلفة والتقدير الأصلي على العمر الكلي الأصلي.
+    prior_timeline = []
+    for e in events:
+        if e["date"] < interval_start:
+            prior_timeline.append((e["date"], 0, e))
+    for c in changes:
+        if c.effective_date < interval_start:
+            prior_timeline.append((c.effective_date, 1, c))
+    prior_timeline.sort(key=lambda item: (item[0], item[1]))
+    if prior_timeline:
+        _date, kind, obj = prior_timeline[-1]
+        if kind == 1:
+            monthly, per_unit = rates_at(obj.book_value_at_effective, obj.effective_date, obj.new_salvage_value)
+        else:
+            monthly, per_unit = rates_at(
+                obj["snapshot"], obj["date"], _salvage_at(asset, component, obj["date"], changes)
+            )
     else:
-        monthly = (Decimal(str(cost_at_start)) - Decimal(str(salvage))) / Decimal(life)
-        per_unit = (
-            _per_unit_rate(cost_at_start, salvage, _unit_total_units(asset, component))
-            if method == Asset.Method.UNITS_OF_PRODUCTION
-            else ZERO
-        )
-    inside = [e for e in events if interval_start <= e["date"] <= interval_end]
+        original_salvage = _salvage_at(asset, component, interval_start, changes)
+        original_life = declining_denominator
+        monthly = (Decimal(str(cost_at_start)) - original_salvage) / original_life
+        if method == Asset.Method.UNITS_OF_PRODUCTION:
+            remaining_units = _remaining_units_at(asset, component, interval_start, changes)
+            produced_before = (
+                AssetProduction.objects.filter(
+                    asset=asset, component=component, production_date__lt=interval_start
+                ).aggregate(total=Sum("units"))["total"]
+                or ZERO
+            )
+            total_units = remaining_units + Decimal(str(produced_before))
+            per_unit = (Decimal(str(cost_at_start)) - original_salvage) / total_units if total_units > 0 else ZERO
+        else:
+            per_unit = ZERO
+
+    # أحداث داخل الفترة: تعديل القيمة يسري بعد يومه (المقطع يشمل
+    # يوم الحدث بالمعدل القديم كما كان)، وتغيير التقدير يسري من
+    # يومه (المقطع قبله ينتهي اليوم السابق).
+    inside = []
+    for e in events:
+        if interval_start <= e["date"] <= interval_end:
+            inside.append((e["date"], 0, e))
+    for c in changes:
+        if interval_start <= c.effective_date <= interval_end:
+            inside.append((c.effective_date, 1, c))
+    inside.sort(key=lambda item: (item[0], item[1]))
+
     total = ZERO
     cursor = interval_start
     event_idx = 0
     while cursor <= interval_end:
+        # طبّق تغيير تقدير ساريًا عند المؤشر قبل حساب المقطع.
+        while event_idx < len(inside) and inside[event_idx][1] == 1 and inside[event_idx][0] <= cursor:
+            change = inside[event_idx][2]
+            salvage = Decimal(str(change.new_salvage_value))
+            declining_denominator = _elapsed_months_between(start, change.effective_date) + Decimal(
+                str(change.new_remaining_life_months)
+            )
+            # القيمة الدفترية الجارية عند السريان (لا اللقطة وحدها إن
+            # سبقها تعديل قيمة في الفترة نفسها) أساس المعدل الجديد.
+            monthly, per_unit = rates_at(book_value, change.effective_date, salvage)
+            event_idx += 1
         month_end = date(cursor.year, cursor.month, calendar.monthrange(cursor.year, cursor.month)[1])
         seg_end = min(month_end, interval_end)
         if event_idx < len(inside):
-            seg_end = min(seg_end, inside[event_idx]["date"])
+            next_date, next_kind, _obj = inside[event_idx]
+            boundary = next_date if next_kind == 0 else next_date - timedelta(days=1)
+            seg_end = min(seg_end, boundary)
         if seg_end >= cursor:
             days_in_month = calendar.monthrange(cursor.year, cursor.month)[1]
             days = (seg_end - cursor).days + 1
@@ -699,20 +875,24 @@ def _depreciation_charge(asset: Asset, component, interval_start, interval_end) 
                 )
                 charge = per_unit * Decimal(str(units))
             elif method == Asset.Method.DECLINING_BALANCE:
-                charge = book_value * rate / Decimal(life) * Decimal(days) / Decimal(days_in_month)
+                rate = _declining_rate_at(asset, component, cursor)
+                charge = book_value * rate / declining_denominator * Decimal(days) / Decimal(days_in_month)
             else:
                 charge = monthly * Decimal(days) / Decimal(days_in_month)
-            charge = _q(min(charge, max(ZERO, book_value - Decimal(str(salvage)))))
+            charge = _q(min(charge, max(ZERO, book_value - salvage)))
             total += charge
             book_value -= charge
             cursor = seg_end + timedelta(days=1)
-        while event_idx < len(inside) and inside[event_idx]["date"] < cursor:
-            event = inside[event_idx]
+        # تعديلات قيمة وقع يومها داخل المقطع المنتهي: طبّق أثرها
+        # وأعد اشتقاق المعدل على القيمة الجديدة والمتبقي الساري.
+        while event_idx < len(inside) and inside[event_idx][1] == 0 and inside[event_idx][0] < cursor:
+            event = inside[event_idx][2]
             book_value = event["target"] if event["target"] is not None else book_value + event["delta"]
-            monthly, per_unit = _rates_from_book_value(
-                asset, component, book_value, salvage, life, start, event["date"]
-            )
+            salvage = _salvage_at(asset, component, event["date"], changes)
+            monthly, per_unit = rates_at(book_value, event["date"], salvage)
             event_idx += 1
+        if seg_end < cursor - timedelta(days=1):
+            break
     return total
 
 
@@ -964,6 +1144,222 @@ def due_depreciation(company, up_to):
             if amount > 0:
                 rows.append({**row, "amount": amount})
     return rows
+
+
+@transaction.atomic
+def change_asset_estimate(
+    asset,
+    *,
+    effective_date,
+    reason,
+    component=None,
+    new_salvage_value=None,
+    new_remaining_life_months=None,
+    new_declining_rate=None,
+    new_remaining_units=None,
+    user=None,
+):
+    """تسجيل تغيير تقدير إهلاك مؤرخ — الطريق الوحيد بعد الاقتناء.
+
+    التخريدية/العمر المتبقي/معدل المتناقص/الوحدات المتبقية لا
+    تُعدَّل مباشرة على الأصل أو المكوّن بعد الاقتناء (المسلسلات
+    ترفضها)؛ هنا يُسجَّل حدث بتاريخ سريان وسبب إلزامي ولقطة
+    قديم/جديد وقيمة دفترية وقسط قبل/بعد، ويُحدَّث السجل الحالي
+    بالتقييم الجديد. الأثر مستقبلي فقط: تاريخ السريان يجب أن
+    يلي آخر قسط مرحّل للوحدة، فلا يُعاد حساب فترة مرحّلة،
+    والإهلاك من السريان = (القيمة الدفترية عند السريان −
+    التخريدية الجديدة) على العمر/الوحدات المتبقية الجديدة.
+    لا قيد محاسبي للحدث بذاته.
+    """
+    import math
+
+    asset = Asset.objects.select_for_update().get(pk=asset.pk)
+    if not asset.is_acquired:
+        raise ValueError("الأصل لم يُقتنَ بعد — عدّل التقديرات مباشرة قبل الاقتناء.")
+    if asset.status != Asset.Status.ACTIVE:
+        raise ValueError("الأصل مستبعد — لا تغيير تقدير بعد الاستبعاد.")
+    if component is not None:
+        component = AssetComponent.objects.select_for_update().get(pk=component.pk)
+        if component.asset_id != asset.pk:
+            raise ValueError("المكوّن لا يتبع هذا الأصل.")
+        if component.status != AssetComponent.Status.ACTIVE:
+            raise ValueError("المكوّن غير نشط.")
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("سبب تغيير التقدير إلزامي للتدقيق.")
+    effective_date = _as_date(effective_date, "تاريخ سريان تغيير التقدير")
+    cost, old_salvage, life, start = _unit_params(asset, component)
+    cost, old_salvage = Decimal(str(cost)), Decimal(str(old_salvage))
+    if effective_date < asset.acquisition_date or effective_date < start:
+        raise ValueError("تاريخ السريان يسبق اقتناء الأصل/بداية إهلاك الوحدة.")
+    last_posted = (
+        _effective_depreciations().filter(asset=asset, component=component).order_by("-period_date", "-id").first()
+    )
+    if last_posted and effective_date <= last_posted.period_date:
+        raise ValueError(
+            "تاريخ السريان يجب أن يلي آخر قسط إهلاك مرحّل "
+            f"({last_posted.period_date}) — تغيير التقدير مستقبلي فقط ولا يعيد حساب فترة مرحّلة."
+        )
+    changes = _estimate_changes(asset, component)
+    if changes and effective_date <= changes[-1].effective_date:
+        raise ValueError("تاريخ السريان يجب أن يلي آخر تغيير تقدير مسجل لهذه الوحدة.")
+    if new_declining_rate is not None and component is not None:
+        raise ValueError("معدل الإهلاك المتناقص على مستوى الأصل — سجّله على الجزء الأساسي.")
+    if new_declining_rate is not None and asset.depreciation_method != Asset.Method.DECLINING_BALANCE:
+        raise ValueError("معدل المتناقص يخص أصول القسط المتناقص فقط.")
+    if new_remaining_units is not None and asset.depreciation_method != Asset.Method.UNITS_OF_PRODUCTION:
+        raise ValueError("الوحدات المتبقية تخص أصول وحدات الإنتاج فقط.")
+
+    def parse(value, label):
+        try:
+            return Decimal(str(value))
+        except (InvalidOperation, ValueError, TypeError):
+            raise ValueError(f"أدخل {label} صحيحًا.") from None
+
+    # القيمة الدفترية عند السريان: التاريخية قبله ناقص الإهلاك
+    # المستحق غير المرحّل حتى اليوم السابق للسريان.
+    hist_cost, _hist_salvage, hist_accumulated, hist_book = _historical_unit_value(
+        asset, component, effective_date - timedelta(days=1)
+    )
+    due_before = _unit_due(asset, component, effective_date - timedelta(days=1))
+    book_at = _q(Decimal(str(hist_book)) - due_before)
+    accumulated_at = _q(Decimal(str(hist_cost)) - book_at)
+
+    if changes:
+        old_remaining = _remaining_months_at(asset, component, start, life, effective_date, changes)
+    else:
+        old_remaining = Decimal(life) - _elapsed_months_between(start, effective_date)
+    old_remaining = old_remaining.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    new_salvage = old_salvage if new_salvage_value is None else _q(parse(new_salvage_value, "القيمة التخريدية"))
+    new_remaining = (
+        old_remaining
+        if new_remaining_life_months is None
+        else parse(new_remaining_life_months, "العمر المتبقي").quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    )
+    if new_salvage < 0 or new_salvage > cost:
+        raise ValueError("القيمة التخريدية يجب أن تكون بين صفر وتكلفة الوحدة.")
+    if new_salvage > book_at:
+        raise ValueError("القيمة التخريدية لا يمكن أن تتجاوز القيمة الدفترية عند تاريخ السريان.")
+    if new_remaining <= 0:
+        raise ValueError("العمر المتبقي الجديد يجب أن يكون أكبر من صفر.")
+    old_rate = (
+        _declining_rate_at(asset, component, effective_date) * Decimal("100")
+        if asset.depreciation_method == Asset.Method.DECLINING_BALANCE
+        else None
+    )
+    new_rate = old_rate
+    if new_declining_rate is not None:
+        new_rate = parse(new_declining_rate, "معدل الإهلاك المتناقص")
+        if new_rate <= 0:
+            raise ValueError("معدل الإهلاك المتناقص يجب أن يكون أكبر من صفر.")
+    old_units = new_units = None
+    if asset.depreciation_method == Asset.Method.UNITS_OF_PRODUCTION:
+        old_units = max(ZERO, _remaining_units_at(asset, component, effective_date, changes))
+        new_units = old_units if new_remaining_units is None else parse(new_remaining_units, "الوحدات المتبقية")
+        if new_units <= 0:
+            raise ValueError("الوحدات المتبقية الجديدة يجب أن تكون أكبر من صفر.")
+    if (
+        new_salvage == old_salvage
+        and new_remaining == old_remaining
+        and new_rate == old_rate
+        and new_units == old_units
+    ):
+        raise ValueError("لا تغيير فعلي في التقدير — عدّل قيمة واحدة على الأقل.")
+
+    def monthly_for(salvage_value, remaining, rate, units):
+        base = max(ZERO, book_at - salvage_value)
+        if asset.depreciation_method == Asset.Method.UNITS_OF_PRODUCTION:
+            return _q(base / units) if units and units > 0 else ZERO
+        if asset.depreciation_method == Asset.Method.DECLINING_BALANCE:
+            denominator = _elapsed_months_between(start, effective_date) + remaining
+            if denominator <= 0:
+                denominator = Decimal(life)
+            return _q(book_at * (rate / Decimal("100")) / denominator)
+        return _q(base / remaining) if remaining > 0 else ZERO
+
+    previous_monthly = monthly_for(old_salvage, old_remaining, old_rate, old_units)
+    new_monthly = monthly_for(new_salvage, new_remaining, new_rate, new_units)
+
+    record = AssetEstimateChange.objects.create(
+        asset=asset,
+        component=component,
+        effective_date=effective_date,
+        reason=reason,
+        old_salvage_value=old_salvage,
+        new_salvage_value=new_salvage,
+        old_remaining_life_months=max(ZERO, old_remaining),
+        new_remaining_life_months=new_remaining,
+        old_declining_rate=old_rate,
+        new_declining_rate=new_rate,
+        old_remaining_units=old_units,
+        new_remaining_units=new_units,
+        book_value_at_effective=book_at,
+        accumulated_at_effective=accumulated_at,
+        previous_monthly_amount=previous_monthly,
+        new_monthly_amount=new_monthly,
+        created_by=user,
+    )
+
+    # تحديث السجل الحالي بالتقييم الجديد: تُثبَّت تخريدية كل وحدة
+    # كما هي موزعة الآن (فلا يعيد توزيعُ القصّ أثرَ التغيير)،
+    # وتخريدية الأصل = مجموع وحداته.
+    units = asset.units()
+    total_salvage = ZERO
+    for comp, _c, unit_salvage, _l, _s in units:
+        unit_salvage = Decimal(str(unit_salvage))
+        if (comp.pk if comp else None) == (component.pk if component else None):
+            unit_salvage = new_salvage
+        total_salvage += unit_salvage
+        if comp is not None and comp.salvage_value != unit_salvage:
+            comp.salvage_value = unit_salvage
+            comp.save(update_fields=["salvage_value"])
+    asset.salvage_value = total_salvage
+    update_fields = ["salvage_value"]
+    if new_remaining != old_remaining:
+        revised_total_life = max(1, math.ceil(_elapsed_months_between(start, effective_date) + new_remaining))
+        if component is not None:
+            component.useful_life_months = revised_total_life
+            component.save(update_fields=["useful_life_months"])
+        else:
+            asset.useful_life_months = revised_total_life
+            update_fields.append("useful_life_months")
+    if new_rate is not None and new_rate != old_rate:
+        asset.declining_rate = new_rate
+        update_fields.append("declining_rate")
+    if new_units is not None and new_units != old_units:
+        produced_before = (
+            AssetProduction.objects.filter(
+                asset=asset, component=component, production_date__lt=effective_date
+            ).aggregate(total=Sum("units"))["total"]
+            or ZERO
+        )
+        revised_total_units = Decimal(str(produced_before)) + new_units
+        if component is not None:
+            component.total_units = revised_total_units
+            component.save(update_fields=["total_units"])
+        else:
+            asset.total_units = revised_total_units
+            update_fields.append("total_units")
+    asset.save(update_fields=update_fields)
+    log_action(
+        user=user,
+        company=asset.company,
+        action="update",
+        resource_type="asset_estimate_change",
+        object_id=record.pk,
+        label=f"{asset.code} — تغيير تقدير إهلاك من {effective_date}",
+        details={
+            "reason": reason,
+            "old_salvage_value": str(old_salvage),
+            "new_salvage_value": str(new_salvage),
+            "old_remaining_life_months": str(old_remaining),
+            "new_remaining_life_months": str(new_remaining),
+            "book_value_at_effective": str(book_at),
+            "previous_monthly_amount": str(previous_monthly),
+            "new_monthly_amount": str(new_monthly),
+        },
+    )
+    return record
 
 
 # ---------------------------------------------------------------- استبعاد
@@ -1775,7 +2171,12 @@ def depreciation_schedule(asset: Asset, as_of=None):
             # بعد اضمحلال/إعادة تقييم المعدل على القيمة الدفترية
             # الجديدة والعمر المتبقي، لا على التكلفة والعمر الكلي.
             events = [e for e in _adjustment_events(asset, component) if e["date"] <= as_of]
-            if events:
+            estimate_changes = [c for c in _estimate_changes(asset, component) if c.effective_date <= as_of]
+            if estimate_changes and (not events or estimate_changes[-1].effective_date > events[-1]["date"]):
+                # آخر حدث تغيير تقدير: القسط المعروض هو قسطه الجديد
+                # المحسوب من القيمة الدفترية عند السريان.
+                monthly = Decimal(str(estimate_changes[-1].new_monthly_amount))
+            elif events:
                 revised_monthly, revised_per_unit = _rates_from_book_value(
                     asset, component, events[-1]["snapshot"], salvage, life, start, events[-1]["date"]
                 )

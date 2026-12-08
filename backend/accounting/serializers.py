@@ -19,6 +19,15 @@ class ChartOfAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
                 return Company.objects.filter(pk=cid).first()
         return getattr(user, "company", None)
 
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        if self.instance is not None and self.instance.journal_lines.exists():
+            code = attrs.get("code", self.instance.code)
+            kind = attrs.get("kind", self.instance.kind)
+            if code != self.instance.code or kind != self.instance.kind:
+                raise serializers.ValidationError("لا يمكن تغيير كود أو نوع حساب عليه قيود مرحّلة.")
+        return attrs
+
     def validate_parent(self, value):
         company = self._company()
         if value is not None and company is not None and value.company_id != company.pk:

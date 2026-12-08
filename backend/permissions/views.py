@@ -2,6 +2,7 @@ from rest_framework import viewsets
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from audit.services import audit_changes, audit_snapshot, log_action
 from core.permissions import BranchScopedMixin, CompanyScopedMixin
 
 from .models import Permission, Role, UserRole
@@ -14,6 +15,42 @@ from .serializers import (
 from .services import get_user_permissions
 
 READ = ("permissions", "view")
+
+_ROLE_AUDIT_FIELDS = ("company_id", "code", "name_ar", "description", "is_default")
+_USER_ROLE_AUDIT_FIELDS = ("user_id", "role_id", "company_id", "branch_id")
+
+
+def _role_snapshot(role):
+    snapshot = audit_snapshot(role, _ROLE_AUDIT_FIELDS)
+    snapshot["permissions"] = sorted(
+        rp.permission.code for rp in role.role_permissions.select_related("permission__module")
+    )
+    return snapshot
+
+
+def _user_role_snapshot(assignment):
+    snapshot = audit_snapshot(assignment, _USER_ROLE_AUDIT_FIELDS)
+    snapshot["username"] = assignment.user.username
+    snapshot["role_code"] = assignment.role.code
+    return snapshot
+
+
+def _log_permission_change(request, *, action, resource_type, instance, label, details):
+    return log_action(
+        user=request.user,
+        company=instance.company,
+        action=action,
+        resource_type=resource_type,
+        object_id=instance.pk,
+        label=label,
+        details={
+            **details,
+            "actor_id": request.user.pk,
+            "actor_username": request.user.username,
+        },
+    )
+
+
 EDIT = {
     "list": READ,
     "retrieve": READ,
@@ -34,6 +71,40 @@ class RoleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             return RoleWriteSerializer
         return RoleSerializer
 
+    def perform_create(self, serializer):
+        role = serializer.save(company=self.get_company())
+        _log_permission_change(
+            self.request,
+            action="create",
+            resource_type="role",
+            instance=role,
+            label=role.name_ar,
+            details={"snapshot": _role_snapshot(role)},
+        )
+
+    def perform_update(self, serializer):
+        old = _role_snapshot(serializer.instance)
+        role = serializer.save()
+        _log_permission_change(
+            self.request,
+            action="update",
+            resource_type="role",
+            instance=role,
+            label=role.name_ar,
+            details={"changes": audit_changes(old, _role_snapshot(role))},
+        )
+
+    def perform_destroy(self, instance):
+        _log_permission_change(
+            self.request,
+            action="delete",
+            resource_type="role",
+            instance=instance,
+            label=instance.name_ar,
+            details={"snapshot": _role_snapshot(instance)},
+        )
+        instance.delete()
+
 
 class PermissionViewSet(viewsets.ReadOnlyModelViewSet):
     pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
@@ -51,6 +122,40 @@ class UserRoleViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
 
     def get_queryset(self):
         return self.apply_branch_filter(super().get_queryset())
+
+    def perform_create(self, serializer):
+        assignment = serializer.save(company=self.get_company())
+        _log_permission_change(
+            self.request,
+            action="create",
+            resource_type="user_role",
+            instance=assignment,
+            label=f"{assignment.user.username} — {assignment.role.name_ar}",
+            details={"snapshot": _user_role_snapshot(assignment)},
+        )
+
+    def perform_update(self, serializer):
+        old = _user_role_snapshot(serializer.instance)
+        assignment = serializer.save()
+        _log_permission_change(
+            self.request,
+            action="update",
+            resource_type="user_role",
+            instance=assignment,
+            label=f"{assignment.user.username} — {assignment.role.name_ar}",
+            details={"changes": audit_changes(old, _user_role_snapshot(assignment))},
+        )
+
+    def perform_destroy(self, instance):
+        _log_permission_change(
+            self.request,
+            action="delete",
+            resource_type="user_role",
+            instance=instance,
+            label=f"{instance.user.username} — {instance.role.name_ar}",
+            details={"snapshot": _user_role_snapshot(instance)},
+        )
+        instance.delete()
 
 
 class MyPermissionsView(APIView):

@@ -60,10 +60,13 @@ class Command(BaseCommand):
         if not due:
             self.stdout.write("لا توجد جداول مستحقة.")
             return
-        ok = failed = 0
+        ok = failed = skipped = 0
         for schedule in due:
             run = run_scheduled_backup(schedule)
-            if run.status == BackupRun.STATUS_OK:
+            if run.status == BackupRun.STATUS_SKIPPED:
+                skipped += 1
+                self.stdout.write(f"SKIPPED: {schedule.company} — تشغيل آخر للجدول نفسه جارٍ الآن.")
+            elif run.status == BackupRun.STATUS_OK:
                 ok += 1
                 self.stdout.write(
                     self.style.SUCCESS(f"OK: {schedule.company} — {run.filename} ({run.size_bytes} بايت)")
@@ -75,6 +78,6 @@ class Command(BaseCommand):
                         f"FAILED: {schedule.company} — {run.error} (محاولات {run.attempts}، إعادة بعد ساعة)"
                     )
                 )
-        self.stdout.write(f"انتهى: {ok} ناجحة، {failed} فاشلة من {len(due)} جدولًا.")
+        self.stdout.write(f"انتهى: {ok} ناجحة، {failed} فاشلة، {skipped} متخطاة من {len(due)} جدولًا.")
         if failed:
             raise CommandError(f"فشلت {failed} نسخة مجدولة — راجع صفحة النسخ الاحتياطي والتنبيهات.")

@@ -552,6 +552,19 @@ def _medical_ar_aging(company, as_of_date, branch=None) -> dict:
     )
     patient_buckets = {key: Decimal("0") for key in ("current", "1_30", "31_60", "61_90", "over_90")}
     insurance_buckets = {key: Decimal("0") for key in ("current", "1_30", "31_60", "61_90", "over_90")}
+    payment_totals = (
+        VisitPayment.objects.filter(
+            company=company,
+            invoice__in=invoices,
+            status=VisitPayment.Status.POSTED,
+            payment_date__lte=as_of_date,
+        )
+        .values("invoice_id", "kind")
+        .annotate(total=Sum("amount"))
+    )
+    paid_by_invoice = {}
+    for row in payment_totals:
+        paid_by_invoice.setdefault(row["invoice_id"], {})[row["kind"]] = Decimal(row["total"] or 0)
     patients, insurers = {}, {}
 
     def age_bucket(invoice_date):
@@ -583,11 +596,7 @@ def _medical_ar_aging(company, as_of_date, branch=None) -> dict:
             patient_due -= rejected
             insurance_due += rejected
 
-        paid = invoice.payments.filter(
-            status=VisitPayment.Status.POSTED,
-            payment_date__lte=as_of_date,
-        ).values("kind").annotate(total=Sum("amount"))
-        paid_by_kind = {row["kind"]: Decimal(row["total"] or 0) for row in paid}
+        paid_by_kind = paid_by_invoice.get(invoice.pk, {})
         patient_balance = max(Decimal("0"), patient_due - paid_by_kind.get(VisitPayment.Kind.PATIENT, Decimal("0")))
         insurance_balance = max(
             Decimal("0"), insurance_due - paid_by_kind.get(VisitPayment.Kind.INSURANCE, Decimal("0"))
@@ -608,7 +617,9 @@ def _medical_ar_aging(company, as_of_date, branch=None) -> dict:
             entry["total"] += patient_balance
             patient_buckets[bucket] += patient_balance
         if insurance_balance > 0:
-            insurer_name = (claim.insurance_company if claim and claim.insurance_company else patient.insurance_company) or "غير محدد"
+            insurer_name = (
+                claim.insurance_company if claim and claim.insurance_company else patient.insurance_company
+            ) or "غير محدد"
             entry = insurers.setdefault(
                 insurer_name,
                 {

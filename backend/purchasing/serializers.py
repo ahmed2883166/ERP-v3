@@ -370,6 +370,7 @@ class PurchaseInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
 
     @transaction.atomic
     def update(self, instance, validated_data):
+        instance = PurchaseInvoice.objects.select_for_update().get(pk=instance.pk)
         if instance.status != PurchaseInvoice.Status.DRAFT:
             raise serializers.ValidationError("لا يمكن تعديل فاتورة شراء بعد ترحيلها.")
         _check_purchase_policy(
@@ -486,6 +487,7 @@ class PurchaseReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
     @transaction.atomic
     def update(self, instance, validated_data):
+        instance = PurchaseReturn.objects.select_for_update().get(pk=instance.pk)
         if instance.status != PurchaseReturn.Status.DRAFT:
             raise serializers.ValidationError("لا يمكن تعديل مرتجع بعد ترحيله.")
         lines_data = validated_data.pop("lines", None)

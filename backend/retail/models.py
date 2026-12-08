@@ -487,6 +487,20 @@ class SalesInvoiceLine(models.Model):
     class Meta:
         verbose_name = "بند فاتورة"
         verbose_name_plural = "بنود الفواتير"
+        constraints = [
+            # نفس المنتج بتشغيلات مختلفة بنود مشروعة، فالفريد
+            # على (فاتورة، منتج) لغير المتتبع، وعلى الثلاثي للمتتبع.
+            models.UniqueConstraint(
+                fields=["invoice", "product"],
+                condition=models.Q(batch__isnull=True),
+                name="uniq_invoice_product",
+            ),
+            models.UniqueConstraint(
+                fields=["invoice", "product", "batch"],
+                condition=models.Q(batch__isnull=False),
+                name="uniq_invoice_product_batch",
+            ),
+        ]
 
     def save(self, *args, **kwargs):
         gross = self.quantity * self.unit_price

@@ -1,7 +1,9 @@
 from decimal import Decimal
 
-from accounting.services import get_account
+from accounting.services import get_account, seed_default_chart
+from core.services import create_company_with_setup
 from retail.models import SalesInvoice
+from retail.services import reverse_sales_invoice
 
 from .models import TransportInvoiceAdjustmentItem
 from .tests import LogisticsBase
@@ -98,3 +100,125 @@ class TransportFlexAdjustmentTests(LogisticsBase):
         self.assertEqual(len(resp.data["results"]), 1)
         resp = self.client.get(f"/api/logistics/invoice-adjustment-items/?customer={self.shipper2.pk}")
         self.assertEqual(len(resp.data["results"]), 0)
+
+    def _invoice_for(self, shipper, price, owner_price="9000"):
+        self.route_price(shipper=shipper, price=price)
+        wb = self.waybill(shipper=shipper.pk, owner_price=owner_price, tax_rate="14")
+        self.deliver(wb["id"])
+        resp = self.client.post("/api/logistics/waybills/create-invoice/", {"waybill_ids": [wb["id"]]}, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        return SalesInvoice.objects.get(pk=resp.data["id"]), wb["id"]
+
+    def test_editing_item_after_invoice_keeps_old_invoice_snapshot(self):
+        item = self._item(name="رسوم أصلية", apply_by_default=True)
+        invoice, _ = self._invoice_for(self.shipper, "10000")
+        self.assertEqual(invoice.total, Decimal("11970.00"))
+
+        resp = self.client.patch(
+            f"/api/logistics/invoice-adjustment-items/{item.pk}/",
+            {
+                "name": "رسوم معدلة",
+                "kind": "DEDUCTION",
+                "value": "999",
+                "account": get_account(self.company, "6100").pk,
+                "tax_rate": "0",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+
+        invoice.refresh_from_db()
+        applied = invoice.transport_adjustments.get()
+        self.assertEqual(invoice.subtotal, Decimal("10500.00"))
+        self.assertEqual(invoice.tax_total, Decimal("1470.00"))
+        self.assertEqual(invoice.total, Decimal("11970.00"))
+        self.assertEqual(applied.name, "رسوم أصلية")
+        self.assertEqual(applied.kind, "ADDITION")
+        self.assertEqual(applied.amount, Decimal("500.00"))
+        self.assertEqual(applied.account.code, "4200")
+        self.assertEqual(applied.tax_rate, Decimal("14.0000"))
+
+        self.post_invoice(invoice.pk)
+        self.assertEqual(self.gl("4200"), Decimal("-500.00"))
+        self.assertEqual(self.gl("1100"), Decimal("11970.00"))
+
+    def test_reverse_and_reissue_does_not_duplicate_adjustment(self):
+        self._item(apply_by_default=True, tax_rate=Decimal("0"))
+        invoice, waybill_id = self._invoice_for(self.shipper, "10000")
+        self.post_invoice(invoice.pk)
+        reverse_sales_invoice(SalesInvoice.objects.get(pk=invoice.pk), created_by=self.admin)
+        resp = self.client.post(f"/api/logistics/waybills/{waybill_id}/release-invoice/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+
+        resp = self.client.post("/api/logistics/waybills/create-invoice/", {"waybill_ids": [waybill_id]}, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        reissued = SalesInvoice.objects.get(pk=resp.data["id"])
+        self.assertEqual(reissued.transport_adjustments.count(), 1)
+        self.assertEqual(reissued.transport_adjustments.get().amount, Decimal("500.00"))
+        self.assertEqual(reissued.total, Decimal("11900.00"))
+
+        self.post_invoice(reissued.pk)
+        self.assertEqual(self.gl("4200"), Decimal("-500.00"))
+        self.assertEqual(self.gl("1100"), Decimal("11900.00"))
+
+    def test_two_clients_same_route_keep_own_price_and_agreement(self):
+        self._item(name="إضافة الأول", apply_by_default=True, tax_rate=Decimal("0"))
+        self._item(
+            customer=self.shipper2,
+            name="خصم الثاني",
+            kind="DEDUCTION",
+            value=Decimal("1000"),
+            account=get_account(self.company, "6100"),
+            tax_rate=Decimal("0"),
+            apply_by_default=True,
+        )
+
+        first, _ = self._invoice_for(self.shipper, "10000")
+        second, _ = self._invoice_for(self.shipper2, "12000", owner_price="10000")
+
+        self.assertEqual(first.total, Decimal("11900.00"))
+        self.assertEqual([a.name for a in first.transport_adjustments.all()], ["إضافة الأول"])
+        self.assertEqual(second.subtotal, Decimal("11000.00"))
+        self.assertEqual(second.total, Decimal("12680.00"))
+        self.assertEqual([a.name for a in second.transport_adjustments.all()], ["خصم الثاني"])
+
+    def test_account_of_another_company_refused(self):
+        other_company = create_company_with_setup(name="شركة أخرى")
+        seed_default_chart(other_company)
+        foreign_account = get_account(other_company, "4200")
+
+        resp = self.client.post(
+            "/api/logistics/invoice-adjustment-items/",
+            {
+                "customer": self.shipper.pk,
+                "name": "بند بحساب أجنبي",
+                "kind": "ADDITION",
+                "calc_type": "FIXED",
+                "value": "500",
+                "account": foreign_account.pk,
+                "tax_rate": "0",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertFalse(TransportInvoiceAdjustmentItem.objects.filter(name="بند بحساب أجنبي").exists())
+
+        item = self._item()
+        resp = self.client.patch(
+            f"/api/logistics/invoice-adjustment-items/{item.pk}/",
+            {"account": foreign_account.pk},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        item.refresh_from_db()
+        self.assertEqual(item.account.company_id, self.company.pk)
+
+        # حتى لو وصل بند بحساب أجنبي لقاعدة البيانات من خارج الواجهة،
+        # إنشاء الفاتورة يرفضه ولا يترك فاتورة نصف منشأة.
+        self._item(name="بند مزروع", account=foreign_account, apply_by_default=True, tax_rate=Decimal("0"))
+        self.route_price(price="10000")
+        wb = self.waybill(tax_rate="14")
+        self.deliver(wb["id"])
+        resp = self.client.post("/api/logistics/waybills/create-invoice/", {"waybill_ids": [wb["id"]]}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(SalesInvoice.objects.count(), 0)

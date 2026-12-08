@@ -466,7 +466,11 @@ def create_invoice_from_waybills(
             raise ValueError("بند الإضافة/الخصم مكرر في الفاتورة.")
         seen.add(item_id)
         item = TransportInvoiceAdjustmentItem.objects.filter(
-            pk=item_id, company=company, customer=first.shipper, is_active=True
+            pk=item_id,
+            company=company,
+            customer=first.shipper,
+            account__company=company,
+            is_active=True,
         ).first()
         if item is None:
             raise ValueError("بند إضافة/خصم غير موجود لهذه الشركة المشحون لها.")

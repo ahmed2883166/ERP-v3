@@ -1,4 +1,4 @@
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from rest_framework import serializers
 
@@ -286,6 +286,9 @@ class BillingLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
 
     def validate(self, attrs):
         boq_item = attrs.get("boq_item", getattr(self.instance, "boq_item", None))
+        billing = attrs.get("billing", getattr(self.instance, "billing", None))
+        if boq_item is not None and billing is not None and boq_item.project_id != billing.project_id:
+            raise serializers.ValidationError({"boq_item": "بند المقايسة يخص مشروعًا آخر."})
         unit_price = attrs.get("unit_price", getattr(self.instance, "unit_price", None))
         if boq_item is not None and unit_price is not None and Decimal(str(unit_price)) != boq_item.unit_price:
             raise serializers.ValidationError(
@@ -365,6 +368,25 @@ class ProgressBillingSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
 
         return str(retention_remaining(obj))
 
+    def validate_adjustments(self, value):
+        for entry in value or []:
+            if not isinstance(entry, dict) or entry.get("item") is None:
+                raise serializers.ValidationError("كل بند يجب أن يحدد البند (item).")
+            amount = entry.get("amount")
+            if amount is None:
+                continue
+            if isinstance(amount, bool):
+                raise serializers.ValidationError("مبلغ البند غير صالح — أدخل رقمًا.")
+            try:
+                parsed = Decimal(str(amount))
+            except (InvalidOperation, ValueError, TypeError) as exc:
+                raise serializers.ValidationError("مبلغ البند غير صالح — أدخل رقمًا.") from exc
+            if not parsed.is_finite():
+                raise serializers.ValidationError("مبلغ البند غير صالح — أدخل رقمًا.")
+            if parsed < 0:
+                raise serializers.ValidationError("مبلغ البند لا يكون سالبًا.")
+        return value
+
     def validate(self, attrs):
         # المستخلص غير المسودة (معتمَد/مدفوع/مقدَّم) له قيد مرحّل:
         # لا نقل لمشروع/عقد آخر ولا تغيير تاريخ أو نسبة محجوز —
@@ -387,6 +409,15 @@ class ProgressBillingSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
                         raise serializers.ValidationError(
                             {field: f"لا يمكن تغيير {label} لمستخلص غير مسودة — اعكسه أولًا."}
                         )
+        project = attrs.get("project", getattr(self.instance, "project", None))
+        contract = attrs.get("contract", getattr(self.instance, "contract", None))
+        if project is not None and contract is not None and contract.project_id != project.pk:
+            raise serializers.ValidationError({"contract": "العقد يخص مشروعًا آخر."})
+        if project is not None:
+            for line in attrs.get("lines") or []:
+                boq_item = line.get("boq_item") if isinstance(line, dict) else None
+                if boq_item is not None and boq_item.project_id != project.pk:
+                    raise serializers.ValidationError({"lines": "بند مقايسة يخص مشروعًا آخر."})
         return attrs
 
     def create(self, validated_data):
@@ -615,9 +646,14 @@ class ContractingInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin
         account = attrs.get("account", getattr(self.instance, "account", None))
         if customer is not None and account is not None and customer.company_id != account.company_id:
             raise serializers.ValidationError({"account": "الحساب تابع لشركة أخرى."})
+        if account is not None and not account.is_active:
+            raise serializers.ValidationError({"account": "الحساب غير نشط — اختر حسابًا نشطًا."})
         value = attrs.get("value", getattr(self.instance, "value", 0))
         if value is not None and value < 0:
             raise serializers.ValidationError({"value": "القيمة لا يمكن أن تكون سالبة."})
+        tax_rate = attrs.get("tax_rate", getattr(self.instance, "tax_rate", 0))
+        if tax_rate is not None and tax_rate < 0:
+            raise serializers.ValidationError({"tax_rate": "نسبة الضريبة لا يمكن أن تكون سالبة."})
         return attrs
 
 
@@ -646,4 +682,7 @@ class ContractingInvoiceAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, se
     def validate(self, attrs):
         if self.instance is not None and self.instance.billing.status != ProgressBilling.Status.DRAFT:
             raise serializers.ValidationError("لا يمكن تعديل بند مستخلص غير مسودة.")
+        amount = attrs.get("amount", getattr(self.instance, "amount", None))
+        if amount is not None and amount < 0:
+            raise serializers.ValidationError({"amount": "مبلغ البند لا يكون سالبًا."})
         return attrs

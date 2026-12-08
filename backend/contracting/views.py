@@ -106,6 +106,17 @@ class ProjectViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSe
     def get_queryset(self):
         return self.apply_branch_filter(super().get_queryset())
 
+    def perform_update(self, serializer):
+        old_client_id = serializer.instance.client_id
+        project = serializer.save()
+        if project.client_id != old_client_id:
+            # بنود المسودات تخص العميل السابق — تُحذف لقطاتها حتى لا
+            # تُرحَّل على العميل الجديد، وتُعاد إضافة بنوده عند الحاجة.
+            ContractingInvoiceAdjustment.objects.filter(
+                billing__project=project,
+                billing__status=ProgressBilling.Status.DRAFT,
+            ).delete()
+
     @action(detail=True, methods=["get"])
     def cost_report(self, request, pk=None):
         project = self.get_object()
@@ -567,6 +578,11 @@ class ContractingInvoiceAdjustmentItemViewSet(CompanyScopedMixin, viewsets.Model
 
     def perform_create(self, serializer):
         serializer.save(company=self.get_company())
+
+    def perform_destroy(self, instance):
+        if instance.applied_adjustments.exists():
+            raise DRFValidationError("البند مستخدم على مستخلصات — لا يُحذف، أوقفه بدلًا من حذفه.")
+        instance.delete()
 
 
 class ContractingInvoiceAdjustmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):

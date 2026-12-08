@@ -5,7 +5,7 @@
 عبر post_journal نفسه.
 """
 
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import transaction
 from django.db.models import Sum
@@ -401,6 +401,7 @@ def apply_billing_adjustments(billing, adjustments=None):
                 is_active=True,
                 apply_by_default=True,
                 account__company=billing.company,
+                account__is_active=True,
             ).order_by("sort_order", "id")
         )
         chosen = [(item, None) for item in items]
@@ -418,21 +419,34 @@ def apply_billing_adjustments(billing, adjustments=None):
                 customer_id=client_id,
                 is_active=True,
                 account__company=billing.company,
+                account__is_active=True,
             ).first()
             if item is None:
-                raise ValueError("بند لا يخص عميل المشروع أو حسابه تابع لشركة أخرى.")
+                raise ValueError("بند لا يخص عميل المشروع أو حسابه تابع لشركة أخرى أو غير نشط.")
             chosen.append((item, entry.get("amount") if isinstance(entry, dict) else None))
-    billing.adjustments.all().delete()
-    created = []
+    # التحقق من كل المبالغ قبل حذف اللقطات الحالية: مبلغ غير رقمي
+    # (abc) أو سالب يُرفض برسالة واضحة ولا يترك المستخلص بلا بنود.
+    prepared = []
     for item, override in chosen:
         if override is not None:
-            amount = _money(override)
+            if isinstance(override, bool):
+                raise ValueError("مبلغ البند غير صالح — أدخل رقمًا.")
+            try:
+                amount = _money(override)
+            except (InvalidOperation, ValueError, TypeError) as exc:
+                raise ValueError("مبلغ البند غير صالح — أدخل رقمًا.") from exc
+            if not amount.is_finite():
+                raise ValueError("مبلغ البند غير صالح — أدخل رقمًا.")
         elif item.calc_type == ContractingInvoiceAdjustmentItem.CalcType.PERCENT:
             amount = _money(gross * item.value / Decimal("100"))
         else:
             amount = _money(item.value)
         if amount < 0:
             raise ValueError("مبلغ البند لا يكون سالبًا.")
+        prepared.append((item, amount))
+    billing.adjustments.all().delete()
+    created = []
+    for item, amount in prepared:
         created.append(
             ContractingInvoiceAdjustment.objects.create(
                 billing=billing,
@@ -481,6 +495,11 @@ def approve_billing(billing_id, actor=None) -> ProgressBilling:
     lines = list(billing.lines.select_related("boq_item"))
     if not lines:
         raise ValueError("المستخلص بلا سطور — أضف كميات منفَّذة أولًا.")
+    if billing.contract_id is not None and billing.contract.project_id != billing.project_id:
+        raise ValueError("العقد يخص مشروعًا آخر.")
+    for line in lines:
+        if line.boq_item.project_id != billing.project_id:
+            raise ValueError("بند مقايسة يخص مشروعًا آخر.")
     # RISK-014: قفل بنود المقايسة قبل فحص الكمية — اعتمادان متزامنان
     # على البند نفسه يتسلسلان فلا يتجاوز مجموع المعتمد قيمة البند.
     from .models import BOQItem
@@ -532,10 +551,14 @@ def approve_billing(billing_id, actor=None) -> ProgressBilling:
                 f"يتجاوز قيمة العقد ({contract.amount})."
             )
     retention = _money(gross * billing.retention_rate / Decimal("100"))
-    adjustments = list(billing.adjustments.select_related("account"))
+    adjustments = list(billing.adjustments.select_related("account", "item"))
     for adj in adjustments:
         if adj.account.company_id != billing.company_id:
             raise ValueError("حساب بند تابع لشركة أخرى.")
+        if not adj.account.is_active:
+            raise ValueError("حساب بند غير نشط — فعّله أو غيّر حساب البند.")
+        if adj.item.customer_id != billing.project.client_id:
+            raise ValueError("بنود المستخلص تخص عميلًا سابقًا للمشروع — أعد تطبيق بنود العميل الحالي.")
     adj_total = _money(sum((a.signed_amount for a in adjustments), Decimal("0")))
     tax_total = _money(sum((a.signed_tax for a in adjustments), Decimal("0")))
     net = _money(gross + adj_total + tax_total - retention)

@@ -6,6 +6,8 @@ from .views import (
     BillingLineViewSet,
     BOQItemViewSet,
     ContractViewSet,
+    ContractingInvoiceAdjustmentItemViewSet,
+    ContractingInvoiceAdjustmentViewSet,
     DirectExpenseViewSet,
     MaterialIssueViewSet,
     ProgressBillingViewSet,
@@ -30,6 +32,10 @@ router.register(
 router.register("subcontractor-payments", SubcontractorPaymentViewSet, basename="subcontractor-payment")
 router.register("subcontractor-certificates", SubcontractorCertificateViewSet, basename="subcontractor-certificate")
 router.register("billings", ProgressBillingViewSet, basename="billing")
+router.register(
+    "invoice-adjustment-items", ContractingInvoiceAdjustmentItemViewSet, basename="contracting-adjustment-item"
+)
+router.register("invoice-adjustments", ContractingInvoiceAdjustmentViewSet, basename="contracting-adjustment")
 router.register("billing-lines", BillingLineViewSet, basename="billing-line")
 router.register("billing-collections", BillingCollectionViewSet, basename="billing-collection")
 router.register("retention-releases", RetentionReleaseViewSet, basename="retention-release")

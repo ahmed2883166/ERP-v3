@@ -466,6 +466,10 @@ class ProgressBilling(models.Model):
     amount = models.DecimalField("الإجمالي المنفَّذ", max_digits=15, decimal_places=2, default=Decimal("0"))
     retention_amount = models.DecimalField("المحجوز", max_digits=15, decimal_places=2, default=Decimal("0"))
     net_amount = models.DecimalField("الصافي القابل للتحصيل", max_digits=15, decimal_places=2, default=Decimal("0"))
+    adjustments_total = models.DecimalField(
+        "صافي الإضافات والخصومات", max_digits=15, decimal_places=2, default=Decimal("0")
+    )
+    tax_total = models.DecimalField("ضريبة البنود", max_digits=15, decimal_places=2, default=Decimal("0"))
     journal_entry = models.OneToOneField(
         "accounting.JournalEntry",
         on_delete=models.SET_NULL,
@@ -783,3 +787,83 @@ class DirectExpense(models.Model):
 
     def __str__(self):
         return f"{self.description} — {self.amount}"
+
+
+class ContractingInvoiceAdjustmentItem(models.Model):
+    """بند إضافة/خصم مرن خاص بعميل على مستخلصات المقاولات."""
+
+    class Kind(models.TextChoices):
+        ADDITION = "ADDITION", "إضافة"
+        DEDUCTION = "DEDUCTION", "خصم"
+
+    class CalcType(models.TextChoices):
+        FIXED = "FIXED", "مبلغ ثابت"
+        PERCENT = "PERCENT", "نسبة من قيمة المستخلص"
+
+    company = models.ForeignKey("core.Company", on_delete=models.CASCADE, related_name="contracting_adjustment_items")
+    customer = models.ForeignKey(
+        "partners.Customer",
+        on_delete=models.CASCADE,
+        verbose_name="العميل",
+        related_name="contracting_adjustment_items",
+    )
+    name = models.CharField("الاسم", max_length=128)
+    kind = models.CharField("النوع", max_length=12, choices=Kind.choices)
+    calc_type = models.CharField("طريقة الحساب", max_length=12, choices=CalcType.choices, default=CalcType.FIXED)
+    value = models.DecimalField("القيمة", max_digits=14, decimal_places=4, default=Decimal("0"))
+    account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        verbose_name="الحساب المقابل",
+        related_name="contracting_adjustment_items",
+    )
+    tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=7, decimal_places=4, default=Decimal("0"))
+    apply_by_default = models.BooleanField("يُطبق افتراضيًا", default=False)
+    is_active = models.BooleanField("نشط", default=True)
+    sort_order = models.PositiveIntegerField("الترتيب", default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "بند إضافة/خصم مقاولات"
+        verbose_name_plural = "بنود إضافات وخصومات المقاولات"
+        ordering = ["customer__name", "sort_order", "id"]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(value__gte=0), name="contracting_adj_item_value_nonneg"),
+            models.CheckConstraint(condition=models.Q(tax_rate__gte=0), name="contracting_adj_item_tax_nonneg"),
+        ]
+
+
+class ContractingInvoiceAdjustment(models.Model):
+    """لقطة بند مطبق على مستخلص — لا تتغير بتعديل البند بعد الإنشاء."""
+
+    billing = models.ForeignKey(ProgressBilling, on_delete=models.CASCADE, related_name="adjustments")
+    item = models.ForeignKey(
+        ContractingInvoiceAdjustmentItem, on_delete=models.PROTECT, related_name="applied_adjustments"
+    )
+    name = models.CharField("الاسم", max_length=128)
+    kind = models.CharField("النوع", max_length=12, choices=ContractingInvoiceAdjustmentItem.Kind.choices)
+    amount = models.DecimalField("المبلغ", **MONEY)
+    account = models.ForeignKey(
+        "accounting.ChartOfAccount", on_delete=models.PROTECT, related_name="applied_contracting_adjustments"
+    )
+    tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=7, decimal_places=4, default=Decimal("0"))
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "إضافة/خصم مطبق على مستخلص"
+        ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(fields=["billing", "item"], name="uniq_contracting_adj_billing_item"),
+            models.CheckConstraint(condition=models.Q(amount__gte=0), name="contracting_adj_amount_nonneg"),
+        ]
+
+    @property
+    def signed_amount(self):
+        return self.amount if self.kind == ContractingInvoiceAdjustmentItem.Kind.ADDITION else -self.amount
+
+    @property
+    def signed_tax(self):
+        tax = (self.amount * self.tax_rate / Decimal("100")).quantize(Decimal("0.01"))
+        return tax if self.kind == ContractingInvoiceAdjustmentItem.Kind.ADDITION else -tax

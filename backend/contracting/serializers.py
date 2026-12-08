@@ -9,6 +9,8 @@ from .models import (
     BillingLine,
     BOQItem,
     Contract,
+    ContractingInvoiceAdjustment,
+    ContractingInvoiceAdjustmentItem,
     DirectExpense,
     MaterialIssue,
     ProgressBilling,
@@ -296,6 +298,8 @@ class ProgressBillingSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     project_name = serializers.CharField(source="project.name", read_only=True)
     contract_number = serializers.CharField(source="contract.number", read_only=True)
     lines = BillingLineSerializer(many=True, required=False)
+    adjustments = serializers.ListField(child=serializers.DictField(), required=False, write_only=True)
+    applied_adjustments = serializers.SerializerMethodField()
     collected = serializers.SerializerMethodField()
     outstanding = serializers.SerializerMethodField()
     retention_remaining = serializers.SerializerMethodField()
@@ -315,6 +319,10 @@ class ProgressBillingSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "amount",
             "retention_amount",
             "net_amount",
+            "adjustments_total",
+            "tax_total",
+            "adjustments",
+            "applied_adjustments",
             "journal_entry",
             "status",
             "lines",
@@ -327,6 +335,10 @@ class ProgressBillingSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "amount",
             "retention_amount",
             "net_amount",
+            "adjustments_total",
+            "tax_total",
+            "adjustments",
+            "applied_adjustments",
             "journal_entry",
             "status",
             "collected",
@@ -334,6 +346,9 @@ class ProgressBillingSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "retention_remaining",
         ]
         extra_kwargs = {"number": {"required": False}}
+
+    def get_applied_adjustments(self, obj):
+        return ContractingInvoiceAdjustmentSerializer(obj.adjustments.all(), many=True).data
 
     def get_collected(self, obj):
         from .services import billing_collected
@@ -375,21 +390,44 @@ class ProgressBillingSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         return attrs
 
     def create(self, validated_data):
+        from django.db import transaction
+
+        from .services import apply_billing_adjustments
+
         lines = validated_data.pop("lines", [])
-        billing = super().create(validated_data)
-        for line in lines:
-            BillingLine.objects.create(billing=billing, **line)
+        adjustments = validated_data.pop("adjustments", None)
+        with transaction.atomic():
+            billing = super().create(validated_data)
+            for line in lines:
+                BillingLine.objects.create(billing=billing, **line)
+            try:
+                apply_billing_adjustments(billing, adjustments)
+            except ValueError as exc:
+                raise serializers.ValidationError(str(exc)) from exc
         return billing
 
     def update(self, instance, validated_data):
+        from django.db import transaction
+
+        from .services import apply_billing_adjustments
+
         lines = validated_data.pop("lines", None)
+        adjustments = validated_data.pop("adjustments", None)
         if lines is not None and instance.status != ProgressBilling.Status.DRAFT:
             raise serializers.ValidationError("لا يمكن تعديل سطور مستخلص غير مسودة.")
-        billing = super().update(instance, validated_data)
-        if lines is not None:
-            billing.lines.all().delete()
-            for line in lines:
-                BillingLine.objects.create(billing=billing, **line)
+        if adjustments is not None and instance.status != ProgressBilling.Status.DRAFT:
+            raise serializers.ValidationError("لا يمكن تعديل بنود مستخلص غير مسودة.")
+        with transaction.atomic():
+            billing = super().update(instance, validated_data)
+            if lines is not None:
+                billing.lines.all().delete()
+                for line in lines:
+                    BillingLine.objects.create(billing=billing, **line)
+            if adjustments is not None:
+                try:
+                    apply_billing_adjustments(billing, adjustments)
+                except ValueError as exc:
+                    raise serializers.ValidationError(str(exc)) from exc
         return billing
 
 
@@ -540,3 +578,72 @@ class DirectExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             "number",
             "status",
         ]
+
+
+class ContractingInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    customer_name = serializers.CharField(source="customer.name", read_only=True)
+    account_name = serializers.CharField(source="account.name_ar", read_only=True)
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
+    calc_type_display = serializers.CharField(source="get_calc_type_display", read_only=True)
+
+    class Meta:
+        model = ContractingInvoiceAdjustmentItem
+        fields = [
+            "id",
+            "company",
+            "customer",
+            "customer_name",
+            "name",
+            "kind",
+            "kind_display",
+            "calc_type",
+            "calc_type_display",
+            "value",
+            "account",
+            "account_name",
+            "tax_rate",
+            "apply_by_default",
+            "is_active",
+            "sort_order",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["company", "created_at", "updated_at"]
+
+    def validate(self, attrs):
+        customer = attrs.get("customer", getattr(self.instance, "customer", None))
+        account = attrs.get("account", getattr(self.instance, "account", None))
+        if customer is not None and account is not None and customer.company_id != account.company_id:
+            raise serializers.ValidationError({"account": "الحساب تابع لشركة أخرى."})
+        value = attrs.get("value", getattr(self.instance, "value", 0))
+        if value is not None and value < 0:
+            raise serializers.ValidationError({"value": "القيمة لا يمكن أن تكون سالبة."})
+        return attrs
+
+
+class ContractingInvoiceAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    account_name = serializers.CharField(source="account.name_ar", read_only=True)
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
+
+    class Meta:
+        model = ContractingInvoiceAdjustment
+        fields = [
+            "id",
+            "billing",
+            "item",
+            "name",
+            "kind",
+            "kind_display",
+            "amount",
+            "account",
+            "account_name",
+            "tax_rate",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["billing", "item", "name", "kind", "account", "tax_rate", "created_at", "updated_at"]
+
+    def validate(self, attrs):
+        if self.instance is not None and self.instance.billing.status != ProgressBilling.Status.DRAFT:
+            raise serializers.ValidationError("لا يمكن تعديل بند مستخلص غير مسودة.")
+        return attrs

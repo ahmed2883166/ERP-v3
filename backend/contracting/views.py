@@ -18,6 +18,8 @@ from .models import (
     BillingLine,
     BOQItem,
     Contract,
+    ContractingInvoiceAdjustment,
+    ContractingInvoiceAdjustmentItem,
     DirectExpense,
     MaterialIssue,
     ProgressBilling,
@@ -34,6 +36,8 @@ from .serializers import (
     BillingLineSerializer,
     BOQItemSerializer,
     ContractSerializer,
+    ContractingInvoiceAdjustmentItemSerializer,
+    ContractingInvoiceAdjustmentSerializer,
     DirectExpenseSerializer,
     MaterialIssueSerializer,
     ProgressBillingSerializer,
@@ -549,3 +553,34 @@ class DirectExpenseViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Model
     def reverse(self, request, pk=None):
         expense = reverse_direct_expense(pk, actor=request.user)
         return Response(self.get_serializer(expense).data)
+
+
+class ContractingInvoiceAdjustmentItemViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = ContractingInvoiceAdjustmentItem.objects.select_related("customer", "account").all()
+    serializer_class = ContractingInvoiceAdjustmentItemSerializer
+    permission_map = C_EDIT
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        customer = self.request.query_params.get("customer")
+        return qs.filter(customer_id=customer) if customer else qs
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company())
+
+
+class ContractingInvoiceAdjustmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = ContractingInvoiceAdjustment.objects.select_related("billing", "item", "account").all()
+    serializer_class = ContractingInvoiceAdjustmentSerializer
+    permission_map = C_EDIT
+    company_field = "billing__company"
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        billing = self.request.query_params.get("billing")
+        return qs.filter(billing_id=billing) if billing else qs
+
+    def perform_destroy(self, instance):
+        if instance.billing.status != ProgressBilling.Status.DRAFT:
+            raise DRFValidationError("لا يمكن حذف بند مستخلص غير مسودة.")
+        instance.delete()

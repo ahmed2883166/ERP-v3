@@ -1,9 +1,14 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
+  apiDelete,
+  apiGet,
+  apiPatch,
+  apiPost,
   contractingApi,
   fmtMoney,
   type BillingCollection,
   type BoqItem,
+  type ContractingAdjustmentItem,
   type ProgressBilling,
   type RetentionRelease,
 } from "../../api";
@@ -32,7 +37,7 @@ export default function BillingsPage() {
   const canPost = hasPerm("contracting:post");
   const canApprove = hasPerm("contracting:approve");
   const canReverse = hasPerm("contracting:reverse");
-  const { companyId, projects, contracts, branches, treasury } = useContractingLookups();
+  const { companyId, projects, contracts, branches, treasury, customers } = useContractingLookups();
 
   const [error, setError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -48,6 +53,19 @@ export default function BillingsPage() {
   const [billingDate, setBillingDate] = useState(today());
   const [retentionRate, setRetentionRate] = useState("5");
   const [lines, setLines] = useState<BillingLineDraft[]>([EMPTY_LINE]);
+  const [adjItems, setAdjItems] = useState<ContractingAdjustmentItem[]>([]);
+  const [adjSelected, setAdjSelected] = useState<Record<number, string>>({});
+  const projectClient = (projects.data ?? []).find((p) => String(p.id) === project)?.client;
+  useEffect(() => {
+    if (!companyId || !projectClient) { setAdjItems([]); setAdjSelected({}); return; }
+    apiGet<ContractingAdjustmentItem[]>(`/contracting/invoice-adjustment-items/?company=${companyId}&customer=${projectClient}`)
+      .then((rows) => {
+        const active = (Array.isArray(rows) ? rows : []).filter((r) => r.is_active);
+        setAdjItems(active);
+        setAdjSelected(Object.fromEntries(active.filter((r) => r.apply_by_default).map((r) => [r.id, ""])));
+      })
+      .catch(() => setAdjItems([]));
+  }, [companyId, projectClient]);
 
   // Collect form
   const [collectBranch, setCollectBranch] = useState("");
@@ -148,6 +166,10 @@ export default function BillingsPage() {
         billing_date: billingDate,
         retention_rate: Number(retentionRate || 0),
         lines: payloadLines,
+        adjustments: Object.entries(adjSelected).map(([item, amount]) => ({
+          item: Number(item),
+          ...(amount !== "" ? { amount: Number(amount) } : {}),
+        })),
       });
       setProject("");
       setContract("");
@@ -274,6 +296,8 @@ export default function BillingsPage() {
       <PageHeader title="المستخلصات" subtitle="مستخلصات الأعمال — التقديم والاعتماد والتحصيل والإفراج عن محجوز الضمان" />
       <ErrorBox message={error} />
 
+      <AdjustmentItemsCard companyId={companyId} customers={customers.data ?? []} />
+
       {canCreate && (
         <Card title="إنشاء مستخلص جديد">
           <form className="form-grid" onSubmit={submitCreate}>
@@ -364,6 +388,34 @@ export default function BillingsPage() {
               <div className="total-bar">
                 إجمالي المنفَّذ: <strong>{fmtMoney(linesGross)}</strong>
               </div>
+              {adjItems.length > 0 && (
+                <div>
+                  <h3 className="card-subtitle">إضافات وخصومات العميل</h3>
+                  {adjItems.map((item) => (
+                    <div key={item.id} className="line-row">
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={item.id in adjSelected}
+                          onChange={(e) => setAdjSelected((prev) => {
+                            const next = { ...prev };
+                            if (e.target.checked) next[item.id] = ""; else delete next[item.id];
+                            return next;
+                          })}
+                        />{" "}
+                        {item.kind === "DEDUCTION" ? "خصم" : "إضافة"}: {item.name} (
+                        {item.calc_type === "PERCENT" ? `${item.value}%` : fmtMoney(item.value)})
+                      </label>
+                      <input
+                        type="number" min="0" step="0.01" placeholder="مبلغ بديل (اختياري)"
+                        disabled={!(item.id in adjSelected)}
+                        value={adjSelected[item.id] ?? ""}
+                        onChange={(e) => setAdjSelected((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
           <ErrorBox message={formError} />
@@ -621,5 +673,105 @@ export default function BillingsPage() {
         </Card>
       )}
     </div>
+  );
+}
+
+
+function AdjustmentItemsCard({ companyId, customers }: { companyId: number | null; customers: { id: number; name: string }[] }) {
+  const [items, setItems] = useState<ContractingAdjustmentItem[]>([]);
+  const [accounts, setAccounts] = useState<{ id: number; code?: string; name_ar?: string; name?: string }[]>([]);
+  const [customerFilter, setCustomerFilter] = useState("");
+  const [form, setForm] = useState({ customer: "", name: "", kind: "ADDITION", calc_type: "FIXED", value: "", account: "", tax_rate: "0", apply_by_default: true, is_active: true, sort_order: "0" });
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const reload = () => {
+    if (!companyId) return;
+    const q = `company=${companyId}${customerFilter ? `&customer=${customerFilter}` : ""}`;
+    apiGet<ContractingAdjustmentItem[]>(`/contracting/invoice-adjustment-items/?${q}`)
+      .then((rows) => setItems(Array.isArray(rows) ? rows : []))
+      .catch((e) => setError(e instanceof Error ? e.message : "تعذّر التحميل"));
+  };
+  useEffect(reload, [companyId, customerFilter]);
+  useEffect(() => {
+    if (companyId) apiGet(`/accounting/accounts/?company=${companyId}`).then((v: any) => setAccounts(Array.isArray(v) ? v : v?.results ?? [])).catch(() => {});
+  }, [companyId]);
+  const run = async (fn: () => Promise<unknown>) => {
+    setError(null);
+    try { await fn(); reload(); } catch (e) { setError(e instanceof Error ? e.message : "تعذّر التنفيذ"); }
+  };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const payload = { ...form, customer: Number(form.customer), account: Number(form.account), sort_order: Number(form.sort_order || 0) };
+    void run(async () => {
+      if (editingId) await apiPatch(`/contracting/invoice-adjustment-items/${editingId}/`, payload);
+      else await apiPost("/contracting/invoice-adjustment-items/", payload);
+      setEditingId(null);
+      setForm({ customer: customerFilter, name: "", kind: "ADDITION", calc_type: "FIXED", value: "", account: "", tax_rate: "0", apply_by_default: true, is_active: true, sort_order: "0" });
+    });
+  };
+  return (
+    <Card title="بنود إضافات وخصومات كل عميل">
+      <p className="muted">بنود خاصة بكل عميل تظهر عند إنشاء مستخلص مشروعه، ولكل بند حسابه المقابل في دليل الحسابات.</p>
+      <ErrorBox message={error} />
+      <label className="field"><span>عرض بنود عميل</span>
+        <select value={customerFilter} onChange={(e) => setCustomerFilter(e.target.value)}>
+          <option value="">كل العملاء</option>
+          {customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+      </label>
+      {items.length > 0 && (
+        <div className="table-wrap"><table className="table"><thead><tr><th>العميل</th><th>البند</th><th>النوع</th><th>القيمة</th><th>الحساب</th><th>ضريبة %</th><th>افتراضي</th><th>نشط</th><th></th></tr></thead><tbody>
+          {items.map((item) => (
+            <tr key={item.id}>
+              <td>{item.customer_name}</td><td>{item.name}</td>
+              <td>{item.kind === "DEDUCTION" ? "خصم" : "إضافة"}</td>
+              <td>{item.calc_type === "PERCENT" ? `${item.value}%` : fmtMoney(item.value)}</td>
+              <td>{item.account_name}</td><td>{item.tax_rate}</td>
+              <td>{item.apply_by_default ? "نعم" : "لا"}</td><td>{item.is_active ? "نعم" : "لا"}</td>
+              <td style={{ whiteSpace: "nowrap" }}>
+                <button className="btn btn-sm btn-outline-primary" onClick={() => { setEditingId(item.id); setForm({ customer: String(item.customer), name: item.name, kind: item.kind, calc_type: item.calc_type, value: String(item.value), account: String(item.account), tax_rate: String(item.tax_rate), apply_by_default: item.apply_by_default, is_active: item.is_active, sort_order: String(item.sort_order) }); }}>تعديل</button>{" "}
+                <button className="btn btn-sm btn-outline-secondary" onClick={() => void run(() => apiPatch(`/contracting/invoice-adjustment-items/${item.id}/`, { is_active: !item.is_active }))}>{item.is_active ? "إيقاف" : "تفعيل"}</button>{" "}
+                <button className="btn btn-sm btn-outline-danger" onClick={() => { if (window.confirm(`حذف بند «${item.name}»؟`)) void run(() => apiDelete(`/contracting/invoice-adjustment-items/${item.id}/`)); }}>حذف</button>
+              </td>
+            </tr>
+          ))}
+        </tbody></table></div>
+      )}
+      <h3 className="card-subtitle">{editingId ? "تعديل بند" : "بند جديد"}</h3>
+      <form className="form-grid" onSubmit={submit}>
+        <label className="field"><span>العميل *</span>
+          <select required value={form.customer} onChange={(e) => setForm({ ...form, customer: e.target.value })}>
+            <option value="">— اختر العميل —</option>
+            {customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        </label>
+        <label className="field"><span>اسم البند *</span><input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
+        <label className="field"><span>النوع</span>
+          <select value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value })}>
+            <option value="ADDITION">إضافة</option><option value="DEDUCTION">خصم</option>
+          </select>
+        </label>
+        <label className="field"><span>طريقة الحساب</span>
+          <select value={form.calc_type} onChange={(e) => setForm({ ...form, calc_type: e.target.value })}>
+            <option value="FIXED">مبلغ ثابت</option><option value="PERCENT">نسبة %</option>
+          </select>
+        </label>
+        <label className="field"><span>{form.calc_type === "PERCENT" ? "النسبة %" : "المبلغ"}</span>
+          <input required type="number" step="any" min="0" value={form.value} onChange={(e) => setForm({ ...form, value: e.target.value })} />
+        </label>
+        <label className="field"><span>الحساب المقابل *</span>
+          <select required value={form.account} onChange={(e) => setForm({ ...form, account: e.target.value })}>
+            <option value="">— اختر الحساب —</option>
+            {accounts.map((a) => <option key={a.id} value={a.id}>{a.code ? `${a.code} — ` : ""}{a.name_ar ?? a.name}</option>)}
+          </select>
+        </label>
+        <label className="field"><span>ضريبة البند %</span><input type="number" step="any" min="0" value={form.tax_rate} onChange={(e) => setForm({ ...form, tax_rate: e.target.value })} /></label>
+        <label className="field"><span>الترتيب</span><input type="number" step="1" value={form.sort_order} onChange={(e) => setForm({ ...form, sort_order: e.target.value })} /></label>
+        <label><input type="checkbox" checked={form.apply_by_default} onChange={(e) => setForm({ ...form, apply_by_default: e.target.checked })} /> يُطبق افتراضيًا</label>
+        <label><input type="checkbox" checked={form.is_active} onChange={(e) => setForm({ ...form, is_active: e.target.checked })} /> نشط</label>
+        <button className="btn btn-primary" type="submit">{editingId ? "حفظ التعديل" : "إضافة البند"}</button>
+        {editingId && <button type="button" className="btn btn-outline-secondary" onClick={() => setEditingId(null)}>إلغاء</button>}
+      </form>
+    </Card>
   );
 }

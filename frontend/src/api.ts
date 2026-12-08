@@ -1988,6 +1988,9 @@ export interface ProgressBilling {
   amount: number;
   retention_amount: number;
   net_amount: number;
+  adjustments_total?: number;
+  tax_total?: number;
+  applied_adjustments?: ContractingAdjustment[];
   status?: string;
   lines?: BillingLine[];
   collected?: number | string;
@@ -1995,6 +1998,16 @@ export interface ProgressBilling {
   retention_remaining?: number | string;
 }
 
+export interface ContractingAdjustmentItem {
+  id: number; customer: number; customer_name?: string; name: string;
+  kind: string; calc_type: string; value: number; account: number;
+  account_name?: string; tax_rate: number; apply_by_default: boolean;
+  is_active: boolean; sort_order: number;
+}
+export interface ContractingAdjustment {
+  id: number; billing: number; item: number; name: string; kind: string;
+  amount: number; account: number; account_name?: string; tax_rate: number;
+}
 export interface BillingCollection {
   id: number;
   company?: number;

@@ -21,6 +21,8 @@ from .models import (
     BillingCollection,
     BillingLine,
     Contract,
+    ContractingInvoiceAdjustment,
+    ContractingInvoiceAdjustmentItem,
     DirectExpense,
     MaterialIssue,
     ProgressBilling,
@@ -53,6 +55,7 @@ def _accounts(company):
         "revenue": get_or_create_account(company, "4300"),
         "inventory": get_or_create_account(company, "1200"),
         "project_cost": get_or_create_account(company, "6300"),
+        "tax": get_or_create_account(company, "2100"),
     }
 
 
@@ -377,6 +380,73 @@ def _executed_qty_other(billing: ProgressBilling, boq_item) -> Decimal:
     return total
 
 
+def apply_billing_adjustments(billing, adjustments=None):
+    """تطبيق بنود العميل على مستخلص مسودة كلقطات.
+
+    adjustments=None: البنود الافتراضية النشطة لعميل المشروع.
+    قائمة صريحة [{item, amount?}]: المحدد فقط، وفارغة تعني بلا بنود.
+    """
+    if billing.status != ProgressBilling.Status.DRAFT:
+        raise ValueError("لا يمكن تعديل بنود مستخلص غير مسودة.")
+    client_id = billing.project.client_id
+    gross = billing_gross(billing)
+    if adjustments is None:
+        if client_id is None:
+            billing.adjustments.all().delete()
+            return []
+        items = list(
+            ContractingInvoiceAdjustmentItem.objects.filter(
+                company=billing.company,
+                customer_id=client_id,
+                is_active=True,
+                apply_by_default=True,
+                account__company=billing.company,
+            ).order_by("sort_order", "id")
+        )
+        chosen = [(item, None) for item in items]
+    else:
+        chosen = []
+        seen = set()
+        for entry in adjustments:
+            item_id = entry.get("item") if isinstance(entry, dict) else entry
+            if item_id in seen:
+                raise ValueError("بند مكرر في المستخلص.")
+            seen.add(item_id)
+            item = ContractingInvoiceAdjustmentItem.objects.filter(
+                pk=item_id,
+                company=billing.company,
+                customer_id=client_id,
+                is_active=True,
+                account__company=billing.company,
+            ).first()
+            if item is None:
+                raise ValueError("بند لا يخص عميل المشروع أو حسابه تابع لشركة أخرى.")
+            chosen.append((item, entry.get("amount") if isinstance(entry, dict) else None))
+    billing.adjustments.all().delete()
+    created = []
+    for item, override in chosen:
+        if override is not None:
+            amount = _money(override)
+        elif item.calc_type == ContractingInvoiceAdjustmentItem.CalcType.PERCENT:
+            amount = _money(gross * item.value / Decimal("100"))
+        else:
+            amount = _money(item.value)
+        if amount < 0:
+            raise ValueError("مبلغ البند لا يكون سالبًا.")
+        created.append(
+            ContractingInvoiceAdjustment.objects.create(
+                billing=billing,
+                item=item,
+                name=item.name,
+                kind=item.kind,
+                amount=amount,
+                account=item.account,
+                tax_rate=item.tax_rate,
+            )
+        )
+    return created
+
+
 @transaction.atomic
 def submit_billing(billing_id, actor=None) -> ProgressBilling:
     billing = ProgressBilling.objects.select_for_update().get(pk=billing_id)
@@ -462,17 +532,35 @@ def approve_billing(billing_id, actor=None) -> ProgressBilling:
                 f"يتجاوز قيمة العقد ({contract.amount})."
             )
     retention = _money(gross * billing.retention_rate / Decimal("100"))
-    net = _money(gross - retention)
+    adjustments = list(billing.adjustments.select_related("account"))
+    for adj in adjustments:
+        if adj.account.company_id != billing.company_id:
+            raise ValueError("حساب بند تابع لشركة أخرى.")
+    adj_total = _money(sum((a.signed_amount for a in adjustments), Decimal("0")))
+    tax_total = _money(sum((a.signed_tax for a in adjustments), Decimal("0")))
+    net = _money(gross + adj_total + tax_total - retention)
+    if net < 0:
+        raise ValueError("صافي المستخلص بعد الخصومات سالب.")
     accounts = _accounts(billing.company)
+    journal_lines = [
+        {"account": accounts["receivable"], "debit": net, "credit": Decimal("0")},
+        {"account": accounts["retention_receivable"], "debit": retention, "credit": Decimal("0")},
+        {"account": accounts["revenue"], "debit": Decimal("0"), "credit": gross},
+    ]
+    for adj in adjustments:
+        if adj.kind == ContractingInvoiceAdjustmentItem.Kind.ADDITION:
+            journal_lines.append({"account": adj.account, "debit": Decimal("0"), "credit": adj.amount})
+        else:
+            journal_lines.append({"account": adj.account, "debit": adj.amount, "credit": Decimal("0")})
+    if tax_total > 0:
+        journal_lines.append({"account": accounts["tax"], "debit": Decimal("0"), "credit": tax_total})
+    elif tax_total < 0:
+        journal_lines.append({"account": accounts["tax"], "debit": -tax_total, "credit": Decimal("0")})
     entry = post_journal(
         company=billing.company,
         entry_date=billing.billing_date,
         description=f"مستخلص {billing.number} — مشروع {billing.project.name}",
-        lines=[
-            {"account": accounts["receivable"], "debit": net, "credit": Decimal("0")},
-            {"account": accounts["retention_receivable"], "debit": retention, "credit": Decimal("0")},
-            {"account": accounts["revenue"], "debit": Decimal("0"), "credit": gross},
-        ],
+        lines=journal_lines,
         source_type="progress_billing",
         source_id=billing.pk,
         created_by=actor,
@@ -481,6 +569,8 @@ def approve_billing(billing_id, actor=None) -> ProgressBilling:
     billing.amount = gross
     billing.retention_amount = retention
     billing.net_amount = net
+    billing.adjustments_total = adj_total
+    billing.tax_total = tax_total
     billing.journal_entry = entry
     billing.status = ProgressBilling.Status.APPROVED
     billing.save(
@@ -488,6 +578,8 @@ def approve_billing(billing_id, actor=None) -> ProgressBilling:
             "amount",
             "retention_amount",
             "net_amount",
+            "adjustments_total",
+            "tax_total",
             "journal_entry",
             "status",
         )

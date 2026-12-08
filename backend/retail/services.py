@@ -203,7 +203,7 @@ def _customer_invoice_carrying_remaining(company, customer, as_of_date=None, bra
         status=SalesReturn.Status.POSTED,
         sales_invoice__isnull=False,
         treasury_account__isnull=True,
-    )
+    ).filter(effective_linked_journal_q("journal_entry"))
     if as_of_date is not None:
         returns_qs = returns_qs.filter(return_date__lte=as_of_date)
     if branch is not None:
@@ -311,12 +311,16 @@ def customer_outstanding(company, customer) -> Decimal:
         payment_method=SalesInvoice.PaymentMethod.CREDIT,
         status=SalesInvoice.Status.POSTED,
     ).values("pk")
-    unlinked_returns = SalesReturn.objects.filter(
-        company=company,
-        customer=customer,
-        status=SalesReturn.Status.POSTED,
-        treasury_account__isnull=True,
-    ).exclude(sales_invoice_id__in=posted_credit_ids).aggregate(total=Sum("total"))["total"] or Decimal("0")
+    unlinked_returns = (
+        SalesReturn.objects.filter(
+            company=company,
+            customer=customer,
+            status=SalesReturn.Status.POSTED,
+            treasury_account__isnull=True,
+        )
+        .filter(effective_linked_journal_q("journal_entry"))
+        .exclude(sales_invoice_id__in=posted_credit_ids)
+    ).aggregate(total=Sum("total"))["total"] or Decimal("0")
     carrying = _customer_invoice_carrying_remaining(company, customer)
     opening_consumed = carrying.pop("_opening_consumed", Decimal("0"))
     remaining = sum((rem for _owed, rem, _orig in carrying.values()), Decimal("0"))
@@ -393,7 +397,7 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None):
             customer_id=customer_id,
             status=SalesReturn.Status.POSTED,
             sales_invoice__isnull=False,
-        )
+        ).filter(effective_linked_journal_q("journal_entry"))
         if as_of_date is not None:
             returns_qs = returns_qs.filter(return_date__lte=as_of_date)
         if branch is not None:
@@ -477,7 +481,7 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None):
             customer_id=customer_id,
             status=SalesReturn.Status.POSTED,
             sales_invoice__isnull=True,
-        )
+        ).filter(effective_linked_journal_q("journal_entry"))
         if as_of_date is not None:
             unlinked_qs = unlinked_qs.filter(return_date__lte=as_of_date)
         if branch is not None:
@@ -1938,7 +1942,7 @@ def invoice_remaining_for_allocation(company, invoice) -> Decimal:
         customer=invoice.customer,
         status=SalesReturn.Status.POSTED,
         sales_invoice=invoice,
-    ).aggregate(total=Sum("total"))["total"] or Decimal("0")
+    ).filter(effective_linked_journal_q("journal_entry")).aggregate(total=Sum("total"))["total"] or Decimal("0")
     direct = SalesPayment.objects.filter(invoice=invoice).aggregate(total=Sum("amount"))["total"] or Decimal("0")
     from django.db.models import F
     from django.db.models.functions import Coalesce

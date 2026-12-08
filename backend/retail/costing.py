@@ -550,6 +550,7 @@ def consume_stock_at_cost(
     created_by=None,
     warehouse=None,
     location=None,
+    allow_inactive_warehouse=False,
 ) -> Decimal:
     """صرف كمية بتكلفة وحدة محددة (عجز تشغيلة بعينها) — يعيد الإجمالي.
 
@@ -568,7 +569,7 @@ def consume_stock_at_cost(
         raise ValueError("كمية الصرف يجب أن تكون أكبر من صفر.")
     if unit_cost < 0:
         raise ValueError("تكلفة الصرف لا يمكن أن تكون سالبة.")
-    resolved = _resolve_warehouse(company, branch, warehouse)
+    resolved = _resolve_warehouse(company, branch, warehouse, allow_inactive=allow_inactive_warehouse)
     if location is not None and location.warehouse_id != (resolved.pk if resolved else None):
         raise ValueError("موقع التخزين لا ينتمي إلى مخزن الصرف.")
     stock = _get_stock(company, branch, product, warehouse=resolved)
@@ -1473,11 +1474,17 @@ def consume_stock_layers(
                 .first()
             )
         if layer is None:
-            total += consume_stock(
+            # شريحة AVG/STD أو طبقة محذوفة: الخصم بتكلفة الشريحة
+            # الأصلية لا بالمتوسط الحالي بعد حركات لاحقة، وإلا نقصت
+            # قيمة المخزون بمقدار يختلف عن عكس القيد (1200).
+            # consume_stock_at_cost يعيد حساب متوسط AVG بحيث تنقص
+            # قيمة الرصيد بمقدار الشريحة نفسه.
+            total += consume_stock_at_cost(
                 company=company,
                 branch=branch,
                 product=product,
                 quantity=quantity,
+                unit_cost=unit_cost,
                 kind=kind,
                 source_type=source_type,
                 source_id=source_id,

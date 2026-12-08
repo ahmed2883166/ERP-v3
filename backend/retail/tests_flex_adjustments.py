@@ -124,6 +124,26 @@ class SalesFlexAdjustmentTests(TestCase):
         self.assertEqual(lines["4200"], (Decimal("0.00"), Decimal("500.00"), Decimal("0.00"), Decimal("10.00")))
         self.assertEqual(lines["2100"], (Decimal("0.00"), Decimal("70.00"), Decimal("0.00"), Decimal("1.40")))
 
+    def test_foreign_default_fixed_item_divided_by_exchange_rate(self):
+        # تعريف ثابت 500 بالأساسي على فاتورة 10,000$ بسعر 50:
+        # اللقطة 10$ والإجمالي قبل الضريبة 500,500 لا 525,000.
+        self.ded_item.apply_by_default = False
+        self.ded_item.save(update_fields=["apply_by_default"])
+        usd = get_or_create_currency("USD")
+        body = {
+            "branch": self.branch.pk,
+            "customer": self.customer.pk,
+            "payment_method": "CREDIT",
+            "invoice_date": self.today,
+            "currency": usd.pk,
+            "exchange_rate": "50",
+            "lines": [{"product": self.service.pk, "quantity": "1", "price": "10000", "tax_rate": "0"}],
+        }
+        resp = self.client.post("/api/retail/invoices/", body, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(Decimal(resp.data["subtotal"]), Decimal("500500.00"))
+        self.assertEqual(Decimal(resp.data["adjustments_detail"][0]["amount"]), Decimal("10.00"))
+
     def test_explicit_amount_edit_and_empty(self):
         resp = self._create([{"item": self.add_item.pk, "amount": "100"}])
         self.assertEqual(resp.status_code, 201, resp.content)

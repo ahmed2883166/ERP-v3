@@ -250,7 +250,9 @@ def apply_sales_invoice_adjustments(invoice, adjustments=None):
         elif item.calc_type == SalesInvoiceAdjustmentItem.CalcType.PERCENT:
             amount = (gross * item.value / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
         else:
-            amount = item.value.quantize(CENT, rounding=ROUND_HALF_UP)
+            # مبلغ التعريف الثابت بالعملة الأساسية؛ لقطة الفاتورة
+            # بعملتها، فيُقسم على سعر الصرف (لا يُضرب فيه).
+            amount = (item.value / _invoice_exchange_rate(invoice)).quantize(CENT, rounding=ROUND_HALF_UP)
         if amount < 0:
             raise ValueError("مبلغ البند لا يكون سالبًا.")
         prepared.append((item, amount))
@@ -1737,33 +1739,6 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         locked_invoices = {row.pk: row for row in SalesInvoice.objects.select_for_update().filter(pk__in=invoice_ids)}
     compute_return_totals(sales_return)
 
-    # سقف إجمالي المرتجع: فحص الكمية أدناه لا يرى بنودًا غير مرتبطة
-    # ببند فاتورة (كمرتجع فاتورة نقل مجمّعة)، فبدون هذا السقف يمكن
-    # ترحيل مرتجعين كاملين على الفاتورة نفسها وخصم ذممها مرتين.
-    # يُقارن إجمالي هذا المرتجع + المرتجعات المرحّلة الفعّالة السابقة
-    # على الفاتورة بإجمالي الفاتورة، قبل أي مخزون أو قيد أو خزينة.
-    if len(invoice_ids) == 1:
-        invoice = locked_invoices[invoice_ids[0]]
-        prior_return_ids = (
-            SalesReturn.objects.filter(status=SalesReturn.Status.POSTED)
-            .filter(effective_linked_journal_q("journal_entry"))
-            .filter(
-                models_Q(sales_invoice_id=invoice.pk)
-                | models_Q(sales_invoice__isnull=True, lines__invoice_line__invoice_id=invoice.pk)
-            )
-            .exclude(pk=sales_return.pk)
-            .values("pk")
-            .distinct()
-        )
-        prior_returns_total = SalesReturn.objects.filter(pk__in=prior_return_ids).aggregate(total=models_Sum("total"))[
-            "total"
-        ] or Decimal("0")
-        if prior_returns_total + sales_return.total > invoice.total:
-            raise ValueError(
-                f"إجمالي المرتجعات على الفاتورة ({prior_returns_total + sales_return.total}) "
-                f"يتجاوز إجمالي الفاتورة ({invoice.total})."
-            )
-
     # لا يمكن رد كمية أكبر مما بِيع في بند الفاتورة الأصلي.
     # BUG-037: قفل بنود الفاتورة الأصلية أولًا — مرتجعان متزامنان
     # يتسلسلان، والثاني يقرأ المرتجع قبل الأول بعد ترحيله فيُرفض
@@ -1792,6 +1767,33 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
                     f"({returned_so_far + line.quantity}) تتجاوز الكمية المباعة "
                     f"({invoice_line.quantity})."
                 )
+
+    # سقف إجمالي المرتجع: فحص الكمية أدناه لا يرى بنودًا غير مرتبطة
+    # ببند فاتورة (كمرتجع فاتورة نقل مجمّعة)، فبدون هذا السقف يمكن
+    # ترحيل مرتجعين كاملين على الفاتورة نفسها وخصم ذممها مرتين.
+    # يُقارن إجمالي هذا المرتجع + المرتجعات المرحّلة الفعّالة السابقة
+    # على الفاتورة بإجمالي الفاتورة، قبل أي مخزون أو قيد أو خزينة.
+    if len(invoice_ids) == 1:
+        invoice = locked_invoices[invoice_ids[0]]
+        prior_return_ids = (
+            SalesReturn.objects.filter(status=SalesReturn.Status.POSTED)
+            .filter(effective_linked_journal_q("journal_entry"))
+            .filter(
+                models_Q(sales_invoice_id=invoice.pk)
+                | models_Q(sales_invoice__isnull=True, lines__invoice_line__invoice_id=invoice.pk)
+            )
+            .exclude(pk=sales_return.pk)
+            .values("pk")
+            .distinct()
+        )
+        prior_returns_total = SalesReturn.objects.filter(pk__in=prior_return_ids).aggregate(total=models_Sum("total"))[
+            "total"
+        ] or Decimal("0")
+        if prior_returns_total + sales_return.total > invoice.total:
+            raise ValueError(
+                f"إجمالي المرتجعات على الفاتورة ({prior_returns_total + sales_return.total}) "
+                f"يتجاوز إجمالي الفاتورة ({invoice.total})."
+            )
 
     # ملكية التشغيلة/السيريال تُحسم قبل إعادة أي مخزون.
     tracking_plan = _validate_return_tracking(sales_return, lines)

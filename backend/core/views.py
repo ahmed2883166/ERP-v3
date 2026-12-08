@@ -142,7 +142,8 @@ class SetupView(APIView):
     POST /api/setup/
     {
       "company": {"name": "...", "tax_number": "", "phone": "", "email": "",
-                  "address": "", "currency_code": "EGP"},
+                  "address": "", "currency_code": "EGP",
+                  "prevent_self_approval": true},
       "admin": {"username": "admin", "password": "********", "first_name": "أحمد"},
       "activities": ["retail"]
     }
@@ -222,6 +223,16 @@ class SetupView(APIView):
 
         activities = [a for a in activities if a in VALID_ACTIVITIES]
 
+        # فصل الأدوار مفعّل افتراضيًا: من أنشأ المستند لا يعتمده، فيلزم
+        # مستخدم ثانٍ من اليوم الأول. يُختار صراحة في الإعداد حتى لا
+        # يفاجأ المحاسب الوحيد عند أول اعتماد؛ إيقافه اختيار واعٍ.
+        prevent_self_approval = company_data.get("prevent_self_approval", True)
+        if not isinstance(prevent_self_approval, bool):
+            return Response(
+                {"detail": "إعداد منع اعتماد المنشئ لمستنده يجب أن يكون true أو false."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         company = create_company_with_setup(
             name=name,
             currency_code=company_data.get("currency_code") or "EGP",
@@ -231,6 +242,7 @@ class SetupView(APIView):
             email=company_data.get("email") or "",
             address=company_data.get("address") or "",
             activities=activities,
+            prevent_self_approval=prevent_self_approval,
         )
 
         # دليل الحسابات الافتراضي
@@ -276,11 +288,19 @@ class SetupView(APIView):
 
         seed_company_hr_defaults(company)
         token, _ = Token.objects.get_or_create(user=user)
+        warnings = []
+        if company.prevent_self_approval:
+            warnings.append(
+                "الشركة تمنع اعتماد من أنشأ المستند بنفسه — أنشئ مستخدمًا ثانيًا "
+                "بصلاحية الاعتماد قبل أول اعتماد، أو أوقف «منع اعتماد المنشئ "
+                "لمستنده» من صفحة الشركات والفروع إن كان المحاسب واحدًا."
+            )
         return Response(
             {
                 "token": token.key,
                 "company": CompanySerializer(company).data,
                 "user": UserSerializer(user).data,
+                "warnings": warnings,
             },
             status=status.HTTP_201_CREATED,
         )

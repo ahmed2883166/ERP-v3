@@ -1,6 +1,7 @@
 """خدمة الخزينة: كل حركة قبض/صرف ترحّل قيدًا وتحدّث الرصيد ذريًا."""
 
 from decimal import Decimal
+import datetime
 
 from django.db import transaction
 
@@ -56,6 +57,47 @@ def validate_treasury_account_links(*, company, kind, account, branch):
         raise TreasuryLinkError("account", "صندوق النقدية لا يُربط بحساب البنك في الدليل.")
     if kind == TreasuryAccount.Kind.BANK and "1000" in codes:
         raise TreasuryLinkError("account", "الحساب البنكي لا يُربط بحساب النقدية في الدليل.")
+
+
+@transaction.atomic
+def post_treasury_opening(account, *, user=None, entry_date=None):
+    """قيد افتتاحي فعلي لحساب خزينة: مدين حسابه / دائن 3100.
+
+    الحقل opening_balance وحده لا يدخل الدفاتر؛ بهذا القيد يظهر
+    في ميزان المراجعة والميزانية. مرة واحدة لكل حساب خزينة.
+    """
+    from accounting.models import JournalEntry
+
+    opening = Decimal(account.opening_balance or 0)
+    if opening == 0:
+        return None
+    if JournalEntry.objects.filter(
+        company=account.company, source_type="treasury_opening", source_id=str(account.pk)
+    ).exists():
+        return None
+    equity = get_account(account.company, "3100")
+    amount = abs(opening)
+    cash_line = {
+        "account": account.account,
+        "debit": amount if opening > 0 else Decimal("0"),
+        "credit": amount if opening < 0 else Decimal("0"),
+    }
+    equity_line = {
+        "account": equity,
+        "debit": amount if opening < 0 else Decimal("0"),
+        "credit": amount if opening > 0 else Decimal("0"),
+    }
+    return post_journal(
+        company=account.company,
+        entry_date=entry_date or datetime.date.today(),
+        description=f"رصيد افتتاحي — {account.name}",
+        lines=[cash_line, equity_line],
+        source_type="treasury_opening",
+        source_id=str(account.pk),
+        created_by=user,
+        branch=account.branch,
+        confirm_negative_treasury=True,
+    )
 
 
 @transaction.atomic
@@ -189,10 +231,9 @@ def treasury_reconciliation(company):
     """مطابقة رصيد كل حساب خزينة (current_balance) مع رصيد حسابه في الدليل.
 
     الحركات النظامية (قبض/صرف/تسويات/عكوس) تحدّث الطرفين معًا فلا
-    فرق. الرصيد الافتتاحي مخزّن في الحقل بلا قيد (تصميم
-    accounting/opening.py: حسابا 1000/1010 مستبعدان من القيد
-    الافتتاحي العام)، فرصيد الدفاتر = الافتتاحي المخزّن + صافي
-    القيود — للخزينة والبنك على السواء، ولا يُحسب مرتين. مصدر
+    فرق. الافتتاحي الجديد له قيد treasury_opening فيدخل صافي
+    القيود؛ والحسابات القديمة بلا قيد افتتاحي يُضاف حقلها مرة
+    واحدة حتى لا يتضاعف ولا يختفي. مصدر
     الفرق المعروف: قيد يدوي مباشر على حساب الخزينة في الدليل
     (يمس الدفاتر ولا يمس رصيد حساب الخزينة). الفرق يُبلَّغ كما
     هو ولا يُخفى.
@@ -209,7 +250,12 @@ def treasury_reconciliation(company):
             .aggregate(debit=Sum("debit"), credit=Sum("credit"))
         )
         journal_net = (agg["debit"] or Decimal("0")) - (agg["credit"] or Decimal("0"))
-        gl_balance = Decimal(account.opening_balance) + journal_net
+        from accounting.models import JournalEntry
+
+        has_opening_journal = JournalEntry.objects.filter(
+            company=company, source_type="treasury_opening", source_id=str(account.pk)
+        ).exists()
+        gl_balance = journal_net + (Decimal("0") if has_opening_journal else Decimal(account.opening_balance))
         difference = Decimal(account.current_balance) - gl_balance
         rows.append(
             {

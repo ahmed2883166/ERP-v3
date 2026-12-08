@@ -208,6 +208,41 @@ def discount_approval_exists(
     return False
 
 
+def enforce_approval_gate(company, doc_type: str, document_id: int, amount, label: str = "") -> None:
+    """بوابة التنفيذ العامة: إن وُجد طلب اعتماد مالي على المستند فلا
+    يُنفَّذ (ترحيل/اعتماد/صرف/اقتناء) قبل اعتماده.
+
+    - بلا أي طلب = لا بوابة (الاعتماد يُطلب عند الحاجة، وسياسة
+      الخصم وحدها تفرضه عند تجاوز الحد).
+    - طلب مفتوح (مسودة/بانتظار الاعتماد) يحظر التنفيذ ولو وُجد
+      اعتماد سابق — الطلب الجديد يعني إعادة اعتماد.
+    - اعتماد معتمد يغطي مبلغ المستند الحالي يسمح؛ اعتماد بمبلغ
+      أقل من مبلغ المستند (زاد بعد الاعتماد) أو طلب مرفوض بلا
+      اعتماد يغطي يحظر.
+    """
+    requests = list(
+        FinancialApprovalRequest.objects.filter(company=company, doc_type=doc_type, document_id=document_id)
+    )
+    if not requests:
+        return
+    name = label or str(document_id)
+    if any(
+        req.status in (FinancialApprovalRequest.Status.DRAFT, FinancialApprovalRequest.Status.PENDING)
+        for req in requests
+    ):
+        raise ValueError(f"تنفيذ {name} مرفوض: يوجد طلب اعتماد مالي لم يُعتمد بعد — اعتمده المدير أولًا.")
+    doc_amount = Decimal(amount or 0)
+    if any(
+        req.status == FinancialApprovalRequest.Status.APPROVED and (req.requested_amount or Decimal("0")) >= doc_amount
+        for req in requests
+    ):
+        return
+    raise ValueError(
+        f"تنفيذ {name} مرفوض: لا يوجد اعتماد مالي معتمد يغطي مبلغ المستند {doc_amount} — "
+        "أنشئ طلب اعتماد مالي على هذا المستند واعتمده المدير أولًا."
+    )
+
+
 def enforce_discount_cap(invoice, doc_type: str) -> None:
     """بوابة الترحيل: ترفع ValueError برسالة واضحة إن تجاوز خصم
     المستند حد السياسة بلا اعتماد معتمد يغطيه — واجهات الترحيل تلتقطها

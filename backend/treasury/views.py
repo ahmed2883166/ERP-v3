@@ -17,6 +17,7 @@ from .models import TreasuryAccount, TreasuryTransaction, TreasuryTransfer
 from .serializers import TreasuryAccountSerializer, TreasuryTransactionSerializer, TreasuryTransferSerializer
 from .services import (
     TreasuryLinkError,
+    post_treasury_opening,
     post_treasury_transaction,
     post_treasury_transfer,
     reverse_treasury_transfer,
@@ -71,10 +72,21 @@ class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
                 )
             except TreasuryLinkError as exc:
                 raise ValidationError({exc.field: str(exc)}) from exc
-        if company is not None and "company" in serializer.fields:
-            serializer.save(company=company, current_balance=opening, branch=branch)
-        else:
-            serializer.save(current_balance=opening, branch=branch)
+        from django.db import transaction
+
+        with transaction.atomic():
+            if company is not None and "company" in serializer.fields:
+                account = serializer.save(company=company, current_balance=opening, branch=branch)
+            else:
+                account = serializer.save(current_balance=opening, branch=branch)
+            try:
+                post_treasury_opening(
+                    account,
+                    user=self.request.user,
+                    entry_date=self.request.data.get("opening_date") or None,
+                )
+            except ValueError as exc:
+                raise ValidationError({"opening_balance": str(exc)}) from exc
 
 
 class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):

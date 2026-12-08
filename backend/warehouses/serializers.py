@@ -33,6 +33,18 @@ class WarehouseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
     def get_locations_count(self, obj):
         return obj.locations.count()
 
+    def create(self, validated_data):
+        # أول مخزن نشط في الفرع يصبح افتراضيه تلقائيًا — وإلا بقي
+        # الفرع بلا افتراضي فلا تُرحَّل فواتيره رغم وجود مخزون.
+        branch = validated_data.get("branch")
+        if (
+            branch is not None
+            and validated_data.get("is_active", True)
+            and not Warehouse.objects.filter(branch=branch, is_default=True, is_active=True).exists()
+        ):
+            validated_data["is_default"] = True
+        return super().create(validated_data)
+
     def validate(self, attrs):
         code = attrs.get("code", getattr(self.instance, "code", None))
         company = self.context.get("company")

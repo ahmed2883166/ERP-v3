@@ -78,9 +78,10 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None) -> dict:
         budget = _to_cents(row["amount"] or Decimal("0"))
         actual = _to_cents(actuals.get(code, Decimal("0")))
         variance = _to_cents(actual - budget)
-        # التجاوز في الاتجاه السيئ حسب طبيعة الحساب: مصروف/أصل يتجاوز
-        # المخطط تجاوزٌ، وإيراد/خصم/حقوق ملكية دون المخطط تقصيرٌ.
-        if row["account__kind"] in ("expense", "asset"):
+        # التجاوز في الاتجاه السيئ حسب طبيعة الحساب: مصروف/أصل/خصوم
+        # يتجاوز المخطط تجاوزٌ (التزامات أكبر من المخطط عبء زائد)،
+        # وإيراد/حقوق ملكية دون المخطط تقصيرٌ.
+        if row["account__kind"] in ("expense", "asset", "liability"):
             overrun = actual > budget
         else:
             overrun = budget > 0 and actual < budget

@@ -2732,6 +2732,7 @@ def analytical_expenses(company, date_from, date_to, cost_center=None) -> dict:
             entry__entry_date__gte=date_from,
             entry__entry_date__lte=date_to,
         )
+        .exclude(entry__source_type="closing")
         .select_related("account", "cost_center")
     )
     if cost_center is not None:

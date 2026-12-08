@@ -329,6 +329,47 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     # حساب 2020 مقابل المورّد ولا تستلم مخزونًا ثانيةً. وبلا إذن:
     # فاتورة مباشرة تستلم عند ترحيلها كما كانت، ولا تتجاوز المتبقي
     # غير المستلم من أمر الشراء (فلا استلام مزدوج لكمية استلمها إذن).
+    # فاتورة مرتبطة بأمر شراء استُلم كاملًا بإذن استلام مرحّل ولم
+    # تُربط بالإذن صراحةً: اربطها تلقائيًا بالإذن الوحيد الذي يغطي
+    # بنودها غير المفوترة — وإلا رُفضت بحالة الأمر RECEIVED وبقي
+    # 2020 مفتوحًا وذمة المورد غير مثبتة رغم استلام البضاعة.
+    if not invoice.goods_receipt_id and invoice.purchase_order_id:
+        candidates = GoodsReceiptNote.objects.filter(
+            purchase_order_id=invoice.purchase_order_id,
+            company=invoice.company,
+            branch=invoice.branch,
+            supplier=invoice.supplier,
+            status=GoodsReceiptNote.Status.POSTED,
+        ).order_by("pk")
+        for candidate in candidates:
+            grls = list(candidate.lines.all())
+            available = {grl.pk: grl.received_quantity - grl.invoiced_quantity for grl in grls}
+            matched = {}
+            for line in lines:
+                match = None
+                for grl in grls:
+                    if available[grl.pk] < line.quantity:
+                        continue
+                    if line.purchase_order_line_id and grl.purchase_order_line_id != line.purchase_order_line_id:
+                        continue
+                    if grl.product_id != line.product_id:
+                        continue
+                    match = grl
+                    break
+                if match is None:
+                    matched = None
+                    break
+                available[match.pk] -= line.quantity
+                matched[line.pk] = match
+            if matched is not None:
+                invoice.goods_receipt = candidate
+                invoice.save(update_fields=["goods_receipt"])
+                for line in lines:
+                    line.goods_receipt_line = matched[line.pk]
+                    if not line.purchase_order_line_id:
+                        line.purchase_order_line_id = matched[line.pk].purchase_order_line_id
+                    line.save(update_fields=["goods_receipt_line", "purchase_order_line"])
+                break
     grn = None
     locked_grls = {}
     if invoice.goods_receipt_id:
@@ -401,6 +442,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             else (
                 PurchaseOrder.Status.APPROVED,
                 PurchaseOrder.Status.PARTIAL,
+                PurchaseOrder.Status.RECEIVED,
             )
         )
         if po.status not in allowed_statuses:

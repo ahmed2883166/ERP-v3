@@ -561,7 +561,7 @@ class SupplierRFQLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
 
     class Meta:
         model = SupplierRFQLine
-        fields = ["id", "rfq", "product", "product_name", "quantity", "notes"]
+        fields = ["id", "rfq", "product", "product_name", "quantity"]
         read_only_fields = ["rfq"]
 
 
@@ -636,7 +636,6 @@ class SupplierQuoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
         model = SupplierQuote
         fields = [
             "id",
-            "company",
             "rfq",
             "rfq_number",
             "supplier",
@@ -649,7 +648,7 @@ class SupplierQuoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             "total",
             "created_at",
         ]
-        read_only_fields = ["company", "created_at"]
+        read_only_fields = ["created_at"]
 
     def get_total(self, obj):
         total = sum((l.unit_price * l.rfq_line.quantity for l in obj.lines.all()), Decimal("0"))

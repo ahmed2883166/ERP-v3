@@ -49,6 +49,22 @@ class CompanyScopedRelatedFieldsMixin:
             target.queryset = qs.filter(company=company)
         return fields
 
+    def to_internal_value(self, data):
+        # حقول غير معروفة أو للقراءة فقط تُرفض صراحة بدل إسقاطها
+        # بصمت (21 حقلًا كانت تُستبدل + حقول مجهولة تُهمل): العميل
+        # الذي أرسل قيمة يجب أن يعلم أنها لن تُحفظ كما أرسلها.
+        if hasattr(data, "keys"):
+            errors = {}
+            for key in data.keys():
+                field = self.fields.get(key)
+                if field is None:
+                    errors[key] = "حقل غير معروف."
+                elif field.read_only and key != "id":
+                    errors[key] = "هذا الحقل للقراءة فقط ولا يُقبل عند الإدخال."
+            if errors:
+                raise serializers.ValidationError(errors)
+        return super().to_internal_value(data)
+
     def run_validation(self, data=serializers.empty):
         # run_validation لا validate: مسلسلات كثيرة تعرّف validate
         # خاصة بها فتتجاوز فحص المزيج لو كان فيها.

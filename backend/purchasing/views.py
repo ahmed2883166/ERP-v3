@@ -382,6 +382,7 @@ class SupplierQuoteViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         SupplierQuote.objects.select_related("rfq", "supplier").prefetch_related("lines__rfq_line__product").all()
     )
     serializer_class = SupplierQuoteSerializer
+    company_field = "rfq__company"
     permission_map = {
         "list": ("purchasing", "view"),
         "retrieve": ("purchasing", "view"),
@@ -403,9 +404,6 @@ class SupplierQuoteViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         if supplier:
             qs = qs.filter(supplier_id=supplier)
         return qs
-
-    def perform_create(self, serializer):
-        serializer.save(company=self.get_company())
 
     def perform_destroy(self, instance):
         if instance.status not in (SupplierQuote.Status.DRAFT, SupplierQuote.Status.SENT):

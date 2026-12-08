@@ -6,8 +6,9 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 
 interface SetupResponse {
   token: string;
-  company: { id: number; name: string };
+  company: { id: number; name: string; prevent_self_approval?: boolean };
   user: User;
+  warnings?: string[];
 }
 
 export default function SetupPage() {
@@ -29,6 +30,8 @@ export default function SetupPage() {
   const [adminUsername, setAdminUsername] = useState("");
   const [adminPassword, setAdminPassword] = useState("");
   const [adminFirstName, setAdminFirstName] = useState("");
+  // فصل الأدوار مفعّل افتراضيًا — يحتاج مستخدمًا ثانيًا للاعتماد.
+  const [preventSelfApproval, setPreventSelfApproval] = useState(true);
   // Step 3 — activities
   const [selected, setSelected] = useState<string[]>(["retail"]);
 
@@ -53,6 +56,7 @@ export default function SetupPage() {
           address,
           currency_code: currencyCode,
           country,
+          prevent_self_approval: preventSelfApproval,
         },
         // بعد التصفير يبقى حساب المدير مسجلًا دخوله بلا شركة — يُرسل
         // admin فارغًا فينشئ الشركة بحسابه الحالي.
@@ -168,6 +172,19 @@ export default function SetupPage() {
                   </label>
                 </>
               )}
+              <label className="checkbox-item">
+                <input
+                  type="checkbox"
+                  checked={preventSelfApproval}
+                  onChange={(e) => setPreventSelfApproval(e.target.checked)}
+                />
+                <span>منع اعتماد المنشئ لمستنده (فصل الأدوار) — مفعّل افتراضيًا</span>
+              </label>
+              <p className="muted small">
+                {preventSelfApproval
+                  ? "بهذا الإعداد لا يستطيع من أنشأ المستند اعتماده بنفسه، فستحتاج مستخدمًا ثانيًا بصلاحية الاعتماد من اليوم الأول — أنشئه بعد الإعداد مباشرة وقبل أول اعتماد."
+                  : "بإيقافه يستطيع منشئ المستند اعتماده بنفسه، وهو مناسب إن كان المحاسب واحدًا. يمكنك تفعيله لاحقًا من صفحة الشركات والفروع."}
+              </p>
               <div className="row-between">
                 <button type="button" className="btn btn-outline-secondary" onClick={() => setStep(1)}>
                   رجوع

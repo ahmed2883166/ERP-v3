@@ -414,14 +414,16 @@ def _negative_treasury_warnings(company, entry_date, prepared):
         .values("account_id")
         .annotate(debit=Sum("debit"), credit=Sum("credit"))
     }
-    # الرصيد الافتتاحي للخزينة مخزّن في الحقل بلا قيد، فرصيد
-    # الدفاتر = الافتتاحي + صافي القيود كما في مطابقة الخزينة.
-    for row in (
-        TreasuryAccount.objects.filter(company=company, account_id__in=treasury_ids)
-        .values("account_id")
-        .annotate(opening=Sum("opening_balance"))
-    ):
-        balances[row["account_id"]] = balances.get(row["account_id"], ZERO) + (row["opening"] or ZERO)
+    # الافتتاحي الجديد داخل القيود (treasury_opening)؛ القديم بلا
+    # قيد يُضاف من الحقل مرة واحدة فقط.
+    booked = set(
+        JournalEntry.objects.filter(company=company, source_type="treasury_opening").values_list("source_id", flat=True)
+    )
+    for treasury_account in TreasuryAccount.objects.filter(company=company, account_id__in=treasury_ids):
+        if str(treasury_account.pk) not in booked:
+            balances[treasury_account.account_id] = (
+                balances.get(treasury_account.account_id, ZERO) + treasury_account.opening_balance
+            )
     warnings = []
     for pk in sorted(treasury_ids, key=lambda p: accounts[p].code):
         current = balances.get(pk, ZERO)
@@ -1196,8 +1198,12 @@ def _stored_trial_balance(company, date_from, date_to):
                     "credit": Decimal("0"),
                 },
             )
-            if idx == 0:
+            if "opening_set" not in agg:
+                # أول شهر مخزّن لهذا الحساب: افتتاحه هو رصيد بداية
+                # النطاق (الشهور السابقة بلا صفوف تعني بلا حركة،
+                # وإلا رجعنا للحساب الحي أعلاه).
                 agg["opening"] = row.opening
+                agg["opening_set"] = True
             agg["debit"] += row.debit
             agg["credit"] += row.credit
     rows = []

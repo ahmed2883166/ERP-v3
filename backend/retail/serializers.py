@@ -357,7 +357,6 @@ class SalesInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "wht_amount_fc",
             "journal_entry",
             "created_at",
-            "sales_order",
             "rejection_reason",
             "approved_by",
             "approved_by_name",
@@ -419,6 +418,16 @@ class SalesInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             from django.utils import timezone
 
             invoice_date = timezone.localdate()
+        order = attrs.get("sales_order", getattr(self.instance, "sales_order", None))
+        if order is not None:
+            if order.company_id != company.pk:
+                raise serializers.ValidationError({"sales_order": "أمر البيع لا ينتمي إلى هذه الشركة."})
+            customer = attrs.get("customer", getattr(self.instance, "customer", None))
+            if customer is not None and order.customer_id != customer.pk:
+                raise serializers.ValidationError({"sales_order": "أمر البيع لعميل آخر غير عميل الفاتورة."})
+            branch = attrs.get("branch", getattr(self.instance, "branch", None))
+            if branch is not None and order.branch_id != branch.pk:
+                raise serializers.ValidationError({"sales_order": "أمر البيع لفرع آخر غير فرع الفاتورة."})
         for line in attrs.get("lines", []):
             product = line.get("product")
             if product is not None and product.company_id != company.pk:
@@ -1331,6 +1340,7 @@ class DeliveryNoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
     lines = DeliveryNoteLineSerializer(many=True)
     sales_order_number = serializers.CharField(source="sales_order.number", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
+    warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
 
     class Meta:
         model = DeliveryNote
@@ -1341,6 +1351,8 @@ class DeliveryNoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "branch_name",
             "sales_order",
             "sales_order_number",
+            "warehouse",
+            "warehouse_name",
             "number",
             "delivery_date",
             "status",
@@ -1352,6 +1364,19 @@ class DeliveryNoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
         read_only_fields = ["company", "number", "status", "journal_entry", "created_at"]
         # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
         extra_kwargs = {"branch": {"required": False}}
+
+    def validate(self, attrs):
+        warehouse = attrs.get("warehouse", getattr(self.instance, "warehouse", None))
+        branch = attrs.get("branch", getattr(self.instance, "branch", None))
+        order = attrs.get("sales_order", getattr(self.instance, "sales_order", None))
+        if branch is None and order is not None:
+            branch = order.branch
+        if warehouse is not None:
+            if order is not None and warehouse.company_id != order.company_id:
+                raise serializers.ValidationError({"warehouse": "المستودع من شركة أخرى."})
+            if branch is not None and warehouse.branch_id != branch.pk:
+                raise serializers.ValidationError({"warehouse": "المستودع لا ينتمي إلى فرع إذن التسليم."})
+        return attrs
 
     def create(self, validated_data):
         from .services import _next_number
@@ -1408,7 +1433,9 @@ class StockCountLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
 
 class StockCountSessionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
-    lines = StockCountLineSerializer(many=True, read_only=True)
+    # البنود قابلة للإرسال عند الإنشاء/التعديل (كانت read_only
+    # فتُهمل بصمت وتبقى الجلسة بلا بنود لا يمكن إكمالها).
+    lines = StockCountLineSerializer(many=True, required=False)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     # عند الإنشاء: قائمة منتجات (أو تشغيلات) للجرد؛ العدّ أعمى —
     # الكمية الدفترية لا تُرسل للعميل عند العدّ (تُحجب في العرض
@@ -1437,21 +1464,51 @@ class StockCountSessionSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
         ]
         read_only_fields = ["company", "number", "status", "adjustment", "created_at"]
 
+    def _create_lines(self, session, lines_data, products_data):
+        company = session.company
+        for item in products_data:
+            product = Product.objects.get(pk=item["product"], company=company)
+            batch = None
+            if item.get("batch"):
+                batch = ProductBatch.objects.get(pk=item["batch"], company=company)
+            StockCountLine.objects.create(session=session, product=product, batch=batch)
+        for line in lines_data:
+            product = line["product"]
+            if product.company_id != company.pk:
+                raise serializers.ValidationError("منتج بند الجرد من شركة أخرى.")
+            batch = line.get("batch")
+            if batch is not None and batch.company_id != company.pk:
+                raise serializers.ValidationError("تشغيلة بند الجرد من شركة أخرى.")
+            StockCountLine.objects.create(
+                session=session,
+                product=product,
+                batch=batch,
+                counted_quantity=line.get("counted_quantity"),
+            )
+
     def create(self, validated_data):
         from .services import _next_number
 
         products_data = validated_data.pop("products", [])
+        lines_data = validated_data.pop("lines", [])
         validated_data.setdefault("count_date", datetime.date.today())
         with transaction.atomic():
             company = validated_data["company"]
             number = _next_number(company, "count_counter", "CNT")
             session = StockCountSession.objects.create(number=number, **validated_data)
-            for item in products_data:
-                product = Product.objects.get(pk=item["product"], company=company)
-                batch = None
-                if item.get("batch"):
-                    batch = ProductBatch.objects.get(pk=item["batch"], company=company)
-                StockCountLine.objects.create(session=session, product=product, batch=batch)
+            self._create_lines(session, lines_data, products_data)
+        return session
+
+    def update(self, instance, validated_data):
+        lines_data = validated_data.pop("lines", None)
+        products_data = validated_data.pop("products", None)
+        with transaction.atomic():
+            session = super().update(instance, validated_data)
+            if lines_data is not None or products_data is not None:
+                if session.status != StockCountSession.Status.DRAFT:
+                    raise serializers.ValidationError("لا تُعدَّل بنود جلسة جرد ليست مسودة.")
+                session.lines.all().delete()
+                self._create_lines(session, lines_data or [], products_data or [])
         return session
 
 
@@ -1527,7 +1584,7 @@ class InventoryValuationAssessmentSerializer(CompanyScopedRelatedFieldsMixin, se
         return super().update(instance, validated_data)
 
 
-class StockTransferReceiptLineSerializer(serializers.Serializer):
+class StockTransferReceiptLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     id = serializers.IntegerField(read_only=True)
     transfer_line = serializers.IntegerField(source="transfer_line_id", read_only=True)
     product_name = serializers.CharField(source="transfer_line.product.name", read_only=True)

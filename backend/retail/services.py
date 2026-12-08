@@ -1782,7 +1782,7 @@ def convert_quotation_to_order(quotation: SalesQuotation, *, created_by=None) ->
 
 
 @transaction.atomic
-def convert_order_to_invoice(order: SalesOrder, *, created_by=None) -> SalesInvoice:
+def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date=None) -> SalesInvoice:
     """إنشاء فاتورة مسودة من أمر بيع — بالكميات غير المُفوترة فقط.
 
     لا ترحيل هنا (الفاتورة مسودة)، فلا ازدواج في القيد أو المخزون.
@@ -1799,7 +1799,7 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None) -> SalesInvo
         customer=order.customer,
         sales_order=order,
         number=number,
-        invoice_date=datetime.date.today(),
+        invoice_date=invoice_date or order.order_date,
         payment_method=SalesInvoice.PaymentMethod.CREDIT,
         discount_total=order.discount_total,
         created_by=created_by,
@@ -2586,6 +2586,8 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
             line.order_line = locked_order_lines[line.order_line_id]
     if not lines:
         raise ValueError("إذن التسليم بلا بنود.")
+    if warehouse is None:
+        warehouse = note.warehouse
     from .tracking import (
         consume_batch,
         sell_serials,

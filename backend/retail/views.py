@@ -693,7 +693,9 @@ class SalesOrderViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelVie
     def convert_to_invoice(self, request, pk=None):
         order = self.get_object()
         try:
-            invoice = convert_order_to_invoice(order, created_by=request.user)
+            invoice = convert_order_to_invoice(
+                order, created_by=request.user, invoice_date=request.data.get("invoice_date") or None
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
@@ -1128,6 +1130,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "approve": ("retail", "approve"),
         "cancel": ("retail", "edit"),
         "variances": RETAIL_READ,
+        "add_line": ("retail", "edit"),
     }
 
     def get_queryset(self):
@@ -1141,6 +1144,31 @@ class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save(company=self.get_company(), created_by=self.request.user)
+
+    @action(detail=True, methods=["post"], url_path="lines")
+    def add_line(self, request, pk=None):
+        """إضافة بند لجلسة مسودة بعد إنشائها."""
+        from .models import Product, ProductBatch, StockCountLine
+
+        session = self.get_object()
+        if session.status != StockCountSession.Status.DRAFT:
+            return Response({"detail": "لا تُضاف بنود لجلسة جرد ليست مسودة."}, status=status.HTTP_400_BAD_REQUEST)
+        product = Product.objects.filter(pk=request.data.get("product"), company=session.company).first()
+        if product is None:
+            return Response({"detail": "المنتج غير موجود في هذه الشركة."}, status=status.HTTP_400_BAD_REQUEST)
+        batch = None
+        if request.data.get("batch"):
+            batch = ProductBatch.objects.filter(pk=request.data["batch"], company=session.company).first()
+            if batch is None:
+                return Response({"detail": "التشغيلة غير موجودة في هذه الشركة."}, status=status.HTTP_400_BAD_REQUEST)
+        StockCountLine.objects.update_or_create(
+            session=session,
+            product=product,
+            batch=batch,
+            defaults={"counted_quantity": request.data.get("counted_quantity")},
+        )
+        session.refresh_from_db()
+        return Response(self.get_serializer(session).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["post"])
     def start(self, request, pk=None):

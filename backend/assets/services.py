@@ -210,6 +210,17 @@ def acquire_asset_cash(asset: Asset, treasury_account_id, user=None) -> Asset:
     asset = Asset.objects.select_for_update().get(pk=asset.pk)
     if asset.is_acquired:
         raise ValueError("تم تسجيل اقتناء هذا الأصل بالفعل.")
+    # بوابة الاعتماد المالي قبل أي قيد أو حركة خزينة.
+    from approvals.models import FinancialApprovalRequest
+    from approvals.services import enforce_approval_gate
+
+    enforce_approval_gate(
+        asset.company,
+        FinancialApprovalRequest.DocType.ASSET_PURCHASE,
+        asset.pk,
+        asset.original_cost,
+        asset.code,
+    )
     if asset.status != Asset.Status.ACTIVE:
         raise ValueError("الأصل مستبعد — لا يمكن تسجيل اقتنائه.")
     treasury_account = _treasury_account_or_raise(asset.company, treasury_account_id)
@@ -271,6 +282,17 @@ def acquire_asset_via_invoice(asset: Asset, *, supplier, invoice_number=None, in
     asset = Asset.objects.select_for_update().get(pk=asset.pk)
     if asset.status != Asset.Status.ACTIVE:
         raise ValueError("الأصل مستبعد — لا يمكن ربط فاتورة شراء به.")
+    # بوابة الاعتماد المالي قبل إنشاء فاتورة الاقتناء وترحيلها.
+    from approvals.models import FinancialApprovalRequest
+    from approvals.services import enforce_approval_gate
+
+    enforce_approval_gate(
+        asset.company,
+        FinancialApprovalRequest.DocType.ASSET_PURCHASE,
+        asset.pk,
+        asset.original_cost,
+        asset.code,
+    )
     amount = Decimal(str(amount))
     if amount <= 0:
         raise ValueError("مبلغ فاتورة الأصل يجب أن يكون أكبر من صفر.")

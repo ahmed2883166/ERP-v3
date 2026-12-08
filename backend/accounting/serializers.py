@@ -85,7 +85,7 @@ class JournalEntrySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
         read_only_fields = ["id", "company", "number", "status", "created_at"]
 
 
-class JournalLineInputSerializer(serializers.Serializer):
+class JournalLineInputSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     account = serializers.IntegerField()
     debit = serializers.DecimalField(max_digits=15, decimal_places=2, default=0)
     credit = serializers.DecimalField(max_digits=15, decimal_places=2, default=0)
@@ -94,7 +94,7 @@ class JournalLineInputSerializer(serializers.Serializer):
     cost_center = serializers.IntegerField(required=False, allow_null=True, default=None)
 
 
-class JournalCreateSerializer(serializers.Serializer):
+class JournalCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     company = serializers.IntegerField()
     entry_date = serializers.DateField()
     description = serializers.CharField(required=False, allow_blank=True, default="")

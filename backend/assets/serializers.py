@@ -326,8 +326,6 @@ class AssetDepreciationSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
             "is_partial",
             "journal_entry",
             "journal_number",
-            "reversal_journal",
-            "is_reversed",
             "created_at",
         ]
         read_only_fields = fields

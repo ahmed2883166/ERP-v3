@@ -77,7 +77,11 @@ export default function CompaniesPage() {
                 />{" "}
                 منع اعتماد المنشئ لمستنده (فصل الأدوار)
               </label>
-              <p className="muted">عند الإيقاف يستطيع منشئ المستند اعتماده بنفسه.</p>
+              <p className="muted">
+                {current.prevent_self_approval ?? true
+                  ? "مفعّل: لا يعتمد منشئ المستند مستنده بنفسه، فيلزم مستخدم ثانٍ بصلاحية الاعتماد قبل أول اعتماد."
+                  : "موقوف: يستطيع منشئ المستند اعتماده بنفسه — مناسب إن كان المحاسب واحدًا."}
+              </p>
               {saveError ? <ErrorBox message={saveError} /> : null}
             </Card>
           ) : null}

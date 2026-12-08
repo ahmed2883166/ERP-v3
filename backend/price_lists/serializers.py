@@ -99,7 +99,7 @@ class PriceListSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
         return instance
 
 
-class ResolvePriceSerializer(serializers.Serializer):
+class ResolvePriceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     kind = serializers.ChoiceField(choices=["SALE", "PURCHASE"])
     product = serializers.IntegerField()
     price_list = serializers.IntegerField(required=False, allow_null=True)

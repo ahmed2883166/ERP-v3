@@ -62,7 +62,15 @@ def resolve_warehouse(company, branch, warehouse=None):
     فيبقى سلوك البيانات والاختبارات القديمة كما هو.
     """
     if warehouse is None:
-        return get_default_warehouse(company, branch)
+        default = get_default_warehouse(company, branch)
+        if default is not None:
+            return default
+        active = list(Warehouse.objects.filter(company=company, branch=branch, is_active=True).order_by("pk")[:2])
+        if len(active) == 1:
+            return active[0]
+        if len(active) > 1:
+            raise ValueError("لا يوجد مخزن افتراضي لهذا الفرع — حدّد مخزنًا افتراضيًا أو حدّد المخزن على المستند.")
+        return None
     if isinstance(warehouse, int):
         warehouse = Warehouse.objects.filter(pk=warehouse, company=company).first()
         if warehouse is None:

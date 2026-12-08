@@ -1445,6 +1445,14 @@ class DeliveryNote(models.Model):
         verbose_name="أمر البيع",
         related_name="delivery_notes",
     )
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مستودع الصرف",
+        related_name="delivery_notes",
+    )
     number = models.CharField("رقم الإذن", max_length=32)
     delivery_date = models.DateField("التاريخ")
     status = models.CharField(

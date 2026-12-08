@@ -32,6 +32,10 @@ class TreasuryAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
 
     def validate(self, attrs):
         instance = self.instance
+        if instance is not None and "opening_balance" in attrs and attrs["opening_balance"] != instance.opening_balance:
+            raise serializers.ValidationError(
+                {"opening_balance": "الرصيد الافتتاحي مرحّل بقيد ولا يُعدَّل — استخدم حركة خزينة أو قيدًا."}
+            )
         company = instance.company if instance is not None else None
         if company is None:
             request = self.context.get("request")

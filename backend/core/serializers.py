@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
 
 from .email_change import EmailChangeError, normalize_email, request_email_change
 from .models import Branch, Company, Currency, FiscalYear, Period, User
@@ -115,6 +116,35 @@ class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "created_at",
         ]
         read_only_fields = ["id", "created_at"]
+
+    def validate(self, attrs):
+        """تغيير «منع اعتماد المنشئ لمستنده» للمشرف العام وحده.
+
+        الحارس في assert_not_self_approval يقرأ الإعداد من قاعدة البيانات
+        لحظة الاعتماد، فأي مسار يكتبه (واجهة الشركات) يصير طريقًا لتجاوز
+        فصل الأدوار: مدير الشركة يعطّل الإعداد ثم يعتمد مستنده بنفسه.
+        لذلك لا يكتب هذا الحقل غير المشرف العام؛ ومن لا يملك ذلك يُرفض
+        403 صريحًا بدل تجاهل صامت أو تعديل ناجح.
+        """
+        if "prevent_self_approval" not in attrs:
+            return attrs
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if user is not None and getattr(user, "is_superuser", False):
+            return attrs
+        new_value = bool(attrs["prevent_self_approval"])
+        if self.instance is None:
+            # الإنشاء: لا يُنشأ إعداد معطَّل إلا من مشرف عام.
+            allowed = new_value
+        else:
+            # التعديل: إرسال القيمة نفسها ليس تغييرًا فلا يُرفض.
+            allowed = new_value == self.instance.prevent_self_approval
+        if not allowed:
+            raise PermissionDenied(
+                "تغيير إعداد «منع اعتماد المنشئ لمستنده» متاح للمشرف العام وحده؛ "
+                "إن كان المحاسب واحدًا في الشركة فاطلب من مدير النظام تعطيله."
+            )
+        return attrs
 
 
 class BranchSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

@@ -442,6 +442,29 @@ class CompanyViewSet(viewsets.ModelViewSet):
             return Company.objects.filter(pk=user.company_id)
         return Company.objects.none()
 
+    def perform_update(self, serializer):
+        # تغيير «منع اعتماد المنشئ لمستنده» مقيّد بالمشرف العام في المسلسل،
+        # ويُسجَّل هنا سطر تدقيق مستقل يسمّي القيمة القديمة والجديدة
+        # والفاعل: إضعاف ضابط فصل الأدوار حادثة تُقرأ وحدها في سجل
+        # التدقيق، لا تُطوى داخل تعديل عام للشركة.
+        company = serializer.instance
+        old_value = company.prevent_self_approval
+        company = serializer.save()
+        if company.prevent_self_approval != old_value:
+            _log_admin_change(
+                self.request,
+                action="update",
+                resource_type="company",
+                instance=company,
+                label=company.name,
+                details={
+                    "event": "prevent_self_approval_changed",
+                    "field": "prevent_self_approval",
+                    "old_value": old_value,
+                    "new_value": company.prevent_self_approval,
+                },
+            )
+
 
 class BranchViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح

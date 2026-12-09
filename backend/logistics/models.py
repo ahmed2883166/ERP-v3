@@ -544,6 +544,7 @@ class OwnerClaim(models.Model):
         PARTIAL = "PARTIAL", "مخصومة جزئيًا"
         SETTLED = "SETTLED", "مخصومة بالكامل"
         REJECTED = "REJECTED", "مرفوضة"
+        REVERSED = "REVERSED", "معكوسة"
 
     company = models.ForeignKey("core.Company", on_delete=models.CASCADE, related_name="owner_claims")
     branch = models.ForeignKey(

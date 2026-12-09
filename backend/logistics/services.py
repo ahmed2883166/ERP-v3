@@ -777,6 +777,77 @@ def reject_claim(claim_id, *, company, actor=None):
     return claim
 
 
+def _deduction_in_settlement(**filters):
+    """أول خصم مسجَّل على المستند في تسوية — الدليل الدائم على الخصم.
+
+    صف SettlementDeduction هو ما يزيد amount_recovered/amount_applied،
+    ويبقى قائمًا ما دامت التسوية مرحّلة؛ عكس التسوية يحذف الصف ويعيد
+    الرصيد، فيعود العكس ممكنًا بعدها.
+    """
+    return SettlementDeduction.objects.filter(**filters).select_related("settlement").order_by("id").first()
+
+
+def _assert_not_deducted(label, *, deduction, amount_applied):
+    """يرفض عكس مستند سبق خصمه في تسوية: الخصم أثر مستقل يُعكس أولًا."""
+    if deduction is None and money(amount_applied) <= 0:
+        return
+    number = (deduction.settlement.number if deduction is not None else "") or ""
+    suffix = f" في التسوية {number}" if number else " في تسوية"
+    raise ValueError(f"{label} مخصومة{suffix} — اعكس التسوية أولًا ثم اعكسها.")
+
+
+@transaction.atomic
+def reverse_owner_claim(claim_id, *, company, actor=None):
+    """عكس مطالبة معتمدة — يُلغي اعتمادها ويردّ قيدها إن كان من التأمين.
+
+    مطالبة التأمين تُرحّل عند الاعتماد Dr 2320 / Cr 2120 أو 4200 وتصبح
+    SETTLED بلا مسار رجوع، فيبقى تأمين صاحب العربية محتجزًا في 2320؛
+    العكس يردّ القيد ويُفرغ amount_applied فيعود الرصيد كما كان قبلها.
+    """
+    claim = (
+        OwnerClaim.objects.select_for_update(of=("self",))
+        .select_related("company", "owner", "waybill", "journal_entry")
+        .get(pk=claim_id, company=company)
+    )
+    if claim.status == OwnerClaim.Status.REVERSED:
+        raise ValueError("المطالبة معكوسة بالفعل — لا يمكن عكسها مرة أخرى.")
+    if claim.status in (OwnerClaim.Status.DRAFT, OwnerClaim.Status.REJECTED):
+        raise ValueError("لا يمكن عكس مطالبة لم تُعتمد ولم يُرحَّل لها قيد.")
+    # amount_applied لمطالبة التأمين يأتي من اعتمادها نفسه لا من تسوية،
+    # فحارس التسوية يقرأ المخصوم فعلًا من التسويات لمطالبات التسوية فقط.
+    applied_in_settlement = claim.amount_applied if claim.deduction_source == OwnerClaim.Source.SETTLEMENT else ZERO
+    _assert_not_deducted(
+        "المطالبة", deduction=_deduction_in_settlement(claim=claim), amount_applied=applied_in_settlement
+    )
+    if claim.deduction_source == OwnerClaim.Source.INSURANCE:
+        claim.owner = _lock_owner(claim.owner_id, claim.company)
+        # صرف نقدي لاحق من رصيد التأمين نفسه قد يكون دفع المبلغ المطالب به؛
+        # يُعكس الصرف أولًا ثم تُعكس المطالبة — نفس قاعدة عكس التسوية/الصرف.
+        later_release = (
+            InsuranceRelease.objects.filter(
+                company=claim.company,
+                owner_id=claim.owner_id,
+                status=InsuranceRelease.Status.POSTED,
+                release_date__gte=claim.claim_date,
+            )
+            .order_by("release_date", "id")
+            .first()
+        )
+        if later_release is not None:
+            raise ValueError(
+                "لا يمكن عكس المطالبة لأن رصيد التأمين/الادخار صُرف نقدًا بعدها "
+                f"({later_release.release_date}) — اعكس صرف التأمين أولًا."
+            )
+        if claim.journal_entry_id is None:
+            raise ValueError("مطالبة التأمين بلا قيد مرحّل — لا يوجد قيد لعكسه.")
+        reverse_journal(claim.journal_entry, created_by=actor, entry_date=claim.claim_date)
+        claim.amount_applied = ZERO
+    claim.status = OwnerClaim.Status.REVERSED
+    claim.save(update_fields=["amount_applied", "status", "updated_at"])
+    _log(actor, claim.company, "reverse", "owner_claim", claim, str(claim.amount), {"owner": claim.owner_id})
+    return claim
+
+
 def _treasury_for(company, treasury_account_id, *, required=True):
     if not treasury_account_id:
         if required:
@@ -839,6 +910,36 @@ def issue_driver_custody(
 
 
 @transaction.atomic
+def reverse_driver_custody(custody_id, *, company, actor=None):
+    """عكس عهدة سائق صُرفت بالخطأ: ردّ حركة الخزينة وقيدها وإلغاء العهدة.
+
+    عهدة سبق خصم جزء منها في تسوية لا تُعكس: الخصم أثر محاسبي مستقل في
+    التسوية، فيُعكس القيد أولًا ثم تُعكس العهدة نفسها.
+    """
+    custody = (
+        DriverCustody.objects.select_for_update(of=("self",))
+        .select_related("company", "owner", "driver", "treasury_account", "treasury_transaction")
+        .get(pk=custody_id, company=company)
+    )
+    if custody.status == DriverCustody.Status.REVERSED:
+        raise ValueError("عهدة السائق معكوسة بالفعل — لا يمكن عكسها مرة أخرى.")
+    _lock_owner(custody.owner_id, custody.company)
+    _assert_not_deducted(
+        "عهدة السائق", deduction=_deduction_in_settlement(custody=custody), amount_applied=custody.amount_recovered
+    )
+    if custody.treasury_transaction_id is None or custody.treasury_transaction.journal_entry_id is None:
+        raise ValueError("عهدة السائق بلا حركة خزينة مرحّلة — لا يوجد قيد لعكسه.")
+    # reverse_journal يردّ رصيد الخزينة في المعاملة نفسها.
+    reverse_journal(custody.treasury_transaction.journal_entry, created_by=actor, entry_date=custody.custody_date)
+    custody.status = DriverCustody.Status.REVERSED
+    custody.save(update_fields=["status", "updated_at"])
+    _log(
+        actor, custody.company, "reverse", "driver_custody", custody, str(custody.amount), {"driver": custody.driver_id}
+    )
+    return custody
+
+
+@transaction.atomic
 def issue_owner_advance(*, company, branch, owner, amount, advance_date, treasury_account, notes="", actor=None):
     amount = money(amount)
     if amount <= 0:
@@ -866,6 +967,35 @@ def issue_owner_advance(*, company, branch, owner, amount, advance_date, treasur
     )
     advance.save(update_fields=["treasury_transaction", "updated_at"])
     _log(actor, company, "create", "owner_advance", advance, str(amount), {"owner": owner.pk})
+    return advance
+
+
+@transaction.atomic
+def reverse_owner_advance(advance_id, *, company, actor=None):
+    """عكس دفعة مقدمة صُرفت بالخطأ: ردّ حركة الخزينة وقيدها وإلغاء الدفعة.
+
+    دفعة سبق خصم جزء منها في تسوية لا تُعكس: يُعكس القيد أولًا ثم الدفعة.
+    """
+    advance = (
+        OwnerAdvance.objects.select_for_update(of=("self",))
+        .select_related("company", "owner", "treasury_account", "treasury_transaction")
+        .get(pk=advance_id, company=company)
+    )
+    if advance.status == OwnerAdvance.Status.REVERSED:
+        raise ValueError("الدفعة المقدمة معكوسة بالفعل — لا يمكن عكسها مرة أخرى.")
+    _lock_owner(advance.owner_id, advance.company)
+    _assert_not_deducted(
+        "الدفعة المقدمة",
+        deduction=_deduction_in_settlement(advance=advance),
+        amount_applied=advance.amount_recovered,
+    )
+    if advance.treasury_transaction_id is None or advance.treasury_transaction.journal_entry_id is None:
+        raise ValueError("الدفعة المقدمة بلا حركة خزينة مرحّلة — لا يوجد قيد لعكسه.")
+    # reverse_journal يردّ رصيد الخزينة في المعاملة نفسها.
+    reverse_journal(advance.treasury_transaction.journal_entry, created_by=actor, entry_date=advance.advance_date)
+    advance.status = OwnerAdvance.Status.REVERSED
+    advance.save(update_fields=["status", "updated_at"])
+    _log(actor, advance.company, "reverse", "owner_advance", advance, str(advance.amount), {"owner": advance.owner_id})
     return advance
 
 
@@ -922,7 +1052,7 @@ def create_owner_settlement(
     if len(waybills) != len(ids):
         raise ValueError("إحدى البوالص غير موجودة لصاحب العربية هذا.")
     lines_data = []
-    gross = withholding = owner_extras = owner_extras_paid_by_us = commission = ZERO
+    gross = withholding = owner_extras = commission = ZERO
     for waybill in waybills:
         if waybill.branch_id != (branch.pk if branch else None):
             raise ValueError("كل بوالص التسوية يجب أن تكون من نفس الفرع.")
@@ -932,14 +1062,6 @@ def create_owner_settlement(
         gross += amounts["owner_gross"]
         withholding += money(waybill.withholding_amount)
         owner_extras += amounts["extras"]["OWNER"]
-        owner_extras_paid_by_us += sum(
-            (
-                money(charge.amount)
-                for charge in waybill.extra_charges.all()
-                if charge.bearer == WaybillExtraCharge.Bearer.OWNER and charge.paid_by == "USER"
-            ),
-            ZERO,
-        )
         commission += money(waybill.commission_amount)
         lines_data.append((waybill, amounts))
     claims = _allocation_items(claim_items, OwnerClaim, company, owner)
@@ -1021,12 +1143,12 @@ def create_owner_settlement(
         journal_lines.append({"account": owner_payable_account, "debit": debit_2000})
         if withholding > 0:
             journal_lines.append({"account": get_or_create_account(company, "2320"), "credit": withholding})
-        if owner_extras_paid_by_us > 0:
-            # الاسترداد يخفض المصروف المسجل عند الدفع/الاستحقاق، لا إيراد وهمي.
-            journal_lines.append({"account": transport_cost_account, "credit": owner_extras_paid_by_us})
-        other_owner_extras = money(owner_extras - owner_extras_paid_by_us)
-        if other_owner_extras > 0:
-            journal_lines.append({"account": get_or_create_account(company, "4200"), "credit": other_owner_extras})
+        if owner_extras > 0:
+            # مصروفات على صاحب العربية تُخصم من مستحقه: هي لم تدخل في
+            # مستحقه الإجمالي (owner_gross لا يشملها)، فيُخفَّض بها المصروف
+            # المسجل — لا إيراد وهمي في 4200 سواء دفعناها نحن أم دفعها هو.
+            # تكلفة البوليصة تساوي ما يُدفع فعلًا: الإجمالي ناقص ما يتحمله هو.
+            journal_lines.append({"account": transport_cost_account, "credit": owner_extras})
         # تجميع المطالبات حسب وجهتها حتى لا تتكرر سطور الحساب نفسه بلا داع.
         claim_by_destination = {}
         for claim, amount in applied["claims"]:
@@ -1479,7 +1601,12 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
             (
                 c.remaining
                 for c in OwnerClaim.objects.filter(company=company, owner=owner).exclude(
-                    status__in=(OwnerClaim.Status.DRAFT, OwnerClaim.Status.REJECTED, OwnerClaim.Status.SETTLED)
+                    status__in=(
+                        OwnerClaim.Status.DRAFT,
+                        OwnerClaim.Status.REJECTED,
+                        OwnerClaim.Status.SETTLED,
+                        OwnerClaim.Status.REVERSED,
+                    )
                 )
             ),
             ZERO,
@@ -1496,7 +1623,12 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
             ZERO,
         )
         advances_remaining = sum(
-            (a.remaining for a in OwnerAdvance.objects.filter(company=company, owner=owner)),
+            (
+                a.remaining
+                for a in OwnerAdvance.objects.filter(company=company, owner=owner).exclude(
+                    status=OwnerAdvance.Status.REVERSED
+                )
+            ),
             ZERO,
         )
         owner_balances.append(

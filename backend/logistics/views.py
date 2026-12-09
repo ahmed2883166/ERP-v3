@@ -74,7 +74,10 @@ from .services import (
     reject_claim,
     release_insurance,
     release_waybill_invoice,
+    reverse_driver_custody,
     reverse_insurance_release,
+    reverse_owner_advance,
+    reverse_owner_claim,
     reverse_owner_settlement,
     transition_waybill,
     unbilled_revenue_report,
@@ -401,7 +404,7 @@ class OwnerClaimViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
     serializer_class = OwnerClaimSerializer
     filter_backends = [SearchFilter]
     search_fields = ["owner__name", "waybill__number", "waybill__shipper__name", "reason"]
-    permission_map = {**BASE, "approve": APPROVE, "reject": APPROVE}
+    permission_map = {**BASE, "approve": APPROVE, "reject": APPROVE, "reverse": REVERSE}
 
     def get_queryset(self):
         qs = self.apply_branch_filter(super().get_queryset())
@@ -434,12 +437,18 @@ class OwnerClaimViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
         claim = reject_claim(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(claim).data)
 
+    @action(detail=True, methods=["post"])
+    @_err
+    def reverse(self, request, pk=None):
+        claim = reverse_owner_claim(self.get_object().pk, company=self.get_company(), actor=request.user)
+        return Response(self.get_serializer(claim).data)
+
 
 class DriverCustodyViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = DriverCustody.objects.select_related("branch", "waybill", "driver", "owner", "treasury_account").all()
     serializer_class = DriverCustodySerializer
     http_method_names = ["get", "post", "head", "options"]
-    permission_map = {"list": READ, "retrieve": READ, "create": POST}
+    permission_map = {"list": READ, "retrieve": READ, "create": POST, "reverse": REVERSE}
 
     def get_queryset(self):
         qs = self.apply_branch_filter(super().get_queryset())
@@ -486,12 +495,18 @@ class DriverCustodyViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
         )
         return Response(self.get_serializer(custody).data, status=status.HTTP_201_CREATED)
 
+    @action(detail=True, methods=["post"])
+    @_err
+    def reverse(self, request, pk=None):
+        custody = reverse_driver_custody(self.get_object().pk, company=self.get_company(), actor=request.user)
+        return Response(self.get_serializer(custody).data)
+
 
 class OwnerAdvanceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = OwnerAdvance.objects.select_related("branch", "owner", "treasury_account").all()
     serializer_class = OwnerAdvanceSerializer
     http_method_names = ["get", "post", "head", "options"]
-    permission_map = {"list": READ, "retrieve": READ, "create": POST}
+    permission_map = {"list": READ, "retrieve": READ, "create": POST, "reverse": REVERSE}
 
     def get_queryset(self):
         qs = self.apply_branch_filter(super().get_queryset())
@@ -519,6 +534,12 @@ class OwnerAdvanceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
             actor=request.user,
         )
         return Response(self.get_serializer(advance).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    @_err
+    def reverse(self, request, pk=None):
+        advance = reverse_owner_advance(self.get_object().pk, company=self.get_company(), actor=request.user)
+        return Response(self.get_serializer(advance).data)
 
 
 class OwnerSettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):

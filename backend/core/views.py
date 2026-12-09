@@ -5,11 +5,11 @@ import ipaddress
 import logging
 
 from django.conf import settings
-from django.core.cache import cache
 from django.db import connection, transaction
 from rest_framework import status, viewsets
 from rest_framework.authtoken.models import Token
 from rest_framework.decorators import action, api_view, permission_classes
+from rest_framework.exceptions import APIException
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -102,22 +102,42 @@ def _client_ip(request):
     return remote
 
 
+class RateLimitUnavailable(APIException):
+    """مخزن حد المعدل تعطّل — المستدعي يرفض الطلب صراحة (fail-closed).
+
+    APIException (503) كي تُرفض صراحة أيضًا المسارات التي تستدعي
+    _rate_limited دون التقاط (نسيت كلمة المرور وتغيير البريد بعد الدمج):
+    DRF يحوّلها إلى 503 بدل 500 أو سماح صامت.
+    """
+
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_detail = "الخدمة غير متاحة مؤقتًا. حاول مرة أخرى بعد دقائق."
+    default_code = "rate_limit_unavailable"
+
+
+def _rate_limit_unavailable_response():
+    response = Response(
+        {"detail": "الخدمة غير متاحة مؤقتًا. حاول مرة أخرى بعد دقائق."},
+        status=status.HTTP_503_SERVICE_UNAVAILABLE,
+    )
+    response["Retry-After"] = "60"
+    return response
+
+
 def _rate_limited(key, limit, timeout=3600):
-    """عداد حد معدل ذري قدر الإمكان (add/incr) — True عند التجاوز."""
-    digest = hashlib.sha256(key.encode()).hexdigest()
-    cache_key = f"rate-limit:{digest}"
+    """عدّاد حد معدل مشترك (قاعدة البيانات) — True عند التجاوز.
+
+    فشل المخزن يرفع RateLimitUnavailable بدل السماح الصامت القديم
+    (كان يسجّل الخطأ ويرجع False). والمخزن قاعدة البيانات لا الذاكرة
+    المحلية، فالعدّاد مشترك بين كل عمليات التطبيق.
+    """
+    from .login_security import hit_rate_limit
+
     try:
-        if cache.add(cache_key, 1, timeout=timeout):
-            return False
-        try:
-            count = cache.incr(cache_key)
-        except ValueError:
-            cache.set(cache_key, 1, timeout=timeout)
-            return False
-        return count > limit
-    except Exception:
+        return hit_rate_limit(key, limit, timeout)
+    except Exception as exc:
         logger.exception("تعذّر فحص حد المعدل")
-        return False
+        raise RateLimitUnavailable from exc
 
 
 @api_view(["GET"])
@@ -204,7 +224,11 @@ class SetupView(APIView):
     def post(self, request):
         # حد معدل لكل IP: الإعداد الأولي عملية نادرة، والمحاولات
         # المتكررة محاولة استيلاء أو إساءة.
-        if _rate_limited(f"setup:{_client_ip(request)}", limit=10):
+        try:
+            setup_limited = _rate_limited(f"setup:{_client_ip(request)}", limit=10)
+        except RateLimitUnavailable:
+            return _rate_limit_unavailable_response()
+        if setup_limited:
             return Response(
                 {"detail": "محاولات إعداد كثيرة — انتظر ثم حاول لاحقًا."},
                 status=status.HTTP_429_TOO_MANY_REQUESTS,

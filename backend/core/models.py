@@ -365,6 +365,25 @@ class PasswordResetSession(models.Model):
         return f"{self.user.username} — {self.created_at:%Y-%m-%d %H:%M}"
 
 
+class RateLimitCounter(models.Model):
+    """عدّاد حد معدل عام (إعداد أولي، نسيت كلمة المرور) في قاعدة البيانات.
+
+    مشترك بين كل عمليات gunicorn (بخلاف LocMemCache لكل عملية) ولا يعتمد
+    على خدمة خارجية. المفتاح SHA-256 للقيمة فلا تُخزَّن معرّفات خام.
+    """
+
+    key = models.CharField("المفتاح (SHA-256)", max_length=64, unique=True)
+    count = models.PositiveIntegerField("العدد", default=0)
+    window_started_at = models.DateTimeField("بداية النافذة")
+
+    class Meta:
+        verbose_name = "عدّاد حد معدل"
+        verbose_name_plural = "عدّادات حد المعدل"
+
+    def __str__(self):
+        return f"{self.key[:8]}:{self.count}"
+
+
 class LoginThrottle(models.Model):
     """عدّاد محاولات دخول فاشلة لحساب أو IP — يدعم حظرًا مؤقتًا متصاعدًا.
 

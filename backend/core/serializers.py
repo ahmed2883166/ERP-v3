@@ -252,6 +252,8 @@ class UserCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         password = validated_data.pop("password")
         user = User(**validated_data)
         user.set_password(password)
+        # كلمة المرور وضعها المدير: يغيّرها الموظف بنفسه عند أول دخول.
+        user.must_change_password = True
         user.save()
         return user
 

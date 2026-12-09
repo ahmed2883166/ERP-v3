@@ -1,5 +1,10 @@
 """حماية مسار الدخول: حد محاولات فاشلة لكل حساب ولكل IP، وحظر مؤقت متصاعد.
 
+مقايضة معروفة ومقبولة: حظر الحساب يعني أن مهاجمًا يعرف اسم مستخدم يستطيع
+إبقاءه محظورًا بتكرار المحاولات الفاشلة. التخفيف: الحظر مؤقت دائمًا (سقف
+ساعة للحساب)، ومتصاعد لا دائم، وإعادة تعيين كلمة المرور بالبريد
+(reset_password) ترفع حظر الحساب، وكل ذلك مسجَّل في سجل التدقيق.
+
 القواعد (كلها قابلة للضبط عبر settings، والقيم الافتراضية أدناه):
 - LOGIN_ACCOUNT_MAX_FAILURES (5)  فشل خلال LOGIN_FAILURE_WINDOW_SECONDS (900)
   على الحساب نفسه يُحظر الحساب.
@@ -25,7 +30,7 @@ from django.utils import timezone
 
 from audit.services import log_action
 
-from .models import LoginThrottle
+from .models import LoginThrottle, RateLimitCounter
 
 logger = logging.getLogger(__name__)
 
@@ -155,3 +160,22 @@ def clear_account(username):
     """بعد إعادة تعيين كلمة المرور بالبريد: يرفع حظر الحساب (لا الـIP)."""
     scope, key = _keys(username, "")[0]
     LoginThrottle.objects.filter(scope=scope, key=key).delete()
+
+
+def hit_rate_limit(key, limit, window_seconds):
+    """يزيد عدّاد حد المعدل العام ويرجع True عند تجاوز الحد. يرفع عند فشل المخزن.
+
+    الفشل يُرفع ولا يُبتلع: المستدعي مسؤول عن الرفض الصريح (fail-closed).
+    """
+    now = timezone.now()
+    digest = _digest(f"rate:{key}")
+    with transaction.atomic():
+        row, _ = RateLimitCounter.objects.select_for_update().get_or_create(
+            key=digest, defaults={"count": 0, "window_started_at": now}
+        )
+        if now - row.window_started_at > timedelta(seconds=window_seconds):
+            row.count = 0
+            row.window_started_at = now
+        row.count += 1
+        row.save(update_fields=["count", "window_started_at"])
+        return row.count > limit

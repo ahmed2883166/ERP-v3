@@ -28,6 +28,19 @@ class Migration(migrations.Migration):
                 "verbose_name_plural": "عدّادات محاولات الدخول",
             },
         ),
+        migrations.CreateModel(
+            name="RateLimitCounter",
+            fields=[
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("key", models.CharField(max_length=64, unique=True, verbose_name="المفتاح (SHA-256)")),
+                ("count", models.PositiveIntegerField(default=0, verbose_name="العدد")),
+                ("window_started_at", models.DateTimeField(verbose_name="بداية النافذة")),
+            ],
+            options={
+                "verbose_name": "عدّاد حد معدل",
+                "verbose_name_plural": "عدّادات حد المعدل",
+            },
+        ),
         migrations.AddField(
             model_name="user",
             name="must_change_password",

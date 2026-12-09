@@ -256,3 +256,71 @@ class MustChangePasswordTests(TestCase):
     def test_unflagged_user_unaffected(self):
         boss = self._client("boss", "pass1234")
         self.assertEqual(boss.get("/api/core/users/").status_code, 200)
+
+
+class AdminCreatedUserMustChangeTests(MustChangePasswordTests):
+    """المستخدم الذي ينشئه المدير بكلمة مرور يغيّرها أول دخول."""
+
+    def test_admin_created_user_is_flagged_and_blocked_until_change(self):
+        admin = self._client("boss", "pass1234")
+        resp = admin.post(
+            "/api/core/users/",
+            {"username": "newbie", "password": "Init#1234", "role": "viewer", "first_name": "جديد"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertTrue(User.objects.get(username="newbie").must_change_password)
+        new = self._client("newbie", "Init#1234")
+        self.assertEqual(new.get("/api/core/branches/").status_code, 403)
+        done = new.post(
+            "/api/auth/change-password/",
+            {"current_password": "Init#1234", "new_password": "Mine#5678"},
+            format="json",
+        )
+        self.assertEqual(done.status_code, 200)
+        self.assertFalse(User.objects.get(username="newbie").must_change_password)
+
+    def test_setup_wizard_admin_not_flagged(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        User.objects.all().delete()
+        from core.models import Company
+
+        Company.objects.all().delete()
+        resp = APIClient().post(
+            "/api/setup/",
+            {
+                "company": {"name": "جديدة", "currency_code": "EGP"},
+                "admin": {"username": "owner", "password": "pass1234"},
+                "activities": [],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertFalse(User.objects.get(username="owner").must_change_password)
+
+
+class GenericRateLimiterTests(TestCase):
+    def test_forgot_password_limiter_failure_rejects_not_silent(self):
+        with mock.patch("core.login_security.hit_rate_limit", side_effect=RuntimeError("store down")):
+            resp = APIClient().post("/api/auth/forgot-password/", {"identifier": "x"}, format="json")
+        self.assertEqual(resp.status_code, 503)
+
+    def test_setup_limiter_failure_rejects_not_silent(self):
+        with mock.patch("core.login_security.hit_rate_limit", side_effect=RuntimeError("store down")):
+            resp = APIClient().post("/api/setup/", {"company": {}, "admin": {}, "activities": []}, format="json")
+        self.assertEqual(resp.status_code, 503)
+
+    def test_counter_shared_across_processes_and_window_expires(self):
+        from core.models import RateLimitCounter
+
+        for _ in range(3):
+            self.assertFalse(login_security.hit_rate_limit("k", 3, 60))
+        cache.clear()
+        importlib.reload(login_security)  # عملية أخرى بذاكرة فارغة
+        self.assertTrue(login_security.hit_rate_limit("k", 3, 60))
+        self.assertEqual(RateLimitCounter.objects.count(), 1)
+        later = timezone.now() + timedelta(seconds=61)
+        with mock.patch("core.login_security.timezone.now", return_value=later):
+            self.assertFalse(login_security.hit_rate_limit("k", 3, 60))

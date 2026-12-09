@@ -74,6 +74,12 @@ def journal_screen_reversal_allowed(entry) -> bool:
         root = root.reversal_of
     if root.source_type in JOURNAL_SCREEN_REVERSIBLE_SOURCES:
         return True
+    # قيد إيصال تحصيل: عكسه من اليومية يردّ الخزينة ويترك الإيصال
+    # قائمًا، فعكسه من شاشته ليمرّ على reverse_customer_receipt
+    # ويصبغ المستند REVERSED في معاملة واحدة.
+    receipt_txn = getattr(root, "treasury_transaction", None)
+    if receipt_txn is not None and getattr(receipt_txn, "customer_receipt", None) is not None:
+        return False
     return bool(
         getattr(root, "treasury_transaction", None) is not None
         or getattr(root, "treasury_transfer", None) is not None

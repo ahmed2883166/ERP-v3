@@ -4754,3 +4754,58 @@ def reverse_customer_advance(advance, *, created_by=None, confirm_negative_treas
         details={"amount": str(advance.amount), "customer_id": advance.customer_id, "branch_id": advance.branch_id},
     )
     return advance
+
+
+@transaction.atomic
+def reverse_customer_receipt(receipt: CustomerReceipt, *, created_by=None) -> CustomerReceipt:
+    """عكس إيصال تحصيل: القيد وحركة الخزينة والمستند معًا.
+
+    الأصل يبقى محفوظًا، وقيد العكس يلغي القيد (reverse_journal يردّ رصيد
+    الخزينة التشغيلي). التخصيصات تبقى للسجل، وكل تقارير الذمم تطرح
+    التخصيص فقط ما دام قيد إيصاله فعّالًا (effective_linked_journal_q)،
+    فتعود ذمة الفاتورة وأعمارها إلى ما كانتا عليه قبل التحصيل. الجديد
+    هنا أن الإيصال نفسه يصبح REVERSED ومربوطًا بقيد العكس، فلا يبقى
+    إيصال قائم في الشاشة بينما الأستاذ يقول غير ذلك.
+
+    يُرفض العكس عند حركات لاحقة مبنية على الإيصال: فاتورة مخصصة لم تعد
+    مرحّلة، أو قيد مطابَق في تسوية بنكية.
+    """
+    receipt = CustomerReceipt.objects.select_for_update().get(pk=receipt.pk)
+    if receipt.status == CustomerReceipt.Status.REVERSED:
+        raise ValueError("إيصال التحصيل معكوس بالفعل — لا يُعكس مرتين.")
+    txn = receipt.treasury_transaction
+    entry = txn.journal_entry if txn is not None else None
+    if entry is None:
+        raise ValueError("إيصال التحصيل بلا حركة خزينة أو قيد مرتبط — لا يمكن عكسه آليًا، راجع سجل التدقيق.")
+    from accounting.models import JournalEntry
+    from accounting.services import reverse_journal
+
+    if entry.status != JournalEntry.Status.POSTED:
+        raise ValueError("قيد الإيصال غير مرحّل أو معكوس بالفعل — لا يمكن عكس الإيصال.")
+    bad_alloc = (
+        receipt.allocations.select_related("invoice").exclude(invoice__status=SalesInvoice.Status.POSTED).first()
+    )
+    if bad_alloc is not None:
+        raise ValueError(f"الفاتورة المخصصة {bad_alloc.invoice.number} لم تعد مرحّلة — عالج عكسها أولًا قبل عكس الإيصال.")
+    from reconciliation.models import StatementLine, StatementMatchAllocation
+
+    if (
+        StatementLine.objects.filter(matched_entry=entry).exists()
+        or StatementMatchAllocation.objects.filter(journal_entry=entry).exists()
+        or entry.carried_reconciliations.exists()
+    ):
+        raise ValueError("قيد الإيصال مطابَق في تسوية بنكية — فكّ المطابقة أولًا قبل عكس الإيصال.")
+    reversal = reverse_journal(entry, created_by=created_by)
+    receipt.status = CustomerReceipt.Status.REVERSED
+    receipt.reversal_entry = reversal
+    receipt.save(update_fields=["status", "reversal_entry"])
+    log_action(
+        user=created_by,
+        company=receipt.company,
+        action="reverse",
+        resource_type="customer_receipt",
+        object_id=receipt.pk,
+        label=receipt.number,
+        details={"amount": str(receipt.amount), "reversal_entry": reversal.number},
+    )
+    return receipt

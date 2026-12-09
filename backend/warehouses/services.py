@@ -88,6 +88,41 @@ def resolve_warehouse(company, branch, warehouse=None):
     return warehouse
 
 
+def product_availability(*, company, product):
+    """كمية صنف في كل مخازن الشركة النشطة — كمية فقط.
+
+    تُستخدم لاختيار وجهة تحويل أو طلب مخزون من فرع آخر: مستخدم محدود
+    بفرع يرى كميات مخازن الفروع الأخرى، ولا يُعاد أي رقم مالي — لا تكلفة
+    وحدة ولا متوسط تكلفة ولا قيمة مخزون (تلك تبقى في مسار أرصدة المخزن
+    المحصور في الفرع).
+    """
+    from retail.models import Stock
+
+    totals = {
+        row["warehouse_id"]: row["total"]
+        for row in Stock.objects.filter(company=company, product=product, warehouse__isnull=False)
+        .values("warehouse_id")
+        .annotate(total=Sum("quantity"))
+    }
+    rows = []
+    for warehouse in (
+        Warehouse.objects.filter(company=company, is_active=True)
+        .select_related("branch")
+        .order_by("branch__name", "name")
+    ):
+        rows.append(
+            {
+                "warehouse_id": warehouse.pk,
+                "warehouse_code": warehouse.code,
+                "warehouse_name": warehouse.name,
+                "branch": warehouse.branch_id,
+                "branch_name": warehouse.branch.name,
+                "quantity": str(totals.get(warehouse.pk) or Decimal("0")),
+            }
+        )
+    return rows
+
+
 def _adopt_legacy_stock(company, branch, warehouse):
     """نقل صفوف المخزون القديمة بلا مخزن (NULL) إلى هذا المخزن الافتراضي.
 

@@ -3,10 +3,16 @@
 from django.db import transaction
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
-from core.permissions import BranchScopedMixin, CompanyScopedMixin
+from core.permissions import (
+    BranchScopedMixin,
+    CompanyScopedMixin,
+    can_view_all_branches,
+    fill_branch,
+)
 from retail.models import Product
 
 from audit.services import log_action, log_model_change
@@ -14,12 +20,14 @@ from audit.services import log_action, log_model_change
 from .models import StorageLocation, Warehouse, WarehouseTransfer
 from .serializers import (
     StorageLocationSerializer,
+    WarehouseLookupSerializer,
     WarehouseSerializer,
     WarehouseTransferSerializer,
 )
 from .services import (
     cancel_warehouse_transfer,
     post_warehouse_transfer,
+    product_availability,
     set_default_warehouse,
     warehouse_stock_summary,
 )
@@ -28,7 +36,22 @@ READ = ("warehouses", "view")
 EDIT = ("warehouses", "edit")
 
 
-class WarehouseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+def _warehouse_has_stock(warehouse) -> bool:
+    """هل للمخزن أرصدة أو حركات مخزون؟
+
+    صفوف المخزون والحركات تحمل فرعها الخاص، فنقل المخزن إلى فرع آخر
+    بعدها يفصل رصيده عن فرعه — والمنع هنا كمنع إعادة ربط حساب الخزينة
+    بعد وجود حركات عليه.
+    """
+    from retail.models import Stock, StockMovement
+
+    return (
+        Stock.objects.filter(warehouse=warehouse).exclude(quantity=0).exists()
+        or StockMovement.objects.filter(warehouse=warehouse).exists()
+    )
+
+
+class WarehouseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = Warehouse.objects.select_related("branch").all()
     serializer_class = WarehouseSerializer
     filter_backends = [SearchFilter]
@@ -42,12 +65,15 @@ class WarehouseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "destroy": ("warehouses", "delete"),
         "set_default": EDIT,
         "stock": READ,
+        "lookup": READ,
+        "availability": READ,
     }
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        # نطاق الفرع: مستخدم محدود بفرع لا يرى مخازن فرع آخر (وإن عرف رقمها).
+        qs = self.apply_branch_filter(super().get_queryset())
         branch = self.request.query_params.get("branch")
-        if branch:
+        if branch and str(branch).isdigit():
             qs = qs.filter(branch_id=branch)
         is_transit = self.request.query_params.get("is_transit")
         if is_transit in ("0", "1"):
@@ -61,6 +87,31 @@ class WarehouseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         ctx = super().get_serializer_context()
         ctx["company"] = self.get_company()
         return ctx
+
+    def perform_create(self, serializer):
+        # الفرع: النشط إن لم يُرسل، وفرع آخر مرفوض لمستخدم محدود بفرع.
+        fill_branch(serializer, self)
+        super().perform_create(serializer)
+
+    def perform_update(self, serializer):
+        # نقل مخزن قائم إلى فرع آخر لمدير الشركة/صلاحية branch:all وحدهم —
+        # مستخدم محدود بفرع لا يُخرج مخزنه من نطاقه بتعديل الفرع — وممنوع
+        # بعد وجود أرصدة أو حركات مخزون على المخزن.
+        new_branch = serializer.validated_data.get("branch")
+        instance = serializer.instance
+        if new_branch is not None and new_branch.pk != instance.branch_id:
+            if not can_view_all_branches(self.request.user, self.get_company()):
+                raise PermissionDenied("لا يمكن نقل المخزن إلى فرع آخر.")
+            if _warehouse_has_stock(instance):
+                raise ValidationError(
+                    {
+                        "branch": (
+                            "لا يمكن تغيير فرع المخزن بعد وجود أرصدة أو حركات مخزون عليه — "
+                            "أنشئ مخزنًا في الفرع الآخر وانقل الرصيد بتحويل مخازن."
+                        )
+                    }
+                )
+        serializer.save()
 
     @action(detail=True, methods=["post"], url_path="set-default")
     def set_default(self, request, pk=None):
@@ -76,8 +127,41 @@ class WarehouseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         warehouse = self.get_object()
         return Response(warehouse_stock_summary(company=self.get_company(), warehouse=warehouse))
 
+    @action(detail=False, methods=["get"], url_path="lookup")
+    def lookup(self, request):
+        """قراءة خفيفة لكل مخازن الشركة (كود + اسم + فرع) — لاختيار وجهة
+        تحويل بين فرعين دون فتح أرصدة مخازن الفروع الأخرى ولا مواقعها ولا
+        تفاصيلها. القائمة الرئيسية تبقى مقتصرة على فرع المستخدم.
+        """
+        company = self.get_company()
+        if company is None:
+            return Response([])
+        qs = Warehouse.objects.filter(company=company).select_related("branch").order_by("branch__name", "name")
+        return Response(WarehouseLookupSerializer(qs, many=True).data)
 
-class StorageLocationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    @action(detail=False, methods=["get"], url_path="availability")
+    def availability(self, request):
+        """كمية صنف في كل مخازن الشركة — كمية فقط بلا تكلفة ولا قيمة.
+
+        لاختيار وجهة تحويل أو طلب مخزون من فرع آخر: مستخدم محدود بفرع
+        يرى المتاح في مخازن الفروع الأخرى، ولا يُعاد له أي رقم مالي.
+        """
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            product_id = int(self.request.query_params.get("product"))
+        except (TypeError, ValueError):
+            raise ValidationError({"product": "حدد الصنف المطلوب."}) from None
+        product = Product.objects.filter(company=company, pk=product_id).first()
+        if product is None:
+            raise ValidationError({"product": "الصنف غير موجود في شركتك."})
+        return Response(product_availability(company=company, product=product))
+
+
+class StorageLocationViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    # فرع الموقع هو فرع مخزنه — لا حقل فرع على النموذج نفسه.
+    branch_field = "warehouse__branch"
     queryset = StorageLocation.objects.select_related("warehouse", "parent").all()
     serializer_class = StorageLocationSerializer
     filter_backends = [SearchFilter]
@@ -98,7 +182,7 @@ class StorageLocationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return ctx
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         warehouse = self.request.query_params.get("warehouse")
         if warehouse:
             qs = qs.filter(warehouse_id=warehouse)
@@ -111,6 +195,23 @@ class StorageLocationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         if kind:
             qs = qs.filter(kind=kind)
         return qs
+
+    def _assert_warehouse_in_branch(self, warehouse):
+        """موقع التخزين تابع لفرع مخزنه: مستخدم محدود بفرع لا يكتب في مخزن
+        فرع آخر — حتى لو أرسل رقمه. الفرع بلا تحديد (branch:all) يمر."""
+        if warehouse is None:
+            return
+        branch = self.get_active_branch()
+        if branch is not None and warehouse.branch_id != branch.pk:
+            raise ValidationError({"warehouse": "المخزن لا يتبع الفرع النشط."})
+
+    def perform_create(self, serializer):
+        self._assert_warehouse_in_branch(serializer.validated_data.get("warehouse"))
+        super().perform_create(serializer)
+
+    def perform_update(self, serializer):
+        self._assert_warehouse_in_branch(serializer.validated_data.get("warehouse", serializer.instance.warehouse))
+        serializer.save()
 
     @action(detail=True, methods=["get"], url_path="balances")
     def balances(self, request, pk=None):
@@ -243,12 +344,28 @@ class WarehouseTransferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.M
             qs = qs.filter(status=status_param)
         return qs
 
+    def _assert_transfer_in_scope(self, from_warehouse, branch):
+        """عزل الفروع في إنشاء/تعديل التحويل: مستخدم محدود بفرع لا يُخرج
+        مخزونًا من مخزن فرع آخر ولا يسجّل التحويل على فرع آخر. الوجهة في
+        فرع آخر مشروعة (تحويل بين فرعين) — ومدير الشركة/branch:all يمر.
+        """
+        if can_view_all_branches(self.request.user, self.get_company()):
+            return
+        active = self.get_active_branch()
+        if active is None:
+            return
+        if from_warehouse is not None and from_warehouse.branch_id != active.pk:
+            raise PermissionDenied("لا يمكن إنشاء تحويل من مخزن فرع آخر.")
+        if branch is not None and branch.pk != active.pk:
+            raise PermissionDenied("لا يمكن إنشاء تحويل في فرع آخر.")
+
     def perform_create(self, serializer):
         company = self.get_company()
         from_warehouse = serializer.validated_data.get("from_warehouse")
         branch = serializer.validated_data.get("branch")
         if branch is None and from_warehouse is not None:
             branch = from_warehouse.branch
+        self._assert_transfer_in_scope(from_warehouse, branch)
         transfer = serializer.save(company=company, branch=branch)
         log_model_change(
             instance=transfer,
@@ -264,6 +381,10 @@ class WarehouseTransferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.M
         # تعديل المسودة (وغالبًا بنودها) حدث مستقل — اللقطة قبل الحفظ
         # مقابل الحالة بعده.
         before = _warehouse_transfer_snapshot(self.get_object())
+        self._assert_transfer_in_scope(
+            serializer.validated_data.get("from_warehouse", serializer.instance.from_warehouse),
+            serializer.validated_data.get("branch", serializer.instance.branch),
+        )
         transfer = serializer.save()
         fresh = WarehouseTransfer.objects.prefetch_related("lines__product").get(pk=transfer.pk)
         changes = _warehouse_transfer_changes(before, _warehouse_transfer_snapshot(fresh))

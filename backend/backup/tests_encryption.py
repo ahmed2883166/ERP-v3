@@ -257,7 +257,7 @@ class SecondaryDestinationEncryptedTests(TestCase):
         self.secondary = Path(self.tmp.name) / "secondary"
         self.primary.mkdir()
         self.secondary.mkdir()
-        o = override_settings(BACKUP_DIR=str(self.primary))
+        o = override_settings(BACKUP_DIR=str(self.primary), BACKUP_SECONDARY_ROOT=str(self.tmp.name))
         o.enable()
         self.addCleanup(o.disable)
         from backup.models import BackupSettings

@@ -5,13 +5,17 @@
 نسخة كاملة، استعادتها، التصفير، وجهة النسخة الثانية، وجداول النسخ —
 تتطلب فوق ذلك صلاحية إدارية على مستوى الشركة كلها (دور عام غير مقيّد
 بفرع أو core:branch_all)، فلا ينفّذها حاملُ دور فرعي ولو ملك
-backup:manage. الاستعادة عملية على مستوى قاعدة البيانات كلها، أما
-التصفير فمقيّد بشركة الطالب وحدها ولا يمسّ شركة أخرى ولا يمحو سجل
-التدقيق.
+backup:manage.
+
+الاستعادة تستبدل قاعدة البيانات كلها (كل الشركات)، فتحتاج فوق ذلك
+مشرفًا عامًا (superuser) ولا تتم إلا على خطوتين: رفع الملف ورمز تأكيد،
+ثم كلمة السر واسم القاعدة. والتصفير مقيّد بشركة الطالب وحدها ولا يمسّ
+شركة أخرى ولا يمحو سجل التدقيق.
 """
 
 import os
 import re
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -33,7 +37,27 @@ from .models import BackupRun, BackupSchedule
 from .serializers import BackupRunSerializer, BackupScheduleSerializer
 from .services import BackupError, backup_dir, is_test_database
 
-SAFE_FILENAME = re.compile(r"^erp-v3-(auto-)?backup-\d{8}_\d{6}(_\d{6}-[0-9a-f]{8})?\.dump$")
+# اسم ملف نسخة محفوظة: معرّف الشركة (c<id>) اختياري لأن الملفات القديمة
+# سابقة له، والملكية تُتحقق من السجل على أي حال.
+SAFE_FILENAME = re.compile(r"^erp-v3-(auto-|scheduled-)?backup-(c\d+-)?\d{8}_\d{6}(_\d{6}-[0-9a-f]{8})?\.dump$")
+
+
+class _TempFileResponse(FileResponse):
+    """استجابة ملف من مجلد مؤقت خاص، تحذفه كله عند إغلاق الاستجابة.
+
+    الملف المشفر يُكتب في مجلد 0700 بملف 0600، ويُحذف المجلد بعد أن
+    يقرأه العميل — لا تبقى نسخة كاملة في مجلد النظام بعد التنزيل.
+    """
+
+    def __init__(self, *args, temp_dir, **kwargs):
+        self._temp_dir = Path(temp_dir)
+        super().__init__(*args, **kwargs)
+
+    def close(self):
+        try:
+            super().close()
+        finally:
+            shutil.rmtree(self._temp_dir, ignore_errors=True)
 
 
 def _admin_company(request):
@@ -101,7 +125,7 @@ class BackupStatusView(_BackupBase):
                 # وتشرح الرفض لدور فرعي قبل أن يجرّبه.
                 "system_admin": can_manage
                 and permission_is_company_wide(request.user, _admin_company(request), "backup", "manage"),
-                "auto_backups": (services.list_auto_backups() if can_manage else []),
+                "auto_backups": (services.list_auto_backups(company=_admin_company(request)) if can_manage else []),
                 "secondary": _secondary_payload(request) if can_manage else None,
                 "scheduler": services.scheduler_status(_admin_company(request)) if can_manage else None,
             }
@@ -114,6 +138,8 @@ def _secondary_payload(request):
         return None
     return {
         "secondary_dir": settings_obj.secondary_dir,
+        "root": services.secondary_root(),
+        "root_configured": bool(services.secondary_root()),
         "warning": services.secondary_drive_warning(settings_obj.secondary_dir),
         "last_status": settings_obj.last_secondary_status,
         "last_error": settings_obj.last_secondary_error,
@@ -173,10 +199,16 @@ class BackupDownloadView(_SystemBackupBase):
 
     def get(self, request):
         # تحميل النسخة قراءة فقط — مسموح حتى في الاختبارات (لا يغيّر شيئًا).
+        # مجلد خاص (0700) وملف 0600 من لحظة الإنشاء (mkstemp): لا اسم متوقع
+        # في مجلد النظام ولا قراءة للملف من مستخدم آخر على الجهاز.
+        work = Path(tempfile.mkdtemp(prefix="erp-v3-download-"))
         try:
             filename = services.backup_filename_now()
-            tmp = Path(tempfile.gettempdir()) / filename
+            fd, tmp_name = tempfile.mkstemp(prefix="backup-", suffix=".dump", dir=work)
+            os.close(fd)
+            tmp = Path(tmp_name)
             services.write_encrypted_backup(tmp)
+            os.chmod(tmp, 0o600)
             size = tmp.stat().st_size
             secondary = services.copy_to_secondary(_admin_company(request), tmp, prefix="erp-v3-backup-", keep=7)
             log_action(
@@ -187,8 +219,9 @@ class BackupDownloadView(_SystemBackupBase):
                 label=filename,
                 details={"size": size, "secondary": secondary},
             )
-            response = FileResponse(
+            response = _TempFileResponse(
                 open(tmp, "rb"),
+                temp_dir=work,
                 as_attachment=True,
                 filename=filename,
                 content_type="application/octet-stream",
@@ -203,19 +236,32 @@ class BackupDownloadView(_SystemBackupBase):
         except services.BackupNotAllowed as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
         except BackupError as exc:
+            shutil.rmtree(work, ignore_errors=True)
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except BaseException:
+            shutil.rmtree(work, ignore_errors=True)
+            raise
 
 
 @method_decorator(transaction.non_atomic_requests, name="dispatch")
 class AutoBackupDownloadView(_SystemBackupBase):
     """تحميل نسخة تلقائية محفوظة (من طلبات التصفير) — إدارة على مستوى
-    الشركة، لأن الملف نسخة كاملة من قاعدة البيانات."""
+
+    إدارة فقط، لأن الملف نسخة كاملة من قاعدة البيانات، ولشركة الملف
+    وحدها: معرّف الشركة في الاسم + سجل يثبت الملكية، وإلا رُفض الطلب.
+    """
 
     system_admin_denied_message = services.system_admin_message(services.ACTION_DOWNLOAD)
 
     def get(self, request, filename):
         if not SAFE_FILENAME.match(filename or ""):
             return Response({"detail": "اسم الملف غير صالح."}, status=status.HTTP_400_BAD_REQUEST)
+        # الملكية قبل أي شيء: الملف نسخة كاملة من قاعدة البيانات، فلا
+        # يُخدم لغير شركته (أو للمشرف العام) ولو حمل backup:manage.
+        try:
+            owner_company_id = services.verify_backup_file_owner(request.user, filename)
+        except BackupError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
         path = backup_dir() / filename
         if not path.exists():
             return Response({"detail": "ملف النسخة غير موجود."}, status=status.HTTP_404_NOT_FOUND)
@@ -226,7 +272,7 @@ class AutoBackupDownloadView(_SystemBackupBase):
             action="backup",
             resource_type="backup",
             label=filename,
-            details={"auto_backup_download": True},
+            details={"auto_backup_download": True, "owner_company_id": owner_company_id},
         )
         return FileResponse(
             open(path, "rb"),
@@ -238,21 +284,21 @@ class AutoBackupDownloadView(_SystemBackupBase):
 
 @method_decorator(transaction.non_atomic_requests, name="dispatch")
 class BackupRestoreView(_SystemBackupBase):
-    """استعادة قاعدة البيانات من ملف نسخة مرفوع.
+    """الخطوة 1 من الاستعادة: رفع الملف + تحقق + رمز تأكيد — بلا أي تبديل.
 
-    تبديل قاعدة البيانات كلها (كل الشركات) — إجراء إداري على مستوى النظام
-    لا صلاحية فرع.
-
-    خارج معاملة الطلب لأن الاستعادة تغلق اتصال Django وتبدّل قاعدة
-    البيانات نفسها؛ سجل التدقيق بعد التبديل يرفع خطأه ولا يبتلعه.
-
-    يرفض في بيئة الاختبار، ويرفض أي ملف ليس نسخة صحيحة من هذا البرنامج
-    قبل أي مسح. الاستعادة نفسها تتم في قاعدة مؤقتة ثم تبديل آمن.
+    الاستعادة تستبدل قاعدة البيانات كلها (كل الشركات)، فلا تُنفَّذ بطلب
+    واحد: هذا الطلب يتحقق من الملف ويحجزه في مجلد خاص ويعيد رمزًا لمرة
+    واحدة، ولا يمسّ القاعدة الحالية إطلاقًا. التبديل يحدث في
+    /restore/confirm/ وحده، بكلمة سر مشرف عام + اسم قاعدة البيانات مكتوبًا.
     """
 
     system_admin_denied_message = services.system_admin_message(services.ACTION_RESTORE)
 
     def post(self, request):
+        try:
+            services.assert_restore_superuser(request.user)
+        except services.RestoreNotAllowed as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
         if is_test_database():
             return Response(
                 {"detail": "الاستعادة ممنوعة أثناء تشغيل الاختبارات."},
@@ -263,50 +309,71 @@ class BackupRestoreView(_SystemBackupBase):
             return Response({"detail": "أرفق ملف النسخة أولًا."}, status=status.HTTP_400_BAD_REQUEST)
         if upload.size > services.MAX_UPLOAD_BYTES:
             return Response({"detail": "ملف النسخة كبير جدًا (الحد 2 غيغابايت)."}, status=status.HTTP_400_BAD_REQUEST)
-        tmp_path = Path(tempfile.gettempdir()) / (
-            f"erp-v3-restore-{request.user.pk}-{services.backup_filename_now(prefix='')}"
-        )
         try:
-            with open(tmp_path, "wb") as dest:
-                for chunk in upload.chunks():
-                    dest.write(chunk)
-            result = services.perform_restore(tmp_path, actor=request.user)
-            log_action(
-                user=request.user,
-                company=_admin_company(request),
-                action="restore",
-                resource_type="restore",
-                label=result["restored_from"],
-                details={
-                    "previous_database": result["previous_database"],
-                    "database": result["database"],
-                },
-            )
-            return Response(
-                {
-                    "detail": "تمت الاستعادة بنجاح.",
-                    "database": result["database"],
-                    "previous_database": result["previous_database"],
-                    "restored_from": result["restored_from"],
-                    "encrypted": result["encrypted"],
-                    "legacy_unencrypted": result["legacy_unencrypted"],
-                    "warning": (
-                        "الملف نسخة قديمة غير مشفرة — أُخذت قبل تفعيل التشفير. "
-                        "خذ نسخة جديدة مشفرة واحذف القديمة من كل مكان."
-                        if result["legacy_unencrypted"]
-                        else None
-                    ),
-                }
-            )
-        except services.BackupNotAllowed as exc:
+            data = services.request_restore(request.user, upload)
+        except services.RestoreNotAllowed as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
         except BackupError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        finally:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
+        return Response(
+            {
+                "detail": (
+                    "تم التحقق من الملف وحجزه. أكمل التأكيد بكلمة سر المشرف العام وكتابة اسم قاعدة البيانات حرفيًا."
+                ),
+                **data,
+            }
+        )
+
+
+@method_decorator(transaction.non_atomic_requests, name="dispatch")
+class BackupRestoreConfirmView(_SystemBackupBase):
+    """الخطوة 2 من الاستعادة: رمز + كلمة سر المشرف العام + كتابة اسم القاعدة.
+
+    تحتاج مع المشرف العام صلاحية إدارية على مستوى الشركة كلها، مثل خطوة
+    الرفع: الاستعادة تبدّل قاعدة البيانات كلها.
+
+    لا يبدأ أي مساس بالقاعدة قبل اكتمال الثلاثة، ثم مطابقة بصمة الملف
+    المحجوز. سجل التدقيق يُكتب قبل التبديل وبعده.
+    """
+
+    system_admin_denied_message = services.system_admin_message(services.ACTION_RESTORE)
+
+    def post(self, request):
+        try:
+            services.assert_restore_superuser(request.user)
+        except services.RestoreNotAllowed as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+        if is_test_database():
+            return Response(
+                {"detail": "الاستعادة ممنوعة أثناء تشغيل الاختبارات."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            result = services.confirm_restore(
+                request.user,
+                token=request.data.get("token") or "",
+                password=request.data.get("password") or "",
+                confirmation=request.data.get("confirmation") or "",
+            )
+        except services.RestoreNotAllowed as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+        except BackupError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            {
+                "detail": "تمت الاستعادة بنجاح.",
+                "database": result["database"],
+                "previous_database": result["previous_database"],
+                "restored_from": result["restored_from"],
+                "encrypted": result["encrypted"],
+                "legacy_unencrypted": result["legacy_unencrypted"],
+                "warning": (
+                    "الملف نسخة قديمة غير مشفرة — أُخذت قبل تفعيل التشفير. خذ نسخة جديدة مشفرة واحذف القديمة من كل مكان."
+                    if result["legacy_unencrypted"]
+                    else None
+                ),
+            }
+        )
 
 
 class ResetRequestView(_SystemBackupBase):

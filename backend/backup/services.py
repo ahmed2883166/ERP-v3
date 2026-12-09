@@ -16,6 +16,13 @@
      المفتاح) قبل أي شيء: الملف المعدَّل أو المقطوع أو بمفتاح خطأ يُرفض
      قبل أي مسح. النسخ القديمة غير المشفرة تُقبل افتراضيًا (مع تنبيه)
      إلا إذا ضُبط BACKUP_ALLOW_UNENCRYPTED_RESTORE=false.
+
+  الاستعادة لا تُنفَّذ بطلب واحد: الملف يُرفع ويُتحقق منه ويُحجز في
+  مجلد خاص ببصمة SHA-256، ويُصدر رمز لمرة واحدة (10 دقائق)، ثم لا
+  يحدث التبديل إلا بتأكيد يشترط: الرمز + كلمة سر مشرف عام (superuser
+  لأن الاستعادة تستبدل قاعدة البيانات كلها، كل الشركات) + كتابة اسم
+  قاعدة البيانات حرفيًا + تطابق بصمة الملف. سجل التدقيق يُكتب قبل
+  التبديل وبعده (انظر request_restore / confirm_restore).
   1. التحقق من الملف (بصمة PGDMP + قراءة فهرس pg_restore -l + بصمة
      جداول ERP-v3) — ملف ليس نسخة من هذا البرنامج يُرفض قبل أي مسح.
   2. الاستعادة في قاعدة بيانات مؤقتة جديدة، والتحقق منها (جداول
@@ -85,6 +92,7 @@ REQUIRED_TOC_TABLES = ("core_company", "audit_auditlog", "modules_module")
 RESET_TOKEN_TTL_MINUTES = 10
 AUTO_BACKUP_KEEP = 5
 AUTO_BACKUP_PREFIX = "erp-v3-auto-backup-"
+COMPANY_TAG = "c"  # يلي البادئة في اسم الملف: erp-v3-auto-backup-c3-...
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 غيغابايت كحد أقصى لملف الاستعادة
 
 
@@ -134,6 +142,14 @@ def assert_system_backup_admin(user, company=None, *, action):
 
     if not permission_is_company_wide(user, company, "backup", "manage"):
         raise BackupNotAllowed(system_admin_message(action))
+
+
+class RestoreNotAllowed(BackupError):
+    """طلب استعادة رفضه حارس الصلاحية — يُميَّز عن خطأ التشغيل ليُعاد 403.
+
+    الاستعادة تبدّل قاعدة البيانات كلها (كل الشركات)، فليست إجراءً على
+    مستوى شركة واحدة: تحتاج مشرفًا عامًا في السيرفر (is_superuser).
+    """
 
 
 # ---------------------------------------------------------------------------
@@ -223,14 +239,34 @@ def secondary_drive_warning(path_str):
     return None
 
 
-def validate_secondary_dir(path_str):
-    """التحقق أن المجلد موجود أو قابل للإنشاء وقابل للكتابة.
+def secondary_root():
+    """جذر مجلدات النسخة الثانية المسموح بها (BACKUP_SECONDARY_ROOT)."""
+    return str(getattr(settings, "BACKUP_SECONDARY_ROOT", "") or "").strip()
 
+
+def validate_secondary_dir(path_str):
+    """التحقق أن المجلد داخل الجذر المسموح، وقابل للإنشاء والكتابة.
+
+    المسار مقيّد بـ BACKUP_SECONDARY_ROOT: أي مسار خارجه يُرفض قبل إنشاء
+    أي مجلد، فلا يستطيع مدير ضبط الوجهة الثانية على مسار نظام حساس.
     يعيد (Path, warning) أو يرفع BackupError برسالة عربية واضحة.
     """
     text = (path_str or "").strip()
     if not text:
         raise BackupError("أدخل مسار مجلد النسخة الثانية، مثل D:\\ERP-v3-Backups.")
+    root = secondary_root()
+    if not root:
+        raise BackupError(
+            "لم يُضبط جذر مجلدات النسخة الثانية (BACKUP_SECONDARY_ROOT) على السيرفر — "
+            "اضبطه أولًا (مثل D:\\ERP-v3-Backups) ثم ضع مجلد النسخة داخله."
+        )
+    try:
+        root_path = Path(root).resolve()
+        resolved = Path(text).resolve()
+    except OSError as exc:
+        raise BackupError(f"تعذّر تحليل مسار النسخة الثانية «{text}». ({exc.strerror or exc})")
+    if not resolved.is_relative_to(root_path):
+        raise BackupError(f"مجلد النسخة الثانية «{text}» خارج الجذر المسموح «{root}» — اختر مجلدًا داخله.")
     path = Path(text)
     try:
         path.mkdir(parents=True, exist_ok=True)
@@ -267,6 +303,54 @@ def _prune_dir(directory, prefix, keep):
             logger.warning("تعذّر حذف نسخة قديمة: %s", old)
 
 
+def _company_tag(prefix, company):
+    """بادئة ملف النسخة ومعها معرّف الشركة: erp-v3-...-c<id>-<وقت>-<رمز>.
+
+    اسم الملف يحمل الشركة التي تخصها النسخة، فيُعرف مالك الملف من اسمه
+    حتى لو ضاع سجل التشغيل، ولا يُخدم ملف شركة لحساب شركة أخرى.
+    """
+    company_id = company if isinstance(company, int) else getattr(company, "pk", None)
+    return f"{prefix}{COMPANY_TAG}{company_id}-" if company_id else prefix
+
+
+def backup_file_company_id(filename):
+    """معرّف الشركة من اسم ملف النسخة، أو None لملف قديم بلا معرّف."""
+    import re
+
+    match = re.search(r"-c(\d+)-\d{8}_\d{6}", filename or "")
+    return int(match.group(1)) if match else None
+
+
+def verify_backup_file_owner(user, filename):
+    """يتحقق أن ملف نسخة محفوظة يخص شركة الطالب، وإلا رفض صريح.
+
+    ثلاث طبقات: مشرف عام يمر (هو مالك السيرفر)، ثم معرّف الشركة في اسم
+    الملف، ثم سجل يثبت الملكية (BackupRun للنسخ المجدولة أو ResetRequest
+    للنسخ التلقائية). ملف بلا سجل ولا معرّف لا يُخدم لأحد غير المشرف
+    العام: لا نسخة كاملة بلا دليل ملكية.
+
+    يعيد معرّف الشركة المالك (أو None للمشرف العام).
+    """
+    if getattr(user, "is_superuser", False):
+        return None
+    company_id = getattr(user, "company_id", None)
+    if company_id is None:
+        raise BackupError("لا توجد شركة نشطة لهذا المستخدم — لا يمكن تحديد مالك النسخة.")
+    tagged = backup_file_company_id(filename)
+    if tagged is not None and tagged != company_id:
+        raise BackupError("ملف النسخة يخص شركة أخرى — لا يمكن تنزيله من حسابك.")
+    from .models import BackupRun, ResetRequest
+
+    owner = BackupRun.objects.filter(filename=filename).values_list("company_id", flat=True).first()
+    if owner is None:
+        owner = ResetRequest.objects.filter(backup_filename=filename).values_list("company_id", flat=True).first()
+    if owner is None:
+        raise BackupError("لا يوجد سجل يثبت أن هذه النسخة تخص شركتك — تنزيلها مرفوض.")
+    if owner != company_id:
+        raise BackupError("ملف النسخة يخص شركة أخرى — لا يمكن تنزيله من حسابك.")
+    return owner
+
+
 def copy_to_secondary(company, primary_path, *, prefix, keep):
     """نسخ نسخة جديدة إلى الوجهة الثانية إن ضُبطت.
 
@@ -286,7 +370,7 @@ def copy_to_secondary(company, primary_path, *, prefix, keep):
         dest_dir, _ = validate_secondary_dir(settings_obj.secondary_dir)
         dest = dest_dir / Path(primary_path).name
         shutil.copy2(primary_path, dest)
-        _prune_dir(dest_dir, prefix, keep)
+        _prune_dir(dest_dir, _company_tag(prefix, company), keep)
         result.update(ok=True, path=str(dest))
     except Exception as exc:  # فشل الثانية يُسجَّل ولا يكسر الأساسية
         result["error"] = str(exc)
@@ -363,11 +447,15 @@ def write_encrypted_backup(output_path):
     return output_path
 
 
-def backup_filename_now(prefix="erp-v3-backup-"):
-    # ميكروثانية + رمز عشوائي: عمليتان تبدآن في الثانية نفسها لا
-    # تتشاركان اسم الملف أبدًا فلا تكتب إحداهما فوق نسخة الأخرى.
+def backup_filename_now(prefix="erp-v3-backup-", company=None):
+    """اسم ملف نسخة فريد، ويحمل شركته إن مُرِّرت.
+
+    ميكروثانية + رمز عشوائي: عمليتان تبدآن في الثانية نفسها لا تتشاركان
+    اسم الملف أبدًا فلا تكتب إحداهما فوق نسخة الأخرى. ومع `company`
+    يدخل معرّف الشركة في الاسم (c<id>) فيُعرف مالك الملف من اسمه.
+    """
     ts = timezone.now().strftime("%Y%m%d_%H%M%S_%f")
-    return f"{prefix}{ts}-{secrets.token_hex(4)}.dump"
+    return f"{_company_tag(prefix, company)}{ts}-{secrets.token_hex(4)}.dump"
 
 
 def create_auto_backup(company=None):
@@ -376,12 +464,12 @@ def create_auto_backup(company=None):
     تعيد بياناتها (اسم الملف/الحجم/التاريخ/رابط التنزيل). النسخ القديمة
     تُحذف تلقائيًا ويُحتفظ بآخر AUTO_BACKUP_KEEP نسخ فقط.
     """
-    filename = backup_filename_now(prefix=AUTO_BACKUP_PREFIX)
+    filename = backup_filename_now(prefix=AUTO_BACKUP_PREFIX, company=company)
     path = backup_dir() / filename
     write_encrypted_backup(path)
     size = path.stat().st_size
     secondary = copy_to_secondary(company, path, prefix=AUTO_BACKUP_PREFIX, keep=AUTO_BACKUP_KEEP)
-    prune_auto_backups()
+    prune_auto_backups(company=company)
     return {
         "filename": filename,
         "size": size,
@@ -394,9 +482,13 @@ def create_auto_backup(company=None):
 SCHEDULED_BACKUP_PREFIX = "erp-v3-scheduled-backup-"
 
 
-def prune_scheduled_backups(keep=7):
-    """حذف النسخ المجدولة القديمة والاحتفاظ بآخر `keep` نسخة."""
-    _prune_dir(backup_dir(), SCHEDULED_BACKUP_PREFIX, keep)
+def prune_scheduled_backups(keep=7, company=None):
+    """حذف النسخ المجدولة القديمة والاحتفاظ بآخر `keep` نسخة.
+
+    مع `company` يقتصر الحذف على ملفات تلك الشركة وحدها: جدول شركة لا
+    يمحو احتياطي شركة أخرى مهما كان الاحتفاظ صغيرًا.
+    """
+    _prune_dir(backup_dir(), _company_tag(SCHEDULED_BACKUP_PREFIX, company), keep)
 
 
 SCHEDULED_BACKUP_MAX_ATTEMPTS = 3
@@ -501,7 +593,7 @@ def _run_scheduled_backup_locked(schedule):
         schedule=schedule,
         status=BackupRun.STATUS_RUNNING,
     )
-    filename = backup_filename_now(prefix=SCHEDULED_BACKUP_PREFIX)
+    filename = backup_filename_now(prefix=SCHEDULED_BACKUP_PREFIX, company=schedule.company)
     path = backup_dir() / filename
     delay = getattr(settings, "BACKUP_RETRY_DELAY_SECONDS", SCHEDULED_BACKUP_RETRY_DELAY_SECONDS)
     last_error = None
@@ -573,27 +665,36 @@ def _run_scheduled_backup_locked(schedule):
         ]
     )
     if run.status == BackupRun.STATUS_OK:
-        prune_scheduled_backups(keep=schedule.keep_n)
+        prune_scheduled_backups(keep=schedule.keep_n, company=schedule.company)
     return run
 
 
-def prune_auto_backups(keep=AUTO_BACKUP_KEEP):
-    _prune_dir(backup_dir(), AUTO_BACKUP_PREFIX, keep)
+def prune_auto_backups(keep=AUTO_BACKUP_KEEP, company=None):
+    _prune_dir(backup_dir(), _company_tag(AUTO_BACKUP_PREFIX, company), keep)
 
 
-def list_auto_backups():
-    """قائمة النسخ التلقائية المحفوظة (الأحدث أولًا)."""
+def list_auto_backups(company=None):
+    """قائمة النسخ التلقائية المحفوظة (الأحدث أولًا).
+
+    مع `company` تُعرض ملفات تلك الشركة والملفات القديمة التي لا تحمل
+    معرّف شركة (قبل SM-04) — ولا تُعرض ملفات شركة أخرى.
+    """
     import datetime
 
+    company_id = company if isinstance(company, int) else getattr(company, "pk", None)
     out = []
     for path in sorted(
         backup_dir().glob(f"{AUTO_BACKUP_PREFIX}*.dump"),
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     ):
+        owner = backup_file_company_id(path.name)
+        if company_id is not None and owner is not None and owner != company_id:
+            continue
         out.append(
             {
                 "filename": path.name,
+                "company_id": owner,
                 "size": path.stat().st_size,
                 "created_at": datetime.datetime.fromtimestamp(
                     path.stat().st_mtime,
@@ -863,6 +964,209 @@ def _perform_restore_plain(path, restored_from):
         if not swapped:
             _drop_database_quiet(tmp_db)
         connection.close()
+
+
+# ---------------------------------------------------------------------------
+# الاستعادة بتأكيد: رفع الملف + رمز لمرة واحدة، ثم تأكيد صريح
+# ---------------------------------------------------------------------------
+
+RESTORE_TOKEN_TTL_MINUTES = 10
+RESTORE_STAGING_PREFIX = "erp-v3-restore-stage-"
+
+# نص الرفض الموحد لغير المشرف العام.
+RESTORE_SUPERUSER_REQUIRED = (
+    "الاستعادة تستبدل قاعدة البيانات كلها — كل الشركات وكل بياناتها — فليست إجراءً "
+    "على مستوى شركة واحدة: تحتاج حساب مشرف عام (superuser) على السيرفر. "
+    "اطلب من مشرف النظام تنفيذها بحسابه."
+)
+
+
+def assert_restore_superuser(user):
+    """حارس الاستعادة: مشرف عام فقط، وإلا رفض صريح يُعاد 403 في الواجهة."""
+    if not getattr(user, "is_superuser", False):
+        raise RestoreNotAllowed(RESTORE_SUPERUSER_REQUIRED)
+
+
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def prune_stale_restore_staging(now=None):
+    """حذف مجلدات الاستعادة المحجوزة التي انتهت مهلتها بلا تأكيد."""
+    cutoff = (now or time.time()) - RESTORE_TOKEN_TTL_MINUTES * 60
+    for work in Path(tempfile.gettempdir()).glob(f"{RESTORE_STAGING_PREFIX}*"):
+        try:
+            if work.is_dir() and work.stat().st_mtime < cutoff:
+                shutil.rmtree(work, ignore_errors=True)
+        except OSError:
+            logger.warning("تعذّر حذف مجلد استعادة قديم: %s", work)
+
+
+def stage_restore_upload(upload):
+    """يحجز الملف المرفوع في مجلد خاص (0700) بملف 0600، ويعيد (مسار, حجم, بصمة).
+
+    لا يُكتب الملف في مجلد النظام العام باسم متوقع: المجلد نفسه يُنشأ
+    بـ mkdtemp (0700) والملف بـ mkstemp (0600)، ولا يُقرأ إلا من خطوة
+    التأكيد التي تحمل مساره في سجل الطلب.
+    """
+    prune_stale_restore_staging()
+    work = Path(tempfile.mkdtemp(prefix=RESTORE_STAGING_PREFIX))
+    fd, name = tempfile.mkstemp(prefix="upload-", suffix=".dump", dir=work)
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with os.fdopen(fd, "wb") as dest:
+            for chunk in upload.chunks():
+                digest.update(chunk)
+                size += len(chunk)
+                dest.write(chunk)
+    except BaseException:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+    path = Path(name)
+    os.chmod(path, 0o600)
+    return path, size, digest.hexdigest()
+
+
+def request_restore(user, upload):
+    """الخطوة 1 من الاستعادة: تحقق من الملف وحجزه، وإصدار رمز تأكيد.
+
+    لا يبدّل شيئًا: لا قاعدة مؤقتة ولا مساس بالقاعدة الحالية. الملف
+    يُتحقق منه كنسخة من هذا البرنامج قبل إصدار الرمز، ويُحجز ببصمته
+    حتى تُطابق في خطوة التأكيد — فلا يُستعاد ملف غير الذي رآه الطالب.
+    """
+    from .models import RestoreRequest
+
+    assert_restore_superuser(user)
+    staged, size, digest = stage_restore_upload(upload)
+    ok, reason = validate_backup(staged)
+    if not ok:
+        shutil.rmtree(staged.parent, ignore_errors=True)
+        raise BackupError(reason)
+    filename = os.path.basename(getattr(upload, "name", "") or "backup.dump")[:255]
+    token = secrets.token_urlsafe(32)
+    database = db_settings()["NAME"]
+    expires_at = timezone.now() + timedelta(minutes=RESTORE_TOKEN_TTL_MINUTES)
+    RestoreRequest.objects.create(
+        user=user,
+        token_hash=_hash_token(token),
+        filename=filename,
+        staged_path=str(staged),
+        size_bytes=size,
+        sha256=digest,
+        database_name=database,
+        expires_at=expires_at,
+    )
+    log_action(
+        user=user,
+        company=getattr(user, "company", None),
+        action="restore",
+        resource_type="restore",
+        label=filename,
+        details={
+            "stage": "requested",
+            "size": size,
+            "sha256": digest,
+            "database": database,
+            "company_id": getattr(user, "company_id", None),
+        },
+    )
+    return {
+        "token": token,
+        "filename": filename,
+        "size": size,
+        "sha256": digest,
+        "database": database,
+        "confirmation": database,
+        "expires_at": expires_at.isoformat(),
+        "expires_in_minutes": RESTORE_TOKEN_TTL_MINUTES,
+    }
+
+
+def confirm_restore(user, token, password, confirmation):
+    """الخطوة 2 من الاستعادة: رمز + كلمة سر المشرف + كتابة اسم القاعدة.
+
+    الترتيب: الرمز، ثم الصلاحية، ثم كلمة السر، ثم الاسم المكتوب، ثم
+    بصمة الملف المحجوز، ثم التبديل. لا يبدأ أي مساس بالقاعدة قبل
+    اكتمالها جميعًا.
+
+    سجل التدقيق يُكتب قبل التبديل (من طلب الاستعادة، وماذا رفع، ومتى)
+    وبعده (نتيجة التبديل). سطر «قبل التبديل» لا يمكن أن يبقى في القاعدة
+    الجديدة لأنها قادمة من النسخة نفسها، فيبقى في القاعدة القديمة
+    المحفوظة باسم *_prev_*؛ وسطر النتيجة يُكتب بعد التبديل في القاعدة
+    الجديدة، وفشله لا يُفشل استعادة تمت بالفعل.
+    """
+    from .models import RestoreRequest
+
+    assert_restore_superuser(user)
+    with transaction.atomic():
+        # قفل الصف: طلبان متزامنان بالرمز نفسه يتسلسلان، والثاني يجد
+        # الرمز مستخدمًا فيُرفض — لا استعادتان لملف واحد.
+        req = RestoreRequest.objects.select_for_update().filter(token_hash=_hash_token(token or ""), user=user).first()
+        if req is None:
+            raise BackupError("رمز الاستعادة غير صحيح.")
+        if req.used_at is not None:
+            raise BackupError("رمز الاستعادة مستخدم من قبل — ارفع الملف من جديد.")
+        if timezone.now() > req.expires_at:
+            raise BackupError("انتهت صلاحية رمز الاستعادة (10 دقائق) — ارفع الملف من جديد.")
+        if not user.check_password(password or ""):
+            raise BackupError("كلمة سر المشرف العام غير صحيحة.")
+        if (confirmation or "").strip() != req.database_name:
+            raise BackupError(f"اكتب اسم قاعدة البيانات «{req.database_name}» حرفيًا للتأكيد.")
+        staged = Path(req.staged_path)
+        if not staged.exists():
+            raise BackupError("ملف النسخة المحجوز لم يعد موجودًا — ارفع الملف من جديد.")
+        if _sha256_file(staged) != req.sha256:
+            raise BackupError("ملف النسخة المحجوز تغيّر بعد الرفع — ارفعه من جديد.")
+        # حجز ذري قبل التبديل: لا يُستهلك الرمز مرتين.
+        reserved = RestoreRequest.objects.filter(pk=req.pk, used_at__isnull=True).update(used_at=timezone.now())
+        if reserved != 1:
+            raise BackupError("رمز الاستعادة مستخدم من قبل — ارفع الملف من جديد.")
+        filename = req.filename
+        database = req.database_name
+        company_id = getattr(user, "company_id", None)
+        log_action(
+            user=user,
+            company=getattr(user, "company", None),
+            action="restore",
+            resource_type="restore",
+            label=filename,
+            details={
+                "stage": "before-swap",
+                "sha256": req.sha256,
+                "size": req.size_bytes,
+                "database": database,
+                "company_id": company_id,
+            },
+        )
+    try:
+        result = perform_restore(staged)
+    finally:
+        shutil.rmtree(staged.parent, ignore_errors=True)
+    try:
+        # بلا شركة عن قصد: القاعدة الجديدة قد لا تحمل الشركة أو المستخدم
+        # نفسيهما، فسطر التدقيق يُحفظ بلا مفتاح خارجي ولا يُفشل الاستعادة.
+        log_action(
+            user=None,
+            company=None,
+            action="restore",
+            resource_type="restore",
+            label=filename,
+            details={
+                "stage": "completed",
+                "database": result["database"],
+                "previous_database": result["previous_database"],
+                "company_id": company_id,
+            },
+        )
+    except Exception:
+        logger.warning("تعذّر تسجيل حدث الاستعادة في القاعدة الجديدة", exc_info=True)
+    result["filename"] = filename
+    return result
 
 
 # ---------------------------------------------------------------------------

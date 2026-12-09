@@ -37,10 +37,21 @@ function fmtDate(iso: string): string {
   return iso.replace("T", " ").slice(0, 19);
 }
 
+/** رمز تأكيد الاستعادة: يعود من خطوة رفع الملف ولا يبدّل شيئًا بعد. */
+type RestoreTicket = {
+  token: string;
+  filename: string;
+  size: number;
+  database: string;
+  confirmation: string;
+  expires_in_minutes: number;
+};
+
 /**
  * النسخ الاحتياطي والتصفير (إدارة فقط):
  * - تحميل نسخة احتياطية كاملة (pg_dump) + قائمة النسخ التلقائية.
- * - استعادة نسخة من ملف (بتأكيد مكتوب) — ترفض أي ملف ليس نسخة من البرنامج.
+ * - استعادة نسخة من ملف على خطوتين: رفع الملف ورمز تأكيد، ثم كلمة سر
+ *   المشرف العام وكتابة اسم قاعدة البيانات — ترفض أي ملف ليس نسخة من البرنامج.
  * - تصفير البرنامج: يطلب نسخة تلقائية أولًا، ثم كلمة سر المدير + كتابة
  *   اسم الشركة — ولا يمسح شيئًا قبل اكتمال التأكيدين.
  */
@@ -158,36 +169,62 @@ export default function BackupPage() {
   };
 
   // -- الاستعادة --
+  // -- الاستعادة: خطوة رفع الملف ورمز التأكيد، ثم خطوة التأكيد --
   const [restoreFile, setRestoreFile] = useState<File | null>(null);
-  const [restoreConfirm, setRestoreConfirm] = useState("");
   const [restoreBusy, setRestoreBusy] = useState(false);
   const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [restoreTicket, setRestoreTicket] = useState<RestoreTicket | null>(null);
+  const [restorePassword, setRestorePassword] = useState("");
+  const [restoreTyped, setRestoreTyped] = useState("");
+  const [restoreConfirmBusy, setRestoreConfirmBusy] = useState(false);
   const [restoreResult, setRestoreResult] = useState<{
     previous_database: string;
     restored_from: string;
   } | null>(null);
 
-  const doRestore = async (e: FormEvent) => {
+  const uploadRestore = async (e: FormEvent) => {
     e.preventDefault();
-    if (!restoreFile || restoreConfirm.trim() !== "استعادة") return;
+    if (!restoreFile) return;
     setRestoreBusy(true);
     setRestoreError(null);
     setRestoreResult(null);
     try {
       const form = new FormData();
       form.append("file", restoreFile);
-      const data = await apiUploadForm<{
+      const data = await apiUploadForm<RestoreTicket>("/backup/restore/", form);
+      setRestoreTicket(data);
+      setRestorePassword("");
+      setRestoreTyped("");
+      setRestoreFile(null);
+    } catch (err) {
+      setRestoreError(err instanceof Error ? err.message : "تعذّر رفع ملف النسخة.");
+    } finally {
+      setRestoreBusy(false);
+    }
+  };
+
+  const confirmRestore = async () => {
+    if (!restoreTicket) return;
+    setRestoreConfirmBusy(true);
+    setRestoreError(null);
+    try {
+      const data = await apiPost<{
         previous_database: string;
         restored_from: string;
-      }>("/backup/restore/", form);
+      }>("/backup/restore/confirm/", {
+        token: restoreTicket.token,
+        password: restorePassword,
+        confirmation: restoreTyped,
+      });
       setRestoreResult(data);
-      setRestoreFile(null);
-      setRestoreConfirm("");
+      setRestoreTicket(null);
+      setRestorePassword("");
+      setRestoreTyped("");
       setReloadKey((k) => k + 1);
     } catch (err) {
       setRestoreError(err instanceof Error ? err.message : "تعذّرت الاستعادة.");
     } finally {
-      setRestoreBusy(false);
+      setRestoreConfirmBusy(false);
     }
   };
 
@@ -545,37 +582,82 @@ export default function BackupPage() {
 
           <Card title="استعادة نسخة احتياطية">
             <p className="muted">
-              الاستعادة تستبدل قاعدة البيانات كلها بالنسخة المرفوعة — تُرفض أي
-              نسخة ليست من هذا البرنامج، وتُحفظ القاعدة الحالية باسم احتياطي
+              الاستعادة تستبدل قاعدة البيانات كلها (كل الشركات) بالنسخة
+              المرفوعة، ولا تتم على خطوتين: رفع الملف وإصدار رمز تأكيد (بلا أي
+              تغيير)، ثم كلمة سر المشرف العام وكتابة اسم قاعدة البيانات. تُرفض
+              أي نسخة ليست من هذا البرنامج، وتُحفظ القاعدة الحالية باسم احتياطي
               قبل التبديل. سيُقطع اتصال المستخدمين الآخرين أثناء الاستعادة.
             </p>
-            <form className="form-col" onSubmit={doRestore}>
-              <label className="field">
-                <span>ملف النسخة (.dump)</span>
-                <input
-                  type="file"
-                  accept=".dump"
-                  onChange={(e) => setRestoreFile(e.target.files?.[0] ?? null)}
-                />
-              </label>
-              <label className="field">
-                <span>اكتب «استعادة» للتأكيد</span>
-                <input
-                  value={restoreConfirm}
-                  onChange={(e) => setRestoreConfirm(e.target.value)}
-                  placeholder="استعادة"
-                />
-              </label>
-              <button
-                type="submit"
-                className="btn btn-warning"
-                disabled={
-                  restoreBusy || !restoreFile || restoreConfirm.trim() !== "استعادة"
-                }
-              >
-                {restoreBusy ? "جارٍ الاستعادة…" : "استعادة النسخة"}
-              </button>
-            </form>
+            {!restoreTicket ? (
+              <form className="form-col" onSubmit={uploadRestore}>
+                <label className="field">
+                  <span>ملف النسخة (.dump)</span>
+                  <input
+                    type="file"
+                    accept=".dump"
+                    onChange={(e) => setRestoreFile(e.target.files?.[0] ?? null)}
+                  />
+                </label>
+                <button
+                  type="submit"
+                  className="btn btn-warning"
+                  disabled={restoreBusy || !restoreFile}
+                >
+                  {restoreBusy ? "جارٍ رفع الملف والتحقق منه…" : "رفع الملف ومتابعة التأكيد"}
+                </button>
+              </form>
+            ) : (
+              <div className="form-col">
+                <p>
+                  <StatusBadge tone="green">تم التحقق من الملف</StatusBadge>{" "}
+                  {restoreTicket.filename} ({fmtSize(restoreTicket.size)}) — أكمل
+                  التأكيد خلال {restoreTicket.expires_in_minutes} دقائق.
+                </p>
+                <label className="field">
+                  <span>كلمة سر المشرف العام</span>
+                  <input
+                    type="password"
+                    autoComplete="current-password"
+                    value={restorePassword}
+                    onChange={(e) => setRestorePassword(e.target.value)}
+                  />
+                </label>
+                <label className="field">
+                  <span>
+                    اكتب اسم قاعدة البيانات «{restoreTicket.confirmation}» للتأكيد
+                  </span>
+                  <input
+                    value={restoreTyped}
+                    onChange={(e) => setRestoreTyped(e.target.value)}
+                    placeholder={restoreTicket.confirmation}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  disabled={
+                    restoreConfirmBusy ||
+                    !restorePassword ||
+                    restoreTyped.trim() !== restoreTicket.confirmation
+                  }
+                  onClick={confirmRestore}
+                >
+                  {restoreConfirmBusy ? "جارٍ الاستعادة…" : "تنفيذ الاستعادة"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline-secondary"
+                  disabled={restoreConfirmBusy}
+                  onClick={() => {
+                    setRestoreTicket(null);
+                    setRestorePassword("");
+                    setRestoreTyped("");
+                  }}
+                >
+                  إلغاء
+                </button>
+              </div>
+            )}
             <ErrorBox message={restoreError} />
             {restoreResult ? (
               <p>

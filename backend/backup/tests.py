@@ -185,6 +185,9 @@ class BackupTests(TestCase):
         self.assertEqual(exists, 0)
 
     def test_restore_endpoint_refuses_in_tests(self):
+        # الاستعادة تحتاج مشرفًا عامًا أولًا (SM-03)، ثم يرفضها حارس قاعدة الاختبار.
+        root = User.objects.create_superuser(username="root-restore-guard", password="pass1234")
+        self.client.force_authenticate(user=root)
         tmp = self._make_dump()
         with open(tmp, "rb") as f:
             resp = self.client.post(
@@ -478,7 +481,7 @@ class SecondaryBackupTests(TestCase):
         self.primary.mkdir()
         from django.test import override_settings
 
-        self._override = override_settings(BACKUP_DIR=str(self.primary))
+        self._override = override_settings(BACKUP_DIR=str(self.primary), BACKUP_SECONDARY_ROOT=str(self.tmp.name))
         self._override.enable()
         self.addCleanup(self._override.disable)
 
@@ -492,7 +495,8 @@ class SecondaryBackupTests(TestCase):
         # نسخ ثانية قديمة زائدة عن الاحتفاظ
         self.secondary.mkdir(parents=True)
         for i in range(4):
-            old = self.secondary / f"erp-v3-scheduled-backup-2026010{i}_000000.dump"
+            # أسماء النسخ القديمة تحمل شركة الجدول (SM-04)، والحذف لكل شركة (SM-09).
+            old = self.secondary / f"erp-v3-scheduled-backup-c{self.company.pk}-2026010{i}_000000.dump"
             old.write_bytes(b"old")
         schedule = BackupSchedule.objects.create(
             company=self.company,

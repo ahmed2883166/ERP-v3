@@ -1,5 +1,8 @@
 """نماذج النسخ الاحتياطي والتصفير — طلب تصفير واحد لكل تأكيد.
 
+طلب الاستعادة نفس الفكرة: الملف المرفوع يُحجز ببصمته في مجلد خاص،
+ويُصدر رمز لمرة واحدة، ولا يحدث التبديل إلا بتأكيد من مشرف عام.
+
 طلب التصفير رمز لمرة واحدة (10 دقائق) يربط التصفير بنسخة احتياطية
 تلقائية أُخذت لحظة الطلب، وباسم الشركة المطلوب كتابته، وبكلمة سر
 مدير الشركة التي تُتحقق عند التأكيد. الرمز نفسه لا يُخزَّن —
@@ -232,6 +235,46 @@ class ResetRequest(models.Model):
 
     def __str__(self):
         return f"تصفير {self.company_name} — {self.created_at:%Y-%m-%d %H:%M}"
+
+    @property
+    def is_used(self):
+        return self.used_at is not None
+
+
+class RestoreRequest(models.Model):
+    """طلب استعادة معلّق بانتظار التأكيد (رمز + كلمة سر المشرف + اسم القاعدة).
+
+    الاستعادة تستبدل قاعدة البيانات كلها — كل الشركات — فلا تُنفَّذ
+    بطلب واحد: الملف يُرفع ويُتحقق منه ويُحجز في مجلد خاص (0600)
+    ببصمة SHA-256، ويُعاد رمز لمرة واحدة (10 دقائق) لا تُخزَّن منه
+    إلا تجزئته. خطوة التأكيد تشترط الرمز + كلمة سر مشرف عام + كتابة
+    اسم قاعدة البيانات حرفيًا، ثم تطابق بصمة الملف المحجوز.
+    """
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        verbose_name="المستخدم",
+        related_name="restore_requests",
+    )
+    token_hash = models.CharField("تجزئة الرمز", max_length=64, unique=True, db_index=True)
+    filename = models.CharField("اسم الملف المرفوع", max_length=255)
+    # مسار الملف المحجوز بين الخطوتين — داخل مجلد خاص أنشأه mkdtemp باسم عشوائي.
+    staged_path = models.CharField("مسار الملف المحجوز", max_length=1024)
+    size_bytes = models.BigIntegerField("حجم الملف (بايت)", default=0)
+    sha256 = models.CharField("بصمة الملف SHA-256", max_length=64)
+    database_name = models.CharField("اسم قاعدة البيانات المطلوب كتابته", max_length=128)
+    created_at = models.DateTimeField("وقت الطلب", auto_now_add=True)
+    expires_at = models.DateTimeField("تنتهي الصلاحية")
+    used_at = models.DateTimeField("وقت التنفيذ", null=True, blank=True)
+
+    class Meta:
+        verbose_name = "طلب استعادة"
+        verbose_name_plural = "طلبات الاستعادة"
+        ordering = ("-created_at",)
+
+    def __str__(self):
+        return f"استعادة {self.filename} — {self.created_at:%Y-%m-%d %H:%M}"
 
     @property
     def is_used(self):

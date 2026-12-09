@@ -235,6 +235,11 @@ if _TESTING and not BACKUP_ENCRYPTION_KEY and not BACKUP_ENCRYPTION_KEY_FILE:
     BACKUP_ENCRYPTION_KEY = "ZXJwLXYzLXRlc3Qtb25seS1iYWNrdXAta2V5LTMyYiE="
 # مسموح استعادة نسخ قديمة غير مشفرة (.dump قبل التشفير)؟ الافتراضي نعم
 # حتى لا تُقفل النسخ القديمة؛ اضبطه false بعد ترحيلها لرفض أي ملف بلا تشفير.
+# جذر مجلدات النسخة الثانية المسموح بها: وجهة النسخة الثانية لا تُقبل
+# خارج هذا المجلد (Path.resolve().is_relative_to). تركه فارغًا يمنع ضبط
+# أي وجهة ثانية — آمن بالتقصير بدل السماح بأي مسار على السيرفر.
+BACKUP_SECONDARY_ROOT = os.environ.get("BACKUP_SECONDARY_ROOT", "")
+
 BACKUP_ALLOW_UNENCRYPTED_RESTORE = os.environ.get("BACKUP_ALLOW_UNENCRYPTED_RESTORE", "true").lower() in (
     "1",
     "true",

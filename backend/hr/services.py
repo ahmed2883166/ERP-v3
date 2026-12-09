@@ -2211,6 +2211,24 @@ def apply_salary_increase(decision_id, actor=None):
 _EOS_UNSET = object()
 
 
+def assert_no_pending_payroll_loan_deduction(employee):
+    """HR-03: قسط سلفة مرحّل في دورة غير مصروفة.
+
+    ترحيل الدورة يقيّد الأقساط في حساب السلفة قبل الصرف، فلا تُصفّى مرة
+    ثانية في نهاية الخدمة: التصفية المزدوجة تُخرج 1150 دائنًا وتترك الدورة
+    غير قابلة للصرف (القسط صار «مدفوعًا» في نظر مسار الصرف)."""
+    pending = PayrollCycle.objects.filter(
+        company=employee.company,
+        status=PayrollCycle.Status.POSTED,
+        results__employee=employee,
+        results__lines__code_snapshot__startswith="LOAN-",
+    ).exists()
+    if pending:
+        raise ValidationError(
+            "للموظف قسط سلفة في دورة مرتبات مرحّلة غير مصروفة؛ اصرف الدورة أو اعكس ترحيلها قبل تسوية نهاية الخدمة."
+        )
+
+
 def eos_settlement_snapshot(employee, *, termination_date, reason, unused_leave_days=None):
     """لقطات حساب نهاية الخدمة من مدخلاتها — المصدر الوحيد للمبلغ.
 
@@ -2265,6 +2283,7 @@ def recalculate_eos_settlement(
     termination_date = settlement.termination_date if termination_date is _EOS_UNSET else termination_date
     reason = settlement.reason if reason is _EOS_UNSET else reason
     leave_days = settlement.unused_leave_days if unused_leave_days is _EOS_UNSET else unused_leave_days
+    assert_no_pending_payroll_loan_deduction(employee)
     snapshot = eos_settlement_snapshot(
         employee,
         termination_date=termination_date,
@@ -2299,6 +2318,7 @@ def create_eos_settlement(
         .exists()
     ):
         raise ValidationError("توجد تسوية نهاية خدمة مسجلة لهذا الموظف من قبل.")
+    assert_no_pending_payroll_loan_deduction(employee)
     snapshot = eos_settlement_snapshot(
         employee,
         termination_date=termination_date,
@@ -2336,6 +2356,7 @@ def post_eos_settlement(settlement_id, actor=None):
             f"الصافي سالب ({settlement.net_amount}) لأن السلف تتجاوز المستحقات؛ سوِّ الفرق مع الموظف أولًا — لا ترحيل يخفي فرقًا حقيقيًا."
         )
     employee = Employee.objects.select_for_update().get(pk=settlement.employee_id)
+    assert_no_pending_payroll_loan_deduction(employee)
     # HR-02: لقطات المبلغ لا تُرحَّل بعد أن تتغيّر مدخلاتها (راتب/سبب/تاريخ/إجازات).
     fresh = eos_settlement_snapshot(
         employee,

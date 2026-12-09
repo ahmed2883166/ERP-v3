@@ -1,0 +1,70 @@
+"""HR-03: نهاية خدمة بعد ترحيل دورة غير مصروفة تضاعف قسط السلفة في 1150.
+
+ترحيل الدورة يقيّد الأقساط في حساب السلفة قبل الصرف، وتصفيتها مرة أخرى
+في نهاية الخدمة تخرج 1150 دائنًا وتترك الدورة عالقة في POSTED (الصرف
+يرفض القسط لأنه صار «مدفوعًا»).
+"""
+
+import datetime
+from decimal import Decimal
+
+from hr.models import EmployeeLoan
+from hr.services import disburse_loan
+from hr.tests import HrTestBase
+
+
+class EosWithPostedPayrollLoanTests(HrTestBase):
+    def _employee_with_disbursed_loan(self):
+        employee = self._employee(code="E001", basic="30000", insurance_wage="30000", hire="2024-01-01")
+        self._fund("100000")
+        loan = EmployeeLoan.objects.create(
+            employee=employee,
+            company=self.company,
+            reference="L-EOS",
+            issue_date=datetime.date(2026, 12, 1),
+            principal=Decimal("6000"),
+            installment_count=6,
+            installment_amount=Decimal("1000"),
+            outstanding_balance=Decimal("6000"),
+        )
+        disburse_loan(loan, self.cash, actor=self.user, confirm_negative_treasury=True)
+        return employee, loan
+
+    def _create_eos(self, employee):
+        return self.client.post(
+            "/api/hr/eos-settlements/",
+            {
+                "employee": employee.pk,
+                "termination_date": "2027-03-01",
+                "reason": "resignation",
+                "unused_leave_days": "60",
+            },
+            format="json",
+        )
+
+    def test_create_refused_while_cycle_with_loan_installment_is_posted_unpaid(self):
+        employee, _loan = self._employee_with_disbursed_loan()
+        cycle_id = self._cycle()
+        self._run_cycle_to(cycle_id, "posted")
+        resp = self._create_eos(employee)
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("قسط سلفة", str(resp.data))
+        # صرف الدورة يرفع الحظر: القسط صار مسددًا والرصيد المتبقي وحده يُخصم.
+        resp = self.client.post(
+            f"/api/hr/payroll-cycles/{cycle_id}/pay/", {"treasury_account": self.cash.pk}, format="json"
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        resp = self._create_eos(employee)
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(Decimal(resp.data["loan_deduction"]), Decimal("5000.00"))
+
+    def test_post_refused_when_cycle_posted_after_the_draft(self):
+        employee, _loan = self._employee_with_disbursed_loan()
+        resp = self._create_eos(employee)
+        self.assertEqual(resp.status_code, 201, resp.content)
+        settlement_id = resp.data["id"]
+        cycle_id = self._cycle()
+        self._run_cycle_to(cycle_id, "posted")
+        resp = self.client.post(f"/api/hr/eos-settlements/{settlement_id}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("قسط سلفة", str(resp.data))

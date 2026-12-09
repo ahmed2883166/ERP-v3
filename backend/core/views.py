@@ -5,10 +5,11 @@ import logging
 
 from django.conf import settings
 from django.db import connection, transaction
+from django.db.models import ProtectedError
 from rest_framework import status, viewsets
 from rest_framework.authtoken.models import Token
 from rest_framework.decorators import action, api_view, permission_classes
-from rest_framework.exceptions import APIException, ValidationError
+from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -441,6 +442,45 @@ class CompanyViewSet(viewsets.ModelViewSet):
         if user.company_id:
             return Company.objects.filter(pk=user.company_id)
         return Company.objects.none()
+
+    def destroy(self, request, *args, **kwargs):
+        """حذف شركة: للمشرف العام وحده، ويُسجَّل قبل الحذف.
+
+        شركة عليها سجلات مرتبطة (إدارات/موظفون/مستندات) يرفضها الحذف
+        في قاعدة البيانات بـ ProtectedError — تُترجم إلى 400 عربي واضح
+        بدل 500. السجل والحذف داخل معاملة واحدة: فشل الحذف يتراجع
+        بالسجل، فلا يبقى في التدقيق أثر حذف لم يحدث.
+        """
+        if not request.user.is_superuser:
+            raise PermissionDenied("حذف الشركة متاح للمشرف العام وحده.")
+        instance = self.get_object()
+        try:
+            with transaction.atomic():
+                _log_admin_change(
+                    request,
+                    action="delete",
+                    resource_type="company",
+                    instance=instance,
+                    label=instance.name,
+                    details={
+                        "event": "company_delete",
+                        "snapshot": {
+                            "id": instance.pk,
+                            "name": instance.name,
+                            "tax_number": instance.tax_number,
+                            "country": instance.country,
+                        },
+                    },
+                )
+                instance.delete()
+        except ProtectedError as exc:
+            raise ValidationError(
+                {
+                    "detail": "لا يمكن حذف الشركة لوجود سجلات مرتبطة بها (إدارات/موظفون/مستندات)؛ "
+                    "أفرغ بياناتها أو أوقف استخدامها بدل حذفها."
+                }
+            ) from exc
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     def perform_update(self, serializer):
         # تغيير «منع اعتماد المنشئ لمستنده» مقيّد بالمشرف العام في المسلسل،

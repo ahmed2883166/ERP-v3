@@ -5,6 +5,8 @@
   لصاحب core.manage، فيعطّله ثم يعتمد مستنده بنفسه.
 - CR-02: حذف سنة مالية بها قيود مرحّلة/فترات مقفلة/قيد إقفال كان ينجح
   فتترك القيود بلا فترة وتُكسر المطابقة الشهرية.
+- CR-03: تعديل حدود سنة مالية كان يترك قيودًا مرحّلة خارج كل فترة.
+- CR-04: حذف شركة كان متاحًا لصاحب core.manage، ومع البيانات يرد 500.
 - CR-05: حذف سنة مقفلة كان ينجح ويسقط قفلها.
 """
 
@@ -17,7 +19,7 @@ from rest_framework.test import APIClient
 from accounting.closing import close_fiscal_year
 from accounting.services import post_journal
 from audit.models import AuditLog
-from core.models import FiscalYear, User
+from core.models import Company, Currency, FiscalYear, User
 from core.services import create_fiscal_year
 from core.tests_branch_scoping import make_company
 
@@ -189,3 +191,50 @@ class FiscalYearDateChangeGuardTests(TestCase):
         resp = self.client.patch(self.url, {"start_date": "2024-02-01"}, format="json")
         self.assertEqual(resp.status_code, 400, resp.data)
         self.assertIn("مقفلة", str(resp.data))
+
+
+class CompanyDeleteGuardTests(TestCase):
+    """CR-04: حذف الشركة للمشرف العام وحده، ورفض مفهوم بدل 500."""
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.url = f"/api/core/companies/{self.company.pk}/"
+
+    def _superuser_client(self):
+        root = User.objects.create_superuser(
+            username="root",
+            password="<redacted>",
+            role=User.Role.ADMIN,
+        )
+        client = APIClient()
+        client.force_authenticate(user=root)
+        return root, client
+
+    def test_manager_cannot_delete_company(self):
+        resp = self.client.delete(self.url)
+        self.assertEqual(resp.status_code, 403, getattr(resp, "data", None))
+        self.assertTrue(Company.objects.filter(pk=self.company.pk).exists())
+
+    def test_protected_company_returns_400_not_500(self):
+        from hr.models import Department
+
+        _root, client = self._superuser_client()
+        Department.objects.create(company=self.company, code="D1", name_ar="إدارة")
+        resp = client.delete(self.url)
+        self.assertEqual(resp.status_code, 400, getattr(resp, "data", None))
+        self.assertTrue(Company.objects.filter(pk=self.company.pk).exists())
+        # لا سطر تدقيق بحذف لم يحدث.
+        self.assertFalse(AuditLog.objects.filter(resource_type="company", action="delete").exists())
+
+    def test_superuser_deletes_empty_company_and_audits_it(self):
+        root, client = self._superuser_client()
+        empty = Company.objects.create(name="شركة فارغة", currency=Currency.objects.first())
+        resp = client.delete(f"/api/core/companies/{empty.pk}/")
+        self.assertEqual(resp.status_code, 204, getattr(resp, "data", None))
+        self.assertFalse(Company.objects.filter(pk=empty.pk).exists())
+        entry = AuditLog.objects.filter(resource_type="company", action="delete").order_by("-id").first()
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.details.get("snapshot", {}).get("id"), empty.pk)
+        self.assertEqual(entry.details.get("actor_username"), root.username)

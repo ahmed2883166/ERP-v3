@@ -5,11 +5,16 @@
   لصاحب core.manage، فيعطّله ثم يعتمد مستنده بنفسه.
 """
 
+import datetime
+from decimal import Decimal
+
 from django.test import TestCase
 from rest_framework.test import APIClient
 
+from accounting.services import post_journal
 from audit.models import AuditLog
-from core.models import User
+from core.models import FiscalYear, User
+from core.services import create_fiscal_year
 from core.tests_branch_scoping import make_company
 
 
@@ -62,3 +67,47 @@ class PreventSelfApprovalGuardTests(TestCase):
         self.assertEqual(entry.details.get("new_value"), False)
         self.assertEqual(entry.details.get("actor_username"), root.username)
         self.assertEqual(entry.user_id, root.pk)
+
+
+class FiscalYearDeleteGuardTests(TestCase):
+    """CR-02: حذف سنة مالية لا يمر فوق قيود مرحّلة أو فترات مقفلة."""
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.fy = create_fiscal_year(self.company, 2024)
+
+    def _delete(self, fy):
+        return self.client.delete(f"/api/core/fiscal-years/{fy.pk}/")
+
+    def _post_entry(self, day=datetime.date(2024, 6, 15)):
+        return post_journal(
+            company=self.company,
+            entry_date=day,
+            description="قيد اختبار",
+            lines=[
+                {"account": "1000", "debit": Decimal("100")},
+                {"account": "4000", "credit": Decimal("100")},
+            ],
+        )
+
+    def test_empty_year_can_still_be_deleted(self):
+        resp = self._delete(self.fy)
+        self.assertEqual(resp.status_code, 204, getattr(resp, "data", None))
+
+    def test_year_with_posted_entry_is_refused(self):
+        self._post_entry()
+        resp = self._delete(self.fy)
+        self.assertEqual(resp.status_code, 400, getattr(resp, "data", None))
+        self.assertIn("مرحّل", str(resp.data))
+        # السنة وفتراتها باقية كما هي.
+        self.assertTrue(FiscalYear.objects.filter(pk=self.fy.pk).exists())
+        self.assertEqual(self.fy.periods.count(), 12)
+
+    def test_year_with_closed_period_is_refused(self):
+        self.fy.periods.filter(name__startswith="مارس").update(is_closed=True)
+        resp = self._delete(self.fy)
+        self.assertEqual(resp.status_code, 400, getattr(resp, "data", None))
+        self.assertIn("مقفلة", str(resp.data))
+        self.assertTrue(FiscalYear.objects.filter(pk=self.fy.pk).exists())

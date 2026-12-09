@@ -8,7 +8,7 @@ from django.db import connection, transaction
 from rest_framework import status, viewsets
 from rest_framework.authtoken.models import Token
 from rest_framework.decorators import action, api_view, permission_classes
-from rest_framework.exceptions import APIException
+from rest_framework.exceptions import APIException, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -27,7 +27,7 @@ from .serializers import (
 )
 from audit.services import audit_changes, audit_snapshot, log_action
 
-from .services import build_periods, create_company_with_setup
+from .services import build_periods, create_company_with_setup, fiscal_year_delete_blockers
 
 logger = logging.getLogger(__name__)
 
@@ -725,6 +725,16 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         with transaction.atomic():
             fy = serializer.save(company=self.get_company())
             build_periods(fy)
+
+    def perform_destroy(self, instance):
+        # حذف السنة يُسقط فتراتها ولا يحذف قيودها، فتترك القيود المرحّلة
+        # بلا فترة وينكسر الإقفال الشهري للسنة كلها — يُرفض 400 مع سبب
+        # عربي واضح بدل حذف ناجح لا رجعة فيه. سنة بلا قيود/إقفال تبقى
+        # قابلة للحذف.
+        blockers = fiscal_year_delete_blockers(instance)
+        if blockers:
+            raise ValidationError({"detail": " ".join(blockers)})
+        instance.delete()
 
     @action(detail=True, methods=["get"])
     def preview_close(self, request, pk=None):

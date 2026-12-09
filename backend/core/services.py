@@ -151,3 +151,42 @@ def create_company_with_setup(
     Branch.objects.create(company=company, name="الفرع الرئيسي", is_main=True)
     create_fiscal_year(company, timezone.localdate().year)
     return company
+
+
+def _posted_entries_in_range(company_id, start_date, end_date):
+    """قيود اليومية المرحّلة داخل مدى تاريخي (استيراد مؤجل لتفادي الدورة)."""
+    from accounting.models import JournalEntry
+
+    return JournalEntry.objects.filter(
+        company_id=company_id,
+        status=JournalEntry.Status.POSTED,
+        entry_date__gte=start_date,
+        entry_date__lte=end_date,
+    )
+
+
+def fiscal_year_delete_blockers(fiscal_year) -> list[str]:
+    """أسباب رفض حذف سنة مالية — قائمة عربية، فارغة تعني أن الحذف مسموح.
+
+    حذف السنة يُسقط فتراتها (CASCADE) ولا يحذف قيودها: القيود المرحّلة
+    تبقى بلا فترة تحكمها، فينكسر الإقفال الشهري للسنة كلها بلا رجعة.
+    لذلك يُرفض الحذف إذا كانت بالسنة قيود مرحّلة، أو فترة مقفلة، أو
+    قيد إقفال — وسنة بلا أي منها تبقى قابلة للحذف.
+    """
+    blockers: list[str] = []
+    if fiscal_year.closing_entry_id:
+        blockers.append(f"السنة المالية «{fiscal_year.name}» بها قيد إقفال مرحّل؛ أعد فتحها بدل حذفها.")
+    closed_periods = list(
+        fiscal_year.periods.filter(is_closed=True).order_by("start_date").values_list("name", flat=True)[:3]
+    )
+    if closed_periods:
+        blockers.append("بها فترات مقفلة (" + "، ".join(closed_periods) + ")؛ أعد فتح الفترات أولًا.")
+    posted = _posted_entries_in_range(fiscal_year.company_id, fiscal_year.start_date, fiscal_year.end_date)
+    count = posted.count()
+    if count:
+        first = posted.order_by("entry_date", "pk").first()
+        blockers.append(
+            f"بها {count} من القيود المرحّلة داخل مداها (أقدمها {first.number} بتاريخ {first.entry_date})؛ "
+            "حذف السنة يُسقط فتراتها فتترك هذه القيود بلا فترة وتنكسر المطابقة الشهرية للسنة كلها."
+        )
+    return blockers

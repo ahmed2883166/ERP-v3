@@ -333,6 +333,116 @@ class PartnersImportTests(ImportExportTestBase):
         self.assertEqual(res.data["created"], 1)
 
 
+class PartnersImportPermissionTests(ImportExportTestBase):
+    """استيراد العملاء والموردين يرحّل قيد رصيد افتتاحي — فلا يكفي
+    import_export:create (SM-02).
+
+    قبل الإصلاح: دور الموارد البشرية (import_export:create بلا
+    accounting:create ولا partners:create) كان يستورد عميلًا برصيد
+    افتتاحي فيزيد عدد القيود من 0 إلى 1.
+    """
+
+    def _journal_1100_net(self):
+        from accounting.services import effective_journal_lines
+
+        lines = effective_journal_lines(self.company).filter(account__code="1100")
+        return sum((line.debit - line.credit for line in lines), Decimal("0"))
+
+    def _journal_count(self):
+        from accounting.models import JournalEntry
+
+        return JournalEntry.objects.filter(company=self.company).count()
+
+    def test_hr_cannot_import_customers_with_opening_balance(self):
+        hr = make_user(self.company, self.branch, "hr1", "hr", self.roles)
+        self.client.force_authenticate(user=hr)
+        res = self.upload(
+            "customers",
+            ["الاسم", "الرصيد الافتتاحي"],
+            [["أحمد", 5000]],
+            {"name": 0, "opening_balance": 1},
+        )
+        self.assertEqual(res.status_code, 403, res.data)
+        self.assertIn("partners:create", res.data["detail"])
+        self.assertIn("accounting:create", res.data["detail"])
+        self.assertEqual(Customer.objects.filter(company=self.company).count(), 0)
+        self.assertEqual(self._journal_count(), 0)
+        self.assertEqual(self._journal_1100_net(), Decimal("0"))
+
+    def test_hr_cannot_import_suppliers(self):
+        from partners.models import Supplier
+
+        hr = make_user(self.company, self.branch, "hr2", "hr", self.roles)
+        self.client.force_authenticate(user=hr)
+        res = self.upload("suppliers", ["الاسم"], [["مورد 1"]], {"name": 0})
+        self.assertEqual(res.status_code, 403, res.data)
+        self.assertEqual(Supplier.objects.filter(company=self.company).count(), 0)
+        self.assertEqual(self._journal_count(), 0)
+
+    def test_partners_create_without_accounting_create_is_denied(self):
+        """partners:create وحدها لا تكفي — القيد محاسبي أيضًا."""
+        role = make_role(
+            self.company,
+            "partner_clerk",
+            "مسؤول شركاء",
+            [("import_export", "view"), ("import_export", "create"), ("partners", "view"), ("partners", "create")],
+        )
+        user = User.objects.create_user(
+            username="clerk1", password="x123456", role=User.Role.VIEWER, company=self.company, branch=self.branch
+        )
+        assign_role(user, role, self.company)
+        self.client.force_authenticate(user=user)
+        res = self.upload(
+            "customers",
+            ["الاسم", "الرصيد الافتتاحي"],
+            [["أحمد", 5000]],
+            {"name": 0, "opening_balance": 1},
+        )
+        self.assertEqual(res.status_code, 403, res.data)
+        self.assertIn("accounting:create", res.data["detail"])
+        self.assertEqual(Customer.objects.filter(company=self.company).count(), 0)
+        self.assertEqual(self._journal_count(), 0)
+
+    def test_both_permissions_import_customer_and_post_journal(self):
+        role = make_role(
+            self.company,
+            "partner_accountant",
+            "محاسب شركاء",
+            [
+                ("import_export", "view"),
+                ("import_export", "create"),
+                ("partners", "view"),
+                ("partners", "create"),
+                ("accounting", "view"),
+                ("accounting", "create"),
+            ],
+        )
+        user = User.objects.create_user(
+            username="acct1", password="x123456", role=User.Role.VIEWER, company=self.company, branch=self.branch
+        )
+        assign_role(user, role, self.company)
+        self.client.force_authenticate(user=user)
+        res = self.upload(
+            "customers",
+            ["الاسم", "الرصيد الافتتاحي"],
+            [["أحمد", 5000]],
+            {"name": 0, "opening_balance": 1},
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["created"], 1)
+        self.assertEqual(self._journal_count(), 1)
+        self.assertEqual(self._journal_1100_net(), Decimal("5000"))
+
+    def test_import_permission_map(self):
+        from import_export.services import entity_import_permissions
+
+        both = (("partners", "create"), ("accounting", "create"))
+        self.assertEqual(entity_import_permissions("customers"), both)
+        self.assertEqual(entity_import_permissions("suppliers"), both)
+        self.assertEqual(entity_import_permissions("products"), ())
+        self.assertEqual(entity_import_permissions("employees"), ())
+
+
 class EmployeesImportTests(ImportExportTestBase):
     def setUp(self):
         super().setUp()

@@ -58,7 +58,9 @@ ENTITY_DEFS = {
     "customers": {
         "label_ar": "العملاء",
         "permission": ("partners", "view"),
-        "import_permissions": (),
+        # الرصيد الافتتاحي يرحّل قيدًا (1100 مقابل 3100) عبر خدمة الشركاء،
+        # فاستيراد العميل ينشئ قيدًا محاسبيًا لا سجل شريك فقط.
+        "import_permissions": (("partners", "create"), ("accounting", "create")),
         "fields": [
             {"key": "name", "label_ar": "اسم العميل", "required": True, "kind": "str"},
             {"key": "phone", "label_ar": "الهاتف", "required": False, "kind": "str"},
@@ -71,7 +73,8 @@ ENTITY_DEFS = {
     "suppliers": {
         "label_ar": "الموردون",
         "permission": ("partners", "view"),
-        "import_permissions": (),
+        # كالعميل: قيد الرصيد الافتتاحي (3100 مقابل 2000).
+        "import_permissions": (("partners", "create"), ("accounting", "create")),
         "fields": [
             {"key": "name", "label_ar": "اسم المورد", "required": True, "kind": "str"},
             {"key": "phone", "label_ar": "الهاتف", "required": False, "kind": "str"},

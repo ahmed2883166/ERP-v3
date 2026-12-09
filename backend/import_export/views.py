@@ -22,6 +22,7 @@ from core.permissions import company_from_request
 from .services import (
     entities_list,
     entity_def,
+    entity_import_permissions,
     entity_permission,
     export_workbook,
     preview_import,
@@ -70,6 +71,25 @@ def _require_entity_permission(request, company, entity_key):
     if not user_has_permission_in_request(request, company, module_code, action):
         raise PermissionDenied(
             f"ليس لديك صلاحية تصدير بيانات «{entity_def(entity_key)['label_ar']}» — تحتاج {module_code}:{action}."
+        )
+
+
+def _require_import_permissions(request, company, entity_key):
+    """استيراد ينشئ أكثر من سجل الاستيراد — بصلاحيات ما ينشئه.
+
+    استيراد عميل/مورّد برصيد افتتاحي يرحّل قيدًا محاسبيًا ويسجّل رصيدًا
+    في دفتر الشريك، فلا تكفي import_export:create وحدها.
+    """
+    from permissions.services import user_has_permission_in_request
+
+    missing = [
+        f"{module_code}:{action}"
+        for module_code, action in entity_import_permissions(entity_key)
+        if not user_has_permission_in_request(request, company, module_code, action)
+    ]
+    if missing:
+        raise PermissionDenied(
+            f"ليس لديك صلاحية استيراد «{entity_def(entity_key)['label_ar']}» — تحتاج " + " و".join(missing) + "."
         )
 
 
@@ -162,6 +182,7 @@ class ImportRunView(APIView):
     @_service_error
     def post(self, request):
         company, entity_key, uploaded = _parse_upload(request)
+        _require_import_permissions(request, company, entity_key)
         mapping = _parse_mapping(request)
         _, rows = read_workbook(uploaded)
         return Response(run_import(entity_key, company, mapping, rows))

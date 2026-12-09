@@ -72,8 +72,33 @@ class BackupSchedule(models.Model):
         freq = dict(self.FREQUENCY_CHOICES).get(self.frequency, self.frequency)
         return f"نسخ {freq} {self.time_of_day} — {self.company}"
 
+    def _latest_occurrence(self, now):
+        """آخر موعد مجدول حلّ بالفعل، حتى لو كان في اليوم/الأسبوع السابق."""
+        import datetime
+
+        candidate_date = now.date()
+        if self.frequency == self.FREQUENCY_WEEKLY and self.weekday is not None:
+            candidate_date -= datetime.timedelta(days=(now.weekday() - self.weekday) % 7)
+        candidate = datetime.datetime.combine(candidate_date, self.time_of_day, tzinfo=now.tzinfo)
+        if candidate > now:
+            weekly = self.frequency == self.FREQUENCY_WEEKLY and self.weekday is not None
+            candidate -= datetime.timedelta(days=7 if weekly else 1)
+        return candidate
+
+    def _occurrence_counts(self, occurrence):
+        """موعد قبل يوم إنشاء الجدول لا يُحسب فائتًا على جدول جديد."""
+        from django.utils import timezone
+
+        return self.created_at is None or occurrence.date() >= timezone.localtime(self.created_at).date()
+
     def is_due(self, now=None):
-        """مستحق إذا حلّ وقته ولم تنجح نسخة اليوم، أو حان وقت إعادة محاولة فاشلة."""
+        """مستحق إذا فات موعده ولم تنجح نسخة منذ ذلك الموعد.
+
+        لا يقتصر الاستحقاق على يوم الموعد نفسه: إن كان الجهاز مطفأً
+        وقت النسخة الأسبوعية ثم عاد في اليوم التالي، تظل النسخة
+        مستحقة للتعويض بدل انتظار أسبوع كامل. وكذلك اليومية التي
+        فاتت أمس تظل مستحقة قبل موعد اليوم.
+        """
         from django.utils import timezone
 
         if not self.is_active:
@@ -81,12 +106,10 @@ class BackupSchedule(models.Model):
         now = timezone.localtime(now or timezone.now())
         if self.next_retry_at:
             return now >= timezone.localtime(self.next_retry_at)
-        if self.last_success_at and timezone.localtime(self.last_success_at).date() == now.date():
+        latest = self._latest_occurrence(now)
+        if not self._occurrence_counts(latest):
             return False
-        if self.frequency == self.FREQUENCY_WEEKLY:
-            if self.weekday is not None and now.weekday() != self.weekday:
-                return False
-        return now.time() >= self.time_of_day
+        return self.last_success_at is None or timezone.localtime(self.last_success_at) < latest
 
     def next_due_at(self, now=None):
         """موعد التشغيل التالي (أو المستحق المتأخر) بالتوقيت المحلي."""
@@ -99,14 +122,14 @@ class BackupSchedule(models.Model):
         if self.next_retry_at:
             return timezone.localtime(self.next_retry_at)
         now = timezone.localtime(now or timezone.now())
-        candidate = datetime.datetime.combine(now.date(), self.time_of_day, tzinfo=now.tzinfo)
-        if self.frequency == self.FREQUENCY_WEEKLY and self.weekday is not None:
-            candidate += datetime.timedelta(days=(self.weekday - now.weekday()) % 7)
-        period = datetime.timedelta(days=7 if self.frequency == self.FREQUENCY_WEEKLY else 1)
-        if candidate <= now and self.last_success_at:
-            if timezone.localtime(self.last_success_at) >= candidate:
-                candidate += period
-        return candidate
+        latest = self._latest_occurrence(now)
+        if self._occurrence_counts(latest) and (
+            self.last_success_at is None or timezone.localtime(self.last_success_at) < latest
+        ):
+            return latest
+        weekly = self.frequency == self.FREQUENCY_WEEKLY and self.weekday is not None
+        period = datetime.timedelta(days=7 if weekly else 1)
+        return latest + period
 
     def is_overdue(self, now=None, grace_hours=2):
         """المجدول الخارجي غالبًا لا يعمل: استحقاق قديم بلا محاولة بعده."""

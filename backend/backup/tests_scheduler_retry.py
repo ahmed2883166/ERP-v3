@@ -83,7 +83,9 @@ class SchedulerRetryTests(TestCase):
     def test_overdue_scheduler_alert_and_check(self):
         # مستحق منذ ساعات ولم يُنفَّذ أبدًا → المجدول الخارجي لا يعمل.
         self.schedule.time_of_day = (timezone.localtime() - datetime.timedelta(hours=5)).time()
-        self.schedule.save(update_fields=["time_of_day"])
+        # الجدول قائم قبل الموعد الفائت، حتى لو عبر حساب الوقت منتصف الليل.
+        self.schedule.created_at = timezone.now() - datetime.timedelta(days=2)
+        self.schedule.save(update_fields=["time_of_day", "created_at"])
         self.assertTrue(self.schedule.is_overdue())
         kinds = [a["kind"] for a in collect_alerts(self.company)["alerts"]]
         self.assertIn("backup_scheduler_overdue", kinds)
@@ -92,6 +94,39 @@ class SchedulerRetryTests(TestCase):
         self.assertFalse(st["setup_ok"])
         with self.assertRaises(CommandError):
             call_command("run_scheduled_backups", "--check")
+
+    def test_missed_weekly_and_daily_occurrences_stay_due_and_overdue(self):
+        # الأربعاء ظهرًا: موعد الثلاثاء الأسبوعي فات بلا نجاح أو محاولة،
+        # فلا ينتظر النظام الثلاثاء التالي ولا يختفي تنبيه التأخر.
+        now = timezone.make_aware(datetime.datetime(2026, 12, 9, 12, 0))
+        weekly = BackupSchedule.objects.create(
+            company=self.company,
+            frequency=BackupSchedule.FREQUENCY_WEEKLY,
+            weekday=1,
+            time_of_day=dtime(2, 0),
+            keep_n=3,
+            is_active=True,
+        )
+        weekly.created_at = timezone.make_aware(datetime.datetime(2026, 12, 1, 12, 0))
+        weekly.save(update_fields=["created_at"])
+        self.assertTrue(weekly.is_due(now))
+        self.assertEqual(weekly.next_due_at(now), timezone.make_aware(datetime.datetime(2026, 12, 8, 2, 0)))
+        self.assertTrue(weekly.is_overdue(now))
+
+        # اليومية التي فاتت أمس تظل مستحقة قبل موعد اليوم أيضًا.
+        daily = BackupSchedule.objects.create(
+            company=self.company,
+            frequency=BackupSchedule.FREQUENCY_DAILY,
+            time_of_day=dtime(23, 0),
+            keep_n=3,
+            is_active=True,
+            last_success_at=timezone.make_aware(datetime.datetime(2026, 12, 7, 23, 5)),
+        )
+        daily.created_at = timezone.make_aware(datetime.datetime(2026, 12, 1, 12, 0))
+        daily.save(update_fields=["created_at"])
+        self.assertTrue(daily.is_due(now))
+        self.assertEqual(daily.next_due_at(now), timezone.make_aware(datetime.datetime(2026, 12, 8, 23, 0)))
+        self.assertTrue(daily.is_overdue(now))
 
     def test_check_ok_after_success(self):
         with patch("backup.services.run_pg_dump", side_effect=lambda p: Path(p).write_bytes(b"x")):

@@ -5,6 +5,7 @@
 على رفضها في بيئة الاختبار وعلى رفض غير المدير.
 """
 
+import datetime
 import tempfile
 from datetime import time as dtime
 from pathlib import Path
@@ -414,15 +415,19 @@ class ScheduledBackupTests(TestCase):
         self.assertEqual(BackupRun.objects.filter(schedule=not_due).count(), 0)
 
     def test_weekly_schedule_only_on_its_weekday(self):
-        today = timezone.now().weekday()
+        # وقت ثابت بالتوقيت المحلي: timezone.now() بتوقيت UTC قد يكون
+        # في يوم أسبوع مختلف قرب منتصف الليل بتوقيت القاهرة.
+        now = timezone.make_aware(datetime.datetime(2026, 12, 9, 12, 0))
         schedule = self._due_schedule(
             frequency=BackupSchedule.FREQUENCY_WEEKLY,
-            weekday=today,
+            weekday=now.weekday(),
             time_of_day=dtime(0, 0),
         )
-        self.assertTrue(schedule.is_due(timezone.now()))
-        schedule.weekday = (today + 1) % 7
-        self.assertFalse(schedule.is_due(timezone.now()))
+        self.assertTrue(schedule.is_due(now))
+        schedule.weekday = (now.weekday() + 1) % 7
+        # نجاح بعد موعد الأسبوع الماضي لهذا اليوم، فلا استحقاق حتى موعده التالي.
+        schedule.last_success_at = now - datetime.timedelta(days=6)
+        self.assertFalse(schedule.is_due(now))
 
     def test_schedules_api_requires_admin_and_lists_runs(self):
         schedule = self._due_schedule()

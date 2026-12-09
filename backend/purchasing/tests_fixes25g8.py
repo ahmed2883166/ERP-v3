@@ -9,8 +9,8 @@ from rest_framework.test import APIClient
 
 from partners.services import create_supplier_with_opening
 from purchasing.models import PurchaseInvoice, PurchaseInvoiceLine, PurchaseOrder
-from purchasing.services import refresh_order_receipt_status
-from purchasing.tests import make_company
+from purchasing.services import approve_purchase_order, refresh_order_receipt_status
+from purchasing.tests import make_approver, make_company
 from retail.models import Product
 
 
@@ -61,6 +61,9 @@ class Fixes25G8Tests(TestCase):
         )
         self.assertEqual(resp.status_code, 201, resp.content)
         stale = PurchaseOrder.objects.get(pk=resp.data["id"])
+        # الاستلام لا يكون على مسودة؛ الاعتماد أولًا ثم تحديث الحالة
+        # من الكمية المستلمة المقفلة.
+        approve_purchase_order(stale, user=make_approver(self.company, self.branch))
         line = stale.lines.get()
         line.received_quantity = Decimal("10")
         line.save(update_fields=["received_quantity"])

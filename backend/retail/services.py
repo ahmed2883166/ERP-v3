@@ -20,7 +20,7 @@ from accounting.services import (
     reverse_journal,
     treasury_journal_is_effective,
 )
-from audit.services import log_action
+from audit.services import log_action, log_model_change
 from core.models import Branch
 from core.services import assert_not_self_approval, next_number
 
@@ -97,6 +97,42 @@ def _movement_warehouse(company, product, source_type, source_id, kind=None):
 def _next_number(company, counter_field: str, prefix: str) -> str:
     """ترقيم عبر عدّاد Sequence المركزي (قفل صف النوع وحده)."""
     return next_number(company, counter_field, prefix)
+
+
+# حقول سجل التدقيق لدورة الجرد والتسويات: الرأس هنا، والكميات قبل/بعد
+# وسبب الفرق في تفاصيل الحدث (details).
+_STOCK_ADJUSTMENT_AUDIT_FIELDS = (
+    "branch",
+    "kind",
+    "number",
+    "adjustment_date",
+    "status",
+    "journal_entry",
+)
+_STOCK_COUNT_AUDIT_FIELDS = (
+    "branch",
+    "number",
+    "count_date",
+    "status",
+    "adjustment",
+)
+
+
+def _count_lines_audit(session) -> list:
+    """بنود الجرد كما تظهر في سجل التدقيق: دفتري، معدود، الفرق."""
+    rows = []
+    for line in session.lines.select_related("product", "batch").all():
+        counted = line.counted_quantity
+        rows.append(
+            {
+                "product": line.product.name,
+                "batch": line.batch.batch_number if line.batch_id else "",
+                "book_quantity": str(line.system_quantity),
+                "counted_quantity": "" if counted is None else str(counted),
+                "difference": "" if counted is None else str(counted - line.system_quantity),
+            }
+        )
+    return rows
 
 
 def compute_doc_totals(lines, invoice_discount=Decimal("0")):
@@ -3137,6 +3173,39 @@ def post_stock_adjustment(
         adjustment.journal_entry = entry
     adjustment.status = StockAdjustment.Status.POSTED
     adjustment.save(update_fields=["journal_entry", "status"])
+    # أثر الترحيل: من رحّل، ومخزن/موقع التسوية، وكل بند بكميته الدفترية
+    # والفعلية والفرق وقيمته — الفرق في الجرد فلوس ومخزون، فلا يمرّ بلا
+    # سجل يبين من حرّكه وبكم وبأي سبب مدوّن على المستند.
+    log_model_change(
+        instance=adjustment,
+        fields=_STOCK_ADJUSTMENT_AUDIT_FIELDS,
+        action="post",
+        resource_type="stock_adjustment",
+        user=created_by,
+        label=adjustment.number,
+        details={
+            "kind": adjustment.kind,
+            "reason": adjustment.notes,
+            "warehouse": explicit_warehouse.code if explicit_warehouse is not None else "",
+            "location": location.full_path if location is not None else "",
+            "count_session": count_session.number if count_session is not None else "",
+            "journal_entry": adjustment.journal_entry_id,
+            "gain_value": str(gain_value),
+            "loss_value": str(loss_value),
+            "lines": [
+                {
+                    "product": line.product.name,
+                    "batch": line.batch.batch_number if line.batch_id else "",
+                    "book_quantity": str(line.system_quantity),
+                    "counted_quantity": str(line.counted_quantity),
+                    "difference": str(line.difference),
+                    "unit_cost": str(line.unit_cost),
+                    "difference_value": str(line.difference_value),
+                }
+                for line in lines
+            ],
+        },
+    )
     return adjustment
 
 
@@ -3567,6 +3636,17 @@ def start_count_session(session: StockCountSession, *, created_by=None) -> Stock
         line.save(update_fields=["system_quantity"])
     session.status = StockCountSession.Status.COUNTING
     session.save(update_fields=["status"])
+    # لقطة بدء العدّ: الكميات الدفترية لحظة البدء — هي «قبل» الجرد الذي
+    # تُقاس عليه الفروقات عند الاعتماد.
+    log_model_change(
+        instance=session,
+        fields=_STOCK_COUNT_AUDIT_FIELDS,
+        action="start",
+        resource_type="stock_count_session",
+        user=created_by,
+        label=session.number,
+        details={"reason": session.notes, "lines": _count_lines_audit(session)},
+    )
     return session
 
 
@@ -3606,6 +3686,16 @@ def submit_count_session(session: StockCountSession, *, created_by=None) -> Stoc
         raise ValueError("توجد بنود بلا كمية معدودة — أكمل العدّ أولًا.")
     session.status = StockCountSession.Status.REVIEW
     session.save(update_fields=["status"])
+    # الكميات المعدودة كما وصلت للمراجعة — دفتري مقابل معدود لكل بند.
+    log_model_change(
+        instance=session,
+        fields=_STOCK_COUNT_AUDIT_FIELDS,
+        action="submit",
+        resource_type="stock_count_session",
+        user=created_by,
+        label=session.number,
+        details={"reason": session.notes, "lines": _count_lines_audit(session)},
+    )
     return session
 
 
@@ -3639,13 +3729,16 @@ def count_session_variances(session: StockCountSession) -> list:
 
 
 @transaction.atomic
-def approve_count_session(session: StockCountSession, *, created_by=None) -> StockCountSession:
+def approve_count_session(session: StockCountSession, *, created_by=None, reason="") -> StockCountSession:
     """اعتماد الجرد: إنشاء تسوية (COUNT) من الفروقات وترحيلها عبر
     المسار القائم (post_stock_adjustment) — لا كتابة مباشرة على الأرصدة.
 
     كل بند جرد بندُ تسوية مستقل مربوط بتشغيلته إن وُجدت — جرد
     تشغيلة واحدة من عدة تشغيلات يحرّك الإجمالي بفرقها فقط ولا
     يمسّ باقي التشغيلات. بنود بلا فرق لا تدخل التسوية.
+
+    reason (اختياري): سبب فرق الجرد كما يذكره المعتمد — يُحفظ على
+    التسوية الناتجة وفي سجل التدقيق؛ وبلا سبب يُستخدم بيان الجلسة.
     """
     locked = StockCountSession.objects.select_for_update().get(pk=session.pk)
     session.__dict__.update(locked.__dict__)
@@ -3664,6 +3757,21 @@ def approve_count_session(session: StockCountSession, *, created_by=None) -> Sto
         # لا فروقات — اعتماد بلا تسوية.
         session.status = StockCountSession.Status.APPROVED
         session.save(update_fields=["status"])
+        log_model_change(
+            instance=session,
+            fields=_STOCK_COUNT_AUDIT_FIELDS,
+            action="approve",
+            resource_type="stock_count_session",
+            user=created_by,
+            label=session.number,
+            details={
+                "adjustment": "",
+                "reason": reason or session.notes,
+                "lines": _count_lines_audit(session),
+                "gain_value": "0",
+                "loss_value": "0",
+            },
+        )
         return session
     number = _next_number(session.company, "adjustment_counter", "ADJ")
     adjustment = StockAdjustment.objects.create(
@@ -3672,7 +3780,7 @@ def approve_count_session(session: StockCountSession, *, created_by=None) -> Sto
         kind=StockAdjustment.Kind.COUNT,
         number=number,
         adjustment_date=session.count_date,
-        notes=f"جرد {session.number}",
+        notes=f"جرد {session.number}" + (f" — {reason}" if reason else ""),
         created_by=created_by,
     )
     from .models import StockAdjustmentLine
@@ -3695,14 +3803,21 @@ def approve_count_session(session: StockCountSession, *, created_by=None) -> Sto
     session.adjustment = adjustment
     session.status = StockCountSession.Status.APPROVED
     session.save(update_fields=["adjustment", "status"])
-    log_action(
-        user=created_by,
-        company=session.company,
+    # أثر الاعتماد: من اعتمد الجرد، والتسوية الناتجة، وسبب الفرق، وكل
+    # بند بكميته الدفترية والفعلية والفرق وقيمته — قبل/بعد واضحان.
+    log_model_change(
+        instance=session,
+        fields=_STOCK_COUNT_AUDIT_FIELDS,
         action="approve",
         resource_type="stock_count_session",
-        object_id=session.pk,
+        user=created_by,
         label=session.number,
-        details={"adjustment": adjustment.number},
+        details={
+            "adjustment": adjustment.number,
+            "reason": reason or session.notes,
+            "counted_by": session.created_by.username if session.created_by_id else "",
+            "lines": _count_lines_audit(session),
+        },
     )
     return session
 
@@ -3716,8 +3831,24 @@ def cancel_count_session(session: StockCountSession, *, created_by=None) -> Stoc
         StockCountSession.Status.REVIEW,
     ):
         raise ValueError("لا يمكن إلغاء جلسة معتمدة أو ملغاة.")
+    from_status = session.status
     session.status = StockCountSession.Status.CANCELLED
     session.save(update_fields=["status"])
+    # إلغاء جلسة كان فيها عدّ لا يضيع أثره: ما عُدّ حتى الإلغاء محفوظ
+    # في الحدث مع من ألغى ومتى.
+    log_model_change(
+        instance=session,
+        fields=_STOCK_COUNT_AUDIT_FIELDS,
+        action="cancel",
+        resource_type="stock_count_session",
+        user=created_by,
+        label=session.number,
+        details={
+            "from_status": from_status,
+            "reason": session.notes,
+            "lines": _count_lines_audit(session),
+        },
+    )
     return session
 
 

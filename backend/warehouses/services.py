@@ -15,6 +15,8 @@ from django.db.models import Sum
 
 from retail.costing import transfer_stock
 
+from audit.services import log_model_change
+
 from .models import StorageLocation, Warehouse, WarehouseTransfer
 
 CENT = Decimal("0.01")
@@ -341,6 +343,28 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
         )
     transfer.status = WarehouseTransfer.Status.POSTED
     transfer.save(update_fields=["status"])
+    # أثر الترحيل: نقل المخزون بين مخزنين لا يمرّ بلا سجل — من رحّل،
+    # وكل بند بكميته وتكلفته المنقولة.
+    log_model_change(
+        instance=transfer,
+        fields=("branch", "from_warehouse", "to_warehouse", "number", "transfer_date", "status"),
+        action="post",
+        resource_type="warehouse_transfer",
+        user=created_by,
+        label=transfer.number,
+        details={
+            "total_value": str(total_all),
+            "lines": [
+                {
+                    "product": line.product.name,
+                    "batch": line.batch.batch_number if line.batch_id else "",
+                    "quantity": str(line.quantity),
+                    "unit_cost": str(line.unit_cost),
+                }
+                for line in lines
+            ],
+        },
+    )
     return transfer
 
 
@@ -357,4 +381,13 @@ def cancel_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -
         raise ValueError("التحويل المرحّل لا يُلغى — أنشئ تحويلًا عكسيًا من مخزن الوجهة إلى مخزن المصدر بنفس الكميات.")
     transfer.status = WarehouseTransfer.Status.CANCELLED
     transfer.save(update_fields=["status"])
+    log_model_change(
+        instance=transfer,
+        fields=("branch", "from_warehouse", "to_warehouse", "number", "transfer_date", "status"),
+        action="cancel",
+        resource_type="warehouse_transfer",
+        user=created_by,
+        label=transfer.number,
+        details={"from_status": WarehouseTransfer.Status.DRAFT},
+    )
     return transfer

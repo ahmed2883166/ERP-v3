@@ -9,6 +9,8 @@ from rest_framework.response import Response
 from core.permissions import BranchScopedMixin, CompanyScopedMixin
 from retail.models import Product
 
+from audit.services import log_action, log_model_change
+
 from .models import StorageLocation, Warehouse, WarehouseTransfer
 from .serializers import (
     StorageLocationSerializer,
@@ -132,6 +134,78 @@ class StorageLocationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(rows)
 
 
+# ---------------------------------------------------------------------------
+# سجل تدقيق تحويلات المخازن: لقطة (رأس + بنود) لمقارنة قديم ← جديد.
+# ---------------------------------------------------------------------------
+_WAREHOUSE_TRANSFER_AUDIT_FIELDS = (
+    "branch",
+    "from_warehouse",
+    "to_warehouse",
+    "transfer_date",
+    "notes",
+)
+_WAREHOUSE_TRANSFER_HEADER_LABELS = {
+    "branch": "الفرع",
+    "from_warehouse": "من مخزن",
+    "to_warehouse": "إلى مخزن",
+    "transfer_date": "التاريخ",
+    "notes": "الملاحظات",
+}
+
+
+def _warehouse_transfer_snapshot(transfer) -> dict:
+    """لقطة تحويل مخازن (رأس + بنود) لمقارنة قديم ← جديد في سجل التدقيق."""
+    return {
+        "branch": transfer.branch_id,
+        "from_warehouse": transfer.from_warehouse_id,
+        "to_warehouse": transfer.to_warehouse_id,
+        "transfer_date": str(transfer.transfer_date),
+        "notes": transfer.notes or "",
+        "lines": [
+            {
+                "product": line.product_id,
+                "product_name": line.product.name,
+                "batch": line.batch_id,
+                "quantity": str(line.quantity),
+            }
+            for line in transfer.lines.select_related("product").all()
+        ],
+    }
+
+
+def _warehouse_transfer_changes(old, new) -> list:
+    """قائمة تغييرات قديم ← جديد (رأس + بنود) بأسماء عربية للعرض في السجل."""
+    changes = []
+    for field, label in _WAREHOUSE_TRANSFER_HEADER_LABELS.items():
+        if str(old.get(field)) != str(new.get(field)):
+            changes.append(
+                {
+                    "field": label,
+                    "old": "" if old.get(field) is None else str(old.get(field)),
+                    "new": "" if new.get(field) is None else str(new.get(field)),
+                }
+            )
+    old_lines = {(line["product"], line["batch"]): line for line in old.get("lines", [])}
+    new_lines = {(line["product"], line["batch"]): line for line in new.get("lines", [])}
+    for key in sorted(set(old_lines) | set(new_lines), key=str):
+        before = old_lines.get(key)
+        after = new_lines.get(key)
+        name = (after or before or {}).get("product_name", "")
+        if before is None:
+            changes.append({"field": f"بند «{name}»", "old": "", "new": f"الكمية {after['quantity']}"})
+        elif after is None:
+            changes.append({"field": f"بند «{name}»", "old": f"الكمية {before['quantity']}", "new": ""})
+        elif before["quantity"] != after["quantity"]:
+            changes.append(
+                {
+                    "field": f"بند «{name}» — الكمية",
+                    "old": before["quantity"],
+                    "new": after["quantity"],
+                }
+            )
+    return changes
+
+
 class WarehouseTransferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = (
         WarehouseTransfer.objects.select_related("branch", "from_warehouse", "to_warehouse")
@@ -175,7 +249,49 @@ class WarehouseTransferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.M
         branch = serializer.validated_data.get("branch")
         if branch is None and from_warehouse is not None:
             branch = from_warehouse.branch
-        serializer.save(company=company, branch=branch)
+        transfer = serializer.save(company=company, branch=branch)
+        log_model_change(
+            instance=transfer,
+            fields=_WAREHOUSE_TRANSFER_AUDIT_FIELDS,
+            action="create",
+            resource_type="warehouse_transfer",
+            user=self.request.user,
+            label=transfer.number,
+            details={"lines": _warehouse_transfer_snapshot(transfer)["lines"]},
+        )
+
+    def perform_update(self, serializer):
+        # تعديل المسودة (وغالبًا بنودها) حدث مستقل — اللقطة قبل الحفظ
+        # مقابل الحالة بعده.
+        before = _warehouse_transfer_snapshot(self.get_object())
+        transfer = serializer.save()
+        fresh = WarehouseTransfer.objects.prefetch_related("lines__product").get(pk=transfer.pk)
+        changes = _warehouse_transfer_changes(before, _warehouse_transfer_snapshot(fresh))
+        if changes:
+            log_action(
+                user=self.request.user,
+                company=transfer.company,
+                action="update",
+                resource_type="warehouse_transfer",
+                object_id=transfer.pk,
+                label=transfer.number,
+                details={"changes": changes},
+            )
+
+    def perform_destroy(self, instance):
+        snapshot = _warehouse_transfer_snapshot(instance)
+        transfer_id, company, label = instance.pk, instance.company, instance.number
+        result = super().perform_destroy(instance)
+        log_action(
+            user=self.request.user,
+            company=company,
+            action="delete",
+            resource_type="warehouse_transfer",
+            object_id=transfer_id,
+            label=label,
+            details={"snapshot": snapshot},
+        )
+        return result
 
     @action(detail=True, methods=["post"], url_path="post")
     def post(self, request, pk=None):

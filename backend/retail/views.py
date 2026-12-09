@@ -7,7 +7,7 @@ from rest_framework.views import APIView
 
 from audit.models import AuditLog
 from audit.serializers import AuditLogSerializer
-from audit.services import log_action
+from audit.services import log_action, log_model_change
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.models import Branch
 from core.permissions import (
@@ -936,6 +936,154 @@ class CustomerReceiptViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
 
 
+# ---------------------------------------------------------------------------
+# لقطات سجل التدقيق لمستندات المخزون: مسودة التحويل، والتسوية، وجلسة الجرد
+# — قديم ← جديد على مستوى الرأس والبنود معًا (تعديل البنود وحده حدث).
+# ---------------------------------------------------------------------------
+_TRANSFER_AUDIT_FIELDS = (
+    "from_branch",
+    "to_branch",
+    "from_warehouse",
+    "to_warehouse",
+    "transfer_date",
+    "notes",
+)
+_TRANSFER_HEADER_LABELS = {
+    "from_branch": "من فرع",
+    "to_branch": "إلى فرع",
+    "from_warehouse": "من مخزن",
+    "to_warehouse": "إلى مخزن",
+    "transfer_date": "التاريخ",
+    "notes": "الملاحظات",
+}
+_TRANSFER_LINE_LABELS = (
+    ("quantity", "الكمية"),
+    ("batch", "التشغيلة"),
+    ("serial_numbers", "السيريالات"),
+)
+
+_ADJUSTMENT_AUDIT_FIELDS = ("branch", "kind", "adjustment_date", "notes")
+_ADJUSTMENT_HEADER_LABELS = {
+    "branch": "الفرع",
+    "kind": "النوع",
+    "adjustment_date": "التاريخ",
+    "notes": "الملاحظات",
+}
+_ADJUSTMENT_LINE_LABELS = (
+    ("system_quantity", "الكمية الدفترية"),
+    ("counted_quantity", "الكمية الفعلية"),
+)
+
+_COUNT_AUDIT_FIELDS = ("branch", "count_date", "notes")
+_COUNT_HEADER_LABELS = {
+    "branch": "الفرع",
+    "count_date": "التاريخ",
+    "notes": "الملاحظات",
+}
+_COUNT_LINE_LABELS = (("counted_quantity", "الكمية المعدودة"),)
+
+
+def _line_text(line, line_labels):
+    """نص بند واحد للعرض في قائمة التغييرات."""
+    return "، ".join(f"{label} {line.get(attr) or '—'}" for attr, label in line_labels)
+
+
+def _snapshot_changes(old, new, header_labels, line_labels, line_key=("product", "batch")):
+    """قائمة تغييرات قديم ← جديد بين لقطتين (رأس + بنود) بأسماء عربية."""
+    changes = []
+    for field, label in header_labels.items():
+        if str(old.get(field)) != str(new.get(field)):
+            changes.append(
+                {
+                    "field": label,
+                    "old": "" if old.get(field) is None else str(old.get(field)),
+                    "new": "" if new.get(field) is None else str(new.get(field)),
+                }
+            )
+    old_lines = {tuple(line.get(key) for key in line_key): line for line in old.get("lines", [])}
+    new_lines = {tuple(line.get(key) for key in line_key): line for line in new.get("lines", [])}
+    for key in sorted(set(old_lines) | set(new_lines), key=str):
+        before = old_lines.get(key)
+        after = new_lines.get(key)
+        name = (after or before or {}).get("product_name", "")
+        if before is None:
+            changes.append({"field": f"بند «{name}»", "old": "", "new": _line_text(after, line_labels)})
+        elif after is None:
+            changes.append({"field": f"بند «{name}»", "old": _line_text(before, line_labels), "new": ""})
+        else:
+            for attr, label in line_labels:
+                if str(before.get(attr)) != str(after.get(attr)):
+                    changes.append(
+                        {
+                            "field": f"بند «{name}» — {label}",
+                            "old": str(before.get(attr) or ""),
+                            "new": str(after.get(attr) or ""),
+                        }
+                    )
+    return changes
+
+
+def _transfer_snapshot(transfer) -> dict:
+    """لقطة تحويل مخزون (رأس + بنود) لمقارنة قديم ← جديد في سجل التدقيق."""
+    return {
+        "from_branch": transfer.from_branch_id,
+        "to_branch": transfer.to_branch_id,
+        "from_warehouse": transfer.from_warehouse_id,
+        "to_warehouse": transfer.to_warehouse_id,
+        "transfer_date": str(transfer.transfer_date),
+        "notes": transfer.notes or "",
+        "lines": [
+            {
+                "product": line.product_id,
+                "product_name": line.product.name,
+                "quantity": str(line.quantity),
+                "batch": line.batch_id,
+                "serial_numbers": sorted(str(serial) for serial in (line.serial_numbers or [])),
+            }
+            for line in transfer.lines.select_related("product").all()
+        ],
+    }
+
+
+def _adjustment_snapshot(adjustment) -> dict:
+    """لقطة تسوية مخزون (رأس + بنود بكمياتها الدفترية والفعلية)."""
+    return {
+        "branch": adjustment.branch_id,
+        "kind": adjustment.kind,
+        "adjustment_date": str(adjustment.adjustment_date),
+        "notes": adjustment.notes or "",
+        "lines": [
+            {
+                "product": line.product_id,
+                "product_name": line.product.name,
+                "batch": line.batch_id,
+                "system_quantity": str(line.system_quantity),
+                "counted_quantity": str(line.counted_quantity),
+            }
+            for line in adjustment.lines.select_related("product").all()
+        ],
+    }
+
+
+def _count_session_snapshot(session) -> dict:
+    """لقطة جلسة جرد (رأس + بنود بكمياتها الدفترية والمعدودة)."""
+    return {
+        "branch": session.branch_id,
+        "count_date": str(session.count_date),
+        "notes": session.notes or "",
+        "lines": [
+            {
+                "product": line.product_id,
+                "product_name": line.product.name,
+                "batch": line.batch_id,
+                "system_quantity": str(line.system_quantity),
+                "counted_quantity": "" if line.counted_quantity is None else str(line.counted_quantity),
+            }
+            for line in session.lines.select_related("product").all()
+        ],
+    }
+
+
 class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = (
         StockTransfer.objects.select_related(
@@ -972,10 +1120,61 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
     def get_queryset(self):
         return self.apply_branch_filter(super().get_queryset())
 
+    def perform_create(self, serializer):
+        # مسودة تحويل: تُسجّل بمن أنشأها وبنودها — الترحيل والشحن
+        # والاستلام لهم سجلاتهم المنفصلة كما هي.
+        super().perform_create(serializer)
+        transfer = serializer.instance
+        log_model_change(
+            instance=transfer,
+            fields=_TRANSFER_AUDIT_FIELDS,
+            action="create",
+            resource_type="stock_transfer",
+            user=self.request.user,
+            label=transfer.number,
+            details={"lines": _transfer_snapshot(transfer)["lines"]},
+        )
+
+    def perform_update(self, serializer):
+        # تعديل المسودة (وغالبًا تعديل البنود وحدها) حدث مستقل: تُقارن
+        # اللقطة قبل الحفظ بالحالة بعده، فالكميات القديمة والجديدة محفوظة.
+        before = _transfer_snapshot(self.get_object())
+        transfer = serializer.save()
+        fresh = StockTransfer.objects.prefetch_related("lines__product").get(pk=transfer.pk)
+        changes = _snapshot_changes(
+            before,
+            _transfer_snapshot(fresh),
+            _TRANSFER_HEADER_LABELS,
+            _TRANSFER_LINE_LABELS,
+        )
+        if changes:
+            log_action(
+                user=self.request.user,
+                company=transfer.company,
+                action="update",
+                resource_type="stock_transfer",
+                object_id=transfer.pk,
+                label=transfer.number,
+                details={"changes": changes},
+            )
+
     def perform_destroy(self, instance):
         if instance.status != StockTransfer.Status.DRAFT:
             raise ValueError("لا يمكن حذف تحويل بعد ترحيله أو شحنه.")
-        return super().perform_destroy(instance)
+        # اللقطة قبل الحذف: البنود تُحذف معه، والحدث يبقى بعدها.
+        snapshot = _transfer_snapshot(instance)
+        transfer_id, company, label = instance.pk, instance.company, instance.number
+        result = super().perform_destroy(instance)
+        log_action(
+            user=self.request.user,
+            company=company,
+            action="delete",
+            resource_type="stock_transfer",
+            object_id=transfer_id,
+            label=label,
+            details={"snapshot": snapshot},
+        )
+        return result
 
     def _branch_guard(self, request, required_branch_id, message):
         if not can_view_all_branches(request.user, company_from_request(request)) and (
@@ -1093,7 +1292,52 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
 
     def perform_create(self, serializer):
         fill_branch(serializer, self)
-        serializer.save(company=self.get_company(), created_by=self.request.user)
+        adjustment = serializer.save(company=self.get_company(), created_by=self.request.user)
+        log_model_change(
+            instance=adjustment,
+            fields=_ADJUSTMENT_AUDIT_FIELDS,
+            action="create",
+            resource_type="stock_adjustment",
+            user=self.request.user,
+            label=adjustment.number,
+            details={"lines": _adjustment_snapshot(adjustment)["lines"]},
+        )
+
+    def perform_update(self, serializer):
+        before = _adjustment_snapshot(self.get_object())
+        adjustment = serializer.save()
+        fresh = StockAdjustment.objects.prefetch_related("lines__product").get(pk=adjustment.pk)
+        changes = _snapshot_changes(
+            before,
+            _adjustment_snapshot(fresh),
+            _ADJUSTMENT_HEADER_LABELS,
+            _ADJUSTMENT_LINE_LABELS,
+        )
+        if changes:
+            log_action(
+                user=self.request.user,
+                company=adjustment.company,
+                action="update",
+                resource_type="stock_adjustment",
+                object_id=adjustment.pk,
+                label=adjustment.number,
+                details={"changes": changes},
+            )
+
+    def perform_destroy(self, instance):
+        snapshot = _adjustment_snapshot(instance)
+        adjustment_id, company, label = instance.pk, instance.company, instance.number
+        result = super().perform_destroy(instance)
+        log_action(
+            user=self.request.user,
+            company=company,
+            action="delete",
+            resource_type="stock_adjustment",
+            object_id=adjustment_id,
+            label=label,
+            details={"snapshot": snapshot},
+        )
+        return result
 
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
@@ -1322,7 +1566,52 @@ class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return qs.order_by("-count_date", "-id")
 
     def perform_create(self, serializer):
-        serializer.save(company=self.get_company(), created_by=self.request.user)
+        session = serializer.save(company=self.get_company(), created_by=self.request.user)
+        log_model_change(
+            instance=session,
+            fields=_COUNT_AUDIT_FIELDS,
+            action="create",
+            resource_type="stock_count_session",
+            user=self.request.user,
+            label=session.number,
+            details={"lines": _count_session_snapshot(session)["lines"]},
+        )
+
+    def perform_update(self, serializer):
+        before = _count_session_snapshot(self.get_object())
+        session = serializer.save()
+        fresh = StockCountSession.objects.prefetch_related("lines__product").get(pk=session.pk)
+        changes = _snapshot_changes(
+            before,
+            _count_session_snapshot(fresh),
+            _COUNT_HEADER_LABELS,
+            _COUNT_LINE_LABELS,
+        )
+        if changes:
+            log_action(
+                user=self.request.user,
+                company=session.company,
+                action="update",
+                resource_type="stock_count_session",
+                object_id=session.pk,
+                label=session.number,
+                details={"changes": changes},
+            )
+
+    def perform_destroy(self, instance):
+        snapshot = _count_session_snapshot(instance)
+        session_id, company, label = instance.pk, instance.company, instance.number
+        result = super().perform_destroy(instance)
+        log_action(
+            user=self.request.user,
+            company=company,
+            action="delete",
+            resource_type="stock_count_session",
+            object_id=session_id,
+            label=label,
+            details={"snapshot": snapshot},
+        )
+        return result
 
     @action(detail=True, methods=["post"], url_path="lines")
     def add_line(self, request, pk=None):
@@ -1351,11 +1640,32 @@ class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 {"detail": "المنتج متتبع بالتشغيلة — حدّد التشغيلة في بند الجرد."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        StockCountLine.objects.update_or_create(
+        existing = StockCountLine.objects.filter(session=session, product=product, batch=batch).first()
+        old_counted = existing.counted_quantity if existing is not None else None
+        line, _created = StockCountLine.objects.update_or_create(
             session=session,
             product=product,
             batch=batch,
             defaults={"counted_quantity": request.data.get("counted_quantity")},
+        )
+        # بند يُضاف أو كميته تتغيّر في مسودة الجرد حدث مستقل — لا تعديل
+        # على مستند جرد بلا أثر.
+        log_action(
+            user=request.user,
+            company=session.company,
+            action="update",
+            resource_type="stock_count_session",
+            object_id=session.pk,
+            label=session.number,
+            details={
+                "changes": [
+                    {
+                        "field": f"بند «{product.name}» — الكمية المعدودة",
+                        "old": "" if old_counted is None else str(old_counted),
+                        "new": "" if line.counted_quantity is None else str(line.counted_quantity),
+                    }
+                ]
+            },
         )
         session.refresh_from_db()
         return Response(self.get_serializer(session).data, status=status.HTTP_201_CREATED)
@@ -1364,7 +1674,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def start(self, request, pk=None):
         session = self.get_object()
         try:
-            start_count_session(session)
+            start_count_session(session, created_by=request.user)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(session).data)
@@ -1377,7 +1687,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         counts = request.data.get("counts") or []
         try:
             save_counted_quantities(session, counts=counts)
-            submit_count_session(session)
+            submit_count_session(session, created_by=request.user)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(session).data)
@@ -1391,7 +1701,11 @@ class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def approve(self, request, pk=None):
         session = self.get_object()
         try:
-            approve_count_session(session, created_by=request.user)
+            approve_count_session(
+                session,
+                created_by=request.user,
+                reason=str(request.data.get("reason") or "").strip(),
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         session.refresh_from_db()
@@ -1407,7 +1721,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def cancel(self, request, pk=None):
         session = self.get_object()
         try:
-            cancel_count_session(session)
+            cancel_count_session(session, created_by=request.user)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(session).data)

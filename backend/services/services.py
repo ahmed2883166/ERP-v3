@@ -547,6 +547,19 @@ def _cycle_period(contract, any_day: datetime.date):
     return start, end, amount
 
 
+def _period_for(contract, day: datetime.date):
+    """فترة الفوترة التي يقع فيها يوم معيّن — حتى لو خرج عن مدة العقد.
+
+    يوم خارج العقد (أمر منفذ قبل بدايته أو بعد نهايته) لا تُحسب له
+    فترة عقد، فيُعاد شهره الميلادي بدل رفض التقرير كله.
+    """
+    try:
+        start, end, _ = _cycle_period(contract, day)
+    except ValueError:
+        start, end = _month_bounds(day)
+    return start, end
+
+
 @transaction.atomic
 def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, actor=None):
     """إنشاء دورة شهر واحد + فاتورتها المسودة. يعيد (cycle, created)."""
@@ -714,7 +727,7 @@ def generate_due_invoices(*, company=None, as_of=None, actor=None) -> dict:
     )
     if company is not None:
         qs = qs.filter(company=company)
-    created, existing, errors = [], 0, []
+    created, existing, needs_release, errors = [], 0, [], []
     for contract in qs:
         for period_day in _due_periods(contract, as_of):
             try:
@@ -735,19 +748,64 @@ def generate_due_invoices(*, company=None, as_of=None, actor=None) -> dict:
                         "amount": str(cycle.amount),
                     }
                 )
-            else:
-                existing += 1
-    return {"as_of": str(as_of), "created": created, "existing": existing, "errors": errors}
+                continue
+            # دورة قائمة فاتورتها لم تعد سارية (عُكست، أو حُذفت مسودتها):
+            # لا تُعدّ «موجودة» كأن الشهر مفوتر — تُعرض صراحةً لأنها
+            # تحتاج تحريرًا قبل أن يعيد التوليد فوترتها.
+            invoice = cycle.sales_invoice
+            if invoice is None:
+                needs_release.append(
+                    {
+                        "cycle": cycle.pk,
+                        "contract": contract.pk,
+                        "contract_title": contract.title,
+                        "period_start": str(cycle.period_start),
+                        "period_end": str(cycle.period_end),
+                        "invoice": None,
+                        "invoice_number": None,
+                        "reason": "invoice_missing",
+                        "message": "الدورة بلا فاتورة (حُذفت مسودتها) — حرّر الدورة ثم أعد التوليد.",
+                    }
+                )
+                continue
+            if invoice.status == SalesInvoice.Status.REVERSED:
+                needs_release.append(
+                    {
+                        "cycle": cycle.pk,
+                        "contract": contract.pk,
+                        "contract_title": contract.title,
+                        "period_start": str(cycle.period_start),
+                        "period_end": str(cycle.period_end),
+                        "invoice": invoice.pk,
+                        "invoice_number": invoice.number,
+                        "reason": "invoice_reversed",
+                        "message": "فاتورة الدورة معكوسة — حرّر الدورة ثم أعد التوليد.",
+                    }
+                )
+                continue
+            existing += 1
+    return {
+        "as_of": str(as_of),
+        "created": created,
+        "existing": existing,
+        "needs_release": needs_release,
+        "errors": errors,
+    }
 
 
 @transaction.atomic
-def release_invoiced_order(order_id, actor=None) -> ServiceOrder:
-    """تحرير أمر بعد حذف فاتورته المسودة أو عكس فاتورته المرحّلة."""
+def release_invoiced_order(order_id, actor=None, *, draft_invoice=False) -> ServiceOrder:
+    """تحرير أمر بعد حذف فاتورته المسودة أو عكس فاتورته المرحّلة.
+
+    draft_invoice=True لحظة حذف المسودة نفسها: الفاتورة ما زالت قائمة
+    بالحالة لكنها تُحذف في المعاملة نفسها، فتُحرَّر الأوامر قبل الحذف
+    بدل أن تبقى «مفوترة» بفاتورة لم تعد موجودة.
+    """
     order = _locked_order(order_id)
     if order.status != ServiceOrder.Status.INVOICED:
         raise ValueError("الأمر ليس مفوترًا.")
     invoice = order.sales_invoice
-    if invoice is not None and invoice.status != SalesInvoice.Status.REVERSED:
+    if invoice is not None and invoice.status != SalesInvoice.Status.REVERSED and not draft_invoice:
         raise ValueError("لا يمكن تحرير أمر وفاتورته قائمة — احذف المسودة أو اعكس المرحّلة أولًا.")
     cycle = order.billing_cycle
     order.status = ServiceOrder.Status.DONE
@@ -765,12 +823,12 @@ def release_invoiced_order(order_id, actor=None) -> ServiceOrder:
 
 
 @transaction.atomic
-def release_billing_cycle(cycle_id, actor=None) -> ServiceBillingCycle:
+def release_billing_cycle(cycle_id, actor=None, *, draft_invoice=False) -> ServiceBillingCycle:
     cycle = ServiceBillingCycle.objects.select_for_update().get(pk=cycle_id)
     if cycle.status == ServiceBillingCycle.Status.CANCELLED:
         return cycle
     invoice = cycle.sales_invoice
-    if invoice is not None and invoice.status != SalesInvoice.Status.REVERSED:
+    if invoice is not None and invoice.status != SalesInvoice.Status.REVERSED and not draft_invoice:
         raise ValueError("لا يمكن تحرير دورة وفاتورتها قائمة — احذف المسودة أو اعكس المرحّلة أولًا.")
     for order in list(cycle.work_orders.select_for_update(of=("self",))):
         order.status = ServiceOrder.Status.DONE
@@ -793,6 +851,42 @@ def release_billing_cycle(cycle_id, actor=None) -> ServiceBillingCycle:
     cycle.save(update_fields=["status", "sales_invoice", "updated_at"])
     _log(actor, cycle.company, "release_cycle", "service_contract", cycle.contract, str(cycle))
     return cycle
+
+
+@transaction.atomic
+def release_services_for_invoice(invoice, actor=None, *, draft_invoice=False) -> dict:
+    """تحرير أوامر الشغل ودورات الفوترة المرتبطة بفاتورة عُكست أو مسودة تُحذف.
+
+    عكس فاتورة خدمة كان يترك أمر الشغل «مفوترًا» بفاتورة معكوسة والدورة
+    «منشأة»، فلا يعيد التوليد فوترتها ولا يراها تقرير «منفذ غير مفوتر» —
+    يختفي الشهر من الفوترة بلا إشعار. نفس الأثر يحدث عند حذف مسودة
+    فاتورة الخدمة (draft_invoice=True): تُحرَّر الأوامر والدورة قبل
+    الحذف. يُستدعى من مساري العكس والحذف في retail، ويعيد استخدام
+    release_invoiced_order و release_billing_cycle نفسيهما بدل تكرار
+    منطقهما. أي أمر مرتبط بالفاتورة لا يمكن تحريره يوقف العملية كلها
+    (معاملة واحدة) بدل ترك نصف حالة.
+    """
+    expected = SalesInvoice.Status.DRAFT if draft_invoice else SalesInvoice.Status.REVERSED
+    if invoice.status != expected:
+        raise ValueError("تحرير مستندات الخدمة بعد عكس الفاتورة أو أثناء حذف مسودتها فقط.")
+    released_cycles = []
+    for cycle in list(ServiceBillingCycle.objects.select_for_update().filter(sales_invoice=invoice).order_by("id")):
+        if cycle.status == ServiceBillingCycle.Status.CANCELLED:
+            continue
+        release_billing_cycle(cycle.pk, actor=actor, draft_invoice=draft_invoice)
+        released_cycles.append(cycle.pk)
+    released_orders = []
+    for order in list(
+        ServiceOrder.objects.select_for_update(of=("self",)).filter(sales_invoice=invoice).order_by("id")
+    ):
+        if order.status != ServiceOrder.Status.INVOICED:
+            raise ValueError(
+                f"أمر الشغل «{order.title}» مرتبط بالفاتورة لكن حالته «{order.get_status_display()}» "
+                "لا تسمح بتحريره — راجع الأمر قبل عكس الفاتورة أو حذف مسودتها."
+            )
+        release_invoiced_order(order.pk, actor=actor, draft_invoice=draft_invoice)
+        released_orders.append(order.pk)
+    return {"orders": released_orders, "cycles": released_cycles}
 
 
 # ---------------------------------------------------------------------------
@@ -915,6 +1009,44 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
             }
         )
 
+    # أوامر بمبلغ ثابت (> 0) تحت عقد اشتراك شهري: دورة العقد تغطي الخدمة
+    # بالاشتراك، والأمر لا يُفوتر منفردًا — فمبلغه الثابت لا يدخل أي
+    # فاتورة. القرار المحاسبي مفتوح (هل يُفوتر فوق الاشتراك؟)، فهذا
+    # التقرير يُظهر المال المعلّق بوضوح ولا يغيّر الفوترة نفسها.
+    fixed_under_subscription = []
+    fixed_under_subscription_total = Decimal("0")
+    fixed_orders = (
+        orders.filter(
+            contract__billing_mode=ServiceContract.BillingMode.MONTHLY,
+            amount__gt=0,
+            status=ServiceOrder.Status.DONE,
+            sales_invoice__isnull=True,
+        )
+        .select_related("customer", "contract")
+        .order_by("completed_at", "id")
+    )
+    for order in fixed_orders:
+        if order.completed_at is not None:
+            reference_day = timezone.localtime(order.completed_at).date()
+        else:
+            reference_day = order.scheduled_date or order.order_date or today
+        period_start, period_end = _period_for(order.contract, reference_day)
+        fixed_under_subscription_total += order.amount
+        fixed_under_subscription.append(
+            {
+                "id": order.pk,
+                "title": order.title,
+                "customer_name": order.customer.name if order.customer_id else None,
+                "contract": order.contract_id,
+                "contract_title": order.contract.title,
+                "amount": str(_money(order.amount)),
+                "completed_at": order.completed_at.isoformat() if order.completed_at else None,
+                "period": f"{period_start:%Y-%m}",
+                "period_start": str(period_start),
+                "period_end": str(period_end),
+            }
+        )
+
     total_revenue = sum((Decimal(row["revenue"]) for row in by_period), Decimal("0"))
     return {
         "total_revenue": str(_money(total_revenue)),
@@ -925,4 +1057,9 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         "unassigned_open": unassigned_open,
         "unbilled_done": unbilled,
         "unbilled_total": str(_money(unbilled_total)),
+        "fixed_under_subscription_label": (
+            "أوامر شغل بمبلغ ثابت تحت اشتراك شهري منفذة ولم تُفوتر — الاشتراك يغطي الخدمة فلا تدخل أي فاتورة"
+        ),
+        "fixed_under_subscription": fixed_under_subscription,
+        "fixed_under_subscription_total": str(_money(fixed_under_subscription_total)),
     }

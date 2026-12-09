@@ -287,9 +287,10 @@ class ExecutionAndInvoiceTests(ServicesBase):
         invoice_id = resp.data["id"]
         resp = self.client.delete(f"/api/retail/invoices/{invoice_id}/")
         self.assertEqual(resp.status_code, 204, resp.content)
-        resp = self.client.post(f"/api/services/orders/{order['id']}/release-invoice/", {}, format="json")
-        self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(resp.data["status"], "DONE")
+        # حذف المسودة يحرّر الأمر تلقائيًا (لا تحرير يدوي بعد الآن).
+        order_obj = ServiceOrder.objects.get(pk=order["id"])
+        self.assertEqual(order_obj.status, ServiceOrder.Status.DONE)
+        self.assertIsNone(order_obj.sales_invoice_id)
         resp = self.client.post("/api/services/orders/create-invoice/", {"order_ids": [order["id"]]}, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertNotEqual(resp.data["id"], invoice_id)

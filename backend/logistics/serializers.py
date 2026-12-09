@@ -71,15 +71,16 @@ def _branch_scope(serializer):
 
 
 def _check_branch_move(serializer, attrs):
-    """نقل مستند قائم إلى فرع آخر: لصاحب «كل الفروع» وحده.
+    """نقل مستند قائم إلى فرع آخر (أو إلى بلا فرع): لصاحب «كل الفروع» وحده.
 
     بدونه يملك مستخدم فرعٍ نقلَ مركبة/سائق/سعر خط/رحلة إلى فرع آخر أو
-    إلى بلا فرع، فتظهر في كل الفروع بعد أن كانت محصورة في فرعه.
+    إلغاء فرعه، فتظهر في كل الفروع بعد أن كانت محصورة في فرعه.
     """
-    sent = attrs.get("branch")
-    if serializer.instance is None or sent is None:
+    if serializer.instance is None or "branch" not in attrs:
         return
-    if sent.pk == getattr(serializer.instance, "branch_id", None):
+    sent = attrs.get("branch")
+    sent_id = None if sent is None else sent.pk
+    if sent_id == getattr(serializer.instance, "branch_id", None):
         return
     _active, all_branches = _branch_scope(serializer)
     if not all_branches:

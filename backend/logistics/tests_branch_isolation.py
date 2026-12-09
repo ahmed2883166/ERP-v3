@@ -193,6 +193,13 @@ class LogisticsBranchIsolationTests(LogisticsBase):
             f"/api/logistics/vehicles/{self.vehicle['id']}/", {"branch": self.branch2.pk}, format="json"
         )
         self.assertEqual(resp.status_code, 400, resp.content)
+        # إلغاء الفرع صراحةً يجعل المركبة ظاهرة في كل الفروع — مرفوض أيضًا.
+        resp = self.limited_client.patch(
+            f"/api/logistics/vehicles/{self.vehicle['id']}/", {"branch": None}, format="json"
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        vehicle = Vehicle.objects.get(pk=self.vehicle["id"])
+        self.assertEqual(vehicle.branch_id, self.branch.pk)
         resp = self.limited_client.patch(
             f"/api/logistics/vehicles/{self.vehicle['id']}/", {"model": "موديل جديد"}, format="json"
         )

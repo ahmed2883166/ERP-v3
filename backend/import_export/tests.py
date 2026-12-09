@@ -17,8 +17,10 @@ from rest_framework.test import APIClient
 from core.models import User
 from core.services import create_company_with_setup
 from hr.models import Department, Employee, JobPosition
+from import_export.services import ENTITY_DEFS
 from modules.services import activate_core_modules
-from partners.models import Customer
+from partners.models import Customer, Supplier
+from permissions.models import Permission, Role
 from permissions.services import assign_role, seed_default_roles
 from retail.models import Category, Product
 from accounting.services import seed_default_chart
@@ -411,6 +413,100 @@ class ExportTemplateTests(ImportExportTestBase):
     def test_export_unknown_entity_400(self):
         res = self.client.get("/api/import_export/export/?entity=nope")
         self.assertEqual(res.status_code, 400)
+
+
+def make_role(company, code, name_ar, pairs):
+    """دور مخصص بصلاحيات محددة [(module, action), ...]."""
+    role = Role.objects.create(company=company, code=code, name_ar=name_ar)
+    for module_code, action in pairs:
+        perm = Permission.objects.get(module__code=module_code, action=action)
+        role.role_permissions.create(permission=perm)
+    return role
+
+
+class ExportEntityPermissionTests(ImportExportTestBase):
+    """تصدير كل كيان يتطلب صلاحية الموديول الذي يملك بياناته (SM-01).
+
+    قبل الإصلاح: export_workbook("employees") كان متاحًا لحامل
+    import_export:view وحدها، فيُنزّل دور المبيعات ملفًا بأعمدة الرواتب.
+    """
+
+    def setUp(self):
+        super().setUp()
+        Department.objects.create(company=self.company, code="D1", name_ar="المبيعات", branch=self.branch)
+        Employee.objects.create(
+            company=self.company,
+            code="E001",
+            full_name_ar="موظف",
+            hire_date="2024-01-15",
+            basic_salary=Decimal("12345.67"),
+            branch=self.branch,
+        )
+        Customer.objects.create(company=self.company, name="عميل")
+        Supplier.objects.create(company=self.company, name="مورد")
+
+    def test_every_entity_declares_its_permission(self):
+        expected = {
+            "products": ("retail", "view"),
+            "customers": ("partners", "view"),
+            "suppliers": ("partners", "view"),
+            "employees": ("hr", "view"),
+        }
+        self.assertEqual({key: ENTITY_DEFS[key]["permission"] for key in ENTITY_DEFS}, expected)
+
+    def test_sales_cannot_export_employees(self):
+        """دور المبيعات: import_export:view بلا hr:view — ملف الرواتب 403."""
+        sales = make_user(self.company, self.branch, "sales1", "sales", self.roles)
+        self.client.force_authenticate(user=sales)
+        res = self.client.get("/api/import_export/export/?entity=employees")
+        self.assertEqual(res.status_code, 403, res.data)
+        self.assertIn("hr:view", res.data["detail"])
+        # وبقية الكيانات التي يملك صلاحيتها تُصدَّر عاديًا.
+        for entity in ("products", "customers", "suppliers"):
+            res = self.client.get(f"/api/import_export/export/?entity={entity}")
+            self.assertEqual(res.status_code, 200, entity)
+
+    def test_export_denied_entity_returns_no_file(self):
+        """403 لا يحمل أي محتوى Excel — لا تسريب صفوف في جسم الرد."""
+        sales = make_user(self.company, self.branch, "sales2", "sales", self.roles)
+        self.client.force_authenticate(user=sales)
+        res = self.client.get("/api/import_export/export/?entity=employees")
+        self.assertEqual(res.status_code, 403)
+        self.assertNotIn("spreadsheetml", res.get("Content-Type", ""))
+        self.assertFalse(hasattr(res, "content") and b"PK" in res.content[:2])
+
+    def test_entity_permission_map_is_enforced_for_each_entity(self):
+        """دور بصلاحيات استيراد/تصدير + hr + retail وبلا partners:view:
+
+        الموظفون والمنتجات يُصدَّرون، والعملاء والموردون 403.
+        """
+        role = make_role(
+            self.company,
+            "importer",
+            "مستورد",
+            [("import_export", "view"), ("import_export", "create"), ("hr", "view"), ("retail", "view")],
+        )
+        user = User.objects.create_user(
+            username="importer1", password="x123456", role=User.Role.VIEWER, company=self.company, branch=self.branch
+        )
+        assign_role(user, role, self.company)
+        self.client.force_authenticate(user=user)
+        for entity, expected in (
+            ("products", 200),
+            ("employees", 200),
+            ("customers", 403),
+            ("suppliers", 403),
+        ):
+            res = self.client.get(f"/api/import_export/export/?entity={entity}")
+            self.assertEqual(res.status_code, expected, entity)
+
+    def test_employees_export_carries_salary_for_hr_user(self):
+        """المالك بصلاحية hr:view يرى الرواتب — الإصلاح قيد صلاحية لا حجب."""
+        res = self.client.get("/api/import_export/export/?entity=employees")
+        self.assertEqual(res.status_code, 200)
+        rows = read_xlsx(res.content)
+        salary_col = rows[0].index("الراتب الأساسي")
+        self.assertEqual(rows[1][salary_col], 12345.67)
 
 
 class PermissionsTests(ImportExportTestBase):

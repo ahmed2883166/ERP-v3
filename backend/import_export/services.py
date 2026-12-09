@@ -32,10 +32,17 @@ _ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 # ---------------------------------------------------------------------------
 # تعريف الكيانات والحقول
 # kind: str | decimal | date
+# permission: (موديول، إجراء) الذي يملك بيانات الكيان — تصديره يتطلبه
+#   ولا يكفي import_export:view (راتب الموظف ليس بيانات استيراد).
+# import_permissions: صلاحيات إضافية يلزم توفرها للاستيراد، لأن الصف
+#   الواحد لا ينشئ سجلًا في كيان الاستيراد فقط (عميل برصيد افتتاحي يرحّل
+#   قيدًا محاسبيًا).
 # ---------------------------------------------------------------------------
 ENTITY_DEFS = {
     "products": {
         "label_ar": "المنتجات",
+        "permission": ("retail", "view"),
+        "import_permissions": (),
         "fields": [
             {"key": "name", "label_ar": "اسم المنتج", "required": True, "kind": "str"},
             {"key": "sku", "label_ar": "كود الصنف", "required": True, "kind": "str"},
@@ -50,6 +57,8 @@ ENTITY_DEFS = {
     },
     "customers": {
         "label_ar": "العملاء",
+        "permission": ("partners", "view"),
+        "import_permissions": (),
         "fields": [
             {"key": "name", "label_ar": "اسم العميل", "required": True, "kind": "str"},
             {"key": "phone", "label_ar": "الهاتف", "required": False, "kind": "str"},
@@ -61,6 +70,8 @@ ENTITY_DEFS = {
     },
     "suppliers": {
         "label_ar": "الموردون",
+        "permission": ("partners", "view"),
+        "import_permissions": (),
         "fields": [
             {"key": "name", "label_ar": "اسم المورد", "required": True, "kind": "str"},
             {"key": "phone", "label_ar": "الهاتف", "required": False, "kind": "str"},
@@ -71,6 +82,8 @@ ENTITY_DEFS = {
     },
     "employees": {
         "label_ar": "الموظفون",
+        "permission": ("hr", "view"),
+        "import_permissions": (),
         "fields": [
             {"key": "code", "label_ar": "كود الموظف", "required": True, "kind": "str"},
             {"key": "full_name_ar", "label_ar": "اسم الموظف", "required": True, "kind": "str"},
@@ -91,6 +104,24 @@ def entity_def(entity_key):
         return ENTITY_DEFS[entity_key]
     except KeyError as exc:
         raise ValidationError(f"الكيان «{entity_key}» غير معروف.") from exc
+
+
+def entity_permission(entity_key):
+    """صلاحية (موديول، إجراء) التي تملك بيانات الكيان — للتصدير والقراءة.
+
+    كل كيان يعلن صلاحيته في تعريفه؛ كيان جديد بلا صلاحية يُرفض صراحةً
+    بدل أن يُصدَّر بصلاحية الاستيراد وحدها.
+    """
+    defn = entity_def(entity_key)
+    try:
+        return defn["permission"]
+    except KeyError as exc:  # pragma: no cover - حماية لكيان جديد ناقص التعريف
+        raise ValidationError(f"الكيان «{entity_key}» بلا صلاحية معرَّفة.") from exc
+
+
+def entity_import_permissions(entity_key):
+    """صلاحيات إضافية لازمة لاستيراد الكيان (غير import_export:create)."""
+    return entity_def(entity_key).get("import_permissions", ())
 
 
 def entities_list():

@@ -13,6 +13,7 @@ import json
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.http import HttpResponse
 from rest_framework import status
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -21,6 +22,7 @@ from core.permissions import company_from_request
 from .services import (
     entities_list,
     entity_def,
+    entity_permission,
     export_workbook,
     preview_import,
     read_workbook,
@@ -53,6 +55,22 @@ def _company_or_400(request):
     if company is None:
         raise DjangoValidationError("الشركة غير محددة.")
     return company
+
+
+def _require_entity_permission(request, company, entity_key):
+    """تصدير بيانات كيان يتطلب صلاحية الموديول الذي يملكها.
+
+    import_export:view لا تكفي: كيان الموظفين يحمل الرواتب، فيتطلب
+    hr:view — وإلا صار بإمكان أي دور يرى الاستيراد/التصدير فقط أن
+    يُنزل ملفًا بكل رواتب الشركة.
+    """
+    from permissions.services import user_has_permission_in_request
+
+    module_code, action = entity_permission(entity_key)
+    if not user_has_permission_in_request(request, company, module_code, action):
+        raise PermissionDenied(
+            f"ليس لديك صلاحية تصدير بيانات «{entity_def(entity_key)['label_ar']}» — تحتاج {module_code}:{action}."
+        )
 
 
 def _parse_upload(request):
@@ -165,6 +183,7 @@ class ExportView(APIView):
         company = _company_or_400(request)
         entity_key = request.query_params.get("entity") or ""
         entity_def(entity_key)
+        _require_entity_permission(request, company, entity_key)
         buf = export_workbook(entity_key, company)
         return _xlsx_response(buf, f"{entity_key}-export.xlsx")
 

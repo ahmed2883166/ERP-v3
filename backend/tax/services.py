@@ -16,7 +16,7 @@ from django.db import models as dj_models
 from django.db import transaction
 from django.utils import timezone
 
-from accounting.services import get_account, post_journal
+from accounting.services import get_account
 from audit.services import log_action
 from core.models import Company
 
@@ -625,7 +625,9 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
 
 
 @transaction.atomic
-def settle_vat_return(vat_return: VatReturn, *, treasury_account, settlement_date, user=None):
+def settle_vat_return(
+    vat_return: VatReturn, *, treasury_account, settlement_date, user=None, confirm_negative_treasury=None
+):
     """تسوية إقرار مقدَّم: صافي مستحق يُدفع (مدين 2100 / دائن الخزينة)،
     وصافي دائن يُسترد (مدين الخزينة / دائن 2100). قيد واحد متوازن.
 
@@ -636,7 +638,16 @@ def settle_vat_return(vat_return: VatReturn, *, treasury_account, settlement_dat
     settlement_date إلزامي وهو تاريخ السداد/الاسترداد الفعلي:
     به يُرحَّل قيد التسوية وتُسجَّل حركة الخزينة، لا بنهاية فترة
     الإقرار — إقرار يناير المسدد في 20 فبراير يظهر خروج نقديته
-    في فبراير، وpost_journal يتحقق أن فترة ذلك التاريخ مفتوحة."""
+    في فبراير، وpost_journal يتحقق أن فترة ذلك التاريخ مفتوحة.
+
+    التسوية تمرّ على post_treasury_transaction لا على إنشاء حركة
+    خزينة مباشرة، فتشملها ضوابط الخزينة نفسها: رفض الحساب غير
+    النشط، وطلب تأكيد صريح عند صرف أكبر من الرصيد، وبوابة الاعتماد
+    المالي، وتحديث الرصيد تحت قفل الحساب. وسم القيد يبقى
+    vat_settlement (مصدر نظامي معفى من حظر الترحيل داخل فترة إقرار
+    مقدَّم) حتى لا تتغير معاملة تاريخ التسوية الواقع داخل فترة
+    الإقرار المقدَّم.
+    """
     if settlement_date is None or settlement_date == "":
         raise ValueError("تاريخ التسوية الفعلي إلزامي.")
     if isinstance(settlement_date, str):
@@ -659,34 +670,13 @@ def settle_vat_return(vat_return: VatReturn, *, treasury_account, settlement_dat
         raise ValueError("صافي الإقرار صفر — لا تسوية مطلوبة.")
     if treasury_account.company_id != vat_return.company_id:
         raise ValueError("حساب الخزينة لا ينتمي إلى الشركة.")
-    if net > 0:
-        lines = [
-            {"account": get_account(vat_return.company, "2100"), "debit": net, "credit": Decimal("0")},
-            {"account": treasury_account.account, "debit": Decimal("0"), "credit": net},
-        ]
-    else:
-        lines = [
-            {"account": treasury_account.account, "debit": -net, "credit": Decimal("0")},
-            {"account": get_account(vat_return.company, "2100"), "debit": Decimal("0"), "credit": -net},
-        ]
-    entry = post_journal(
-        company=vat_return.company,
-        entry_date=settlement_date,
-        description=f"تسوية إقرار القيمة المضافة {vat_return.period_key}",
-        lines=lines,
-        source_type="vat_settlement",
-        source_id=str(vat_return.pk),
-        created_by=user,
-        # قيد التسوية يحرّك خزينة فرع بعينه، فيُنسب لفرعها حتى
-        # يظهر في ميزان الفرع نفسه لا في «كل الفروع» فقط.
-        branch=treasury_account.branch,
-    )
-    # حركة الخزينة نفسها بتاريخ التسوية الفعلي، مربوطة بقيدها —
-    # بلا حركة كان خروج النقدية يظهر في القيد فقط ولا يظهر في
-    # كشف الخزينة بتاريخه الصحيح.
     from treasury.models import TreasuryTransaction
+    from treasury.services import post_treasury_transaction
 
-    TreasuryTransaction.objects.create(
+    # صرف المستحق (PAYMENT): مدين 2100 / دائن الخزينة. استرداد الرصيد
+    # الدائن (RECEIPT): مدين الخزينة / دائن 2100 — نفس سطري القيد
+    # القديمين، لكن عبر الخزينة فتُطبَّق ضوابطها كلها.
+    txn = post_treasury_transaction(
         company=vat_return.company,
         treasury_account=treasury_account,
         kind=(TreasuryTransaction.Kind.PAYMENT if net > 0 else TreasuryTransaction.Kind.RECEIPT),
@@ -694,16 +684,15 @@ def settle_vat_return(vat_return: VatReturn, *, treasury_account, settlement_dat
         transaction_date=settlement_date,
         description=f"تسوية إقرار القيمة المضافة {vat_return.period_key}",
         counterpart_account=get_account(vat_return.company, "2100"),
-        journal_entry=entry,
         created_by=user,
+        confirm_negative_treasury=confirm_negative_treasury,
+        # قيد التسوية يحرّك خزينة فرع بعينه، فيُنسب لفرعها حتى
+        # يظهر في ميزان الفرع نفسه لا في «كل الفروع» فقط.
+        branch=treasury_account.branch,
+        journal_source_type="vat_settlement",
+        journal_source_id=str(vat_return.pk),
     )
-    # تحديث رصيد الخزينة النقدي كما في باقي حركات الخزينة:
-    # دفعنا (net>0) فينقص الرصيد، واسترددنا (net<0) فيزيد.
-    locked = treasury_account.__class__.objects.select_for_update().get(pk=treasury_account.pk)
-    # الرصيد من الصف المقفل نفسه — لا من الكائن الممرَّر فقد يكون قديمًا
-    # وتسوية متزامنة على الخزينة نفسها تضيع تحديثها (RISK-001).
-    locked.current_balance = locked.current_balance - net
-    locked.save(update_fields=["current_balance"])
+    entry = txn.journal_entry
     vat_return.settlement_entry = entry
     vat_return.save(update_fields=["settlement_entry"])
     _sync_vat_return(passed, vat_return)
@@ -714,6 +703,11 @@ def settle_vat_return(vat_return: VatReturn, *, treasury_account, settlement_dat
         resource_type="vat_return",
         object_id=vat_return.pk,
         label=vat_return.period_key,
-        details={"settlement": entry.number, "net": str(net), "settlement_date": str(settlement_date)},
+        details={
+            "settlement": entry.number,
+            "treasury_transaction": txn.pk,
+            "net": str(net),
+            "settlement_date": str(settlement_date),
+        },
     )
     return vat_return

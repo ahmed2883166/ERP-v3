@@ -9,7 +9,12 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.permissions import CompanyScopedMixin, company_from_request
+from core.permissions import (
+    CompanyScopedMixin,
+    assert_treasury_in_branch,
+    branch_from_request,
+    company_from_request,
+)
 from treasury.models import TreasuryAccount
 
 from .models import TaxCode, VatReturn, WithholdingTaxRate
@@ -201,6 +206,9 @@ class VatReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             account = TreasuryAccount.objects.get(pk=account_id, company=instance.company)
         except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
             return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        # نطاق الفرع: مستخدم محدود بفرع لا يسوّي إقراره على خزينة فرع
+        # آخر ولو عرف رقم الحساب. الحساب بلا فرع (قديم) يبقى متاحًا.
+        assert_treasury_in_branch(account, branch_from_request(request))
         try:
             settle_vat_return(instance, treasury_account=account, settlement_date=settlement_date, user=request.user)
         except ValueError as exc:

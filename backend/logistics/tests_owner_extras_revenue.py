@@ -1,0 +1,96 @@
+"""مصروفات البوليصة على صاحب العربية: تُخفّض التكلفة، ولا تُسجَّل إيرادًا.
+
+المصروف الذي يتحمله صاحب العربية لم يدخل في مستحقه الإجمالي (owner_gross)،
+فيُخصم من مستحقه في التسوية ويُخفَّض به المصروف المسجل — لا يُقيَّد في 4200
+كإيراد وهمي يضخّم الربح (LG-03).
+"""
+
+from decimal import Decimal
+
+from accounting.models import JournalLine
+
+from .tests import LogisticsBase
+
+
+class OwnerBorneExtraTests(LogisticsBase):
+    def test_owner_borne_extra_reduces_cost_and_never_4200(self):
+        self.route_price(price="10000")
+        wb = self.waybill(client_price="10000", owner_price="9000")
+        self.add_addition(
+            wb["id"],
+            amount="300",
+            bearer="OWNER",
+            paid_by="OWNER",
+            reimburse_to="NONE",
+            description="ميزان دفعه صاحب العربية",
+        )
+        delivered = self.deliver(wb["id"])
+        # أرقام البوليصة لا تتغير: المصروف على صاحب العربية ليس جزءًا من مستحقه.
+        self.assertEqual(delivered["owner_gross"], "9000.00")
+        self.assertEqual(delivered["grand_total"], "10000.00")
+        self.assertEqual(delivered["profit_amount"], "1000.00")
+        self.assertEqual(self.gl("6100"), Decimal("9000.00"))
+        self.assertEqual(self.gl("4200"), Decimal("0.00"))
+        self.assertEqual(self.gl("2120"), Decimal("0.00"))
+
+        self.treasury.refresh_from_db()
+        before = self.treasury.current_balance
+        resp = self.client.post(
+            "/api/logistics/owner-settlements/",
+            {
+                "branch": self.branch.pk,
+                "owner": self.owner.pk,
+                "waybill_ids": [wb["id"]],
+                "settlement_date": str(self.today),
+                "treasury_account": self.treasury.pk,
+                "confirm_negative_treasury": True,
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        # 9000 - 300 = 8700، والمصروف على صاحب العربية لم يصر إيرادًا.
+        self.assertEqual(resp.data["net_paid"], "8700.00")
+        self.assertEqual(resp.data["owner_extras_total"], "300.00")
+        self.assertEqual(self.gl("4200"), Decimal("0.00"))
+        self.assertEqual(self.gl("6100"), Decimal("8700.00"))
+        self.assertEqual(self.gl("2000"), Decimal("0.00"))
+        self.treasury.refresh_from_db()
+        self.assertEqual(self.treasury.current_balance, before - Decimal("8700"))
+
+        for entry_id in JournalLine.objects.values_list("entry_id", flat=True).distinct():
+            lines = JournalLine.objects.filter(entry_id=entry_id)
+            self.assertEqual(
+                sum((line.debit for line in lines), Decimal("0")),
+                sum((line.credit for line in lines), Decimal("0")),
+            )
+
+        resp = self.client.get(f"/api/logistics/waybills/{wb['id']}/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["owner_gross"], "9000.00")
+        self.assertEqual(resp.data["grand_total"], "10000.00")
+        self.assertEqual(resp.data["profit_amount"], "1000.00")
+
+    def test_owner_extra_paid_by_us_still_recovers_expense_only(self):
+        self.route_price(price="10000")
+        wb = self.waybill(client_price="10000", owner_price="9000")
+        self.add_addition(wb["id"], amount="300", bearer="OWNER", paid_by="USER", reimburse_to="NONE")
+        self.deliver(wb["id"])
+        # دفعناها نحن: التكلفة 9000 + 300 مستحقة للمورد في 2120.
+        self.assertEqual(self.gl("6100"), Decimal("9300.00"))
+        self.assertEqual(self.gl("2120"), Decimal("-300.00"))
+        resp = self.client.post(
+            "/api/logistics/owner-settlements/",
+            {
+                "branch": self.branch.pk,
+                "owner": self.owner.pk,
+                "waybill_ids": [wb["id"]],
+                "settlement_date": str(self.today),
+                "treasury_account": self.treasury.pk,
+                "confirm_negative_treasury": True,
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data["net_paid"], "8700.00")
+        self.assertEqual(self.gl("4200"), Decimal("0.00"))
+        self.assertEqual(self.gl("6100"), Decimal("9000.00"))

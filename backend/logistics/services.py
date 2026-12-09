@@ -1036,7 +1036,7 @@ def create_owner_settlement(
     if len(waybills) != len(ids):
         raise ValueError("إحدى البوالص غير موجودة لصاحب العربية هذا.")
     lines_data = []
-    gross = withholding = owner_extras = owner_extras_paid_by_us = commission = ZERO
+    gross = withholding = owner_extras = commission = ZERO
     for waybill in waybills:
         if waybill.branch_id != (branch.pk if branch else None):
             raise ValueError("كل بوالص التسوية يجب أن تكون من نفس الفرع.")
@@ -1046,14 +1046,6 @@ def create_owner_settlement(
         gross += amounts["owner_gross"]
         withholding += money(waybill.withholding_amount)
         owner_extras += amounts["extras"]["OWNER"]
-        owner_extras_paid_by_us += sum(
-            (
-                money(charge.amount)
-                for charge in waybill.extra_charges.all()
-                if charge.bearer == WaybillExtraCharge.Bearer.OWNER and charge.paid_by == "USER"
-            ),
-            ZERO,
-        )
         commission += money(waybill.commission_amount)
         lines_data.append((waybill, amounts))
     claims = _allocation_items(claim_items, OwnerClaim, company, owner)
@@ -1128,12 +1120,12 @@ def create_owner_settlement(
         journal_lines.append({"account": owner_payable_account, "debit": debit_2000})
         if withholding > 0:
             journal_lines.append({"account": get_or_create_account(company, "2320"), "credit": withholding})
-        if owner_extras_paid_by_us > 0:
-            # الاسترداد يخفض المصروف المسجل عند الدفع/الاستحقاق، لا إيراد وهمي.
-            journal_lines.append({"account": transport_cost_account, "credit": owner_extras_paid_by_us})
-        other_owner_extras = money(owner_extras - owner_extras_paid_by_us)
-        if other_owner_extras > 0:
-            journal_lines.append({"account": get_or_create_account(company, "4200"), "credit": other_owner_extras})
+        if owner_extras > 0:
+            # مصروفات على صاحب العربية تُخصم من مستحقه: هي لم تدخل في
+            # مستحقه الإجمالي (owner_gross لا يشملها)، فيُخفَّض بها المصروف
+            # المسجل — لا إيراد وهمي في 4200 سواء دفعناها نحن أم دفعها هو.
+            # تكلفة البوليصة تساوي ما يُدفع فعلًا: الإجمالي ناقص ما يتحمله هو.
+            journal_lines.append({"account": transport_cost_account, "credit": owner_extras})
         # تجميع المطالبات حسب وجهتها حتى لا تتكرر سطور الحساب نفسه بلا داع.
         claim_by_destination = {}
         for claim, amount in applied["claims"]:

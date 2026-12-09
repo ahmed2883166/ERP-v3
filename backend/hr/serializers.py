@@ -375,7 +375,6 @@ class LoanInstallmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
 class EmployeeLoanSerializer(ValidatedModelSerializer):
     employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True)
     installments = LoanInstallmentSerializer(many=True, read_only=True)
-
     class Meta:
         model = EmployeeLoan
         fields = [
@@ -987,6 +986,8 @@ class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
 class EndOfServiceSettlementSerializer(ValidatedModelSerializer):
     employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True)
     employee_code = serializers.CharField(source="employee.code", read_only=True)
+    # HR-02: تغيير أي مدخل للمبلغ يعيد احتسابه من الخدمة نفسها.
+    RECALC_FIELDS = ("employee", "termination_date", "reason", "unused_leave_days")
 
     class Meta:
         model = EndOfServiceSettlement
@@ -1037,6 +1038,24 @@ class EndOfServiceSettlementSerializer(ValidatedModelSerializer):
             "paid_at",
             "created_at",
         ]
+
+    def update(self, instance, validated_data):
+        from django.core.exceptions import ValidationError as DjangoValidationError
+
+        from .services import recalculate_eos_settlement
+
+        if instance.status != EndOfServiceSettlement.Status.DRAFT:
+            raise serializers.ValidationError("لا تُعدَّل تسوية نهاية الخدمة بعد ترحيلها؛ اعكسها أولًا.")
+        touched = {name: validated_data.pop(name) for name in self.RECALC_FIELDS if name in validated_data}
+        instance = super().update(instance, validated_data)
+        if touched:
+            try:
+                instance = recalculate_eos_settlement(instance, **touched)
+            except DjangoValidationError as exc:
+                raise serializers.ValidationError(
+                    exc.message_dict if hasattr(exc, "message_dict") else str(exc)
+                ) from exc
+        return instance
 
 
 class BonusLineSerializer(ValidatedModelSerializer):

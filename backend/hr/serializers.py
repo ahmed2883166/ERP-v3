@@ -375,6 +375,16 @@ class LoanInstallmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
 class EmployeeLoanSerializer(ValidatedModelSerializer):
     employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True)
     installments = LoanInstallmentSerializer(many=True, read_only=True)
+    # HR-04: الأقساط تُبنى على قيم الصرف — لا تُعدَّل بعد الصرف.
+    LOCKED_AFTER_DISBURSEMENT = (
+        "employee",
+        "principal",
+        "installment_count",
+        "installment_amount",
+        "issue_date",
+        "receivable_account",
+    )
+
     class Meta:
         model = EmployeeLoan
         fields = [
@@ -408,6 +418,15 @@ class EmployeeLoanSerializer(ValidatedModelSerializer):
     def create(self, validated_data):
         validated_data["outstanding_balance"] = validated_data["principal"]
         return super().create(validated_data)
+
+    def update(self, instance, validated_data):
+        if instance.disbursement_transaction_id:
+            locked = [name for name in self.LOCKED_AFTER_DISBURSEMENT if name in validated_data]
+            if locked:
+                raise serializers.ValidationError(
+                    "لا تُعدَّل بيانات السلفة المصروفة (الموظف/الأصل/الأقساط/تاريخ الإصدار/الحساب)؛ الأقساط المرحّلة مبنية عليها."
+                )
+        return super().update(instance, validated_data)
 
 
 class TaxTableSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

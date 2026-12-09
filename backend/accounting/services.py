@@ -643,10 +643,20 @@ def post_journal(
     confirm_budget_overrun=None,
     check_budget_overrun=True,
     check_filed_vat_period=True,
+    check_cost_center=True,
     branch=None,
 ) -> JournalEntry:
     """ترحيل قيد متوازن. lines: قائمة dicts فيها account (كائن أو كود) وdebit وcredit
     وcost_center اختياري (كائن أو معرّف أو غائب).
+
+    مركز التكلفة (check_cost_center=True) بُعد تحليلي على سطور المصروفات
+    فقط: يُرفض على حساب ليس من حسابات المصروفات التحليلية (6xxx) لأن
+    التقرير التحليلي لا يقرأ غيره، فيُقبل السطر بصمت ثم لا يظهر أبدًا.
+    ويُرفض مركز معطّل على قيد جديد — التعطيل يوقف الإسناد الجديد ولا
+    يمسّ التاريخ. القيد العكسي يمرّر check_cost_center=False: العكس
+    ينسخ مركز السطر الأصلي كما هو (وإن كان الحساب أو المركز قد تغيّر
+    بعد ترحيله) حتى يبقى كل قيد قديم قابلًا للعكس ويلغي أثره في المركز
+    نفسه.
 
     العملات الأجنبية: currency كائن/كود (افتراضيًا عملة الشركة) وexchange_rate
     سعر الصرف (وحدات العملة الأساسية لكل وحدة من عملة القيد). سطور القيد
@@ -774,6 +784,17 @@ def post_journal(
                 raise ValueError("مركز التكلفة غير موجود.") from None
         elif isinstance(cost_center, CostCenter) and cost_center.company_id != company.pk:
             raise ValueError("مركز التكلفة لا ينتمي إلى هذه الشركة.")
+        if cost_center is not None and check_cost_center:
+            # نطاق التقرير التحليلي نفسه (analytical_expenses): مصروفات
+            # 6xxx. سطر بمركز على حساب آخر لا يظهر في التقرير أبدًا،
+            # فقبوله يعني مركزًا يبدو مسندًا ولا يُحتسب — يُرفض صراحةً.
+            if account.kind != ChartOfAccount.Kind.EXPENSE or not account.code.startswith("6"):
+                raise ValueError(
+                    f"مركز التكلفة يُسند إلى سطور حسابات المصروفات التحليلية (6xxx) فقط — "
+                    f"الحساب {account.code} ليس من حسابات المصروفات."
+                )
+            if not cost_center.is_active:
+                raise ValueError(f"مركز التكلفة {cost_center.code} معطّل — لا يُرحَّل عليه قيد جديد.")
         line_branch = raw.get("branch", branch)
         if line_branch is not None and not isinstance(line_branch, Branch):
             try:
@@ -1006,7 +1027,10 @@ def reverse_journal(
             "debit_fc": line.credit_fc,
             "credit_fc": line.debit_fc,
             # مركز التكلفة يُنسخ مع السطر حتى يلغي قيد العكس أثره
-            # تحليليًا أيضًا (المحصلة صفر في مركز التكلفة نفسه).
+            # تحليليًا أيضًا (المحصلة صفر في مركز التكلفة نفسه). يُنسخ
+            # كما هو بلا فحص النشاط ولا نوع الحساب: القيد الأصلي قد
+            # يعود لسنة أُسند فيها مركزًا ثم عُطّل، أو لحساب كان ضمن
+            # نطاق التقرير حينها — وقابلية عكسه لا تُسقط بالتقادم.
             "cost_center": line.cost_center,
             "branch": line.branch,
         }
@@ -1024,6 +1048,7 @@ def reverse_journal(
         exchange_rate=entry.exchange_rate,
         confirm_negative_treasury=confirm_negative_treasury,
         branch=entry.branch,
+        check_cost_center=False,
     )
     new_entry.reversal_of = entry
     new_entry.save(update_fields=["reversal_of"])

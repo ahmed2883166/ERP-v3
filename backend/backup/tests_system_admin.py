@@ -16,7 +16,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from backup.models import BackupSchedule
+from backup.models import BackupRun, BackupSchedule
 from backup.services import (
     ACTION_DOWNLOAD,
     ACTION_RESET,
@@ -110,6 +110,9 @@ class BackupSystemAdminTests(TestCase):
     def _stored_backup(self):
         path = backup_dir() / STORED_BACKUP
         path.write_bytes(b"PGDMP-stored")
+        # SM-04: the download requires a record proving the file belongs to the
+        # caller's company, which a scheduled run writes in production.
+        BackupRun.objects.create(company=self.company, filename=STORED_BACKUP, status=BackupRun.STATUS_OK)
         return path
 
     # -- الأساس: الدور الفرعي يحمل backup:manage فعلًا ----------------------
@@ -205,7 +208,7 @@ class BackupSystemAdminTests(TestCase):
         self.assertEqual(settings_resp.status_code, 200, settings_resp.content)
         created = self.client.post(
             "/api/backup/schedules/",
-            {"company": self.company.pk, "frequency": "daily", "time_of_day": "03:00", "keep_n": 7},
+            {"frequency": "daily", "time_of_day": "03:00", "keep_n": 7},
             format="json",
         )
         self.assertEqual(created.status_code, 201, created.content)
@@ -222,7 +225,18 @@ class BackupSystemAdminTests(TestCase):
         self.assertEqual(download.status_code, 200)
         self.assertTrue(download["X-Backup-Filename"].startswith("erp-v3-backup-"))
 
-    def test_admin_restore_passes_permission_gate(self):
+    def test_company_admin_cannot_restore_without_superuser(self):
+        # Restore is for the software owner only: a company admin clears the
+        # company-wide guard and is then refused for lacking a superuser account.
+        self._as(self.admin)
+        upload = SimpleUploadedFile("erp-v3-backup-20261209_120000.dump", b"PGDMP-x")
+        restore = self.client.post("/api/backup/restore/", {"file": upload}, format="multipart")
+        self.assertEqual(restore.status_code, 403, restore.content)
+        self.assertIn("superuser", self._detail(restore))
+
+    def test_superuser_restore_passes_permission_gate(self):
+        self.admin.is_superuser = True
+        self.admin.save(update_fields=["is_superuser"])
         self._as(self.admin)
         upload = SimpleUploadedFile("erp-v3-backup-20261209_120000.dump", b"PGDMP-x")
         restore = self.client.post("/api/backup/restore/", {"file": upload}, format="multipart")

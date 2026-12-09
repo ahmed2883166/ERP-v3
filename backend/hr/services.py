@@ -1089,6 +1089,14 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None):
         raise ValidationError("حساب الخزينة المحدد غير موجود أو أن رقمه غير صالح.") from None
     if treasury_account.company_id != cycle.company_id or not treasury_account.is_active:
         raise ValidationError("حساب الخزينة غير نشط أو لا يتبع الشركة.")
+    # HR-01: لا يُصرف صافي الدورة إذا استهلكت تسوية التزام أو صرف سابق
+    # رصيد 2200؛ بدونه يُخرج الصرف النقد مرتين لنفس الصافي.
+    due = money(sum((row.net_pay for row in cycle.results.all()), Decimal("0")))
+    available = available_liability_balance(cycle.company)
+    if available < due:
+        raise ValidationError(
+            f"رصيد التزام المرتبات ({available}) لا يغطي صافي الدورة ({due})؛ تسوية أو صرف سابق يستهلكه."
+        )
     accounts = _payroll_accounts(cycle.company)
     paid = []
     for posting in postings:

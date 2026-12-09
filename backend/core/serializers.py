@@ -142,7 +142,36 @@ class UserSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
             "theme",
             "is_active",
         ]
-        read_only_fields = ["id", "company"]
+        # role للقراءة فقط: تغيير دور مستخدم يمر بإسناد الأدوار
+        # (permissions.UserRole) المحمي، لا بتعديل بطاقة المستخدم.
+        read_only_fields = ["id", "company", "role"]
+
+    def to_internal_value(self, data):
+        # الواجهة تعيد إرسال نموذج المستخدم كاملًا ومعه الدور الحالي؛
+        # القيمة المطابقة للدور الحالي تُسقط هنا بصمت فيبقى التعديل
+        # يعمل، وأي قيمة مختلفة يرفضها فحص الحقول للقراءة فقط في
+        # CompanyScopedRelatedFieldsMixin برسالة صريحة.
+        instance = getattr(self, "instance", None)
+        if instance is not None and hasattr(data, "keys") and "role" in data:
+            if str(data.get("role") or "") == instance.role:
+                data = {k: v for k, v in data.items() if k != "role"}
+        return super().to_internal_value(data)
+
+
+def _permissions_for_role_code(role_code):
+    """صلاحيات دور بكوده كما يمنحها الاحتياطي القديم في permissions.services.
+
+    تُستخدم لفحص «هل صلاحيات الدور المطلوب مجموعة جزئية من صلاحيات
+    المُنشئ» قبل إنشاء مستخدم بهذا الدور.
+    """
+    from permissions.models import Permission
+    from permissions.services import DEFAULT_ROLE_PERMISSIONS
+
+    if role_code == "admin":
+        return {p.code for p in Permission.objects.select_related("module")}
+    if role_code == "viewer":
+        return {p.code for p in Permission.objects.filter(action="view").select_related("module")}
+    return {f"{module}:{action}" for module, action in DEFAULT_ROLE_PERMISSIONS.get(role_code, [])}
 
 
 class UserCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -163,6 +192,30 @@ class UserCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             "password",
         ]
         read_only_fields = ["company"]
+
+    def validate(self, attrs):
+        # إنشاء مستخدم بدور = منح صلاحيات: لا يمر إلا لحامل
+        # permissions:manage، وبصلاحيات لا تتجاوز صلاحيات المُنشئ في
+        # شركته — وإلا صار إنشاء مستخدم بدور admin باب تصعيد.
+        attrs = super().validate(attrs)
+        role_code = attrs.get("role")
+        if not role_code:
+            return attrs
+        from rest_framework.exceptions import PermissionDenied
+
+        from permissions.services import get_user_permissions, user_has_permission
+
+        request = self.context.get("request")
+        creator = getattr(request, "user", None)
+        company = self._company()
+        if company is None:
+            raise PermissionDenied("لا توجد شركة نشطة لإنشاء المستخدم فيها.")
+        if not user_has_permission(creator, company, "permissions", "manage"):
+            raise PermissionDenied("إنشاء مستخدم بدور يتطلب صلاحية إدارة الصلاحيات (permissions:manage).")
+        granted = _permissions_for_role_code(role_code)
+        if not granted <= get_user_permissions(creator, company):
+            raise PermissionDenied("لا يمكن إنشاء مستخدم بدور يملك صلاحيات لا تملكها.")
+        return attrs
 
     def create(self, validated_data):
         password = validated_data.pop("password")

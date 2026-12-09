@@ -26,16 +26,36 @@ def company_from_request(request):
 
 
 def can_view_all_branches(user, company):
-    """مدير الشركة أو صلاحية branch:all — وحدهما يريان كل الفروع."""
+    """صلاحية «كل الفروع» تُحسب من أدوار المستخدم المسندة، لا من حقل User.role.
+
+    حقل الدور على المستخدم قيمة مخزّنة؛ لو بُني القرار عليها لصار أي
+    مسار يعدّل الحقل (أو يضبطه عند الإنشاء) تجاوزًا لكل فحص صلاحيات.
+    هنا تُقرأ الصلاحية core:branch_all من صلاحيات الأدوار المسندة للمستخدم
+    داخل شركته فقط — بنفس حدود الشركة التي يفرضها get_user_permissions
+    (الدور والمستخدم والفرع من الشركة نفسها). مستخدم بلا إسناد دور في
+    الشركة لا يملك «كل الفروع» ولو كان حقل role على حسابه «admin».
+    """
     if not user or not user.is_authenticated:
         return False
-    if user.is_superuser or getattr(user, "role", "") == "admin":
+    if user.is_superuser:
         return True
     if company is None:
         return False
-    from permissions.services import get_user_permissions
+    from django.db.models import Q
 
-    perms = get_user_permissions(user, company)
+    from permissions.models import RolePermission, UserRole
+
+    role_ids = list(
+        UserRole.objects.filter(user=user, company=company, role__company=company)
+        .filter(Q(branch__isnull=True) | Q(branch__company=company))
+        .values_list("role_id", flat=True)
+    )
+    if not role_ids:
+        return False
+    perms = {
+        rp.permission.code
+        for rp in RolePermission.objects.filter(role_id__in=role_ids).select_related("permission__module")
+    }
     return "branch:all" in perms or "core:branch_all" in perms
 
 

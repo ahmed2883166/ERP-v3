@@ -496,7 +496,15 @@ def approve_zakat(obj: ZakatReturn, user=None):
 
 
 @transaction.atomic
-def pay_zakat(obj: ZakatReturn, treasury_account, user=None):
+def pay_zakat(obj: ZakatReturn, treasury_account, user=None, confirm_negative_treasury=None):
+    """سداد الزكاة من حساب خزينة/بنك — يمرّ على post_treasury_transaction.
+
+    القيد والرصيد لم يكونا يمرّان على الخزينة: كان قيدًا يدويًا وخصمًا
+    مباشرًا للرصيد، فيتخطى رفض الحساب الموقوف، وتأكيد الصرف أكبر من
+    الرصيد، وبوابة الاعتماد المالي، وتحديث الرصيد تحت قفل الحساب.
+    الحسابات كما هي: مدين 2220 (زكاة مستحقة) / دائن حساب الخزينة، ووسم
+    القيد يبقى zakat_payment. مبلغ الزكاة ونسبته لا يمسّهما هذا المسار.
+    """
     # BUG-039: قفل صف الإقرار — سدادان متزامنان لا يخصمان الخزينة مرتين.
     obj = ZakatReturn.objects.select_for_update().select_related("company").get(pk=obj.pk)
     if obj.status != ZakatReturn.Status.APPROVED:
@@ -504,25 +512,25 @@ def pay_zakat(obj: ZakatReturn, treasury_account, user=None):
     if treasury_account.company_id != obj.company_id:
         raise ValueError("حساب الخزينة لا يتبع نفس الشركة.")
     if obj.amount > 0:
-        from accounting.services import get_or_create_account, post_journal
+        from accounting.services import get_or_create_account
+        from treasury.models import TreasuryTransaction
+        from treasury.services import post_treasury_transaction
 
-        obj.payment_entry = post_journal(
+        txn = post_treasury_transaction(
             company=obj.company,
-            entry_date=timezone.localdate(),
+            treasury_account=treasury_account,
+            kind=TreasuryTransaction.Kind.PAYMENT,
+            amount=obj.amount,
+            transaction_date=timezone.localdate(),
             description=f"سداد زكاة عن الفترة {obj.period_start} إلى {obj.period_end}",
-            lines=[
-                {"account": get_or_create_account(obj.company, "2220"), "debit": obj.amount, "credit": Decimal("0")},
-                {"account": treasury_account.account, "debit": Decimal("0"), "credit": obj.amount},
-            ],
-            source_type="zakat_payment",
-            source_id=str(obj.pk),
+            counterpart_account=get_or_create_account(obj.company, "2220"),
             created_by=user,
+            confirm_negative_treasury=confirm_negative_treasury,
             branch=treasury_account.branch,
+            journal_source_type="zakat_payment",
+            journal_source_id=str(obj.pk),
         )
-        # الرصيد من الصف المقفل — الكائن الممرَّر قد يكون قديمًا (RISK-001).
-        locked = treasury_account.__class__.objects.select_for_update().get(pk=treasury_account.pk)
-        locked.current_balance = Decimal(locked.current_balance) - obj.amount
-        locked.save(update_fields=["current_balance"])
+        obj.payment_entry = txn.journal_entry
     obj.status = ZakatReturn.Status.PAID
     obj.save()
     return obj

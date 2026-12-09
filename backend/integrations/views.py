@@ -5,7 +5,12 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.permissions import CompanyScopedMixin, company_from_request
+from core.permissions import (
+    CompanyScopedMixin,
+    assert_treasury_in_branch,
+    branch_from_request,
+    company_from_request,
+)
 
 from .models import EInvoiceRecord, EInvoiceSubmission, RawPunch, ZakatReturn
 from .serializers import (
@@ -179,6 +184,11 @@ class ZakatReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         treasury = TreasuryAccount.objects.filter(company=obj.company, pk=request.data.get("treasury_account")).first()
         if treasury is None:
             return Response({"detail": "اختر حساب خزينة صالحًا."}, status=status.HTTP_400_BAD_REQUEST)
+        # نطاق الفرع والحساب النشط قبل السداد: مستخدم محدود بفرع لا يسدد
+        # من خزينة فرع آخر، والحساب الموقوف لا يُخصم منه.
+        assert_treasury_in_branch(treasury, branch_from_request(request))
+        if not treasury.is_active:
+            return Response({"detail": "حساب الخزينة المختار غير نشط."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             obj = pay_zakat(obj, treasury, user=request.user)
         except ValueError as exc:

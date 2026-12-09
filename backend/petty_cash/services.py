@@ -73,6 +73,54 @@ def _petty_cash_account(company):
     return account
 
 
+def _fund_branch_id(fund):
+    """فرع الصندوق: فرع حساب التمويل الذي جاء منه نقد الصندوق.
+
+    لا عمود فرع على الصندوق نفسه، وفرعه لا يُخترع: هو فرع الحساب
+    الذي مُوّل منه — والصندوق يُنشأ بحساب تمويل وأمين على الفرع نفسه.
+    """
+    if fund is None or fund.funding_treasury_account_id is None:
+        return None
+    return fund.funding_treasury_account.branch_id
+
+
+def assert_fund_in_branch(fund, branch, label="صندوق النثريات"):
+    """صندوق فرع آخر خارج نطاق مستخدم محدود بفرع — يُرفض.
+
+    branch=None تعني كل الفروع (مدير الشركة/صلاحية branch:all) فيمر
+    الفحص كما كان. صندوق بحساب تمويل بلا فرع (قديم) يبقى متاحًا كما
+    كان، تمامًا كحساب خزينة بلا فرع في بقية المسارات.
+    """
+    if branch is None or fund is None:
+        return
+    fund_branch = _fund_branch_id(fund)
+    if fund_branch is not None and fund_branch != branch.pk:
+        raise ValidationError(f"{label} تابع لفرع آخر خارج نطاقك.")
+
+
+def _assert_treasury_on_fund_branch(fund, treasury_account):
+    """حساب الخزينة على فرع الصندوق نفسه — إعادة تعبئة أو ردّ متبقٍ.
+
+    حساب خزينة فرع آخر كان يرحّل حركة وقيدها على فرع الحساب بينما
+    الصندوق وحركاته على فرع آخر، فتختل ميزانيتا الفرعين بحركة واحدة.
+    الحساب بلا فرع (قديم) يبقى متاحًا كسائر مسارات الخزينة.
+    """
+    if treasury_account is None or treasury_account.branch_id is None:
+        return
+    fund_branch = _fund_branch_id(fund)
+    if fund_branch is not None and treasury_account.branch_id != fund_branch:
+        raise ValidationError("حساب الخزينة تابع لفرع آخر غير فرع الصندوق.")
+
+
+def _assert_employee_on_fund_branch(fund, employee, label="الأمين الجديد"):
+    """أمين الصندوق (عند التسليم) على فرع الصندوق نفسه."""
+    if employee is None or employee.branch_id is None:
+        return
+    fund_branch = _fund_branch_id(fund)
+    if fund_branch is not None and employee.branch_id != fund_branch:
+        raise ValidationError(f"{label} تابع لفرع آخر غير فرع الصندوق.")
+
+
 def _validate_treasury_account(company, treasury_account):
     if treasury_account is None:
         raise ValidationError("حساب الخزينة مطلوب.")
@@ -103,10 +151,13 @@ def create_fund(
     funding_treasury_account,
     funding_date=None,
     created_by=None,
+    branch=None,
 ) -> PettyCashFund:
     """إنشاء صندوق نثريات وتمويله الأولي من الخزينة.
 
     مدين 1020 / دائن حساب الخزينة — عبر حركة صرف خزينة.
+    branch: نطاق المستخدم المحدود بفرع — أمين الصندوق وحساب التمويل
+    على الفرع نفسه (فرع واحد للصندوق)؛ None تعني كل الفروع.
     """
     approved = _money(approved_amount)
     funding = _money(initial_funding_amount)
@@ -122,7 +173,11 @@ def create_fund(
         raise ValidationError("كود الصندوق مطلوب.")
     if custodian is None or custodian.company_id != company.pk:
         raise ValidationError("أمين الصندوق غير موجود في هذه الشركة.")
+    if branch is not None and custodian.branch_id != branch.pk:
+        raise ValidationError("أمين الصندوق تابع لفرع آخر خارج نطاقك.")
     _validate_treasury_account(company, funding_treasury_account)
+    if funding_treasury_account.branch_id is not None and funding_treasury_account.branch_id != custodian.branch_id:
+        raise ValidationError("حساب التمويل تابع لفرع آخر غير فرع أمين الصندوق.")
     if PettyCashFund.objects.filter(company=company, code=str(code).strip()).exists():
         raise ValidationError(f"يوجد صندوق بالكود {code} بالفعل في هذه الشركة.")
     funding_date = funding_date or timezone.localdate()
@@ -163,13 +218,14 @@ def create_fund(
 
 @transaction.atomic
 def add_expense(
-    fund, *, expense_account, amount, description, receipt_ref, expense_date=None, created_by=None
+    fund, *, expense_account, amount, description, receipt_ref, expense_date=None, created_by=None, branch=None
 ) -> PettyCashExpense:
     """مصروف من الصندوق — يُرحَّل فورًا (مدين المصروف / دائن 1020).
 
     يُرفض المصروف إن تجاوز رصيد الصندوق الحالي.
     """
-    locked = PettyCashFund.objects.select_for_update().get(pk=fund.pk)
+    locked = PettyCashFund.objects.select_for_update().select_related("funding_treasury_account").get(pk=fund.pk)
+    assert_fund_in_branch(locked, branch)
     if locked.status != PettyCashFund.Status.ACTIVE:
         raise ValidationError("لا يمكن الصرف من صندوق مغلق.")
     _validate_expense_account(locked.company, expense_account)
@@ -225,12 +281,13 @@ def add_expense(
 
 
 @transaction.atomic
-def reverse_expense(expense_id, *, actor=None) -> PettyCashExpense:
+def reverse_expense(expense_id, *, actor=None, branch=None) -> PettyCashExpense:
     """عكس مصروف صندوق بقيد عكسي — يُستعاد رصيد الصندوق."""
     expense = PettyCashExpense.objects.select_for_update().select_related("fund").get(pk=expense_id)
     # صندوق مغلق ردّ متبقيه للخزينة: عكس مصروف بعده يعيد المبلغ
     # إلى 1020 بلا نقدية في الصندوق ولا طريقة لإعادة فتحه — يُرفض.
-    fund = PettyCashFund.objects.select_for_update().get(pk=expense.fund_id)
+    fund = PettyCashFund.objects.select_for_update().select_related("funding_treasury_account").get(pk=expense.fund_id)
+    assert_fund_in_branch(fund, branch)
     if fund.status != PettyCashFund.Status.ACTIVE:
         raise ValidationError("لا يمكن عكس مصروف صندوق مغلق؛ سجّل التسوية من الخزينة مباشرة.")
     if expense.status != PettyCashExpense.Status.POSTED:
@@ -253,14 +310,15 @@ def reverse_expense(expense_id, *, actor=None) -> PettyCashExpense:
 
 @transaction.atomic
 def settle_fund(
-    fund, *, replenishment_amount=None, treasury_account=None, settlement_date=None, created_by=None
+    fund, *, replenishment_amount=None, treasury_account=None, settlement_date=None, created_by=None, branch=None
 ) -> PettyCashSettlement:
     """تسوية صندوق — إعادة تعبئة من الخزينة (مدين 1020 / دائن الخزينة).
 
     المبلغ الافتراضي: ما يلزم لإعادة الصندوق إلى المبلغ المعتمد.
     مبلغ صريح يجب أن يكون > 0 وألا يتجاوز ذلك الحد.
     """
-    locked = PettyCashFund.objects.select_for_update().get(pk=fund.pk)
+    locked = PettyCashFund.objects.select_for_update().select_related("funding_treasury_account").get(pk=fund.pk)
+    assert_fund_in_branch(locked, branch)
     if locked.status != PettyCashFund.Status.ACTIVE:
         raise ValidationError("لا يمكن تسوية صندوق مغلق.")
     needed = locked.replenishment_needed
@@ -277,6 +335,7 @@ def settle_fund(
                 f"إعادة التعبئة ({amount}) تتجاوز ما يلزم لإعادة الصندوق إلى المبلغ المعتمد ({needed})."
             )
     _validate_treasury_account(locked.company, treasury_account)
+    _assert_treasury_on_fund_branch(locked, treasury_account)
     settlement_date = settlement_date or timezone.localdate()
     txn = post_treasury_transaction(
         company=locked.company,
@@ -310,7 +369,7 @@ def settle_fund(
 
 
 @transaction.atomic
-def reverse_settlement(settlement_id, *, actor=None) -> PettyCashSettlement:
+def reverse_settlement(settlement_id, *, actor=None, branch=None) -> PettyCashSettlement:
     """عكس تسوية صندوق: حركة خزينة مقابلة (قبض) تعيد المبلغ للخزينة.
 
     يُرفض العكس إن كان رصيد الصندوق الحالي أقل من مبلغ إعادة التعبئة
@@ -319,7 +378,8 @@ def reverse_settlement(settlement_id, *, actor=None) -> PettyCashSettlement:
     فيتسلسل مع الصرف والتسوية والجرد على الصندوق نفسه.
     """
     fund_id = PettyCashSettlement.objects.values_list("fund_id", flat=True).get(pk=settlement_id)
-    locked_fund = PettyCashFund.objects.select_for_update().get(pk=fund_id)
+    locked_fund = PettyCashFund.objects.select_for_update().select_related("funding_treasury_account").get(pk=fund_id)
+    assert_fund_in_branch(locked_fund, branch)
     settlement = (
         PettyCashSettlement.objects.select_for_update(of=("self",))
         .select_related("fund", "company", "transaction", "transaction__journal_entry")
@@ -361,14 +421,15 @@ def reverse_settlement(settlement_id, *, actor=None) -> PettyCashSettlement:
 
 
 @transaction.atomic
-def count_fund(fund, *, counted_amount, count_date=None, notes="", created_by=None) -> PettyCashCount:
+def count_fund(fund, *, counted_amount, count_date=None, notes="", created_by=None, branch=None) -> PettyCashCount:
     """جرد الصندوق: عدّ فعلي مقابل المتوقع، والفرق يُرحَّل فورًا.
 
     عجز: مدين 5200 فروقات جرد / دائن 1020.
     زيادة: مدين 1020 / دائن 4200 إيرادات أخرى.
     بلا فرق: سجل جرد فقط بلا قيد.
     """
-    locked = PettyCashFund.objects.select_for_update().get(pk=fund.pk)
+    locked = PettyCashFund.objects.select_for_update().select_related("funding_treasury_account").get(pk=fund.pk)
+    assert_fund_in_branch(locked, branch)
     if locked.status != PettyCashFund.Status.ACTIVE:
         raise ValidationError("لا يمكن جرد صندوق مغلق.")
     counted = _money(counted_amount)
@@ -433,18 +494,20 @@ def count_fund(fund, *, counted_amount, count_date=None, notes="", created_by=No
 
 @transaction.atomic
 def handover_fund(
-    fund, *, to_employee, counted_amount, handover_date=None, notes="", created_by=None
+    fund, *, to_employee, counted_amount, handover_date=None, notes="", created_by=None, branch=None
 ) -> PettyCashCustodianHandover:
     """تسليم الصندوق من أمينه الحالي إلى أمين جديد، مع عدّ النقد.
 
     التسليم نفسه لا يرحّل قيدًا (الفرق — إن وُجد — يُسجَّل هنا ويُسوَّى
     بجرد مستقل)، لكنه ينقل أمانة الصندوق رسميًا.
     """
-    locked = PettyCashFund.objects.select_for_update().get(pk=fund.pk)
+    locked = PettyCashFund.objects.select_for_update().select_related("funding_treasury_account").get(pk=fund.pk)
+    assert_fund_in_branch(locked, branch)
     if locked.status != PettyCashFund.Status.ACTIVE:
         raise ValidationError("لا يمكن تسليم صندوق مغلق.")
     if to_employee is None or to_employee.company_id != locked.company_id:
         raise ValidationError("الأمين الجديد غير موجود في هذه الشركة.")
+    _assert_employee_on_fund_branch(locked, to_employee)
     if to_employee.pk == locked.custodian_id:
         raise ValidationError("الأمين الجديد هو الأمين الحالي نفسه.")
     counted = _money(counted_amount)
@@ -481,14 +544,16 @@ def handover_fund(
 
 
 @transaction.atomic
-def close_fund(fund, *, treasury_account=None, created_by=None) -> PettyCashFund:
+def close_fund(fund, *, treasury_account=None, created_by=None, branch=None) -> PettyCashFund:
     """إغلاق صندوق: ردّ المتبقي نقدًا للخزينة (إن وُجد) ثم الإغلاق."""
-    locked = PettyCashFund.objects.select_for_update().get(pk=fund.pk)
+    locked = PettyCashFund.objects.select_for_update().select_related("funding_treasury_account").get(pk=fund.pk)
+    assert_fund_in_branch(locked, branch)
     if locked.status != PettyCashFund.Status.ACTIVE:
         raise ValidationError("الصندوق مغلق بالفعل.")
     remaining = locked.current_balance
     if remaining > 0:
         _validate_treasury_account(locked.company, treasury_account)
+        _assert_treasury_on_fund_branch(locked, treasury_account)
         post_treasury_transaction(
             company=locked.company,
             treasury_account=treasury_account,

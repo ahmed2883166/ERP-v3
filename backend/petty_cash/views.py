@@ -11,7 +11,7 @@ from rest_framework.response import Response
 
 from accounting.models import ChartOfAccount
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.permissions import CompanyScopedMixin, assert_treasury_in_branch, branch_from_request
+from core.permissions import BranchScopedMixin, CompanyScopedMixin, assert_treasury_in_branch, branch_from_request
 from hr.models import Employee
 from treasury.models import TreasuryAccount
 
@@ -72,7 +72,7 @@ def _get_treasury(company, pk):
         return None
 
 
-class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class PettyCashFundViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = PettyCashFund.objects.select_related(
         "custodian", "funding_treasury_account", "company"
     ).prefetch_related("expenses__expense_account", "settlements", "counts", "handovers")
@@ -80,6 +80,8 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     filter_backends = [SearchFilter]
     search_fields = ["name", "code", "custodian__full_name_ar", "custodian__full_name_en", "custodian__code"]
     http_method_names = ["get", "post", "head", "options"]
+    # لا عمود فرع على الصندوق: فرعه فرع حساب التمويل الذي جاء منه نقد الصندوق.
+    branch_field = "funding_treasury_account__branch"
     permission_map = {
         "list": READ,
         "retrieve": READ,
@@ -92,7 +94,7 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     }
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         custodian = self.request.query_params.get("custodian")
         if custodian:
             qs = qs.filter(custodian_id=custodian)
@@ -102,13 +104,14 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def create(self, request, *args, **kwargs):
         """إنشاء صندوق نثريات وتمويله الأولي من الخزينة."""
         company = self.get_company()
+        branch = branch_from_request(request)
         custodian = _get_employee(company, request.data.get("custodian"))
         if custodian is None:
             return Response({"detail": "أمين الصندوق غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         treasury_account = _get_treasury(company, request.data.get("funding_treasury_account"))
         if treasury_account is None:
             return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
-        assert_treasury_in_branch(treasury_account, branch_from_request(request))
+        assert_treasury_in_branch(treasury_account, branch)
         fund = create_fund(
             company=company,
             name=request.data.get("name") or "",
@@ -119,6 +122,7 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             funding_treasury_account=treasury_account,
             funding_date=request.data.get("funding_date"),
             created_by=request.user,
+            branch=branch,
         )
         return Response(self.get_serializer(fund).data, status=status.HTTP_201_CREATED)
 
@@ -131,6 +135,7 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         """
         fund = self.get_object()
         company = self.get_company()
+        branch = branch_from_request(request)
         try:
             account = ChartOfAccount.objects.get(pk=request.data.get("expense_account"), company=company)
         except (ChartOfAccount.DoesNotExist, TypeError, ValueError):
@@ -143,6 +148,7 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             receipt_ref=request.data.get("receipt_ref") or "",
             expense_date=request.data.get("expense_date"),
             created_by=request.user,
+            branch=branch,
         )
         return Response(PettyCashExpenseSerializer(expense).data, status=status.HTTP_201_CREATED)
 
@@ -156,16 +162,18 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         """
         fund = self.get_object()
         company = self.get_company()
+        branch = branch_from_request(request)
         treasury_account = _get_treasury(company, request.data.get("treasury_account"))
         if treasury_account is None:
             return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
-        assert_treasury_in_branch(treasury_account, branch_from_request(request))
+        assert_treasury_in_branch(treasury_account, branch)
         settlement = settle_fund(
             fund,
             replenishment_amount=request.data.get("replenishment_amount"),
             treasury_account=treasury_account,
             settlement_date=request.data.get("settlement_date"),
             created_by=request.user,
+            branch=branch,
         )
         return Response(PettyCashSettlementSerializer(settlement).data, status=status.HTTP_201_CREATED)
 
@@ -177,12 +185,14 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         body: {counted_amount, count_date, notes}
         """
         fund = self.get_object()
+        branch = branch_from_request(request)
         count = count_fund(
             fund,
             counted_amount=request.data.get("counted_amount"),
             count_date=request.data.get("count_date"),
             notes=request.data.get("notes") or "",
             created_by=request.user,
+            branch=branch,
         )
         return Response(PettyCashCountSerializer(count).data, status=status.HTTP_201_CREATED)
 
@@ -195,6 +205,7 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         """
         fund = self.get_object()
         company = self.get_company()
+        branch = branch_from_request(request)
         to_employee = _get_employee(company, request.data.get("to_employee"))
         if to_employee is None:
             return Response({"detail": "الأمين الجديد غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
@@ -205,6 +216,7 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             handover_date=request.data.get("handover_date"),
             notes=request.data.get("notes") or "",
             created_by=request.user,
+            branch=branch,
         )
         return Response(PettyCashCustodianHandoverSerializer(record).data, status=status.HTTP_201_CREATED)
 
@@ -217,21 +229,24 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         """
         fund = self.get_object()
         company = self.get_company()
+        branch = branch_from_request(request)
         treasury_account = None
         if request.data.get("treasury_account"):
             treasury_account = _get_treasury(company, request.data.get("treasury_account"))
             if treasury_account is None:
                 return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
-            assert_treasury_in_branch(treasury_account, branch_from_request(request))
-        fund = close_fund(fund, treasury_account=treasury_account, created_by=request.user)
+            assert_treasury_in_branch(treasury_account, branch)
+        fund = close_fund(fund, treasury_account=treasury_account, created_by=request.user, branch=branch)
         return Response(self.get_serializer(fund).data)
 
 
-class PettyCashExpenseViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+class PettyCashExpenseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
     queryset = PettyCashExpense.objects.select_related("fund", "expense_account", "company")
     serializer_class = PettyCashExpenseSerializer
     filter_backends = [SearchFilter]
     search_fields = ["description", "receipt_ref", "fund__name", "fund__code"]
+    # المصروف يتبع فرع صندوقه.
+    branch_field = "fund__funding_treasury_account__branch"
     permission_map = {
         "list": READ,
         "retrieve": READ,
@@ -239,7 +254,7 @@ class PettyCashExpenseViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet)
     }
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         fund = self.request.query_params.get("fund")
         if fund:
             qs = qs.filter(fund_id=fund)
@@ -251,13 +266,15 @@ class PettyCashExpenseViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet)
     def reverse(self, request, pk=None):
         """عكس مصروف صندوق بقيد عكسي."""
         expense = self.get_object()
-        expense = reverse_expense(expense.pk, actor=request.user)
+        expense = reverse_expense(expense.pk, actor=request.user, branch=branch_from_request(request))
         return Response(self.get_serializer(expense).data)
 
 
-class PettyCashSettlementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+class PettyCashSettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
     queryset = PettyCashSettlement.objects.select_related("fund", "treasury_account", "company")
     serializer_class = PettyCashSettlementSerializer
+    # التسوية تتبع فرع صندوقها.
+    branch_field = "fund__funding_treasury_account__branch"
     permission_map = {
         "list": READ,
         "retrieve": READ,
@@ -265,7 +282,7 @@ class PettyCashSettlementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewS
     }
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         fund = self.request.query_params.get("fund")
         if fund:
             qs = qs.filter(fund_id=fund)
@@ -277,30 +294,34 @@ class PettyCashSettlementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewS
     def reverse(self, request, pk=None):
         """عكس تسوية صندوق (حركة خزينة مقابلة تعيد المبلغ للخزينة)."""
         settlement = self.get_object()
-        settlement = reverse_settlement(settlement.pk, actor=request.user)
+        settlement = reverse_settlement(settlement.pk, actor=request.user, branch=branch_from_request(request))
         return Response(self.get_serializer(settlement).data)
 
 
-class PettyCashCountViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+class PettyCashCountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
     queryset = PettyCashCount.objects.select_related("fund", "company")
     serializer_class = PettyCashCountSerializer
+    # الجرد يتبع فرع صندوقه.
+    branch_field = "fund__funding_treasury_account__branch"
     permission_map = {"list": READ, "retrieve": READ}
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         fund = self.request.query_params.get("fund")
         if fund:
             qs = qs.filter(fund_id=fund)
         return filter_by_date_range(qs, self.request, "count_date")
 
 
-class PettyCashCustodianHandoverViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+class PettyCashCustodianHandoverViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
     queryset = PettyCashCustodianHandover.objects.select_related("fund", "from_employee", "to_employee", "company")
     serializer_class = PettyCashCustodianHandoverSerializer
+    # التسليم يتبع فرع صندوقه.
+    branch_field = "fund__funding_treasury_account__branch"
     permission_map = {"list": READ, "retrieve": READ}
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         fund = self.request.query_params.get("fund")
         if fund:
             qs = qs.filter(fund_id=fund)

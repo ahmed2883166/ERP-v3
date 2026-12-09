@@ -63,6 +63,34 @@ def _validate_treasury_account(company, treasury_account):
         raise ValidationError("حساب الخزينة غير نشط.")
 
 
+def _assert_treasury_matches_employee_branch(employee, treasury_account):
+    """حساب الخزينة على فرع الموظف نفسه — فرع واحد لكل عهدة.
+
+    صرف العهدة من حساب خزينة فرع آخر كان يرحّل قيد الصرف على فرع
+    الخزينة (post_treasury_transaction يتبع فرع الحساب) وقيد تسويتها
+    على فرع الموظف، فتقع العهدة الواحدة على فرعين وتختل ميزانيتاهما.
+    الحساب بلا فرع (قديم) يبقى متاحًا كسائر مسارات الخزينة.
+    """
+    if treasury_account is None or treasury_account.branch_id is None:
+        return
+    if treasury_account.branch_id != employee.branch_id:
+        raise ValidationError("حساب الخزينة تابع لفرع آخر غير فرع الموظف.")
+
+
+def assert_custody_in_branch(custody, branch, label="العهدة"):
+    """عهدة فرع آخر خارج نطاق مستخدم محدود بفرع — يُرفض.
+
+    branch=None تعني كل الفروع (مدير الشركة/صلاحية branch:all) فيمر
+    الفحص كما كان. لا عمود فرع على العهدة: فرعها فرع الموظف المسلَّمة
+    له (Employee.branch إلزامي)، وهو نفسه فرع حساب الخزينة بعد فحص
+    الصرف، فلا تمسّ عهدة واحدة فرعين.
+    """
+    if branch is None or custody is None:
+        return
+    if custody.employee.branch_id != branch.pk:
+        raise ValidationError(f"{label} تابع لفرع آخر خارج نطاقك.")
+
+
 def _validate_expense_account(company, account):
     if account is None:
         raise ValidationError("حساب المصروف مطلوب.")
@@ -73,10 +101,14 @@ def _validate_expense_account(company, account):
 
 
 @transaction.atomic
-def issue_custody(*, company, employee, amount, purpose, treasury_account, issue_date, created_by=None) -> Custody:
+def issue_custody(
+    *, company, employee, amount, purpose, treasury_account, issue_date, created_by=None, branch=None
+) -> Custody:
     """صرف عهدة: مدين 1160 / دائن حساب الخزينة — عبر حركة صرف خزينة.
 
     يُرفض صرف عهدة ثانية للموظف نفسه ما دامت له عهدة مفتوحة أو مسددة جزئيًا.
+    branch: نطاق المستخدم المحدود بفرع — الموظف وحساب الخزينة على الفرع
+    نفسه (فرع واحد للعهدة)؛ None تعني كل الفروع لمدير الشركة/branch:all.
     """
     amount = _money(amount)
     if amount <= 0:
@@ -85,7 +117,10 @@ def issue_custody(*, company, employee, amount, purpose, treasury_account, issue
         raise ValidationError("الغرض من العهدة مطلوب.")
     if employee is None or employee.company_id != company.pk:
         raise ValidationError("الموظف غير موجود في هذه الشركة.")
+    if branch is not None and employee.branch_id != branch.pk:
+        raise ValidationError("الموظف تابع لفرع آخر خارج نطاقك.")
     _validate_treasury_account(company, treasury_account)
+    _assert_treasury_matches_employee_branch(employee, treasury_account)
     # قفل صف الموظف: صرفان متزامنان لنفس الموظف يتسلسلان هنا، فيرى
     # الثاني عهدة الأول المفتوحة ويرفضها الفحص التالي. والقيد الفريد
     # المشروط في قاعدة البيانات خط دفاع أخير لو تجاوز مسارٌ القفل.
@@ -137,13 +172,24 @@ def issue_custody(*, company, employee, amount, purpose, treasury_account, issue
 
 @transaction.atomic
 def settle_custody(
-    custody, *, lines, returned_amount=ZERO, treasury_account=None, settlement_date=None, created_by=None
+    custody,
+    *,
+    lines,
+    returned_amount=ZERO,
+    treasury_account=None,
+    settlement_date=None,
+    created_by=None,
+    branch=None,
 ) -> CustodySettlement:
     """تسوية عهدة بسطور مصروفات موثقة و/أو مرتجع نقدي.
 
     lines: قائمة dicts فيها expense_account (كائن) وamount وreceipt_ref.
+    branch: نطاق المستخدم المحدود بفرع؛ حساب الخزينة للمرتجع على فرع
+    العهدة نفسه، فلا ترحّل تسوية واحدة قيد مصروفات على فرع ومرتجعًا
+    نقديًا على فرع آخر.
     """
-    locked = Custody.objects.select_for_update().get(pk=custody.pk)
+    locked = Custody.objects.select_for_update().select_related("employee").get(pk=custody.pk)
+    assert_custody_in_branch(locked, branch)
     if locked.status == Custody.Status.CLOSED:
         raise ValidationError("لا يمكن تسوية عهدة مغلقة.")
     if locked.status == Custody.Status.REVERSED:
@@ -154,6 +200,7 @@ def settle_custody(
         raise ValidationError("المبلغ المرتجع لا يمكن أن يكون سالبًا.")
     if returned > 0:
         _validate_treasury_account(locked.company, treasury_account)
+        _assert_treasury_matches_employee_branch(locked.employee, treasury_account)
 
     parsed_lines = []
     total_expenses = ZERO
@@ -262,13 +309,14 @@ def settle_custody(
 
 
 @transaction.atomic
-def reverse_settlement(settlement_id, *, actor=None, reversal_date=None) -> CustodySettlement:
+def reverse_settlement(settlement_id, *, actor=None, reversal_date=None, branch=None) -> CustodySettlement:
     """عكس تسوية عهدة بقيد عكسي (لا حذف): قيد المصروفات يُعكس، والمرتجع
     يُعكس بحركة خزينة مقابلة (صرف). تُستعاد حالة العهدة كما كانت."""
     settlement = (
         CustodySettlement.objects.select_for_update(of=("self",))
         .select_related(
             "custody",
+            "custody__employee",
             "company",
             "expense_journal",
             "return_transaction",
@@ -276,6 +324,7 @@ def reverse_settlement(settlement_id, *, actor=None, reversal_date=None) -> Cust
         )
         .get(pk=settlement_id)
     )
+    assert_custody_in_branch(settlement.custody, branch, label="تسوية عهدة")
     if settlement.status != CustodySettlement.Status.POSTED:
         raise ValidationError("هذه التسوية معكوسة بالفعل.")
     custody = Custody.objects.select_for_update().get(pk=settlement.custody_id)
@@ -330,10 +379,11 @@ def reverse_settlement(settlement_id, *, actor=None, reversal_date=None) -> Cust
 
 
 @transaction.atomic
-def reverse_issue(custody_id, *, actor=None, reversal_date=None) -> Custody:
+def reverse_issue(custody_id, *, actor=None, reversal_date=None, branch=None) -> Custody:
     """عكس صرف عهدة لم تُسوَّ بعد: حركة خزينة مقابلة (قبض) تعيد المبلغ
     للخزينة، ويبقى سجل العهدة REVERSED مربوطًا بحركة/قيد العكس (لا حذف)."""
-    custody = Custody.objects.select_for_update().get(pk=custody_id)
+    custody = Custody.objects.select_for_update().select_related("employee").get(pk=custody_id)
+    assert_custody_in_branch(custody, branch)
     if custody.status == Custody.Status.REVERSED:
         raise ValidationError("صرف هذه العهدة معكوس بالفعل.")
     if custody.status != Custody.Status.OPEN:

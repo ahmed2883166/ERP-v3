@@ -16,7 +16,7 @@ from core.cache_utils import (
     alerts_cache_key,
     tax_periods_cache_key,
 )
-from core.permissions import CompanyScopedMixin
+from core.permissions import CompanyScopedMixin, branch_from_request
 
 from .models import TaxFilingRecord, TaxFilingSetting
 from .serializers import TaxFilingRecordSerializer, TaxFilingSettingSerializer
@@ -27,7 +27,13 @@ MANAGE = ("alerts", "manage")
 
 
 class AlertsView(APIView):
-    """قائمة التنبيهات المفتوحة للشركة (محسوبة عند القراءة)."""
+    """قائمة التنبيهات المفتوحة للشركة في نطاق الفرع النشط.
+
+    الفرع يأتي من X-Branch/?branch= وإلا فرع المستخدم، و«كل الفروع»
+    (None) لمن يملك branch:all فقط — branch_from_request يرفض غيره.
+    الفرع جزء من مفتاح التخزين المؤقت: نتيجة محسوبة لفرع لا تُقدَّم
+    لفرع آخر ولا لنطاق كل الفروع.
+    """
 
     required_permission = READ
 
@@ -37,12 +43,13 @@ class AlertsView(APIView):
         company = company_from_request(request)
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        branch = branch_from_request(request)
         # قراءة محسوبة عند الطلب وتُخزَّن 300 ثانية — تنبيهات لا أرصدة،
         # فتأخر 5 دقائق مقبول وموثّق.
-        key = alerts_cache_key(company.pk)
+        key = alerts_cache_key(company.pk, branch.pk if branch is not None else None)
         data = cache.get(key)
         if data is None:
-            data = collect_alerts(company)
+            data = collect_alerts(company, branch)
             cache.set(key, data, ALERTS_TTL)
         return Response(data)
 

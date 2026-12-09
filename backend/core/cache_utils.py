@@ -33,8 +33,14 @@ def trial_balance_cache_key(company_id, date_from, date_to, branch_id=None):
     return f"erp-v3:tb:{company_id}:v{company_cache_version(company_id)}:{date_from}:{date_to}:b{branch_id or 'all'}"
 
 
-def alerts_cache_key(company_id):
-    return f"erp-v3:alerts:{company_id}"
+def alerts_cache_key(company_id, branch_id=None):
+    """مفتاح تنبيهات الشركة في فرع واحد.
+
+    الفرع جزء من المفتاح: نتيجة محسوبة بفرع واحد لا تُقدَّم لفرع آخر
+    ولا لنطاق «كل الفروع». branch_id=None تعني كل الفروع (لمن يملك
+    branch:all فقط — الحارس في branch_from_request).
+    """
+    return f"erp-v3:alerts:{company_id}:b{branch_id or 'all'}"
 
 
 def tax_periods_cache_key(company_id):

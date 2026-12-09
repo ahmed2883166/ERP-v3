@@ -9,6 +9,7 @@ import calendar
 import datetime
 from decimal import Decimal
 
+from django.db.models import Q
 from django.utils import timezone
 
 DUE_SOON_DAYS = 7
@@ -158,8 +159,15 @@ def _period_label(period_key: str, setting) -> str:
 
 
 # ---------------------------------------------------------------- تجميع التنبيهات
-def collect_alerts(company, today=None):
-    """كل التنبيهات المفتوحة للشركة، مرتبة: خطر ثم تحذير ثم معلومة."""
+def collect_alerts(company, branch=None, today=None):
+    """كل التنبيهات المفتوحة للشركة، مرتبة: خطر ثم تحذير ثم معلومة.
+
+    branch: الفرع النشط للطلب — None تعني كل فروع الشركة، ولا تُمرَّر
+    إلا لمن يملك «كل الفروع» (branch_from_request يرفض غيره). تنبيهات
+    المستندات التابعة لفرع (شيك، عهدة، تشغيلة، أصل) تُصفّى بالفرع،
+    فلا يرى مستخدم محدود بفرع تنبيهات فروع أخرى. تنبيهات على مستوى
+    الشركة (إقرار ضريبي، التزام مرتبات، نسخ احتياطي، عميل) لا فرع لها.
+    """
     from accruals.models import Accrual
     from assets.models import Asset
     from cheques.models import Cheque
@@ -244,10 +252,14 @@ def collect_alerts(company, today=None):
                 )
             )
 
-    # 2) عهد مفتوحة (تحذير إن تجاوزت 30 يومًا).
-    for cust in Custody.objects.filter(
+    # 2) عهد مفتوحة (تحذير إن تجاوزت 30 يومًا). العهدة بلا فرع خاص بها،
+    #    ففرعها فرع الموظف صاحبها.
+    custodies = Custody.objects.filter(
         company=company, status__in=(Custody.Status.OPEN, Custody.Status.PARTIALLY_SETTLED)
-    ):
+    )
+    if branch is not None:
+        custodies = custodies.filter(employee__branch=branch)
+    for cust in custodies:
         remaining = cust.remaining_balance
         if remaining <= 0:
             continue
@@ -263,8 +275,12 @@ def collect_alerts(company, today=None):
             )
         )
 
-    # 3) شيكات مستحقة خلال 7 أيام أو متأخرة.
-    for ch in Cheque.objects.filter(company=company, status__in=(Cheque.Status.PENDING, Cheque.Status.DUE)):
+    # 3) شيكات مستحقة خلال 7 أيام أو متأخرة — في نطاق الفرع النشط.
+    #    الشيكات القديمة بلا فرع تبقى ظاهرة في كل الفروع كبقية المستندات.
+    cheques = Cheque.objects.filter(company=company, status__in=(Cheque.Status.PENDING, Cheque.Status.DUE))
+    if branch is not None:
+        cheques = cheques.filter(Q(branch=branch) | Q(branch__isnull=True))
+    for ch in cheques:
         if ch.due_date < today:
             alerts.append(
                 _alert(
@@ -328,12 +344,15 @@ def collect_alerts(company, today=None):
 
     # 6) تأمين أصول ينتهي خلال 30 يومًا أو منتهٍ.
     insurance_soon = today + datetime.timedelta(days=INSURANCE_SOON_DAYS)
-    for asset in Asset.objects.filter(
+    assets = Asset.objects.filter(
         company=company,
         status=Asset.Status.ACTIVE,
         insurance_expiry__isnull=False,
         insurance_expiry__lte=insurance_soon,
-    ):
+    )
+    if branch is not None:
+        assets = assets.filter(branch=branch)
+    for asset in assets:
         expired = asset.insurance_expiry < today
         alerts.append(
             _alert(
@@ -376,9 +395,12 @@ def collect_alerts(company, today=None):
     expiry_soon = today + datetime.timedelta(days=INSURANCE_SOON_DAYS)
     from retail.models import ProductBatch
 
-    for batch in ProductBatch.objects.filter(
+    batches = ProductBatch.objects.filter(
         company=company, quantity__gt=0, expiry_date__isnull=False, expiry_date__lte=expiry_soon
-    ).select_related("product", "branch"):
+    )
+    if branch is not None:
+        batches = batches.filter(branch=branch)
+    for batch in batches.select_related("product", "branch"):
         expired = batch.expiry_date < today
         alerts.append(
             _alert(

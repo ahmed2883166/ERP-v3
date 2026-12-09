@@ -2587,6 +2587,10 @@ def general_ledger(company, account, date_from, date_to, branch=None, page=None,
         page_size = max(1, min(int(page_size), 1000))
         page = max(1, int(page or 1))
         total_rows = period_rows
+        # صفحة خارج المدى تُضبط على آخر صفحة بدل أن ترجع سطورًا فارغة
+        # مع إجماليات صحيحة (كانت تعرض «صفحة 99 من 1»).
+        _total_pages = (total_rows + page_size - 1) // page_size
+        page = min(page, _total_pages) if _total_pages else 1
         offset = (page - 1) * page_size
         rows = list(ordered.values_list(*cols)[offset : offset + page_size])
         if rows:
@@ -2599,7 +2603,7 @@ def general_ledger(company, account, date_from, date_to, branch=None, page=None,
             running = opening + _signed_balance(account.kind, _pre["d"], _pre["c"])
         else:
             running = closing
-        total_pages = (total_rows + page_size - 1) // page_size
+        total_pages = _total_pages
         pagination = {
             "page": page,
             "page_size": page_size,

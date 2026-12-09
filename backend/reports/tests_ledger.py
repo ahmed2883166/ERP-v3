@@ -204,6 +204,38 @@ class GeneralLedgerTests(LedgerBase):
         self.assertEqual(result["lines"], [])
         self.assertEqual(Decimal(result["closing_balance"]), Decimal("0.00"))
 
+    def test_page_beyond_last_clamps_to_last_page(self):
+        # ثلاث حركات، صفحة بحجم 2 => صفحتان. طلب صفحة 99 يجب أن يُضبط على 2.
+        for day in (1, 2, 3):
+            self._journal(
+                [("6000", "100", "0"), ("1000", "0", "100")],
+                self.first + datetime.timedelta(days=day),
+            )
+        result = general_ledger(
+            self.company, get_account(self.company, "6000"), self.first, self.today, page=99, page_size=2
+        )
+        self.assertEqual(result["pagination"]["total_pages"], 2)
+        self.assertEqual(result["pagination"]["page"], 2)
+        self.assertEqual(len(result["lines"]), 1)
+        self.assertFalse(result["pagination"]["has_next"])
+        self.assertEqual(Decimal(result["closing_balance"]), Decimal("300.00"))
+
+    def test_page_size_capped_at_1000(self):
+        self._journal([("6000", "100", "0"), ("1000", "0", "100")], self.today)
+        result = general_ledger(
+            self.company, get_account(self.company, "6000"), self.first, self.today, page=1, page_size=999999
+        )
+        self.assertEqual(result["pagination"]["page_size"], 1000)
+        self.assertEqual(len(result["lines"]), 1)
+
+    def test_no_page_size_returns_everything(self):
+        # مسار الطباعة: بلا page_size يرجع كل الحركات بلا كائن ترقيم.
+        self._journal([("6000", "100", "0"), ("1000", "0", "100")], self.today)
+        self._journal([("6000", "50", "0"), ("1000", "0", "50")], self.today)
+        result = general_ledger(self.company, get_account(self.company, "6000"), self.first, self.today)
+        self.assertIsNone(result.get("pagination"))
+        self.assertEqual(len(result["lines"]), 2)
+
     def test_general_ledger_endpoint(self):
         self._journal([("6000", "100", "0"), ("1000", "0", "100")], self.today)
         resp = self.client.get(

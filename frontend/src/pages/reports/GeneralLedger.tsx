@@ -218,7 +218,6 @@ export function GeneralLedgerPage() {
                 <strong>{fmtMoney(report.totals.credit)}</strong>
               </div>
               <div className="kpi kpi--accent">
-                <span className="kpi-badge">مغلق</span>
                 <span>رصيد ختامي</span>
                 <strong>{fmtMoney(report.closing_balance)}</strong>
               </div>

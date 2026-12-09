@@ -21,7 +21,8 @@ from django.db import connection, transaction
 from django.db.models import Sum
 from django.utils import timezone
 
-from accounting.services import get_or_create_account, post_journal, reverse_journal
+from accounting.models import JournalEntry
+from accounting.services import get_or_create_account, period_open_for, post_journal, reverse_journal
 from audit.services import log_action
 from core.services import next_number
 from retail.costing import consume_stock
@@ -36,6 +37,7 @@ from .models import (
     MedicalInvoiceAdjustment,
     MedicalInvoiceAdjustmentItem,
     Prescription,
+    PrescriptionLine,
     Visit,
     VisitInvoice,
     VisitInvoiceLine,
@@ -43,6 +45,8 @@ from .models import (
 )
 
 CENT = Decimal("0.01")
+# مصدر قيد شطب الأدوية المصروفة عند عكس فاتورة زيارة (MD-01).
+MEDICINE_WRITEOFF_SOURCE = "medicine_writeoff"
 APPOINTMENT_ACTIVE = (
     Appointment.Status.BOOKED,
     Appointment.Status.CONFIRMED,
@@ -63,6 +67,9 @@ def _accounts(company):
         "inventory": get_or_create_account(company, "1200"),
         "cogs": get_or_create_account(company, "5000"),
         "tax": get_or_create_account(company, "2100"),
+        # شطب دواء صُرف ثم أُلغيت فاتورته (MD-01) — خسارة مسماة،
+        # لا تبقى تكلفة الدواء داخل 5000 بلا تفسير.
+        "medicine_writeoff": get_or_create_account(company, "5700"),
     }
 
 
@@ -304,7 +311,14 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
     + قيد مدين 5000 / دائن 1200 بإجمالي التكلفة.
 
     يرفض الذرة كاملة إن نقص مخزون أي صنف (المعاملة الذرية تتراجع عن كل
-    شيء)؛ السطور الخارجية تُتخطى بلا أثر على المخزون."""
+    شيء)؛ السطور الخارجية تُتخطى بلا أثر على المخزون.
+
+    تاريخ القيد = تاريخ الصرف الفعلي (اليوم) لا تاريخ الزيارة: حركة
+    المخزون تُسجَّل بتاريخ خروجها الآن، فقيد بتاريخ زيارة قديمة كان
+    يضع التكلفة في فترة سابقة ويُخرج المخزون اليوم — فتختلف تقارير
+    الفترة عن تقارير المخزون عن الحركة نفسها. وتاريخ الصرف هذا
+    يُفحص قبل أي استهلاك: إن كانت فترته مقفلة أو لا تغطيها فترة
+    مفتوحة يُرفض الصرف كله برسالته ولا يُستهلك شيء."""
     # ترتيب الأقفال: الزيارة ثم الروشتة ثم الفاتورة — نفس ترتيب
     # إلغاء الزيارة وإنشاء فاتورتها، فلا جمود مع عملية متزامنة.
     visit_id = (
@@ -358,6 +372,11 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
                 f"الكمية المتاحة من {line.medicine_name} غير كافية "
                 f"(المتاح {available}، المطلوب {required_by_product[line.product_id]}) — لم يُصرف شيء."
             )
+    # تاريخ الصرف = تاريخ خروج المخزون فعليًا (نفس تاريخ حركة المخزون)،
+    # ويُفحص قبل الاستهلاك: فترة مقفلة ترفض الصرف كله بلا أثر.
+    dispensed_on = timezone.localdate()
+    if not period_open_for(rx.company, dispensed_on):
+        raise ValueError(f"تاريخ الصرف {dispensed_on} داخل فترة مقفلة أو لا تغطيها فترة محاسبية مفتوحة — لم يُصرف شيء.")
     accounts = _accounts(rx.company)
     total_cost = Decimal("0")
     for line in stocked:
@@ -374,6 +393,10 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
             if remaining <= 0:
                 break
             take = min(remaining, stock.quantity)
+            # النوع SALE مقصود ومُبقى (MD-03): لا تقرير مبيعات يقرأ حركات
+            # SALE كلها — تقارير المبيعات تُبنى من بنود فواتير البيع
+            # المرحّلة ومن مردوداتها، ودفتر حركة المخزون يعرض الحركة
+            # بنوعها، فصرف الدواء لا يُحتسب بيعًا لم يُفوتر.
             cost += consume_stock(
                 company=rx.company,
                 branch=visit.branch,
@@ -400,7 +423,7 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
     if total_cost > 0:
         post_journal(
             company=rx.company,
-            entry_date=visit.visit_date,
+            entry_date=dispensed_on,
             description=f"صرف أدوية — زيارة {visit.number}",
             lines=[
                 {"account": accounts["cogs"], "debit": total_cost, "credit": Decimal("0")},
@@ -738,9 +761,24 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
 
 
 @transaction.atomic
-def reverse_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
+def reverse_visit_invoice(
+    invoice_id,
+    *,
+    company,
+    actor=None,
+    write_off_dispensed_medicine=False,
+    write_off_reason="",
+) -> VisitInvoice:
     """عكس فاتورة زيارة — مرفوض بعد تقديم مطالبة تأمين أو بعد أي تحصيل.
     الأدوية المصروفة لا تعود للمخزون (صُرفت للمريض فعلًا).
+
+    الدواء المصروف (MD-01): عكس الفاتورة وحده يُسقط الإيراد ويُبقي تكلفة
+    الدواء في 5000 كخسارة بلا تفسير — وهو عكس صامت ممنوع. فالعكس بعد
+    الصرف مرفوض إلا بمسار شطب صريح: ``write_off_dispensed_medicine=True``
+    مع سبب مكتوب في ``write_off_reason``، فيُنقل رصيد تكلفة الأدوية
+    المصروفة من 5000 إلى حساب «شطب أدوية مصروفة» 5700 بقيد مستقل
+    بيانه يحمل السبب، ويُسجَّل السبب نفسه في سجل التدقيق. شطب واحد لكل
+    زيارة: تكلفة الدواء نفسها لا تُشطب مرتين.
 
     قيد العكس بتاريخ تنفيذ العكس الفعلي لا تاريخ الفاتورة: فاتورة
     ديسمبر المعكوسة في يناير بعد إقفال ديسمبر تُعكس في يناير، فتبقى
@@ -763,14 +801,69 @@ def reverse_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
         raise ValueError("الفاتورة عليها تحصيلات — اعكسها أولًا.")
     if invoice.journal_entry is None:
         raise ValueError("الفاتورة بلا قيد مرحّل.")
-    reverse_journal(
-        invoice.journal_entry,
-        created_by=actor,
-        entry_date=max(timezone.localdate(), invoice.journal_entry.entry_date),
-    )
+    visit = invoice.visit
+    dispensed_lines = list(PrescriptionLine.objects.filter(prescription__visit=visit, dispensed=True))
+    reason = (write_off_reason or "").strip()
+    if dispensed_lines and not write_off_dispensed_medicine:
+        raise ValueError(
+            "الأدوية صُرفت على هذه الزيارة، فلا يمكن عكس فاتورتها مباشرة: الإيراد يزول وتبقى تكلفة الدواء "
+            "في 5000 خسارة بلا تفسير. أمامك طريقان: (1) العكس مع شطب الأدوية المصروفة — "
+            "write_off_dispensed_medicine=True مع سبب الشطب، فيُنقل رصيد تكلفتها من 5000 إلى حساب "
+            "«شطب أدوية مصروفة» 5700 بقيد مستقل يحمل السبب؛ (2) الإبقاء على الفاتورة مرحّلة كما هي، "
+            "فالدواء صُرف للمريض فعلًا وفُوتر."
+        )
+    if write_off_dispensed_medicine:
+        if not dispensed_lines:
+            raise ValueError("لا أدوية مصروفة على هذه الزيارة — لا شيء يُشطب.")
+        if not reason:
+            raise ValueError("شطب الأدوية المصروفة يحتاج سببًا مكتوبًا (write_off_reason).")
+        if JournalEntry.objects.filter(
+            company=invoice.company,
+            source_type=MEDICINE_WRITEOFF_SOURCE,
+            source_id=str(visit.pk),
+        ).exists():
+            raise ValueError("سبق شطب أدوية هذه الزيارة — لا شطب ثانٍ لنفس التكلفة.")
+    reversal_date = max(timezone.localdate(), invoice.journal_entry.entry_date)
+    reverse_journal(invoice.journal_entry, created_by=actor, entry_date=reversal_date)
+    if write_off_dispensed_medicine:
+        dispensed_cost = sum((line.total_cost or Decimal("0") for line in dispensed_lines), Decimal("0"))
+        accounts = _accounts(invoice.company)
+        writeoff_entry = None
+        if dispensed_cost > 0:
+            writeoff_entry = post_journal(
+                company=invoice.company,
+                entry_date=reversal_date,
+                description=f"شطب أدوية مصروفة — زيارة {visit.number} — {reason}",
+                lines=[
+                    {
+                        "account": accounts["medicine_writeoff"],
+                        "debit": dispensed_cost,
+                        "credit": Decimal("0"),
+                    },
+                    {"account": accounts["cogs"], "debit": Decimal("0"), "credit": dispensed_cost},
+                ],
+                source_type=MEDICINE_WRITEOFF_SOURCE,
+                source_id=str(visit.pk),
+                created_by=actor,
+                branch=visit.branch,
+            )
+        log_action(
+            user=actor,
+            company=invoice.company,
+            action="medicine_writeoff",
+            resource_type="visit_invoice",
+            object_id=invoice.pk,
+            label=f"شطب أدوية مصروفة — فاتورة {invoice.number}",
+            details={
+                "reason": reason,
+                "amount": str(dispensed_cost),
+                "account": accounts["medicine_writeoff"].code,
+                "entry": writeoff_entry.pk if writeoff_entry is not None else None,
+                "visit": visit.number,
+            },
+        )
     invoice.status = VisitInvoice.Status.REVERSED
     invoice.save(update_fields=("status",))
-    visit = invoice.visit
     visit.status = Visit.Status.OPEN
     visit.save(update_fields=("status",))
     return invoice

@@ -8,6 +8,7 @@
 """
 
 import datetime
+from unittest import mock
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -1064,7 +1065,11 @@ class MedicalScenarioTests(ActivityScenarioBase):
             },
             status=201,
         )
-        self.post_ok(ctx, f"/api/medical/prescriptions/{prescription['id']}/dispense/")
+        # الصرف يُرحَّل بتاريخ الصرف الفعلي (MD-02) لا تاريخ الزيارة؛
+        # السيناريو في سنة 2027 والتنفيذ اليوم، فيُثبَّت تاريخ الصرف على
+        # تاريخ الزيارة حتى تبقى الدورة كلها داخل سنتها.
+        with mock.patch("medical.services.timezone.localdate", return_value=datetime.date(YEAR, 1, 10)):
+            self.post_ok(ctx, f"/api/medical/prescriptions/{prescription['id']}/dispense/")
         invoice = self.post_ok(
             ctx,
             f"/api/medical/visits/{visit['id']}/create_invoice/",

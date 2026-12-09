@@ -208,6 +208,9 @@ DEFAULT_CHART = [
     ("5000", "تكلفة البضاعة المباعة", ChartOfAccount.Kind.EXPENSE),
     ("5100", "فروقات التكلفة المعيارية", ChartOfAccount.Kind.EXPENSE),
     ("5200", "فروقات جرد المخزون", ChartOfAccount.Kind.EXPENSE),
+    # شطب دواء صُرف للمريض ثم أُلغيت فاتورته: تُنقل تكلفته من 5000
+    # (تكلفة البضاعة المباعة) إلى خسارة مسماة بدل أن تبقى بلا تفسير.
+    ("5700", "شطب أدوية مصروفة", ChartOfAccount.Kind.EXPENSE),
     ("6000", "مصروفات عمومية وإدارية", ChartOfAccount.Kind.EXPENSE),
     ("6100", "مصروفات النقل والشحن", ChartOfAccount.Kind.EXPENSE),
     # حسابات الموارد البشرية والمرتبات (النواة).
@@ -279,6 +282,7 @@ _KNOWN_ACCOUNTS = {
     "2020": ("بضاعة مستلمة لم تُفوتر", ChartOfAccount.Kind.LIABILITY),
     "5100": ("فروقات التكلفة المعيارية", ChartOfAccount.Kind.EXPENSE),
     "5200": ("فروقات جرد المخزون", ChartOfAccount.Kind.EXPENSE),
+    "5700": ("شطب أدوية مصروفة", ChartOfAccount.Kind.EXPENSE),
     "1150": ("سلف الموظفين", ChartOfAccount.Kind.ASSET),
     "1160": ("عهد الموظفين", ChartOfAccount.Kind.ASSET),
     "2110": ("ضريبة كسب العمل المستحقة", ChartOfAccount.Kind.LIABILITY),
@@ -420,6 +424,29 @@ def _check_period_open(company: Company, entry_date):
                 "أعد فتح الفترة من صفحة السنوات المالية (صلاحية الإدارة) "
                 "إن كان الإقفال غير مقصود."
             )
+
+
+def period_open_for(company: Company, entry_date) -> bool:
+    """قراءة فقط (بلا أقفال صفوف): هل يغطي التاريخَ فترة مفتوحة؟
+
+    نفس قاعدة ``_check_period_open`` بالضبط، لكن بلا ``select_for_update``
+    — لفحص مبكر في مسار سيُستهلك فيه مخزون قبل الترحيل، فيُرفض التاريخ
+    قبل أي أثر بدل استهلاك يُرجَع كله بعد ذلك. لا يُغني عن التحقق
+    النهائي: ``post_journal`` يقفل الصفوف ويتحقق بنفسه داخل المعاملة.
+    """
+    if isinstance(entry_date, str):
+        entry_date = date.fromisoformat(entry_date)
+    periods = list(
+        Period.objects.filter(
+            fiscal_year__company=company,
+            start_date__lte=entry_date,
+            end_date__gte=entry_date,
+        ).select_related("fiscal_year")
+    )
+    if not periods:
+        # لا فترة تغطي التاريخ: مفتوح فقط إن لم تكن للشركة فترات أصلًا.
+        return not Period.objects.filter(fiscal_year__company=company).exists()
+    return all(not period.is_closed and not period.fiscal_year.is_closed for period in periods)
 
 
 # حسابات الخزينة في الدليل: النقدية والبنك افتراضيًا، وأي حساب مربوط

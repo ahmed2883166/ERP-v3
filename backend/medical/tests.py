@@ -566,7 +566,13 @@ class VisitInvoiceTests(MedicalBase):
 
     def test_reverse_invoice_before_claim_or_payment(self):
         visit, posted, _ = self._full_visit()
-        resp = self.client.post(f"/api/medical/visit-invoices/{posted['id']}/reverse/", {}, format="json")
+        # الزيارة الكاملة فيها دواء مصروف، فالعكس يمر بمسار الشطب الصريح
+        # بسببه (MD-01) لا بعكس صامت يُبقي التكلفة في 5000.
+        resp = self.client.post(
+            f"/api/medical/visit-invoices/{posted['id']}/reverse/",
+            {"write_off_dispensed_medicine": True, "write_off_reason": "إلغاء الفاتورة بعد صرف الدواء"},
+            format="json",
+        )
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "REVERSED")
         visit_now = self.client.get(f"/api/medical/visits/{visit['id']}/").data

@@ -2821,6 +2821,17 @@ def post_stock_transfer(
         line.save(update_fields=["unit_cost", "shipped_quantity", "received_quantity"])
     transfer.status = StockTransfer.Status.POSTED
     transfer.save(update_fields=["status"])
+    # مسار الخطوة الواحدة كان يمرّ بلا أثر (الشحن والاستلام فقط كان
+    # لهما سجل) — الحدث هنا بنفس شكل سجل الشحن.
+    log_action(
+        user=created_by,
+        company=transfer.company,
+        action="post",
+        resource_type="stock_transfer",
+        object_id=transfer.pk,
+        label=transfer.number,
+        details={"to_branch": transfer.to_branch.name, "status": transfer.status},
+    )
     return transfer
 
 

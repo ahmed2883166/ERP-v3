@@ -140,6 +140,22 @@ class InventoryAuditTests(TestCase):
             AuditLog.objects.filter(resource_type="stock_adjustment", action="delete", object_id=adjustment_id).exists()
         )
 
+    def test_single_step_transfer_post_logged(self):
+        Stock.objects.create(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("10"),
+        )
+        transfer = self._create_transfer("4")
+        resp = self.client.post(f"/api/retail/transfers/{transfer['id']}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        log = AuditLog.objects.get(resource_type="stock_transfer", action="post", object_id=transfer["id"])
+        self.assertEqual(log.user, self.user)
+        self.assertEqual(log.details["to_branch"], self.branch_b.name)
+        self.assertEqual(log.details["status"], StockTransfer.Status.POSTED)
+        self.assertEqual(AuditLog.objects.filter(resource_type="stock_transfer", object_id=transfer["id"]).count(), 2)
+
     # ------------------------------------------------------------------
     # جلسة الجرد
     # ------------------------------------------------------------------

@@ -1,0 +1,723 @@
+"""نطاق الفرع في الموارد البشرية (ملاحظة ٨).
+
+الشركة معزولة في كل واجهات HR، لكن سجلات الموظف التابعة (عقود، رواتب،
+حضور، إجازات، سلف، مكافآت، جزاءات، نهاية خدمة، أسرة/تأمين/مزايا،
+مهمات) كانت تُصفّى بـ employee__company وحده. فمستخدم HR مقيّد بفرع
+يقرأ سجلات موظفي فروع أخرى، ويكتب عليها. هنا: فرعه فقط، و«كل الفروع»
+(X-Branch: all) تبقى لمدير الشركة/حامل branch:all.
+"""
+
+import datetime
+from decimal import Decimal
+
+from django.test import TestCase
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from accounting.services import get_account, post_journal
+from core.models import Branch, Currency
+from core.services import create_fiscal_year
+from hr.models import (
+    AttendanceRecord,
+    BonusLine,
+    Employee,
+    EmployeeBenefit,
+    EmployeeBonus,
+    EmployeeComponent,
+    EmployeeContract,
+    EmployeeDisciplinary,
+    EmployeeFamilyMember,
+    EmployeeInsuranceEvent,
+    EmployeeLoan,
+    EmployeeSalaryHistory,
+    EndOfServiceSettlement,
+    PayrollLiabilitySettlement,
+    LeaveRequest,
+    PayrollComponent,
+)
+from hr.services import assign_default_components
+from hr.tests import make_company, make_user
+from treasury.models import TreasuryAccount, TreasuryTransaction
+from treasury.services import post_treasury_transaction
+
+
+def make_employee(company, branch, code):
+    employee = Employee.objects.create(
+        company=company,
+        code=code,
+        full_name_ar=f"موظف {code}",
+        branch=branch,
+        hire_date=datetime.date(2026, 1, 1),
+        basic_salary=Decimal("10000"),
+        currency=company.currency,
+    )
+    assign_default_components(employee)
+    return employee
+
+
+class HrBranchScopeTests(TestCase):
+    def setUp(self):
+        self.company, self.branch, self.admin, self.roles = make_company()
+        create_fiscal_year(self.company, 2027)
+        self.other_branch = Branch.objects.create(company=self.company, name="فرع ثانٍ")
+        self.hr = make_user(self.company, self.branch, "hr_branch_scope", "hr", self.roles)
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.hr)
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(user=self.admin)
+        self.emp = make_employee(self.company, self.branch, "E001")
+        self.other_emp = make_employee(self.company, self.other_branch, "E002")
+        self.currency, _ = Currency.objects.get_or_create(code="USD", defaults={"name_ar": "دولار"})
+        self.records = self._seed_records()
+
+    # --- تجهيز سجلات في الفرعين -------------------------------------------
+
+    def _seed_records(self):
+        day = datetime.date(2027, 1, 15)
+        component = PayrollComponent.objects.filter(company=self.company).first()
+        records = {}
+
+        def add(path, model, own, other):
+            records[path] = (model, own, other)
+
+        add(
+            "employee-contracts",
+            EmployeeContract,
+            EmployeeContract.objects.create(
+                employee=self.emp,
+                contract_type="permanent",
+                start_date=datetime.date(2026, 1, 1),
+                end_date=datetime.date(2026, 12, 31),
+                salary=Decimal("10000"),
+            ),
+            EmployeeContract.objects.create(
+                employee=self.other_emp,
+                contract_type="permanent",
+                start_date=datetime.date(2026, 1, 1),
+                end_date=datetime.date(2026, 12, 31),
+                salary=Decimal("12000"),
+            ),
+        )
+        add(
+            "salary-history",
+            EmployeeSalaryHistory,
+            EmployeeSalaryHistory.objects.create(
+                employee=self.emp,
+                effective_date=day,
+                previous_salary=Decimal("9000"),
+                new_salary=Decimal("10000"),
+            ),
+            EmployeeSalaryHistory.objects.create(
+                employee=self.other_emp,
+                effective_date=day,
+                previous_salary=Decimal("11000"),
+                new_salary=Decimal("12000"),
+            ),
+        )
+        add(
+            "employee-components",
+            EmployeeComponent,
+            EmployeeComponent.objects.filter(employee=self.emp).first(),
+            EmployeeComponent.objects.filter(employee=self.other_emp).first(),
+        )
+        add(
+            "attendance",
+            AttendanceRecord,
+            AttendanceRecord.objects.create(
+                employee=self.emp, work_date=day, status="present", worked_hours=Decimal("8")
+            ),
+            AttendanceRecord.objects.create(
+                employee=self.other_emp, work_date=day, status="present", worked_hours=Decimal("8")
+            ),
+        )
+        add(
+            "leave-requests",
+            LeaveRequest,
+            LeaveRequest.objects.create(
+                employee=self.emp,
+                kind="annual",
+                start_date=day,
+                end_date=day + datetime.timedelta(days=1),
+                days=Decimal("2"),
+            ),
+            LeaveRequest.objects.create(
+                employee=self.other_emp,
+                kind="annual",
+                start_date=day,
+                end_date=day + datetime.timedelta(days=1),
+                days=Decimal("2"),
+            ),
+        )
+        add(
+            "employee-loans",
+            EmployeeLoan,
+            EmployeeLoan.objects.create(
+                employee=self.emp,
+                company=self.company,
+                reference="L-1",
+                issue_date=day,
+                principal=Decimal("1200"),
+                installment_count=12,
+                installment_amount=Decimal("100"),
+                outstanding_balance=Decimal("0"),
+            ),
+            EmployeeLoan.objects.create(
+                employee=self.other_emp,
+                company=self.company,
+                reference="L-2",
+                issue_date=day,
+                principal=Decimal("2400"),
+                installment_count=12,
+                installment_amount=Decimal("200"),
+                outstanding_balance=Decimal("0"),
+            ),
+        )
+        add(
+            "employee-bonuses",
+            EmployeeBonus,
+            EmployeeBonus.objects.create(employee=self.emp, amount=Decimal("100"), bonus_date=day, reason="أداء"),
+            EmployeeBonus.objects.create(employee=self.other_emp, amount=Decimal("200"), bonus_date=day, reason="أداء"),
+        )
+        add(
+            "employee-disciplinary",
+            EmployeeDisciplinary,
+            EmployeeDisciplinary.objects.create(
+                employee=self.emp, action="warning", action_date=day, description="تأخير"
+            ),
+            EmployeeDisciplinary.objects.create(
+                employee=self.other_emp, action="warning", action_date=day, description="تأخير"
+            ),
+        )
+        add(
+            "employee-family-members",
+            EmployeeFamilyMember,
+            EmployeeFamilyMember.objects.create(employee=self.emp, full_name="ابن أول", relationship="son"),
+            EmployeeFamilyMember.objects.create(employee=self.other_emp, full_name="ابن ثانٍ", relationship="son"),
+        )
+        add(
+            "employee-insurance-events",
+            EmployeeInsuranceEvent,
+            EmployeeInsuranceEvent.objects.create(
+                employee=self.emp, action="enroll", event_date=day, insurance_wage_snapshot=Decimal("10000")
+            ),
+            EmployeeInsuranceEvent.objects.create(
+                employee=self.other_emp, action="enroll", event_date=day, insurance_wage_snapshot=Decimal("12000")
+            ),
+        )
+        add(
+            "employee-benefits",
+            EmployeeBenefit,
+            EmployeeBenefit.objects.create(
+                employee=self.emp, benefit_type="medical", monthly_cost=Decimal("100"), employee_share=Decimal("20")
+            ),
+            EmployeeBenefit.objects.create(
+                employee=self.other_emp,
+                benefit_type="medical",
+                monthly_cost=Decimal("300"),
+                employee_share=Decimal("60"),
+            ),
+        )
+        # نهاية الخدمة تُنشأ بالخدمة (حقول محسوبة) — بالواجهة كمدير للفرعين.
+        self.eos_own = self._eos(self.emp, None)
+        self.eos_other = self._eos(self.other_emp, self.other_branch)
+        add("eos-settlements", EndOfServiceSettlement, self.eos_own, self.eos_other)
+        self.component = component
+        return records
+
+    def _eos(self, employee, branch):
+        headers = {"HTTP_X_BRANCH": str(branch.pk)} if branch is not None else {}
+        resp = self.admin_client.post(
+            "/api/hr/eos-settlements/",
+            {"employee": employee.pk, "termination_date": "2027-01-31", "reason": "resignation"},
+            format="json",
+            **headers,
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        return EndOfServiceSettlement.objects.get(pk=resp.data["id"])
+
+    # --- القراءة -----------------------------------------------------------
+
+    def test_lists_show_only_user_branch_records(self):
+        for path, (_model, own, _other) in self.records.items():
+            with self.subTest(path=path):
+                resp = self.client.get(f"/api/hr/{path}/")
+                self.assertEqual(resp.status_code, 200, resp.content)
+                ids = {row["id"] for row in resp.data["results"]}
+                self.assertIn(own.pk, ids)
+                self.assertNotIn(_other.pk, ids)
+
+    def test_detail_of_other_branch_record_is_not_found(self):
+        for path, (_model, _own, other) in self.records.items():
+            with self.subTest(path=path):
+                resp = self.client.get(f"/api/hr/{path}/{other.pk}/")
+                self.assertEqual(resp.status_code, 404, resp.content)
+
+    def test_company_level_user_sees_all_branches(self):
+        for path, (_model, own, other) in self.records.items():
+            with self.subTest(path=path):
+                resp = self.admin_client.get(f"/api/hr/{path}/", HTTP_X_BRANCH="all")
+                self.assertEqual(resp.status_code, 200, resp.content)
+                ids = {row["id"] for row in resp.data["results"]}
+                self.assertEqual(ids, {own.pk, other.pk})
+
+    # --- الكتابة -----------------------------------------------------------
+
+    def _create_bodies(self, employee):
+        return {
+            "employee-contracts": {
+                "employee": employee.pk,
+                "contract_type": "permanent",
+                "start_date": "2026-02-01",
+                "end_date": "2026-12-31",
+                "salary": "10000",
+            },
+            "employee-components": {
+                "employee": employee.pk,
+                "component": self.component.pk,
+                "effective_from": "2026-02-01",
+            },
+            "attendance": {
+                "employee": employee.pk,
+                "work_date": "2026-02-02",
+                "status": "present",
+                "worked_hours": "8",
+            },
+            "leave-requests": {
+                "employee": employee.pk,
+                "kind": "annual",
+                "start_date": "2026-02-03",
+                "end_date": "2026-02-04",
+                "days": 2,
+                "reason": "إجازة",
+            },
+            "employee-loans": {
+                "employee": employee.pk,
+                "reference": "L-9",
+                "issue_date": "2026-02-01",
+                "principal": "1200",
+                "installment_count": 12,
+                "installment_amount": "100",
+            },
+            "employee-bonuses": {
+                "employee": employee.pk,
+                "bonus_date": "2026-02-01",
+                "amount": "100",
+                "reason": "أداء",
+            },
+            "employee-disciplinary": {
+                "employee": employee.pk,
+                "action_date": "2026-02-01",
+                "action": "warning",
+                "description": "تأخير",
+            },
+            "employee-family-members": {
+                "employee": employee.pk,
+                "full_name": "ابن",
+                "relationship": "son",
+                "birth_date": "2015-05-01",
+                "is_dependent": True,
+            },
+            "employee-insurance-events": {
+                "employee": employee.pk,
+                "action": "wage_change",
+                "event_date": "2026-02-01",
+                "insurance_wage_snapshot": "11000",
+            },
+            "employee-benefits": {
+                "employee": employee.pk,
+                "benefit_type": "medical",
+                "provider": "شركة تأمين",
+                "monthly_cost": "100",
+                "employee_share": "20",
+            },
+            "eos-settlements": {
+                "employee": employee.pk,
+                "termination_date": "2026-12-31",
+                "reason": "resignation",
+            },
+        }
+
+    def test_cannot_create_record_for_other_branch_employee(self):
+        for path, body in self._create_bodies(self.other_emp).items():
+            with self.subTest(path=path):
+                resp = self.client.post(f"/api/hr/{path}/", body, format="json")
+                self.assertEqual(resp.status_code, 400, resp.content)
+                self.assertIn("employee", resp.data)
+
+    def test_company_level_user_creates_in_any_branch(self):
+        bodies = self._create_bodies(self.other_emp)
+        # تسوية نهاية الخدمة أُنشئت أصلًا في setUp كمدير بترويسة الفرع الثاني
+        # (تسوية واحدة لكل موظف)، فإعادة إنشائها تُرفض لتكرارها لا للفرع.
+        bodies.pop("eos-settlements")
+        for path, body in bodies.items():
+            with self.subTest(path=path):
+                resp = self.admin_client.post(
+                    f"/api/hr/{path}/",
+                    body,
+                    format="json",
+                    HTTP_X_BRANCH=str(self.other_branch.pk),
+                )
+                self.assertIn(resp.status_code, (200, 201), resp.content)
+
+    def test_cannot_move_record_to_other_branch_employee(self):
+        own_contract = self.records["employee-contracts"][1]
+        resp = self.client.patch(
+            f"/api/hr/employee-contracts/{own_contract.pk}/",
+            {"employee": self.other_emp.pk},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("employee", resp.data)
+        own_contract.refresh_from_db()
+        self.assertEqual(own_contract.employee_id, self.emp.pk)
+
+        own_attendance = self.records["attendance"][1]
+        resp = self.client.patch(
+            f"/api/hr/attendance/{own_attendance.pk}/",
+            {"employee": self.other_emp.pk},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        own_attendance.refresh_from_db()
+        self.assertEqual(own_attendance.employee_id, self.emp.pk)
+
+    # --- الموظف نفسه -------------------------------------------------------
+
+    def _employee_body(self, branch):
+        return {
+            "code": "E900",
+            "full_name_ar": "موظف جديد",
+            "branch": branch.pk,
+            "hire_date": "2026-02-01",
+            "basic_salary": "10000",
+            "currency": self.company.currency.pk,
+        }
+
+    def test_branch_user_cannot_create_or_move_employee_outside_branch(self):
+        resp = self.client.post("/api/hr/employees/", self._employee_body(self.other_branch), format="json")
+        self.assertIn(resp.status_code, (400, 403), resp.content)
+        self.assertFalse(Employee.objects.filter(code="E900").exists())
+
+        resp = self.client.patch(
+            f"/api/hr/employees/{self.emp.pk}/",
+            {"branch": self.other_branch.pk},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.emp.refresh_from_db()
+        self.assertEqual(self.emp.branch_id, self.branch.pk)
+
+    def test_company_level_user_creates_employee_in_any_branch(self):
+        resp = self.admin_client.post(
+            "/api/hr/employees/",
+            self._employee_body(self.other_branch),
+            format="json",
+            HTTP_X_BRANCH="all",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(Employee.objects.get(code="E900").branch_id, self.other_branch.pk)
+
+    # --- مسارات الصرف والترحيل (مالية) ------------------------------------
+
+    def _treasury(self, branch, name):
+        account = TreasuryAccount.objects.create(
+            company=self.company,
+            name=name,
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.company, "1000"),
+            branch=branch,
+        )
+        post_treasury_transaction(
+            company=self.company,
+            treasury_account=account,
+            kind=TreasuryTransaction.Kind.RECEIPT,
+            amount=Decimal("100000"),
+            transaction_date=timezone.localdate(),
+            description=f"تمويل {name}",
+            branch=branch,
+        )
+        return account
+
+    def test_loan_disbursement_refused_from_other_branch_treasury(self):
+        own_cash = self._treasury(self.branch, "صندوق الفرع الأول")
+        other_cash = self._treasury(self.other_branch, "صندوق الفرع الثاني")
+        loan = self.records["employee-loans"][1]
+        resp = self.client.post(
+            f"/api/hr/employee-loans/{loan.pk}/disburse/",
+            {"treasury_account": other_cash.pk},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        loan.refresh_from_db()
+        self.assertIsNone(loan.disbursement_transaction)
+        resp = self.client.post(
+            f"/api/hr/employee-loans/{loan.pk}/disburse/",
+            {"treasury_account": own_cash.pk},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+
+    def test_cannot_disburse_other_branch_loan(self):
+        own_cash = self._treasury(self.branch, "صندوق الفرع الأول")
+        other_loan = self.records["employee-loans"][2]
+        resp = self.client.post(
+            f"/api/hr/employee-loans/{other_loan.pk}/disburse/",
+            {"treasury_account": own_cash.pk},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 404, resp.content)
+
+    def test_eos_payment_refused_from_other_branch_treasury(self):
+        own_cash = self._treasury(self.branch, "صندوق الفرع الأول")
+        other_cash = self._treasury(self.other_branch, "صندوق الفرع الثاني")
+        resp = self.client.post(f"/api/hr/eos-settlements/{self.eos_own.pk}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        resp = self.client.post(
+            f"/api/hr/eos-settlements/{self.eos_own.pk}/pay/",
+            {"treasury_account": other_cash.pk},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.eos_own.refresh_from_db()
+        self.assertEqual(self.eos_own.status, EndOfServiceSettlement.Status.POSTED)
+        resp = self.client.post(
+            f"/api/hr/eos-settlements/{self.eos_own.pk}/pay/",
+            {"treasury_account": own_cash.pk},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+
+    def test_cannot_post_other_branch_eos_settlement(self):
+        resp = self.client.post(f"/api/hr/eos-settlements/{self.eos_other.pk}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 404, resp.content)
+        self.eos_other.refresh_from_db()
+        self.assertEqual(self.eos_other.status, EndOfServiceSettlement.Status.DRAFT)
+
+    # --- الحماية من الانحدار ----------------------------------------------
+
+    def test_hr_employee_record_viewsets_carry_branch_mixin(self):
+        from core.permissions import BranchScopedMixin
+        from hr import views
+
+        for name in (
+            "EmployeeViewSet",
+            "EmployeeContractViewSet",
+            "EmployeeSalaryHistoryViewSet",
+            "EmployeeComponentViewSet",
+            "AttendanceViewSet",
+            "LeaveRequestViewSet",
+            "EmployeeLoanViewSet",
+            "EmployeeBonusViewSet",
+            "EmployeeDisciplinaryViewSet",
+            "EndOfServiceSettlementViewSet",
+            "EmployeeFamilyMemberViewSet",
+            "EmployeeInsuranceEventViewSet",
+            "EmployeeBenefitViewSet",
+            "BusinessTripViewSet",
+        ):
+            viewset = getattr(views, name)
+            self.assertTrue(issubclass(viewset, BranchScopedMixin), name)
+
+
+class PayrollLiabilitySettlementBranchScopeTests(TestCase):
+    """تسوية التزام المرتبات: فرعها فرع حساب الخزينة الذي خرج منه المبلغ."""
+
+    def setUp(self):
+        self.company, self.branch, self.admin, self.roles = make_company()
+        create_fiscal_year(self.company, 2027)
+        self.other_branch = Branch.objects.create(company=self.company, name="فرع ثانٍ")
+        self.hr = make_user(self.company, self.branch, "hr_liability_scope", "hr", self.roles)
+        # دور المحاسب يحمل hr:reverse (دور hr الافتراضي بلا عكس/حذف).
+        self.accountant = make_user(self.company, self.branch, "acc_liability_scope", "accountant", self.roles)
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.hr)
+        self.accountant_client = APIClient()
+        self.accountant_client.force_authenticate(user=self.accountant)
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(user=self.admin)
+        self.own_cash = self._treasury(self.branch, "صندوق الفرع الأول")
+        self.other_cash = self._treasury(self.other_branch, "صندوق الفرع الثاني")
+        self.own_settlement = self._settlement(self.own_cash)
+        self.other_settlement = self._settlement(self.other_cash)
+
+    def _treasury(self, branch, name):
+        account = TreasuryAccount.objects.create(
+            company=self.company,
+            name=name,
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.company, "1000"),
+            branch=branch,
+        )
+        post_treasury_transaction(
+            company=self.company,
+            treasury_account=account,
+            kind=TreasuryTransaction.Kind.RECEIPT,
+            amount=Decimal("100000"),
+            transaction_date=timezone.localdate(),
+            description=f"تمويل {name}",
+            branch=branch,
+        )
+        return account
+
+    def _liability_credit(self, branch, amount):
+        post_journal(
+            company=self.company,
+            entry_date=datetime.date(2027, 1, 5),
+            description=f"ترحيل مرتبات فرع {branch.name}",
+            lines=[
+                {"account": get_account(self.company, "2200"), "debit": Decimal("0"), "credit": amount},
+                {"account": get_account(self.company, "6000"), "debit": amount, "credit": Decimal("0")},
+            ],
+            branch=branch,
+        )
+
+    def _settlement(self, treasury):
+        return PayrollLiabilitySettlement.objects.create(
+            company=self.company,
+            treasury_account=treasury,
+            amount=Decimal("100"),
+            settlement_date=datetime.date(2027, 1, 15),
+            description="تسوية اختبار",
+        )
+
+    def test_list_and_detail_scoped_to_treasury_branch(self):
+        resp = self.client.get("/api/hr/payroll-liability-settlements/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        ids = {row["id"] for row in resp.data["results"]}
+        self.assertEqual(ids, {self.own_settlement.pk})
+        resp = self.client.get(f"/api/hr/payroll-liability-settlements/{self.other_settlement.pk}/")
+        self.assertEqual(resp.status_code, 404, resp.content)
+
+    def test_cannot_reverse_other_branch_settlement(self):
+        resp = self.accountant_client.post(
+            f"/api/hr/payroll-liability-settlements/{self.other_settlement.pk}/reverse/", {}, format="json"
+        )
+        self.assertEqual(resp.status_code, 404, resp.content)
+        self.other_settlement.refresh_from_db()
+        self.assertEqual(self.other_settlement.status, PayrollLiabilitySettlement.Status.POSTED)
+
+    def test_cannot_settle_from_other_branch_treasury(self):
+        resp = self.client.post(
+            "/api/hr/payroll-liability-settlements/",
+            {
+                "treasury_account": self.other_cash.pk,
+                "amount": "100",
+                "settlement_date": "2027-01-20",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("فرع آخر", str(resp.data))
+        self.assertFalse(
+            PayrollLiabilitySettlement.objects.filter(
+                treasury_account=self.other_cash, settlement_date=datetime.date(2027, 1, 20)
+            ).exists()
+        )
+
+    def test_branch_user_settles_from_own_treasury(self):
+        self._liability_credit(self.branch, Decimal("1000"))
+        resp = self.client.post(
+            "/api/hr/payroll-liability-settlements/",
+            {
+                "treasury_account": self.own_cash.pk,
+                "amount": "100",
+                "settlement_date": "2027-01-20",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+
+    def test_available_balance_is_branch_scoped(self):
+        self._liability_credit(self.branch, Decimal("1000"))
+        self._liability_credit(self.other_branch, Decimal("600"))
+        resp = self.client.get("/api/hr/payroll-liability-settlements/available-balance/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        # تسويتا setUp صفوف فقط بلا قيد (أُنشئتا للنطاق لا للمال)، فالرصيد هو الائتمان وحده.
+        self.assertEqual(Decimal(resp.data["available_balance"]), Decimal("1000.00"))
+        resp = self.admin_client.get("/api/hr/payroll-liability-settlements/available-balance/", HTTP_X_BRANCH="all")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(Decimal(resp.data["available_balance"]), Decimal("1600.00"))
+
+    def test_company_level_user_sees_every_branch(self):
+        resp = self.admin_client.get("/api/hr/payroll-liability-settlements/", HTTP_X_BRANCH="all")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        ids = {row["id"] for row in resp.data["results"]}
+        self.assertEqual(ids, {self.own_settlement.pk, self.other_settlement.pk})
+
+
+class BonusRunBranchScopeTests(TestCase):
+    """تشغيل المكافآت: دورة فرع واحد لا تعتمد دورة تشمل فروعًا أخرى.
+
+    السطور هي باب دخول المكافأة إلى دورة المرتبات، فالتقييد على
+    الاعتماد (حيث تُولَّد السطور) لا على العرض وحده.
+    """
+
+    def setUp(self):
+        self.company, self.branch, self.admin, self.roles = make_company()
+        self.other_branch = Branch.objects.create(company=self.company, name="فرع ثانٍ")
+        self.hr = make_user(self.company, self.branch, "hr_bonus_scope", "hr", self.roles)
+        self.approver = make_user(self.company, self.branch, "bonus_approver", "admin", self.roles)
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.hr)
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(user=self.admin)
+        self.approver_client = APIClient()
+        self.approver_client.force_authenticate(user=self.approver)
+        self.emp = make_employee(self.company, self.branch, "E001")
+        self.other_emp = make_employee(self.company, self.other_branch, "E002")
+        self.component = PayrollComponent.objects.create(
+            company=self.company,
+            code="BONUS",
+            name_ar="مكافأة",
+            kind=PayrollComponent.Kind.EARNING,
+            method=PayrollComponent.Method.MANUAL,
+        )
+
+    def _run_body(self, **extra):
+        body = {
+            "title": "دورة مكافآت",
+            "component": self.component.pk,
+            "scope": "list",
+            "employees": [],
+            "calculation": "fixed",
+            "value": "100",
+        }
+        body.update(extra)
+        return body
+
+    def test_branch_user_cannot_create_company_wide_run(self):
+        resp = self.client.post("/api/hr/bonus-runs/", self._run_body(scope="all"), format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("scope", resp.data)
+
+    def test_branch_user_cannot_create_run_with_other_branch_employee(self):
+        resp = self.client.post("/api/hr/bonus-runs/", self._run_body(employees=[self.other_emp.pk]), format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("employees", resp.data)
+        resp = self.client.post("/api/hr/bonus-runs/", self._run_body(employees=[self.emp.pk]), format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+
+    def test_branch_user_cannot_approve_company_wide_run(self):
+        resp = self.admin_client.post(
+            "/api/hr/bonus-runs/", self._run_body(scope="all"), format="json", HTTP_X_BRANCH="all"
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        run_id = resp.data["id"]
+        resp = self.client.post(f"/api/hr/bonus-runs/{run_id}/approve/", {}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertFalse(BonusLine.objects.filter(run_id=run_id).exists())
+
+    def test_company_level_approval_generates_lines_for_every_branch(self):
+        resp = self.admin_client.post(
+            "/api/hr/bonus-runs/", self._run_body(scope="all"), format="json", HTTP_X_BRANCH="all"
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        run_id = resp.data["id"]
+        resp = self.approver_client.post(
+            f"/api/hr/bonus-runs/{run_id}/approve/", {}, format="json", HTTP_X_BRANCH="all"
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        lines = BonusLine.objects.filter(run_id=run_id)
+        self.assertEqual(
+            set(lines.values_list("employee__branch_id", flat=True)), {self.branch.pk, self.other_branch.pk}
+        )

@@ -25,6 +25,7 @@ from django.utils import timezone
 from accounting.models import ChartOfAccount, JournalEntry
 from accounting.services import (
     EFFECTIVE_STATUSES,
+    branch_line_q,
     get_or_create_account,
     post_journal,
     reverse_journal,
@@ -77,6 +78,23 @@ CENT = Decimal("0.01")
 def money(value):
     """تحويل القيمة إلى مبلغ عشري آمن للاستخدام في الحسابات المالية."""
     return Decimal(str(value)).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _assert_branch_scope(branch, *, employee=None, treasury_account=None):
+    """فرع الموظف/حساب الخزينة خارج نطاق مستخدم محدود بفرع — يُرفض.
+
+    branch=None تعني «كل الفروع» (مدير الشركة/branch:all) فتمر، كما في
+    branch_from_request. الفحص هنا في الخدمة نفسها لا في الواجهة وحدها:
+    صرف سلفة أو ترحيل تسوية أو حركة خزينة لا يمر على موظف أو حساب
+    فرع آخر ولو عُرف رقمه. الحساب/الموظف بلا فرع (قديم) يمر كما يظهر
+    في قوائم كل الفروع.
+    """
+    if branch is None:
+        return
+    if employee is not None and employee.branch_id not in (None, branch.pk):
+        raise ValidationError("الموظف تابع لفرع آخر خارج نطاقك.")
+    if treasury_account is not None and treasury_account.branch_id not in (None, branch.pk):
+        raise ValidationError("حساب الخزينة تابع لفرع آخر خارج نطاقك.")
 
 
 def salary_for_date(employee, target_date):
@@ -1292,28 +1310,38 @@ def reverse_payroll_posting(cycle_id, actor=None):
     }
 
 
-def available_liability_balance(company):
+def available_liability_balance(company, branch=None):
     """الرصيد المستحق من التزامات المرتبات (حساب 2200) — من القيود
-    الفعّالة فقط (مرحّلة + معكوسة يلغيها قيد العكس)."""
+    الفعّالة فقط (مرحّلة + معكوسة يلغيها قيد العكس).
+
+    branch: رصيد فرع واحد — سطوره (أو سطور قيوده) وحدها، بلا قيود
+    بلا فرع (لا تُحسب في فرع واحد فلا تُحسب مرتين)؛ None = الشركة
+    كلها، وهو رقم مدير الشركة/branch:all وحده.
+    """
     account = get_or_create_account(company, "2200")
     from accounting.models import JournalLine
 
-    totals = JournalLine.objects.filter(
+    lines = JournalLine.objects.filter(
         entry__company=company,
         entry__status__in=EFFECTIVE_STATUSES,
         account=account,
-    ).aggregate(credit=Sum("credit"), debit=Sum("debit"))
+    )
+    if branch is not None:
+        lines = lines.filter(branch_line_q(branch))
+    totals = lines.aggregate(credit=Sum("credit"), debit=Sum("debit"))
     return money((totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0")))
 
 
 @transaction.atomic
 def settle_payroll_liability(
-    *, company, treasury_account, amount, settlement_date, cycle=None, description="", created_by=None
+    *, company, treasury_account, amount, settlement_date, cycle=None, description="", created_by=None, branch=None
 ):
     """تسوية جزء من التزام المرتبات: مدين 2200 / دائن الخزينة.
 
-    يرفض إن تجاوز المبلغ الرصيد المستحق أو رصيد الخزينة.
+    يرفض إن تجاوز المبلغ الرصيد المستحق أو رصيد الخزينة، أو إن كان
+    حساب الخزينة تابعًا لفرع آخر خارج نطاق المستخدم.
     """
+    _assert_branch_scope(branch, treasury_account=treasury_account)
     amount = money(amount)
     if amount <= 0:
         raise ValidationError("مبلغ التسوية يجب أن يكون أكبر من صفر.")
@@ -1322,7 +1350,7 @@ def settle_payroll_liability(
     # تتجاوز مجموع التسويات المستحق.
     account = get_or_create_account(company, "2200")
     ChartOfAccount.objects.select_for_update().get(pk=account.pk)
-    available = available_liability_balance(company)
+    available = available_liability_balance(company, branch)
     if amount > available:
         raise ValidationError(f"مبلغ التسوية ({amount}) يتجاوز التزام المرتبات المستحق ({available}).")
     if treasury_account.company_id != company.pk or not treasury_account.is_active:
@@ -1337,6 +1365,9 @@ def settle_payroll_liability(
         description=description or "تسوية التزام مرتبات",
         counterpart_account=accounts["payable"],
         created_by=created_by,
+        # فرع التسوية: قيدها يخص فرع المستخدم النشط (وإلا بقي الدين
+        # كله على الشركة ولم ينقص رصيد الفرع بعد التسوية).
+        branch=branch,
     )
     settlement = PayrollLiabilitySettlement.objects.create(
         company=company,
@@ -1360,7 +1391,7 @@ def settle_payroll_liability(
 
 
 @transaction.atomic
-def reverse_liability_settlement(settlement_id, actor=None):
+def reverse_liability_settlement(settlement_id, actor=None, branch=None):
     """عكس تسوية التزام: حركة خزينة عكسية (قبض) تعيد المبلغ للالتزام."""
     # of=("self",): القفل على صف التسوية فقط — treasury_transaction
     # رابط اختياري (LEFT JOIN) وPostgreSQL يرفض FOR UPDATE عليه.
@@ -1369,6 +1400,7 @@ def reverse_liability_settlement(settlement_id, actor=None):
         .select_related("company", "treasury_transaction")
         .get(pk=settlement_id)
     )
+    _assert_branch_scope(branch, treasury_account=settlement.treasury_account)
     if settlement.status != PayrollLiabilitySettlement.Status.POSTED:
         raise ValidationError("هذه التسوية معكوسة بالفعل.")
     txn = settlement.treasury_transaction
@@ -1384,6 +1416,7 @@ def reverse_liability_settlement(settlement_id, actor=None):
         description=f"عكس تسوية التزام مرتبات {settlement.pk}",
         counterpart_account=accounts["payable"],
         created_by=actor,
+        branch=branch,
     )
     settlement.reversal_transaction = counter
     settlement.status = PayrollLiabilitySettlement.Status.REVERSED
@@ -1617,7 +1650,9 @@ def _add_months_clamped(origin, months):
 
 
 @transaction.atomic
-def disburse_loan(loan, treasury_account, actor=None, confirm_negative_treasury=None, disbursement_date=None):
+def disburse_loan(
+    loan, treasury_account, actor=None, confirm_negative_treasury=None, disbursement_date=None, branch=None
+):
     """صرف سلفة من الخزينة: مدين 1150 / دائن الخزينة + إنشاء الأقساط.
 
     سياسة تاريخ الصرف (HR-HIGH-NEW-02): حركة الخزينة وقيدها بتاريخ
@@ -1627,6 +1662,7 @@ def disburse_loan(loan, treasury_account, actor=None, confirm_negative_treasury=
     """
     # قفل صف السلفة وإعادة القراءة: صرفان متزامنان لا ينشئان حركتين.
     loan = EmployeeLoan.objects.select_for_update().select_related("company", "employee").get(pk=loan.pk)
+    _assert_branch_scope(branch, employee=loan.employee, treasury_account=treasury_account)
     if loan.disbursement_transaction_id:
         raise ValidationError("تم صرف هذه السلفة من قبل.")
     if disbursement_date is None:
@@ -2210,8 +2246,10 @@ def create_eos_settlement(
     expense_account=None,
     notes="",
     actor=None,
+    branch=None,
 ):
     """إنشاء تسوية مسودة بلقطات كاملة — بلا ترحيل ولا صرف ولا إنهاء خدمة بعد."""
+    _assert_branch_scope(branch, employee=employee)
     if (
         EndOfServiceSettlement.objects.filter(employee=employee)
         .exclude(status=EndOfServiceSettlement.Status.REVERSED)
@@ -2258,7 +2296,7 @@ def create_eos_settlement(
 
 
 @transaction.atomic
-def post_eos_settlement(settlement_id, actor=None):
+def post_eos_settlement(settlement_id, actor=None, branch=None):
     """ترحيل صريح: مدين مصروف نهاية الخدمة / دائن سلف + دائن 2200 بالصافي،
     وإنهاء خدمة الموظف وتصفية سلفه بمقدار الخصم. لا يحدث تلقائيًا أبدًا."""
     settlement = (
@@ -2266,6 +2304,7 @@ def post_eos_settlement(settlement_id, actor=None):
         .select_related("company", "employee", "expense_account")
         .get(pk=settlement_id)
     )
+    _assert_branch_scope(branch, employee=settlement.employee)
     if settlement.status != EndOfServiceSettlement.Status.DRAFT:
         raise ValidationError("التسوية ليست مسودة؛ لا يمكن ترحيلها الآن.")
     if settlement.net_amount < 0:
@@ -2408,13 +2447,14 @@ def post_eos_settlement(settlement_id, actor=None):
 
 
 @transaction.atomic
-def pay_eos_settlement(settlement_id, treasury_account=None, actor=None):
+def pay_eos_settlement(settlement_id, treasury_account=None, actor=None, branch=None):
     """صرف صافي التسوية المرحّلة من الخزينة (مدين 2200) — خطوة صريحة لاحقة."""
     settlement = (
         EndOfServiceSettlement.objects.select_for_update(of=("self",))
         .select_related("company", "employee")
         .get(pk=settlement_id)
     )
+    _assert_branch_scope(branch, employee=settlement.employee, treasury_account=treasury_account)
     if settlement.status != EndOfServiceSettlement.Status.POSTED:
         raise ValidationError("يجب ترحيل التسوية قبل صرفها.")
     if settlement.net_amount > 0:
@@ -2442,7 +2482,7 @@ def pay_eos_settlement(settlement_id, treasury_account=None, actor=None):
 
 
 @transaction.atomic
-def reverse_eos_settlement(settlement_id, actor=None):
+def reverse_eos_settlement(settlement_id, actor=None, branch=None):
     """عكس صريح: الصرف أولًا (قبض يعيد الصافي لـ2200)، ثم الترحيل بقيد عكسي
     مع إعادة حالة الموظف وسلفه من اللقطات — بلا حذف أي أثر."""
     settlement = (
@@ -2450,6 +2490,7 @@ def reverse_eos_settlement(settlement_id, actor=None):
         .select_related("company", "employee", "journal_entry", "payment_transaction")
         .get(pk=settlement_id)
     )
+    _assert_branch_scope(branch, employee=settlement.employee)
     accounts = _payroll_accounts(settlement.company)
     if settlement.status == EndOfServiceSettlement.Status.PAID:
         txn = settlement.payment_transaction
@@ -2514,9 +2555,15 @@ def reverse_eos_settlement(settlement_id, actor=None):
 
 
 @transaction.atomic
-def approve_bonus_run(run_id, actor=None):
+def approve_bonus_run(run_id, actor=None, branch=None):
     """اعتماد دورة مكافآت: توليد السطور من النطاق إن لم تُدخل يدويًا،
-    ثم تصبح جاهزة للسحب في أول احتساب مرتبات يشمل كل موظف."""
+    ثم تصبح جاهزة للسحب في أول احتساب مرتبات يشمل كل موظف.
+
+    branch: مستخدم محدود بفرع لا يعتمد دورة تشمل موظفي فروع أخرى —
+    لا بنطاق «كل الموظفين» ولا بإدارة أو قائمة من فرع آخر، والسطور
+    المولّدة تبقى داخل فرعه. هذا هو الباب الذي تدخل منه المكافأة
+    إلى دورة المرتبات، فالفحص هنا لا في الواجهة وحدها.
+    """
     run = (
         BonusRun.objects.select_for_update(of=("self",))
         .select_related("company", "component", "department")
@@ -2525,10 +2572,21 @@ def approve_bonus_run(run_id, actor=None):
     if run.status != BonusRun.Status.DRAFT:
         raise ValidationError("دورة المكافآت ليست مسودة؛ لا يمكن اعتمادها الآن.")
     assert_not_self_approval(run.company_id, run.created_by_id, actor, exc=ValidationError)
+    if branch is not None:
+        if run.scope == BonusRun.Scope.ALL:
+            raise ValidationError(
+                "دورة المكافآت بنطاق «كل الموظفين» تخص الشركة كلها؛ يعتمدها مدير الشركة أو حامل صلاحية كل الفروع."
+            )
+        if run.department is not None and run.department.branch_id not in (None, branch.pk):
+            raise ValidationError("إدارة دورة المكافآت تتبع فرعًا آخر خارج نطاقك.")
+        if run.employees.exclude(branch=branch).exists():
+            raise ValidationError("دورة المكافآت تضم موظفًا من فرع آخر خارج نطاقك.")
     if not run.lines.exists():
         if run.value <= 0:
             raise ValidationError("أدخل سطور المكافآت يدويًا أو قيمة موجبة لتوليدها من النطاق.")
         employees = _scope_employees(run.company, run.scope, run.department, list(run.employees.all()))
+        if branch is not None:
+            employees = employees.filter(branch=branch)
         if not employees.exists():
             raise ValidationError("لا موظفين نشطين في نطاق دورة المكافآت.")
         for employee in employees:
@@ -2581,9 +2639,10 @@ def trip_allowance_total(trip):
 
 
 @transaction.atomic
-def pay_trip_advance(trip_id, treasury_account, actor=None):
+def pay_trip_advance(trip_id, treasury_account, actor=None, branch=None):
     """صرف سلفة المهمة من الخزينة: مدين عهد الموظفين 1160."""
     trip = BusinessTrip.objects.select_for_update(of=("self",)).select_related("company", "employee").get(pk=trip_id)
+    _assert_branch_scope(branch, employee=trip.employee, treasury_account=treasury_account)
     if trip.status != BusinessTrip.Status.DRAFT:
         raise ValidationError("سلفة المهمة تُصرف من حالة المسودة فقط.")
     if trip.advance_amount <= 0:
@@ -2608,7 +2667,7 @@ def pay_trip_advance(trip_id, treasury_account, actor=None):
 
 
 @transaction.atomic
-def settle_business_trip(trip_id, actual_amount=None, actor=None):
+def settle_business_trip(trip_id, actual_amount=None, actor=None, branch=None):
     """تسوية المهمة: مدين مصروف المهمة بالفعلي / دائن العهدة بالسلفة،
     والفرق: مستحق للموظف (دائن حساب المستحقات) أو باقٍ بالعهدة للرد."""
     trip = (
@@ -2616,6 +2675,7 @@ def settle_business_trip(trip_id, actual_amount=None, actor=None):
         .select_related("company", "employee", "payable_account", "expense_account")
         .get(pk=trip_id)
     )
+    _assert_branch_scope(branch, employee=trip.employee)
     if trip.status not in (BusinessTrip.Status.DRAFT, BusinessTrip.Status.ADVANCE_PAID):
         raise ValidationError("المهمة سُوّيت أو أُقفلت من قبل.")
     if trip.advance_amount > 0 and trip.status == BusinessTrip.Status.DRAFT:
@@ -2718,13 +2778,14 @@ def settle_business_trip(trip_id, actual_amount=None, actor=None):
 
 
 @transaction.atomic
-def settle_trip_difference(trip_id, treasury_account, actor=None):
+def settle_trip_difference(trip_id, treasury_account, actor=None, branch=None):
     """رد الفرق من الموظف (قبض على العهدة) أو صرفه له (صرف على المستحقات)."""
     trip = (
         BusinessTrip.objects.select_for_update(of=("self",))
         .select_related("company", "employee", "payable_account")
         .get(pk=trip_id)
     )
+    _assert_branch_scope(branch, employee=trip.employee, treasury_account=treasury_account)
     if trip.status != BusinessTrip.Status.SETTLED or not trip.difference_amount:
         raise ValidationError("لا فرق بانتظار الرد/الصرف في هذه المهمة.")
     if treasury_account.company_id != trip.company_id or not treasury_account.is_active:
@@ -2761,13 +2822,14 @@ def settle_trip_difference(trip_id, treasury_account, actor=None):
 
 
 @transaction.atomic
-def reverse_business_trip(trip_id, actor=None):
+def reverse_business_trip(trip_id, actor=None, branch=None):
     """عكس مرحلي: التسوية بقيد عكسي (قبل رد/صرف الفرق)، أو السلفة بقبض عكسي."""
     trip = (
         BusinessTrip.objects.select_for_update(of=("self",))
         .select_related("company", "employee", "advance_transaction", "settlement_journal_entry")
         .get(pk=trip_id)
     )
+    _assert_branch_scope(branch, employee=trip.employee)
     if trip.status == BusinessTrip.Status.SETTLED or (
         trip.status == BusinessTrip.Status.CLOSED
         and trip.settlement_journal_entry_id

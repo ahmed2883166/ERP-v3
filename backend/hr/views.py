@@ -14,7 +14,14 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.services import audit_values, log_model_change
-from core.permissions import BranchScopedMixin, CompanyScopedMixin, company_from_request
+from core.permissions import (
+    BranchScopedMixin,
+    CompanyScopedMixin,
+    branch_from_request,
+    can_view_all_branches,
+    company_from_request,
+    fill_branch,
+)
 from permissions.permissions import ModulePermission
 
 from .models import (
@@ -166,6 +173,33 @@ def _service_error(func):
     return wrapper
 
 
+class _EmployeeRecordBranchMixin(BranchScopedMixin):
+    """سجل يتبع موظفًا: يُصفّى ويُكتب داخل فرع الموظف.
+
+    الفرع من الموظف نفسه (employee__branch) لأن سجلاته التابعة (عقد،
+    راتب، مكوّن، حضور، إجازة، سلفة، مكافأة، جزاء، نهاية خدمة، مهمة،
+    أسرة/تأمين/مزايا) بلا حقل فرع خاص بها. الفرع النشط None («كل
+    الفروع» لمدير الشركة/branch:all) يمر كما في بقية التطبيقات،
+    ومستخدم محدود بفرع لا يقرأ ولا يكتب سجل موظف في فرع آخر.
+    """
+
+    branch_field = "employee__branch"
+
+    def assert_employee_in_branch(self, employee):
+        """كتابة سجل على موظف فرع آخر مرفوضة لمستخدم محدود بفرع."""
+        branch = self.get_active_branch()
+        if branch is not None and employee is not None and employee.branch_id != branch.pk:
+            raise DRFValidationError({"employee": "الموظف تابع لفرع آخر خارج نطاقك."})
+
+    def perform_create(self, serializer):
+        self.assert_employee_in_branch(serializer.validated_data.get("employee"))
+        super().perform_create(serializer)
+
+    def perform_update(self, serializer):
+        self.assert_employee_in_branch(serializer.validated_data.get("employee", serializer.instance.employee))
+        super().perform_update(serializer)
+
+
 class DepartmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Department.objects.all()
     serializer_class = DepartmentSerializer
@@ -243,6 +277,8 @@ class EmployeeViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
         return self.apply_branch_filter(qs)
 
     def perform_create(self, serializer):
+        # فرع الإنشاء: فرع المستخدم، ورفض فرع آخر لمستخدم محدود بفرع.
+        fill_branch(serializer, self)
         company = self.get_company()
         if company is not None and "company" in serializer.fields:
             employee = serializer.save(company=company)
@@ -252,6 +288,15 @@ class EmployeeViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
         assign_default_components(employee)
 
     def perform_update(self, serializer):
+        branch = self.get_active_branch()
+        new_branch = serializer.validated_data.get("branch")
+        if (
+            branch is not None
+            and new_branch is not None
+            and new_branch.pk != branch.pk
+            and not can_view_all_branches(self.request.user, self.get_company())
+        ):
+            raise DRFValidationError({"branch": "لا يمكن نقل الموظف إلى فرع آخر خارج نطاقك."})
         try:
             serializer.save()
         except DjangoValidationError as exc:
@@ -312,7 +357,7 @@ class EmployeeViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
         return Response(employee_annual_ledger(employee, year=int(year) if year else None))
 
 
-class EmployeeContractViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class EmployeeContractViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = EmployeeContract.objects.select_related("employee").all()
     serializer_class = EmployeeContractSerializer
     company_field = "employee__company"
@@ -330,10 +375,10 @@ class EmployeeContractViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         employee = self.request.query_params.get("employee")
         if employee:
             qs = qs.filter(employee_id=employee)
-        return qs
+        return self.apply_branch_filter(qs)
 
 
-class EmployeeSalaryHistoryViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+class EmployeeSalaryHistoryViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     queryset = EmployeeSalaryHistory.objects.select_related("employee").all()
     serializer_class = EmployeeSalaryHistorySerializer
     company_field = "employee__company"
@@ -344,7 +389,7 @@ class EmployeeSalaryHistoryViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelVie
         employee = self.request.query_params.get("employee")
         if employee:
             qs = qs.filter(employee_id=employee)
-        return qs
+        return self.apply_branch_filter(qs)
 
 
 class PayrollComponentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
@@ -360,7 +405,7 @@ class PayrollComponentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     }
 
 
-class EmployeeComponentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class EmployeeComponentViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = EmployeeComponent.objects.select_related("employee", "component").all()
     serializer_class = EmployeeComponentSerializer
     company_field = "employee__company"
@@ -378,10 +423,10 @@ class EmployeeComponentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         employee = self.request.query_params.get("employee")
         if employee:
             qs = qs.filter(employee_id=employee)
-        return qs
+        return self.apply_branch_filter(qs)
 
 
-class AttendanceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class AttendanceViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = AttendanceRecord.objects.select_related("employee").all()
     serializer_class = AttendanceSerializer
     company_field = "employee__company"
@@ -405,9 +450,10 @@ class AttendanceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             qs = qs.filter(work_date__gte=date_from)
         if date_to:
             qs = qs.filter(work_date__lte=date_to)
-        return qs
+        return self.apply_branch_filter(qs)
 
     def perform_create(self, serializer):
+        self.assert_employee_in_branch(serializer.validated_data.get("employee"))
         try:
             record = serializer.save(entered_by=self.request.user)
         except DjangoValidationError as exc:
@@ -423,6 +469,7 @@ class AttendanceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         )
 
     def perform_update(self, serializer):
+        self.assert_employee_in_branch(serializer.validated_data.get("employee", serializer.instance.employee))
         before = audit_values(serializer.instance, _ATTENDANCE_AUDIT_FIELDS)
         try:
             record = serializer.save()
@@ -458,7 +505,7 @@ class AttendanceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         )
 
 
-class LeaveRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class LeaveRequestViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = LeaveRequest.objects.select_related("employee").all()
     serializer_class = LeaveRequestSerializer
     company_field = "employee__company"
@@ -481,9 +528,10 @@ class LeaveRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         status_param = self.request.query_params.get("status")
         if status_param:
             qs = qs.filter(status=status_param)
-        return qs
+        return self.apply_branch_filter(qs)
 
     def perform_create(self, serializer):
+        self.assert_employee_in_branch(serializer.validated_data.get("employee"))
         leave = serializer.save(created_by=self.request.user)
         log_model_change(
             instance=leave,
@@ -496,6 +544,7 @@ class LeaveRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         )
 
     def perform_update(self, serializer):
+        self.assert_employee_in_branch(serializer.validated_data.get("employee", serializer.instance.employee))
         before = audit_values(serializer.instance, _LEAVE_AUDIT_FIELDS)
         leave = serializer.save()
         log_model_change(
@@ -581,7 +630,7 @@ class LeaveRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(self.get_serializer(leave).data)
 
 
-class EmployeeLoanViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class EmployeeLoanViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = EmployeeLoan.objects.select_related("employee").all()
     serializer_class = EmployeeLoanSerializer
     permission_map = {
@@ -599,7 +648,7 @@ class EmployeeLoanViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         employee = self.request.query_params.get("employee")
         if employee:
             qs = qs.filter(employee_id=employee)
-        return qs
+        return self.apply_branch_filter(qs)
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -620,6 +669,7 @@ class EmployeeLoanViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             treasury_account,
             actor=request.user,
             disbursement_date=request.data.get("disbursement_date") or None,
+            branch=branch_from_request(request),
         )
         return Response(
             {
@@ -807,9 +857,12 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         return Response(result)
 
 
-class PayrollLiabilitySettlementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class PayrollLiabilitySettlementViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = PayrollLiabilitySettlement.objects.select_related("treasury_account").all()
     serializer_class = PayrollLiabilitySettlementSerializer
+    # فرع التسوية = فرع حساب الخزينة الذي خرج منه المبلغ (التسوية نفسها
+    # بلا حقل فرع) — نفس نمط حركات الخزينة (treasury_account__branch).
+    branch_field = "treasury_account__branch"
     permission_map = {
         "list": HR_READ,
         "retrieve": HR_READ,
@@ -821,14 +874,18 @@ class PayrollLiabilitySettlementViewSet(CompanyScopedMixin, viewsets.ModelViewSe
         "reverse": ("hr", "reverse"),
     }
 
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
+
     @action(detail=False, methods=["get"], url_path="available-balance")
     def available_balance(self, request):
         company = self.get_company()
         if company is None:
             return Response({"available_balance": "0.00"})
+        # رصيد فرع المستخدم وحده؛ الشركة كلها لمدير الشركة/branch:all.
         return Response(
             {
-                "available_balance": str(available_liability_balance(company)),
+                "available_balance": str(available_liability_balance(company, branch_from_request(request))),
             }
         )
 
@@ -863,6 +920,7 @@ class PayrollLiabilitySettlementViewSet(CompanyScopedMixin, viewsets.ModelViewSe
             cycle=cycle,
             description=request.data.get("description") or "",
             created_by=request.user,
+            branch=branch_from_request(request),
         )
         return Response(
             self.get_serializer(settlement).data,
@@ -872,7 +930,9 @@ class PayrollLiabilitySettlementViewSet(CompanyScopedMixin, viewsets.ModelViewSe
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
-        settlement = reverse_liability_settlement(self.get_object().pk, actor=request.user)
+        settlement = reverse_liability_settlement(
+            self.get_object().pk, actor=request.user, branch=branch_from_request(request)
+        )
         return Response(self.get_serializer(settlement).data)
 
 
@@ -902,11 +962,12 @@ class LeavePolicyView(APIView):
         return Response(serializer.data)
 
 
-class EmployeeBonusViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class EmployeeBonusViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """مكافآت الموظفين — سجلات فقط، لا ترحّل قيودًا ولا تصرف تلقائيًا."""
 
     queryset = EmployeeBonus.objects.select_related("employee").all()
     serializer_class = EmployeeBonusSerializer
+    company_field = "employee__company"
     permission_map = {
         "list": HR_READ,
         "retrieve": HR_READ,
@@ -923,6 +984,7 @@ class EmployeeBonusViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         # الشركة عبر الموظف — لا حقل company في النموذج.
+        self.assert_employee_in_branch(serializer.validated_data.get("employee"))
         serializer.save(created_by=self.request.user)
 
     def get_queryset(self):
@@ -930,14 +992,15 @@ class EmployeeBonusViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         employee = self.request.query_params.get("employee")
         if employee:
             qs = qs.filter(employee_id=employee)
-        return qs
+        return self.apply_branch_filter(qs)
 
 
-class EmployeeDisciplinaryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class EmployeeDisciplinaryViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """سجل الجزاءات والمخالفات — سجلات فقط، لا خصم تلقائي من المرتب."""
 
     queryset = EmployeeDisciplinary.objects.select_related("employee").all()
     serializer_class = EmployeeDisciplinarySerializer
+    company_field = "employee__company"
     permission_map = {
         "list": HR_READ,
         "retrieve": HR_READ,
@@ -954,6 +1017,7 @@ class EmployeeDisciplinaryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         # الشركة عبر الموظف — لا حقل company في النموذج.
+        self.assert_employee_in_branch(serializer.validated_data.get("employee"))
         serializer.save(created_by=self.request.user)
 
     def get_queryset(self):
@@ -961,7 +1025,7 @@ class EmployeeDisciplinaryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         employee = self.request.query_params.get("employee")
         if employee:
             qs = qs.filter(employee_id=employee)
-        return qs
+        return self.apply_branch_filter(qs)
 
 
 # --- فجوات HR (5–11) ---------------------------------------------------------
@@ -1172,7 +1236,7 @@ class SalaryIncreaseDecisionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(self.get_serializer(apply_salary_increase(self.get_object().pk, actor=request.user)).data)
 
 
-class EndOfServiceSettlementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class EndOfServiceSettlementViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """تسوية نهاية خدمة: إنشاء مسودة، ترحيل صريح، صرف صريح، عكس صريح."""
 
     queryset = EndOfServiceSettlement.objects.select_related("employee").all()
@@ -1189,7 +1253,7 @@ class EndOfServiceSettlementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         qs = super().get_queryset()
         if self.request.query_params.get("employee"):
             qs = qs.filter(employee_id=self.request.query_params["employee"])
-        return qs
+        return self.apply_branch_filter(qs)
 
     @_service_error
     def create(self, request, *args, **kwargs):
@@ -1204,6 +1268,7 @@ class EndOfServiceSettlementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             employee = Employee.objects.get(pk=employee_id, company=company)
         except (Employee.DoesNotExist, TypeError, ValueError):
             raise DRFValidationError("الموظف غير موجود في هذه الشركة.") from None
+        self.assert_employee_in_branch(employee)
         expense_account = None
         if request.data.get("expense_account"):
             from accounting.models import ChartOfAccount
@@ -1220,13 +1285,18 @@ class EndOfServiceSettlementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             expense_account=expense_account,
             notes=request.data.get("notes") or "",
             actor=request.user,
+            branch=branch_from_request(request),
         )
         return Response(self.get_serializer(settlement).data, status=status.HTTP_201_CREATED)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
-        return Response(self.get_serializer(post_eos_settlement(self.get_object().pk, actor=request.user)).data)
+        return Response(
+            self.get_serializer(
+                post_eos_settlement(self.get_object().pk, actor=request.user, branch=branch_from_request(request))
+            ).data
+        )
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -1235,14 +1305,23 @@ class EndOfServiceSettlementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         treasury_account = _treasury_account_from(request, required=settlement.net_amount > 0)
         return Response(
             self.get_serializer(
-                pay_eos_settlement(settlement.pk, treasury_account=treasury_account, actor=request.user)
+                pay_eos_settlement(
+                    settlement.pk,
+                    treasury_account=treasury_account,
+                    actor=request.user,
+                    branch=branch_from_request(request),
+                )
             ).data
         )
 
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
-        return Response(self.get_serializer(reverse_eos_settlement(self.get_object().pk, actor=request.user)).data)
+        return Response(
+            self.get_serializer(
+                reverse_eos_settlement(self.get_object().pk, actor=request.user, branch=branch_from_request(request))
+            ).data
+        )
 
 
 class BonusRunViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
@@ -1255,13 +1334,51 @@ class BonusRunViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         context["company"] = self.get_company()
         return context
 
+    def bonus_run_branch(self):
+        """الفرع الذي تُقيَّد به دورة المكافآت: فرع المستخدم المحدود فقط.
+
+        مدير الشركة/حامل branch:all يعمل على الشركة كلها حتى مع فرع
+        نشط، كما في fill_branch — التقييد لمستخدم محدود بفرع.
+        """
+        if can_view_all_branches(self.request.user, self.get_company()):
+            return None
+        return branch_from_request(self.request)
+
+    def assert_bonus_run_in_branch(self, attrs):
+        """دورة مكافآت داخل فرع واحد: نطاق «كل الموظفين» للشركة كلها،
+        والإدارة والقائمة داخل الفرع النشط — لا مكافأة على موظف فرع آخر."""
+        branch = self.bonus_run_branch()
+        if branch is None:
+            return
+        scope = attrs.get("scope")
+        if scope == BonusRun.Scope.ALL:
+            raise DRFValidationError(
+                {"scope": "دورة المكافآت بنطاق «كل الموظفين» تخص الشركة كلها؛ أنشئها بنطاق إدارة أو قائمة داخل فرعك."}
+            )
+        department = attrs.get("department")
+        if scope == BonusRun.Scope.DEPARTMENT and department is not None:
+            if department.branch_id not in (None, branch.pk):
+                raise DRFValidationError({"department": "الإدارة تتبع فرعًا آخر خارج نطاقك."})
+        for employee in attrs.get("employees") or []:
+            if employee.branch_id != branch.pk:
+                raise DRFValidationError({"employees": "قائمة الموظفين تضم موظفًا من فرع آخر خارج نطاقك."})
+
     def perform_create(self, serializer):
+        self.assert_bonus_run_in_branch(serializer.validated_data)
         serializer.save(company=self.get_company(), created_by=self.request.user)
+
+    def perform_update(self, serializer):
+        self.assert_bonus_run_in_branch(serializer.validated_data)
+        serializer.save()
 
     @_service_error
     @action(detail=True, methods=["post"])
     def approve(self, request, pk=None):
-        return Response(self.get_serializer(approve_bonus_run(self.get_object().pk, actor=request.user)).data)
+        return Response(
+            self.get_serializer(
+                approve_bonus_run(self.get_object().pk, actor=request.user, branch=branch_from_request(request))
+            ).data
+        )
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -1269,7 +1386,7 @@ class BonusRunViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(self.get_serializer(release_bonus_run(self.get_object().pk, actor=request.user)).data)
 
 
-class BonusLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class BonusLineViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = BonusLine.objects.select_related("run", "employee").all()
     serializer_class = BonusLineSerializer
     company_field = "run__company"
@@ -1279,10 +1396,10 @@ class BonusLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         qs = super().get_queryset()
         if self.request.query_params.get("run"):
             qs = qs.filter(run_id=self.request.query_params["run"])
-        return qs
+        return self.apply_branch_filter(qs)
 
 
-class BusinessTripViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class BusinessTripViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = BusinessTrip.objects.select_related("employee", "currency").all()
     serializer_class = BusinessTripSerializer
     permission_map = {
@@ -1298,32 +1415,49 @@ class BusinessTripViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         qs = super().get_queryset()
         if self.request.query_params.get("employee"):
             qs = qs.filter(employee_id=self.request.query_params["employee"])
-        return qs
+        return self.apply_branch_filter(qs)
 
     @_service_error
     @action(detail=True, methods=["post"], url_path="pay-advance")
     def pay_advance(self, request, pk=None):
-        trip = pay_trip_advance(self.get_object().pk, _treasury_account_from(request), actor=request.user)
+        trip = pay_trip_advance(
+            self.get_object().pk,
+            _treasury_account_from(request),
+            actor=request.user,
+            branch=branch_from_request(request),
+        )
         return Response(self.get_serializer(trip).data)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def settle(self, request, pk=None):
         trip = settle_business_trip(
-            self.get_object().pk, actual_amount=request.data.get("actual_amount"), actor=request.user
+            self.get_object().pk,
+            actual_amount=request.data.get("actual_amount"),
+            actor=request.user,
+            branch=branch_from_request(request),
         )
         return Response(self.get_serializer(trip).data)
 
     @_service_error
     @action(detail=True, methods=["post"], url_path="settle-difference")
     def settle_difference(self, request, pk=None):
-        trip = settle_trip_difference(self.get_object().pk, _treasury_account_from(request), actor=request.user)
+        trip = settle_trip_difference(
+            self.get_object().pk,
+            _treasury_account_from(request),
+            actor=request.user,
+            branch=branch_from_request(request),
+        )
         return Response(self.get_serializer(trip).data)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
-        return Response(self.get_serializer(reverse_business_trip(self.get_object().pk, actor=request.user)).data)
+        return Response(
+            self.get_serializer(
+                reverse_business_trip(self.get_object().pk, actor=request.user, branch=branch_from_request(request))
+            ).data
+        )
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -1336,7 +1470,7 @@ class BusinessTripViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(self.get_serializer(trip).data)
 
 
-class _EmployeeChildViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class _EmployeeChildViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     company_field = "employee__company"
     permission_map = dict(_HR_CRUD_PERMISSIONS)
 
@@ -1349,7 +1483,7 @@ class _EmployeeChildViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         qs = super().get_queryset()
         if self.request.query_params.get("employee"):
             qs = qs.filter(employee_id=self.request.query_params["employee"])
-        return qs
+        return self.apply_branch_filter(qs)
 
 
 class EmployeeFamilyMemberViewSet(_EmployeeChildViewSet):
@@ -1368,6 +1502,7 @@ class EmployeeInsuranceEventViewSet(_EmployeeChildViewSet):
             employee = Employee.objects.get(pk=request.data.get("employee"), company=company)
         except (Employee.DoesNotExist, TypeError, ValueError):
             raise DRFValidationError("الموظف غير موجود في هذه الشركة.") from None
+        self.assert_employee_in_branch(employee)
         if not request.data.get("action") or not request.data.get("event_date"):
             raise DRFValidationError("action و event_date مطلوبان.")
         event = record_insurance_event(

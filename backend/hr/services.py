@@ -456,13 +456,9 @@ def calculate_payroll_cycle(cycle_id, actor=None):
     ):
         approved_leaves_by_employee.setdefault(leave.employee_id, []).append(leave)
     salary_history_by_employee = {}
-    for history in EmployeeSalaryHistory.objects.filter(employee_id__in=employee_ids).order_by(
-        "effective_date", "id"
-    ):
+    for history in EmployeeSalaryHistory.objects.filter(employee_id__in=employee_ids).order_by("effective_date", "id"):
         salary_history_by_employee.setdefault(history.employee_id, []).append(history)
-    carried_installment_ids = _installments_deducted_in_posted_cycles(
-        employee_ids=employee_ids, exclude_cycle=cycle
-    )
+    carried_installment_ids = _installments_deducted_in_posted_cycles(employee_ids=employee_ids, exclude_cycle=cycle)
     installments_by_employee = {}
     for installment in (
         LoanInstallment.objects.filter(
@@ -516,7 +512,9 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         approved_unpaid = [
             (leave.start_date, leave.end_date)
             for leave in approved_leaves_by_employee.get(employee.pk, [])
-            if leave.kind == LeaveRequest.Kind.UNPAID and leave.start_date <= employment_end and leave.end_date >= employment_start
+            if leave.kind == LeaveRequest.Kind.UNPAID
+            and leave.start_date <= employment_end
+            and leave.end_date >= employment_start
         ]
         approved_unpaid_dates = set()
         for leave_start, leave_end in approved_unpaid:
@@ -1229,9 +1227,7 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None):
             line
             for result in results.prefetch_related("lines")
             for line in result.lines.all()
-            if line.code_snapshot.startswith("LOAN-")
-            and line.kind_snapshot == "deduction"
-            and not line.display_only
+            if line.code_snapshot.startswith("LOAN-") and line.kind_snapshot == "deduction" and not line.display_only
         ]
         locked_installments = {
             item.pk: item
@@ -1261,9 +1257,7 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None):
                 if installment.paid_amount >= installment.amount
                 else LoanInstallment.Status.PARTIAL
             )
-            installment.paid_date = (
-                cycle.payment_date if installment.status == LoanInstallment.Status.PAID else None
-            )
+            installment.paid_date = cycle.payment_date if installment.status == LoanInstallment.Status.PAID else None
             installment.payroll_cycle = cycle
             installment.save(update_fields=("paid_amount", "paid_date", "status", "payroll_cycle"))
             loan = installment.loan

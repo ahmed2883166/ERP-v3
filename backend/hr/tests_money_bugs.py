@@ -140,7 +140,10 @@ class EosDraftFreezeTests(HrTestBase):
         employee = self._employee()
         draft = self._draft(employee)
         other = self._employee(code="E002")
-        for payload, field in (({"unused_leave_days": "10"}, "unused_leave_days"), ({"employee": other.pk}, "employee")):
+        for payload, field in (
+            ({"unused_leave_days": "10"}, "unused_leave_days"),
+            ({"employee": other.pk}, "employee"),
+        ):
             resp = self.client.patch(f"/api/hr/eos-settlements/{draft['id']}/", payload, format="json")
             self.assertEqual(resp.status_code, 400, resp.content)
             self.assertIn(field, resp.data)
@@ -222,9 +225,9 @@ class MissedInstallmentCarryTests(HrTestBase):
         return loan
 
     def _loan_lines(self, cycle_id):
-        return PayrollResultLine.objects.filter(
-            result__cycle_id=cycle_id, code_snapshot__startswith="LOAN-"
-        ).order_by("id")
+        return PayrollResultLine.objects.filter(result__cycle_id=cycle_id, code_snapshot__startswith="LOAN-").order_by(
+            "id"
+        )
 
     def test_installment_missed_in_unpaid_month_is_deducted_next_cycle(self):
         employee = self._employee(code="E950", insured=False, insurance_wage="0")

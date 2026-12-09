@@ -158,6 +158,8 @@ def treasury_branch_mismatch(account, active_branch):
         and account.branch_id is not None
         and account.branch_id != active_branch.pk
     )
+
+
 def assert_document_branch(document, branch, *, label="المستند"):
     """مستند فرع آخر خارج نطاق الطلب — ValueError في مسار الخدمات.
 

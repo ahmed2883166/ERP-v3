@@ -216,6 +216,19 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
         context["company"] = self.get_company()
         return context
 
+    def perform_create(self, serializer):
+        """إنشاء أصل جديد يُسجَّل بلقطة كاملة وفاعل — قبل أي اقتناء."""
+        super().perform_create(serializer)
+        asset = serializer.instance
+        log_model_change(
+            instance=asset,
+            fields=_ASSET_MASTER_AUDIT_FIELDS,
+            action="create",
+            resource_type="asset",
+            user=self.request.user,
+            label=f"{asset.code} — {asset.name_ar}",
+        )
+
     def perform_update(self, serializer):
         """تعديل بيانات الأصل الأساسية يُسجَّل بالقيم القديمة والجديدة.
 
@@ -238,7 +251,19 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
             raise DjangoValidationError("لا يمكن حذف أصل سُجّل اقتناؤه — استبعده بدلًا من ذلك.")
         if instance.depreciations.exists() or instance.disposals.exists():
             raise DjangoValidationError("لا يمكن حذف أصل له حركات إهلاك أو استبعاد.")
-        return super().perform_destroy(instance)
+        # المعرّف والوسم يُحفظان قبل الحذف لأن الصف يختفي بعده.
+        asset_id, company, label = instance.pk, instance.company, f"{instance.code} — {instance.name_ar}"
+        super().perform_destroy(instance)
+        log_model_change(
+            instance=instance,
+            fields=_ASSET_MASTER_AUDIT_FIELDS,
+            action="delete",
+            resource_type="asset",
+            user=self.request.user,
+            company=company,
+            object_id=asset_id,
+            label=label,
+        )
 
     @_service_error
     @action(detail=True, methods=["post"])

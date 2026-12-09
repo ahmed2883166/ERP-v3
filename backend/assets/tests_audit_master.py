@@ -1,8 +1,9 @@
-"""تدقيق بيانات الأصل الأساسية: تعديل الاسم/الموقع/العهدة/البيانات يُسجَّل.
+"""تدقيق بيانات الأصل الأساسية: الإنشاء والتعديل والحذف تُسجَّل.
 
 حركات الاقتناء والإهلاك والاستبعاد مسجّلة في assets/services.py، لكنها سجل
-حركات لا يُظهر من عدّل بيانات الأصل نفسه. هذه الاختبارات تثبت أن التعديل
-يُكتب بحدث `update` يحمل القيم القديمة والجديدة والفاعل.
+حركات لا يُظهر من أنشأ بيانات الأصل أو عدّلها أو حذفها. هذه الاختبارات تثبت
+أن الإنشاء والتعديل والحذف تُكتب أحداثًا تحمل الفاعل، والتعديل يحمل القيم
+القديمة والجديدة.
 """
 
 from assets.models import Asset
@@ -19,6 +20,49 @@ class AssetMasterDataAuditTests(AssetsTestBase):
             object_id=asset_id,
             action="update",
         ).order_by("created_at")
+
+    def _events(self, asset_id, action):
+        return AuditLog.objects.filter(
+            company=self.company,
+            resource_type="asset",
+            object_id=asset_id,
+            action=action,
+        ).order_by("created_at")
+
+    def test_create_logs_snapshot_and_actor(self):
+        data = self._create_asset()
+        events = self._events(data["id"], "create")
+        self.assertEqual(events.count(), 1)
+        event = events.first()
+        self.assertEqual(event.user, self.user)
+        self.assertIn(data["code"], event.label)
+        snapshot = event.details["snapshot"]
+        self.assertEqual(snapshot["name_ar"], "معدة اختبار")
+        self.assertEqual(snapshot["status"], Asset.Status.ACTIVE)
+        self.assertEqual(snapshot["useful_life_months"], 12)
+
+    def test_delete_logs_snapshot_after_the_row_is_gone(self):
+        data = self._create_asset()
+        resp = self.client.delete(f"/api/assets/assets/{data['id']}/?company={self.company.id}")
+        self.assertEqual(resp.status_code, 204, resp.content)
+        self.assertFalse(Asset.objects.filter(pk=data["id"]).exists())
+
+        events = self._events(data["id"], "delete")
+        self.assertEqual(events.count(), 1)
+        event = events.first()
+        self.assertEqual(event.user, self.user)
+        self.assertEqual(event.company, self.company)
+        self.assertIn(data["code"], event.label)
+        self.assertEqual(event.details["snapshot"]["name_ar"], "معدة اختبار")
+
+    def test_refused_delete_of_acquired_asset_writes_no_event(self):
+        data = self._create_asset()
+        self._fund(self.cash, "200000")
+        self._acquire_cash(data["id"])
+        resp = self.client.delete(f"/api/assets/assets/{data['id']}/?company={self.company.id}")
+        self.assertNotEqual(resp.status_code, 204)
+        self.assertTrue(Asset.objects.filter(pk=data["id"]).exists())
+        self.assertEqual(self._events(data["id"], "delete").count(), 0)
 
     def test_patch_logs_old_and_new_values(self):
         data = self._create_asset()

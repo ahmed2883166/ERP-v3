@@ -13,9 +13,17 @@
 التسوية + الربح، بلا ازدواج.
 
 القيود:
-- تسليم البوليصة: مدين 1220 تكلفة نقل مؤجلة / دائن 2000 مستحق صاحب
-  العربية بإجمالي مستحقه قبل خصومات التسوية، فلا تظهر خسارة وهمية
-  في شهر التسليم قبل فوترة الشركة.
+- تسليم البوليصة: الإيراد يُعترف به عند التسليم لا عند الفاتورة:
+  مدين حساب تكلفة النقل / دائن 2000 مستحق صاحب العربية بإجمالي
+  مستحقه قبل خصومات التسوية، ومعه مدين حساب الذمم غير المفوترة /
+  دائن حساب الإيراد غير المفوتر بإجمالي الشركة قبل الضريبة، فيظهر
+  مجمل الربح في شهر التسليم. الحسابات الثلاثة مربوطة بشركة
+  (AccountingSettings) لا محفورة هنا، وغياب الربط يوقف التسليم
+  برسالة تسمّي الحساب الناقص.
+- ترحيل فاتورة الشركة: القيد العادي (1100 / 4000 / 2100) وعليه عكس
+  قيد الإيراد غير المفوتر، فلا يتكرر الإيراد ولا التكلفة.
+- بوالص قديمة (قبل هذا التغيير) قيد تسليمها على 1220: تبقى تكلفتها
+  مؤجلة حتى فوترتها كما كانت.
 - إضافات على صاحب العربية دفعناها نحن: مدين 6100 / دائن 2120 عند
   التسليم (مصروف مستحق)، وعند التسوية يُخصم الاسترداد من 6100 لا
   يُسجل إيرادًا في 4200.
@@ -34,7 +42,16 @@ from django.db import transaction
 from django.db.models import Q, Sum
 from django.utils import timezone
 
-from accounting.services import get_or_create_account, journal_entry_is_effective, post_journal, reverse_journal
+from accounting.models import JournalEntry
+from accounting.services import (
+    branch_line_q,
+    effective_journal_lines,
+    get_or_create_account,
+    journal_entry_is_effective,
+    linked_account,
+    post_journal,
+    reverse_journal,
+)
 from audit.services import log_action
 from core.services import assert_not_self_approval, next_number
 from retail.models import Product, SalesInvoice, SalesReturn
@@ -230,6 +247,13 @@ def transition_waybill(waybill_id, target, *, company, actor=None, delivery_date
         waybill.delivery_date = delivery_date or waybill.delivery_date or timezone.localdate()
         waybill.delivered_at = timezone.now()
         if waybill.owner_journal_id is None:
+            # الحسابات مربوطة بالشركة لا محفورة في الكود؛ غياب أي ربط
+            # يوقف التسليم قبل ترحيل أي قيد.
+            cost_account = linked_account(waybill.company, "transport_cost_account")
+            unbilled_revenue_account = linked_account(waybill.company, "unbilled_revenue_account")
+            unbilled_receivable_account = linked_account(waybill.company, "unbilled_receivable_account")
+            owner_payable_account = linked_account(waybill.company, "owner_payable_account")
+            accrued_expense_account = linked_account(waybill.company, "accrued_expense_account")
             owner_extras_paid_by_us = sum(
                 (
                     money(charge.amount)
@@ -243,11 +267,11 @@ def transition_waybill(waybill_id, target, *, company, actor=None, delivery_date
                 journal_lines.extend(
                     [
                         {
-                            "account": get_or_create_account(waybill.company, "1220"),
+                            "account": cost_account,
                             "debit": amounts["owner_gross"],
                         },
                         {
-                            "account": get_or_create_account(waybill.company, "2000"),
+                            "account": owner_payable_account,
                             "credit": amounts["owner_gross"],
                         },
                     ]
@@ -256,11 +280,11 @@ def transition_waybill(waybill_id, target, *, company, actor=None, delivery_date
                 journal_lines.extend(
                     [
                         {
-                            "account": get_or_create_account(waybill.company, "6100"),
+                            "account": cost_account,
                             "debit": owner_extras_paid_by_us,
                         },
                         {
-                            "account": get_or_create_account(waybill.company, "2120"),
+                            "account": accrued_expense_account,
                             "credit": owner_extras_paid_by_us,
                         },
                     ]
@@ -275,6 +299,24 @@ def transition_waybill(waybill_id, target, *, company, actor=None, delivery_date
                     ),
                     lines=journal_lines,
                     source_type="waybill_owner_entitlement",
+                    source_id=str(waybill.pk),
+                    created_by=actor,
+                    branch=waybill.branch,
+                )
+            # إيراد الاستحقاق: الإيراد والتكلفة في شهر التسليم، والذمة
+            # غير المفوترة تقابلها حتى تصدر فاتورة الشركة.
+            if amounts["client_total"] > 0:
+                waybill.unbilled_revenue_journal = post_journal(
+                    company=waybill.company,
+                    entry_date=waybill.delivery_date,
+                    description=(
+                        f"إيراد نقل غير مفوتر — بوليصة {waybill.number} لشركة {waybill.shipper.name}"
+                    ),
+                    lines=[
+                        {"account": unbilled_receivable_account, "debit": amounts["client_total"]},
+                        {"account": unbilled_revenue_account, "credit": amounts["client_total"]},
+                    ],
+                    source_type="waybill_unbilled_revenue",
                     source_id=str(waybill.pk),
                     created_by=actor,
                     branch=waybill.branch,
@@ -344,6 +386,90 @@ def reverse_waybill_costs_for_invoice(invoice, *, actor=None):
         if waybill.cost_recognition_journal_id:
             waybill.cost_recognition_journal = None
             waybill.save(update_fields=["cost_recognition_journal", "updated_at"])
+    return waybills
+
+
+def _unbilled_revenue(waybill) -> Decimal:
+    """الإيراد غير المفوتر المثبت عند التسليم (صفر للبوليصة بلا استحقاق)."""
+    journal = waybill.unbilled_revenue_journal
+    if journal is None:
+        return ZERO
+    # إجمالي مدين قيد الاستحقاق = إجمالي الشركة قبل الضريبة (القيد
+    # متوازن، فطرح الدائن يصفّر الناتج).
+    total = ZERO
+    for line in journal.lines.all():
+        total += money(line.debit)
+    return money(total)
+
+
+@transaction.atomic
+def reverse_waybill_unbilled_revenue_for_invoice(invoice, *, actor=None):
+    """عكس الإيراد غير المفوتر عند ترحيل فاتورة الشركة، مرة واحدة لكل بوليصة.
+
+    العكس بسطور قيد التسليم نفسه، فالحسابات تبقى كما رُبطت وقت
+    التسليم ولا يتأثر بتغيير الربط لاحقًا، وحساب التكلفة لا يُمس
+    فلا تتسجل التكلفة مرتين.
+    """
+    waybills = list(
+        Waybill.objects.select_for_update(of=("self",))
+        .select_related("unbilled_revenue_journal", "unbilled_revenue_reversal_journal")
+        .filter(company=invoice.company, sales_invoice=invoice)
+        .order_by("id")
+    )
+    for waybill in waybills:
+        journal = waybill.unbilled_revenue_journal
+        if journal is None:
+            continue
+        reversal = waybill.unbilled_revenue_reversal_journal
+        if reversal is not None and reversal.status == JournalEntry.Status.POSTED:
+            continue
+        waybill.unbilled_revenue_reversal_journal = reverse_journal(
+            journal, created_by=actor, entry_date=invoice.invoice_date
+        )
+        waybill.save(update_fields=["unbilled_revenue_reversal_journal", "updated_at"])
+    return waybills
+
+
+@transaction.atomic
+def restore_waybill_unbilled_revenue_for_invoice(invoice, *, actor=None):
+    """إعادة إثبات الإيراد غير المفوتر عند عكس فاتورة الشركة.
+
+    قيد جديد بنفس حسابات قيد التسليم (لا ربط جديد) لأن القيد الأصلي
+    صار معكوسًا ولا يُعكس مرتين، فيعود للبوليصة استحقاقها حتى تُفوتر
+    من جديد.
+    """
+    waybills = list(
+        Waybill.objects.select_for_update(of=("self",))
+        .select_related("unbilled_revenue_journal", "unbilled_revenue_reversal_journal")
+        .filter(company=invoice.company, sales_invoice=invoice)
+        .order_by("id")
+    )
+    for waybill in waybills:
+        journal = waybill.unbilled_revenue_journal
+        reversal = waybill.unbilled_revenue_reversal_journal
+        if journal is None or reversal is None:
+            continue
+        # بنفس اتجاه قيد التسليم الأصلي (مدين الذمة / دائن الإيراد)، لأن
+        # القيد الأصلي صار معكوسًا وقيد العكس هو الذي ألغى أثره.
+        lines = [
+            {"account": line.account, "debit": line.debit, "credit": line.credit}
+            for line in journal.lines.select_related("account").all()
+        ]
+        waybill.unbilled_revenue_journal = post_journal(
+            company=waybill.company,
+            entry_date=reversal.entry_date,
+            description=(
+                f"إعادة إثبات إيراد نقل غير مفوتر — بوليصة {waybill.number} "
+                f"(عكس فاتورة {invoice.number})"
+            ),
+            lines=lines,
+            source_type="waybill_unbilled_revenue",
+            source_id=str(waybill.pk),
+            created_by=actor,
+            branch=waybill.branch,
+        )
+        waybill.unbilled_revenue_reversal_journal = None
+        waybill.save(update_fields=["unbilled_revenue_journal", "unbilled_revenue_reversal_journal", "updated_at"])
     return waybills
 
 
@@ -868,15 +994,18 @@ def create_owner_settlement(
         waybill.status = Waybill.Status.SETTLED if waybill.sales_invoice_id else Waybill.Status.DELIVERED
         waybill.save(update_fields=["settlement", "settled_at", "status", "updated_at"])
 
+    # حسابات المستحق والتكلفة مربوطة بالشركة لا محفورة هنا.
+    owner_payable_account = linked_account(company, "owner_payable_account")
+    transport_cost_account = linked_account(company, "transport_cost_account")
     journal_lines = []
     debit_2000 = money(withholding + owner_extras + claims_total + custody_total + advances_total)
     if debit_2000 > 0:
-        journal_lines.append({"account": get_or_create_account(company, "2000"), "debit": debit_2000})
+        journal_lines.append({"account": owner_payable_account, "debit": debit_2000})
         if withholding > 0:
             journal_lines.append({"account": get_or_create_account(company, "2320"), "credit": withholding})
         if owner_extras_paid_by_us > 0:
             # الاسترداد يخفض المصروف المسجل عند الدفع/الاستحقاق، لا إيراد وهمي.
-            journal_lines.append({"account": get_or_create_account(company, "6100"), "credit": owner_extras_paid_by_us})
+            journal_lines.append({"account": transport_cost_account, "credit": owner_extras_paid_by_us})
         other_owner_extras = money(owner_extras - owner_extras_paid_by_us)
         if other_owner_extras > 0:
             journal_lines.append({"account": get_or_create_account(company, "4200"), "credit": other_owner_extras})
@@ -933,7 +1062,7 @@ def create_owner_settlement(
             amount=net_paid,
             transaction_date=settlement_date,
             description=f"صافي تسوية صاحب العربية {owner.name} — {settlement.number}",
-            counterpart_account=get_or_create_account(company, "2000"),
+            counterpart_account=owner_payable_account,
             created_by=actor,
         )
         settlement.save(update_fields=["treasury_transaction", "updated_at"])
@@ -1205,7 +1334,8 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
             # تسليم تأخذ مستحقها الاسمي حتى لا يختفي الربح.
             if cost_recognized:
                 row["owner_gross"] = deferred
-            elif wb.owner_journal_id:
+            elif wb.owner_journal_id and deferred > 0:
+                # بوليصة قديمة: تكلفتها ما زالت مؤجلة في 1220 حتى الفوترة.
                 row["deferred_cost"] = deferred
             else:
                 row["owner_gross"] = amounts["owner_gross"]
@@ -1213,7 +1343,10 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
             row["profit"] = money(row["client_total"] - row["owner_gross"])
         elif status == Waybill.Status.DELIVERED:
             row["uninvoiced_client_total"] = amounts["client_total"]
-            row["deferred_cost"] = deferred if wb.owner_journal_id else amounts["owner_gross"]
+            # التكلفة غير المفوترة: المؤجلة فعلًا في 1220 (بوالص قديمة)
+            # أو المثبتة في 6100 عند التسليم (البوالص الجديدة). الرقم نفسه
+            # الذي كان يظهر قبل نقل الاعتراف، فلا يتغير تقرير قائم.
+            row["deferred_cost"] = deferred if deferred > 0 else amounts["owner_gross"]
         elif status == Waybill.Status.IN_TRANSIT:
             row["in_transit_client_total"] = amounts["client_total"]
             row["in_transit_owner_gross"] = amounts["owner_gross"]
@@ -1267,6 +1400,8 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
             "client_total": str(metrics[wb.pk]["uninvoiced_client_total"]),
             "grand_total": str(metrics[wb.pk]["uninvoiced_client_total"]),
             "deferred_cost": str(metrics[wb.pk]["deferred_cost"]),
+            "unbilled_revenue": str(compute_waybill_amounts(wb)["client_total"]),
+            "accrued_cost": str(compute_waybill_amounts(wb)["owner_gross"]),
             "additions_subtotal": str(compute_waybill_amounts(wb)["additions_subtotal"]),
             "profit": str(wb.profit_amount),
         }
@@ -1414,6 +1549,7 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
         "uninvoiced_delivered": uninvoiced,
         "uninvoiced_total": str(money(sum((Decimal(r["client_total"]) for r in uninvoiced), ZERO))),
         "uninvoiced_deferred_cost_total": str(money(sum((Decimal(r["deferred_cost"]) for r in uninvoiced), ZERO))),
+        "uninvoiced_accrued_cost_total": str(money(sum((Decimal(r["accrued_cost"]) for r in uninvoiced), ZERO))),
         "shipper_receivables": [
             {**row, **{k: str(money(row[k])) for k in ("invoiced", "returns", "collected", "outstanding")}}
             for row in sorted(company_rows.values(), key=lambda r: r["name"])
@@ -1426,4 +1562,135 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
             for row in sorted(custody_rows.values(), key=lambda r: r["name"])
             if row["balance"] != 0
         ],
+    }
+
+
+@transaction.atomic
+def release_waybills_of_deleted_invoice(invoice):
+    """تحرير بوالص فاتورة مسودة حُذفت: ترجع «مسلمة غير مفوترة» بلا فاتورة.
+
+    الحذف يُفرغ ربط الفاتورة في البوليصة (SET_NULL) ويتركها INVOICED،
+    فتخرج من قائمة المسلمة غير المفوترة ولا يمكن فوترتها أبدًا.
+    """
+    waybills = list(
+        Waybill.objects.select_for_update(of=("self",))
+        .filter(company=invoice.company, sales_invoice=invoice)
+        .order_by("id")
+    )
+    for waybill in waybills:
+        waybill.sales_invoice = None
+        waybill.invoiced_at = None
+        waybill.status = Waybill.Status.SETTLED if waybill.settlement_id else Waybill.Status.DELIVERED
+        waybill.save(update_fields=["sales_invoice", "invoiced_at", "status", "updated_at"])
+    return waybills
+
+
+def unbilled_revenue_report(company, *, as_of_date=None, branch=None):
+    """الإيراد غير المفوتر والتكلفة المستحقة كما في تاريخ.
+
+    السطور: بوالص سُلّمت في التاريخ المطلوب أو قبله ولم تُفوتر بفاتورة
+    مرحّلة سارية بتاريخ فاتورتها نفسه أو قبله (فاتورة معكوسة لا تُخرج
+    البوليصة من الاستحقاق). المبالغ قبل الضريبة: إيراد غير مفوتر =
+    إجمالي الشركة، تكلفة مستحقة = مستحق صاحب العربية.
+
+    المطابقة: رصيدا حسابي الإيراد غير المفوتر والذمم غير المفوترة
+    المربوطين للشركة كما في التاريخ، والفرق بينهما وبين المستندات
+    يظهر صريحًا (بوالص قديمة بلا استحقاق تُفسّره).
+    """
+    from accounting.services import accounting_settings
+
+    as_of = as_of_date or timezone.localdate()
+    qs = (
+        Waybill.objects.filter(
+            company=company,
+            status__in=(Waybill.Status.DELIVERED, Waybill.Status.INVOICED, Waybill.Status.SETTLED),
+            delivery_date__lte=as_of,
+        )
+        .select_related(
+            "shipper",
+            "owner",
+            "sales_invoice",
+            "sales_invoice__journal_entry",
+            "unbilled_revenue_journal",
+        )
+        .prefetch_related("extra_charges", "unbilled_revenue_journal__lines__account")
+        .order_by("delivery_date", "number")
+    )
+    if branch is not None:
+        qs = qs.filter(branch=branch)
+    rows = []
+    for waybill in qs:
+        invoice = waybill.sales_invoice
+        invoiced = bool(
+            invoice
+            and invoice.status == SalesInvoice.Status.POSTED
+            and journal_entry_is_effective(invoice.journal_entry)
+            and invoice.invoice_date <= as_of
+        )
+        if invoiced:
+            continue
+        amounts = compute_waybill_amounts(waybill)
+        accrued = _unbilled_revenue(waybill)
+        rows.append(
+            {
+                "id": waybill.pk,
+                "number": waybill.number,
+                "shipper_name": waybill.shipper.name,
+                "owner_name": waybill.owner.name,
+                "route": f"{waybill.origin} → {waybill.destination}",
+                "delivery_date": str(waybill.delivery_date),
+                "unbilled_revenue": str(amounts["client_total"]),
+                "accrued_cost": str(amounts["owner_gross"]),
+                "profit": str(amounts["profit_amount"]),
+                "accrued_revenue": str(accrued),
+                "accrued_by_journal": accrued > 0,
+                "invoice_number": invoice.number if invoice else "",
+                "invoice_status": invoice.status if invoice else "",
+            }
+        )
+    totals = {
+        key: money(sum((Decimal(row[key]) for row in rows), ZERO))
+        for key in ("unbilled_revenue", "accrued_cost", "profit", "accrued_revenue")
+    }
+
+    lines = effective_journal_lines(company).filter(entry__entry_date__lte=as_of)
+    if branch is not None:
+        lines = lines.filter(branch_line_q(branch))
+
+    def account_balance(account):
+        agg = lines.filter(account=account).aggregate(debit=Sum("debit"), credit=Sum("credit"))
+        return money((agg["debit"] or ZERO) - (agg["credit"] or ZERO))
+
+    settings_row = accounting_settings(company)
+    revenue_account = settings_row.unbilled_revenue_account
+    receivable_account = settings_row.unbilled_receivable_account
+    if revenue_account is not None and receivable_account is not None:
+        revenue_balance = money(-account_balance(revenue_account))
+        receivable_balance = account_balance(receivable_account)
+        gl = {
+            "available": True,
+            "revenue_account": {
+                "code": revenue_account.code,
+                "name": revenue_account.name_ar,
+                "balance": str(revenue_balance),
+            },
+            "receivable_account": {
+                "code": receivable_account.code,
+                "name": receivable_account.name_ar,
+                "balance": str(receivable_balance),
+            },
+            "revenue_difference": str(money(totals["accrued_revenue"] - revenue_balance)),
+            "receivable_difference": str(money(totals["accrued_revenue"] - receivable_balance)),
+        }
+    else:
+        gl = {
+            "available": False,
+            "detail": "حسابا الإيراد غير المفوتر والذمم غير المفوترة غير مربوطين لهذه الشركة.",
+        }
+    return {
+        "as_of": str(as_of),
+        "waybills": len(rows),
+        "rows": rows,
+        "totals": {**{key: str(value) for key, value in totals.items()}, "waybills": len(rows)},
+        "gl": gl,
     }

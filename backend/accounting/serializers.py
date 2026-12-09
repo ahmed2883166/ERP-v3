@@ -2,7 +2,7 @@ from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
-from .models import ChartOfAccount, JournalEntry, JournalLine
+from .models import AccountingSettings, ChartOfAccount, JournalEntry, JournalLine
 
 
 class ChartOfAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -44,6 +44,80 @@ class ChartOfAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
         model = ChartOfAccount
         fields = ["id", "company", "code", "name_ar", "name_en", "kind", "parent", "is_active"]
         read_only_fields = ["company"]
+
+
+class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """ربط حسابات الشركة — الحقول الثلاثة هي ما تعتمده خدمات النقل."""
+
+    unbilled_revenue_account_code = serializers.CharField(
+        source="unbilled_revenue_account.code", read_only=True, default=None
+    )
+    unbilled_revenue_account_name = serializers.CharField(
+        source="unbilled_revenue_account.name_ar", read_only=True, default=None
+    )
+    unbilled_receivable_account_code = serializers.CharField(
+        source="unbilled_receivable_account.code", read_only=True, default=None
+    )
+    unbilled_receivable_account_name = serializers.CharField(
+        source="unbilled_receivable_account.name_ar", read_only=True, default=None
+    )
+    transport_cost_account_code = serializers.CharField(
+        source="transport_cost_account.code", read_only=True, default=None
+    )
+    transport_cost_account_name = serializers.CharField(
+        source="transport_cost_account.name_ar", read_only=True, default=None
+    )
+    owner_payable_account_code = serializers.CharField(
+        source="owner_payable_account.code", read_only=True, default=None
+    )
+    owner_payable_account_name = serializers.CharField(
+        source="owner_payable_account.name_ar", read_only=True, default=None
+    )
+    accrued_expense_account_code = serializers.CharField(
+        source="accrued_expense_account.code", read_only=True, default=None
+    )
+    accrued_expense_account_name = serializers.CharField(
+        source="accrued_expense_account.name_ar", read_only=True, default=None
+    )
+
+    class Meta:
+        model = AccountingSettings
+        fields = [
+            "id",
+            "company",
+            "unbilled_revenue_account",
+            "unbilled_revenue_account_code",
+            "unbilled_revenue_account_name",
+            "unbilled_receivable_account",
+            "unbilled_receivable_account_code",
+            "unbilled_receivable_account_name",
+            "transport_cost_account",
+            "transport_cost_account_code",
+            "transport_cost_account_name",
+            "owner_payable_account",
+            "owner_payable_account_code",
+            "owner_payable_account_name",
+            "accrued_expense_account",
+            "accrued_expense_account_code",
+            "accrued_expense_account_name",
+            "updated_at",
+        ]
+        read_only_fields = ["company", "updated_at"]
+
+    def validate(self, attrs):
+        company = self._company() or getattr(self.instance, "company", None)
+        for field, kind in AccountingSettings.EXPECTED_KINDS.items():
+            account = attrs.get(field, getattr(self.instance, field, None))
+            if account is None:
+                continue
+            if company is not None and account.company_id != company.pk:
+                raise serializers.ValidationError({field: "الحساب المحاسبي يجب أن يتبع نفس الشركة."})
+            if account.kind != kind:
+                label = ChartOfAccount.Kind(kind).label
+                raise serializers.ValidationError(
+                    {field: f"الحساب {account.code} نوعه {account.get_kind_display()} — المطلوب حساب {label}."}
+                )
+        return attrs
 
 
 class JournalLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

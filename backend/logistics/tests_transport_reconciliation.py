@@ -86,12 +86,14 @@ class TransportReconciliationTests(LogisticsBase):
         self.assertEqual(delivered[wb_c["id"]]["profit_amount"], "1500.00")
         self.assertEqual(delivered[wb_c["id"]]["withholding_amount"], "650.00")
 
-        # عند التسليم وقبل الفوترة: تكلفة مؤجلة = مستحق المالكين،
-        # ولا إيراد أو تكلفة أو التزام تأمين بعد.
-        self.assertEqual(self.gl("1220"), Decimal("25300.00"))
+        # عند التسليم وقبل الفوترة: التكلفة مثبتة في 6100، والإيراد غير مفوتر
+        # في 4010/1230، ولا التزام تأمين بعد.
+        self.assertEqual(self.gl("1220"), Decimal("0.00"))
         self.assertEqual(self.gl("2000"), Decimal("-25300.00"))
         self.assertEqual(self.gl("4000"), Decimal("0.00"))
-        self.assertEqual(self.gl("6100"), Decimal("0.00"))
+        self.assertEqual(self.gl("4010"), Decimal("-30500.00"))
+        self.assertEqual(self.gl("1230"), Decimal("30500.00"))
+        self.assertEqual(self.gl("6100"), Decimal("25300.00"))
         self.assertEqual(self.gl("2320"), Decimal("0.00"))
 
         # فاتورة واحدة مجمعة للشركة الشاحنة نفسها رغم اختلاف المالكين:
@@ -110,7 +112,7 @@ class TransportReconciliationTests(LogisticsBase):
         )
         self.post_invoice(invoice["id"])
 
-        # بعد ترحيل الفاتورة تنتقل التكلفة المؤجلة كلها إلى 6100.
+        # بعد ترحيل الفاتورة ينعكس الاستحقاق إلى 4000 ولا تتكرر التكلفة.
         self.assertEqual(self.gl("1100"), Decimal("30500.00"))
         self.assertEqual(self.gl("4000"), Decimal("-30500.00"))
         self.assertEqual(self.gl("6100"), Decimal("25300.00"))

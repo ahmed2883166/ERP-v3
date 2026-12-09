@@ -247,7 +247,9 @@ DEFAULT_CHART = [
     ("1180", "دفعات ومطالبات أصحاب العربيات", ChartOfAccount.Kind.ASSET),
     ("1190", "دفعات مقدمة للموردين", ChartOfAccount.Kind.ASSET),
     ("1220", "تكلفة نقل مؤجلة — بوالص مسلمة لم تُفوتر", ChartOfAccount.Kind.ASSET),
+    ("1230", "ذمم غير مفوترة — بوالص مسلمة", ChartOfAccount.Kind.ASSET),
     ("2320", "تأمين وادخار أصحاب العربيات المحتجَز", ChartOfAccount.Kind.LIABILITY),
+    ("4010", "إيرادات نقل غير مفوترة", ChartOfAccount.Kind.REVENUE),
 ]
 
 
@@ -332,6 +334,44 @@ def get_or_create_account(company: Company, code: str) -> ChartOfAccount:
         code=code,
         defaults={"name_ar": name_ar, "kind": kind},
     )
+    return account
+
+
+# أسماء الربطات المحاسبية كما تظهر في الرسائل والواجهة.
+ACCOUNT_SETTING_LABELS = {
+    "unbilled_revenue_account": "الإيراد غير المفوتر",
+    "unbilled_receivable_account": "الذمم غير المفوترة",
+    "transport_cost_account": "تكلفة النقل",
+    "owner_payable_account": "مستحق صاحب العربية",
+    "accrued_expense_account": "المصروفات المستحقة",
+}
+
+
+def accounting_settings(company: Company):
+    """إعدادات المحاسبة للشركة (تُنشأ فارغة عند أول طلب، بلا أي ربط)."""
+    from .models import AccountingSettings
+
+    settings_row, _ = AccountingSettings.objects.get_or_create(company=company)
+    return settings_row
+
+
+def linked_account(company: Company, field: str) -> ChartOfAccount:
+    """الحساب المربوط لهذه الشركة، أو خطأ يسمّي الربط الناقص وطريق إصلاحه.
+
+    لا إنشاء تلقائي ولا تعديل على شجرة الحسابات: الحساب يأتي من ربط
+    صريح في إعدادات المحاسبة، وغيابه يوقف العملية.
+    """
+    label = ACCOUNT_SETTING_LABELS.get(field, field)
+    account = getattr(accounting_settings(company), field, None)
+    if account is None:
+        raise ValueError(
+            f"حساب «{label}» غير مربوط لهذه الشركة — اربطه من دليل الحسابات ← ربط الحسابات المحاسبية "
+            "قبل ترحيل العملية."
+        )
+    if account.company_id != company.pk:
+        raise ValueError(f"الحساب المربوط لـ«{label}» يتبع شركة أخرى — صحّح الربط من إعدادات المحاسبة.")
+    if not account.is_active:
+        raise ValueError(f"الحساب المربوط لـ«{label}» ({account.code}) غير نشط — فعّله أو اربط حسابًا آخر.")
     return account
 
 

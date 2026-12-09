@@ -50,10 +50,10 @@ class TransportFullScenarioTests(LogisticsBase):
         self.assertEqual(delivered_a["profit_amount"], "400.00")
         self.assertEqual(delivered_b["owner_gross"], "1800.00")
         self.assertEqual(delivered_b["commission_amount"], "200.00")
-        # عند التسليم: تكلفة مؤجلة 1220 = 3500، مستحق أصحاب عربيات 2000 = 3500.
-        self.assertEqual(self.gl("1220"), Decimal("3500.00"))
+        # عند التسليم: التكلفة في 6100، مستحق أصحاب عربيات 2000 = 3500.
+        self.assertEqual(self.gl("1220"), Decimal("0.00"))
         self.assertEqual(self.gl("2000"), Decimal("-3500.00"))
-        self.assertEqual(self.gl("6100"), Decimal("0.00"))
+        self.assertEqual(self.gl("6100"), Decimal("3500.00"))
 
         # عهدة سائق 300 على بوليصة أ + دفعة مقدمة 200 لصاحب العربية 1.
         resp = self.client.post(

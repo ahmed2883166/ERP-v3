@@ -425,6 +425,22 @@ class Waybill(models.Model):
         verbose_name="قيد إثبات تكلفة النقل عند الفوترة",
         related_name="waybill_cost_recognitions",
     )
+    unbilled_revenue_journal = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد الإيراد غير المفوتر عند التسليم",
+        related_name="waybill_unbilled_revenues",
+    )
+    unbilled_revenue_reversal_journal = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد عكس الإيراد غير المفوتر عند الفوترة",
+        related_name="waybill_unbilled_revenue_reversals",
+    )
     delivered_at = models.DateTimeField(null=True, blank=True)
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(

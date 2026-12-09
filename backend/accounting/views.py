@@ -19,14 +19,21 @@ from core.permissions import (
     report_branch_from_request,
 )
 
-from .models import ChartOfAccount, JournalEntry
+from .models import AccountingSettings, ChartOfAccount, JournalEntry
 from .opening import opening_entry_status, post_opening_entry
 from .serializers import (
+    AccountingSettingsSerializer,
     ChartOfAccountSerializer,
     JournalCreateSerializer,
     JournalEntrySerializer,
 )
-from .services import journal_screen_reversal_allowed, post_journal, reverse_journal, trial_balance
+from .services import (
+    accounting_settings,
+    journal_screen_reversal_allowed,
+    post_journal,
+    reverse_journal,
+    trial_balance,
+)
 from cost_centers.models import CostCenter
 from django.utils import timezone
 
@@ -43,6 +50,35 @@ class ChartOfAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "partial_update": ("accounting", "edit"),
         "destroy": ("accounting", "delete"),
     }
+
+
+class AccountingSettingsView(APIView):
+    """ربط الحسابات المحاسبية للشركة — قراءة وتعديل جزئي."""
+
+    permission_map = {"get": ("accounting", "view"), "patch": ("accounting", "edit")}
+
+    def get(self, request):
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        serializer = AccountingSettingsSerializer(
+            accounting_settings(company), context={"request": request, "company": company}
+        )
+        return Response(serializer.data)
+
+    def patch(self, request):
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        serializer = AccountingSettingsSerializer(
+            accounting_settings(company),
+            data=request.data,
+            partial=True,
+            context={"request": request, "company": company},
+        )
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
 
 
 class JournalEntryViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):

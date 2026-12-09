@@ -19,6 +19,7 @@ from rest_framework.test import APIClient
 from accounting.closing import close_fiscal_year, pre_close_check, reopen_fiscal_year
 from accounting.models import JournalEntry
 from accounting.services import (
+    accounting_settings,
     effective_journal_lines,
     get_account,
     post_journal,
@@ -64,6 +65,15 @@ class ActivityScenarioBase(TestCase):
     def make_company(self, *, activities=(), opening="100000", name="شركة سيناريو"):
         company = create_company_with_setup(name=name)
         seed_default_chart(company)
+        # ربط حسابات استحقاق إيراد النقل والتكلفة (إعدادات المحاسبة) —
+        # سيناريو النقل يسلم بوالص، والتسليم يرفض بلا ربط. إعداد فقط.
+        settings_row = accounting_settings(company)
+        settings_row.unbilled_revenue_account = get_account(company, "4010")
+        settings_row.unbilled_receivable_account = get_account(company, "1230")
+        settings_row.transport_cost_account = get_account(company, "6100")
+        settings_row.owner_payable_account = get_account(company, "2000")
+        settings_row.accrued_expense_account = get_account(company, "2120")
+        settings_row.save()
         activate_core_modules(company)
         for activity in activities:
             activate_activity(company, activity)
@@ -917,9 +927,11 @@ class TransportScenarioTests(ActivityScenarioBase):
         self.assert_money(delivered["grand_total"], "10200")
         self.assert_money(delivered["owner_gross"], "9500")
         self.assert_money(delivered["profit_amount"], "700")
-        # قبل الفوترة التكلفة مؤجلة في 1220، لا خسارة وهمية في 6100.
-        self.assert_money(self.gl(ctx.company, "1220"), "9500")
-        self.assert_money(self.gl(ctx.company, "6100"), "0")
+        # قبل الفوترة: التكلفة والإيراد غير المفوتر مثبتان عند التسليم.
+        self.assert_money(self.gl(ctx.company, "1220"), "0")
+        self.assert_money(self.gl(ctx.company, "6100"), "9500")
+        self.assert_money(self.gl(ctx.company, "1230"), "10200")
+        self.assert_money(self.gl(ctx.company, "4010"), "-10200")
         self.assert_money(self.gl(ctx.company, "2000"), "-9500")
 
         invoice = self.post_ok(

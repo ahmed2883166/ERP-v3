@@ -452,6 +452,8 @@ export function VehiclesDriversPage() {
 
 export function LogisticsReportsPage() {
   const { user }=useAuth(); const companyId=companyIdOf(user); const [dateFrom,setDateFrom]=useState(""); const [dateTo,setDateTo]=useState("");
+  const [asOf,setAsOf]=useState(today());
+  const unbilled=useLoad<Row>(()=>apiGet(`/logistics/reports/unbilled/?company=${companyId ?? 0}&as_of=${asOf}`),[companyId,asOf]);
   const query=`company=${companyId ?? 0}${dateFrom?`&date_from=${dateFrom}`:""}${dateTo?`&date_to=${dateTo}`:""}`;
   const report=useLoad<Row>(()=>apiGet(`/logistics/reports/?${query}`),[query]);
   const table=(title:string,rows:Row[]|undefined,cols:[string,string][])=> <Card title={title}><div className="table-wrap"><table><thead><tr>{cols.map(([,label])=><th key={label}>{label}</th>)}</tr></thead><tbody>{(rows??[]).map((r,i)=><tr key={i}>{cols.map(([key])=><td key={key}>{typeof r[key]==="number"||String(r[key]??"").match(/^-?\d+\.\d+$/) ? money(r[key]) : String(r[key]??"—")}</td>)}</tr>)}</tbody></table></div></Card>;
@@ -465,6 +467,14 @@ export function LogisticsReportsPage() {
       {table("حسب الحالة",report.data?.by_status,[["status_display","الحالة"],["waybills","بوالص"],["client_total","صافي إيراد مفوتر"],["in_transit_client_total","في الطريق"],["uninvoiced_client_total","مسلم غير مفوتر"],["deferred_cost","تكلفة مؤجلة"],["profit","الربح"]])}
       {table("ربح الفترة",report.data?.profit_by_period,[["period","الشهر"],["waybills","بوالص"],["client_total","صافي إيراد مفوتر"],["returns_total","مرتجعات"],["profit","الربح"]])}
       {table("بوالص مسلمة غير مفوترة",report.data?.uninvoiced_delivered,[["number","البوليصة"],["shipper_name","الشركة"],["owner_name","صاحب العربية"],["route","الخط"],["additions_subtotal","مجموع الإضافات"],["grand_total","الإجمالي"],["deferred_cost","تكلفة مؤجلة"]])}
+      <Card title="الإيراد غير المفوتر والتكلفة المستحقة كما في تاريخ">
+        <div className="form-grid"><Field label="كما في" type="date" value={asOf} onChange={setAsOf}/></div>
+        {unbilled.loading?<Loading/>:unbilled.error?<ErrorBox message={unbilled.error}/>:<>
+          {table("البوالص المسلمة غير المفوترة",unbilled.data?.rows,[["number","البوليصة"],["shipper_name","الشركة"],["owner_name","صاحب العربية"],["route","الخط"],["delivery_date","تاريخ التسليم"],["unbilled_revenue","إيراد غير مفوتر"],["accrued_cost","تكلفة مستحقة"],["profit","الربح"],["invoice_status","حالة الفاتورة"]])}
+          <p className="muted">الإجمالي كما في {asOf}: إيراد غير مفوتر {money(unbilled.data?.totals?.unbilled_revenue)} — تكلفة مستحقة {money(unbilled.data?.totals?.accrued_cost)} — ربح {money(unbilled.data?.totals?.profit)}.</p>
+          {unbilled.data?.gl?.available?<p className="muted">مطابقة الدفاتر: حساب {unbilled.data.gl.revenue_account.code} رصيده {money(unbilled.data.gl.revenue_account.balance)} وفرق المستندات {money(unbilled.data.gl.revenue_difference)}؛ حساب {unbilled.data.gl.receivable_account.code} رصيده {money(unbilled.data.gl.receivable_account.balance)} وفرق المستندات {money(unbilled.data.gl.receivable_difference)}.</p>:<p className="muted">{unbilled.data?.gl?.detail ?? "حسابا الاستحقاق غير مربوطين — اربطهما من دليل الحسابات."}</p>}
+        </>}
+      </Card>
       {table("تحصيل الشركات",report.data?.shipper_receivables,[["name","الشركة"],["invoiced","مفوتر"],["collected","محصّل"],["outstanding","متبقٍ"]])}
       <p className="muted">الأرصدة التالية على مستوى الشركة كلها، غير مقصورة على الفرع المختار.</p>
       {table("أرصدة أصحاب العربيات",report.data?.owner_balances,[["name","صاحب العربية"],["insurance_balance","تأمين/ادخار"],["claims_remaining","مطالبات"],["custody_remaining","عهد"],["advances_remaining","دفعات مقدمة"]])}

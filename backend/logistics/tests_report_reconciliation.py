@@ -85,10 +85,13 @@ class LogisticsReportReconciliationTests(LogisticsBase):
         self.assertEqual(Waybill.objects.get(pk=waybills[4]["id"]).status, Waybill.Status.SETTLED)
 
         # الدفاتر: إيراد 40,000 − مرتجعات 20,600 + إضافة 500 = 19,900،
-        # وتكلفة مثبتة 36,000، ومؤجلة 9,000 للبوليصة المعكوسة.
+        # والتكلفة كلها 45,000 مثبتة عند التسليم (لا تأجيل في 1220)،
+        # والفاتورة المعكوسة ترجع إيرادها مستحقًا غير مفوتر في 4010/1230.
         self.assertEqual(-self.gl("4000") - self.gl("4200"), Decimal("19900.00"))
-        self.assertEqual(self.gl("6100"), Decimal("36000.00"))
-        self.assertEqual(self.gl("1220"), Decimal("9000.00"))
+        self.assertEqual(self.gl("6100"), Decimal("45000.00"))
+        self.assertEqual(self.gl("1220"), Decimal("0.00"))
+        self.assertEqual(self.gl("4010"), Decimal("-10000.00"))
+        self.assertEqual(self.gl("1230"), Decimal("10000.00"))
 
         resp = self.client.get("/api/logistics/reports/")
         self.assertEqual(resp.status_code, 200, resp.content)
@@ -101,7 +104,7 @@ class LogisticsReportReconciliationTests(LogisticsBase):
         self.assertEqual(summary["in_transit_client_total"], "10000.00")
         self.assertEqual(summary["in_transit_profit"], "1000.00")
         self.assertEqual(summary["uninvoiced_client_total"], "10000.00")
-        self.assertEqual(summary["deferred_cost"], "9000.00")
+        self.assertEqual(summary["deferred_cost"], "9000.00")  # نفس رقم ما قبل التغيير: تكلفة غير مفوترة
 
         by_shipper = resp.data["by_shipper"][0]
         self.assertEqual(by_shipper["waybills"], 6)

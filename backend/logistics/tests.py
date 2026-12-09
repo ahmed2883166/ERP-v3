@@ -16,13 +16,22 @@ from partners.models import Customer, Supplier
 from permissions.services import assign_role, seed_default_roles
 from retail.models import SalesInvoice
 from treasury.models import TreasuryAccount
-from accounting.services import get_account
+from accounting.services import accounting_settings, get_account
 
 
 class LogisticsBase(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name="شركة وساطة نقل")
         seed_default_chart(self.company)
+        # ربط حسابات استحقاق الإيراد والتكلفة (إعدادات المحاسبة) — التسليم
+        # يرفض العملية بلا ربط. إعداد فقط، ولا تغيير في أي تأكيد.
+        settings_row = accounting_settings(self.company)
+        settings_row.unbilled_revenue_account = get_account(self.company, "4010")
+        settings_row.unbilled_receivable_account = get_account(self.company, "1230")
+        settings_row.transport_cost_account = get_account(self.company, "6100")
+        settings_row.owner_payable_account = get_account(self.company, "2000")
+        settings_row.accrued_expense_account = get_account(self.company, "2120")
+        settings_row.save()
         activate_core_modules(self.company)
         activate_activity(self.company, "logistics")
         self.roles = seed_default_roles(self.company)
@@ -286,8 +295,9 @@ class InvoiceAndSettlementTests(LogisticsBase):
         delivered = self.deliver(wb["id"])
         self.assertEqual(delivered["owner_gross"], "9500.00")
         self.assertEqual(delivered["withholding_amount"], "475.00")
-        self.assertEqual(self.gl("6100"), Decimal("0.00"))
-        self.assertEqual(self.gl("1220"), Decimal("9500.00"))
+        # التكلفة تُثبت عند التسليم (لا تأجيل في 1220)، والمستحق لصاحب العربية قائم.
+        self.assertEqual(self.gl("6100"), Decimal("9500.00"))
+        self.assertEqual(self.gl("1220"), Decimal("0.00"))
         self.assertEqual(self.gl("2000"), Decimal("-9500.00"))
 
         resp = self.client.post(
@@ -469,7 +479,7 @@ class InvoiceAndSettlementTests(LogisticsBase):
 
 
 class DeferredCostAndSettlementGuardTests(LogisticsBase):
-    def test_delivered_uninvoiced_defers_cost_and_owner_extra_recovers_expense(self):
+    def test_delivery_recognizes_cost_and_owner_extra_recovers_expense(self):
         from reports.services import income_statement
         from retail.services import reverse_sales_invoice
 
@@ -485,12 +495,16 @@ class DeferredCostAndSettlementGuardTests(LogisticsBase):
             f"/api/logistics/waybills/{wb['id']}/deliver/", {"delivery_date": "2026-05-31"}, format="json"
         )
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(self.gl("1220"), Decimal("9000.00"))
-        self.assertEqual(self.gl("6100"), Decimal("80.00"))
+        # التسليم يثبت التكلفة والإيراد غير المفوتر في شهر التسليم نفسه.
+        self.assertEqual(self.gl("1220"), Decimal("0.00"))
+        self.assertEqual(self.gl("6100"), Decimal("9080.00"))
         self.assertEqual(self.gl("2120"), Decimal("-80.00"))
+        self.assertEqual(self.gl("1230"), Decimal("10000.00"))
+        self.assertEqual(self.gl("4010"), Decimal("-10000.00"))
         may = income_statement(self.company, datetime.date(2026, 5, 1), datetime.date(2026, 5, 31))
-        self.assertEqual(Decimal(may["revenue"]), Decimal("0.00"))
-        self.assertEqual(Decimal(may["other_expenses"]), Decimal("80.00"))
+        self.assertEqual(Decimal(may["revenue"]), Decimal("10000.00"))
+        self.assertEqual(Decimal(may["other_expenses"]), Decimal("9080.00"))
+        self.assertEqual(Decimal(may["net_income"]), Decimal("920.00"))
 
         resp = self.client.post(
             "/api/logistics/waybills/create-invoice/",
@@ -499,18 +513,22 @@ class DeferredCostAndSettlementGuardTests(LogisticsBase):
         )
         self.assertEqual(resp.status_code, 201, resp.content)
         invoice_id = resp.data["id"]
-        self.assertEqual(self.gl("6100"), Decimal("80.00"))  # المسودة لا تثبت تكلفة
+        self.assertEqual(self.gl("6100"), Decimal("9080.00"))  # المسودة لا تغيّر التكلفة المثبتة
         self.post_invoice(invoice_id)
         self.assertEqual(self.gl("1220"), Decimal("0.00"))
-        self.assertEqual(self.gl("6100"), Decimal("9080.00"))
+        self.assertEqual(self.gl("6100"), Decimal("9080.00"))  # لا ازدواج للتكلفة عند الفوترة
+        self.assertEqual(self.gl("1230"), Decimal("0.00"))
+        self.assertEqual(self.gl("4010"), Decimal("0.00"))
         june = income_statement(self.company, datetime.date(2026, 6, 1), datetime.date(2026, 6, 30))
-        self.assertEqual(Decimal(june["revenue"]), Decimal("10000.00"))
-        self.assertEqual(Decimal(june["other_expenses"]), Decimal("9000.00"))
-        self.assertEqual(Decimal(june["net_income"]), Decimal("1000.00"))
+        # شهر الفاتورة يعكس الاستحقاق ويثبت الفاتورة، فيصفّر الإيراد والتكلفة.
+        self.assertEqual(Decimal(june["revenue"]), Decimal("0.00"))
+        self.assertEqual(Decimal(june["other_expenses"]), Decimal("0.00"))
+        self.assertEqual(Decimal(june["net_income"]), Decimal("0.00"))
 
         reverse_sales_invoice(SalesInvoice.objects.get(pk=invoice_id), created_by=self.admin)
-        self.assertEqual(self.gl("1220"), Decimal("9000.00"))
-        self.assertEqual(self.gl("6100"), Decimal("80.00"))
+        self.assertEqual(self.gl("1220"), Decimal("0.00"))
+        self.assertEqual(self.gl("6100"), Decimal("9080.00"))
+        self.assertEqual(self.gl("1230"), Decimal("10000.00"))
         resp = self.client.post(f"/api/logistics/waybills/{wb['id']}/release-invoice/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         resp = self.client.post(

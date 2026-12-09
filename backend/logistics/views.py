@@ -66,6 +66,7 @@ from .services import (
     reverse_insurance_release,
     reverse_owner_settlement,
     transition_waybill,
+    unbilled_revenue_report,
 )
 
 READ = ("logistics", "view")
@@ -594,6 +595,24 @@ class LogisticsReportsView(CompanyScopedMixin, APIView):
                 branch=branch_from_request(request),
                 date_from=_date(request.query_params.get("date_from"), "date_from"),
                 date_to=_date(request.query_params.get("date_to"), "date_to"),
+            )
+        )
+
+
+class LogisticsUnbilledRevenueView(CompanyScopedMixin, APIView):
+    """الإيراد غير المفوتر والتكلفة المستحقة كما في تاريخ."""
+
+    permission_map = {"get": READ}
+
+    def get(self, request):
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            unbilled_revenue_report(
+                company,
+                as_of_date=_date(request.query_params.get("as_of"), "as_of"),
+                branch=branch_from_request(request),
             )
         )
 

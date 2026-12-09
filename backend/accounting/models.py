@@ -283,3 +283,89 @@ class AccountPeriodBalance(models.Model):
 
     def __str__(self):
         return f"{self.account.code} {self.year}-{self.month:02d} — {self.closing}"
+
+
+class AccountingSettings(models.Model):
+    """إعدادات محاسبية لكل شركة: ربط الحسابات التي تحتاجها الوحدات.
+
+    لا كود حساب محفور في الخدمات: كل حساب يُربط هنا لشركة بعينها،
+    وغياب الربط يوقف الترحيل برسالة واضحة تسمّي الحساب الناقص، بدل
+    إنشاء حساب تلقائيًا أو تعديل شجرة الحسابات من داخل خدمة.
+    """
+
+    company = models.OneToOneField(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="accounting_settings",
+    )
+    unbilled_revenue_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الإيراد غير المفوتر",
+        related_name="settings_unbilled_revenue",
+    )
+    unbilled_receivable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الذمم غير المفوترة",
+        related_name="settings_unbilled_receivable",
+    )
+    transport_cost_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب تكلفة النقل",
+        related_name="settings_transport_cost",
+    )
+    owner_payable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مستحق صاحب العربية",
+        related_name="settings_owner_payable",
+    )
+    accrued_expense_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب المصروفات المستحقة",
+        related_name="settings_accrued_expense",
+    )
+    updated_at = models.DateTimeField("آخر تحديث", auto_now=True)
+
+    # نوع الحساب المتوقع لكل ربط — يُفحص عند الحفظ وعند الربط من الواجهة.
+    EXPECTED_KINDS = {
+        "unbilled_revenue_account": ChartOfAccount.Kind.REVENUE,
+        "unbilled_receivable_account": ChartOfAccount.Kind.ASSET,
+        "transport_cost_account": ChartOfAccount.Kind.EXPENSE,
+        "owner_payable_account": ChartOfAccount.Kind.LIABILITY,
+        "accrued_expense_account": ChartOfAccount.Kind.LIABILITY,
+    }
+
+    class Meta:
+        verbose_name = "إعدادات محاسبية"
+        verbose_name_plural = "إعدادات محاسبية"
+
+    def clean(self):
+        super().clean()
+        for field, kind in self.EXPECTED_KINDS.items():
+            account = getattr(self, field, None)
+            if account is None:
+                continue
+            if account.company_id != self.company_id:
+                raise ValidationError({field: "الحساب المحاسبي يجب أن يتبع نفس الشركة."})
+            if account.kind != kind:
+                raise ValidationError(
+                    {field: f"الحساب {account.code} نوعه {account.get_kind_display()} ولا يصلح لهذا الربط."}
+                )
+
+    def __str__(self):
+        return f"إعدادات محاسبية — {self.company}"

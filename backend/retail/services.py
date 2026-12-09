@@ -1252,10 +1252,15 @@ def post_sales_invoice(
         label=invoice.number,
         details={"total": str(invoice.total)},
     )
-    # بوالص النقل: إثبات التكلفة المؤجلة في شهر الفوترة نفسه.
-    from logistics.services import recognize_waybill_costs_for_invoice
+    # بوالص النقل: الإيراد غير المفوتر يُعكس هنا (أُثبت عند التسليم)،
+    # والتكلفة المؤجلة للبوالص القديمة تُثبت في شهر الفوترة نفسه.
+    from logistics.services import (
+        recognize_waybill_costs_for_invoice,
+        reverse_waybill_unbilled_revenue_for_invoice,
+    )
 
     recognize_waybill_costs_for_invoice(invoice, actor=created_by)
+    reverse_waybill_unbilled_revenue_for_invoice(invoice, actor=created_by)
     if invoice.sales_order_id:
         _refresh_order_status(invoice.sales_order)
     return invoice
@@ -1301,9 +1306,17 @@ def _release_order_invoiced(invoice):
 
 @transaction.atomic
 def delete_sales_invoice_draft(invoice, *, created_by=None):
-    """حذف مسودة فاتورة بيع وتحرير حجز كميات أمر البيع."""
+    """حذف مسودة فاتورة بيع وتحرير حجز كميات أمر البيع.
+
+    بوالص النقل المرتبطة بالمسودة ترجع «مسلمة غير مفوترة» قبل الحذف،
+    وإلا بقيت معلّقة بلا فاتورة بعد أن يفرغ الربط بالحذف.
+    """
     if invoice.status != SalesInvoice.Status.DRAFT:
         raise ValueError("لا يمكن حذف فاتورة غير مسودة — اعكس المرحّلة بدلًا من حذفها.")
+    if invoice.waybills.exists():
+        from logistics.services import release_waybills_of_deleted_invoice
+
+        release_waybills_of_deleted_invoice(invoice)
     _release_order_invoiced(invoice)
     log_action(
         user=created_by,
@@ -1432,9 +1445,13 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInv
                     company=invoice.company, branch=invoice.branch, product=line.product, serial_numbers=numbers
                 )
     reverse_journal(invoice.journal_entry, created_by=created_by)
-    from logistics.services import reverse_waybill_costs_for_invoice
+    from logistics.services import (
+        restore_waybill_unbilled_revenue_for_invoice,
+        reverse_waybill_costs_for_invoice,
+    )
 
     reverse_waybill_costs_for_invoice(invoice, actor=created_by)
+    restore_waybill_unbilled_revenue_for_invoice(invoice, actor=created_by)
     # إعادة أرصدة الخزينة كما كانت قبل الترحيل.
     if invoice.payment_method != SalesInvoice.PaymentMethod.CREDIT:
         from treasury.models import TreasuryAccount

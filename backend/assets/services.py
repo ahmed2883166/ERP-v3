@@ -37,6 +37,7 @@ from accounting.services import (
 from audit.services import log_action
 from core.services import assert_not_self_approval, next_number
 from treasury.models import TreasuryAccount, TreasuryTransaction
+from treasury.services import post_treasury_transaction
 
 from .models import (
     Asset,
@@ -225,35 +226,24 @@ def acquire_asset_cash(asset: Asset, treasury_account_id, user=None) -> Asset:
     if asset.status != Asset.Status.ACTIVE:
         raise ValueError("الأصل مستبعد — لا يمكن تسجيل اقتنائه.")
     treasury_account = _treasury_account_or_raise(asset.company, treasury_account_id)
-    locked = TreasuryAccount.objects.select_for_update().get(pk=treasury_account.pk)
-    if locked.current_balance < asset.original_cost:
-        raise ValueError("الرصيد الحالي لحساب الخزينة لا يكفي لسداد تكلفة الأصل.")
-    entry = post_journal(
+    # الحركة تُرحَّل عبر post_treasury_transaction لا بإنشاء يدوي:
+    # فحص الحساب النشط تحت القفل، وتأكيد الرصيد السالب
+    # (negative_treasury_confirmation_required)، وبوابة الاعتماد
+    # المالي، وتحديث الرصيد تحت قفل الحساب — كلها هناك.
+    txn = post_treasury_transaction(
         company=asset.company,
-        entry_date=asset.acquisition_date,
-        description=f"اقتناء الأصل {asset.code} — {asset.name_ar}",
-        lines=[
-            {"account": asset.asset_account, "debit": asset.original_cost, "credit": ZERO},
-            {"account": locked.account, "debit": ZERO, "credit": asset.original_cost},
-        ],
-        source_type="asset_acquisition",
-        source_id=str(asset.pk),
-        created_by=user,
-        branch=asset.branch,
-    )
-    txn = TreasuryTransaction.objects.create(
-        company=asset.company,
-        treasury_account=locked,
+        treasury_account=treasury_account,
         kind=TreasuryTransaction.Kind.PAYMENT,
         amount=asset.original_cost,
         transaction_date=asset.acquisition_date,
         description=f"سداد تكلفة اقتناء الأصل: {asset.name_ar}",
         counterpart_account=asset.asset_account,
-        journal_entry=entry,
         created_by=user,
+        branch=asset.branch,
+        journal_source_type="asset_acquisition",
+        journal_source_id=str(asset.pk),
     )
-    locked.current_balance -= asset.original_cost
-    locked.save(update_fields=["current_balance"])
+    entry = txn.journal_entry
     asset.acquisition_source = Asset.AcquisitionSource.CASH
     asset.acquisition_journal = entry
     asset.acquisition_treasury_transaction = txn
@@ -1363,19 +1353,16 @@ def change_asset_estimate(
 
 
 # ---------------------------------------------------------------- استبعاد
-def _disposal_journal(
-    asset: Asset, *, event_date, proceeds, treasury_account, accumulated, cost, gain, loss, user, label, surplus=ZERO
-):
-    """قيد الاستبعاد: مدين النقدية (إن وُجدت) + مدين مجمع الإهلاك +
+def _disposal_lines(asset: Asset, *, accumulated, cost, gain, loss, label, surplus=ZERO):
+    """أسطر قيد الاستبعاد بلا سطر النقدية: مدين مجمع الإهلاك +
     مدين خسارة الاستبعاد (أو دائن ربحها) / دائن تكلفة الأصل.
+    سطر النقدية (مدين حساب الخزينة) يضيفه post_treasury_transaction
+    عند التحصيل، فيبقى القيد قيدًا واحدًا كما كان وتُطبَّق ضوابط
+    الخزينة كلها.
     احتياطي إعادة تقييم الوحدة المستبعدة يُحوَّل داخل القيد نفسه
     من 3210 إلى الأرباح المرحلة 3200 (لا يمر بقائمة الدخل)،
     فيعود تلقائيًا عند عكس الاستبعاد ولا يبقى معلقًا بعد زوال الأصل."""
     lines = []
-    if proceeds > 0:
-        lines.append(
-            {"account": treasury_account.account, "debit": proceeds, "credit": ZERO, "description": f"متحصلات {label}"}
-        )
     if accumulated > 0:
         lines.append(
             {
@@ -1423,36 +1410,40 @@ def _disposal_journal(
                 "description": f"احتياطي إعادة تقييم محوّل {label}",
             }
         )
-    return post_journal(
-        company=asset.company,
-        entry_date=event_date,
-        description=f"استبعاد {label}",
-        lines=lines,
-        source_type="asset_disposal",
-        source_id=str(asset.pk),
-        created_by=user,
-        branch=asset.branch,
-    )
+    return lines
 
 
 def _record_treasury_receipt(
-    asset: Asset, treasury_account, amount, event_date, description, entry, user, counterpart_account=None
+    asset: Asset,
+    treasury_account,
+    amount,
+    event_date,
+    description,
+    user,
+    *,
+    counterpart_lines,
+    journal_source_type,
+    journal_source_id,
 ):
-    locked = TreasuryAccount.objects.select_for_update().get(pk=treasury_account.pk)
-    txn = TreasuryTransaction.objects.create(
+    """قبض خزينة عبر post_treasury_transaction بأسطر مقابلة جاهزة.
+
+    الأسطر المقابلة من قيد المستند نفسه (استبعاد/تحصيل تعويض)،
+    فيبقى القيد واحدًا ويتولى post_treasury_transaction سطر النقدية
+    وفحص الحساب النشط وبوابة الاعتماد وتحديث الرصيد تحت قفل الحساب.
+    """
+    return post_treasury_transaction(
         company=asset.company,
-        treasury_account=locked,
+        treasury_account=treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=amount,
         transaction_date=event_date,
         description=description,
-        counterpart_account=counterpart_account or asset.asset_account,
-        journal_entry=entry,
+        counterpart_lines=counterpart_lines,
         created_by=user,
+        branch=asset.branch,
+        journal_source_type=journal_source_type,
+        journal_source_id=journal_source_id,
     )
-    locked.current_balance += amount
-    locked.save(update_fields=["current_balance"])
-    return txn
 
 
 @transaction.atomic
@@ -1483,16 +1474,12 @@ def dispose_asset(asset: Asset, disposal_date, proceeds, treasury_account_id=Non
     nbv = asset.original_cost - accumulated
     gain = max(ZERO, proceeds - nbv)
     loss = max(ZERO, nbv - proceeds)
-    entry = _disposal_journal(
+    lines = _disposal_lines(
         asset,
-        event_date=disposal_date,
-        proceeds=proceeds,
-        treasury_account=treasury_account,
         accumulated=accumulated,
         cost=asset.original_cost,
         gain=gain,
         loss=loss,
-        user=user,
         label=f"الأصل {asset.name_ar}",
         surplus=sum(
             (
@@ -1503,8 +1490,27 @@ def dispose_asset(asset: Asset, disposal_date, proceeds, treasury_account_id=Non
         ),
     )
     if proceeds > 0:
-        _record_treasury_receipt(
-            asset, treasury_account, proceeds, disposal_date, f"متحصلات استبعاد الأصل: {asset.name_ar}", entry, user
+        entry = _record_treasury_receipt(
+            asset,
+            treasury_account,
+            proceeds,
+            disposal_date,
+            f"استبعاد الأصل {asset.name_ar}",
+            user,
+            counterpart_lines=lines,
+            journal_source_type="asset_disposal",
+            journal_source_id=str(asset.pk),
+        ).journal_entry
+    else:
+        entry = post_journal(
+            company=asset.company,
+            entry_date=disposal_date,
+            description=f"استبعاد الأصل {asset.name_ar}",
+            lines=lines,
+            source_type="asset_disposal",
+            source_id=str(asset.pk),
+            created_by=user,
+            branch=asset.branch,
         )
     disposal = AssetDisposal.objects.create(
         asset=asset,
@@ -1570,28 +1576,38 @@ def dispose_component(
     nbv = component.original_cost - accumulated
     gain = max(ZERO, proceeds - nbv)
     loss = max(ZERO, nbv - proceeds)
-    entry = _disposal_journal(
+    label = f"المكوّن {component.name_ar} من الأصل {asset.name_ar}"
+    lines = _disposal_lines(
         asset,
-        event_date=disposal_date,
-        proceeds=proceeds,
-        treasury_account=treasury_account,
         accumulated=accumulated,
         cost=component.original_cost,
         gain=gain,
         loss=loss,
-        user=user,
-        label=f"المكوّن {component.name_ar} من الأصل {asset.name_ar}",
+        label=label,
         surplus=_revaluation_surplus(asset, component),
     )
     if proceeds > 0:
-        _record_treasury_receipt(
+        entry = _record_treasury_receipt(
             asset,
             treasury_account,
             proceeds,
             disposal_date,
-            f"متحصلات استبعاد المكوّن: {component.name_ar}",
-            entry,
+            f"استبعاد {label}",
             user,
+            counterpart_lines=lines,
+            journal_source_type="asset_disposal",
+            journal_source_id=str(asset.pk),
+        ).journal_entry
+    else:
+        entry = post_journal(
+            company=asset.company,
+            entry_date=disposal_date,
+            description=f"استبعاد {label}",
+            lines=lines,
+            source_type="asset_disposal",
+            source_id=str(asset.pk),
+            created_by=user,
+            branch=asset.branch,
         )
     disposal = AssetDisposal.objects.create(
         asset=asset,
@@ -1689,35 +1705,21 @@ def replace_component(
     treasury_account = None
     if purchase_source == AssetReplacement.PurchaseSource.CASH:
         treasury_account = _treasury_account_or_raise(asset.company, treasury_account_id)
-        locked = TreasuryAccount.objects.select_for_update().get(pk=treasury_account.pk)
-        if locked.current_balance < new_cost:
-            raise ValueError("رصيد الخزينة لا يكفي لشراء المكوّن الجديد.")
-        purchase_journal = post_journal(
+        # عبر post_treasury_transaction: رفض الحساب الموقوف، وتأكيد
+        # الرصيد السالب، وبوابة الاعتماد، والرصيد تحت قفل الحساب.
+        purchase_journal = post_treasury_transaction(
             company=asset.company,
-            entry_date=replacement_date,
-            description=f"شراء مكوّن بديل {new_name} للأصل {asset.name_ar}",
-            lines=[
-                {"account": asset.asset_account, "debit": new_cost, "credit": ZERO},
-                {"account": locked.account, "debit": ZERO, "credit": new_cost},
-            ],
-            source_type="asset_replacement_purchase",
-            source_id=str(asset.pk),
-            created_by=user,
-            branch=asset.branch,
-        )
-        TreasuryTransaction.objects.create(
-            company=asset.company,
-            treasury_account=locked,
+            treasury_account=treasury_account,
             kind=TreasuryTransaction.Kind.PAYMENT,
             amount=new_cost,
             transaction_date=replacement_date,
             description=f"شراء مكوّن بديل: {new_name}",
             counterpart_account=asset.asset_account,
-            journal_entry=purchase_journal,
             created_by=user,
-        )
-        locked.current_balance -= new_cost
-        locked.save(update_fields=["current_balance"])
+            branch=asset.branch,
+            journal_source_type="asset_replacement_purchase",
+            journal_source_id=str(asset.pk),
+        ).journal_entry
     elif purchase_source == AssetReplacement.PurchaseSource.SUPPLIER_INVOICE:
         from purchasing.models import PurchaseInvoice
         from purchasing.services import post_purchase_invoice
@@ -3655,29 +3657,20 @@ def collect_insurance_claim(
     if treasury_account.branch_id and treasury_account.branch_id != asset.branch_id:
         raise ValueError("حساب الخزينة تابع لفرع آخر غير فرع الأصل — حصّل من خزينة فرع الأصل.")
     receivable = get_or_create_account(asset.company, ACCT_INSURANCE_RECEIVABLE)
-    entry = post_journal(
+    txn = post_treasury_transaction(
         company=asset.company,
-        entry_date=collection_date,
+        treasury_account=treasury_account,
+        kind=TreasuryTransaction.Kind.RECEIPT,
+        amount=amount,
+        transaction_date=collection_date,
         description=f"تحصيل تعويض تأمين الأصل {asset.name_ar}",
-        lines=[
-            {"account": treasury_account.account, "debit": amount, "credit": ZERO},
-            {"account": receivable, "debit": ZERO, "credit": amount},
-        ],
-        source_type="asset_insurance_collection",
-        source_id=str(claim.pk),
+        counterpart_account=receivable,
         created_by=user,
         branch=asset.branch,
+        journal_source_type="asset_insurance_collection",
+        journal_source_id=str(claim.pk),
     )
-    txn = _record_treasury_receipt(
-        asset,
-        treasury_account,
-        amount,
-        collection_date,
-        f"تحصيل تعويض تأمين الأصل: {asset.name_ar}",
-        entry,
-        user,
-        counterpart_account=receivable,
-    )
+    entry = txn.journal_entry
     collection = AssetInsuranceCollection.objects.create(
         claim=claim,
         collection_date=collection_date,

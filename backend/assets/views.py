@@ -11,7 +11,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.permissions import BranchScopedMixin, CompanyScopedMixin
+from core.permissions import BranchScopedMixin, CompanyScopedMixin, assert_treasury_in_branch, branch_from_request
 from permissions.permissions import ModulePermission
 
 from .models import (
@@ -87,6 +87,27 @@ from .services import (
 )
 
 READ = ("assets", "view")
+
+
+def _assert_treasury_branch(view, treasury_id):
+    """حساب الخزينة المرسل يجب أن يكون داخل الفرع النشط للطلب.
+
+    الـViewSet مصفّى بالفرع، لكن رقم حساب الخزينة يأتي من جسم الطلب:
+    مستخدم فرع يرسل حساب خزينة فرع آخر كان يحرّك رصيده بينما يُنسب
+    القيد لفرع المستند. الحساب بلا فرع (قديم) يبقى متاحًا كما في
+    مسار حركات الخزينة نفسه.
+    """
+    if not treasury_id:
+        return
+    from treasury.models import TreasuryAccount as TreasuryAccountModel
+
+    try:
+        account = TreasuryAccountModel.objects.filter(pk=treasury_id, company=view.get_company()).first()
+    except (TypeError, ValueError):
+        account = None
+    if account is None:
+        raise DRFValidationError({"detail": "حساب الخزينة غير موجود."})
+    assert_treasury_in_branch(account, branch_from_request(view.request))
 
 
 def _service_error(func):
@@ -175,6 +196,7 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
     def acquire_cash(self, request, pk=None):
         """اقتناء نقدي من أي حساب خزينة/بنك نشط."""
         asset = self.get_object()
+        _assert_treasury_branch(self, request.data.get("treasury_account"))
         asset = acquire_asset_cash(asset, request.data.get("treasury_account"), user=request.user)
         return Response(self.get_serializer(asset).data)
 
@@ -207,6 +229,7 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
     def dispose(self, request, pk=None):
         """استبعاد الأصل كله (قسط جزئي حتى التاريخ + قيد بربح/خسارة)."""
         asset = self.get_object()
+        _assert_treasury_branch(self, request.data.get("treasury_account"))
         disposal = dispose_asset(
             asset,
             disposal_date=request.data.get("disposal_date"),
@@ -225,6 +248,7 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
             component = AssetComponent.objects.get(pk=request.data.get("component"), asset=asset)
         except (AssetComponent.DoesNotExist, TypeError, ValueError):
             return Response({"detail": "المكوّن غير موجود لهذا الأصل."}, status=status.HTTP_400_BAD_REQUEST)
+        _assert_treasury_branch(self, request.data.get("treasury_account"))
         disposal = dispose_component(
             asset,
             component,
@@ -246,6 +270,7 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
             old_component = AssetComponent.objects.get(pk=request.data.get("old_component"), asset=asset)
         except (AssetComponent.DoesNotExist, TypeError, ValueError):
             return Response({"detail": "المكوّن القديم غير موجود لهذا الأصل."}, status=status.HTTP_400_BAD_REQUEST)
+        _assert_treasury_branch(self, request.data.get("treasury_account"))
         supplier = None
         supplier_id = request.data.get("supplier")
         if supplier_id:
@@ -872,6 +897,7 @@ class AssetInsuranceClaimViewSet(
     @_service_error
     @action(detail=True, methods=["post"])
     def collect(self, request, pk=None):
+        _assert_treasury_branch(self, request.data.get("treasury_account"))
         collect_insurance_claim(
             self.get_object(),
             amount=request.data.get("amount"),

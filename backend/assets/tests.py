@@ -215,7 +215,9 @@ class AcquisitionTests(AssetsTestBase):
         self.assertEqual(gl_balance(self.company, "1010"), Decimal("80000"))
         self.assertEqual(gl_balance(self.company, "1400"), Decimal("120000"))
 
-    def test_acquire_cash_insufficient_balance_rejected(self):
+    def test_acquire_cash_insufficient_balance_requires_confirmation(self):
+        # نقص الرصيد صار تحذير رصيد سالب بكود منظّم (409) لا رفضًا صامتًا:
+        # الاقتناء يمر على post_treasury_transaction، وبلا تأكيد صريح لا يُرحَّل شيء.
         self._fund(self.cash, "1000")
         data = self._create_asset()
         resp = self.client.post(
@@ -223,7 +225,8 @@ class AcquisitionTests(AssetsTestBase):
             {"treasury_account": self.cash.id},
             format="json",
         )
-        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.status_code, 409)
+        self.assertEqual(resp.data["code"], "negative_treasury_confirmation_required")
         self.assertFalse(self._asset(data["id"]).is_acquired)
         self.assertEqual(gl_balance(self.company, "1400"), Decimal("0"))
 
@@ -652,7 +655,7 @@ class ReplacementTests(AssetsTestBase):
         self.assertEqual(credit_4200.credit, Decimal("30000"))
         self.assertEqual(self._asset(asset_id).original_cost, Decimal("70000"))
 
-    def test_replacement_cash_insufficient_balance_rejected(self):
+    def test_replacement_cash_insufficient_balance_requires_confirmation(self):
         asset_id = self._acquired_with_engine()
         old = AssetComponent.objects.get(asset_id=asset_id, code="ENG")
         # الرصيد بعد الاقتناء 400000 — اطلب تكلفة تفوقه.
@@ -667,7 +670,10 @@ class ReplacementTests(AssetsTestBase):
             purchase_source="CASH",
             treasury_account=self.cash.id,
         )
-        self.assertEqual(resp.status_code, 400)
+        # شراء المكوّن البديل نقدًا صار يمر على post_treasury_transaction:
+        # نقص الرصيد تحذير بكود التأكيد (409) بدل رفض 400.
+        self.assertEqual(resp.status_code, 409)
+        self.assertEqual(resp.data["code"], "negative_treasury_confirmation_required")
         old.refresh_from_db()
         self.assertEqual(old.status, "ACTIVE")
         self.assertEqual(self._asset(asset_id).original_cost, Decimal("100000"))

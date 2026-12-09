@@ -11,6 +11,8 @@ MODULE_META = {
     "activity": "restaurant",
     "version": "1.0.0",
     "is_core": False,
+    # موديول مثال: بيانات أساسية فقط، بلا قيود محاسبية (انظر models.py).
+    "is_demo": True,
     "dependencies": ["accounting", "partners"],
     "description_ar": "قائمة طعام وطلبات طاولات — موديول مثال يوضح إضافة نشاط جديد في خطوتين.",
     "menus": [

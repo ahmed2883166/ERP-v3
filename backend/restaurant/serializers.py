@@ -13,6 +13,11 @@ class MenuItemSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
 
 
 class RestaurantOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # علامة صريحة في كل استجابة: هذا موديول مثال، وطلب الطاولة لا يُنشئ
+    # قيدًا محاسبيًا (الحالة PAID حالة طلب فقط، لا ترحيل لدفتر الأستاذ).
+    is_demo = serializers.SerializerMethodField()
+    accounting_note = serializers.SerializerMethodField()
+
     class Meta:
         model = RestaurantOrder
         fields = [
@@ -23,5 +28,16 @@ class RestaurantOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "total_amount",
             "notes",
             "created_at",
+            "is_demo",
+            "accounting_note",
         ]
-        read_only_fields = ["company", "created_at"]
+        read_only_fields = ["company", "created_at", "is_demo", "accounting_note"]
+
+    def get_is_demo(self, obj):
+        return True
+
+    def get_accounting_note(self, obj):
+        return (
+            "موديول مثال: لا يُنشئ قيدًا محاسبيًا. الإجمالي مكتوب يدويًا بلا بنود، "
+            "وحالة «مدفوع» لا ترحّل شيئًا إلى دفتر الأستاذ أو الخزينة."
+        )

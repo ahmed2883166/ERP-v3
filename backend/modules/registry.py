@@ -58,7 +58,7 @@ MODULE_APPS = [
     "logistics",
     "medical",
     "contracting",
-    "restaurant",  # مثال توضيحي على إضافة نشاط جديد (انظر README)
+    "restaurant",  # موديول مثال (is_demo) — إضافة نشاط جديد في خطوتين، بلا محاسبة
 ]
 
 
@@ -98,6 +98,8 @@ ACTIVITIES = [
     },
     {
         "code": "restaurant",
+        # is_demo: نشاط مثال للتوضيح — لا يبني محاسبة ولا يُنشئ قيودًا.
+        "is_demo": True,
         "name_ar": "مطعم (مثال)",
         "name_en": "Restaurant (example)",
         "description_ar": "قائمة طعام وطلبات طاولات — نشاط مثال يوضح سهولة إضافة نشاط جديد",

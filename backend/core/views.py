@@ -34,6 +34,7 @@ from .serializers import (
 from audit.services import audit_changes, audit_snapshot, log_action
 
 from .services import build_periods, create_company_with_setup
+from .tokens import issue_token
 
 logger = logging.getLogger(__name__)
 
@@ -187,7 +188,8 @@ def change_password(request):
         user.must_change_password = False
         user.save(update_fields=["password", "must_change_password"])
         Token.objects.filter(user=user).delete()
-        token = Token.objects.create(user=user)
+        # رمز جديد بعد تغيير كلمة المرور (تدوير الجلسة) مع عمره الجديد.
+        token = issue_token(user)
         log_action(
             user=user,
             company=user.company,
@@ -414,7 +416,7 @@ class SetupView(APIView):
         from hr.services import seed_company_hr_defaults
 
         seed_company_hr_defaults(company)
-        token, _ = Token.objects.get_or_create(user=user)
+        token = issue_token(user)
         warnings = []
         if company.prevent_self_approval:
             warnings.append(

@@ -118,6 +118,9 @@ class LandedCostLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
 
 class LandedCostAllocationSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # بند فاتورة الشراء: يُقيَّد بشركة توزيع التكلفة عبر فاتورته (SEC-03).
+    company_lookups = {"invoice_line": "invoice"}
+
     product_name = serializers.CharField(source="product.name", read_only=True)
     invoice_line_total = serializers.CharField(source="invoice_line.line_total", read_only=True)
 
@@ -321,6 +324,9 @@ class SupplierRefundSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
 
 class PurchaseServiceAcceptanceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # بند أمر الشراء: يُقيَّد بشركة محضر الاستلام عبر أمره (SEC-03).
+    company_lookups = {"purchase_order_line": "order"}
+
     product_name = serializers.CharField(source="purchase_order_line.product.name", read_only=True)
 
     class Meta:

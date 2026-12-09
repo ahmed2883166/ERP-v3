@@ -42,6 +42,11 @@ class BackupScheduleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
         ]
         read_only_fields = [
             "id",
+            # الشركة تُقرأ ولا تُكتب: الجدول يبقى في شركة إنشائه. قبل ذلك كان
+            # حقل company قابلًا للتعديل، فيستطيع من يملك backup:manage في
+            # شركة أن ينقل الجدول إلى أي شركة أخرى بـ PATCH واحد
+            # (مراجعة أمان SEC-01).
+            "company",
             "last_run_at",
             "last_success_at",
             "last_status",

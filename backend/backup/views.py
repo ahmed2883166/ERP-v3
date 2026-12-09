@@ -395,6 +395,11 @@ class BackupScheduleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         if self.action in ("create", "update", "partial_update", "destroy"):
             perms.append(SystemBackupAdmin())
         return perms
+    def perform_update(self, serializer):
+        # تثبيت الشركة عند التعديل (SEC-01): الحقل للقراءة فقط في المسلسل،
+        # وهذا سطر ثانٍ يضمن ألا ينتقل الجدول بين الشركات حتى لو عاد الحقل
+        # قابلًا للكتابة يومًا ما.
+        serializer.save(company=serializer.instance.company)
 
 
 class BackupRunViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):

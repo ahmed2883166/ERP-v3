@@ -2,7 +2,6 @@ import logging
 
 from django.urls import path
 from rest_framework import status
-from rest_framework.authtoken.models import Token
 from rest_framework.authtoken.views import ObtainAuthToken
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
@@ -11,6 +10,7 @@ from . import login_security
 from .email_change_views import change_email, confirm_email_change_view
 from .password_reset import exchange_reset_token, forgot_password, reset_password
 from .serializers import UserSerializer
+from .tokens import issue_token
 from .views import _client_ip, change_password, logout, me, update_theme
 
 
@@ -67,7 +67,7 @@ class LoginWithUserView(ObtainAuthToken):
         except Exception:
             # الفحص نجح قبل قليل وكلمة المرور صحيحة؛ فشل تصفير العدّاد لا يفتح ثغرة.
             logger.exception("تعذّر تحديث عدّاد الدخول بعد نجاح الدخول")
-        token, _ = Token.objects.get_or_create(user=user)
+        token = issue_token(user)
         return Response({"token": token.key, "user": UserSerializer(user).data})
 
 

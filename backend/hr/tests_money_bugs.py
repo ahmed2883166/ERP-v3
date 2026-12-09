@@ -28,9 +28,11 @@ from hr.services import (
     create_recruitment_offer,
     decide_recruitment_offer,
     disburse_loan,
+    eos_settlement_snapshot,
     money,
     post_eos_settlement,
 )
+from hr.models import EndOfServiceSettlement
 from hr.tests import HrTestBase
 from treasury.models import TreasuryTransaction
 
@@ -103,8 +105,11 @@ class PayrollDoublePaymentTests(HrTestBase):
         self.assertEqual(available_liability_balance(self.company), Decimal("0.00"))
 
 
-class EosDraftFreezeTests(HrTestBase):
-    """HR-02: مسودة نهاية الخدمة كانت تقبل تعديل أساس المبلغ بلا إعادة حساب."""
+class EosDraftRecalcTests(HrTestBase):
+    """HR-02: تعديل مدخلات مسودة نهاية الخدمة يعيد احتساب المبلغ فورًا.
+
+    كانت المسودة تقبل تعديل أساس المبلغ بلا إعادة حساب (فيتحرك المبلغ عن
+    أساسه)؛ الحل المعتمد إعادة الاحتساب عند التعديل لا تجميد المدخلات."""
 
     def _draft(self, employee):
         resp = self.client.post(
@@ -120,7 +125,26 @@ class EosDraftFreezeTests(HrTestBase):
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
 
-    def test_reason_change_is_refused(self):
+    def _assert_matches_recalculation(self, settlement, employee):
+        expected = eos_settlement_snapshot(
+            employee,
+            termination_date=settlement.termination_date,
+            reason=settlement.reason,
+            unused_leave_days=settlement.unused_leave_days,
+        )
+        for field in (
+            "years_of_service",
+            "months_due",
+            "salary_snapshot",
+            "eos_amount",
+            "unused_leave_days",
+            "unused_leave_amount",
+            "loan_deduction",
+            "net_amount",
+        ):
+            self.assertEqual(getattr(settlement, field), expected[field], field)
+
+    def test_reason_change_recomputes(self):
         employee = self._employee()
         draft = self._draft(employee)
         resp = self.client.patch(
@@ -128,10 +152,13 @@ class EosDraftFreezeTests(HrTestBase):
             {"reason": "resignation"},
             format="json",
         )
-        self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn("reason", resp.data)
+        self.assertEqual(resp.status_code, 200, resp.content)
+        settlement = EndOfServiceSettlement.objects.get(pk=draft["id"])
+        self.assertEqual(settlement.reason, "resignation")
+        self.assertEqual(settlement.status, EndOfServiceSettlement.Status.DRAFT)
+        self._assert_matches_recalculation(settlement, employee)
 
-    def test_termination_date_change_is_refused(self):
+    def test_termination_date_change_recomputes(self):
         employee = self._employee()
         draft = self._draft(employee)
         resp = self.client.patch(
@@ -139,20 +166,49 @@ class EosDraftFreezeTests(HrTestBase):
             {"termination_date": "2027-03-31"},
             format="json",
         )
-        self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn("termination_date", resp.data)
+        self.assertEqual(resp.status_code, 200, resp.content)
+        settlement = EndOfServiceSettlement.objects.get(pk=draft["id"])
+        self.assertEqual(settlement.termination_date, datetime.date(2027, 3, 31))
+        self._assert_matches_recalculation(settlement, employee)
 
-    def test_unused_leave_days_and_employee_change_are_refused(self):
+    def test_unused_leave_days_and_employee_change_recompute(self):
         employee = self._employee()
         draft = self._draft(employee)
+        resp = self.client.patch(
+            f"/api/hr/eos-settlements/{draft['id']}/",
+            {"unused_leave_days": "10"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        settlement = EndOfServiceSettlement.objects.get(pk=draft["id"])
+        self.assertEqual(settlement.unused_leave_days, Decimal("10"))
+        self._assert_matches_recalculation(settlement, employee)
+
         other = self._employee(code="E002")
-        for payload, field in (
-            ({"unused_leave_days": "10"}, "unused_leave_days"),
-            ({"employee": other.pk}, "employee"),
-        ):
-            resp = self.client.patch(f"/api/hr/eos-settlements/{draft['id']}/", payload, format="json")
-            self.assertEqual(resp.status_code, 400, resp.content)
-            self.assertIn(field, resp.data)
+        resp = self.client.patch(
+            f"/api/hr/eos-settlements/{draft['id']}/",
+            {"employee": other.pk},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        settlement = EndOfServiceSettlement.objects.get(pk=draft["id"])
+        self.assertEqual(settlement.employee_id, other.pk)
+        self._assert_matches_recalculation(settlement, other)
+
+    def test_expense_account_stays_frozen(self):
+        """حساب المصروف وحده يبقى مجمّدًا: المبلغ لا يعيد احتسابه تغييره."""
+        employee = self._employee()
+        draft = self._draft(employee)
+        other_account = ChartOfAccount.objects.filter(company=self.company).exclude(pk=draft["expense_account"]).first()
+        if other_account is None:
+            self.skipTest("لا يوجد حساب بديل")
+        resp = self.client.patch(
+            f"/api/hr/eos-settlements/{draft['id']}/",
+            {"expense_account": other_account.pk},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("expense_account", resp.data)
 
     def test_notes_still_editable(self):
         employee = self._employee()

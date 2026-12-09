@@ -1184,6 +1184,14 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None):
         raise ValidationError("حساب الخزينة المحدد غير موجود أو أن رقمه غير صالح.") from None
     if treasury_account.company_id != cycle.company_id or not treasury_account.is_active:
         raise ValidationError("حساب الخزينة غير نشط أو لا يتبع الشركة.")
+    # HR-01: لا يُصرف صافي الدورة إذا استهلكت تسوية التزام أو صرف سابق
+    # رصيد 2200؛ بدونه يُخرج الصرف النقد مرتين لنفس الصافي.
+    due = money(sum((row.net_pay for row in cycle.results.all()), Decimal("0")))
+    available = available_liability_balance(cycle.company)
+    if available < due:
+        raise ValidationError(
+            f"رصيد التزام المرتبات ({available}) لا يغطي صافي الدورة ({due})؛ تسوية أو صرف سابق يستهلكه."
+        )
     accounts = _payroll_accounts(cycle.company)
     # صافي الدورة هو دين 2200 نفسه: أي تسوية سابقة للالتزام — ولو غير
     # مرتبطة بالدورة — صرفت جزءًا منه بالفعل، فالصرف هنا يخرجه من الخزينة
@@ -2429,6 +2437,98 @@ def _assert_no_posted_unpaid_loan(employee):
         )
 
 
+_EOS_UNSET = object()
+
+
+def assert_no_pending_payroll_loan_deduction(employee):
+    """HR-03: قسط سلفة مرحّل في دورة غير مصروفة.
+
+    ترحيل الدورة يقيّد الأقساط في حساب السلفة قبل الصرف، فلا تُصفّى مرة
+    ثانية في نهاية الخدمة: التصفية المزدوجة تُخرج 1150 دائنًا وتترك الدورة
+    غير قابلة للصرف (القسط صار «مدفوعًا» في نظر مسار الصرف)."""
+    pending = PayrollCycle.objects.filter(
+        company=employee.company,
+        status=PayrollCycle.Status.POSTED,
+        results__employee=employee,
+        results__lines__code_snapshot__startswith="LOAN-",
+    ).exists()
+    if pending:
+        raise ValidationError(
+            "للموظف قسط سلفة في دورة مرتبات مرحّلة غير مصروفة؛ اصرف الدورة أو اعكس ترحيلها قبل تسوية نهاية الخدمة."
+        )
+
+
+def eos_settlement_snapshot(employee, *, termination_date, reason, unused_leave_days=None):
+    """لقطات حساب نهاية الخدمة من مدخلاتها — المصدر الوحيد للمبلغ.
+
+    الإنشاء والتعديل والترحيل كلهم يمرون من هنا، فلا يفترق المبلغ عن
+    تاريخ الانتهاء وسببه ورصيد السلف والإجازات."""
+    salary = money(salary_for_date(employee, termination_date))
+    calc = end_of_service_amount(employee, end_date=termination_date, salary=salary, reason=reason)
+    if unused_leave_days is None:
+        # BUG-013: المتراكم عبر سنوات الخدمة، لا رصيد سنة الإنهاء فقط.
+        unused_leave_days = accumulated_annual_leave(employee, end_date=termination_date)
+    unused_leave_days = Decimal(str(unused_leave_days))
+    if unused_leave_days < 0:
+        raise ValidationError("أيام الإجازة غير المستخدمة لا يمكن أن تكون سالبة.")
+    unused_leave_amount = money(salary / Decimal("30") * unused_leave_days)
+    loan_deduction = money(
+        EmployeeLoan.objects.filter(
+            employee=employee, status=EmployeeLoan.Status.ACTIVE, disbursed_at__isnull=False
+        ).aggregate(total=Sum("outstanding_balance"))["total"]
+        or Decimal("0")
+    )
+    eos_amount = money(calc["amount"])
+    return {
+        "years_of_service": Decimal(calc["years_of_service"]),
+        "months_due": Decimal(calc["months_due"]),
+        "salary_snapshot": salary,
+        "eos_amount": eos_amount,
+        "unused_leave_days": unused_leave_days,
+        "unused_leave_amount": unused_leave_amount,
+        "loan_deduction": loan_deduction,
+        "net_amount": money(eos_amount + unused_leave_amount - loan_deduction),
+    }
+
+
+@transaction.atomic
+def recalculate_eos_settlement(
+    settlement,
+    *,
+    employee=_EOS_UNSET,
+    termination_date=_EOS_UNSET,
+    reason=_EOS_UNSET,
+    unused_leave_days=_EOS_UNSET,
+):
+    """HR-02: أي تغيير في مدخلات المسودة يعيد احتساب المبلغ فورًا."""
+    settlement = (
+        EndOfServiceSettlement.objects.select_for_update(of=("self",))
+        .select_related("company", "employee")
+        .get(pk=settlement.pk)
+    )
+    if settlement.status != EndOfServiceSettlement.Status.DRAFT:
+        raise ValidationError("لا تُعدَّل تسوية نهاية الخدمة بعد ترحيلها؛ اعكسها أولًا.")
+    employee = settlement.employee if employee is _EOS_UNSET else employee
+    termination_date = settlement.termination_date if termination_date is _EOS_UNSET else termination_date
+    reason = settlement.reason if reason is _EOS_UNSET else reason
+    leave_days = settlement.unused_leave_days if unused_leave_days is _EOS_UNSET else unused_leave_days
+    assert_no_pending_payroll_loan_deduction(employee)
+    snapshot = eos_settlement_snapshot(
+        employee,
+        termination_date=termination_date,
+        reason=reason,
+        unused_leave_days=leave_days,
+    )
+    settlement.employee = employee
+    settlement.termination_date = termination_date
+    settlement.reason = reason
+    for field, value in snapshot.items():
+        setattr(settlement, field, value)
+    settlement.full_clean()
+    settlement.save()
+    return settlement
+
+
 @transaction.atomic
 def create_eos_settlement(
     employee,
@@ -2449,40 +2549,22 @@ def create_eos_settlement(
         .exists()
     ):
         raise ValidationError("توجد تسوية نهاية خدمة مسجلة لهذا الموظف من قبل.")
-    _assert_no_posted_unpaid_loan(employee)
-    salary = money(salary_for_date(employee, termination_date))
-    calc = end_of_service_amount(employee, end_date=termination_date, salary=salary, reason=reason)
-    if unused_leave_days is None:
-        # BUG-013: المتراكم عبر سنوات الخدمة، لا رصيد سنة الإنهاء فقط.
-        unused_leave_days = accumulated_annual_leave(employee, end_date=termination_date)
-    unused_leave_days = Decimal(str(unused_leave_days))
-    if unused_leave_days < 0:
-        raise ValidationError("أيام الإجازة غير المستخدمة لا يمكن أن تكون سالبة.")
-    unused_leave_amount = money(salary / Decimal("30") * unused_leave_days)
-    loan_deduction = money(
-        EmployeeLoan.objects.filter(
-            employee=employee, status=EmployeeLoan.Status.ACTIVE, disbursed_at__isnull=False
-        ).aggregate(total=Sum("outstanding_balance"))["total"]
-        or Decimal("0")
+    assert_no_pending_payroll_loan_deduction(employee)
+    snapshot = eos_settlement_snapshot(
+        employee,
+        termination_date=termination_date,
+        reason=reason,
+        unused_leave_days=unused_leave_days,
     )
-    eos_amount = money(calc["amount"])
-    net = money(eos_amount + unused_leave_amount - loan_deduction)
     settlement = EndOfServiceSettlement(
         company=employee.company,
         employee=employee,
         termination_date=termination_date,
         reason=reason,
-        years_of_service=Decimal(calc["years_of_service"]),
-        months_due=Decimal(calc["months_due"]),
-        salary_snapshot=salary,
-        eos_amount=eos_amount,
-        unused_leave_days=unused_leave_days,
-        unused_leave_amount=unused_leave_amount,
-        loan_deduction=loan_deduction,
-        net_amount=net,
         expense_account=expense_account,
         notes=notes,
         created_by=actor,
+        **snapshot,
     )
     settlement.full_clean()
     settlement.save()
@@ -2507,6 +2589,23 @@ def post_eos_settlement(settlement_id, actor=None, branch=None):
             f"الصافي سالب ({settlement.net_amount}) لأن السلف تتجاوز المستحقات؛ سوِّ الفرق مع الموظف أولًا — لا ترحيل يخفي فرقًا حقيقيًا."
         )
     employee = Employee.objects.select_for_update().get(pk=settlement.employee_id)
+    assert_no_pending_payroll_loan_deduction(employee)
+    # HR-02: لقطات المبلغ لا تُرحَّل بعد أن تتغيّر مدخلاتها (راتب/سبب/تاريخ/إجازات).
+    fresh = eos_settlement_snapshot(
+        employee,
+        termination_date=settlement.termination_date,
+        reason=settlement.reason,
+        unused_leave_days=settlement.unused_leave_days,
+    )
+    drifted = [
+        name
+        for name in ("years_of_service", "months_due", "salary_snapshot", "eos_amount", "unused_leave_amount")
+        if money(fresh[name]) != money(getattr(settlement, name))
+    ]
+    if drifted:
+        raise ValidationError(
+            "لقطات التسوية لا تطابق مدخلاتها الحالية (تغيّر الراتب أو بيانات الخدمة بعد إنشائها)؛ أعد احتساب المسودة قبل الترحيل."
+        )
     gross = money(settlement.eos_amount + settlement.unused_leave_amount)
     if gross <= 0 and settlement.loan_deduction <= 0:
         raise ValidationError("لا مستحقات ولا سلف في هذه التسوية؛ لا شيء يُرحَّل.")

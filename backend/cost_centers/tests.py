@@ -7,7 +7,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.models import JournalLine
-from accounting.services import get_account, post_journal
+from accounting.services import get_account, post_journal, reverse_journal
 from core.services import create_company_with_setup
 from cost_centers.models import CostCenter
 from purchasing.tests import make_company
@@ -137,7 +137,8 @@ class CostCenterTests(TestCase):
 
 
 class CostCenterUsageGuardTests(TestCase):
-    """حماية التاريخ التحليلي: لا حذف لمركز تكلفة مستخدم في سطور قيود."""
+    """حماية التاريخ التحليلي: لا حذف لمركز مستخدم، ولا قيد جديد على
+    مركز معطّل."""
 
     def setUp(self):
         self.company, self.branch, self.user = make_company()
@@ -214,3 +215,29 @@ class CostCenterUsageGuardTests(TestCase):
         resp = self.client.delete(f"/api/cost_centers/cost-centers/{self.center.id}/")
         self.assertEqual(resp.status_code, 204)
         self.assertFalse(CostCenter.objects.filter(pk=self.center.id).exists())
+
+    def test_posting_to_inactive_center_refused(self):
+        self.center.is_active = False
+        self.center.save(update_fields=["is_active"])
+        with self.assertRaisesMessage(ValueError, "معطّل"):
+            self._expense(center=self.center)
+        resp = self.client.post(
+            "/api/accounting/journals/",
+            self._journal_payload(center_id=self.center.id),
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("معطّل", resp.data["detail"])
+        # لا سطر ولا قيد أُنشئ بالمركز المعطّل.
+        self.assertFalse(JournalLine.objects.filter(cost_center=self.center).exists())
+
+    def test_reversal_inherits_center_after_deactivation(self):
+        entry = self._expense(center=self.center)
+        self.center.is_active = False
+        self.center.save(update_fields=["is_active"])
+        # القيد القديم يبقى قابلًا للعكس ومركزه يُنسخ كما هو.
+        reversal = reverse_journal(entry, created_by=self.user)
+        line = JournalLine.objects.get(entry=reversal, account__code="6000")
+        self.assertEqual(line.cost_center, self.center)
+        # وقيد العكس ألغى أثر الأصل في المركز نفسه.
+        self.assertEqual(Decimal(self._analytical()["grand_total"]), Decimal("0.00"))

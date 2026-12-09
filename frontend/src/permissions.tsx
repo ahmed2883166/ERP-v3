@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { apiGet } from "./api";
+import { apiGet, getActiveBranch, subscribeActiveBranch } from "./api";
 import { useAuth } from "./auth";
 
 interface MyPermissions {
@@ -26,7 +26,11 @@ interface PermissionsState {
 const PermissionsContext = createContext<PermissionsState | null>(null);
 
 /**
- * Loads GET /api/permissions/me/ once per login and caches it.
+ * Loads GET /api/permissions/me/ per login and per active branch.
+ * The backend scopes permissions to the active branch (company-wide roles
+ * plus the active branch's roles), so the list is refetched whenever the
+ * branch changes — otherwise a stale set would show menus the branch no
+ * longer allows.
  * The backend expands roles (incl. admin) into the full permission list,
  * so hasPerm is plain set membership — no client-side role shortcuts.
  */
@@ -35,6 +39,10 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
   const [roles, setRoles] = useState<string[]>([]);
   const [permissions, setPermissions] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
+  // الفرع النشط جزء من مفتاح التحميل: تبديله يغيّر مجموعة الصلاحيات.
+  const [branch, setBranch] = useState<string | null>(() => getActiveBranch());
+
+  useEffect(() => subscribeActiveBranch(() => setBranch(getActiveBranch())), []);
 
   useEffect(() => {
     if (!token) {
@@ -64,7 +72,7 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
     return () => {
       alive = false;
     };
-  }, [token]);
+  }, [token, branch]);
 
   const hasPerm = useCallback(
     (code: string) => permissions.includes(code),

@@ -18,9 +18,21 @@ export function getActiveBranch(): string | null {
   return localStorage.getItem(BRANCH_KEY);
 }
 
+// الصلاحيات تُحسب على الفرع النشط، فمن يخزّنها يحتاج إعادة تحميلها
+// عند تبديل الفرع بدل انتظار إعادة تحميل الصفحة.
+const branchListeners = new Set<() => void>();
+
+export function subscribeActiveBranch(listener: () => void): () => void {
+  branchListeners.add(listener);
+  return () => {
+    branchListeners.delete(listener);
+  };
+}
+
 export function setActiveBranch(value: string | null): void {
   if (value) localStorage.setItem(BRANCH_KEY, value);
   else localStorage.removeItem(BRANCH_KEY);
+  for (const listener of branchListeners) listener();
 }
 
 function headers(extra?: Record<string, string>): Record<string, string> {

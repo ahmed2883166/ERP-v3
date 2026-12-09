@@ -19,7 +19,7 @@ module_permission_exempt = True على الـ View نفسه.
 
 from rest_framework.permissions import BasePermission
 
-from .services import user_has_permission
+from .services import user_has_permission_in_request
 
 _METHOD_FALLBACK = {
     "GET": "view",
@@ -56,7 +56,7 @@ class ModulePermission(BasePermission):
             company = self._company(request)
             if not self._module_active(company, module_code):
                 return False
-            return user_has_permission(user, company, module_code, action)
+            return user_has_permission_in_request(request, company, module_code, action)
 
         # طريقة غير منفذة أصلًا في الـ ViewSet (مثل PUT على ReadOnly)
         # يرد عليها DRF بـ 405 — لا نحوّلها لرفض صلاحية 403.
@@ -84,7 +84,7 @@ class ModulePermission(BasePermission):
         company = self._company(request)
         if not self._module_active(company, module_code):
             return False
-        return user_has_permission(user, company, module_code, action)
+        return user_has_permission_in_request(request, company, module_code, action)
 
     @staticmethod
     def _module_active(company, module_code):

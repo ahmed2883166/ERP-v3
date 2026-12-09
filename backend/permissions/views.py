@@ -12,7 +12,7 @@ from .serializers import (
     RoleWriteSerializer,
     UserRoleSerializer,
 )
-from .services import get_user_permissions
+from .services import permissions_for_request
 
 READ = ("permissions", "view")
 
@@ -176,6 +176,6 @@ class MyPermissionsView(APIView):
         return Response(
             {
                 "roles": roles,
-                "permissions": sorted(get_user_permissions(request.user, company)) if company else [],
+                "permissions": sorted(permissions_for_request(request, company)) if company else [],
             }
         )

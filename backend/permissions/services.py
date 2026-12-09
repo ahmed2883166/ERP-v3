@@ -6,6 +6,7 @@
 """
 
 from django.db import transaction
+from django.db.models import Q
 
 from modules.registry import REGISTRY
 from modules.services import sync_registry
@@ -301,36 +302,75 @@ def assign_role(user, role, company, branch=None):
     return obj
 
 
-def get_user_permissions(user, company):
-    """مجموعة أكواد الصلاحيات "module:action" لمستخدم داخل شركة."""
-    if user.is_superuser:
-        return {p.code for p in Permission.objects.select_related("module")}
-    assignments = UserRole.objects.filter(user=user, company=company)
-    # حدود الشركة: لا تُحتسب إلا إسنادات يطابق فيها الدور والمستخدم
-    # والفرع (إن وُجد) شركةَ الإسناد — دور إداري من شركة أخرى مسند
-    # هنا بالخطأ أو بالتلاعب لا يمنح أي صلاحية.
-    from django.db.models import Q
+class _BranchScope:
+    """علامة نطاق فرع في حساب الصلاحيات (ليست فرعًا حقيقيًا)."""
 
-    role_ids = list(
-        assignments.filter(
-            role__company=company,
-            user__company=company,
-        )
-        .filter(Q(branch__isnull=True) | Q(branch__company=company))
-        .values_list("role_id", flat=True)
-    )
-    if role_ids:
-        return {
-            rp.permission.code
-            for rp in RolePermission.objects.filter(role_id__in=role_ids).select_related("permission__module")
-        }
-    if assignments.exists():
-        # إسنادات موجودة لكنها كلها عابرة لحدود الشركة: لا صلاحيات،
-        # ولا سقوط لحقل الدور القديم فيمنح ما مُنع.
-        return set()
+    __slots__ = ("name",)
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def __repr__(self) -> str:  # pragma: no cover - تشخيص فقط
+        return self.name
+
+
+# كل الفروع: لصاحب core:branch_all أو لمدير الشركة، أو حين يختار
+# المستخدم «كل الفروع» صراحةً.
+ALL_BRANCHES = _BranchScope("ALL_BRANCHES")
+# الفرع النشط غير محدد في السياق — يُستخدم فرع المستخدم.
+UNSET_BRANCH = _BranchScope("UNSET_BRANCH")
+
+
+def _in_company_assignments(user, company):
+    """إسنادات المستخدم داخل الشركة، بحدود الشركة نفسها.
+
+    حدود الشركة: لا تُحتسب إلا إسنادات يطابق فيها الدور والمستخدم
+    والفرع (إن وُجد) شركةَ الإسناد — دور إداري من شركة أخرى مسند
+    هنا بالخطأ أو بالتلاعب لا يمنح أي صلاحية.
+    """
+    return UserRole.objects.filter(
+        user=user,
+        company=company,
+        role__company=company,
+        user__company=company,
+    ).filter(Q(branch__isnull=True) | Q(branch__company=company))
+
+
+def _role_ids_for_scope(assignments, scope):
+    """أدوار الإسنادات التي تُحتسب في نطاق الفرع المطلوب.
+
+    - ALL_BRANCHES: كل الأدوار (صاحب «كل الفروع» غير مقيّد بفرع).
+    - None: بلا فرع نشط — أدوار الشركة العامة (بلا فرع) فقط.
+    - فرع: أدوار الشركة العامة + أدوار هذا الفرع، ولا شيء غيره.
+    """
+    if scope is ALL_BRANCHES:
+        return assignments.values_list("role_id", flat=True)
+    if scope is None:
+        return assignments.filter(branch__isnull=True).values_list("role_id", flat=True)
+    return assignments.filter(Q(branch__isnull=True) | Q(branch=scope)).values_list("role_id", flat=True)
+
+
+def _permission_codes(role_ids):
+    """أكواد صلاحيات مجموعة أدوار."""
+    return {
+        rp.permission.code
+        for rp in RolePermission.objects.filter(role_id__in=role_ids).select_related("permission__module")
+    }
+
+
+def _resolve_branch_scope(user, branch):
+    """نطاق الفرع الفعلي: الممرَّر، أو فرع المستخدم عند عدم التحديد."""
+    if branch is ALL_BRANCHES:
+        return ALL_BRANCHES
+    if branch is UNSET_BRANCH:
+        return getattr(user, "branch", None)
+    return branch
+
+
+def _legacy_permissions(user, company):
+    """احتياطي: حقل User.role القديم حين لا توجد إسنادات أدوار أصلًا."""
     if getattr(user, "company_id", None) != company.pk:
         return set()
-    # احتياطي: حقل الدور القديم على المستخدم
     legacy = (getattr(user, "role", "") or "").lower()
     if legacy == "admin":
         return {p.code for p in Permission.objects.select_related("module")}
@@ -340,10 +380,81 @@ def get_user_permissions(user, company):
     return {f"{module}:{action}" for module, action in pairs}
 
 
-def user_has_permission(user, company, module_code: str, action: str) -> bool:
-    """هل يملك المستخدم هذه الصلاحية في هذه الشركة؟"""
+def get_user_permissions(user, company, branch=UNSET_BRANCH):
+    """مجموعة أكواد الصلاحيات "module:action" لمستخدم داخل شركة.
+
+    الصلاحيات مستقلة بالفرع: تُحتسب أدوار الشركة العامة (بلا فرع)
+    وأدوار الفرع النشط فقط؛ ودور مسند لفرع آخر لا يمنح شيئًا في
+    الفرع النشط.
+
+    branch: الفرع النشط — ALL_BRANCHES لكل الفروع (مدير/‏branch:all)،
+    أو None لمستخدم بلا فرع نشط (أدوار الشركة العامة فقط)، أو اتركه
+    ليُستخدم فرع المستخدم.
+
+    استثناء واحد مقصود: صاحب core:branch_all غير مقيّد بفرع، فأدواره
+    كلها تُحتسب في أي فرع — وإلا فقد مالك الشركة (دور admin مسند للفرع
+    الرئيسي عند إنشاء الشركة) صلاحياته لحظة تبديله لفرع آخر.
+    """
+    if user.is_superuser:
+        return {p.code for p in Permission.objects.select_related("module")}
+    assignments = _in_company_assignments(user, company)
+    if not assignments.exists():
+        if UserRole.objects.filter(user=user, company=company).exists():
+            # إسنادات موجودة لكنها كلها عابرة لحدود الشركة: لا صلاحيات،
+            # ولا سقوط لحقل الدور القديم فيمنح ما مُنع.
+            return set()
+        return _legacy_permissions(user, company)
+    scope = _resolve_branch_scope(user, branch)
+    if scope is not ALL_BRANCHES:
+        every_role = assignments.values_list("role_id", flat=True)
+        if "core:branch_all" in _permission_codes(every_role):
+            scope = ALL_BRANCHES
+    return _permission_codes(_role_ids_for_scope(assignments, scope))
+
+
+def user_has_permission(user, company, module_code: str, action: str, branch=UNSET_BRANCH) -> bool:
+    """هل يملك المستخدم هذه الصلاحية في هذه الشركة (في الفرع النشط)؟"""
     if not user or not user.is_authenticated:
         return False
     if user.is_superuser:
         return True
-    return f"{module_code}:{action}" in get_user_permissions(user, company)
+    return f"{module_code}:{action}" in get_user_permissions(user, company, branch)
+
+
+def branch_scope_from_request(request):
+    """الفرع النشط الذي تُحتسب به صلاحيات الطلب.
+
+    يعيد فرعًا، أو ALL_BRANCHES حين يكون النطاق كل الفروع، أو None
+    لمستخدم بلا فرع نشط. ترويسة غير صالحة أو فرع غير مسموح لا توسّع
+    النطاق: نرجع لفرع المستخدم، والطلب نفسه يُرفض في مكانه.
+    """
+    if request is None:
+        return UNSET_BRANCH
+    from rest_framework.exceptions import APIException
+
+    from core.permissions import branch_from_request
+
+    try:
+        active = branch_from_request(request)
+    except APIException:
+        return getattr(request.user, "branch", None)
+    return ALL_BRANCHES if active is None else active
+
+
+def permissions_for_request(request, company):
+    """صلاحيات الطلب — تُحسب مرة واحدة لكل طلب بالفرع النشط."""
+    scope = getattr(request, "_permission_branch_scope", UNSET_BRANCH)
+    if scope is UNSET_BRANCH:
+        scope = branch_scope_from_request(request)
+        request._permission_branch_scope = scope
+    return get_user_permissions(request.user, company, scope)
+
+
+def user_has_permission_in_request(request, company, module_code: str, action: str) -> bool:
+    """فحص صلاحية داخل طلب — بنفس الفرع النشط الذي تُبنى به الواجهة."""
+    user = getattr(request, "user", None)
+    if not user or not user.is_authenticated:
+        return False
+    if user.is_superuser:
+        return True
+    return f"{module_code}:{action}" in permissions_for_request(request, company)

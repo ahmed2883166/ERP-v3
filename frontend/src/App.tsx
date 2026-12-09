@@ -182,6 +182,15 @@ function RequireAuth({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
+/** مسار مقيّد بصلاحية: من لا يملكها يُعاد إلى لوحة التحكم
+ *  بدل أن يفتح الصفحة ويأخذ أخطاء 403 من كل طلب داخلها. */
+function RequirePerm({ perm, children }: { perm: string; children: ReactNode }) {
+  const { hasPerm, loading } = usePermissions();
+  if (loading) return <Loading label="جارٍ التحقق من الصلاحيات…" />;
+  if (!hasPerm(perm)) return <Navigate to="/" replace />;
+  return <>{children}</>;
+}
+
 function Shell({ children }: { children: ReactNode }) {
   const { user, logout } = useAuth();
   const { hasPerm, roles } = usePermissions();
@@ -659,7 +668,7 @@ export default function App() {
                   <Route path="/restaurant/orders" element={<RestaurantOrdersPage />} />
                   <Route path="/permissions/roles" element={<RolesPage />} />
                   <Route path="/core/companies" element={<CompaniesPage />} />
-                  <Route path="/users" element={<UsersPage />} />
+                  <Route path="/users" element={<RequirePerm perm="core:manage"><UsersPage /></RequirePerm>} />
                   <Route path="/email-log" element={<EmailLogPage />} />
                     <Route path="*" element={<NotFound />} />
                 </Routes>

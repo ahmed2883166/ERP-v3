@@ -37,6 +37,10 @@ export default function CostReportPage() {
   const hasAdjustments = r
     ? Number(r.adjustments_additions ?? 0) !== 0 || Number(r.adjustments_deductions ?? 0) !== 0
     : false;
+  // كارت الربح يعرض رقم القيد: الصافي بعد الإضافات والخصومات عند وجودها،
+  // وإلا الإجمالي — حتى لا يظهر رقمان مختلفان لنفس الشيء في الشاشة الواحدة.
+  const profitValue = hasAdjustments ? r?.profit_after_adjustments : r?.gross_profit;
+  const profitMarginPct = hasAdjustments ? adjMarginPct : marginPct;
 
   return (
     <div>
@@ -84,11 +88,11 @@ export default function CostReportPage() {
               </Card>
             </div>
             <div className="col-md-3">
-              <Card title="الربح الإجمالي">
-                <p className={`h4 mb-0 ${Number(r.gross_profit ?? 0) < 0 ? "text-danger" : "text-success"}`}>
-                  {fmtMoney(r.gross_profit)}
+              <Card title={hasAdjustments ? "الربح بعد الإضافات والخصومات" : "الربح الإجمالي"}>
+                <p className={`h4 mb-0 ${Number(profitValue ?? 0) < 0 ? "text-danger" : "text-success"}`}>
+                  {fmtMoney(profitValue)}
                 </p>
-                <p className="muted small mb-0">هامش الربح {marginPct.toFixed(1)}%</p>
+                <p className="muted small mb-0">هامش الربح {profitMarginPct.toFixed(1)}%</p>
               </Card>
             </div>
             <div className="col-md-3">

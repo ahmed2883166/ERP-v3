@@ -53,6 +53,7 @@ from accounting.services import (
     reverse_journal,
 )
 from audit.services import log_action
+from core.permissions import assert_treasury_in_branch
 from core.services import assert_not_self_approval, next_number
 from retail.models import Product, SalesInvoice, SalesReturn
 from retail.serializers import SalesInvoiceSerializer
@@ -486,21 +487,28 @@ def _transport_product(company, tax_rate=Decimal("0")) -> Product:
 
 @transaction.atomic
 def create_invoice_from_waybills(
-    *, company, waybill_ids, invoice_date=None, actor=None, adjustments=None
+    *, company, waybill_ids, invoice_date=None, actor=None, adjustments=None, branch=None
 ) -> SalesInvoice:
-    """فاتورة مسودة لشركة واحدة تجمع بوالص مسلمة غير مفوترة."""
+    """فاتورة مسودة لشركة واحدة تجمع بوالص مسلمة غير مفوترة.
+
+    branch: نطاق فرع الفاعل (None = كل الفروع لمن يملكها). التصفية هنا
+    لا في الواجهة: بلا هذا تُفوتر أرقام بوالص فرع آخر وتُعلَّم مفوترة.
+    """
     ids = sorted({int(i) for i in (waybill_ids or [])})
     if not ids:
         raise ValueError("اختر بوليصة واحدة على الأقل.")
+    scope = {"company": company}
+    if branch is not None:
+        scope["branch"] = branch
     waybills = list(
         Waybill.objects.select_for_update(of=("self",))
         .select_related("branch", "shipper", "owner", "delegate")
         .prefetch_related("extra_charges")
-        .filter(pk__in=ids, company=company)
+        .filter(pk__in=ids, **scope)
         .order_by("id")
     )
     if len(waybills) != len(ids):
-        raise ValueError("إحدى البوالص غير موجودة في هذه الشركة.")
+        raise ValueError("إحدى البوالص غير موجودة في هذه الشركة أو خارج فرعك.")
     first = waybills[0]
     if first.branch_id is None:
         raise ValueError("البوليصة تحتاج فرعًا قبل الفوترة.")
@@ -723,6 +731,10 @@ def approve_claim(claim_id, *, company, actor=None):
     )
     if claim.status != OwnerClaim.Status.DRAFT:
         raise ValueError("المطالبة ليست مسودة.")
+    # مطالبة على بوليصة فرع آخر: اعتمادها يرحّل قيدًا على فرع المطالبة عن
+    # خصم يخص بوليصة فرع آخر، ثم تُخصم في تسوية لا تخص البوليصة.
+    if claim.waybill_id and claim.branch_id and claim.waybill.branch_id and claim.waybill.branch_id != claim.branch_id:
+        raise ValueError("بوليصة المطالبة في فرع آخر — لا تُعتمد مطالبة عابرة للفروع.")
     assert_not_self_approval(claim.company_id, claim.created_by_id, actor)
     if claim.amount <= 0 or not claim.reason.strip():
         raise ValueError("المطالبة تحتاج مبلغًا موجبًا وسببًا موثقًا.")
@@ -795,6 +807,9 @@ def issue_driver_custody(
         branch_id = getattr(branch, "pk", branch)
         if branch_id != waybill.branch_id:
             raise ValueError("فرع العهدة لا يطابق فرع البوليصة — اختر فرع البوليصة أو بوليصة من نفس الفرع.")
+    # حساب الخزينة من فرع المستند نفسه: الحركة تُنشئ قيدها على فرع المستند
+    # بينما الرصيد يتغيّر في خزينة فرع آخر، فينفصل المستند عن حركته النقدية.
+    assert_treasury_in_branch(treasury_account, branch)
     custody = DriverCustody.objects.create(
         company=company,
         branch=branch,
@@ -828,6 +843,7 @@ def issue_owner_advance(*, company, branch, owner, amount, advance_date, treasur
     amount = money(amount)
     if amount <= 0:
         raise ValueError("مبلغ الدفعة المقدمة يجب أن يكون أكبر من صفر.")
+    assert_treasury_in_branch(treasury_account, branch)
     advance = OwnerAdvance.objects.create(
         company=company,
         branch=branch,
@@ -938,6 +954,12 @@ def create_owner_settlement(
     for obj, _amount in custodies + advances:
         if obj.status not in ("OPEN", "PARTIAL"):
             raise ValueError("عهدة/دفعة مقدمة ليست مفتوحة للخصم.")
+    # عناصر خصم من فرع آخر: تُخصم من تسوية فرع لا يخصها فينخفض التزام/رصيد
+    # فرع مقابل صرف فرع آخر.
+    if branch is not None:
+        for obj, _amount in claims + custodies + advances:
+            if obj.branch_id not in (None, branch.pk):
+                raise ValueError("عنصر خصم من فرع آخر — لا يُخصم في تسوية هذا الفرع.")
 
     available = money(gross - withholding - owner_extras)
     if available < 0:
@@ -957,6 +979,7 @@ def create_owner_settlement(
     net_paid = money(remaining_available)
     if net_paid > 0 and treasury_account is None:
         raise ValueError("اختر حساب الخزينة لصرف صافي التسوية.")
+    assert_treasury_in_branch(treasury_account, branch)
 
     settlement = OwnerSettlement.objects.create(
         company=company,
@@ -1139,6 +1162,7 @@ def release_insurance(*, company, branch, owner, amount, release_date, treasury_
     amount = money(amount)
     if amount <= 0:
         raise ValueError("مبلغ صرف التأمين/الادخار يجب أن يكون أكبر من صفر.")
+    assert_treasury_in_branch(treasury_account, branch)
     # RISK-013: نفس قفل صاحب العربية الموحّد — العمليات المتزامنة
     # تتسلسل والثانية ترى الرصيد بعد الأولى فيُرفض ما يتجاوز المتبقي.
     owner = _lock_owner(owner.pk, company)

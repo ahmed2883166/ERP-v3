@@ -9,13 +9,21 @@ from django.http import FileResponse
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.permissions import BranchScopedMixin, CompanyScopedMixin, branch_from_request
+from core.models import Branch
+from core.permissions import (
+    BranchScopedMixin,
+    CompanyScopedMixin,
+    branch_from_request,
+    can_view_all_branches,
+    fill_branch,
+)
 from partners.models import Supplier
 from retail.serializers import SalesInvoiceSerializer
 from treasury.models import TreasuryAccount
@@ -117,6 +125,8 @@ class VehicleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
         return qs.filter(owner_id=owner) if owner else qs
 
     def perform_create(self, serializer):
+        # فرع المستند إلزامي: مركبة بلا فرع تظهر في كل الفروع.
+        fill_branch(serializer, self)
         serializer.save(company=self.get_company())
 
 
@@ -133,6 +143,7 @@ class DriverViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
         return qs.filter(owner_id=owner) if owner else qs
 
     def perform_create(self, serializer):
+        fill_branch(serializer, self)
         serializer.save(company=self.get_company())
 
 
@@ -145,12 +156,18 @@ class ShipmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         serializer.save(company=self.get_company())
 
 
-class TripViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = Trip.objects.select_related("vehicle", "driver").all()
+class TripViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    queryset = Trip.objects.select_related("branch", "vehicle", "driver").all()
     serializer_class = TripSerializer
     permission_map = BASE
 
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
+
     def perform_create(self, serializer):
+        # الرحلة على فرع المستند نفسه: مركبة وسائق الرحلة من هذا الفرع
+        # (يفحصهما المسلسل) والفرع يُملأ من فرع الطلب إن لم يُرسل.
+        fill_branch(serializer, self)
         serializer.save(company=self.get_company())
 
 
@@ -196,6 +213,7 @@ class RoutePriceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
         return filter_by_date_range(qs, self.request, "effective_from")
 
     def perform_create(self, serializer):
+        fill_branch(serializer, self)
         serializer.save(company=self.get_company())
 
 
@@ -251,6 +269,7 @@ class WaybillViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
         return qs
 
     def perform_create(self, serializer):
+        fill_branch(serializer, self)
         serializer.save(company=self.get_company(), created_by=self.request.user)
 
     def perform_destroy(self, instance):
@@ -314,6 +333,9 @@ class WaybillViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
             invoice_date=_date(request.data.get("invoice_date"), "invoice_date"),
             actor=request.user,
             adjustments=request.data.get("adjustments") if "adjustments" in request.data else None,
+            # نطاق الفاعل لا أرقام البوالص المرسلة: بلا هذا تُفوتر بوالص فرع
+            # آخر وتُعلَّم مفوترة هناك بمعرفة أرقامها وحدها.
+            branch=self.get_active_branch(),
         )
         return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
 
@@ -392,6 +414,7 @@ class OwnerClaimViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
         return qs
 
     def perform_create(self, serializer):
+        fill_branch(serializer, self)
         serializer.save(company=self.get_company(), created_by=self.request.user)
 
     def perform_destroy(self, instance):
@@ -530,11 +553,16 @@ class OwnerSettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
                 raise DRFValidationError({"treasury_account": "حساب الخزينة غير موجود."})
         branch = branch_from_request(request) or getattr(request.user, "branch", None)
         if request.data.get("branch"):
-            from core.models import Branch
-
+            # فرع التسوية من الطلب يُفحص بنفس قاعدة الفرع النشط: فرع الشركة
+            # وحده يكفي للربط، لا للعمل فيه — كان طلب فرع آخر يُنشئ التسوية
+            # ويصرفها ثم يُرجع 404 عند إعادة القراءة بنطاق الفرع.
             branch = Branch.objects.filter(pk=request.data.get("branch"), company=company).first()
             if branch is None:
                 raise DRFValidationError({"branch": "الفرع غير موجود."})
+            if not can_view_all_branches(request.user, company) and branch.pk != getattr(
+                request.user, "branch_id", None
+            ):
+                raise PermissionDenied("ليس لديك صلاحية العمل في فرع آخر.")
         settlement = create_owner_settlement(
             company=company,
             branch=branch,
@@ -646,15 +674,18 @@ class TransportInvoiceAdjustmentItemViewSet(CompanyScopedMixin, viewsets.ModelVi
         serializer.save(company=self.get_company())
 
 
-class TransportInvoiceAdjustmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class TransportInvoiceAdjustmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = TransportInvoiceAdjustment.objects.select_related("invoice", "item", "account").all()
     serializer_class = TransportInvoiceAdjustmentSerializer
     company_field = "invoice__company"
+    # الإضافة/الخصم تتبع فرع فاتورتها: بلا هذا كان تعديل/حذف مسودة إضافة
+    # فرع آخر متاحًا بمعرفة رقمها.
+    branch_field = "invoice__branch"
     permission_map = BASE
     http_method_names = ["get", "patch", "delete", "head", "options"]
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         invoice = self.request.query_params.get("invoice")
         return qs.filter(invoice_id=invoice) if invoice else qs
 

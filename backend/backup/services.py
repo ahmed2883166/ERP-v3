@@ -16,6 +16,13 @@
      المفتاح) قبل أي شيء: الملف المعدَّل أو المقطوع أو بمفتاح خطأ يُرفض
      قبل أي مسح. النسخ القديمة غير المشفرة تُقبل افتراضيًا (مع تنبيه)
      إلا إذا ضُبط BACKUP_ALLOW_UNENCRYPTED_RESTORE=false.
+
+  الاستعادة لا تُنفَّذ بطلب واحد: الملف يُرفع ويُتحقق منه ويُحجز في
+  مجلد خاص ببصمة SHA-256، ويُصدر رمز لمرة واحدة (10 دقائق)، ثم لا
+  يحدث التبديل إلا بتأكيد يشترط: الرمز + كلمة سر مشرف عام (superuser
+  لأن الاستعادة تستبدل قاعدة البيانات كلها، كل الشركات) + كتابة اسم
+  قاعدة البيانات حرفيًا + تطابق بصمة الملف. سجل التدقيق يُكتب قبل
+  التبديل وبعده (انظر request_restore / confirm_restore).
   1. التحقق من الملف (بصمة PGDMP + قراءة فهرس pg_restore -l + بصمة
      جداول ERP-v3) — ملف ليس نسخة من هذا البرنامج يُرفض قبل أي مسح.
   2. الاستعادة في قاعدة بيانات مؤقتة جديدة، والتحقق منها (جداول
@@ -85,6 +92,14 @@ MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 غيغابايت كحد أقصى 
 
 class BackupError(ValueError):
     """خطأ تشغيلي في النسخ/الاستعادة/التصفير — يُعرض للمستخدم كما هو."""
+
+
+class RestoreNotAllowed(BackupError):
+    """طلب استعادة رفضه حارس الصلاحية — يُميَّز عن خطأ التشغيل ليُعاد 403.
+
+    الاستعادة تبدّل قاعدة البيانات كلها (كل الشركات)، فليست إجراءً على
+    مستوى شركة واحدة: تحتاج مشرفًا عامًا في السيرفر (is_superuser).
+    """
 
 
 # ---------------------------------------------------------------------------
@@ -810,6 +825,209 @@ def _perform_restore_plain(path, restored_from):
         if not swapped:
             _drop_database_quiet(tmp_db)
         connection.close()
+
+
+# ---------------------------------------------------------------------------
+# الاستعادة بتأكيد: رفع الملف + رمز لمرة واحدة، ثم تأكيد صريح
+# ---------------------------------------------------------------------------
+
+RESTORE_TOKEN_TTL_MINUTES = 10
+RESTORE_STAGING_PREFIX = "erp-v3-restore-stage-"
+
+# نص الرفض الموحد لغير المشرف العام.
+RESTORE_SUPERUSER_REQUIRED = (
+    "الاستعادة تستبدل قاعدة البيانات كلها — كل الشركات وكل بياناتها — فليست إجراءً "
+    "على مستوى شركة واحدة: تحتاج حساب مشرف عام (superuser) على السيرفر. "
+    "اطلب من مشرف النظام تنفيذها بحسابه."
+)
+
+
+def assert_restore_superuser(user):
+    """حارس الاستعادة: مشرف عام فقط، وإلا رفض صريح يُعاد 403 في الواجهة."""
+    if not getattr(user, "is_superuser", False):
+        raise RestoreNotAllowed(RESTORE_SUPERUSER_REQUIRED)
+
+
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def prune_stale_restore_staging(now=None):
+    """حذف مجلدات الاستعادة المحجوزة التي انتهت مهلتها بلا تأكيد."""
+    cutoff = (now or time.time()) - RESTORE_TOKEN_TTL_MINUTES * 60
+    for work in Path(tempfile.gettempdir()).glob(f"{RESTORE_STAGING_PREFIX}*"):
+        try:
+            if work.is_dir() and work.stat().st_mtime < cutoff:
+                shutil.rmtree(work, ignore_errors=True)
+        except OSError:
+            logger.warning("تعذّر حذف مجلد استعادة قديم: %s", work)
+
+
+def stage_restore_upload(upload):
+    """يحجز الملف المرفوع في مجلد خاص (0700) بملف 0600، ويعيد (مسار, حجم, بصمة).
+
+    لا يُكتب الملف في مجلد النظام العام باسم متوقع: المجلد نفسه يُنشأ
+    بـ mkdtemp (0700) والملف بـ mkstemp (0600)، ولا يُقرأ إلا من خطوة
+    التأكيد التي تحمل مساره في سجل الطلب.
+    """
+    prune_stale_restore_staging()
+    work = Path(tempfile.mkdtemp(prefix=RESTORE_STAGING_PREFIX))
+    fd, name = tempfile.mkstemp(prefix="upload-", suffix=".dump", dir=work)
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with os.fdopen(fd, "wb") as dest:
+            for chunk in upload.chunks():
+                digest.update(chunk)
+                size += len(chunk)
+                dest.write(chunk)
+    except BaseException:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+    path = Path(name)
+    os.chmod(path, 0o600)
+    return path, size, digest.hexdigest()
+
+
+def request_restore(user, upload):
+    """الخطوة 1 من الاستعادة: تحقق من الملف وحجزه، وإصدار رمز تأكيد.
+
+    لا يبدّل شيئًا: لا قاعدة مؤقتة ولا مساس بالقاعدة الحالية. الملف
+    يُتحقق منه كنسخة من هذا البرنامج قبل إصدار الرمز، ويُحجز ببصمته
+    حتى تُطابق في خطوة التأكيد — فلا يُستعاد ملف غير الذي رآه الطالب.
+    """
+    from .models import RestoreRequest
+
+    assert_restore_superuser(user)
+    staged, size, digest = stage_restore_upload(upload)
+    ok, reason = validate_backup(staged)
+    if not ok:
+        shutil.rmtree(staged.parent, ignore_errors=True)
+        raise BackupError(reason)
+    filename = os.path.basename(getattr(upload, "name", "") or "backup.dump")[:255]
+    token = secrets.token_urlsafe(32)
+    database = db_settings()["NAME"]
+    expires_at = timezone.now() + timedelta(minutes=RESTORE_TOKEN_TTL_MINUTES)
+    RestoreRequest.objects.create(
+        user=user,
+        token_hash=_hash_token(token),
+        filename=filename,
+        staged_path=str(staged),
+        size_bytes=size,
+        sha256=digest,
+        database_name=database,
+        expires_at=expires_at,
+    )
+    log_action(
+        user=user,
+        company=getattr(user, "company", None),
+        action="restore",
+        resource_type="restore",
+        label=filename,
+        details={
+            "stage": "requested",
+            "size": size,
+            "sha256": digest,
+            "database": database,
+            "company_id": getattr(user, "company_id", None),
+        },
+    )
+    return {
+        "token": token,
+        "filename": filename,
+        "size": size,
+        "sha256": digest,
+        "database": database,
+        "confirmation": database,
+        "expires_at": expires_at.isoformat(),
+        "expires_in_minutes": RESTORE_TOKEN_TTL_MINUTES,
+    }
+
+
+def confirm_restore(user, token, password, confirmation):
+    """الخطوة 2 من الاستعادة: رمز + كلمة سر المشرف + كتابة اسم القاعدة.
+
+    الترتيب: الرمز، ثم الصلاحية، ثم كلمة السر، ثم الاسم المكتوب، ثم
+    بصمة الملف المحجوز، ثم التبديل. لا يبدأ أي مساس بالقاعدة قبل
+    اكتمالها جميعًا.
+
+    سجل التدقيق يُكتب قبل التبديل (من طلب الاستعادة، وماذا رفع، ومتى)
+    وبعده (نتيجة التبديل). سطر «قبل التبديل» لا يمكن أن يبقى في القاعدة
+    الجديدة لأنها قادمة من النسخة نفسها، فيبقى في القاعدة القديمة
+    المحفوظة باسم *_prev_*؛ وسطر النتيجة يُكتب بعد التبديل في القاعدة
+    الجديدة، وفشله لا يُفشل استعادة تمت بالفعل.
+    """
+    from .models import RestoreRequest
+
+    assert_restore_superuser(user)
+    with transaction.atomic():
+        # قفل الصف: طلبان متزامنان بالرمز نفسه يتسلسلان، والثاني يجد
+        # الرمز مستخدمًا فيُرفض — لا استعادتان لملف واحد.
+        req = RestoreRequest.objects.select_for_update().filter(token_hash=_hash_token(token or ""), user=user).first()
+        if req is None:
+            raise BackupError("رمز الاستعادة غير صحيح.")
+        if req.used_at is not None:
+            raise BackupError("رمز الاستعادة مستخدم من قبل — ارفع الملف من جديد.")
+        if timezone.now() > req.expires_at:
+            raise BackupError("انتهت صلاحية رمز الاستعادة (10 دقائق) — ارفع الملف من جديد.")
+        if not user.check_password(password or ""):
+            raise BackupError("كلمة سر المشرف العام غير صحيحة.")
+        if (confirmation or "").strip() != req.database_name:
+            raise BackupError(f"اكتب اسم قاعدة البيانات «{req.database_name}» حرفيًا للتأكيد.")
+        staged = Path(req.staged_path)
+        if not staged.exists():
+            raise BackupError("ملف النسخة المحجوز لم يعد موجودًا — ارفع الملف من جديد.")
+        if _sha256_file(staged) != req.sha256:
+            raise BackupError("ملف النسخة المحجوز تغيّر بعد الرفع — ارفعه من جديد.")
+        # حجز ذري قبل التبديل: لا يُستهلك الرمز مرتين.
+        reserved = RestoreRequest.objects.filter(pk=req.pk, used_at__isnull=True).update(used_at=timezone.now())
+        if reserved != 1:
+            raise BackupError("رمز الاستعادة مستخدم من قبل — ارفع الملف من جديد.")
+        filename = req.filename
+        database = req.database_name
+        company_id = getattr(user, "company_id", None)
+        log_action(
+            user=user,
+            company=getattr(user, "company", None),
+            action="restore",
+            resource_type="restore",
+            label=filename,
+            details={
+                "stage": "before-swap",
+                "sha256": req.sha256,
+                "size": req.size_bytes,
+                "database": database,
+                "company_id": company_id,
+            },
+        )
+    try:
+        result = perform_restore(staged)
+    finally:
+        shutil.rmtree(staged.parent, ignore_errors=True)
+    try:
+        # بلا شركة عن قصد: القاعدة الجديدة قد لا تحمل الشركة أو المستخدم
+        # نفسيهما، فسطر التدقيق يُحفظ بلا مفتاح خارجي ولا يُفشل الاستعادة.
+        log_action(
+            user=None,
+            company=None,
+            action="restore",
+            resource_type="restore",
+            label=filename,
+            details={
+                "stage": "completed",
+                "database": result["database"],
+                "previous_database": result["previous_database"],
+                "company_id": company_id,
+            },
+        )
+    except Exception:
+        logger.warning("تعذّر تسجيل حدث الاستعادة في القاعدة الجديدة", exc_info=True)
+    result["filename"] = filename
+    return result
 
 
 # ---------------------------------------------------------------------------

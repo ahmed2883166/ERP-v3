@@ -4,6 +4,7 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     AutoBackupDownloadView,
     BackupDownloadView,
+    BackupRestoreConfirmView,
     BackupRestoreView,
     BackupRunViewSet,
     BackupSettingsView,
@@ -23,6 +24,7 @@ urlpatterns = [
     path("download/", BackupDownloadView.as_view(), name="backup-download"),
     path("auto/<str:filename>/", AutoBackupDownloadView.as_view(), name="backup-auto-download"),
     path("restore/", BackupRestoreView.as_view(), name="backup-restore"),
+    path("restore/confirm/", BackupRestoreConfirmView.as_view(), name="backup-restore-confirm"),
     path("reset/request/", ResetRequestView.as_view(), name="backup-reset-request"),
     path("reset/confirm/", ResetConfirmView.as_view(), name="backup-reset-confirm"),
     path("", include(router.urls)),

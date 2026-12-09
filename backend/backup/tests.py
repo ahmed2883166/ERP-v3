@@ -185,6 +185,9 @@ class BackupTests(TestCase):
         self.assertEqual(exists, 0)
 
     def test_restore_endpoint_refuses_in_tests(self):
+        # الاستعادة تحتاج مشرفًا عامًا أولًا (SM-03)، ثم يرفضها حارس قاعدة الاختبار.
+        root = User.objects.create_superuser(username="root-restore-guard", password="pass1234")
+        self.client.force_authenticate(user=root)
         tmp = self._make_dump()
         with open(tmp, "rb") as f:
             resp = self.client.post(

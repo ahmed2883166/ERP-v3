@@ -1,12 +1,12 @@
 """واجهات النسخ الاحتياطي والاستعادة والتصفير — إدارة فقط.
 
 كل الإجراءات هنا تتطلب صلاحية backup:manage (دور المدير)، عدا العرض
-الذي يتطلب backup:view. الاستعادة عملية على مستوى قاعدة البيانات
-كلها، أما التصفير فمقيّد بشركة الطالب وحدها ولا يمسّ شركة أخرى
-ولا يمحو سجل التدقيق.
+الذي يتطلب backup:view. التصفير مقيّد بشركة الطالب وحدها ولا يمسّ
+شركة أخرى ولا يمحو سجل التدقيق، أما الاستعادة فتستبدل قاعدة البيانات
+كلها (كل الشركات) ولذلك تحتاج مشرفًا عامًا (superuser) ولا تتم إلا
+على خطوتين: رفع الملف ورمز تأكيد، ثم كلمة السر واسم القاعدة.
 """
 
-import os
 import re
 import tempfile
 from pathlib import Path
@@ -181,16 +181,19 @@ class AutoBackupDownloadView(_BackupBase):
 
 @method_decorator(transaction.non_atomic_requests, name="dispatch")
 class BackupRestoreView(_BackupBase):
-    """استعادة قاعدة البيانات من ملف نسخة مرفوع.
+    """الخطوة 1 من الاستعادة: رفع الملف + تحقق + رمز تأكيد — بلا أي تبديل.
 
-    خارج معاملة الطلب لأن الاستعادة تغلق اتصال Django وتبدّل قاعدة
-    البيانات نفسها؛ سجل التدقيق بعد التبديل يرفع خطأه ولا يبتلعه.
-
-    يرفض في بيئة الاختبار، ويرفض أي ملف ليس نسخة صحيحة من هذا البرنامج
-    قبل أي مسح. الاستعادة نفسها تتم في قاعدة مؤقتة ثم تبديل آمن.
+    الاستعادة تستبدل قاعدة البيانات كلها (كل الشركات)، فلا تُنفَّذ بطلب
+    واحد: هذا الطلب يتحقق من الملف ويحجزه في مجلد خاص ويعيد رمزًا لمرة
+    واحدة، ولا يمسّ القاعدة الحالية إطلاقًا. التبديل يحدث في
+    /restore/confirm/ وحده، بكلمة سر مشرف عام + اسم قاعدة البيانات مكتوبًا.
     """
 
     def post(self, request):
+        try:
+            services.assert_restore_superuser(request.user)
+        except services.RestoreNotAllowed as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
         if is_test_database():
             return Response(
                 {"detail": "الاستعادة ممنوعة أثناء تشغيل الاختبارات."},
@@ -201,48 +204,66 @@ class BackupRestoreView(_BackupBase):
             return Response({"detail": "أرفق ملف النسخة أولًا."}, status=status.HTTP_400_BAD_REQUEST)
         if upload.size > services.MAX_UPLOAD_BYTES:
             return Response({"detail": "ملف النسخة كبير جدًا (الحد 2 غيغابايت)."}, status=status.HTTP_400_BAD_REQUEST)
-        tmp_path = Path(tempfile.gettempdir()) / (
-            f"erp-v3-restore-{request.user.pk}-{services.backup_filename_now(prefix='')}"
-        )
         try:
-            with open(tmp_path, "wb") as dest:
-                for chunk in upload.chunks():
-                    dest.write(chunk)
-            result = services.perform_restore(tmp_path)
-            log_action(
-                user=request.user,
-                company=_admin_company(request),
-                action="restore",
-                resource_type="restore",
-                label=result["restored_from"],
-                details={
-                    "previous_database": result["previous_database"],
-                    "database": result["database"],
-                },
-            )
-            return Response(
-                {
-                    "detail": "تمت الاستعادة بنجاح.",
-                    "database": result["database"],
-                    "previous_database": result["previous_database"],
-                    "restored_from": result["restored_from"],
-                    "encrypted": result["encrypted"],
-                    "legacy_unencrypted": result["legacy_unencrypted"],
-                    "warning": (
-                        "الملف نسخة قديمة غير مشفرة — أُخذت قبل تفعيل التشفير. "
-                        "خذ نسخة جديدة مشفرة واحذف القديمة من كل مكان."
-                        if result["legacy_unencrypted"]
-                        else None
-                    ),
-                }
-            )
+            data = services.request_restore(request.user, upload)
+        except services.RestoreNotAllowed as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
         except BackupError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        finally:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
+        return Response(
+            {
+                "detail": (
+                    "تم التحقق من الملف وحجزه. أكمل التأكيد بكلمة سر المشرف العام وكتابة اسم قاعدة البيانات حرفيًا."
+                ),
+                **data,
+            }
+        )
+
+
+@method_decorator(transaction.non_atomic_requests, name="dispatch")
+class BackupRestoreConfirmView(_BackupBase):
+    """الخطوة 2 من الاستعادة: رمز + كلمة سر المشرف العام + كتابة اسم القاعدة.
+
+    لا يبدأ أي مساس بالقاعدة قبل اكتمال الثلاثة، ثم مطابقة بصمة الملف
+    المحجوز. سجل التدقيق يُكتب قبل التبديل وبعده.
+    """
+
+    def post(self, request):
+        try:
+            services.assert_restore_superuser(request.user)
+        except services.RestoreNotAllowed as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+        if is_test_database():
+            return Response(
+                {"detail": "الاستعادة ممنوعة أثناء تشغيل الاختبارات."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            result = services.confirm_restore(
+                request.user,
+                token=request.data.get("token") or "",
+                password=request.data.get("password") or "",
+                confirmation=request.data.get("confirmation") or "",
+            )
+        except services.RestoreNotAllowed as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+        except BackupError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            {
+                "detail": "تمت الاستعادة بنجاح.",
+                "database": result["database"],
+                "previous_database": result["previous_database"],
+                "restored_from": result["restored_from"],
+                "encrypted": result["encrypted"],
+                "legacy_unencrypted": result["legacy_unencrypted"],
+                "warning": (
+                    "الملف نسخة قديمة غير مشفرة — أُخذت قبل تفعيل التشفير. خذ نسخة جديدة مشفرة واحذف القديمة من كل مكان."
+                    if result["legacy_unencrypted"]
+                    else None
+                ),
+            }
+        )
 
 
 class ResetRequestView(_BackupBase):

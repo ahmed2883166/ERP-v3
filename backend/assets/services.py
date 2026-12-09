@@ -734,6 +734,24 @@ def _rates_from_book_value(asset, component, book_value, salvage, life, start, e
     return monthly, per_unit
 
 
+def _closes_useful_life(asset: Asset, component, start, life, seg_end, changes) -> bool:
+    """هل ينتهي العمر الإنتاجي للوحدة عند آخر يوم في الشهر المنتهي بـseg_end؟
+
+    إهلاك القسط الثابت والمتناقص يُقرَّب شهريًا إلى قرشين، فمجموع
+    الأقساط لا يطابق القابل للإهلاك بالضرورة: القسط الثابت يتوقف قبل
+    التخريدية بفارق التقريب، والمتناقص لا يبلغها أصلًا. الشهر الأخير
+    من العمر هو موضع التسوية: قسطه = المتبقي فوق التخريدية بالضبط،
+    فينتهي الجدول على التخريدية وتبقى القيمة الدفترية = التخريدية.
+
+    الشرط أن يكون المقطع شهرًا كاملًا (لا قسط جزئي حتى تاريخ استبعاد
+    في منتصف الشهر — ذاك إهلاك عن أيام استُخدمت لا تسوية عمر)، وأن
+    يكون العمر قد انقضى عند نهايته (بعد أي تغيير تقدير يمدّه أو يقصره).
+    """
+    if seg_end.day != calendar.monthrange(seg_end.year, seg_end.month)[1]:
+        return False
+    return _remaining_months_at(asset, component, start, life, seg_end, changes) <= 0
+
+
 def _depreciation_charge(asset: Asset, component, interval_start, interval_end) -> Decimal:
     """إهلاك وحدة عن فترة [البداية، النهاية] بالمعدلات السارية فيها.
 
@@ -867,6 +885,7 @@ def _depreciation_charge(asset: Asset, component, interval_start, interval_end) 
         if seg_end >= cursor:
             days_in_month = calendar.monthrange(cursor.year, cursor.month)[1]
             days = (seg_end - cursor).days + 1
+            chargeable = max(ZERO, book_value - salvage)
             if method == Asset.Method.UNITS_OF_PRODUCTION:
                 units = (
                     AssetProduction.objects.filter(
@@ -883,7 +902,12 @@ def _depreciation_charge(asset: Asset, component, interval_start, interval_end) 
                 charge = book_value * rate / declining_denominator * Decimal(days) / Decimal(days_in_month)
             else:
                 charge = monthly * Decimal(days) / Decimal(days_in_month)
-            charge = _q(min(charge, max(ZERO, book_value - salvage)))
+            if method != Asset.Method.UNITS_OF_PRODUCTION and _closes_useful_life(
+                asset, component, start, life, seg_end, changes
+            ):
+                # تسوية الشهر الأخير: المتبقي فوق التخريدية كله، لا القسط المقرَّب.
+                charge = chargeable
+            charge = _q(min(charge, chargeable))
             total += charge
             book_value -= charge
             cursor = seg_end + timedelta(days=1)
@@ -2207,6 +2231,7 @@ def depreciation_schedule(asset: Asset, as_of=None):
             cursor = max(last_date + timedelta(days=1), start)
             left = remaining
             book_value = Decimal(str(cost)) - accumulated
+            all_changes = _estimate_changes(asset, component)
             while left > 0 and len(projection) <= life + 1:
                 month_end = date(cursor.year, cursor.month, calendar.monthrange(cursor.year, cursor.month)[1])
                 seg_end = month_end
@@ -2217,6 +2242,9 @@ def depreciation_schedule(asset: Asset, as_of=None):
                     book_value -= amount
                 else:
                     amount = min(_q(monthly * Decimal(days) / Decimal(days_in_month)), left)
+                if _closes_useful_life(asset, component, start, life, seg_end, all_changes):
+                    # نفس تسوية الشهر الأخير في التشغيل الشهري: المتبقي كله.
+                    amount = left
                 if amount <= 0:
                     break
                 projection.append({"period": f"{cursor.year}-{cursor.month:02d}", "amount": str(amount)})

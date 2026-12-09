@@ -1112,6 +1112,7 @@ class CustomerReceiptViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         "list": RETAIL_READ,
         "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
+        "reverse": ("retail", "reverse"),
     }
 
     def get_queryset(self):
@@ -1132,6 +1133,17 @@ class CustomerReceiptViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
             label=receipt.number,
             details={"amount": str(receipt.amount), "customer": receipt.customer.name if receipt.customer_id else ""},
         )
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس إيصال تحصيل: القيد والخزينة والمستند في معاملة واحدة."""
+        from .services import reverse_customer_receipt
+
+        try:
+            receipt = reverse_customer_receipt(self.get_object(), created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(receipt).data)
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)

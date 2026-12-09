@@ -1260,10 +1260,12 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "amount",
             "notes",
             "created_at",
+            "status",
+            "reversal_entry",
             "allocations",
             "allocations_input",
         ]
-        read_only_fields = ["company", "number", "treasury_transaction", "created_at"]
+        read_only_fields = ["company", "number", "treasury_transaction", "created_at", "status", "reversal_entry"]
         # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
         extra_kwargs = {"branch": {"required": False}}
 

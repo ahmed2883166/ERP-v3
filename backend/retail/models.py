@@ -1047,6 +1047,22 @@ class CustomerReceipt(models.Model):
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    # حالة المستند: عكس الإيصال من مساره يجعل قيده وقيد العكس محفوظين
+    # ويصبغ الإيصال REVERSED، فلا يبقى إيصال قائم بلا أثر محاسبي.
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.POSTED)
+    reversal_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="reversed_customer_receipts",
+        verbose_name="قيد العكس",
+    )
+
     class Meta:
         verbose_name = "إيصال تحصيل"
         verbose_name_plural = "إيصالات التحصيل"

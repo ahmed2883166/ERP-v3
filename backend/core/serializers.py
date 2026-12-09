@@ -124,6 +124,20 @@ class BranchSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
         read_only_fields = ["company"]
 
 
+class UserLookupSerializer(serializers.ModelSerializer):
+    """قراءة خفيفة للمستخدمين: الهوية والاسم فقط.
+
+    تُستخدم في القوائم التي تحتاج اختيار مستخدم (مثل فلتر سجل التدقيق)
+    لمن لا يملك core:manage، فلا تصل بيانات حساب أحد (بريد، هاتف،
+    دور، فرع، حالة) لمن لا يدير المستخدمين.
+    """
+
+    class Meta:
+        model = User
+        fields = ["id", "username", "first_name", "last_name"]
+        read_only_fields = fields
+
+
 class UserSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     company_name = serializers.CharField(source="company.name", read_only=True)
 

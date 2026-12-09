@@ -23,6 +23,7 @@ from .serializers import (
     FiscalYearSerializer,
     PeriodSerializer,
     UserCreateSerializer,
+    UserLookupSerializer,
     UserSerializer,
 )
 from audit.services import audit_changes, audit_snapshot, log_action
@@ -496,8 +497,11 @@ class BranchViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = User.objects.select_related("company", "branch")
     permission_map = {
+        # القائمة نفسها تبقى لـcore:view لأن شاشات أخرى (سجل التدقيق)
+        # تحتاج اختيار مستخدم، لكن الرد وقتها محدود بالهوية والاسم فقط
+        # عبر UserLookupSerializer. بطاقة المستخدم الكاملة للإدارة.
         "list": ("core", "view"),
-        "retrieve": ("core", "view"),
+        "retrieve": ("core", "manage"),
         "create": ("core", "manage"),
         "update": ("core", "manage"),
         "partial_update": ("core", "manage"),
@@ -513,6 +517,13 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     def get_serializer_class(self):
         if self.action == "create":
             return UserCreateSerializer
+        if self.action == "list":
+            from permissions.services import user_has_permission_in_request
+
+            if not user_has_permission_in_request(
+                self.request, self.get_company(), "core", "manage"
+            ):
+                return UserLookupSerializer
         return UserSerializer
 
     def perform_create(self, serializer):

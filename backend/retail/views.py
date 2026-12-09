@@ -1434,6 +1434,17 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
     def get_queryset(self):
         return self.apply_branch_filter(super().get_queryset())
 
+    def destroy(self, request, *args, **kwargs):
+        # المرحّلة لا تُحذف: القيد وحركات المخزون تبقى معلّقة بلا مستند
+        # يفسرها. التسوية الخاطئة تُعالج بتسوية معاكسة، لا بمحو المستند.
+        instance = self.get_object()
+        if instance.status == StockAdjustment.Status.POSTED:
+            return Response(
+                {"detail": "لا يمكن حذف تسوية مرحّلة — لها قيد وحركات مخزون. أنشئ تسوية معاكسة بدل الحذف."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return super().destroy(request, *args, **kwargs)
+
     def perform_create(self, serializer):
         fill_branch(serializer, self)
         adjustment = serializer.save(company=self.get_company(), created_by=self.request.user)

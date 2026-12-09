@@ -110,6 +110,36 @@ class InventoryAuditTests(TestCase):
         # الشحن لم يضف حدث تعديل أو ترحيل: سجلا الشحن والاستلام كما هما.
         self.assertFalse(logs.filter(action__in=("update", "post")).exists())
 
+    def test_posted_adjustment_delete_rejected(self):
+        Stock.objects.create(
+            company=self.company,
+            branch=self.branch,
+            product=self.product,
+            quantity=Decimal("10"),
+        )
+        resp = self.client.post(
+            "/api/retail/adjustments/",
+            {
+                "branch": self.branch.pk,
+                "kind": "ADJUSTMENT",
+                "adjustment_date": self.today,
+                "lines": [{"product": self.product.pk, "counted_quantity": "8"}],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        adjustment_id = resp.data["id"]
+        resp = self.approver_client.post(f"/api/retail/adjustments/{adjustment_id}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        # المرحّلة لا تُحذف: القيد وحركات المخزون تبقى معلقة بلا مستند.
+        resp = self.client.delete(f"/api/retail/adjustments/{adjustment_id}/")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("مرحّلة", resp.data["detail"])
+        self.assertTrue(StockAdjustment.objects.filter(pk=adjustment_id).exists())
+        self.assertFalse(
+            AuditLog.objects.filter(resource_type="stock_adjustment", action="delete", object_id=adjustment_id).exists()
+        )
+
     # ------------------------------------------------------------------
     # جلسة الجرد
     # ------------------------------------------------------------------

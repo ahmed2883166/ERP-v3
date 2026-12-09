@@ -4,6 +4,9 @@ from decimal import Decimal
 
 from django.db import models
 
+# أقصى مبلغ في سطر موازنة: max_digits=15 وdecimal_places=2 → 13 خانة صحيحة.
+MAX_BUDGET_AMOUNT = Decimal("9999999999999.99")
+
 
 class BudgetLine(models.Model):
     """سطر موازنة: مبلغ مخطط لحساب في شهر من السنة المالية."""

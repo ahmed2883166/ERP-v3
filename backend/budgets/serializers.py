@@ -1,14 +1,34 @@
+from decimal import Decimal
+
 from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
-from .models import BudgetLine
+from .models import MAX_BUDGET_AMOUNT, BudgetLine
 
 
 class BudgetLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     account_code = serializers.CharField(source="account.code", read_only=True)
     account_name = serializers.CharField(source="account.name_ar", read_only=True)
     fiscal_year_name = serializers.CharField(source="fiscal_year.name", read_only=True)
+    # رسائل عربية بدل رسائل DRF الافتراضية: الخطأ هنا يصل للمستخدم في
+    # واجهة الموازنة، ورسالة إنجليزية عامة لا تقول أي رقم خطأ ولماذا.
+    amount = serializers.DecimalField(
+        max_digits=15,
+        decimal_places=2,
+        error_messages={
+            "invalid": "المبلغ غير صحيح: أدخل رقمًا بخانتين عشريتين على الأكثر.",
+            "max_digits": "المبلغ أكبر من المسموح (13 خانة صحيحة وخانتان عشريتان).",
+            "max_decimal_places": "المبلغ غير صحيح: خانتان عشريتان على الأكثر.",
+            "max_whole_digits": "المبلغ أكبر من المسموح (13 خانة صحيحة وخانتان عشريتان).",
+        },
+    )
+    month = serializers.IntegerField(
+        error_messages={
+            "invalid": "الشهر يجب أن يكون رقمًا صحيحًا من 1 إلى 12.",
+            "required": "الشهر مطلوب.",
+        },
+    )
 
     class Meta:
         model = BudgetLine
@@ -24,3 +44,48 @@ class BudgetLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             "amount",
         ]
         read_only_fields = ["company"]
+
+    def validate_month(self, value):
+        if value < 1 or value > 12:
+            raise serializers.ValidationError("الشهر يجب أن يكون من 1 إلى 12.")
+        return value
+
+    def validate_amount(self, value):
+        # نفس قاعدة حفظ الشبكة (save_grid): صفر أو أكبر، ولا تجاوز للحد.
+        amount = Decimal(value)
+        if not amount.is_finite() or amount < 0:
+            raise serializers.ValidationError("المبلغ يجب أن يكون صفرًا أو أكبر.")
+        if amount != amount.quantize(Decimal("0.01")) or amount > MAX_BUDGET_AMOUNT:
+            raise serializers.ValidationError("المبلغ غير صحيح: خانتان عشريتان على الأكثر.")
+        return amount
+
+    def validate(self, attrs):
+        """منع سطر مكرر (شركة، سنة مالية، حساب، شهر) برسالة عربية.
+
+        بدون هذا الفحص يصل التكرار إلى قيد unique_together في القاعدة
+        فيخرج IntegrityError = خطأ 500 بدل رسالة يفهمها المستخدم.
+        """
+        instance = getattr(self, "instance", None)
+
+        def pick(name):
+            if name in attrs:
+                return attrs[name]
+            return getattr(instance, name, None)
+
+        company = self._company() or getattr(instance, "company", None)
+        fiscal_year = pick("fiscal_year")
+        account = pick("account")
+        month = pick("month")
+        if company is None or fiscal_year is None or account is None or month is None:
+            return attrs
+        duplicates = BudgetLine.objects.filter(
+            company=company,
+            fiscal_year=fiscal_year,
+            account=account,
+            month=month,
+        )
+        if instance is not None:
+            duplicates = duplicates.exclude(pk=instance.pk)
+        if duplicates.exists():
+            raise serializers.ValidationError("يوجد سطر موازنة لنفس الحساب والشهر في هذه السنة المالية.")
+        return attrs

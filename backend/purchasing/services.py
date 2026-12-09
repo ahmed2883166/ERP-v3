@@ -2465,6 +2465,19 @@ def rfq_comparison(rfq: SupplierRFQ) -> dict:
     }
 
 
+def assert_rfq_in_branch(rfq, branch, label="طلب عرض الأسعار"):
+    """طلب عروض فرع آخر خارج نطاق مستخدم محدود بفرع — يُرفض.
+
+    branch=None تعني كل الفروع (مدير الشركة/صلاحية branch:all) فيمر
+    الفحص كما كان. عرض المورّد فرعُه فرعُ طلبه (لا عمود فرع عليه)،
+    فحارس الكتابة على الطلب المرجعي هو ما يمنع ربط عرض بطلب فرع آخر.
+    """
+    if branch is None or rfq is None:
+        return
+    if rfq.branch_id != branch.pk:
+        raise ValueError(f"{label} تابع لفرع آخر خارج نطاقك.")
+
+
 @transaction.atomic
 def award_rfq(rfq: SupplierRFQ, *, quote_id, user=None) -> PurchaseOrder:
     """ترسية طلب RFQ على عرض فائز — ينشئ أمر شراء مسودة ببنود العرض.

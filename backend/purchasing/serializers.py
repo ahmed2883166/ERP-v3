@@ -7,7 +7,7 @@ from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
-from core.permissions import default_branch_for_create
+from core.permissions import default_branch_for_create, write_branch_from_request
 from core.services import next_number
 
 from .models import (
@@ -28,7 +28,7 @@ from .models import (
     SupplierRFQ,
     SupplierRFQLine,
 )
-from .services import purchase_invoice_payment_for
+from .services import assert_rfq_in_branch, purchase_invoice_payment_for
 from django.utils import timezone
 
 
@@ -756,6 +756,28 @@ class SupplierQuoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
     def get_total(self, obj):
         total = sum((l.unit_price * l.rfq_line.quantity for l in obj.lines.all()), Decimal("0"))
         return str(total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+    def validate(self, attrs):
+        """عزل الفرع على مسار الكتابة: العرض يتبع فرع طلبه، وبنوده بنوده.
+
+        الطلب المرجعي يأتي من جسم الطلب (إنشاء/تعديل) أو من العرض نفسه،
+        وبنود العرض لا تخرج عن بنود طلبها — وإلا صار تعديل عرض فرع ربطًا
+        بطلب فرع آخر وقراءة لبياناته.
+        """
+        rfq = attrs.get("rfq") or getattr(self.instance, "rfq", None)
+        request = self.context.get("request")
+        branch = write_branch_from_request(request) if request is not None else None
+        try:
+            assert_rfq_in_branch(rfq, branch)
+        except ValueError as exc:
+            raise serializers.ValidationError({"rfq": str(exc)}) from exc
+        for line in attrs.get("lines") or []:
+            rfq_line = line.get("rfq_line")
+            if rfq_line is not None and rfq is not None and rfq_line.rfq_id != rfq.pk:
+                raise serializers.ValidationError(
+                    {"lines": "بند العرض يخص طلب عروض آخر — لا يُسعَّر عرض على بنود طلب غيره."}
+                )
+        return attrs
 
     def create(self, validated_data):
         lines_data = validated_data.pop("lines", [])

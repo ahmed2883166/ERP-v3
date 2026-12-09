@@ -55,6 +55,15 @@ class ReverseBranchScopeTests(TestCase):
                 description=f"تمويل صندوق الفرع {label}",
                 created_by=self.admin,
             )
+        self.other_employee = Employee.objects.create(
+            company=self.company,
+            code="E-CB3-B",
+            full_name_ar="موظف الفرع ب",
+            branch=self.other_branch,
+            hire_date=self.today,
+            basic_salary=Decimal("1000"),
+            currency=self.company.currency,
+        )
         self.employee = Employee.objects.create(
             company=self.company,
             code="E-CB3",
@@ -78,10 +87,10 @@ class ReverseBranchScopeTests(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.branch_user)
 
-    def _custody(self, treasury_account):
+    def _custody(self, treasury_account, employee=None):
         return issue_custody(
             company=self.company,
-            employee=self.employee,
+            employee=employee or self.employee,
             amount=Decimal("500"),
             purpose="عهدة اختبار",
             treasury_account=treasury_account,
@@ -89,8 +98,8 @@ class ReverseBranchScopeTests(TestCase):
             created_by=self.admin,
         )
 
-    def _settlement(self, treasury_account):
-        custody = self._custody(treasury_account)
+    def _settlement(self, treasury_account, employee=None):
+        custody = self._custody(treasury_account, employee)
         return settle_custody(
             custody,
             lines=[],
@@ -100,8 +109,15 @@ class ReverseBranchScopeTests(TestCase):
             created_by=self.admin,
         )
 
+    def _move_other_employee_to_branch(self):
+        """نقل موظف الفرع ب إلى الفرع أ بعد الصرف: العهدة تصبح مرئية
+        لمستخدم الفرع أ بينما حساب خزينتها ما زال في الفرع ب."""
+        self.other_employee.branch = self.branch
+        self.other_employee.save(update_fields=["branch"])
+
     def test_branch_user_cannot_reverse_other_branch_settlement(self):
-        settlement = self._settlement(self.other_cash)
+        settlement = self._settlement(self.other_cash, self.other_employee)
+        self._move_other_employee_to_branch()
         before = TreasuryAccount.objects.get(pk=self.other_cash.pk).current_balance
 
         res = self.client.post(f"/api/custody/settlements/{settlement.pk}/reverse/", {}, format="json")
@@ -111,7 +127,8 @@ class ReverseBranchScopeTests(TestCase):
         self.assertEqual(TreasuryAccount.objects.get(pk=self.other_cash.pk).current_balance, before)
 
     def test_branch_user_cannot_reverse_other_branch_issue(self):
-        custody = self._custody(self.other_cash)
+        custody = self._custody(self.other_cash, self.other_employee)
+        self._move_other_employee_to_branch()
         before = TreasuryAccount.objects.get(pk=self.other_cash.pk).current_balance
 
         res = self.client.post(f"/api/custody/custodies/{custody.pk}/reverse_issue/", {}, format="json")

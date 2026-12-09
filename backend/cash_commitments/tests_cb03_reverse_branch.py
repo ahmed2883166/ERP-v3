@@ -107,8 +107,11 @@ class ReverseBranchScopeTests(TestCase):
 
         res = self.client.post(f"/api/cash_commitments/payments/{payment.pk}/reverse/", {}, format="json")
 
-        self.assertEqual(res.status_code, 400)
-        self.assertIn("فرع آخر", str(res.data))
+        # الدفعة فرعُها فرعُ حساب خزينتها (branch_field)، فمستخدم الفرع أ
+        # لا يراها أصلًا: الرفض يأتي 404 من نطاق الفرع لا 400 من حارس العكس.
+        # حارس العكس (assert_treasury_in_branch) يبقى ظهيرًا لو صار الحساب
+        # مرئيًا بعد نقل الحساب بين الفروع.
+        self.assertEqual(res.status_code, 404)
         self.assertEqual(TreasuryAccount.objects.get(pk=self.other_cash.pk).current_balance, before)
         self.assertEqual(CashCommitmentPayment.objects.filter(pk=payment.pk).count(), 1)
 

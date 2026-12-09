@@ -1004,13 +1004,40 @@ def reverse_direct_expense(expense_id, actor=None) -> DirectExpense:
 # ---------------------------------------------------------------------------
 
 
+def billing_adjustments_totals(billings):
+    """إضافات المستخلصات وخصوماتها وصافيها (موقّع) من لقطات البنود المطبقة.
+
+    كل بند إضافة/خصم لقطة على المستخلص تحمل الحساب المقابل الذي اختاره
+    المستخدم، فيُجمع المبلغ كما رُحّل فعلًا ولا يُفترض حساب ثابت.
+    """
+    additions = Decimal("0")
+    deductions = Decimal("0")
+    for kind, amount in ContractingInvoiceAdjustment.objects.filter(billing__in=billings).values_list("kind", "amount"):
+        if kind == ContractingInvoiceAdjustmentItem.Kind.ADDITION:
+            additions += amount
+        else:
+            deductions += amount
+    additions = _money(additions)
+    deductions = _money(deductions)
+    return additions, deductions, _money(additions - deductions)
+
+
 def project_cost_report(project) -> dict:
-    """تقرير تكلفة مشروع + قائمة دخل المشروع (إيراد المستخلصات مقابل التكاليف)."""
-    billings = ProgressBilling.objects.filter(
-        project=project,
-        status__in=(ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID),
+    """تقرير تكلفة مشروع + قائمة دخل المشروع (إيراد المستخلصات مقابل التكاليف).
+
+    الإيراد يبقى قيمة الأعمال المعتمدة (billing.amount) كما هي، والإضافات
+    والخصومات تُعرض سطرًا مستقلًا بجانبه ولا تُدمج فيه؛ صافي الربح بعد
+    هذا السطر يطابق أثر قيد المستخلص المرحّل.
+    """
+    billings = list(
+        ProgressBilling.objects.filter(
+            project=project,
+            status__in=(ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID),
+        )
     )
     revenue = sum((b.amount for b in billings), Decimal("0"))
+    additions, deductions, adjustments_net = billing_adjustments_totals(billings)
+    adjusted_revenue = _money(revenue + adjustments_net)
     retention_held = sum((b.retention_amount for b in billings), Decimal("0"))
     retention_rel = sum((retention_released(b) for b in billings), Decimal("0"))
     collectible = sum((billing_collectible(b) for b in billings), Decimal("0"))
@@ -1038,7 +1065,11 @@ def project_cost_report(project) -> dict:
     subcontractor = _money(certified) + _money((unlinked["cash"] or Decimal("0")) + (unlinked["held"] or Decimal("0")))
     total_cost = _money(materials + direct + subcontractor)
     gross_profit = _money(revenue - total_cost)
+    profit_after_adjustments = _money(gross_profit + adjustments_net)
     margin = _money(gross_profit * Decimal("100") / revenue if revenue > 0 else Decimal("0"))
+    adjusted_margin = _money(
+        profit_after_adjustments * Decimal("100") / adjusted_revenue if adjusted_revenue > 0 else Decimal("0")
+    )
     contract_value = project.contracts.filter(status__in=(Contract.Status.ACTIVE, Contract.Status.COMPLETED)).aggregate(
         total=Sum("amount")
     )["total"] or Decimal("0")
@@ -1049,6 +1080,10 @@ def project_cost_report(project) -> dict:
         "budget": _money(project.budget),
         "contract_value": _money(contract_value),
         "revenue": _money(revenue),
+        "adjustments_additions": additions,
+        "adjustments_deductions": deductions,
+        "adjustments_net": adjustments_net,
+        "adjusted_revenue": adjusted_revenue,
         "billed_pct": billed_pct,
         "retention_held": _money(retention_held),
         "retention_released": _money(retention_rel),
@@ -1062,6 +1097,8 @@ def project_cost_report(project) -> dict:
         "subcontractor_certified": _money(certified),
         "total_cost": total_cost,
         "gross_profit": gross_profit,
+        "profit_after_adjustments": profit_after_adjustments,
         "margin_pct": margin,
+        "adjusted_margin_pct": adjusted_margin,
         "budget_variance": _money(project.budget - total_cost),
     }

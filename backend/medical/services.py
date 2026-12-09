@@ -89,11 +89,12 @@ def assert_branch_in_scope(record, branch, label):
         raise ValueError(f"{label} تابع لفرع آخر خارج نطاقك.")
 
 
-def assert_visit_branch_scope(*, branch, doctor=None, patient=None, scope=None):
-    """حدود الفرع لزيارة: الفرع داخل نطاق المستخدم، والطبيب والمريض من الفرع نفسه.
+def assert_visit_branch_scope(*, branch, doctor=None, scope=None):
+    """حدود الفرع لزيارة: الفرع داخل نطاق المستخدم، والطبيب من الفرع نفسه.
 
-    طبيب أو مريض من فرع آخر كان يُقبل ما دام في الشركة نفسها، فتُكتب
-    زيارة على فرع بطبيب أو ملف فرع آخر وتظهر في تقارير غير فرعها.
+    طبيب من فرع آخر كان يُقبل ما دام في الشركة نفسها، فتُكتب زيارة
+    فرع على طبيب فرع آخر وتظهر في تقارير غير فرعها. ملف المريض نفسه
+    للشركة كلها، والزيارة في فرع هي ما يجعل الملف ظاهرًا له.
     """
     if branch is None:
         raise ValueError("اختر الفرع.")
@@ -101,7 +102,6 @@ def assert_visit_branch_scope(*, branch, doctor=None, patient=None, scope=None):
         raise ValueError("لا يمكن تسجيل زيارة في فرع آخر خارج نطاقك.")
     if doctor is not None and doctor.branch_id is not None and doctor.branch_id != branch.pk:
         raise ValueError("الطبيب تابع لفرع آخر غير فرع الزيارة.")
-    assert_branch_in_scope(patient, branch, "المريض")
 
 
 # ---------------------------------------------------------------------------
@@ -216,7 +216,7 @@ def create_visit(
             raise ValueError(f"{label} تابع لشركة أخرى.")
     # حدود الفرع: فرع المستخدم، وفرع الطبيب والمريض نفسه — تُفحص في
     # الخدمة لا في الواجهة وحدها فلا يدخلها مسار آخر.
-    assert_visit_branch_scope(branch=branch, doctor=doctor, patient=patient, scope=branch_scope)
+    assert_visit_branch_scope(branch=branch, doctor=doctor, scope=branch_scope)
     if appointment is not None:
         locked = Appointment.objects.select_for_update().get(pk=appointment.pk)
         if locked.status not in APPOINTMENT_ACTIVE:

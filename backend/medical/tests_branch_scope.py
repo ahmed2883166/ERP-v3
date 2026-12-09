@@ -1,15 +1,17 @@
 """عزل الفروع في القطاع الطبي (fix/medical-branch-scope).
 
-كل مستند طبي يخص فرعًا واحدًا: ملف المريض، والموعد (فرع طبيبه)،
-والزيارة، والروشتة وسطورها، وطلب الفحص، وفاتورة الزيارة وبندها.
-مستخدم محدود بفرع لا يقرأ ولا ينشئ ولا يعدّل ولا يحذف ولا يرحّل ولا
-يعكس مستند فرع آخر — ولو عرف رقمه — ويبقى عمل الفرع نفسه يعمل.
+مستندات القطاع تخص فرعًا واحدًا: الموعد (فرع طبيبه)، والزيارة،
+والروشتة وسطورها، وطلب الفحص، وفاتورة الزيارة وبندها. مستخدم محدود
+بفرع لا يقرأ ولا ينشئ ولا يعدّل ولا يحذف ولا يرحّل ولا يعكس مستند فرع
+آخر — ولو عرف رقمه — ويبقى عمل الفرع نفسه يعمل.
+
+ملف المريض استثناء مقصود: ملف واحد للشركة كلها (تاريخ طبي واحد لا
+يتفرق)، وظهوره لفرع يعني علاقة خدمة (أُنشئ فيه، أو له زيارة فيه، أو
+موعد مع طبيب منه)، وملف بلا علاقة بفرعك لا يُقرأ ولا يُعدَّل منه.
 """
 
-import importlib
 from decimal import Decimal
 
-from django.apps import apps
 from django.utils import timezone
 
 from accounting.services import get_or_create_account
@@ -49,8 +51,12 @@ class MedicalBranchScopeBase(MedicalBase):
         # دور المحاسب لا يملك core:branch_all: نطاقه فرعه وحده.
         self.user_a = self._branch_user("staff-a", self.branch)
         self.user_b = self._branch_user("staff-b", self.branch2)
+        # ملف مريض فُتح في الفرع ب ولا علاقة له بالفرع أ.
         self.patient2 = Patient.objects.create(
-            company=self.company, branch=self.branch2, name="مريض فرع ثانٍ", phone="01000000009"
+            company=self.company,
+            created_in_branch=self.branch2,
+            name="مريض فرع ثانٍ",
+            phone="01000000009",
         )
         self.visit2 = create_visit(
             company=self.company,
@@ -125,20 +131,25 @@ class MedicalBranchScopeBase(MedicalBase):
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
 
+    def _create_patient(self, name):
+        resp = self.client.post(f"{API}/patients/", {"name": name}, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        return resp.data
 
-class PatientBranchScopeTests(MedicalBranchScopeBase):
-    def test_list_hides_other_branch_patients(self):
+
+class PatientVisibilityTests(MedicalBranchScopeBase):
+    """ملف واحد للشركة، وظهوره لفرع بحسب علاقته به."""
+
+    def test_patient_known_only_to_other_branch_is_hidden(self):
         resp = self.client.get(f"{API}/patients/")
         self.assertEqual(resp.status_code, 200, resp.content)
         ids = {row["id"] for row in resp.data["results"]}
         self.assertIn(self.patient["id"], ids)
         self.assertNotIn(self.patient2.pk, ids)
 
-    def test_detail_of_other_branch_patient_denied(self):
+    def test_detail_edit_and_delete_of_hidden_patient_denied(self):
         resp = self.client.get(f"{API}/patients/{self.patient2.pk}/")
         self.assertEqual(resp.status_code, 404, resp.content)
-
-    def test_edit_and_delete_other_branch_patient_denied(self):
         resp = self.client.patch(
             f"{API}/patients/{self.patient2.pk}/", {"allergies": "تعديل من فرع آخر"}, format="json"
         )
@@ -148,22 +159,92 @@ class PatientBranchScopeTests(MedicalBranchScopeBase):
         self.patient2.refresh_from_db()
         self.assertEqual(self.patient2.allergies, "")
 
-    def test_create_patient_in_other_branch_denied(self):
-        resp = self.client.post(f"{API}/patients/", {"name": "مريض مرفوض", "branch": self.branch2.pk}, format="json")
-        self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertFalse(Patient.objects.filter(name="مريض مرفوض").exists())
+    def test_create_needs_no_branch_and_is_tagged_to_the_opening_branch(self):
+        created = self._create_patient("مريض جديد")
+        patient = Patient.objects.get(pk=created["id"])
+        self.assertEqual(patient.created_in_branch_id, self.branch.pk)
+        self.assertEqual(patient.company_id, self.company.pk)
 
-    def test_create_patient_lands_in_user_branch(self):
-        resp = self.client.post(f"{API}/patients/", {"name": "مريض فرع أ"}, format="json")
+    def test_created_in_branch_cannot_be_set_or_changed(self):
+        resp = self.client.post(
+            f"{API}/patients/", {"name": "ملف", "created_in_branch": self.branch2.pk}, format="json"
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        resp = self.client.patch(
+            f"{API}/patients/{self.patient['id']}/", {"created_in_branch": self.branch2.pk}, format="json"
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(Patient.objects.get(pk=self.patient["id"]).created_in_branch_id, self.branch.pk)
+
+    def test_patient_opened_here_is_hidden_from_another_branch(self):
+        created = self._create_patient("مريض فرع أ")
+        self.client.force_authenticate(user=self.user_b)
+        resp = self.client.get(f"{API}/patients/{created['id']}/")
+        self.assertEqual(resp.status_code, 404, resp.content)
+
+    def test_patient_with_visit_here_is_visible_and_editable_here(self):
+        # ملف فُتح في الفرع ب وله زيارة في الفرع أ: يظهر لفرع أ ويُعدَّل منه.
+        shared = Patient.objects.create(company=self.company, created_in_branch=self.branch2, name="مريض مشترك")
+        create_visit(
+            company=self.company,
+            branch=self.branch,
+            patient=shared,
+            doctor=self.doctor,
+            visit_date=timezone.localdate(),
+        )
+        resp = self.client.get(f"{API}/patients/")
+        ids = {row["id"] for row in resp.data["results"]}
+        self.assertIn(shared.pk, ids)
+        resp = self.client.patch(f"{API}/patients/{shared.pk}/", {"allergies": "بنسلين"}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        shared.refresh_from_db()
+        self.assertEqual(shared.allergies, "بنسلين")
+
+    def test_patient_with_appointment_here_is_visible_here(self):
+        booked = Patient.objects.create(company=self.company, created_in_branch=self.branch2, name="مريض بموعد")
+        resp = self.client.post(
+            f"{API}/appointments/",
+            {
+                "patient": booked.pk,
+                "doctor": self.doctor.pk,
+                "appointment_date": "2026-12-06T10:00:00Z",
+                "duration_minutes": "30",
+            },
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.content)
-        patient = Patient.objects.get(pk=resp.data["id"])
-        self.assertEqual(patient.branch_id, self.branch.pk)
+        resp = self.client.get(f"{API}/patients/{booked.pk}/")
+        self.assertEqual(resp.status_code, 200, resp.content)
 
-    def test_patient_cannot_be_moved_to_other_branch(self):
-        resp = self.client.patch(f"{API}/patients/{self.patient['id']}/", {"branch": self.branch2.pk}, format="json")
-        self.assertEqual(resp.status_code, 400, resp.content)
-        patient = Patient.objects.get(pk=self.patient["id"])
-        self.assertEqual(patient.branch_id, self.branch.pk)
+    def test_unassigned_patient_stays_visible_everywhere(self):
+        legacy = Patient.objects.create(company=self.company, name="ملف قديم بلا فرع")
+        for user in (self.user_a, self.user_b):
+            self.client.force_authenticate(user=user)
+            resp = self.client.get(f"{API}/patients/{legacy.pk}/")
+            self.assertEqual(resp.status_code, 200, resp.content)
+
+    def test_create_then_book_visit_works_end_to_end(self):
+        created = self._create_patient("مريض جديد")
+        resp = self.client.post(
+            f"{API}/visits/",
+            {
+                "branch": self.branch.pk,
+                "patient": created["id"],
+                "doctor": self.doctor.pk,
+                "visit_date": self.today,
+                "diagnosis": "كشف أول",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        resp = self.client.get(f"{API}/visits/{resp.data['id']}/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        invoice = self.client.post(
+            f"{API}/visits/{resp.data['id']}/create_invoice/", {"examination_fee": "120"}, format="json"
+        )
+        self.assertEqual(invoice.status_code, 201, invoice.content)
+        posted = self.client.post(f"{API}/visit-invoices/{invoice.data['id']}/post/", {}, format="json")
+        self.assertEqual(posted.status_code, 200, posted.content)
 
 
 class AppointmentBranchScopeTests(MedicalBranchScopeBase):
@@ -182,10 +263,11 @@ class AppointmentBranchScopeTests(MedicalBranchScopeBase):
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("doctor", resp.data)
 
-    def test_patient_of_other_branch_denied(self):
+    def test_another_branch_patient_can_be_booked_and_becomes_visible(self):
         resp = self._appointment(patient=self.patient2.pk)
-        self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn("patient", resp.data)
+        self.assertEqual(resp.status_code, 201, resp.content)
+        resp = self.client.get(f"{API}/patients/{self.patient2.pk}/")
+        self.assertEqual(resp.status_code, 200, resp.content)
 
     def test_same_branch_appointment_still_works(self):
         resp = self._appointment()
@@ -212,16 +294,18 @@ class VisitBranchScopeTests(MedicalBranchScopeBase):
         return self.client.post(f"{API}/visits/", payload, format="json")
 
     def test_visit_in_other_branch_denied(self):
-        resp = self._visit(branch=self.branch2.pk, doctor=self.doctor2.pk, patient=self.patient2.pk)
+        resp = self._visit(branch=self.branch2.pk, doctor=self.doctor2.pk)
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_doctor_of_other_branch_denied(self):
         resp = self._visit(doctor=self.doctor2.pk)
         self.assertEqual(resp.status_code, 400, resp.content)
 
-    def test_patient_of_other_branch_denied(self):
+    def test_visit_for_another_branch_patient_makes_the_file_visible(self):
         resp = self._visit(patient=self.patient2.pk)
-        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(resp.status_code, 201, resp.content)
+        resp = self.client.get(f"{API}/patients/{self.patient2.pk}/")
+        self.assertEqual(resp.status_code, 200, resp.content)
 
     def test_same_branch_visit_still_works(self):
         visit = self._own_visit()
@@ -326,7 +410,7 @@ class InvoiceAdjustmentBranchScopeTests(MedicalBranchScopeBase):
         self.assertEqual(resp.status_code, 404, resp.content)
         self.assertTrue(MedicalInvoiceAdjustment.objects.filter(pk=self.adjustment2.pk).exists())
 
-    def test_adjustment_item_for_other_branch_patient_denied(self):
+    def test_adjustment_item_for_hidden_patient_denied(self):
         resp = self.client.post(
             f"{API}/invoice-adjustment-items/",
             {
@@ -341,7 +425,7 @@ class InvoiceAdjustmentBranchScopeTests(MedicalBranchScopeBase):
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("patient", resp.data)
 
-    def test_adjustment_item_of_other_branch_hidden_and_read_only(self):
+    def test_adjustment_item_of_hidden_patient_is_hidden_and_read_only(self):
         resp = self.client.get(f"{API}/invoice-adjustment-items/")
         self.assertEqual(resp.status_code, 200, resp.content)
         ids = {row["id"] for row in resp.data["results"]}
@@ -399,7 +483,9 @@ class OtherCompanyBranchScopeTests(MedicalBranchScopeBase):
             branch=other_branch,
             hire_date=timezone.localdate(),
         )
-        self.foreign_patient = Patient.objects.create(company=other, branch=other_branch, name="مريض شركة أخرى")
+        self.foreign_patient = Patient.objects.create(
+            company=other, created_in_branch=other_branch, name="مريض شركة أخرى"
+        )
         foreign_visit = create_visit(
             company=other,
             branch=other_branch,
@@ -415,15 +501,21 @@ class OtherCompanyBranchScopeTests(MedicalBranchScopeBase):
             examination_fee=Decimal("100"),
         )
 
-    def test_foreign_patient_denied_on_list_detail_create(self):
+    def test_foreign_patient_denied_on_list_and_detail(self):
         resp = self.client.get(f"{API}/patients/")
         ids = {row["id"] for row in resp.data["results"]}
         self.assertNotIn(self.foreign_patient.pk, ids)
         resp = self.client.get(f"{API}/patients/{self.foreign_patient.pk}/")
         self.assertEqual(resp.status_code, 404, resp.content)
-        resp = self.client.post(f"{API}/patients/", {"name": "تسريب", "branch": self.branch.pk}, format="json")
+        resp = self.client.patch(f"{API}/patients/{self.foreign_patient.pk}/", {"phone": "1"}, format="json")
+        self.assertEqual(resp.status_code, 404, resp.content)
+
+    def test_own_patient_create_stays_in_own_company(self):
+        resp = self.client.post(f"{API}/patients/", {"name": "مريض فرعنا"}, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
-        self.assertEqual(Patient.objects.get(pk=resp.data["id"]).company_id, self.company.pk)
+        patient = Patient.objects.get(pk=resp.data["id"])
+        self.assertEqual(patient.company_id, self.company.pk)
+        self.assertEqual(patient.created_in_branch_id, self.branch.pk)
 
     def test_foreign_invoice_denied_on_detail_post_reverse(self):
         resp = self.client.get(f"{API}/visit-invoices/{self.foreign_invoice.pk}/")
@@ -460,24 +552,3 @@ class BranchAllManagerScopeTests(MedicalBranchScopeBase):
         resp = self.client.get(f"{API}/patients/", HTTP_X_BRANCH="all")
         ids = {row["id"] for row in resp.data["results"]}
         self.assertIn(self.patient2.pk, ids)
-
-
-class PatientBranchBackfillTests(MedicalBranchScopeBase):
-    """ترحيل البيانات: الملفات القائمة تُنسب لفرعها لا تبقى بلا فرع."""
-
-    def test_backfill_takes_visit_branch_then_main_branch(self):
-        module = importlib.import_module("medical.migrations.0007_patient_branch")
-        with_visit = Patient.objects.create(company=self.company, name="ملف بلا فرع")
-        without_visit = Patient.objects.create(company=self.company, name="ملف بلا زيارة")
-        create_visit(
-            company=self.company,
-            branch=self.branch2,
-            patient=with_visit,
-            doctor=self.doctor2,
-            visit_date=timezone.localdate(),
-        )
-        module.backfill_patient_branch(apps, None)
-        with_visit.refresh_from_db()
-        without_visit.refresh_from_db()
-        self.assertEqual(with_visit.branch_id, self.branch2.pk)
-        self.assertEqual(without_visit.branch_id, self.branch.pk)

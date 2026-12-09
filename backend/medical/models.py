@@ -27,11 +27,13 @@ QTY = {"max_digits": 12, "decimal_places": 3}
 
 
 class Patient(models.Model):
-    """ملف مريض.
+    """ملف مريض — ملف واحد للشركة كلها.
 
-    الملف يخص فرعًا واحدًا كبقية مستندات القطاع: بياناته الشخصية
-    والطبية لا تُعرض لفرع آخر. الفرع فارغ في الصفوف القديمة التي
-    أُنشئت قبل الميزة (تظهر في كل الفروع حتى تُنسب لفرع).
+    التاريخ الطبي لا يتفرق بين الفروع: حساسية مسجَّلة في فرع لا بد
+    أن تراها بقية الفروع، وملفان لنفس المريض يعنيان قرارًا طبيًا على
+    نصف التاريخ. لذلك الملف على مستوى الشركة، وcreated_in_branch
+    يسجّل الفرع الذي فتح الملف فقط (لا يقيّد ظهوره)، والظهور لفرع
+    يأتي من علاقة خدمة: أُنشئ فيه، أو له زيارة فيه، أو موعد مع طبيب منه.
     """
 
     class Gender(models.TextChoices):
@@ -54,13 +56,13 @@ class Patient(models.Model):
         verbose_name="الشركة",
         related_name="patients",
     )
-    branch = models.ForeignKey(
+    created_in_branch = models.ForeignKey(
         "core.Branch",
         on_delete=models.PROTECT,
         null=True,
         blank=True,
-        verbose_name="الفرع",
-        related_name="patients",
+        verbose_name="الفرع الذي فُتح فيه الملف",
+        related_name="patients_created",
     )
     name = models.CharField("الاسم", max_length=128)
     phone = models.CharField("الهاتف", max_length=32, blank=True)

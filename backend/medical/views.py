@@ -14,7 +14,7 @@ from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.permissions import BranchScopedMixin, CompanyScopedMixin, write_branch_from_request
+from core.permissions import BranchScopedMixin, CompanyScopedMixin, branch_from_request, write_branch_from_request
 
 from .models import (
     Appointment,
@@ -29,6 +29,7 @@ from .models import (
     VisitInvoice,
     VisitPayment,
 )
+from .scoping import scope_patients
 from .serializers import (
     AppointmentSerializer,
     InsuranceClaimSerializer,
@@ -90,24 +91,31 @@ def _service_error(func):
     return wrapper
 
 
-class PatientViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
-    """ملفات المرضى — معزولة بالفرع كبقية مستندات القطاع.
+class PatientViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """ملفات المرضى — ملف واحد للشركة، ظهوره لفرع بحسب علاقته به.
 
-    ملف المريض يحمل بيانات شخصية وطبية (تشخيص، حساسية، تأمين)، فلا
-    يُقرأ من فرع آخر ولا يُعدّل منه؛ والفرع يُملأ عند الإنشاء.
+    لا يُقسَّم الملف بين الفروع (تاريخ طبي واحد)، ولا يُعرض لفرع بلا
+    علاقة به: فرع يرى ملف أُنشئ فيه، أو له زيارة فيه، أو موعد مع طبيب
+    منه. انظر medical/scoping.py.
     """
 
-    queryset = Patient.objects.select_related("branch").all()
+    queryset = Patient.objects.all()
     serializer_class = PatientSerializer
     filter_backends = [SearchFilter]
     search_fields = ["name", "phone", "national_id", "insurance_company", "emergency_contact_phone"]
     permission_map = EDIT
 
     def get_queryset(self):
-        return self.apply_branch_filter(super().get_queryset())
+        return scope_patients(super().get_queryset(), self.request)
 
     def perform_create(self, serializer):
-        serializer.save(company=self.get_company(), created_by=self.request.user)
+        # الفرع الذي فُتح فيه الملف يُسجَّل من الفرع النشط/فرع المستخدم،
+        # ولا يُطلب من العميل ولا يقيّد ظهور الملف.
+        serializer.save(
+            company=self.get_company(),
+            created_by=self.request.user,
+            created_in_branch=branch_from_request(self.request),
+        )
 
     def perform_destroy(self, instance):
         if instance.visits.exists() or instance.appointments.exists():
@@ -384,16 +392,15 @@ class LabOrderViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
         return Response(self.get_serializer(order).data)
 
 
-class MedicalInvoiceAdjustmentItemViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
-    """بنود الإضافة/الخصم — تتبع فرع ملف مريضها (البند يخص مريضًا واحدًا)."""
+class MedicalInvoiceAdjustmentItemViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """بنود الإضافة/الخصم — تتبع ظهور ملف مريضها (البند يخص مريضًا واحدًا)."""
 
-    branch_field = "patient__branch"
     queryset = MedicalInvoiceAdjustmentItem.objects.select_related("patient", "account").all()
     serializer_class = MedicalInvoiceAdjustmentItemSerializer
     permission_map = EDIT
 
     def get_queryset(self):
-        qs = self.apply_branch_filter(super().get_queryset())
+        qs = scope_patients(super().get_queryset(), self.request, prefix="patient__")
         patient = self.request.query_params.get("patient")
         return qs.filter(patient_id=patient) if patient else qs
 

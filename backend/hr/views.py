@@ -411,7 +411,7 @@ class AttendanceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         try:
             record = serializer.save(entered_by=self.request.user)
         except DjangoValidationError as exc:
-            raise DRFValidationError(exc.message_dict if hasattr(exc, "message_dict") else str(exc)) from exc
+            raise DRFValidationError(exc.message_dict if hasattr(exc, "message_dict") else exc.messages) from exc
         log_model_change(
             instance=record,
             fields=_ATTENDANCE_AUDIT_FIELDS,
@@ -427,7 +427,7 @@ class AttendanceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         try:
             record = serializer.save()
         except DjangoValidationError as exc:
-            raise DRFValidationError(exc.message_dict if hasattr(exc, "message_dict") else str(exc)) from exc
+            raise DRFValidationError(exc.message_dict if hasattr(exc, "message_dict") else exc.messages) from exc
         log_model_change(
             instance=record,
             fields=_ATTENDANCE_AUDIT_FIELDS,
@@ -444,7 +444,7 @@ class AttendanceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         try:
             instance.delete()
         except DjangoValidationError as exc:
-            raise DRFValidationError(exc.message_dict if hasattr(exc, "message_dict") else str(exc)) from exc
+            raise DRFValidationError(exc.message_dict if hasattr(exc, "message_dict") else exc.messages) from exc
         # بعد الحذف لا يبقى من السجل إلا حدث التدقيق: الفاعل واللقطة.
         log_model_change(
             instance=instance,

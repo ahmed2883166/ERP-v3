@@ -298,6 +298,25 @@ class AttendanceSerializer(ValidatedModelSerializer):
             "notes",
         ]
 
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        instance = self.instance
+        employee = attrs.get("employee", getattr(instance, "employee", None))
+        work_date = attrs.get("work_date", getattr(instance, "work_date", None))
+        # الحضور داخل فترة مرتبات مرحّلة أو مصروفة لا يُضاف ولا يُعدّل:
+        # نتيجة المرتبات لقطة لحظة الترحيل، فأي تغيير بعدها يجعل سجل
+        # الحضور يخالف ما دُفع فعلًا. التصحيح بعكس الترحيل/الصرف أولًا.
+        if employee is not None and work_date is not None:
+            if AttendanceRecord._is_locked_by_paid_payroll(employee.pk, work_date):
+                raise serializers.ValidationError(AttendanceRecord.POSTED_PERIOD_MESSAGE)
+        # نقل السجل من يوم مقفل إلى يوم آخر ممنوع كذلك: اليوم القديم
+        # يبقى مقفلًا حتى لو تغيّر تاريخ السجل.
+        if instance is not None and AttendanceRecord._is_locked_by_paid_payroll(
+            instance.employee_id, instance.work_date
+        ):
+            raise serializers.ValidationError(AttendanceRecord.POSTED_PERIOD_MESSAGE)
+        return attrs
+
 
 class LeaveRequestSerializer(ValidatedModelSerializer):
     employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True)

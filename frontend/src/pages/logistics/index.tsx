@@ -456,7 +456,11 @@ export function LogisticsReportsPage() {
   const unbilled=useLoad<Row>(()=>apiGet(`/logistics/reports/unbilled/?company=${companyId ?? 0}&as_of=${asOf}`),[companyId,asOf]);
   const query=`company=${companyId ?? 0}${dateFrom?`&date_from=${dateFrom}`:""}${dateTo?`&date_to=${dateTo}`:""}`;
   const report=useLoad<Row>(()=>apiGet(`/logistics/reports/?${query}`),[query]);
-  const table=(title:string,rows:Row[]|undefined,cols:[string,string][])=> <Card title={title}><div className="table-wrap"><table><thead><tr>{cols.map(([,label])=><th key={label}>{label}</th>)}</tr></thead><tbody>{(rows??[]).map((r,i)=><tr key={i}>{cols.map(([key])=><td key={key}>{typeof r[key]==="number"||String(r[key]??"").match(/^-?\d+\.\d+$/) ? money(r[key]) : String(r[key]??"—")}</td>)}</tr>)}</tbody></table></div></Card>;
+  // الأعمدة العددية (عدد البوالص) تُعرض عددًا صحيحًا، وباقي الأرقام مبالغ.
+  const cell=(key:string,v:unknown)=> key==="waybills"
+    ? Number(v ?? 0).toLocaleString("ar-EG",{maximumFractionDigits:0})
+    : (typeof v==="number"||String(v??"").match(/^-?\d+\.\d+$/) ? money(v) : String(v??"—"));
+  const table=(title:string,rows:Row[]|undefined,cols:[string,string][])=> <Card title={title}><div className="table-wrap"><table><thead><tr>{cols.map(([,label])=><th key={label}>{label}</th>)}</tr></thead><tbody>{(rows??[]).map((r,i)=><tr key={i}>{cols.map(([key])=><td key={key}>{cell(key,r[key])}</td>)}</tr>)}</tbody></table></div></Card>;
   return <div><PageHeader title="تقارير النقل" subtitle="بوالص وربح وتحصيل شركات وأرصدة أصحاب عربيات وعهد سائقين."/>
     <Card title="الفترة"><div className="form-grid"><Field label="من" type="date" value={dateFrom} onChange={setDateFrom}/><Field label="إلى" type="date" value={dateTo} onChange={setDateTo}/></div></Card>
     {report.loading?<Loading/>:<>

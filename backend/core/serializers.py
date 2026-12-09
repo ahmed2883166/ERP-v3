@@ -145,6 +145,7 @@ class UserSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
             "branch",
             "theme",
             "is_active",
+            "must_change_password",
         ]
         # role للقراءة فقط: تغيير دور مستخدم يمر بإسناد الأدوار
         # (permissions.UserRole) المحمي، لا بتعديل بطاقة المستخدم.
@@ -155,6 +156,7 @@ class UserSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
             "email_verified",
             "pending_email",
             "pending_email_requested_at",
+            "must_change_password",
         ]
 
     def to_internal_value(self, data):

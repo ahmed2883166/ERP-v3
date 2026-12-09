@@ -284,6 +284,7 @@ export interface User {
   theme?: "light" | "dark" | "emerald" | "emerald-dark" | "ocean";
   branch?: number | null;
   company?: number | { id: number; name?: string } | null;
+  must_change_password?: boolean;
 }
 
 export interface Company {

@@ -175,6 +175,9 @@ class User(AbstractUser):
     )
     phone = models.CharField("الهاتف", max_length=32, blank=True)
     theme = models.CharField("الثيم", max_length=20, choices=Theme.choices, default=Theme.LIGHT)
+    # كلمة مرور مؤقتة وضعها المدير: كل الطلبات مرفوضة (عدا تغيير كلمة المرور
+    # والخروج و/auth/me/) حتى يغيّرها المستخدم بنفسه.
+    must_change_password = models.BooleanField("يجب تغيير كلمة المرور", default=False)
 
     # البريد الفعّال لا يتغيّر إلا بتأكيد صاحبه: البريد الجديد يُحفظ معلّقًا
     # في pending_email، ويبقى email القديم هو الفعّال — وهو وحده الذي تصله
@@ -360,3 +363,34 @@ class PasswordResetSession(models.Model):
 
     def __str__(self):
         return f"{self.user.username} — {self.created_at:%Y-%m-%d %H:%M}"
+
+
+class LoginThrottle(models.Model):
+    """عدّاد محاولات دخول فاشلة لحساب أو IP — يدعم حظرًا مؤقتًا متصاعدًا.
+
+    مخزَّن في قاعدة البيانات (لا في الذاكرة المحلية) لأن gunicorn يشغّل
+    عدة عمليات؛ عدّاد لكل عملية كان سيضاعف الحد الفعلي بعددها. المفتاح
+    هو SHA-256 لقيمة مطبَّعة (اسم المستخدم أو IP) فلا تُخزَّن أسماء
+    مستخدمين مخمَّنة ولا عناوين خام في هذا الجدول.
+    """
+
+    class Scope(models.TextChoices):
+        ACCOUNT = "account", "حساب"
+        IP = "ip", "عنوان IP"
+
+    scope = models.CharField("النطاق", max_length=16, choices=Scope.choices)
+    key = models.CharField("المفتاح (SHA-256)", max_length=64)
+    failures = models.PositiveIntegerField("محاولات فاشلة في النافذة", default=0)
+    lock_level = models.PositiveIntegerField("مستوى الحظر", default=0)
+    last_failure_at = models.DateTimeField("آخر محاولة فاشلة", null=True, blank=True)
+    locked_until = models.DateTimeField("محظور حتى", null=True, blank=True)
+
+    class Meta:
+        verbose_name = "عدّاد محاولات الدخول"
+        verbose_name_plural = "عدّادات محاولات الدخول"
+        constraints = [
+            models.UniqueConstraint(fields=["scope", "key"], name="uniq_login_throttle_scope_key"),
+        ]
+
+    def __str__(self):
+        return f"{self.scope}:{self.key[:8]}"

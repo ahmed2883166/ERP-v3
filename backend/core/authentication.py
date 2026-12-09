@@ -1,0 +1,36 @@
+"""مصادقة تفرض تغيير كلمة المرور المؤقتة قبل أي استخدام للنظام.
+
+المستخدم الذي وضع له المدير كلمة مرور مؤقتة (must_change_password) يُرفض
+بـ403 على كل مسار، عدا تغيير كلمة المرور والخروج و/auth/me/ (قراءة بياناته
+فقط، لتعرف الواجهة أن عليها عرض شاشة التغيير بعد إعادة تحميل الصفحة).
+الفرض هنا — في طبقة المصادقة — لا في كلاس صلاحية، لأن كثيرًا من الـViews
+تستبدل permission_classes فكان كلاس الصلاحية سيُتجاوز.
+"""
+
+from rest_framework.authentication import SessionAuthentication, TokenAuthentication
+from rest_framework.exceptions import PermissionDenied
+
+ALLOWED_PATH_SUFFIXES = ("/auth/change-password/", "/auth/logout/", "/auth/me/")
+PASSWORD_CHANGE_REQUIRED_CODE = "password_change_required"
+
+
+def _enforce(request, result):
+    if result is None:
+        return None
+    user = result[0]
+    if getattr(user, "must_change_password", False) and not request.path.endswith(ALLOWED_PATH_SUFFIXES):
+        raise PermissionDenied(
+            "كلمة المرور الحالية مؤقتة. غيّرها أولًا من شاشة تغيير كلمة المرور قبل استخدام النظام.",
+            code=PASSWORD_CHANGE_REQUIRED_CODE,
+        )
+    return result
+
+
+class PasswordChangeAwareTokenAuthentication(TokenAuthentication):
+    def authenticate(self, request):
+        return _enforce(request, super().authenticate(request))
+
+
+class PasswordChangeAwareSessionAuthentication(SessionAuthentication):
+    def authenticate(self, request):
+        return _enforce(request, super().authenticate(request))

@@ -1,27 +1,79 @@
+import logging
+
 from django.urls import path
+from rest_framework import status
 from rest_framework.authtoken.models import Token
 from rest_framework.authtoken.views import ObtainAuthToken
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
+from . import login_security
 from .email_change_views import change_email, confirm_email_change_view
 from .password_reset import exchange_reset_token, forgot_password, reset_password
 from .serializers import UserSerializer
-from .views import change_password, me, update_theme
+from .views import _client_ip, change_password, logout, me, update_theme
+
+
+logger = logging.getLogger(__name__)
+
+
+def _throttle_unavailable(stage):
+    logger.error("مخزن عدّاد محاولات الدخول غير متاح (%s) — رُفض الطلب", stage)
+    response = Response(
+        {"detail": "خدمة تسجيل الدخول غير متاحة مؤقتًا. حاول مرة أخرى بعد دقائق أو راجع مدير النظام."},
+        status=status.HTTP_503_SERVICE_UNAVAILABLE,
+    )
+    response["Retry-After"] = "60"
+    return response
 
 
 class LoginWithUserView(ObtainAuthToken):
     """تسجيل الدخول: التوكن وبيانات المستخدم معًا كما تتوقع الواجهة."""
 
     def post(self, request, *args, **kwargs):
+        ip = _client_ip(request)
+        username = str(request.data.get("username") or "")
+        # أثناء الحظر لا تُفحص كلمة المرور أصلًا (الصحيحة أيضًا تُرفض).
+        # فشل مخزن العدّاد = رفض صريح (fail-closed) لا سماح صامت.
+        try:
+            remaining = login_security.check_locked(username, ip)
+        except Exception:
+            return _throttle_unavailable("check")
+        if remaining:
+            login_security.record_blocked_attempt(username, ip, remaining)
+            response = Response(
+                {"detail": "محاولات دخول فاشلة كثيرة. حاول مرة أخرى بعد قليل.", "retry_after": remaining},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+            response["Retry-After"] = str(remaining)
+            return response
         serializer = self.serializer_class(data=request.data, context={"request": request})
-        serializer.is_valid(raise_exception=True)
+        try:
+            serializer.is_valid(raise_exception=True)
+        except ValidationError as exc:
+            # نرجع الاستجابة (لا نرفع الاستثناء) كي لا تتراجع معاملة الطلب
+            # بعدّاد الفشل وسجل التدقيق.
+            from .models import User
+
+            known = User.objects.filter(username__iexact=username.strip()).first() if username.strip() else None
+            try:
+                login_security.record_failure(username, ip, user=known)
+            except Exception:
+                return _throttle_unavailable("record")
+            return Response(exc.detail, status=status.HTTP_400_BAD_REQUEST)
         user = serializer.validated_data["user"]
+        try:
+            login_security.record_success(user, username, ip)
+        except Exception:
+            # الفحص نجح قبل قليل وكلمة المرور صحيحة؛ فشل تصفير العدّاد لا يفتح ثغرة.
+            logger.exception("تعذّر تحديث عدّاد الدخول بعد نجاح الدخول")
         token, _ = Token.objects.get_or_create(user=user)
         return Response({"token": token.key, "user": UserSerializer(user).data})
 
 
 urlpatterns = [
     path("login/", LoginWithUserView.as_view(), name="login"),
+    path("logout/", logout, name="logout"),
     path("me/", me, name="me"),
     path("change-password/", change_password, name="change-password"),
     path("theme/", update_theme, name="theme"),

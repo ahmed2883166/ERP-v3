@@ -211,7 +211,8 @@ def _apply_new_password(user, new_password: str, *, session=None, reset=None) ->
     """يعيّن كلمة المرور ويُبطل كل ما كان صالحًا قبلها."""
     now = timezone.now()
     user.set_password(new_password)
-    user.save(update_fields=["password"])
+    user.must_change_password = False
+    user.save(update_fields=["password", "must_change_password"])
     if session is not None:
         session.used_at = now
         session.save(update_fields=["used_at"])
@@ -221,6 +222,9 @@ def _apply_new_password(user, new_password: str, *, session=None, reset=None) ->
     PasswordResetSession.objects.filter(user=user, used_at__isnull=True).update(used_at=now)
     PasswordResetToken.objects.filter(user=user, used_at__isnull=True).update(used_at=now)
     Token.objects.filter(user=user).delete()
+    from .login_security import clear_account
+
+    clear_account(user.username)
     _audit(user, "password_reset_by_email", {"via": "session" if session is not None else "token"})
 
 

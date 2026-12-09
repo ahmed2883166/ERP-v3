@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { apiGet, apiPost, type User } from "./api";
+import { apiGet, apiPost, apiPostNoBody, type User } from "./api";
 import { applyTheme, cachedTheme, isThemeName } from "./theme";
 
 interface AuthState {
@@ -91,6 +91,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(() => {
+    // إبطال التوكن على السيرفر (best-effort): المسح المحلي يتم دائمًا.
+    void apiPostNoBody("/auth/logout/").catch(() => undefined);
     localStorage.removeItem("erp_token");
     localStorage.removeItem("erp_user");
     setToken(null);

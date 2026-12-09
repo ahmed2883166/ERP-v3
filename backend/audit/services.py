@@ -13,6 +13,7 @@ from .models import AuditLog
 
 # الاسم العربي لكل نوع مستند — يُستخدم في الواجهة.
 RESOURCE_LABELS = {
+    "login_security": "أمان الدخول",
     "sales_invoice": "فاتورة مبيعات",
     "sales_return": "مرتجع مبيعات",
     "purchase_invoice": "فاتورة مشتريات",

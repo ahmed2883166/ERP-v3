@@ -168,6 +168,7 @@ const TaxCodesPage = lazy(() => import("./pages/tax").then((m) => ({ default: m.
 const OpeningEntryPage = lazy(() => import("./pages/accounting/OpeningEntry").then((m) => ({ default: m.OpeningEntryPage })));
 const UserPanelPage = lazy(() => import("./pages/UserPanel"));
 import { Loading } from "./components/ui";
+import ForcePasswordChange from "./pages/ForcePasswordChange";
 
 const NAV_OPEN_KEY = "erp_nav_open";
 
@@ -177,6 +178,7 @@ function RequireAuth({ children }: { children: ReactNode }) {
   if (loading) return <Loading label="جارٍ التحقق من الجلسة…" />;
   if (!token || !user) return <Navigate to="/login" replace state={{ from: location }} />;
   if (companyIdOf(user) == null) return <Navigate to="/setup" replace />;
+  if (user.must_change_password) return <ForcePasswordChange />;
   return <>{children}</>;
 }
 

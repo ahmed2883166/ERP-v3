@@ -129,6 +129,18 @@ def me(request):
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
+def logout(request):
+    """تسجيل الخروج: يبطل توكن المستخدم على السيرفر فعلًا (لا مسح محلي فقط).
+
+    لكل مستخدم توكن واحد، فيُنهي الخروج كل جلساته؛ أي استخدام للتوكن
+    بعدها يرجع 401.
+    """
+    Token.objects.filter(user=request.user).delete()
+    return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
 def change_password(request):
     """تغيير المستخدم كلمة مروره بنفسه مع تدوير توكن الجلسة."""
     user = request.user
@@ -141,9 +153,12 @@ def change_password(request):
         return Response({"detail": "كلمة المرور الجديدة 6 أحرف فأكثر."}, status=status.HTTP_400_BAD_REQUEST)
     if confirm_password is not None and confirm_password != new_password:
         return Response({"detail": "تأكيد كلمة المرور غير مطابق."}, status=status.HTTP_400_BAD_REQUEST)
+    if user.must_change_password and new_password == current_password:
+        return Response({"detail": "يجب أن تختلف كلمة المرور الجديدة عن المؤقتة."}, status=status.HTTP_400_BAD_REQUEST)
     with transaction.atomic():
         user.set_password(new_password)
-        user.save(update_fields=["password"])
+        user.must_change_password = False
+        user.save(update_fields=["password", "must_change_password"])
         Token.objects.filter(user=user).delete()
         token = Token.objects.create(user=user)
         log_action(
@@ -584,7 +599,8 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
             )
         with transaction.atomic():
             user.set_password(password)
-            user.save(update_fields=["password"])
+            user.must_change_password = True
+            user.save(update_fields=["password", "must_change_password"])
             # T4: جلسات المستخدم القديمة تنتهي فورًا — التوكنات
             # القائمة لا تبقى صالحة بعد إعادة تعيين المدير لكلمة المرور.
             Token.objects.filter(user=user).delete()
@@ -595,7 +611,7 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
                 resource_type="user",
                 instance=user,
                 label=user.username,
-                details={"event": "password_reset_by_admin"},
+                details={"event": "password_reset_by_admin", "must_change_password": True},
             )
         return Response({"detail": f"تم تعيين كلمة مرور مؤقتة للمستخدم {user.username}."})
 

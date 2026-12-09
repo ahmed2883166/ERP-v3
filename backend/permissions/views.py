@@ -19,7 +19,6 @@ from .services import (
     assert_can_delete_role,
     assert_not_own_assignment,
     assert_role_within_actor,
-    get_user_permissions,
     permissions_for_request,
 )
 

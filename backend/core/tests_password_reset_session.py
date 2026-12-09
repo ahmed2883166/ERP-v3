@@ -18,7 +18,7 @@ from django.utils import timezone
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
 
-from core.models import PasswordResetSession, PasswordResetToken, User
+from core.models import PasswordResetSession, PasswordResetToken
 from retail.tests import make_company
 
 LINK_TOKEN_RE = re.compile(r"#token=(\S+)")

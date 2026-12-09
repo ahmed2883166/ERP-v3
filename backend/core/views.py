@@ -1,6 +1,5 @@
 """واجهات النواة: المصادقة، الإعداد الأولي، وCRUD الشركات والفروع."""
 
-import hashlib
 import ipaddress
 import logging
 

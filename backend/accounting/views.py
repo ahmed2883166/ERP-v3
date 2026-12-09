@@ -19,7 +19,7 @@ from core.permissions import (
     report_branch_from_request,
 )
 
-from .models import AccountingSettings, ChartOfAccount, JournalEntry
+from .models import ChartOfAccount, JournalEntry
 from .opening import opening_entry_status, post_opening_entry
 from .serializers import (
     AccountingSettingsSerializer,

@@ -2308,9 +2308,12 @@ def compute_order_totals(order: SalesOrder) -> SalesOrder:
     return order
 
 
-@transaction.atomic
 def accept_quotation(quotation: SalesQuotation, *, created_by=None) -> SalesQuotation:
-    """قبول عرض سعر (مع التحقق من صلاحيته)."""
+    """قبول عرض سعر (مع التحقق من صلاحيته).
+
+    العرض المنتهي يُحفظ بحالة EXPIRED ثم يُرفض القبول؛ الحفظ يسبق الرفض
+    خارج أي savepoint خاص بهذه الدالة حتى لا يتراجع مع الاستثناء.
+    """
     if quotation.status not in (
         SalesQuotation.Status.DRAFT,
         SalesQuotation.Status.SENT,

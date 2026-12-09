@@ -17,7 +17,7 @@ from core.models import Company, User
 def _setup_payload(username="admin", company="شركة"):
     return {
         "company": {"name": company, "currency_code": "EGP"},
-        "admin": {"username": username, "password": "pass1234"},
+        "admin": {"username": username, "password": "Pass-1234-x"},
         "activities": [],
     }
 
@@ -25,7 +25,7 @@ def _setup_payload(username="admin", company="شركة"):
 class ModulePermissionDenyByDefaultTests(TestCase):
     def setUp(self):
         cache.clear()
-        self.user = User.objects.create_user(username="norole", password="pass1234")
+        self.user = User.objects.create_user(username="norole", password="Pass-1234-x")
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
 

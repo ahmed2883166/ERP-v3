@@ -652,6 +652,28 @@ def assert_can_write_role_permissions(actor, company, role, codes):
         raise PermissionEscalation(f"لا يمكنك منح صلاحيات لا تملكها: {'، '.join(extra)}.", missing=extra)
 
 
+def assert_role_unassigned(role):
+    """لا يُحذف دور ما زال مسندًا لمستخدمين.
+
+    حذف الدور يُسقط إسناداته (UserRole.role = CASCADE)، وكل من كان عليه
+    يرجع إلى حقل User.role القديم — وهو احتياطي أوسع في حالات كثيرة
+    (admin قديم = كل الصلاحيات). فالحذف ممنوع حتى تُزال الإسنادات صراحةً،
+    فلا يتحوّل حذف دور إلى منح صلاحيات بالخطأ.
+    """
+    if role is None or role.pk is None:
+        return
+    assigned = UserRole.objects.filter(role=role)
+    count = assigned.count()
+    if not count:
+        return
+    usernames = list(assigned.order_by("user__username").values_list("user__username", flat=True)[:3])
+    more = " وآخرون" if count > len(usernames) else ""
+    raise PermissionEscalation(
+        f"الدور مسند إلى {count} مستخدم ({'، '.join(usernames)}{more}) — أزل الإسناد أولًا ثم احذفه؛ "
+        "حذفه الآن يُسقط الإسناد ويعيد المستخدمين إلى حقل الدور القديم."
+    )
+
+
 def assert_can_delete_role(actor, company, role):
     """حذف دور: لا دور أعلى، ولا دور يملكه الفاعل، ولا آخر دور يمنح الإسناد."""
     assert_can_touch_admin_role(actor, company, role)
@@ -662,4 +684,6 @@ def assert_can_delete_role(actor, company, role):
         raise PermissionEscalation(
             "لا يمكنك حذف دور تملكه أنت — حذفه يُسقط إسنادك ويعيدك لحقل الدور القديم. اطلب من مستخدم آخر."
         )
+    # إسنادات مستخدمين آخرين: الحذف يُسقطها ويرجعهم لحقل الدور القديم.
+    assert_role_unassigned(role)
     assert_keeps_assign_permission(actor, company, role, [])

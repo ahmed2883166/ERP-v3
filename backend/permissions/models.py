@@ -68,6 +68,18 @@ class Role(models.Model):
     def __str__(self):
         return f"{self.company.name} — {self.name_ar}"
 
+    def delete(self, *args, **kwargs):
+        """حارس المصدر: لا يُحذف دور مسند لمستخدمين من أي مسار.
+
+        الحذف يُسقط الإسنادات (CASCADE) ويرجع المستخدمين إلى حقل
+        User.role القديم — أوسع في حالات كثيرة. الحارس في الخدمة يترجمه
+        الـAPI إلى 403 برسالة واضحة؛ وهذا هنا يغلق بقية المسارات.
+        """
+        from .services import assert_role_unassigned
+
+        assert_role_unassigned(self)
+        return super().delete(*args, **kwargs)
+
 
 class RolePermission(models.Model):
     """ربط دور بصلاحية."""

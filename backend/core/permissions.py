@@ -217,6 +217,22 @@ def write_branch_from_request(request):
     if own is None:
         raise PermissionDenied("حسابك غير مرتبط بفرع؛ اطلب من المدير ربطه بفرع.")
     return own
+def assert_company_wide_admin(user, company, *, action="هذا الإجراء"):
+    """إجراء يخص الشركة كلها: فرع، سنة مالية، إعدادات محاسبية، موديولات.
+
+    الفروع والسنوات المالية والإعدادات المحاسبية وتفعيل الموديولات والأنشطة
+    تُغيّر عمل كل الفروع، فلا تكفيها صلاحية core:create/edit/delete أو
+    accounting:edit/post وحدها — تُشترط صلاحية كل الفروع (core:branch_all)
+    أو كون المستخدم مدير الشركة/المشرف العام، وهي نفس علامة النطاق التي
+    يستخدمها branch_from_request.
+    """
+    from rest_framework.exceptions import PermissionDenied
+
+    if user is None or not getattr(user, "is_authenticated", False):
+        raise PermissionDenied("تسجيل الدخول مطلوب.")
+    if can_view_all_branches(user, company):
+        return
+    raise PermissionDenied(f"{action} يخص الشركة كلها — يحتاج صلاحية كل الفروع (branch:all) أو حساب مدير الشركة.")
 
 
 class BranchScopedMixin:
@@ -242,6 +258,20 @@ class BranchScopedMixin:
                 return qs
             return qs.none()
         return qs.filter(Q(**{self.branch_field: branch}) | Q(**{f"{self.branch_field}__isnull": True}))
+
+    def perform_create(self, serializer):
+        """الإنشاء: فرع المستخدم المحدود يُملأ ولا يُقبل فرع آخر.
+
+        مسار إنشاء لا يمر بـfill_branch كان يسمح لمستخدم محدود بفرع بإرسال
+        طلب بلا فرع، فيُنشأ السجل بلا فرع — والسجل بلا فرع يظهر في كل
+        الفروع. صاحب كل الفروع يبقى حرًا في إنشاء سجل على مستوى الشركة.
+        """
+        if "branch" in getattr(serializer, "fields", {}):
+            user = getattr(self.request, "user", None)
+            company = self.get_company() if hasattr(self, "get_company") else None
+            if not can_view_all_branches(user, company):
+                fill_branch(serializer, self)
+        super().perform_create(serializer)
 
     def get_branch_for_create(self):
         """فرع الإنشاء الافتراضي: النشط، وإلا فرع المستخدم، وإلا None."""

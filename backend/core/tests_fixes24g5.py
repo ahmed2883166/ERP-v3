@@ -13,7 +13,7 @@ def _setup(client, company_extra=None):
         "/api/setup/",
         {
             "company": company,
-            "admin": {"username": "admin", "password": "pass1234"},
+            "admin": {"username": "admin", "password": "Pass-1234-x"},
             "activities": ["retail"],
         },
         format="json",

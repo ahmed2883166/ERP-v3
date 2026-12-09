@@ -97,6 +97,15 @@ def _assert_branch_scope(branch, *, employee=None, treasury_account=None):
         raise ValidationError("حساب الخزينة تابع لفرع آخر خارج نطاقك.")
 
 
+def _salary_for_date_from_history(history, employee, target_date):
+    """salary_for_date على سجل راتب محمّل مسبقًا (HR-11) — نفس القواعد حرفيًا."""
+    effective = [row for row in history if row.effective_date <= target_date]
+    if effective:
+        return effective[-1].new_salary
+    first = history[0] if history else None
+    return first.previous_salary if first else employee.basic_salary
+
+
 def salary_for_date(employee, target_date):
     """استخراج الراتب الأساسي الساري للموظف في التاريخ المحدد."""
     history = employee.salary_history.filter(effective_date__lte=target_date).order_by("-effective_date", "-id").first()
@@ -311,6 +320,27 @@ def _log_payroll_calculation(cycle, *, actor, previous, totals, net_by_employee)
     )
 
 
+def _installments_deducted_in_posted_cycles(employee_ids, *, exclude_cycle=None):
+    """معرّفات أقساط السلف المخصومة فعلًا في دورة مرحّلة أو مصروفة.
+
+    تُستثنى من الترحيل التلقائي حتى لا يُخصم القسط نفسه في دورتين
+    مرحّلتين (وإلا خُصم من الموظف مرتين ومن 1150 مرتين). استعلام واحد
+    لكل موظفي الدورة (HR-11) لا استعلام لكل موظف.
+    """
+    lines = PayrollResultLine.objects.filter(
+        result__employee_id__in=employee_ids,
+        code_snapshot__startswith="LOAN-",
+        result__cycle__status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+    ).select_related("result__cycle")
+    if exclude_cycle is not None:
+        lines = lines.exclude(result__cycle=exclude_cycle)
+    return {
+        (line.calculation_snapshot or {}).get("installment_id")
+        for line in lines
+        if (line.calculation_snapshot or {}).get("installment_id")
+    }
+
+
 @transaction.atomic
 def calculate_payroll_cycle(cycle_id, actor=None):
     """احتساب دورة المرتبات ومكوناتها واستقطاعاتها للموظفين المشمولين."""
@@ -397,17 +427,54 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         "net": Decimal("0"),
         "company_cost": Decimal("0"),
     }
+    # HR-11: كل ما تحتاجه الحلقة يُقرأ مسبقًا على مستوى الدورة كلها —
+    # استعلام واحد لكل نوع بدل استعلام لكل موظف (N+1).
+    employee_ids = [employee.pk for employee in employees]
+    assignments_by_employee = {}
+    for assignment in (
+        EmployeeComponent.objects.filter(
+            employee_id__in=employee_ids,
+            is_active=True,
+            effective_from__lte=cycle.period_end,
+        )
+        .filter(_models_q_end(cycle.period_start))
+        .select_related("component")
+    ):
+        assignments_by_employee.setdefault(assignment.employee_id, []).append(assignment)
+    attendance_by_employee = {}
+    for record in AttendanceRecord.objects.filter(
+        employee_id__in=employee_ids,
+        work_date__range=(cycle.period_start, cycle.period_end),
+    ):
+        attendance_by_employee.setdefault(record.employee_id, []).append(record)
+    approved_leaves_by_employee = {}
+    for leave in LeaveRequest.objects.filter(
+        employee_id__in=employee_ids,
+        status=LeaveRequest.Status.APPROVED,
+        start_date__lte=cycle.period_end,
+        end_date__gte=cycle.period_start,
+    ):
+        approved_leaves_by_employee.setdefault(leave.employee_id, []).append(leave)
+    salary_history_by_employee = {}
+    for history in EmployeeSalaryHistory.objects.filter(employee_id__in=employee_ids).order_by("effective_date", "id"):
+        salary_history_by_employee.setdefault(history.employee_id, []).append(history)
+    carried_installment_ids = _installments_deducted_in_posted_cycles(employee_ids=employee_ids, exclude_cycle=cycle)
+    installments_by_employee = {}
+    for installment in (
+        LoanInstallment.objects.filter(
+            loan__employee_id__in=employee_ids,
+            loan__status=EmployeeLoan.Status.ACTIVE,
+            due_date__lte=cycle.period_end,
+            status__in=(LoanInstallment.Status.DUE, LoanInstallment.Status.PARTIAL),
+        )
+        .exclude(pk__in=carried_installment_ids)
+        .select_related("loan")
+        .order_by("due_date", "id")
+    ):
+        installments_by_employee.setdefault(installment.loan.employee_id, []).append(installment)
     net_by_employee = {}
     for employee in employees:
-        assignments = (
-            EmployeeComponent.objects.filter(
-                employee=employee,
-                is_active=True,
-                effective_from__lte=cycle.period_end,
-            )
-            .filter(_models_q_end(cycle.period_start))
-            .select_related("component")
-        )
+        assignments = assignments_by_employee.get(employee.pk, [])
         employment_start = max(cycle.period_start, employee.hire_date)
         recorded_exit_dates = [
             value for value in (employee.pension_date, employee.termination_date) if value is not None
@@ -424,37 +491,31 @@ def calculate_payroll_cycle(cycle_id, actor=None):
             and cycle.period_end.year == cycle.period_start.year
             and cycle.period_end.day == last_day_of_month
         )
-        attendance = AttendanceRecord.objects.filter(
-            employee=employee,
-            work_date__range=(employment_start, employment_end),
-        )
+        attendance = [
+            record
+            for record in attendance_by_employee.get(employee.pk, [])
+            if employment_start <= record.work_date <= employment_end
+        ]
         base_payable_days = (
             Decimal("30")
             if full_calendar_month and employment_start == cycle.period_start and employment_end == cycle.period_end
             else min(calendar_days, Decimal("30"))
         )
-        attendance_unpaid_dates = set(
-            attendance.filter(
-                status=AttendanceRecord.Status.UNPAID_LEAVE,
-            ).values_list("work_date", flat=True)
-        )
-        unpaid_dates = set(
-            attendance.filter(
-                status__in=(
-                    AttendanceRecord.Status.ABSENT,
-                    AttendanceRecord.Status.UNPAID_LEAVE,
-                )
-            ).values_list("work_date", flat=True)
-        )
-        approved_unpaid = list(
-            LeaveRequest.objects.filter(
-                employee=employee,
-                status=LeaveRequest.Status.APPROVED,
-                kind=LeaveRequest.Kind.UNPAID,
-                start_date__lte=employment_end,
-                end_date__gte=employment_start,
-            ).values_list("start_date", "end_date")
-        )
+        attendance_unpaid_dates = {
+            record.work_date for record in attendance if record.status == AttendanceRecord.Status.UNPAID_LEAVE
+        }
+        unpaid_dates = {
+            record.work_date
+            for record in attendance
+            if record.status in (AttendanceRecord.Status.ABSENT, AttendanceRecord.Status.UNPAID_LEAVE)
+        }
+        approved_unpaid = [
+            (leave.start_date, leave.end_date)
+            for leave in approved_leaves_by_employee.get(employee.pk, [])
+            if leave.kind == LeaveRequest.Kind.UNPAID
+            and leave.start_date <= employment_end
+            and leave.end_date >= employment_start
+        ]
         approved_unpaid_dates = set()
         for leave_start, leave_end in approved_unpaid:
             day = max(leave_start, employment_start)
@@ -472,7 +533,9 @@ def calculate_payroll_cycle(cycle_id, actor=None):
             raise ValidationError("مقسم الراتب اليومي في مجموعة القواعد غير صالح.") from exc
         if not daily_divisor.is_finite() or daily_divisor <= 0:
             raise ValidationError("مقسم الراتب اليومي يجب أن يكون أكبر من صفر.")
-        effective_basic_salary = salary_for_date(employee, cycle.period_end)
+        effective_basic_salary = _salary_for_date_from_history(
+            salary_history_by_employee.get(employee.pk, []), employee, cycle.period_end
+        )
         # «هل فيه طلب إجازة بدون راتب؟» يُسأل عن فترة الدورة فقط — الطلب
         # المعتمد في شهر سابق لا يمنع تطبيق الحالة الحالية على الدورة دي.
         # نفس الطلبات المحسوبة أعلى (المتداخلة مع فترة الخدمة داخل الدورة)
@@ -488,19 +551,20 @@ def calculate_payroll_cycle(cycle_id, actor=None):
             calendar_days > 0 and Decimal(len(unpaid_leave_dates)) >= calendar_days
         )
         basic_amount = (
-            Decimal("0.00") if unpaid_leave_employee else money(effective_basic_salary * payable_days / daily_divisor)
+            Decimal("0.00")
+            if unpaid_leave_employee
+            else min(money(effective_basic_salary * payable_days / daily_divisor), money(effective_basic_salary))
         )
         earnings = basic_amount
         # الإضافي وبدل الجمعة مقابل حضور فعلي فقط: لا غياب ولا إجازة
         # (ولو معتمدة مدفوعة) ولا عطلة، و«عمل الجمعة» لا يُحتسب إلا
         # في تاريخ جمعة فعلًا وبحالة حضور — حتى لو سُجّل خلاف ذلك.
         approved_leave_dates = set()
-        for leave_start, leave_end in LeaveRequest.objects.filter(
-            employee=employee,
-            status=LeaveRequest.Status.APPROVED,
-            start_date__lte=employment_end,
-            end_date__gte=employment_start,
-        ).values_list("start_date", "end_date"):
+        for leave_start, leave_end in [
+            (leave.start_date, leave.end_date)
+            for leave in approved_leaves_by_employee.get(employee.pk, [])
+            if leave.start_date <= employment_end and leave.end_date >= employment_start
+        ]:
             day = max(leave_start, employment_start)
             final_day = min(leave_end, employment_end)
             while day <= final_day:
@@ -545,6 +609,14 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         statutory_assignments = []
         for assignment in assignments:
             component = assignment.component
+            # تأمينات الإجازة بدون راتب (قانون التأمينات 148/2019 — م115:
+            # الاشتراك على الأجر المستحق خلال الشهر، وم119/2: مدة الإجازة
+            # الخاصة بدون أجر لا تُحسب إلا برغبة المؤمن عليه وعلى حسابه):
+            # الشهر الذي فيه أي أجر مدفوع يُحسب التأمين فيه كاملًا على أجر
+            # الاشتراك المعلن (لا يُقسَّم على أيام الحضور)، والشهر الذي لا أجر
+            # فيه إطلاقًا (إجازة بدون راتب تغطي الشهر كله) لا يستحق عنه اشتراك
+            # في مسير الرواتب — لا حصة موظف ولا حصة صاحب عمل. الحالتان على
+            # القاعدة نفسها: التأمين يتبع وجود الأجر في الشهر لا نسبة أيامه.
             if unpaid_leave_employee and (
                 component.kind != component.Kind.EARNING or not component.pay_during_unpaid_leave
             ):
@@ -737,18 +809,13 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                     },
                 )
             )
-        installments = (
-            LoanInstallment.objects.none()
-            if unpaid_leave_active
-            else LoanInstallment.objects.filter(
-                loan__employee=employee,
-                loan__status=EmployeeLoan.Status.ACTIVE,
-                due_date__range=(cycle.period_start, cycle.period_end),
-                status__in=(LoanInstallment.Status.DUE, LoanInstallment.Status.PARTIAL),
-            ).select_related("loan")
-        )
+        # أقساط السلف: كل قسط استحق حتى نهاية الدورة ولم يُسدد — بما فيه
+        # قسط فات في دورة سابقة (شهر إجازة بدون راتب، أو صافي لم يكفِ) —
+        # يُخصم في أول دورة تالية، ولا يُسقط أبدًا. ما خُصم فعلًا في دورة
+        # مرحّلة/مصروفة يُستثنى حتى لا يتكرر الخصم. القائمة محمّلة مسبقًا.
+        installments = installments_by_employee.get(employee.pk, [])
         deducted_by_loan = {}
-        for installment in installments.order_by("due_date", "id"):
+        for installment in installments:
             remaining = money(installment.amount - installment.paid_amount)
             # لا خصم يتجاوز الرصيد المستحق للسلفة أبدًا — ولو تجاوزته
             # الأقساط المستحقة مجتمعة في هذه الدورة.
@@ -756,6 +823,9 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 installment.loan.outstanding_balance - deducted_by_loan.get(installment.loan_id, Decimal("0"))
             )
             remaining = min(remaining, max(Decimal("0.00"), outstanding_left))
+            # ولا خصم يهبط بالصافي تحت الصفر: يُخصم المتاح فقط ويُحمَّل
+            # الباقي على الدورة التالية (شهر إجازة بدون راتب أو صافي ضئيل).
+            remaining = min(remaining, max(Decimal("0.00"), money(earnings - deductions)))
             if remaining > 0:
                 deducted_by_loan[installment.loan_id] = (
                     deducted_by_loan.get(installment.loan_id, Decimal("0")) + remaining
@@ -794,8 +864,8 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 "payable_days": str(payable_days),
             },
         )
-        for component, code, name, kind, amount, display_only, snapshot in lines:
-            PayrollResultLine.objects.create(
+        pending_lines = [
+            PayrollResultLine(
                 result=result,
                 component=component,
                 code_snapshot=code,
@@ -805,28 +875,35 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 display_only=display_only,
                 calculation_snapshot=snapshot,
             )
+            for component, code, name, kind, amount, display_only, snapshot in lines
+        ]
         if employer_share:
-            PayrollResultLine.objects.create(
-                result=result,
-                code_snapshot="EMPLOYER_SHARE_DISPLAY",
-                name_snapshot="حصة صاحب العمل - إضافة للعرض",
-                kind_snapshot="earning",
-                amount=money(employer_share),
-                display_only=True,
-                calculation_snapshot={"paired_display_line": "EMPLOYER_SHARE_OFFSET"},
+            pending_lines.append(
+                PayrollResultLine(
+                    result=result,
+                    code_snapshot="EMPLOYER_SHARE_DISPLAY",
+                    name_snapshot="حصة صاحب العمل - إضافة للعرض",
+                    kind_snapshot="earning",
+                    amount=money(employer_share),
+                    display_only=True,
+                    calculation_snapshot={"paired_display_line": "EMPLOYER_SHARE_OFFSET"},
+                )
             )
-            PayrollResultLine.objects.create(
-                result=result,
-                code_snapshot="EMPLOYER_SHARE_OFFSET",
-                name_snapshot="حصة صاحب العمل - تسوية عرضية",
-                kind_snapshot="deduction",
-                amount=money(employer_share),
-                display_only=True,
-                calculation_snapshot={
-                    "paired_display_line": "EMPLOYER_SHARE_DISPLAY",
-                    "excluded_from_net": True,
-                },
+            pending_lines.append(
+                PayrollResultLine(
+                    result=result,
+                    code_snapshot="EMPLOYER_SHARE_OFFSET",
+                    name_snapshot="حصة صاحب العمل - تسوية عرضية",
+                    kind_snapshot="deduction",
+                    amount=money(employer_share),
+                    display_only=True,
+                    calculation_snapshot={
+                        "paired_display_line": "EMPLOYER_SHARE_DISPLAY",
+                        "excluded_from_net": True,
+                    },
+                )
             )
+        PayrollResultLine.objects.bulk_create(pending_lines)
         totals["earnings"] += earnings
         totals["employee_deductions"] += deductions
         totals["employer_share"] += employer_share
@@ -1108,12 +1185,26 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None):
     if treasury_account.company_id != cycle.company_id or not treasury_account.is_active:
         raise ValidationError("حساب الخزينة غير نشط أو لا يتبع الشركة.")
     accounts = _payroll_accounts(cycle.company)
-    paid = []
+    # صافي الدورة هو دين 2200 نفسه: أي تسوية سابقة للالتزام — ولو غير
+    # مرتبطة بالدورة — صرفت جزءًا منه بالفعل، فالصرف هنا يخرجه من الخزينة
+    # مرة ثانية. الرصيد المتاح على 2200 لازم يغطي صافي الدورة كله قبل
+    # أول حركة خزينة.
+    payments = []
     for posting in postings:
         results = cycle.results.filter(employee__branch_id=posting.branch_id)
         amount = money(sum((row.net_pay for row in results), Decimal("0")))
         if amount <= 0:
             raise ValidationError(f"صافي الصرف لفرع {posting.branch.name} غير موجب.")
+        payments.append((posting, results, amount))
+    total_net = money(sum((amount for _, _, amount in payments), Decimal("0")))
+    available = available_liability_balance(cycle.company)
+    if total_net > available:
+        raise ValidationError(
+            f"التزام المرتبات المتاح ({available}) لا يغطي صافي الدورة ({total_net}) — "
+            "جزء من الصافي صُرف بتسوية سابقة على الالتزام؛ اعكس التسوية ثم اصرف الدورة."
+        )
+    paid = []
+    for posting, results, amount in payments:
         txn = post_treasury_transaction(
             company=cycle.company,
             treasury_account=treasury_account,
@@ -1130,40 +1221,53 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None):
         posting.save(
             update_fields=("payment_treasury_transaction", "payment_journal_entry", "payment_reversal_transaction")
         )
-        for result in results.prefetch_related("lines"):
-            for line in result.lines.filter(
-                code_snapshot__startswith="LOAN-",
-                kind_snapshot="deduction",
-                display_only=False,
-            ):
-                installment_id = line.calculation_snapshot.get("installment_id")
-                installment = LoanInstallment.objects.select_for_update().select_related("loan").get(pk=installment_id)
-                remaining = money(installment.amount - installment.paid_amount)
-                if line.amount > remaining:
-                    raise ValidationError("قيمة قسط السلفة المرحّل تتجاوز الرصيد المستحق.")
-                loan = EmployeeLoan.objects.select_for_update().get(pk=installment.loan_id)
-                installment.loan = loan
-                if line.amount > money(loan.outstanding_balance):
-                    raise ValidationError("خصم السلفة يتجاوز رصيدها المستحق؛ راجع التسوية قبل الصرف.")
-                installment.paid_amount = money(installment.paid_amount + line.amount)
-                installment.status = (
-                    LoanInstallment.Status.PAID
-                    if installment.paid_amount >= installment.amount
-                    else LoanInstallment.Status.PARTIAL
-                )
-                installment.paid_date = (
-                    cycle.payment_date if installment.status == LoanInstallment.Status.PAID else None
-                )
-                installment.payroll_cycle = cycle
-                installment.save(update_fields=("paid_amount", "paid_date", "status", "payroll_cycle"))
-                loan = installment.loan
-                loan.outstanding_balance = max(
-                    Decimal("0"),
-                    money(loan.outstanding_balance - line.amount),
-                )
-                if loan.outstanding_balance == 0:
-                    loan.status = EmployeeLoan.Status.SETTLED
-                loan.save(update_fields=("outstanding_balance", "status"))
+        # HR-11: أقساط الفرع تُقرأ وتُقفل باستعلام واحد لكل جدول بدل
+        # استعلامين لكل سطر قسط. نفس القفل ونفس الترتيب ونفس الرسائل.
+        loan_lines = [
+            line
+            for result in results.prefetch_related("lines")
+            for line in result.lines.all()
+            if line.code_snapshot.startswith("LOAN-") and line.kind_snapshot == "deduction" and not line.display_only
+        ]
+        locked_installments = {
+            item.pk: item
+            for item in LoanInstallment.objects.select_for_update()
+            .select_related("loan")
+            .filter(pk__in=[line.calculation_snapshot.get("installment_id") for line in loan_lines])
+        }
+        locked_loans = {
+            loan.pk: loan
+            for loan in EmployeeLoan.objects.select_for_update().filter(
+                pk__in={item.loan_id for item in locked_installments.values()}
+            )
+        }
+        for line in loan_lines:
+            installment_id = line.calculation_snapshot.get("installment_id")
+            installment = locked_installments[installment_id]
+            remaining = money(installment.amount - installment.paid_amount)
+            if line.amount > remaining:
+                raise ValidationError("قيمة قسط السلفة المرحّل تتجاوز الرصيد المستحق.")
+            loan = locked_loans[installment.loan_id]
+            installment.loan = loan
+            if line.amount > money(loan.outstanding_balance):
+                raise ValidationError("خصم السلفة يتجاوز رصيدها المستحق؛ راجع التسوية قبل الصرف.")
+            installment.paid_amount = money(installment.paid_amount + line.amount)
+            installment.status = (
+                LoanInstallment.Status.PAID
+                if installment.paid_amount >= installment.amount
+                else LoanInstallment.Status.PARTIAL
+            )
+            installment.paid_date = cycle.payment_date if installment.status == LoanInstallment.Status.PAID else None
+            installment.payroll_cycle = cycle
+            installment.save(update_fields=("paid_amount", "paid_date", "status", "payroll_cycle"))
+            loan = installment.loan
+            loan.outstanding_balance = max(
+                Decimal("0"),
+                money(loan.outstanding_balance - line.amount),
+            )
+            if loan.outstanding_balance == 0:
+                loan.status = EmployeeLoan.Status.SETTLED
+            loan.save(update_fields=("outstanding_balance", "status"))
         paid.append(
             {
                 "branch_id": posting.branch_id,
@@ -1345,6 +1449,16 @@ def settle_payroll_liability(
     amount = money(amount)
     if amount <= 0:
         raise ValidationError("مبلغ التسوية يجب أن يكون أكبر من صفر.")
+    if cycle is not None:
+        # دورة مرحّلة وغير مصروفة دينها قائم على 2200 وسيُصرف من شاشة
+        # الدورة؛ تسويته من هنا تصرف الصافي ثم يصرفه الصرف مرة ثانية.
+        if cycle.status == PayrollCycle.Status.POSTED:
+            raise ValidationError(
+                f"دورة المرتبات {cycle.pk} مرحّلة ولم تُصرف — صرف صافيها من شاشة الدورة، "
+                "ولا تُسوَّ تسوية التزام مربوطة بها حتى لا يخرج الصافي من الخزينة مرتين."
+            )
+        if cycle.status == PayrollCycle.Status.PAID:
+            raise ValidationError(f"دورة المرتبات {cycle.pk} مصروفة بالفعل؛ لا التزام متبقٍ عليها لتسويته.")
     # قفل صف حساب الالتزام 2200 قبل حساب الرصيد المتاح: تسويتان
     # متزامنتان تتسلسلان، والثانية تحسب بعد ترحيل الأولى فلا
     # تتجاوز مجموع التسويات المستحق.
@@ -2062,6 +2176,10 @@ def create_recruitment_offer(
     candidate = RecruitmentCandidate.objects.select_for_update().select_related("request").get(pk=candidate_id)
     if candidate.status not in (RecruitmentCandidate.Status.INTERVIEW, RecruitmentCandidate.Status.OFFER):
         raise ValidationError("العرض يصدر بعد المقابلات فقط؛ المرشح ليس في مرحلة المقابلة.")
+    # عرض سارٍ واحد لكل مرشح: عرضان مُرسلان يعنيان قبولين محتملين
+    # وتعيينين لموظف واحد بكودين مختلفين.
+    if candidate.offers.filter(status=RecruitmentOffer.Status.SENT).exists():
+        raise ValidationError("يوجد عرض ساري لهذا المرشح؛ احسمه (قبول/رفض) قبل إصدار عرض جديد.")
     if branch.company_id != candidate.request.company_id:
         raise ValidationError("الفرع يجب أن يتبع نفس الشركة.")
     # عرض العمل يفتح تعيينًا (راتب + موظف) في فرعه: مستخدم محدود بفرع
@@ -2094,6 +2212,8 @@ def decide_recruitment_offer(offer_id, *, accept, employee_code=None, actor=None
     )
     if offer.status != RecruitmentOffer.Status.SENT:
         raise ValidationError("هذا العرض حُسم من قبل.")
+    if accept and offer.candidate.status == RecruitmentCandidate.Status.HIRED:
+        raise ValidationError("المرشح معيّن بالفعل من عرض آخر؛ لا تعيين ثانٍ لنفس المرشح.")
     # القبول ينشئ موظفًا في فرع العرض: مستخدم محدود بفرع لا يحسم عرض فرع آخر.
     if branch_scope is not None and offer.branch_id != branch_scope.pk:
         raise ValidationError("هذا العرض يخص فرعًا آخر خارج نطاقك.")
@@ -2274,6 +2394,41 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
 # --- 7) تسوية نهاية الخدمة المسجلة ------------------------------------------
 
 
+def _posted_unpaid_loan_cycle(employee):
+    """أول دورة مرتبات مرحّلة ولم تُصرف فيها خصم قسط سلفة للموظف — أو None.
+
+    القسط مُرحّل على 1150 ولم يُصرف بعد؛ تسوية نهاية خدمة تخصمه مرة
+    ثانية وتترك القسط على حاله، ثم يرفض الصرف/الترحيل لعدم التطابق.
+    """
+    line = (
+        PayrollResultLine.objects.filter(
+            result__employee=employee,
+            code_snapshot__startswith="LOAN-",
+            display_only=False,
+            result__cycle__status=PayrollCycle.Status.POSTED,
+        )
+        .select_related("result__cycle")
+        .order_by("result__cycle__period_start", "result__cycle_id")
+        .first()
+    )
+    return line.result.cycle if line else None
+
+
+def _assert_no_posted_unpaid_loan(employee):
+    """يرفض نهاية الخدمة ما دام قسط سلفة مُرحّلًا في دورة لم تُصرف.
+
+    خصم القسط في التسوية قبل صرف الدورة يخصمه مرتين في 1150 (ترحيل
+    المرتبات ثم التسوية)، ثم يرفض الصرف أو الترحيل لعدم تطابق الأرصدة.
+    """
+    unpaid_cycle = _posted_unpaid_loan_cycle(employee)
+    if unpaid_cycle is not None:
+        raise ValidationError(
+            f"قسط سلفة الموظف مُرحّل في دورة مرتبات {unpaid_cycle.pk} "
+            f"({unpaid_cycle.period_start} — {unpaid_cycle.period_end}) لم تُصرف بعد؛ "
+            "اصرف الدورة أو اعكس ترحيلها قبل تسوية نهاية الخدمة، وإلا خُصم القسط مرتين."
+        )
+
+
 @transaction.atomic
 def create_eos_settlement(
     employee,
@@ -2294,6 +2449,7 @@ def create_eos_settlement(
         .exists()
     ):
         raise ValidationError("توجد تسوية نهاية خدمة مسجلة لهذا الموظف من قبل.")
+    _assert_no_posted_unpaid_loan(employee)
     salary = money(salary_for_date(employee, termination_date))
     calc = end_of_service_amount(employee, end_date=termination_date, salary=salary, reason=reason)
     if unused_leave_days is None:
@@ -2345,6 +2501,7 @@ def post_eos_settlement(settlement_id, actor=None, branch=None):
     _assert_branch_scope(branch, employee=settlement.employee)
     if settlement.status != EndOfServiceSettlement.Status.DRAFT:
         raise ValidationError("التسوية ليست مسودة؛ لا يمكن ترحيلها الآن.")
+    _assert_no_posted_unpaid_loan(settlement.employee)
     if settlement.net_amount < 0:
         raise ValidationError(
             f"الصافي سالب ({settlement.net_amount}) لأن السلف تتجاوز المستحقات؛ سوِّ الفرق مع الموظف أولًا — لا ترحيل يخفي فرقًا حقيقيًا."
@@ -2355,48 +2512,11 @@ def post_eos_settlement(settlement_id, actor=None, branch=None):
         raise ValidationError("لا مستحقات ولا سلف في هذه التسوية؛ لا شيء يُرحَّل.")
     accounts = _payroll_accounts(settlement.company)
     expense = settlement.expense_account or accounts["expense"]
-    lines = []
-    if gross > 0:
-        lines.append(
-            {
-                "account": expense,
-                "debit": gross,
-                "credit": Decimal("0"),
-                "description": f"مكافأة نهاية خدمة وبدل إجازات — {employee.full_name_ar}",
-            }
-        )
-    if settlement.loan_deduction > 0:
-        lines.append(
-            {
-                "account": accounts["loan_receivable"],
-                "debit": Decimal("0"),
-                "credit": settlement.loan_deduction,
-                "description": f"تصفية سلف {employee.full_name_ar} من نهاية الخدمة",
-            }
-        )
-    if settlement.net_amount > 0:
-        lines.append(
-            {
-                "account": accounts["payable"],
-                "debit": Decimal("0"),
-                "credit": settlement.net_amount,
-                "description": f"صافي نهاية خدمة {employee.full_name_ar}",
-            }
-        )
-    if len(lines) < 2:
-        raise ValidationError("بنود قيد التسوية غير كافية للترحيل.")
-    entry = post_journal(
-        company=settlement.company,
-        entry_date=settlement.termination_date,
-        description=f"تسوية نهاية خدمة {employee.full_name_ar} ({employee.code})",
-        lines=lines,
-        source_type="eos_settlement",
-        source_id=str(settlement.pk),
-        created_by=actor,
-        branch=employee.branch,
-    )
     # تصفية السلف بمقدار الخصم: أقدم الأقساط أولًا، مع لقطة للعكس.
+    # التوزيع يُحسب قبل بناء القيد لأن كل سلفة تُقيَّد على حسابها المستحق
+    # (loan.receivable_account) لا على 1150 دائمًا.
     allocation = []
+    loan_credits = {}
     remaining = settlement.loan_deduction
     loans = (
         EmployeeLoan.objects.select_for_update()
@@ -2409,6 +2529,7 @@ def post_eos_settlement(settlement_id, actor=None, branch=None):
         take = min(money(loan.outstanding_balance), remaining)
         if take <= 0:
             continue
+        receivable = loan.receivable_account or accounts["loan_receivable"]
         installment_takes = []
         inst_remaining = take
         for installment in (
@@ -2438,10 +2559,63 @@ def post_eos_settlement(settlement_id, actor=None, branch=None):
         if loan.outstanding_balance == 0:
             loan.status = EmployeeLoan.Status.SETTLED
         loan.save(update_fields=("outstanding_balance", "status"))
-        allocation.append({"loan_id": loan.pk, "amount": str(take), "installments": installment_takes})
+        allocation.append(
+            {
+                "loan_id": loan.pk,
+                "amount": str(take),
+                "installments": installment_takes,
+                "account": receivable.code,
+            }
+        )
+        prior = loan_credits.get(receivable.pk, (receivable, Decimal("0")))[1]
+        loan_credits[receivable.pk] = (receivable, money(prior + take))
         remaining = money(remaining - take)
     if remaining != 0:
         raise ValidationError("خصم السلف في التسوية لا يطابق أرصدة السلف الحالية؛ أعد إنشاء التسوية.")
+    lines = []
+    if gross > 0:
+        lines.append(
+            {
+                "account": expense,
+                "debit": gross,
+                "credit": Decimal("0"),
+                "description": f"مكافأة نهاية خدمة وبدل إجازات — {employee.full_name_ar}",
+            }
+        )
+    # سطر دائن لكل حساب سلفة على حدة (1150 أو الحساب المخصص للسلفة):
+    # سطر واحد على 1150 كان يترك رصيدًا مفتوحًا على الحساب المخصص.
+    for receivable, credit in loan_credits.values():
+        if credit <= 0:
+            continue
+        lines.append(
+            {
+                "account": receivable,
+                "debit": Decimal("0"),
+                "credit": credit,
+                "description": f"تصفية سلف {employee.full_name_ar} من نهاية الخدمة",
+            }
+        )
+    if settlement.net_amount > 0:
+        lines.append(
+            {
+                "account": accounts["payable"],
+                "debit": Decimal("0"),
+                "credit": settlement.net_amount,
+                "description": f"صافي نهاية خدمة {employee.full_name_ar}",
+            }
+        )
+    if len(lines) < 2:
+        raise ValidationError("بنود قيد التسوية غير كافية للترحيل.")
+    entry = post_journal(
+        company=settlement.company,
+        entry_date=settlement.termination_date,
+        description=f"تسوية نهاية خدمة {employee.full_name_ar} ({employee.code})",
+        lines=lines,
+        source_type="eos_settlement",
+        source_id=str(settlement.pk),
+        created_by=actor,
+        branch=employee.branch,
+    )
     settlement.previous_employee_status = employee.status
     settlement.previous_employment_status = employee.employment_status
     settlement.previous_termination_date = employee.termination_date

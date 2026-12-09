@@ -462,16 +462,18 @@ class SettlementTests(HrTestBase):
         return cycle_id
 
     def test_available_balance_settle_and_reverse(self):
-        cycle_id = self._posted_cycle()
+        self._posted_cycle()
         resp = self.client.get("/api/hr/payroll-liability-settlements/available-balance/")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["available_balance"], "23472.27")
 
         self._fund()
+        # التسوية هنا بلا ربط بالدورة: الدورة مرحّلة وغير مصروفة، وربط
+        # التسوية بها مرفوض (HR-01) لأن صرفها من شاشة الدورة يصرف الصافي
+        # نفسه — والتسوية الجزئية غير المرتبطة تبقى مسموحة بالرصيد.
         resp = self.client.post(
             "/api/hr/payroll-liability-settlements/",
             {
-                "cycle": cycle_id,
                 "treasury_account": self.cash.pk,
                 "amount": "10000",
                 "settlement_date": "2027-02-06",
@@ -488,7 +490,6 @@ class SettlementTests(HrTestBase):
         resp = self.client.post(
             "/api/hr/payroll-liability-settlements/",
             {
-                "cycle": cycle_id,
                 "treasury_account": self.cash.pk,
                 "amount": "20000",
                 "settlement_date": "2027-02-06",

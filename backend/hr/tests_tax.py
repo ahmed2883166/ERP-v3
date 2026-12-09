@@ -72,6 +72,21 @@ class EgyptTaxTests(TestCase):
     def test_zero_taxable_base(self):
         self.assertEqual(self._tax(0), Decimal("0.00"))
 
+    def test_boundary_600000_keeps_the_zero_band(self):
+        """حد 600,000: الشريحة المعفاة 0% ما زالت مطبقة (العمود الأول في م8).
+
+        وعاء سنوي 600,000 (620,000 ÷ 12 شهريًا ناقص إعفاء 20,000) → 124,750 سنويًا.
+        """
+        self.assertEqual(self._tax(Decimal("620000") / Decimal("12")), Decimal("10395.83"))
+
+    def test_boundary_600010_withdraws_the_zero_band(self):
+        """600,010: القانون يسحب الشريحة المعفاة فيبدأ العمود من 10%.
+
+        128,752.50 سنويًا — فرق 4,002.50 عن الحد الأدنى، وهو أثر سحب الشريحة
+        المنصوص عليه في م8 (قانون 7/2024) لا خطأ في الشرائح.
+        """
+        self.assertEqual(self._tax(Decimal("620010") / Decimal("12")), Decimal("10729.38"))
+
     def test_no_version_before_law_date(self):
         # لا إصدار سارٍ قبل 2024-03-01 → رفض صريح، لا احتساب صامت.
         with self.assertRaises(ValidationError):

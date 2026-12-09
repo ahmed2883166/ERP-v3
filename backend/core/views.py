@@ -5,10 +5,11 @@ import logging
 
 from django.conf import settings
 from django.db import connection, transaction
+from django.db.models import ProtectedError
 from rest_framework import status, viewsets
 from rest_framework.authtoken.models import Token
 from rest_framework.decorators import action, api_view, permission_classes
-from rest_framework.exceptions import APIException
+from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -33,7 +34,7 @@ from .serializers import (
 )
 from audit.services import audit_changes, audit_snapshot, log_action
 
-from .services import build_periods, create_company_with_setup
+from .services import build_periods, create_company_with_setup, fiscal_year_delete_blockers
 from .tokens import issue_token
 
 logger = logging.getLogger(__name__)
@@ -456,6 +457,68 @@ class CompanyViewSet(viewsets.ModelViewSet):
             return Company.objects.filter(pk=user.company_id)
         return Company.objects.none()
 
+    def destroy(self, request, *args, **kwargs):
+        """حذف شركة: للمشرف العام وحده، ويُسجَّل قبل الحذف.
+
+        شركة عليها سجلات مرتبطة (إدارات/موظفون/مستندات) يرفضها الحذف
+        في قاعدة البيانات بـ ProtectedError — تُترجم إلى 400 عربي واضح
+        بدل 500. السجل والحذف داخل معاملة واحدة: فشل الحذف يتراجع
+        بالسجل، فلا يبقى في التدقيق أثر حذف لم يحدث.
+        """
+        if not request.user.is_superuser:
+            raise PermissionDenied("حذف الشركة متاح للمشرف العام وحده.")
+        instance = self.get_object()
+        try:
+            with transaction.atomic():
+                _log_admin_change(
+                    request,
+                    action="delete",
+                    resource_type="company",
+                    instance=instance,
+                    label=instance.name,
+                    details={
+                        "event": "company_delete",
+                        "snapshot": {
+                            "id": instance.pk,
+                            "name": instance.name,
+                            "tax_number": instance.tax_number,
+                            "country": instance.country,
+                        },
+                    },
+                )
+                instance.delete()
+        except ProtectedError as exc:
+            raise ValidationError(
+                {
+                    "detail": "لا يمكن حذف الشركة لوجود سجلات مرتبطة بها (إدارات/موظفون/مستندات)؛ "
+                    "أفرغ بياناتها أو أوقف استخدامها بدل حذفها."
+                }
+            ) from exc
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    def perform_update(self, serializer):
+        # تغيير «منع اعتماد المنشئ لمستنده» مقيّد بالمشرف العام في المسلسل،
+        # ويُسجَّل هنا سطر تدقيق مستقل يسمّي القيمة القديمة والجديدة
+        # والفاعل: إضعاف ضابط فصل الأدوار حادثة تُقرأ وحدها في سجل
+        # التدقيق، لا تُطوى داخل تعديل عام للشركة.
+        company = serializer.instance
+        old_value = company.prevent_self_approval
+        company = serializer.save()
+        if company.prevent_self_approval != old_value:
+            _log_admin_change(
+                self.request,
+                action="update",
+                resource_type="company",
+                instance=company,
+                label=company.name,
+                details={
+                    "event": "prevent_self_approval_changed",
+                    "field": "prevent_self_approval",
+                    "old_value": old_value,
+                    "new_value": company.prevent_self_approval,
+                },
+            )
+
 
 class BranchViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
@@ -731,6 +794,13 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def perform_destroy(self, instance):
         assert_company_wide_admin(self.request.user, self.get_company(), action="إدارة السنوات المالية")
+        # حذف السنة يُسقط فتراتها ولا يحذف قيودها، فتترك القيود المرحّلة
+        # بلا فترة وينكسر الإقفال الشهري للسنة كلها — يُرفض 400 مع سبب
+        # عربي واضح بدل حذف ناجح لا رجعة فيه. سنة بلا قيود/إقفال تبقى
+        # قابلة للحذف.
+        blockers = fiscal_year_delete_blockers(instance)
+        if blockers:
+            raise ValidationError({"detail": " ".join(blockers)})
         instance.delete()
 
     @action(detail=True, methods=["get"])

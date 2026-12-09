@@ -27,7 +27,12 @@ QTY = {"max_digits": 12, "decimal_places": 3}
 
 
 class Patient(models.Model):
-    """ملف مريض."""
+    """ملف مريض.
+
+    الملف يخص فرعًا واحدًا كبقية مستندات القطاع: بياناته الشخصية
+    والطبية لا تُعرض لفرع آخر. الفرع فارغ في الصفوف القديمة التي
+    أُنشئت قبل الميزة (تظهر في كل الفروع حتى تُنسب لفرع).
+    """
 
     class Gender(models.TextChoices):
         MALE = "MALE", "ذكر"
@@ -47,6 +52,14 @@ class Patient(models.Model):
         "core.Company",
         on_delete=models.CASCADE,
         verbose_name="الشركة",
+        related_name="patients",
+    )
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
         related_name="patients",
     )
     name = models.CharField("الاسم", max_length=128)

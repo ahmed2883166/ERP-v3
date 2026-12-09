@@ -141,6 +141,27 @@ def report_branch_from_request(request):
     raise PermissionDenied("حسابك غير مرتبط بفرع؛ اطلب من المدير ربطه بفرع.")
 
 
+def write_branch_from_request(request):
+    """نطاق فرع الكتابة: فرع المستخدم لمن لا يملك «كل الفروع»، وNone لغيره.
+
+    ترويسة الفرع تضيّق ما يُرى لا ما يُفعل: صاحب branch:all يكتب في
+    أي فرع كما كان، ومستخدم محدود بفرع يُقيَّد بفرعه حتى لو لم يرسل
+    ترويسة. ومن لا فرع له ولا الصلاحية يُرفض 403 صريحًا بدل أن تعني
+    None له كل الفروع.
+    """
+    from rest_framework.exceptions import PermissionDenied
+
+    user = getattr(request, "user", None)
+    if not user or not user.is_authenticated:
+        return None
+    if can_view_all_branches(user, company_from_request(request)):
+        return None
+    own = getattr(user, "branch", None)
+    if own is None:
+        raise PermissionDenied("حسابك غير مرتبط بفرع؛ اطلب من المدير ربطه بفرع.")
+    return own
+
+
 def assert_treasury_in_branch(account, active_branch):
     """حساب خزينة فرع آخر خارج نطاق مستخدم محدود بفرع — يُرفض 400.
 

@@ -25,9 +25,7 @@ class AccountsListTests(TestCase):
         self.assertEqual(res.status_code, 200, res.content[:300])
         rows = res.json()
         self.assertTrue(rows)
-        expected = set(
-            ChartOfAccount.objects.filter(company=self.company).values_list("id", flat=True)
-        )
+        expected = set(ChartOfAccount.objects.filter(company=self.company).values_list("id", flat=True))
         got = {row["id"] for row in rows}
         self.assertEqual(got, expected)
         self.assertTrue(all(row["company"] == self.company.pk for row in rows))
@@ -35,9 +33,7 @@ class AccountsListTests(TestCase):
     def test_list_excludes_other_companies(self):
         other = create_company_with_setup(name="شركة أخرى")
         seed_default_chart(other)
-        other_ids = set(
-            ChartOfAccount.objects.filter(company=other).values_list("id", flat=True)
-        )
+        other_ids = set(ChartOfAccount.objects.filter(company=other).values_list("id", flat=True))
         self.assertTrue(other_ids)
         res = self.client.get(f"/api/accounting/accounts/?company={self.company.pk}")
         self.assertEqual(res.status_code, 200, res.content[:300])

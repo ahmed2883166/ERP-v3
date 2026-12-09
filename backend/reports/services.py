@@ -2553,7 +2553,7 @@ def general_ledger(company, account, date_from, date_to, branch=None, page=None,
     branch: قصر الافتتاحي والحركات على قيود الفرع نفسه فيطابق
     الختامي رصيد الحساب في ميزان مراجعة الفرع؛ بلا فرع (None)
     كل القيود شاملًا بلا فرع.
-    
+
     الترقيم (اختياري): page_size يرجّع صفحة واحدة من الحركات فقط، لكن
     الرصيد الافتتاحي والمجاميع والرصيد الختامي تُحسب على الفترة كاملة من
     SQL، لا من الصفحة المعروضة. الرصيد المتحرك داخل الصفحة يبدأ من مجموع
@@ -2612,7 +2612,7 @@ def general_ledger(company, account, date_from, date_to, branch=None, page=None,
         rows = ordered.values_list(*cols).iterator(chunk_size=5000)
         running = opening
     lines = []
-    for (e_date, e_number, e_id, e_status, l_desc, e_desc, debit, credit, _lid) in rows:
+    for e_date, e_number, e_id, e_status, l_desc, e_desc, debit, credit, _lid in rows:
         running += _signed_balance(account.kind, debit, credit)
         lines.append(
             {
@@ -2642,6 +2642,7 @@ def general_ledger(company, account, date_from, date_to, branch=None, page=None,
     if pagination is not None:
         result["pagination"] = pagination
     return result
+
 
 def partner_statement(company, partner_type, partner, date_from, date_to, branch=None) -> dict:
     """دفتر الأستاذ المساعد — كشف حساب عميل أو مورّد.

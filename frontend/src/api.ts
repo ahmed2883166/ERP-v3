@@ -3303,9 +3303,11 @@ export interface Allocation {
 
 export interface Attachment {
   id: number;
+  branch?: number | null;
   content_type?: number;
   object_id?: number;
-  file?: string;
+  /** رابط التنزيل عبر الـAPI (لا مسار تخزين داخلي). */
+  download_url?: string;
   original_name: string;
   size?: number;
   uploaded_by_name?: string | null;

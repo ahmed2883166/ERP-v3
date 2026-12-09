@@ -3,10 +3,13 @@
 التصميم: نموذج واحد Attachment برابط عام (content_type + object_id)
 بدل FK لكل مستند — فالمستندات كثيرة والمرفق واحد. المستندات المسموحة
 مقيّدة في ALLOWED_MODELS. الملفات تحت media/attachments/<company>/...
-والتنزيل عبر واجهة API تتحقق من نطاق الشركة (لا روابط مباشرة).
+والتنزيل عبر واجهة API تتحقق من نطاق الشركة والفرع وصلاحية موديول
+المستند (لا روابط مباشرة).
 """
 
 import os
+import re
+import uuid
 
 from django.conf import settings
 from django.contrib.contenttypes.fields import GenericForeignKey
@@ -33,9 +36,25 @@ ALLOWED_MODELS = {
 }
 
 
+_STORED_EXTENSION = re.compile(r"^\.[a-z0-9]{1,8}$")
+
+
 def attachment_upload_to(instance, filename):
-    name = os.path.basename(filename)
-    return f"attachments/{instance.company_id}/{instance.content_type.model}/{instance.object_id}/{name}"
+    """مسار تخزين بمعرّف عشوائي — لا الاسم الأصلي.
+
+    المسار السابق `attachments/<شركة>/<نوع>/<معرّف>/<اسم الملف>` أجزاؤه
+    كلها معروفة أو قابلة للتعداد من الواجهة، فلو خُدم مجلد media يومًا
+    (خادم ويب أو إعداد تطوير) صار كل ملف قابلًا للتنزيل بتخمين المسار،
+    وتصادم اسمان متطابقان في مستندين. الاسم الأصلي يبقى في original_name
+    للعرض، والتنزيل عبر واجهة API وحدها.
+    """
+    extension = os.path.splitext(os.path.basename(filename))[1].lower()
+    if not _STORED_EXTENSION.match(extension):
+        extension = ""
+    return (
+        f"attachments/{instance.company_id}/{instance.content_type.model}/"
+        f"{instance.object_id}/{uuid.uuid4().hex}{extension}"
+    )
 
 
 class Attachment(models.Model):
@@ -52,6 +71,17 @@ class Attachment(models.Model):
     )
     object_id = models.PositiveIntegerField("معرّف المستند")
     document = GenericForeignKey("content_type", "object_id")
+    # فرع المستند المرفق عليه — يُملأ من المستند عند الرفع، فيرث المرفق
+    # نطاق فرعه في القوائم والتنزيل بدل أن يكون مفتوحًا لكل الشركة.
+    # فارغ = مستند غير معروف/محذوف، فلا يُعرض لمستخدم محدود بفرع.
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="attachments",
+    )
     file = models.FileField("الملف", upload_to=attachment_upload_to)
     original_name = models.CharField("اسم الملف الأصلي", max_length=255)
     size = models.PositiveIntegerField("الحجم (بايت)", default=0)

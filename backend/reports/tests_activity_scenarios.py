@@ -769,18 +769,19 @@ class HrPayrollScenarioTests(ActivityScenarioBase):
         )
         self.post_ok(ctx, f"/api/hr/payroll-cycles/{january}/pay/", {"treasury_account": ctx.cash.pk})
 
-        february = posted_cycle(
+        posted_cycle(
             datetime.date(YEAR, 2, 1),
             datetime.date(YEAR, 2, 28),
             datetime.date(YEAR, 3, 5),
         )
-        # الدورة الثانية تُسدد من مسار تسوية الالتزام، لا من صرف الدورة،
-        # حتى لا يُدفع الصافي مرتين.
+        # الدورة الثانية تُسدد من مسار تسوية الالتزام بلا ربط بالدورة:
+        # ربط تسوية بدورة مرحّلة وغير مصروفة مرفوض (HR-01) لأن صرفها من
+        # شاشة الدورة يصرف الصافي نفسه، والتسوية غير المرتبطة تبقى مسموحة
+        # بالرصيد المستحق.
         self.post_ok(
             ctx,
             "/api/hr/payroll-liability-settlements/",
             {
-                "cycle": february,
                 "treasury_account": ctx.cash.pk,
                 "amount": "23472.27",
                 "settlement_date": f"{YEAR}-03-06",

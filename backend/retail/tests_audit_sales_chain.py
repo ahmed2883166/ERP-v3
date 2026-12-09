@@ -50,8 +50,10 @@ class SalesChainAuditTests(BundleBBase):
         self.assertEqual(fields["notes"]["old"], "")
         self.assertEqual(fields["notes"]["new"], "خصم خاص")
         self.assertIn("audit_lines", fields)
-        self.assertIn("unit_price=100", fields["audit_lines"]["old"][0])
-        self.assertIn("unit_price=120", fields["audit_lines"]["new"][0])
+        self.assertEqual(fields["audit_lines"]["old"][0]["unit_price"], "100.00")
+        self.assertEqual(fields["audit_lines"]["old"][0]["product"], self.product.pk)
+        self.assertEqual(fields["audit_lines"]["new"][0]["unit_price"], "120.00")
+        self.assertEqual(fields["audit_lines"]["new"][0]["line_total"], "360.00")
 
         # تعديل بلا تغيير فعلي: لا حدث.
         count = len(self._events("sales_quotation", qid))
@@ -112,8 +114,8 @@ class SalesChainAuditTests(BundleBBase):
         update = self._events("sales_order", order.pk)[-1]
         self.assertEqual(update.action, "update")
         fields = {c["field"]: c for c in update.details["changes"]}
-        self.assertIn("quantity=10", fields["audit_lines"]["old"][0])
-        self.assertIn("quantity=8", fields["audit_lines"]["new"][0])
+        self.assertEqual(fields["audit_lines"]["old"][0]["quantity"], "10.000")
+        self.assertEqual(fields["audit_lines"]["new"][0]["quantity"], "8.000")
         self.assertEqual(fields["total"]["old"], "1000.00")
         self.assertEqual(fields["total"]["new"], "800.00")
 
@@ -225,3 +227,55 @@ class SalesChainAuditTests(BundleBBase):
                 self.client.post(f"/api/retail/quotations/{qid}/send/")
         self.assertEqual(SalesQuotation.objects.get(pk=qid).status, "DRAFT")
         self.assertEqual(SalesOrder.objects.count(), 0)
+
+
+class SalesChainFixTests(BundleBBase):
+    def test_patch_sales_return_with_lines_is_a_clear_400(self):
+        invoice = self._post_invoice(qty="5")
+        inv = SalesInvoice.objects.get(pk=invoice["id"])
+        line = {
+            "product": self.product.pk,
+            "invoice_line": inv.lines.first().pk,
+            "quantity": "2",
+            "unit_price": "100",
+            "tax_rate": "0",
+        }
+        body = {
+            "branch": self.branch.pk,
+            "customer": self.customer.pk,
+            "sales_invoice": inv.pk,
+            "return_date": self.today,
+            "lines": [line],
+        }
+        resp = self.client.post("/api/retail/returns/", body, format="json")
+        rid = resp.data["id"]
+        body["lines"] = [{**line, "quantity": "3"}]
+        resp = self.client.patch(f"/api/retail/returns/{rid}/", body, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("lines", resp.data)
+        sales_return = SalesReturn.objects.get(pk=rid)
+        self.assertEqual(sales_return.lines.get().quantity, Decimal("2"))
+        # لا حدث تعديل للمحاولة المرفوضة.
+        self.assertFalse(AuditLog.objects.filter(resource_type="sales_return", object_id=rid, action="update").exists())
+
+    def test_accept_expired_quotation_persists_expired_status(self):
+        import datetime
+
+        body = {
+            "branch": self.branch.pk,
+            "customer": self.customer.pk,
+            "quotation_date": self.today,
+            "valid_until": str(datetime.date.today() - datetime.timedelta(days=1)),
+            "lines": [{"product": self.product.pk, "quantity": "1", "unit_price": "100", "tax_rate": "0"}],
+        }
+        resp = self.client.post("/api/retail/quotations/", body, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        qid = resp.data["id"]
+        resp = self.client.post(f"/api/retail/quotations/{qid}/accept/")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("صلاحية", resp.data["detail"])
+        self.assertEqual(SalesQuotation.objects.get(pk=qid).status, SalesQuotation.Status.EXPIRED)
+        # المنتهي لا يُقبل ولا يُحوَّل بعد ذلك.
+        self.assertEqual(self.client.post(f"/api/retail/quotations/{qid}/accept/").status_code, 400)
+        self.assertEqual(self.client.post(f"/api/retail/quotations/{qid}/convert_to_order/").status_code, 400)
+        self.assertFalse(SalesOrder.objects.exists())

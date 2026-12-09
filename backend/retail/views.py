@@ -735,18 +735,19 @@ class AuditedDocumentMixin:
 
     audit_resource = None
     audit_fields = ()
-    audit_line_fields = ("quantity", "unit_price", "tax_rate", "discount_amount")
+    audit_line_fields = ("quantity", "unit_price", "tax_rate", "discount_amount", "line_total")
 
     def _audit_fields(self):
         return tuple(self.audit_fields) + ("audit_lines",)
 
     def _audit_prepare(self, obj):
-        """أرفق ببنود المستند نصوصًا مقروءة قبل أخذ اللقطة."""
+        """أرفق ببنود المستند قواميس منظمة بترتيب الإدخال قبل أخذ اللقطة."""
         rows = []
-        for line in obj.lines.select_related("product").all():
-            parts = [f"{line.product.name if line.product_id else ''} (#{line.product_id})"]
-            parts += [f"{name}={getattr(line, name)}" for name in self.audit_line_fields]
-            rows.append(" | ".join(parts))
+        for line in obj.lines.select_related("product").order_by("pk"):
+            row = {"product": line.product_id, "product_name": line.product.name if line.product_id else ""}
+            for name in self.audit_line_fields:
+                row[name] = getattr(line, name)
+            rows.append(row)
         obj.audit_lines = rows
         return obj
 

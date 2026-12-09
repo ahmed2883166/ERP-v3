@@ -1497,6 +1497,12 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInv
             locked.save(update_fields=["current_balance"])
     invoice.status = SalesInvoice.Status.REVERSED
     invoice.save(update_fields=["status"])
+    # فاتورة خدمات (دورة اشتراك أو أوامر شغل): تُحرَّر أوامرها ودورتها
+    # الآن، وإلا بقيت «مفوترة» بفاتورة معكوسة واختفى الشهر من الفوترة
+    # بلا إشعار. المنطق في services — لا تكرار هنا.
+    from services.services import release_services_for_reversed_invoice
+
+    release_services_for_reversed_invoice(invoice, actor=created_by)
     _release_order_invoiced(invoice)
     log_action(
         user=created_by,

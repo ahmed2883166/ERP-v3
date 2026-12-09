@@ -48,7 +48,15 @@ class Command(BaseCommand):
             self.stdout.write(
                 self.style.ERROR(f"FAILED: عقد {row['contract']} — فترة {row['period']} — {row['error']}")
             )
+        for row in result["needs_release"]:
+            self.stdout.write(
+                self.style.WARNING(
+                    f"NEEDS RELEASE: عقد {row['contract']} ({row['contract_title']}) — "
+                    f"فترة {row['period_start']} إلى {row['period_end']} — {row['message']}"
+                )
+            )
         self.stdout.write(
             f"انتهى: {len(result['created'])} دورة جديدة، {result['existing']} موجودة، "
+            f"{len(result['needs_release'])} دورة تحتاج تحريرًا، "
             f"{len(result['errors'])} فاشلة حتى {result['as_of']}."
         )

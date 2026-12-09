@@ -312,6 +312,12 @@ class BackupScheduleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "destroy": ("backup", "manage"),
     }
 
+    def perform_update(self, serializer):
+        # تثبيت الشركة عند التعديل (SEC-01): الحقل للقراءة فقط في المسلسل،
+        # وهذا سطر ثانٍ يضمن ألا ينتقل الجدول بين الشركات حتى لو عاد الحقل
+        # قابلًا للكتابة يومًا ما.
+        serializer.save(company=serializer.instance.company)
+
 
 class BackupRunViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     """سجل تشغيل النسخ المجدولة — قراءة فقط."""

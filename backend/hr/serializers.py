@@ -109,6 +109,11 @@ class JobPositionSerializer(ValidatedModelSerializer):
 
 
 class EmployeeSerializer(ValidatedModelSerializer):
+    # كود جهاز البصمة اختياري في النموذج (blank=True)، والشاشة ترسله فارغًا
+    # عندما يتركه المستخدم خاليًا. DRF يجعل أي حقل داخل UniqueConstraint
+    # مطلوبًا، فيرفض طلبًا لا يحمل الحقل أصلًا بـ«هذا الحقل مطلوب» — نعلنه
+    # هنا اختياريًا صراحةً؛ القيد الفريد الشرطي يبقى يعمل عبر full_clean.
+    device_code = serializers.CharField(required=False, allow_blank=True, max_length=64)
     department_name = serializers.CharField(source="department.name_ar", read_only=True)
     position_name = serializers.CharField(source="position.name_ar", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)

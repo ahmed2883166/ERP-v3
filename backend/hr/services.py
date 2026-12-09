@@ -390,11 +390,11 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         if not daily_divisor.is_finite() or daily_divisor <= 0:
             raise ValidationError("مقسم الراتب اليومي يجب أن يكون أكبر من صفر.")
         effective_basic_salary = salary_for_date(employee, cycle.period_end)
-        has_unpaid_leave_record = LeaveRequest.objects.filter(
-            employee=employee,
-            status=LeaveRequest.Status.APPROVED,
-            kind=LeaveRequest.Kind.UNPAID,
-        ).exists()
+        # «هل فيه طلب إجازة بدون راتب؟» يُسأل عن فترة الدورة فقط — الطلب
+        # المعتمد في شهر سابق لا يمنع تطبيق الحالة الحالية على الدورة دي.
+        # نفس الطلبات المحسوبة أعلى (المتداخلة مع فترة الخدمة داخل الدورة)
+        # تُستخدم هنا، فلا استعلام ثانٍ ولا نطاق تاريخي مفتوح.
+        has_unpaid_leave_record = bool(approved_unpaid)
         static_unpaid_leave = not has_unpaid_leave_record and (
             employee.status == Employee.Status.UNPAID_LEAVE
             or employee.employment_status == Employee.EmploymentStatus.UNPAID_LEAVE

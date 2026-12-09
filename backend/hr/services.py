@@ -2176,6 +2176,10 @@ def create_recruitment_offer(
     candidate = RecruitmentCandidate.objects.select_for_update().select_related("request").get(pk=candidate_id)
     if candidate.status not in (RecruitmentCandidate.Status.INTERVIEW, RecruitmentCandidate.Status.OFFER):
         raise ValidationError("العرض يصدر بعد المقابلات فقط؛ المرشح ليس في مرحلة المقابلة.")
+    # عرض سارٍ واحد لكل مرشح: عرضان مُرسلان يعنيان قبولين محتملين
+    # وتعيينين لموظف واحد بكودين مختلفين.
+    if candidate.offers.filter(status=RecruitmentOffer.Status.SENT).exists():
+        raise ValidationError("يوجد عرض ساري لهذا المرشح؛ احسمه (قبول/رفض) قبل إصدار عرض جديد.")
     if branch.company_id != candidate.request.company_id:
         raise ValidationError("الفرع يجب أن يتبع نفس الشركة.")
     # عرض العمل يفتح تعيينًا (راتب + موظف) في فرعه: مستخدم محدود بفرع
@@ -2208,6 +2212,8 @@ def decide_recruitment_offer(offer_id, *, accept, employee_code=None, actor=None
     )
     if offer.status != RecruitmentOffer.Status.SENT:
         raise ValidationError("هذا العرض حُسم من قبل.")
+    if accept and offer.candidate.status == RecruitmentCandidate.Status.HIRED:
+        raise ValidationError("المرشح معيّن بالفعل من عرض آخر؛ لا تعيين ثانٍ لنفس المرشح.")
     # القبول ينشئ موظفًا في فرع العرض: مستخدم محدود بفرع لا يحسم عرض فرع آخر.
     if branch_scope is not None and offer.branch_id != branch_scope.pk:
         raise ValidationError("هذا العرض يخص فرعًا آخر خارج نطاقك.")

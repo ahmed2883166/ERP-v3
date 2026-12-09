@@ -7,11 +7,15 @@
 import datetime
 from decimal import Decimal
 
+from django.core.exceptions import ValidationError
 from django.db.models import Sum
 
 from accounting.models import ChartOfAccount, JournalLine
 from hr.models import (
     EmployeeLoan,
+    RecruitmentCandidate,
+    RecruitmentOffer,
+    RecruitmentRequest,
     LeaveRequest,
     PayrollCycle,
     PayrollResult,
@@ -21,6 +25,8 @@ from hr.services import (
     available_liability_balance,
     calculate_payroll_cycle,
     create_eos_settlement,
+    create_recruitment_offer,
+    decide_recruitment_offer,
     disburse_loan,
     money,
     post_eos_settlement,
@@ -429,3 +435,60 @@ class SalaryDivisorTests(HrTestBase):
             format="json",
         )
         self.assertEqual(resp.status_code, 400, resp.content)
+
+
+class RecruitmentOfferGuardTests(HrTestBase):
+    """مراجعة مسارات التوظيف: عرضان ساريان كانا يعنيان تعيينين لمرشح واحد."""
+
+    def _candidate(self):
+        request = RecruitmentRequest.objects.create(
+            company=self.company,
+            title="محاسب",
+            headcount=2,
+            status=RecruitmentRequest.Status.OPEN,
+        )
+        return RecruitmentCandidate.objects.create(
+            request=request, full_name="مرشح اختبار", status=RecruitmentCandidate.Status.INTERVIEW
+        )
+
+    def test_second_live_offer_is_refused(self):
+        candidate = self._candidate()
+        create_recruitment_offer(
+            candidate.pk,
+            salary=Decimal("8000"),
+            start_date=datetime.date(2027, 1, 1),
+            branch=self.branch,
+            actor=self.user,
+        )
+        with self.assertRaises(ValidationError):
+            create_recruitment_offer(
+                candidate.pk,
+                salary=Decimal("9000"),
+                start_date=datetime.date(2027, 1, 1),
+                branch=self.branch,
+                actor=self.user,
+            )
+        self.assertEqual(RecruitmentOffer.objects.filter(candidate=candidate).count(), 1)
+
+    def test_hired_candidate_cannot_be_hired_by_a_stale_offer(self):
+        candidate = self._candidate()
+        first = create_recruitment_offer(
+            candidate.pk,
+            salary=Decimal("8000"),
+            start_date=datetime.date(2027, 1, 1),
+            branch=self.branch,
+            actor=self.user,
+        )
+        decide_recruitment_offer(first.pk, accept=True, employee_code="REC-1", actor=self.user)
+        # عرض قديم أُنشئ قبل التعيين يبقى «مُرسلًا» في البيانات القديمة:
+        # قبوله لا يعيّن المرشح مرتين.
+        stale = RecruitmentOffer.objects.create(
+            candidate=candidate,
+            salary=Decimal("9000"),
+            start_date=datetime.date(2027, 1, 1),
+            branch=self.branch,
+            status=RecruitmentOffer.Status.SENT,
+        )
+        candidate.refresh_from_db()
+        with self.assertRaises(ValidationError):
+            decide_recruitment_offer(stale.pk, accept=True, employee_code="REC-2", actor=self.user)

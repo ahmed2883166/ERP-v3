@@ -115,10 +115,11 @@ class HrScenarioTests(HrTestBase):
         self._fund("100000")
         ids = []
         for amount in ("5000", "3000"):
+            # تسويتان جزئيتان بلا ربط بالدورة: ربط تسوية بدورة مرحّلة وغير
+            # مصروفة مرفوض (HR-01) — صرفها من شاشة الدورة يصرف الصافي نفسه.
             resp = self.client.post(
                 "/api/hr/payroll-liability-settlements/",
                 {
-                    "cycle": cycle_id,
                     "treasury_account": self.cash.pk,
                     "amount": amount,
                     "settlement_date": "2027-02-06",

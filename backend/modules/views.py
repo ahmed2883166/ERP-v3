@@ -10,7 +10,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.models import Company
-from core.permissions import company_from_request
+from core.permissions import assert_company_wide_admin, company_from_request
 
 from .models import ActivityType, Module
 from .serializers import ActivityTypeSerializer, ModuleSerializer
@@ -63,6 +63,9 @@ class ActivateModuleView(APIView):
                 {"detail": "الشركة وكود الموديول مطلوبان."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        # تفعيل/تعطيل موديول يغيّر شاشات الشركة كلها وقواعدها المحاسبية،
+        # فلا يكفيه core:manage من فرع واحد.
+        assert_company_wide_admin(request.user, company, action="تفعيل الموديولات")
         try:
             activate_module(company, code)
         except ValueError as exc:
@@ -81,6 +84,9 @@ class DeactivateModuleView(APIView):
                 {"detail": "الشركة وكود الموديول مطلوبان."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        # تفعيل/تعطيل موديول يغيّر شاشات الشركة كلها وقواعدها المحاسبية،
+        # فلا يكفيه core:manage من فرع واحد.
+        assert_company_wide_admin(request.user, company, action="تفعيل الموديولات")
         try:
             deactivate_module(company, code)
         except ValueError as exc:
@@ -101,6 +107,7 @@ class ActivateActivityView(APIView):
                 {"detail": "الشركة والنشاط مطلوبان."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        assert_company_wide_admin(request.user, company, action="تفعيل الأنشطة")
         try:
             activate_activity(company, activity)
         except ValueError as exc:

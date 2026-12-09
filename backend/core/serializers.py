@@ -2,6 +2,7 @@ from rest_framework import serializers
 
 from .email_change import EmailChangeError, normalize_email, request_email_change
 from .models import Branch, Company, Currency, FiscalYear, Period, User
+from .password_policy import password_errors
 
 
 class CompanyScopedRelatedFieldsMixin:
@@ -220,7 +221,9 @@ def _permissions_for_role_code(role_code):
 
 
 class UserCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
-    password = serializers.CharField(write_only=True, min_length=6)
+    # الطول والمدققات كلها في password_errors (سياسة واحدة لكل مسارات
+    # تعيين كلمة المرور) — لا فحص طول منفصل هنا يفوت مدققات Django.
+    password = serializers.CharField(write_only=True)
 
     class Meta:
         model = User
@@ -243,6 +246,19 @@ class UserCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         # permissions:manage، وبصلاحيات لا تتجاوز صلاحيات المُنشئ في
         # شركته — وإلا صار إنشاء مستخدم بدور admin باب تصعيد.
         attrs = super().validate(attrs)
+        # كلمة المرور الجديدة تُفحص بمدققات Django فوق الحد الأدنى القديم
+        # (6 أحرف)، على كائن المستخدم الجديد نفسه لفحص التشابه مع اسمه.
+        errors = password_errors(
+            attrs.get("password"),
+            user=User(
+                username=attrs.get("username") or "",
+                first_name=attrs.get("first_name") or "",
+                last_name=attrs.get("last_name") or "",
+                email=attrs.get("email") or "",
+            ),
+        )
+        if errors:
+            raise serializers.ValidationError({"password": errors})
         role_code = attrs.get("role")
         if not role_code:
             return attrs

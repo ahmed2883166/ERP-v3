@@ -21,7 +21,7 @@ class SetupFlowTests(TestCase):
                     "tax_number": "123",
                     "phone": "01000000000",
                 },
-                "admin": {"username": "admin", "password": "pass1234", "first_name": "أحمد"},
+                "admin": {"username": "admin", "password": "Pass-1234-x", "first_name": "أحمد"},
                 "activities": ["retail", "restaurant"],
             },
             format="json",
@@ -93,7 +93,7 @@ class SetupFlowTests(TestCase):
 
         admin = User.objects.create_user(
             username="admin",
-            password="pass1234",
+            password="Pass-1234-x",
             role=User.Role.ADMIN,
         )
         client = APIClient()
@@ -137,7 +137,7 @@ class SetupFlowTests(TestCase):
 
         viewer = User.objects.create_user(
             username="viewer",
-            password="pass1234",
+            password="Pass-1234-x",
             role=User.Role.VIEWER,
         )
         client = APIClient()
@@ -163,7 +163,7 @@ class SetupFlowTests(TestCase):
             "/api/setup/",
             {
                 "company": {"name": "شركة ثانية", "currency_code": "EGP"},
-                "admin": {"username": "admin2", "password": "pass1234"},
+                "admin": {"username": "admin2", "password": "Pass-1234-x"},
                 "activities": [],
             },
             format="json",
@@ -177,11 +177,11 @@ class LoginFlowTests(TestCase):
         """الواجهة تتوقع token + user؛ التوكن وحده يعيدها لصفحة الدخول."""
         from core.models import User
 
-        User.objects.create_user(username="admin", password="pass1234", role=User.Role.ADMIN)
+        User.objects.create_user(username="admin", password="Pass-1234-x", role=User.Role.ADMIN)
         client = APIClient()
         resp = client.post(
             "/api/auth/login/",
-            {"username": "admin", "password": "pass1234"},
+            {"username": "admin", "password": "Pass-1234-x"},
             format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)
@@ -191,11 +191,11 @@ class LoginFlowTests(TestCase):
     def test_change_password_rotates_token(self):
         from core.models import User
 
-        User.objects.create_user(username="admin", password="pass1234", role=User.Role.ADMIN)
+        User.objects.create_user(username="admin", password="Pass-1234-x", role=User.Role.ADMIN)
         client = APIClient()
         login = client.post(
             "/api/auth/login/",
-            {"username": "admin", "password": "pass1234"},
+            {"username": "admin", "password": "Pass-1234-x"},
             format="json",
         )
         old_token = login.data["token"]
@@ -204,7 +204,7 @@ class LoginFlowTests(TestCase):
         resp = client.post(
             "/api/auth/change-password/",
             {
-                "current_password": "pass1234",
+                "current_password": "Pass-1234-x",
                 "new_password": "newpass123",
                 "confirm_password": "newpass123",
             },
@@ -223,7 +223,7 @@ class LoginFlowTests(TestCase):
         self.assertEqual(
             anon.post(
                 "/api/auth/login/",
-                {"username": "admin", "password": "pass1234"},
+                {"username": "admin", "password": "Pass-1234-x"},
                 format="json",
             ).status_code,
             400,
@@ -240,11 +240,11 @@ class LoginFlowTests(TestCase):
     def test_change_password_wrong_current_and_unauthenticated(self):
         from core.models import User
 
-        user = User.objects.create_user(username="admin", password="pass1234", role=User.Role.ADMIN)
+        user = User.objects.create_user(username="admin", password="Pass-1234-x", role=User.Role.ADMIN)
         anon = APIClient()
         resp = anon.post(
             "/api/auth/change-password/",
-            {"current_password": "pass1234", "new_password": "newpass123"},
+            {"current_password": "Pass-1234-x", "new_password": "newpass123"},
             format="json",
         )
         self.assertEqual(resp.status_code, 401)
@@ -257,12 +257,12 @@ class LoginFlowTests(TestCase):
         )
         self.assertEqual(resp.status_code, 400)
         user.refresh_from_db()
-        self.assertTrue(user.check_password("pass1234"))
+        self.assertTrue(user.check_password("Pass-1234-x"))
 
     def test_update_theme_persists_and_validates(self):
         from core.models import User
 
-        user = User.objects.create_user(username="admin", password="pass1234", role=User.Role.ADMIN)
+        user = User.objects.create_user(username="admin", password="Pass-1234-x", role=User.Role.ADMIN)
         client = APIClient()
         client.force_authenticate(user=user)
         resp = client.patch("/api/auth/theme/", {"theme": "dark"}, format="json")
@@ -328,7 +328,7 @@ class LoginFlowTests(TestCase):
 
         from core.models import PasswordResetToken, User
 
-        user = User.objects.create_user(username="admin", password="pass1234", role=User.Role.ADMIN)
+        user = User.objects.create_user(username="admin", password="Pass-1234-x", role=User.Role.ADMIN)
         PasswordResetToken.objects.create(
             user=user,
             token_hash=hashlib.sha256(b"expired-token").hexdigest(),
@@ -341,4 +341,4 @@ class LoginFlowTests(TestCase):
         )
         self.assertEqual(resp.status_code, 400)
         user.refresh_from_db()
-        self.assertTrue(user.check_password("pass1234"))
+        self.assertTrue(user.check_password("Pass-1234-x"))

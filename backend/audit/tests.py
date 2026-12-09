@@ -261,7 +261,7 @@ class AdminChangeAuditTests(TestCase):
             "/api/core/users/",
             {
                 "username": "clerk",
-                "password": "secret123",
+                "password": "Secret-123-x",
                 "role": User.Role.VIEWER,
                 "branch": self.branch.pk,
             },
@@ -271,7 +271,7 @@ class AdminChangeAuditTests(TestCase):
         user_id = resp.data["id"]
         entry = self._entry("user", user_id, "create")
         self.assertEqual(entry.details["snapshot"]["role"], User.Role.VIEWER)
-        self.assertNotIn("secret123", str(entry.details))
+        self.assertNotIn("Secret-123-x", str(entry.details))
         self.assertNotIn("password", entry.details["snapshot"])
 
         resp = self.client.patch(
@@ -320,7 +320,7 @@ class AdminChangeAuditTests(TestCase):
 
         target = User.objects.create_user(
             username="assigned",
-            password="secret123",
+            password="Secret-123-x",
             role=User.Role.VIEWER,
             company=self.company,
             branch=self.branch,

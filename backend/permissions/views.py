@@ -4,7 +4,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from audit.services import audit_changes, audit_snapshot, log_action
-from core.permissions import BranchScopedMixin, CompanyScopedMixin
+from core.permissions import BranchScopedMixin, CompanyScopedMixin, can_view_all_branches
 
 from .models import Permission, Role, UserRole
 from .serializers import (
@@ -86,6 +86,28 @@ class RoleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Role.objects.prefetch_related("role_permissions__permission__module").all()
     permission_map = EDIT
 
+    def _assert_role_not_shared_with_other_branches(self, role):
+        """دور يستخدمه فرع آخر (أو مستخدم بلا فرع): تعديله/حذفه يحتاج كل الفروع.
+
+        الدور كائن على مستوى الشركة: تعديل صلاحياته يغيّر ما يملكه كل من
+        أُسند إليه. مدير فرع لا يملك إلا فروعه، فلا يعدّل دورًا يعمل به
+        فرع آخر — وإلا غيّر صلاحيات فرع لا يديره.
+        """
+        if role is None or role.pk is None:
+            return
+        user = self.request.user
+        company = role.company
+        if can_view_all_branches(user, company):
+            return
+        own_branch_id = getattr(user, "branch_id", None)
+        used_branches = set(UserRole.objects.filter(role=role).values_list("branch_id", flat=True))
+        if not used_branches:
+            return
+        if None in used_branches or (used_branches - {own_branch_id}):
+            raise PermissionDenied(
+                "الدور مستخدم خارج فرعك (أو مسند بلا فرع) — تعديله أو حذفه يحتاج صلاحية كل الفروع (branch:all)."
+            )
+
     def get_serializer_class(self):
         if self.action in ("create", "update", "partial_update"):
             return RoleWriteSerializer
@@ -103,6 +125,7 @@ class RoleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         )
 
     def perform_update(self, serializer):
+        self._assert_role_not_shared_with_other_branches(serializer.instance)
         old = _role_snapshot(serializer.instance)
         role = serializer.save()
         _log_permission_change(
@@ -116,6 +139,7 @@ class RoleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def perform_destroy(self, instance):
         # حذف الدور لا يمر بمسلسل: حارس التصعيد هنا وحده.
+        self._assert_role_not_shared_with_other_branches(instance)
         try:
             assert_can_delete_role(self.request.user, instance.company, instance)
         except PermissionEscalation as exc:

@@ -14,7 +14,13 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .models import Branch, Company, Currency, FiscalYear, PasswordResetToken, Period, User
-from .permissions import BranchScopedMixin, CompanyScopedMixin, can_view_all_branches
+from .password_policy import password_refusal
+from .permissions import (
+    BranchScopedMixin,
+    CompanyScopedMixin,
+    assert_company_wide_admin,
+    can_view_all_branches,
+)
 from .serializers import (
     BranchSerializer,
     CompanySerializer,
@@ -169,8 +175,9 @@ def change_password(request):
     confirm_password = request.data.get("confirm_password")
     if not user.check_password(current_password):
         return Response({"detail": "كلمة المرور الحالية غير صحيحة."}, status=status.HTTP_400_BAD_REQUEST)
-    if len(new_password) < 6:
-        return Response({"detail": "كلمة المرور الجديدة 6 أحرف فأكثر."}, status=status.HTTP_400_BAD_REQUEST)
+    refusal = password_refusal(new_password, user=user)
+    if refusal:
+        return Response({"detail": refusal}, status=status.HTTP_400_BAD_REQUEST)
     if confirm_password is not None and confirm_password != new_password:
         return Response({"detail": "تأكيد كلمة المرور غير مطابق."}, status=status.HTTP_400_BAD_REQUEST)
     if user.must_change_password and new_password == current_password:
@@ -270,11 +277,16 @@ class SetupView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
         else:
-            if not username or len(password) < 6:
+            if not username or not password:
                 return Response(
                     {"detail": "اسم المستخدم وكلمة مرور (6 أحرف فأكثر) مطلوبان."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            # كلمة مرور المدير الأول تمر بمدققات Django فوق الحد الأدنى
+            # القديم — لا فحص طول وحده.
+            refusal = password_refusal(password, user=User(username=username))
+            if refusal:
+                return Response({"detail": refusal}, status=status.HTTP_400_BAD_REQUEST)
             if User.objects.filter(username=username).exists():
                 return Response(
                     {"detail": "اسم المستخدم موجود بالفعل."},
@@ -457,6 +469,9 @@ class BranchViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     }
 
     def perform_create(self, serializer):
+        # الفرع وحدة تنظيم للشركة كلها: إنشاؤه وتعديله وحذفه يمسّ عمل كل
+        # الفروع، فلا تكفيه صلاحية core:create/edit/delete وحدها.
+        assert_company_wide_admin(self.request.user, self.get_company(), action="إدارة الفروع")
         branch = serializer.save(company=self.get_company())
         _log_admin_change(
             self.request,
@@ -468,6 +483,7 @@ class BranchViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         )
 
     def perform_update(self, serializer):
+        assert_company_wide_admin(self.request.user, self.get_company(), action="إدارة الفروع")
         old = audit_snapshot(serializer.instance, _BRANCH_AUDIT_FIELDS)
         branch = serializer.save()
         _log_admin_change(
@@ -480,6 +496,7 @@ class BranchViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         )
 
     def perform_destroy(self, instance):
+        assert_company_wide_admin(self.request.user, self.get_company(), action="إدارة الفروع")
         # السجل قبل الحذف داخل معاملة الطلب: فشل الحذف يتراجع به،
         # وفشل السجل يمنع الحذف.
         _log_admin_change(
@@ -593,11 +610,14 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         branch = company.branches.filter(pk=branch_id).first()
         if branch is None:
             return Response({"detail": "الفرع غير موجود في شركتك."}, status=status.HTTP_400_BAD_REQUEST)
-        if (
-            request.user.branch_id is not None
-            and request.user.branch_id != branch.pk
-            and not can_view_all_branches(request.user, company)
-        ):
+        if request.user.branch_id != branch.pk and not can_view_all_branches(request.user, company):
+            # يشمل حسابًا بلا فرع: لا يختار لنفسه فرعًا من فروغ الشركة —
+            # الربط بالفرع قرار مدير الشركة (core:manage).
+            if request.user.branch_id is None:
+                return Response(
+                    {"detail": "حسابك غير مرتبط بفرع؛ اطلب من المدير ربطه بفرع."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
             return Response(
                 {"detail": "لا يمكنك تغيير فرعك النشط — يغيّره مدير الشركة."},
                 status=status.HTTP_403_FORBIDDEN,
@@ -624,11 +644,9 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         مؤقتة يرسلها المدير للمستخدم خارج النظام."""
         user = self.get_object()
         password = (request.data.get("password") or "").strip()
-        if len(password) < 6:
-            return Response(
-                {"detail": "كلمة المرور المؤقتة 6 أحرف فأكثر."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        refusal = password_refusal(password, user=user)
+        if refusal:
+            return Response({"detail": refusal}, status=status.HTTP_400_BAD_REQUEST)
         with transaction.atomic():
             user.set_password(password)
             user.must_change_password = True
@@ -697,11 +715,21 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     }
 
     def perform_create(self, serializer):
+        # سنة مالية واحدة للشركة كلها (وفتراتها): إدارتها ليست عمل فرع.
+        assert_company_wide_admin(self.request.user, self.get_company(), action="إدارة السنوات المالية")
         # السنة المنشأة عبر API تُبنى فتراتها الشهرية دائمًا (12 فترة
         # لسنة كاملة) — لا سنة بلا فترات كما كان الحفظ المباشر يفعل.
         with transaction.atomic():
             fy = serializer.save(company=self.get_company())
             build_periods(fy)
+
+    def perform_update(self, serializer):
+        assert_company_wide_admin(self.request.user, self.get_company(), action="إدارة السنوات المالية")
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        assert_company_wide_admin(self.request.user, self.get_company(), action="إدارة السنوات المالية")
+        instance.delete()
 
     @action(detail=True, methods=["get"])
     def preview_close(self, request, pk=None):
@@ -724,6 +752,7 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         """
         from accounting.closing import close_fiscal_year, pre_close_check
 
+        assert_company_wide_admin(self.request.user, self.get_company(), action="إقفال السنة المالية")
         fy = self.get_object()
         try:
             fy, entry = close_fiscal_year(self.get_company(), fy, user=request.user)
@@ -744,6 +773,7 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         """إعادة فتح سنة مقفلة: عكس قيد الإقفال + فتح السنة وفتراتها."""
         from accounting.closing import reopen_fiscal_year
 
+        assert_company_wide_admin(self.request.user, self.get_company(), action="إعادة فتح السنة المالية")
         fy = self.get_object()
         period = None
         period_id = request.data.get("period") if hasattr(request, "data") else None

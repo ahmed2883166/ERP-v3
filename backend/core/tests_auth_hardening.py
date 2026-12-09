@@ -292,7 +292,9 @@ class AdminCreatedUserMustChangeTests(MustChangePasswordTests):
             "/api/setup/",
             {
                 "company": {"name": "جديدة", "currency_code": "EGP"},
-                "admin": {"username": "owner", "password": "pass1234"},
+                # كلمة مرور تجتاز مدققات Django (السياسة الموحدة) — "pass1234"
+                # في قائمة الكلمات الشائعة فتُرفض الآن عند الإعداد.
+                "admin": {"username": "owner", "password": "Owner-Setup-88x"},
                 "activities": [],
             },
             format="json",

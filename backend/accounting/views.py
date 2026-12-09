@@ -14,6 +14,7 @@ from core.models import Company
 from core.permissions import (
     BranchScopedMixin,
     CompanyScopedMixin,
+    assert_company_wide_admin,
     branch_from_request,
     company_from_request,
     report_branch_from_request,
@@ -70,6 +71,9 @@ class AccountingSettingsView(APIView):
         company = company_from_request(request)
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        # ربط الحسابات المحاسبية إعداد واحد للشركة كلها: تعديله من فرع
+        # واحد يغيّر ترحيل كل الفروع، فلا تكفيه صلاحية accounting:edit.
+        assert_company_wide_admin(request.user, company, action="تعديل الإعدادات المحاسبية")
         serializer = AccountingSettingsSerializer(
             accounting_settings(company),
             data=request.data,

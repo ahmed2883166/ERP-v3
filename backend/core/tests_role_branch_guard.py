@@ -165,7 +165,7 @@ class CreateUserRoleEscalationTests(TestCase):
         self.client.force_authenticate(user=self._limited_manager())
         response = self.client.post(
             "/api/core/users/",
-            {"username": "newadmin", "password": "secret123", "role": User.Role.ADMIN},
+            {"username": "newadmin", "password": "Secret-123-x", "role": User.Role.ADMIN},
             format="json",
         )
         self.assertEqual(response.status_code, 403, response.content)
@@ -176,7 +176,7 @@ class CreateUserRoleEscalationTests(TestCase):
         self.client.force_authenticate(user=self._limited_manager(with_perm_manage=False))
         response = self.client.post(
             "/api/core/users/",
-            {"username": "newviewer", "password": "secret123", "role": User.Role.VIEWER},
+            {"username": "newviewer", "password": "Secret-123-x", "role": User.Role.VIEWER},
             format="json",
         )
         self.assertEqual(response.status_code, 403, response.content)
@@ -186,7 +186,7 @@ class CreateUserRoleEscalationTests(TestCase):
         """دور مسموح (viewer) من مدير كامل الصلاحيات = 201."""
         response = self.client.post(
             "/api/core/users/",
-            {"username": "newviewer", "password": "secret123", "role": User.Role.VIEWER},
+            {"username": "newviewer", "password": "Secret-123-x", "role": User.Role.VIEWER},
             format="json",
         )
         self.assertEqual(response.status_code, 201, response.content)
@@ -196,7 +196,7 @@ class CreateUserRoleEscalationTests(TestCase):
         """بلا role: المستخدم يُنشأ بالافتراضي كما كان."""
         response = self.client.post(
             "/api/core/users/",
-            {"username": "norole", "password": "secret123"},
+            {"username": "norole", "password": "Secret-123-x"},
             format="json",
         )
         self.assertEqual(response.status_code, 201, response.content)

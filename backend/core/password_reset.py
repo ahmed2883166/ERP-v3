@@ -34,6 +34,7 @@ from rest_framework.response import Response
 from audit.services import log_action
 
 from .models import PasswordResetSession, PasswordResetToken, User
+from .password_policy import password_refusal
 from .privacy_headers import no_store
 
 # المسار انتقل من core.views إلى هذا الملف، لكن اسم اللوجر بقي كما هو:
@@ -253,6 +254,11 @@ def reset_password(request):
             )
             if session is None or not session.user.is_active:
                 return Response({"detail": EXPIRED_SESSION}, status=status.HTTP_400_BAD_REQUEST)
+            # مدققات Django تحتاج صاحب الكلمة (فحص التشابه) — تُستدعى بعد
+            # تحديد المستخدم وقبل تعيين أي شيء.
+            refusal = password_refusal(new_password, user=session.user)
+            if refusal:
+                return Response({"detail": refusal}, status=status.HTTP_400_BAD_REQUEST)
             _apply_new_password(session.user, new_password, session=session)
         return Response({"detail": "تم تعيين كلمة المرور الجديدة. سجّل دخولك بها الآن."})
 
@@ -270,5 +276,8 @@ def reset_password(request):
         )
         if reset is None or not reset.user.is_active:
             return Response({"detail": INVALID_LINK}, status=status.HTTP_400_BAD_REQUEST)
+        refusal = password_refusal(new_password, user=reset.user)
+        if refusal:
+            return Response({"detail": refusal}, status=status.HTTP_400_BAD_REQUEST)
         _apply_new_password(reset.user, new_password, reset=reset)
     return Response({"detail": "تم تعيين كلمة المرور الجديدة. سجّل دخولك بها الآن."})

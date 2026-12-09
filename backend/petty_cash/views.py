@@ -294,6 +294,8 @@ class PettyCashSettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
     def reverse(self, request, pk=None):
         """عكس تسوية صندوق (حركة خزينة مقابلة تعيد المبلغ للخزينة)."""
         settlement = self.get_object()
+        # نطاق الفرع: العكس يعيد المبلغ إلى حساب خزينة التسوية نفسها.
+        assert_treasury_in_branch(settlement.treasury_account, branch_from_request(request))
         settlement = reverse_settlement(settlement.pk, actor=request.user, branch=branch_from_request(request))
         return Response(self.get_serializer(settlement).data)
 

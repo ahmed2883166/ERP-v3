@@ -51,17 +51,69 @@ def _signed_amount(row):
     return (row["debit"] or ZERO) - (row["credit"] or ZERO)
 
 
+def _sibling_entry_ids(company, treasury_account):
+    """قيود خزائن أخرى تشترك مع هذا الحساب في حساب الدليل نفسه.
+
+    عدة خزائن قد تشترك في حساب دليل واحد (صندوق لكل فرع على 1000،
+    وبنك لكل فرع على 1010). تصفية السطور بحساب الدليل وحده كانت تجعل
+    كل خزينة ترى حركات أخواتها، فيظهر رصيد الدفتري مضاعفًا أو منسوبًا
+    لخزينة أخرى. نستبعد قيود الخزائن الشقيقة المنسوبة إليها صراحةً:
+    قيد حركة خزينة، قيد الافتتاحي، وقيد العكس الذي يلغي أيًّا منهما
+    (قيد العكس ينسخ مصدر الأصل ولا يُربط بحركة الخزينة).
+
+    القيود اليدوية على حساب الدليل تبقى مشتركة: لا مرجع ينسِبها إلى
+    خزينة بعينها، فإسقاطها من إحدى الخزائن يُخفيها من كلها.
+    """
+    siblings = list(
+        TreasuryAccount.objects.filter(
+            company=company,
+            account_id=treasury_account.account_id,
+        )
+        .exclude(pk=treasury_account.pk)
+        .values_list("pk", flat=True)
+    )
+    if not siblings:
+        return set()
+    from treasury.models import TreasuryTransaction
+
+    ids = set(
+        TreasuryTransaction.objects.filter(
+            treasury_account_id__in=siblings,
+            journal_entry__isnull=False,
+        ).values_list("journal_entry_id", flat=True)
+    )
+    ids |= set(
+        JournalEntry.objects.filter(
+            company=company,
+            source_type="treasury_opening",
+            source_id__in=[str(pk) for pk in siblings],
+        ).values_list("id", flat=True)
+    )
+    # سلسلة العكس: قيد عكس قيدٍ مستبعد يُستبعد مثله، وعكس العكس يعيد
+    # الأصل فلا يخرج عن الاستبعاد.
+    frontier = set(ids)
+    while frontier:
+        found = set(JournalEntry.objects.filter(reversal_of_id__in=frontier).values_list("id", flat=True)) - ids
+        ids |= found
+        frontier = found
+    return ids
+
+
 def book_balance(company, treasury_account, date_to):
     """الرصيد الدفتري لحساب البنك حتى تاريخ معيّن.
 
     الحساب المنشأ عبر الواجهة له قيد treasury_opening داخل صافي
     القيود أصلًا، فلا يُضاف opening_balance مرة ثانية. الحساب القديم
-    بلا قيد افتتاحي يُضاف افتتاحيه صراحةً (المسار القديم).
+    بلا قيد افتتاحي يُضاف افتتاحيه صراحةً (المسار القديم). وقيود
+    الخزائن الشقيقة على حساب الدليل نفسه لا تدخل رصيد هذا الحساب.
     """
     lines = effective_journal_lines(company).filter(
         account=treasury_account.account,
         entry__entry_date__lte=date_to,
     )
+    sibling_ids = _sibling_entry_ids(company, treasury_account)
+    if sibling_ids:
+        lines = lines.exclude(entry_id__in=sibling_ids)
     total = lines.aggregate(
         debit=Sum("debit"),
         credit=Sum("credit"),
@@ -144,10 +196,14 @@ def opening_outstanding(company, treasury_account, period_start):
 def book_items(company, treasury_account, start, end):
     """سطور القيود الدفترية على حساب البنك: قيود الفترة (مجمّعة
     بالقيد: مدين − دائن) + البنود المعلّقة الافتتاحية من مطابقة سابقة."""
+    lines = effective_journal_lines(company).filter(
+        account=treasury_account.account, entry__entry_date__gte=start, entry__entry_date__lte=end
+    )
+    sibling_ids = _sibling_entry_ids(company, treasury_account)
+    if sibling_ids:
+        lines = lines.exclude(entry_id__in=sibling_ids)
     grouped = (
-        effective_journal_lines(company)
-        .filter(account=treasury_account.account, entry__entry_date__gte=start, entry__entry_date__lte=end)
-        .values("entry__id", "entry__number", "entry__entry_date", "entry__description")
+        lines.values("entry__id", "entry__number", "entry__entry_date", "entry__description")
         .annotate(debit=Sum("debit"), credit=Sum("credit"))
         .order_by("entry__entry_date", "entry__id")
     )

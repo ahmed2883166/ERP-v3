@@ -159,5 +159,8 @@ class CashCommitmentPaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewse
     def reverse(self, request, pk=None):
         """عكس دفعة التزام (حركة خزينة مقابلة تعيد المبلغ للخزينة)."""
         payment = self.get_object()
+        # نطاق الفرع: العكس يعيد المبلغ إلى حساب خزينة الدفعة نفسها،
+        # فلا يعكسه مستخدم فرع على حساب فرع آخر.
+        assert_treasury_in_branch(payment.treasury_account, branch_from_request(request))
         payment = reverse_payment(payment.pk, actor=request.user, branch=branch_from_request(request))
         return Response(self.get_serializer(payment).data)

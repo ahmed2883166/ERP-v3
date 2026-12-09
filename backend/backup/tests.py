@@ -17,6 +17,7 @@ from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from backup import crypto
 from backup.models import BackupRun, BackupSchedule, ResetRequest
 from backup.services import (
     BackupError,
@@ -107,7 +108,18 @@ class BackupTests(TestCase):
         resp = self.client.get("/api/backup/download/")
         self.assertEqual(resp.status_code, 200)
         body = b"".join(resp.streaming_content)
-        self.assertTrue(body.startswith(b"PGDMP"), body[:20])
+        # مشفر: لا يبدأ ببصمة pg_dump، وبعد فك التشفير هو pg_dump حقيقي.
+        self.assertFalse(body.startswith(b"PGDMP"), body[:20])
+        self.assertTrue(body.startswith(crypto.MAGIC), body[:20])
+        enc = Path(tempfile.gettempdir()) / "erp-v3-test-download.dump"
+        plain = Path(tempfile.gettempdir()) / "erp-v3-test-download.plain"
+        try:
+            enc.write_bytes(body)
+            crypto.decrypt_file(enc, plain)
+            self.assertTrue(plain.read_bytes().startswith(b"PGDMP"))
+        finally:
+            enc.unlink(missing_ok=True)
+            plain.unlink(missing_ok=True)
         self.assertIn(".dump", resp["Content-Disposition"])
 
     def test_auto_download_forbidden_for_non_admin(self):
@@ -202,7 +214,8 @@ class BackupTests(TestCase):
         path = backup_dir() / backup["filename"]
         try:
             self.assertTrue(path.exists())
-            self.assertTrue(path.read_bytes().startswith(b"PGDMP"))
+            self.assertFalse(path.read_bytes().startswith(b"PGDMP"))
+            self.assertTrue(crypto.is_encrypted_file(path))
             self.assertEqual(path.stat().st_size, backup["size"])
             self.assertTrue(
                 ResetRequest.objects.filter(
@@ -388,7 +401,11 @@ class ScheduledBackupTests(TestCase):
             run = run_scheduled_backup(schedule)
         self.assertEqual(run.status, BackupRun.STATUS_OK)
         self.assertTrue(run.filename.startswith("erp-v3-scheduled-backup-"))
-        self.assertEqual(run.size_bytes, 10)
+        # الحجم المسجَّل هو حجم الملف المشفر على القرص (رأس 37 + بصمة 32 + نص 10 + وسم 16).
+        saved = backup_dir() / run.filename
+        self.assertTrue(crypto.is_encrypted_file(saved))
+        self.assertEqual(run.size_bytes, saved.stat().st_size)
+        self.assertEqual(run.size_bytes, 37 + 32 + 10 + 16)
         self.assertIsNotNone(run.finished_at)
         schedule.refresh_from_db()
         self.assertIsNotNone(schedule.last_run_at)

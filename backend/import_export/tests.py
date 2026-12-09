@@ -17,8 +17,10 @@ from rest_framework.test import APIClient
 from core.models import User
 from core.services import create_company_with_setup
 from hr.models import Department, Employee, JobPosition
+from import_export.services import ENTITY_DEFS
 from modules.services import activate_core_modules
-from partners.models import Customer
+from partners.models import Customer, Supplier
+from permissions.models import Permission, Role
 from permissions.services import assign_role, seed_default_roles
 from retail.models import Category, Product
 from accounting.services import seed_default_chart
@@ -331,6 +333,272 @@ class PartnersImportTests(ImportExportTestBase):
         self.assertEqual(res.data["created"], 1)
 
 
+class ImportAtomicityTests(ImportExportTestBase):
+    """قيمة خارج حدود العمود المالي لا تُنتج 500 ولا تترك صفوفًا محفوظة (SM-06).
+
+    قبل الإصلاح: خلية 1e20 كانت تمرّ من التحقق ثم ترفع DataError من قاعدة
+    البيانات فترجع 500، والصفوف السابقة في الملف تبقى محفوظة.
+    """
+
+    def _products(self):
+        return Product.objects.filter(company=self.company).count()
+
+    def test_huge_decimal_is_row_error_not_500(self):
+        res = self.upload(
+            "products",
+            ["الاسم", "الكود", "سعر البيع"],
+            [
+                ["قلم", "P001", 5],
+                ["دفتر", "P002", 1e20],
+            ],
+            {"name": 0, "sku": 1, "sale_price": 2},
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["created"], 1)
+        self.assertEqual(res.data["skipped"], 1)
+        self.assertEqual(res.data["errors"][0]["row"], 3)
+        self.assertEqual(res.data["errors"][0]["field"], "sale_price")
+        self.assertIn("خارج الحد", res.data["errors"][0]["message"])
+        self.assertTrue(Product.objects.filter(company=self.company, sku="P001").exists())
+        self.assertFalse(Product.objects.filter(company=self.company, sku="P002").exists())
+
+    def test_preview_reports_huge_decimal_as_invalid(self):
+        res = self.preview(
+            "products",
+            ["الاسم", "الكود", "سعر البيع"],
+            [["قلم", "P001", 1e20]],
+            {"name": 0, "sku": 1, "sale_price": 2},
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["valid_rows"], 0)
+        self.assertEqual(res.data["invalid_rows"], 1)
+        self.assertIn("خارج الحد", res.data["errors"][0]["message"])
+        self.assertEqual(self._products(), 0)
+
+    def test_largest_allowed_decimal_still_imports(self):
+        """الحد لا يمنع مبالغ كبيرة مشروعة (999,999,999,999.99)."""
+        res = self.upload(
+            "products",
+            ["الاسم", "الكود", "سعر البيع"],
+            [["أصل", "P100", 999999999999.99]],
+            {"name": 0, "sku": 1, "sale_price": 2},
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["created"], 1)
+        self.assertEqual(str(Product.objects.get(company=self.company, sku="P100").sale_price), "999999999999.99")
+
+    def test_database_error_returns_clean_400_and_rolls_back_whole_file(self):
+        """خطأ من قاعدة البيانات في الصف الثاني يتراجع عن الأول أيضًا."""
+        from unittest.mock import patch
+
+        from django.db import DataError
+
+        from import_export.services import _create_row as real_create_row
+
+        def flaky(entity_key, company, values):
+            if values["name"] == "ثانٍ":
+                raise DataError("value too long for type character varying(10)")
+            return real_create_row(entity_key, company, values)
+
+        with patch("import_export.services._create_row", side_effect=flaky):
+            res = self.upload(
+                "products",
+                ["الاسم", "الكود"],
+                [["أول", "P001"], ["ثانٍ", "P002"]],
+                {"name": 0, "sku": 1},
+            )
+        self.assertEqual(res.status_code, 400, res.data)
+        self.assertIn("تعذّر حفظ البيانات", res.data["detail"])
+        # الصف الأول كان سيُحفظ قبل الإصلاح؛ الآن الملف كله لم يُستورد.
+        self.assertEqual(self._products(), 0)
+
+    def test_two_rows_one_bad_value_leaves_only_valid_row(self):
+        """صفّان: أحدهما بقيمة خارج الحد — يُنشأ الصالح ويُرفض الفاسد."""
+        res = self.upload(
+            "products",
+            ["الاسم", "الكود", "سعر الشراء"],
+            [["أول", "P001", 10], ["ثانٍ", "P002", "1e20"]],
+            {"name": 0, "sku": 1, "purchase_price": 2},
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["created"], 1)
+        self.assertEqual(res.data["skipped"], 1)
+        self.assertEqual(self._products(), 1)
+
+
+class PartnersImportPermissionTests(ImportExportTestBase):
+    """استيراد العملاء والموردين يرحّل قيد رصيد افتتاحي — فلا يكفي
+    import_export:create (SM-02).
+
+    قبل الإصلاح: دور الموارد البشرية (import_export:create بلا
+    accounting:create ولا partners:create) كان يستورد عميلًا برصيد
+    افتتاحي فيزيد عدد القيود من 0 إلى 1.
+    """
+
+    def _journal_1100_net(self):
+        from accounting.services import effective_journal_lines
+
+        lines = effective_journal_lines(self.company).filter(account__code="1100")
+        return sum((line.debit - line.credit for line in lines), Decimal("0"))
+
+    def _journal_count(self):
+        from accounting.models import JournalEntry
+
+        return JournalEntry.objects.filter(company=self.company).count()
+
+    def test_hr_cannot_import_customers_with_opening_balance(self):
+        hr = make_user(self.company, self.branch, "hr1", "hr", self.roles)
+        self.client.force_authenticate(user=hr)
+        res = self.upload(
+            "customers",
+            ["الاسم", "الرصيد الافتتاحي"],
+            [["أحمد", 5000]],
+            {"name": 0, "opening_balance": 1},
+        )
+        self.assertEqual(res.status_code, 403, res.data)
+        self.assertIn("partners:create", res.data["detail"])
+        self.assertIn("accounting:create", res.data["detail"])
+        self.assertEqual(Customer.objects.filter(company=self.company).count(), 0)
+        self.assertEqual(self._journal_count(), 0)
+        self.assertEqual(self._journal_1100_net(), Decimal("0"))
+
+    def test_hr_cannot_import_suppliers(self):
+        from partners.models import Supplier
+
+        hr = make_user(self.company, self.branch, "hr2", "hr", self.roles)
+        self.client.force_authenticate(user=hr)
+        res = self.upload("suppliers", ["الاسم"], [["مورد 1"]], {"name": 0})
+        self.assertEqual(res.status_code, 403, res.data)
+        self.assertEqual(Supplier.objects.filter(company=self.company).count(), 0)
+        self.assertEqual(self._journal_count(), 0)
+
+    def test_partners_create_without_accounting_create_is_denied(self):
+        """partners:create وحدها لا تكفي — القيد محاسبي أيضًا."""
+        role = make_role(
+            self.company,
+            "partner_clerk",
+            "مسؤول شركاء",
+            [("import_export", "view"), ("import_export", "create"), ("partners", "view"), ("partners", "create")],
+        )
+        user = User.objects.create_user(
+            username="clerk1", password="x123456", role=User.Role.VIEWER, company=self.company, branch=self.branch
+        )
+        assign_role(user, role, self.company)
+        self.client.force_authenticate(user=user)
+        res = self.upload(
+            "customers",
+            ["الاسم", "الرصيد الافتتاحي"],
+            [["أحمد", 5000]],
+            {"name": 0, "opening_balance": 1},
+        )
+        self.assertEqual(res.status_code, 403, res.data)
+        self.assertIn("accounting:create", res.data["detail"])
+        self.assertEqual(Customer.objects.filter(company=self.company).count(), 0)
+        self.assertEqual(self._journal_count(), 0)
+
+    def test_both_permissions_import_customer_and_post_journal(self):
+        role = make_role(
+            self.company,
+            "partner_accountant",
+            "محاسب شركاء",
+            [
+                ("import_export", "view"),
+                ("import_export", "create"),
+                ("partners", "view"),
+                ("partners", "create"),
+                ("accounting", "view"),
+                ("accounting", "create"),
+            ],
+        )
+        user = User.objects.create_user(
+            username="acct1", password="x123456", role=User.Role.VIEWER, company=self.company, branch=self.branch
+        )
+        assign_role(user, role, self.company)
+        self.client.force_authenticate(user=user)
+        res = self.upload(
+            "customers",
+            ["الاسم", "الرصيد الافتتاحي"],
+            [["أحمد", 5000]],
+            {"name": 0, "opening_balance": 1},
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["created"], 1)
+        self.assertEqual(self._journal_count(), 1)
+        self.assertEqual(self._journal_1100_net(), Decimal("5000"))
+
+    def test_import_permission_map(self):
+        from import_export.services import entity_import_permissions
+
+        both = (("partners", "create"), ("accounting", "create"))
+        self.assertEqual(entity_import_permissions("customers"), both)
+        self.assertEqual(entity_import_permissions("suppliers"), both)
+        self.assertEqual(entity_import_permissions("products"), (("retail", "create"),))
+        self.assertEqual(entity_import_permissions("employees"), (("hr", "create"),))
+
+
+class EntityImportOwnershipTests(ImportExportTestBase):
+    """استيراد كل كيان يتطلب صلاحية الموديول الذي ينشئ فيه.
+
+    دور المبيعات يملك import_export:create بلا hr:create، وكان يستورد
+    موظفين برواتبهم. ودور المحاسب يملك import_export:create بلا
+    retail:create، وكان يستورد أصنافًا بأسعارها.
+    """
+
+    def test_sales_cannot_import_employees(self):
+        sales = make_user(self.company, self.branch, "sales3", "sales", self.roles)
+        self.client.force_authenticate(user=sales)
+        res = self.upload(
+            "employees",
+            ["الكود", "الاسم", "التعيين"],
+            [["E900", "موظف مبيعات", "2024-01-15"]],
+            {"code": 0, "full_name_ar": 1, "hire_date": 2},
+        )
+        self.assertEqual(res.status_code, 403, res.data)
+        self.assertIn("hr:create", res.data["detail"])
+        self.assertEqual(Employee.objects.filter(company=self.company).count(), 0)
+
+    def test_accountant_cannot_import_products(self):
+        """المحاسب يملك retail:view وretail:approve — لا retail:create."""
+        accountant = make_user(self.company, self.branch, "acct2", "accountant", self.roles)
+        self.client.force_authenticate(user=accountant)
+        res = self.upload(
+            "products",
+            ["الاسم", "الكود", "سعر البيع"],
+            [["قلم", "P900", 5]],
+            {"name": 0, "sku": 1, "sale_price": 2},
+        )
+        self.assertEqual(res.status_code, 403, res.data)
+        self.assertIn("retail:create", res.data["detail"])
+        self.assertEqual(Product.objects.filter(company=self.company).count(), 0)
+        self.assertEqual(Category.objects.filter(company=self.company).count(), 0)
+
+    def test_sales_can_still_import_products(self):
+        sales = make_user(self.company, self.branch, "sales4", "sales", self.roles)
+        self.client.force_authenticate(user=sales)
+        res = self.upload(
+            "products",
+            ["الاسم", "الكود", "سعر البيع"],
+            [["قلم", "P901", 5]],
+            {"name": 0, "sku": 1, "sale_price": 2},
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["created"], 1)
+        self.assertTrue(Product.objects.filter(company=self.company, sku="P901").exists())
+
+    def test_hr_can_still_import_employees(self):
+        hr = make_user(self.company, self.branch, "hr3", "hr", self.roles)
+        self.client.force_authenticate(user=hr)
+        res = self.upload(
+            "employees",
+            ["الكود", "الاسم", "التعيين"],
+            [["E901", "موظف جديد", "2024-01-15"]],
+            {"code": 0, "full_name_ar": 1, "hire_date": 2},
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["created"], 1)
+        self.assertTrue(Employee.objects.filter(company=self.company, code="E901").exists())
+
+
 class EmployeesImportTests(ImportExportTestBase):
     def setUp(self):
         super().setUp()
@@ -411,6 +679,100 @@ class ExportTemplateTests(ImportExportTestBase):
     def test_export_unknown_entity_400(self):
         res = self.client.get("/api/import_export/export/?entity=nope")
         self.assertEqual(res.status_code, 400)
+
+
+def make_role(company, code, name_ar, pairs):
+    """دور مخصص بصلاحيات محددة [(module, action), ...]."""
+    role = Role.objects.create(company=company, code=code, name_ar=name_ar)
+    for module_code, action in pairs:
+        perm = Permission.objects.get(module__code=module_code, action=action)
+        role.role_permissions.create(permission=perm)
+    return role
+
+
+class ExportEntityPermissionTests(ImportExportTestBase):
+    """تصدير كل كيان يتطلب صلاحية الموديول الذي يملك بياناته (SM-01).
+
+    قبل الإصلاح: export_workbook("employees") كان متاحًا لحامل
+    import_export:view وحدها، فيُنزّل دور المبيعات ملفًا بأعمدة الرواتب.
+    """
+
+    def setUp(self):
+        super().setUp()
+        Department.objects.create(company=self.company, code="D1", name_ar="المبيعات", branch=self.branch)
+        Employee.objects.create(
+            company=self.company,
+            code="E001",
+            full_name_ar="موظف",
+            hire_date="2024-01-15",
+            basic_salary=Decimal("12345.67"),
+            branch=self.branch,
+        )
+        Customer.objects.create(company=self.company, name="عميل")
+        Supplier.objects.create(company=self.company, name="مورد")
+
+    def test_every_entity_declares_its_permission(self):
+        expected = {
+            "products": ("retail", "view"),
+            "customers": ("partners", "view"),
+            "suppliers": ("partners", "view"),
+            "employees": ("hr", "view"),
+        }
+        self.assertEqual({key: ENTITY_DEFS[key]["permission"] for key in ENTITY_DEFS}, expected)
+
+    def test_sales_cannot_export_employees(self):
+        """دور المبيعات: import_export:view بلا hr:view — ملف الرواتب 403."""
+        sales = make_user(self.company, self.branch, "sales1", "sales", self.roles)
+        self.client.force_authenticate(user=sales)
+        res = self.client.get("/api/import_export/export/?entity=employees")
+        self.assertEqual(res.status_code, 403, res.data)
+        self.assertIn("hr:view", res.data["detail"])
+        # وبقية الكيانات التي يملك صلاحيتها تُصدَّر عاديًا.
+        for entity in ("products", "customers", "suppliers"):
+            res = self.client.get(f"/api/import_export/export/?entity={entity}")
+            self.assertEqual(res.status_code, 200, entity)
+
+    def test_export_denied_entity_returns_no_file(self):
+        """403 لا يحمل أي محتوى Excel — لا تسريب صفوف في جسم الرد."""
+        sales = make_user(self.company, self.branch, "sales2", "sales", self.roles)
+        self.client.force_authenticate(user=sales)
+        res = self.client.get("/api/import_export/export/?entity=employees")
+        self.assertEqual(res.status_code, 403)
+        self.assertNotIn("spreadsheetml", res.get("Content-Type", ""))
+        self.assertFalse(hasattr(res, "content") and b"PK" in res.content[:2])
+
+    def test_entity_permission_map_is_enforced_for_each_entity(self):
+        """دور بصلاحيات استيراد/تصدير + hr + retail وبلا partners:view:
+
+        الموظفون والمنتجات يُصدَّرون، والعملاء والموردون 403.
+        """
+        role = make_role(
+            self.company,
+            "importer",
+            "مستورد",
+            [("import_export", "view"), ("import_export", "create"), ("hr", "view"), ("retail", "view")],
+        )
+        user = User.objects.create_user(
+            username="importer1", password="x123456", role=User.Role.VIEWER, company=self.company, branch=self.branch
+        )
+        assign_role(user, role, self.company)
+        self.client.force_authenticate(user=user)
+        for entity, expected in (
+            ("products", 200),
+            ("employees", 200),
+            ("customers", 403),
+            ("suppliers", 403),
+        ):
+            res = self.client.get(f"/api/import_export/export/?entity={entity}")
+            self.assertEqual(res.status_code, expected, entity)
+
+    def test_employees_export_carries_salary_for_hr_user(self):
+        """المالك بصلاحية hr:view يرى الرواتب — الإصلاح قيد صلاحية لا حجب."""
+        res = self.client.get("/api/import_export/export/?entity=employees")
+        self.assertEqual(res.status_code, 200)
+        rows = read_xlsx(res.content)
+        salary_col = rows[0].index("الراتب الأساسي")
+        self.assertEqual(rows[1][salary_col], 12345.67)
 
 
 class PermissionsTests(ImportExportTestBase):

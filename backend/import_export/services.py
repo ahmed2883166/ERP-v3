@@ -26,16 +26,29 @@ from retail.models import Category, Product
 
 MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB
 MAX_ROWS = 5000
+# حد قيمة عشرية في أي عمود: أكبر من أعمدة المال في النظام (15 رقمًا
+# منها رقمان عشريان). القيمة 1e20 مثلًا تجاوزت عمود numeric فيرتفع
+# DataError من قاعدة البيانات بعد أن حُفظت صفوف سابقة — هنا تُرفض
+# الصف قبل أي كتابة، برسالة عربية مفهومة.
+MAX_ABS_DECIMAL = Decimal(10) ** 12
 
 _ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 
 # ---------------------------------------------------------------------------
 # تعريف الكيانات والحقول
 # kind: str | decimal | date
+# permission: (موديول، إجراء) الذي يملك بيانات الكيان — تصديره يتطلبه
+#   ولا يكفي import_export:view (راتب الموظف ليس بيانات استيراد).
+# import_permissions: صلاحيات إضافية يلزم توفرها للاستيراد — الاستيراد
+#   ينشئ سجلات يملكها موديول آخر (موظف، صنف، عميل بقيد افتتاحي)، فلا
+#   تكفي import_export:create وحدها لأي كيان.
 # ---------------------------------------------------------------------------
 ENTITY_DEFS = {
     "products": {
         "label_ar": "المنتجات",
+        "permission": ("retail", "view"),
+        # الاستيراد ينشئ أصنافًا وتصنيفات — بيانات التجزئة نفسها.
+        "import_permissions": (("retail", "create"),),
         "fields": [
             {"key": "name", "label_ar": "اسم المنتج", "required": True, "kind": "str"},
             {"key": "sku", "label_ar": "كود الصنف", "required": True, "kind": "str"},
@@ -50,6 +63,10 @@ ENTITY_DEFS = {
     },
     "customers": {
         "label_ar": "العملاء",
+        "permission": ("partners", "view"),
+        # الرصيد الافتتاحي يرحّل قيدًا (1100 مقابل 3100) عبر خدمة الشركاء،
+        # فاستيراد العميل ينشئ قيدًا محاسبيًا لا سجل شريك فقط.
+        "import_permissions": (("partners", "create"), ("accounting", "create")),
         "fields": [
             {"key": "name", "label_ar": "اسم العميل", "required": True, "kind": "str"},
             {"key": "phone", "label_ar": "الهاتف", "required": False, "kind": "str"},
@@ -61,6 +78,9 @@ ENTITY_DEFS = {
     },
     "suppliers": {
         "label_ar": "الموردون",
+        "permission": ("partners", "view"),
+        # كالعميل: قيد الرصيد الافتتاحي (3100 مقابل 2000).
+        "import_permissions": (("partners", "create"), ("accounting", "create")),
         "fields": [
             {"key": "name", "label_ar": "اسم المورد", "required": True, "kind": "str"},
             {"key": "phone", "label_ar": "الهاتف", "required": False, "kind": "str"},
@@ -71,6 +91,9 @@ ENTITY_DEFS = {
     },
     "employees": {
         "label_ar": "الموظفون",
+        "permission": ("hr", "view"),
+        # الاستيراد ينشئ سجلات موظفين (ومنها الراتب) — صلاحية الموارد البشرية.
+        "import_permissions": (("hr", "create"),),
         "fields": [
             {"key": "code", "label_ar": "كود الموظف", "required": True, "kind": "str"},
             {"key": "full_name_ar", "label_ar": "اسم الموظف", "required": True, "kind": "str"},
@@ -91,6 +114,24 @@ def entity_def(entity_key):
         return ENTITY_DEFS[entity_key]
     except KeyError as exc:
         raise ValidationError(f"الكيان «{entity_key}» غير معروف.") from exc
+
+
+def entity_permission(entity_key):
+    """صلاحية (موديول، إجراء) التي تملك بيانات الكيان — للتصدير والقراءة.
+
+    كل كيان يعلن صلاحيته في تعريفه؛ كيان جديد بلا صلاحية يُرفض صراحةً
+    بدل أن يُصدَّر بصلاحية الاستيراد وحدها.
+    """
+    defn = entity_def(entity_key)
+    try:
+        return defn["permission"]
+    except KeyError as exc:  # pragma: no cover - حماية لكيان جديد ناقص التعريف
+        raise ValidationError(f"الكيان «{entity_key}» بلا صلاحية معرَّفة.") from exc
+
+
+def entity_import_permissions(entity_key):
+    """صلاحيات إضافية لازمة لاستيراد الكيان (غير import_export:create)."""
+    return entity_def(entity_key).get("import_permissions", ())
 
 
 def entities_list():
@@ -192,13 +233,19 @@ def _parse_decimal(value, label):
     if isinstance(value, bool):
         raise ValidationError(f"قيمة غير صالحة في «{label}» — أرقام فقط.")
     if isinstance(value, (int, float)):
-        return Decimal(str(value))
-    text = str(value).strip().translate(_ARABIC_DIGITS)
-    text = text.replace(",", "").replace("٫", ".").replace("٬", "")
-    try:
-        return Decimal(text)
-    except InvalidOperation as exc:
-        raise ValidationError(f"قيمة غير صالحة في «{label}» — أرقام فقط.") from exc
+        parsed = Decimal(str(value))
+    else:
+        text = str(value).strip().translate(_ARABIC_DIGITS)
+        text = text.replace(",", "").replace("٫", ".").replace("٬", "")
+        try:
+            parsed = Decimal(text)
+        except InvalidOperation as exc:
+            raise ValidationError(f"قيمة غير صالحة في «{label}» — أرقام فقط.") from exc
+    # NaN / Infinity من خلية Excel لا معنى لها في عمود مالي، والمبالغ
+    # الأكبر من الحد تُرفض هنا بدل أن تنفجر في قاعدة البيانات.
+    if not parsed.is_finite() or abs(parsed) >= MAX_ABS_DECIMAL:
+        raise ValidationError(f"قيمة «{label}» خارج الحد المسموح — يجب أن تقل عن 1,000,000,000,000.")
+    return parsed
 
 
 def _parse_date(value, label):
@@ -381,14 +428,19 @@ def run_import(entity_key, company, mapping, rows):
 
     يعيد {created, skipped, errors}: created عدد ما أُنشئ، وskipped عدد
     ما رُفض، وerrors قائمة الأخطاء (رقم الصف + الحقل + السبب بالعربية).
+
+    كل الصفوف في معاملة واحدة: خطأ غير متوقع في صف (DataError مثلًا)
+    يتراجع عن الملف كله — ملف نصف مستورد أسوأ من ملف لم يُستورد، لأن
+    من يراه يفترض أنه اكتمل. الصفوف المرفوضة بالتحقق تُستبعد قبل أي
+    كتابة، فلا تشارك في هذه المعاملة.
     """
     entity_def(entity_key)
     clean_rows, errors = validate_rows(entity_key, company, mapping, rows)
     created = 0
-    for row in clean_rows:
-        with transaction.atomic():
+    with transaction.atomic():
+        for row in clean_rows:
             _create_row(entity_key, company, row["values"])
-        created += 1
+            created += 1
     return {"created": created, "skipped": len(rows) - created, "errors": errors}
 
 

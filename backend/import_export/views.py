@@ -11,8 +11,10 @@
 import json
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import DatabaseError
 from django.http import HttpResponse
 from rest_framework import status
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -21,6 +23,8 @@ from core.permissions import company_from_request
 from .services import (
     entities_list,
     entity_def,
+    entity_import_permissions,
+    entity_permission,
     export_workbook,
     preview_import,
     read_workbook,
@@ -32,7 +36,12 @@ XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml
 
 
 def _service_error(func):
-    """غلاف يحول ValidationError من الخدمات إلى 400 بدل 500."""
+    """غلاف يحول أخطاء الخدمات إلى 400 بدل 500.
+
+    DatabaseError (ومنها DataError لقيمة تتجاوز عمودًا) تُترجم إلى رسالة
+    نظيفة: تفاصيل SQL لا تخرج للعميل، والمعاملة تكون قد تراجعت في
+    run_import فلا يبقى صف محفوظ من ملف فاشل.
+    """
 
     def wrapper(*args, **kwargs):
         try:
@@ -43,6 +52,11 @@ def _service_error(func):
             )
         except (ValueError, KeyError, json.JSONDecodeError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except DatabaseError:
+            return Response(
+                {"detail": "تعذّر حفظ البيانات — تحقق من القيم المدخلة (قيمة أو نص خارج الحد المسموح)."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
     wrapper.__name__ = func.__name__
     return wrapper
@@ -53,6 +67,41 @@ def _company_or_400(request):
     if company is None:
         raise DjangoValidationError("الشركة غير محددة.")
     return company
+
+
+def _require_entity_permission(request, company, entity_key):
+    """تصدير بيانات كيان يتطلب صلاحية الموديول الذي يملكها.
+
+    import_export:view لا تكفي: كيان الموظفين يحمل الرواتب، فيتطلب
+    hr:view — وإلا صار بإمكان أي دور يرى الاستيراد/التصدير فقط أن
+    يُنزل ملفًا بكل رواتب الشركة.
+    """
+    from permissions.services import user_has_permission_in_request
+
+    module_code, action = entity_permission(entity_key)
+    if not user_has_permission_in_request(request, company, module_code, action):
+        raise PermissionDenied(
+            f"ليس لديك صلاحية تصدير بيانات «{entity_def(entity_key)['label_ar']}» — تحتاج {module_code}:{action}."
+        )
+
+
+def _require_import_permissions(request, company, entity_key):
+    """استيراد ينشئ أكثر من سجل الاستيراد — بصلاحيات ما ينشئه.
+
+    استيراد عميل/مورّد برصيد افتتاحي يرحّل قيدًا محاسبيًا ويسجّل رصيدًا
+    في دفتر الشريك، فلا تكفي import_export:create وحدها.
+    """
+    from permissions.services import user_has_permission_in_request
+
+    missing = [
+        f"{module_code}:{action}"
+        for module_code, action in entity_import_permissions(entity_key)
+        if not user_has_permission_in_request(request, company, module_code, action)
+    ]
+    if missing:
+        raise PermissionDenied(
+            f"ليس لديك صلاحية استيراد «{entity_def(entity_key)['label_ar']}» — تحتاج " + " و".join(missing) + "."
+        )
 
 
 def _parse_upload(request):
@@ -144,6 +193,7 @@ class ImportRunView(APIView):
     @_service_error
     def post(self, request):
         company, entity_key, uploaded = _parse_upload(request)
+        _require_import_permissions(request, company, entity_key)
         mapping = _parse_mapping(request)
         _, rows = read_workbook(uploaded)
         return Response(run_import(entity_key, company, mapping, rows))
@@ -165,6 +215,7 @@ class ExportView(APIView):
         company = _company_or_400(request)
         entity_key = request.query_params.get("entity") or ""
         entity_def(entity_key)
+        _require_entity_permission(request, company, entity_key)
         buf = export_workbook(entity_key, company)
         return _xlsx_response(buf, f"{entity_key}-export.xlsx")
 

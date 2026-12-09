@@ -10,11 +10,11 @@ from rest_framework.test import APIClient
 from accounting.services import get_account, post_journal, seed_default_chart
 from accruals.services import record_accrual
 from alerts.services import collect_alerts, tax_due_periods
-from core.cache_utils import tax_periods_cache_key
+from core.cache_utils import alerts_cache_key, tax_periods_cache_key
 from assets.models import Asset, AssetCategory
 from assets.services import seed_asset_categories
 from cheques.models import Cheque
-from core.models import User
+from core.models import Branch, User
 from core.services import create_company_with_setup
 from custody.models import Custody
 from hr.models import Employee
@@ -22,6 +22,7 @@ from hr.services import seed_company_hr_defaults
 from modules.services import activate_core_modules, activate_activity
 from partners.services import create_customer_with_opening
 from permissions.services import assign_role, seed_default_roles
+from retail.models import Product, ProductBatch
 from treasury.models import TreasuryAccount
 
 
@@ -321,3 +322,186 @@ class TaxSettingsCacheTests(TestCase):
         after = self._periods()
         self.assertEqual(after["setting"]["frequency"], "monthly")
         self.assertEqual(after["setting"]["due_day"], 15)
+
+
+class BranchScopedAlertsTests(TestCase):
+    """تنبيهات المستندات التابعة لفرع لا تظهر لفرع آخر (SM-05).
+
+    قبل الإصلاح: collect_alerts(company) بلا فرع، والمفتاح المخزَّن
+    للشركة وحدها — فمستخدم محدود بفرع يرى شيكات وعهدًا وتشغيلات كل
+    الفروع، ثم تُخزَّن نتيجته وتُقدَّم لغيره.
+    """
+
+    def setUp(self):
+        cache.clear()
+        self.company, self.main, self.admin = make_company()
+        self.second = Branch.objects.create(company=self.company, name="فرع ثانٍ")
+        self.today = datetime.date(2026, 12, 4)
+        self.employee_main = _employee(self.company, self.main, code="E001")
+        self.employee_second = _employee(self.company, self.second, code="E002")
+        self.cash = TreasuryAccount.objects.create(
+            company=self.company,
+            name="الصندوق",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.company, "1000"),
+        )
+        due = self.today + datetime.timedelta(days=5)
+        Cheque.objects.create(
+            company=self.company,
+            branch=self.main,
+            kind=Cheque.Kind.RECEIVED,
+            cheque_number="MAIN-1",
+            bank_name="بنك",
+            amount=Decimal("8000"),
+            issue_date=self.today,
+            due_date=due,
+            status=Cheque.Status.PENDING,
+        )
+        Cheque.objects.create(
+            company=self.company,
+            branch=self.second,
+            kind=Cheque.Kind.RECEIVED,
+            cheque_number="SECOND-1",
+            bank_name="بنك",
+            amount=Decimal("9000"),
+            issue_date=self.today,
+            due_date=due,
+            status=Cheque.Status.PENDING,
+        )
+        Custody.objects.create(
+            company=self.company,
+            employee=self.employee_second,
+            amount=Decimal("3000"),
+            issue_date=self.today,
+            purpose="عهدة فرع ثانٍ",
+            treasury_account=self.cash,
+        )
+        product = Product.objects.create(company=self.company, name="صنف", sku="P001")
+        ProductBatch.objects.create(
+            company=self.company,
+            branch=self.second,
+            product=product,
+            batch_number="B-SECOND",
+            quantity=Decimal("5"),
+            expiry_date=self.today + datetime.timedelta(days=10),
+        )
+        self._asset(self.main, "أصل الفرع الرئيسي")
+        self._asset(self.second, "أصل الفرع الثاني")
+        self.client = APIClient()
+
+    def _asset(self, branch, name):
+        from assets.services import next_asset_code, resolve_asset_accounts
+
+        seed_asset_categories(self.company)
+        category = AssetCategory.objects.filter(company=self.company).first()
+        accounts = resolve_asset_accounts(self.company, category=category)
+        Asset.objects.create(
+            company=self.company,
+            branch=branch,
+            category=category,
+            code=next_asset_code(self.company),
+            name_ar=name,
+            acquisition_date=self.today,
+            depreciation_start_date=self.today,
+            original_cost=Decimal("100000"),
+            base_cost=Decimal("100000"),
+            salvage_value=Decimal("0"),
+            useful_life_months=60,
+            insurance_expiry=self.today,
+            asset_account=accounts["asset_account"],
+            accumulated_depreciation_account=accounts["accumulated_depreciation_account"],
+            depreciation_expense_account=accounts["depreciation_expense_account"],
+            disposal_gain_account=accounts["disposal_gain_account"],
+            disposal_loss_account=accounts["disposal_loss_account"],
+        )
+
+    def _branch_user(self, branch, username, role_name="accountant"):
+        """مستخدم محدود بفرع: دوره عام للشركة (بلا فرع) لكنه يعمل في فرع واحد."""
+        user = User.objects.create_user(
+            username=username, password="x123456", role=User.Role.VIEWER, company=self.company, branch=branch
+        )
+        assign_role(user, seed_default_roles(self.company)[role_name], self.company)
+        return user
+
+    def _titles(self, branch=None):
+        data = collect_alerts(self.company, branch, today=self.today)
+        return [a["title"] for a in data["alerts"]]
+
+    def test_collect_alerts_filters_documents_by_branch(self):
+        main_titles = " ".join(self._titles(self.main))
+        second_titles = " ".join(self._titles(self.second))
+        self.assertIn("MAIN-1", main_titles)
+        self.assertNotIn("SECOND-1", main_titles)
+        self.assertIn("SECOND-1", second_titles)
+        self.assertNotIn("MAIN-1", second_titles)
+        # عهدة الموظف في الفرع الثاني، وتشغيلة الفرع الثاني.
+        self.assertIn("عهدة مفتوحة", second_titles)
+        self.assertNotIn("عهدة مفتوحة", main_titles)
+        self.assertIn("B-SECOND", second_titles)
+        self.assertNotIn("B-SECOND", main_titles)
+        # تأمين الأصول: كل فرع يرى أصله وحده.
+        self.assertIn("أصل الفرع الرئيسي", main_titles)
+        self.assertNotIn("أصل الفرع الثاني", main_titles)
+        self.assertIn("أصل الفرع الثاني", second_titles)
+        self.assertNotIn("أصل الفرع الرئيسي", second_titles)
+
+    def test_branch_none_still_returns_every_branch(self):
+        titles = " ".join(self._titles(None))
+        for expected in ("MAIN-1", "SECOND-1", "B-SECOND", "أصل الفرع الرئيسي", "أصل الفرع الثاني"):
+            self.assertIn(expected, titles)
+
+    def test_branch_limited_user_gets_only_own_branch(self):
+        self.client.force_authenticate(user=self._branch_user(self.second, "second_user"))
+        res = self.client.get("/api/alerts/list/")
+        self.assertEqual(res.status_code, 200, res.data)
+        titles = " ".join(a["title"] for a in res.data["alerts"])
+        self.assertIn("SECOND-1", titles)
+        self.assertIn("B-SECOND", titles)
+        self.assertNotIn("MAIN-1", titles)
+        self.assertNotIn("أصل الفرع الرئيسي", titles)
+
+    def test_cache_key_is_per_branch(self):
+        self.assertNotEqual(alerts_cache_key(self.company.pk), alerts_cache_key(self.company.pk, self.second.pk))
+        self.assertEqual(alerts_cache_key(self.company.pk, None), alerts_cache_key(self.company.pk))
+
+    def test_default_scope_for_all_branches_holder_is_own_branch(self):
+        """مدير الشركة بلا اختيار صريح يرى فرعه هو — «كل الفروع» بطلب صريح."""
+        self.client.force_authenticate(user=self.admin)
+        titles = " ".join(a["title"] for a in self.client.get("/api/alerts/list/").data["alerts"])
+        self.assertIn("MAIN-1", titles)
+        self.assertNotIn("SECOND-1", titles)
+        titles = " ".join(a["title"] for a in self.client.get("/api/alerts/list/?branch=all").data["alerts"])
+        self.assertIn("MAIN-1", titles)
+        self.assertIn("SECOND-1", titles)
+
+    def test_cache_does_not_serve_one_branch_to_another(self):
+        """«كل الفروع» أولًا ثم فرع، ثم الفرع الرئيسي، ثم «كل الفروع» ثانية."""
+        self.client.force_authenticate(user=self.admin)
+        admin_titles = " ".join(a["title"] for a in self.client.get("/api/alerts/list/?branch=all").data["alerts"])
+        self.assertIn("MAIN-1", admin_titles)
+        self.assertIn("SECOND-1", admin_titles)
+
+        self.client.force_authenticate(user=self._branch_user(self.second, "second_user2"))
+        second_titles = " ".join(a["title"] for a in self.client.get("/api/alerts/list/").data["alerts"])
+        self.assertIn("SECOND-1", second_titles)
+        self.assertNotIn("MAIN-1", second_titles)
+
+        self.client.force_authenticate(user=self._branch_user(self.main, "main_user"))
+        main_titles = " ".join(a["title"] for a in self.client.get("/api/alerts/list/").data["alerts"])
+        self.assertIn("MAIN-1", main_titles)
+        self.assertNotIn("SECOND-1", main_titles)
+
+        # والعودة لمدير «كل الفروع»: مخزَّن الفرعين لم يلوّث نطاقه.
+        self.client.force_authenticate(user=self.admin)
+        admin_again = " ".join(a["title"] for a in self.client.get("/api/alerts/list/?branch=all").data["alerts"])
+        self.assertIn("MAIN-1", admin_again)
+        self.assertIn("SECOND-1", admin_again)
+
+    def test_user_without_branch_and_without_all_branches_is_denied(self):
+        user = User.objects.create_user(
+            username="nobranch", password="x123456", role=User.Role.VIEWER, company=self.company, branch=None
+        )
+        assign_role(user, seed_default_roles(self.company)["accountant"], self.company)
+        self.client.force_authenticate(user=user)
+        res = self.client.get("/api/alerts/list/")
+        self.assertEqual(res.status_code, 403, res.data)

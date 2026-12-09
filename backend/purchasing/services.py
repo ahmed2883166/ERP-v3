@@ -376,6 +376,16 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     )
     if not lines:
         raise ValueError("فاتورة الشراء بلا بنود.")
+    # رأس أمر مرتبط لا يطابق الفاتورة: رسالة المطابقة الأصلية أولًا
+    # (قبل فحص بنوده) حتى لا تتغير رسالة الرفض على المسار القائم.
+    if invoice.purchase_order_id:
+        _po = invoice.purchase_order
+        if (
+            _po.company_id != invoice.company_id
+            or _po.branch_id != invoice.branch_id
+            or _po.supplier_id != invoice.supplier_id
+        ):
+            raise ValueError("أمر الشراء لا يطابق شركة الفاتورة وفرعها ومورّدها.")
     # PP-02: بند أمر/إذن من شركة أخرى لا يمر ولو أُنشئت الفاتورة
     # خارج المسلسل وبلا رأس أمر/إذن يفحصه مسار الربط.
     for line in lines:

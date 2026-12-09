@@ -22,6 +22,7 @@ from django.db.models import Sum
 from django.utils import timezone
 
 from accounting.services import get_or_create_account, post_journal, reverse_journal
+from audit.services import log_action
 from core.services import next_number
 from retail.costing import consume_stock
 from retail.models import Stock
@@ -388,6 +389,10 @@ def record_lab_result(order_id, result_text, attachment_ref="", *, company, acto
     order = LabOrder.objects.select_for_update().get(pk=order_id, company=company)
     if order.status != LabOrder.Status.ORDERED:
         raise ValueError("لا يمكن تسجيل نتيجة لفحص في هذه الحالة.")
+    result_text = (result_text or "").strip() or (order.result_text or "").strip()
+    attachment_ref = (attachment_ref or "").strip() or (order.attachment_ref or "").strip()
+    if not result_text and not attachment_ref:
+        raise ValueError("تسجيل نتيجة الفحص يحتاج نص النتيجة أو مرجع مرفق.")
     order.result_text = result_text
     order.attachment_ref = attachment_ref
     order.status = LabOrder.Status.RESULT_READY
@@ -521,6 +526,11 @@ def create_visit_invoice(
     examination_fee = _money(examination_fee)
     if examination_fee < 0:
         raise ValueError("رسوم الكشف لا يمكن أن تكون سالبة.")
+    # فحص «نتيجته جاهزة» بلا نص ولا مرفق (بيانات قديمة/إنشاء مباشر)
+    # لا يُفوتر حتى تُسجَّل نتيجته فعلًا.
+    for order in visit.lab_orders.filter(status=LabOrder.Status.RESULT_READY).order_by("id"):
+        if not (order.result_text or "").strip() and not (order.attachment_ref or "").strip():
+            raise ValueError(f"نتيجة الفحص «{order.test_name}» غير مسجلة — سجّل نصها أو مرفقها قبل الفوترة.")
     if existing is not None:
         # إعادة إصدار بعد العكس على السجل نفسه: تُستبدل السطور واللقطات
         # مرة واحدة فلا تتكرر الإضافات، ويبقى قيد العكس في الدفاتر.
@@ -787,6 +797,18 @@ def collect_visit_payment(
         raise ValueError("نوع التحصيل غير صحيح.")
     if amount > outstanding:
         raise ValueError(f"المبلغ ({amount}) يتجاوز المستحق ({outstanding}).")
+    # سقف إجمالي الفاتورة: تحصيلات المريض والتأمين معًا لا تتجاوز
+    # إجماليها أبدًا (مثال: المريض دفع 550 كاملة بعد رفض المطالبة ثم
+    # أُعيد تقديمها واعتُمدت — تحصيل التأمين 385 فوقها = 935 على
+    # فاتورة 550). الزيادة المدفوعة تُردّ بعكس تحصيلها أولًا.
+    total_paid = invoice.payments.filter(status=VisitPayment.Status.POSTED).aggregate(total=Sum("amount"))[
+        "total"
+    ] or Decimal("0")
+    if _money(total_paid + amount) > _money(invoice.total_amount):
+        raise ValueError(
+            f"إجمالي التحصيلات ({_money(total_paid + amount)}) يتجاوز إجمالي الفاتورة "
+            f"({_money(invoice.total_amount)}) — اعكس تحصيل الزيادة أولًا."
+        )
     txn = post_treasury_transaction(
         company=company,
         treasury_account=treasury_account,
@@ -848,6 +870,35 @@ def reverse_visit_payment(payment_id, *, company, actor=None) -> VisitPayment:
     payment.reversal_transaction = counter
     payment.status = VisitPayment.Status.REVERSED
     payment.save(update_fields=("reversal_transaction", "status"))
+    if payment.kind == VisitPayment.Kind.INSURANCE:
+        # عكس تحصيل التأمين بعد تسوية المطالبة يعيد فتحها: المستحق
+        # التأميني عاد قائمًا، فبقاؤها SETTLED يكذّب الحالة. تعود
+        # لحالة قرارها (اعتماد كلي/جزئي) ويُلغى تاريخ التسوية،
+        # مع سجل تدقيق بإعادة الفتح وسببها.
+        claim = InsuranceClaim.objects.select_for_update().filter(invoice_id=payment.invoice_id).first()
+        if claim is not None and claim.status == InsuranceClaim.Status.SETTLED:
+            reopened = (
+                InsuranceClaim.Status.APPROVED
+                if (claim.approved_amount or Decimal("0")) >= claim.claimed_amount
+                else InsuranceClaim.Status.PARTIALLY_APPROVED
+            )
+            claim.status = reopened
+            claim.settlement_date = None
+            claim.save(update_fields=("status", "settlement_date"))
+            log_action(
+                user=actor,
+                company=payment.company,
+                action="update",
+                resource_type="insurance_claim",
+                object_id=claim.pk,
+                label=f"إعادة فتح مطالبة التأمين {claim.number} بعد عكس تحصيلها",
+                details={
+                    "status_from": InsuranceClaim.Status.SETTLED,
+                    "status_to": reopened,
+                    "reversed_payment_id": payment.pk,
+                    "amount": str(payment.amount),
+                },
+            )
     return payment
 
 
@@ -1028,6 +1079,29 @@ def resubmit_insurance_claim(claim_id, *, company, actor=None) -> InsuranceClaim
     )
     if claim.status not in (InsuranceClaim.Status.REJECTED, InsuranceClaim.Status.DISPUTED):
         raise ValueError("لا يمكن إعادة تقديم مطالبة ليست مرفوضة أو معترَضًا عليها.")
+    # المريض قد يكون دفع الحصة المرفوضة كاملة (مثال: فاتورة 550
+    # رُفضت مطالبتها فدفع 550) — إعادة التقديم تعيد حصته إلى 165
+    # فيصبح مستحقه سالبًا، واعتماد المطالبة وتحصيل التأمين فوقها
+    # يجمع 935 على فاتورة 550. الزيادة المدفوعة تُردّ أولًا بعكس
+    # تحصيلها، ثم تُعاد إعادة التقديم من وضع نظيف.
+    rejected = (
+        _money(claim.claimed_amount - (claim.approved_amount or Decimal("0")))
+        if claim.journal_entry_id
+        else Decimal("0")
+    )
+    restored_patient_share = _money(claim.invoice.patient_share - rejected)
+    patient_paid = claim.invoice.payments.filter(
+        kind=VisitPayment.Kind.PATIENT,
+        status=VisitPayment.Status.POSTED,
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    patient_paid = _money(patient_paid)
+    if patient_paid > restored_patient_share:
+        raise ValueError(
+            f"المريض دفع ({patient_paid}) أكثر من حصته بعد إعادة التقديم "
+            f"({restored_patient_share}) — الزيادة ({_money(patient_paid - restored_patient_share)}) "
+            "يجب ردّها أولًا بعكس تحصيلها، ثم إعادة تقديم المطالبة، "
+            "حتى لا يتجاوز مجموع التحصيلات إجمالي الفاتورة."
+        )
     if claim.journal_entry_id:
         entry = claim.journal_entry
         if entry.status == "POSTED":

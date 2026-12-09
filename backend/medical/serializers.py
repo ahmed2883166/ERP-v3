@@ -329,6 +329,12 @@ class LabOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
         # البيانات المالية (السعر والنوع والاسم كما ستظهر على
         # الفاتورة) تتجمد بعد صدور النتيجة أو الربط بسطر فاتورة،
         # وإلا اختلف الطلب عن المبلغ المفوتر فعلًا.
+        # نتيجة جاهزة لا تُفرَّغ من نصها ومرفقها معًا بالتعديل.
+        if instance.status == LabOrder.Status.RESULT_READY:
+            result_text = attrs.get("result_text", instance.result_text)
+            attachment_ref = attrs.get("attachment_ref", instance.attachment_ref)
+            if not (result_text or "").strip() and not (attachment_ref or "").strip():
+                raise serializers.ValidationError({"result_text": "نتيجة الفحص الجاهزة تحتاج نص نتيجة أو مرجع مرفق."})
         locked = instance.status == LabOrder.Status.RESULT_READY or instance.invoice_lines.exists()
         if locked:
             for field in ("price", "kind", "test_name"):
@@ -519,6 +525,13 @@ class VisitPaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
 class InsuranceClaimSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     invoice_number = serializers.CharField(source="invoice.number", read_only=True)
     patient_name = serializers.CharField(source="invoice.visit.patient.name", read_only=True)
+
+    def validate_invoice(self, invoice):
+        # الفاتورة ثابتة منذ إنشاء المطالبة — قيودها وتحصيلاتها تخصها،
+        # فلا تُنقل المطالبة لفاتورة مريض آخر.
+        if self.instance is not None and invoice.pk != self.instance.invoice_id:
+            raise serializers.ValidationError("فاتورة مطالبة التأمين لا يمكن تغييرها بعد إنشاء المطالبة.")
+        return invoice
 
     class Meta:
         model = InsuranceClaim

@@ -201,6 +201,8 @@ class CommercialFlowTests(TestCase):
         }
         resp = self.client.post("/api/retail/adjustments/", body, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
+        # ترحيل التسوية باعتماد مستخدم ثانٍ (IS-04: لا اعتماد ذاتي)
+        self.client.force_authenticate(user=self.approver)
         resp = self.client.post(f"/api/retail/adjustments/{resp.data['id']}/post/")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(self._stock(), Decimal("8"))
@@ -214,7 +216,9 @@ class CommercialFlowTests(TestCase):
             "adjustment_date": self.today,
             "lines": [{"product": self.product.pk, "counted_quantity": "11"}],
         }
+        self.client.force_authenticate(user=self.user)
         resp = self.client.post("/api/retail/adjustments/", body2, format="json")
+        self.client.force_authenticate(user=self.approver)
         resp = self.client.post(f"/api/retail/adjustments/{resp.data['id']}/post/")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(self._stock(), Decimal("11"))

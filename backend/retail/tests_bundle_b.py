@@ -259,6 +259,8 @@ class StockCountTests(BundleBBase):
         }
         resp = self.client.post("/api/retail/adjustments/", body, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
+        # الترحيل باعتماد مستخدم ثانٍ (IS-04) حتى يصل الطلب لفحص قفل الجرد
+        self.client.force_authenticate(user=self.approver)
         resp = self.client.post(f"/api/retail/adjustments/{resp.data['id']}/post/")
         self.assertEqual(resp.status_code, 400, resp.content)
 

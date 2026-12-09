@@ -350,6 +350,17 @@ class LabOrder(models.Model):
         verbose_name_plural = "طلبات الفحوصات"
         ordering = ["-id"]
 
+    def save(self, *args, **kwargs):
+        # «النتيجة جاهزة» بلا نص نتيجة ولا مرفق حالة كاذبة تُفوتر
+        # فحصًا لم تُسجَّل نتيجته فعلًا.
+        if (
+            self.status == self.Status.RESULT_READY
+            and not (self.result_text or "").strip()
+            and not (self.attachment_ref or "").strip()
+        ):
+            raise ValidationError("لا يمكن اعتبار نتيجة الفحص جاهزة بلا نص نتيجة أو مرفق.")
+        return super().save(*args, **kwargs)
+
     def __str__(self):
         return f"{self.get_kind_display()} — {self.test_name}"
 
@@ -549,8 +560,31 @@ class VisitPayment(models.Model):
         return f"{self.get_kind_display()} {self.amount} — فاتورة {self.invoice.number}"
 
 
+class InsuranceClaimQuerySet(models.QuerySet):
+    """يمنع إعادة ربط المطالبة بفاتورة أخرى عبر التحديث الجماعي."""
+
+    def update(self, **kwargs):
+        if "invoice" in kwargs or "invoice_id" in kwargs:
+            raise ValidationError("فاتورة مطالبة التأمين لا يمكن تغييرها بعد إنشاء المطالبة.")
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        if "invoice" in fields or "invoice_id" in fields:
+            raise ValidationError("فاتورة مطالبة التأمين لا يمكن تغييرها بعد إنشاء المطالبة.")
+        return super().bulk_update(objs, fields, batch_size=batch_size)
+
+
 class InsuranceClaim(models.Model):
-    """مطالبة تأمين على فاتورة زيارة — مطالبة واحدة لكل فاتورة."""
+    """مطالبة تأمين على فاتورة زيارة — مطالبة واحدة لكل فاتورة.
+
+    الفاتورة ثابتة منذ الإنشاء: التقديم والقرار وقيد إعادة التصنيف
+    والتحصيلات كلها تخص فاتورة بعينها، فإعادة الربط بفاتورة مريض آخر
+    تفصل المطالبة عن قيودها وتحصيلاتها. التصحيح يكون بإلغاء/عكس
+    المسار القائم وإنشاء مطالبة جديدة على الفاتورة الصحيحة، لا بنقل
+    المطالبة نفسها.
+    """
+
+    objects = InsuranceClaimQuerySet.as_manager()
 
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "مسودة"
@@ -606,6 +640,14 @@ class InsuranceClaim(models.Model):
         verbose_name = "مطالبة تأمين"
         verbose_name_plural = "مطالبات التأمين"
         ordering = ["-id"]
+
+    def save(self, *args, **kwargs):
+        update_fields = kwargs.get("update_fields")
+        if self.pk and (update_fields is None or "invoice" in update_fields or "invoice_id" in update_fields):
+            original_invoice_id = type(self).objects.filter(pk=self.pk).values_list("invoice_id", flat=True).first()
+            if original_invoice_id is not None and original_invoice_id != self.invoice_id:
+                raise ValidationError("فاتورة مطالبة التأمين لا يمكن تغييرها بعد إنشاء المطالبة.")
+        return super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.number or self.pk} — {self.get_status_display()}"

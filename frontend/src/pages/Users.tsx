@@ -303,7 +303,8 @@ export default function UsersPage() {
               placeholder="ابحث بالاسم أو اسم الدخول أو البريد…"
             />
           </div>
-          <table className="table users-table">
+          <div className="table-wrap">
+            <table className="table users-table">
             <thead>
               <tr>
                 <th>المستخدم</th>
@@ -461,7 +462,8 @@ export default function UsersPage() {
                 </tr>
               )}
             </tbody>
-          </table>
+            </table>
+          </div>
         </Card>
 
         <aside className="side-panel">

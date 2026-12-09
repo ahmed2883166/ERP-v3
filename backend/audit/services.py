@@ -31,6 +31,7 @@ RESOURCE_LABELS = {
     "amortization": "استهلاك مقدم",
     "asset": "أصل ثابت",
     "treasury_transaction": "حركة خزينة",
+    "treasury_transfer": "تحويل خزينة",
     "employee": "موظف",
     "loan": "سلفة",
     "backup": "نسخة احتياطية",

@@ -9,7 +9,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from accounting.models import ChartOfAccount
-from audit.services import log_action
+from audit.services import log_action, log_model_change
 from core.list_filters import filter_by_date_range, filter_by_status
 from django.db.models import Q
 
@@ -238,6 +238,10 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
         return Response(TreasuryTransactionSerializer(txn).data, status=status.HTTP_201_CREATED)
 
 
+# حقول التحويل التي تُلتقط في حدث إنشاء المسودة.
+_TRANSFER_AUDIT_FIELDS = ("from_account", "to_account", "amount", "transfer_date", "description", "status")
+
+
 class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     """تحويلات بين حسابات الخزينة: إنشاء يرحّل قيدًا، وعكس صريح."""
 
@@ -296,6 +300,16 @@ class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
                     transfer_date=data.get("transfer_date"),
                     description=data.get("description") or "",
                     created_by=request.user,
+                )
+                # إنشاء المسودة حدث بذاته: الترحيل والعكس مسجّلان، لكن من
+                # أنشأ المسودة ومتى لا يظهر في أي حدث آخر.
+                log_model_change(
+                    instance=transfer,
+                    fields=_TRANSFER_AUDIT_FIELDS,
+                    action="create",
+                    resource_type="treasury_transfer",
+                    user=request.user,
+                    label=f"{transfer.from_account.name} ← {transfer.to_account.name}",
                 )
                 return Response(TreasuryTransferSerializer(transfer).data, status=status.HTTP_201_CREATED)
             transfer = post_treasury_transfer(

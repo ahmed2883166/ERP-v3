@@ -35,6 +35,9 @@ from hr.models import (
     PayrollLiabilitySettlement,
     LeaveRequest,
     PayrollComponent,
+    RecruitmentCandidate,
+    RecruitmentOffer,
+    RecruitmentRequest,
 )
 from hr.services import assign_default_components
 from hr.tests import make_company, make_user
@@ -856,3 +859,104 @@ class BranchAllWriteTests(TestCase):
             HTTP_X_BRANCH=str(self.branch.pk),
         )
         self.assertEqual(resp.status_code, 201, resp.content)
+
+
+class RecruitmentBranchScopeTests(TestCase):
+    """التوظيف: فرع الطلب من إدارته، والمرشح والمقابلة يتبعان الطلب،
+    والعرض لا يُصدر ولا يُحسم على فرع آخر."""
+
+    def setUp(self):
+        self.company, self.branch, self.admin, self.roles = make_company()
+        self.other_branch = Branch.objects.create(company=self.company, name="فرع ثانٍ")
+        self.hr = make_user(self.company, self.branch, "hr_recruit_scope", "hr", self.roles)
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.hr)
+        self.own_department = Department.objects.create(
+            company=self.company, branch=self.branch, code="RD1", name_ar="إدارة فرعي"
+        )
+        self.other_department = Department.objects.create(
+            company=self.company, branch=self.other_branch, code="RD2", name_ar="إدارة الفرع الثاني"
+        )
+        self.own_request = RecruitmentRequest.objects.create(
+            company=self.company, title="محاسب", department=self.own_department
+        )
+        self.other_request = RecruitmentRequest.objects.create(
+            company=self.company, title="أمين مخزن", department=self.other_department
+        )
+        self.company_request = RecruitmentRequest.objects.create(company=self.company, title="مدير مالي")
+
+    def test_branch_user_sees_own_and_company_level_requests_only(self):
+        resp = self.client.get("/api/hr/recruitment-requests/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        ids = {row["id"] for row in resp.data["results"]}
+        self.assertIn(self.own_request.pk, ids)
+        self.assertIn(self.company_request.pk, ids)
+        self.assertNotIn(self.other_request.pk, ids)
+        resp = self.client.get(f"/api/hr/recruitment-requests/{self.other_request.pk}/")
+        self.assertEqual(resp.status_code, 404, resp.content)
+
+    def test_branch_user_creates_request_inside_own_branch_only(self):
+        resp = self.client.post("/api/hr/recruitment-requests/", {"title": "بلا إدارة"}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        resp = self.client.post(
+            "/api/hr/recruitment-requests/",
+            {"title": "طلب فرع آخر", "department": self.other_department.pk},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        resp = self.client.post(
+            "/api/hr/recruitment-requests/",
+            {"title": "طلب فرعي", "department": self.own_department.pk},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+
+    def test_branch_user_cannot_approve_other_branch_or_company_request(self):
+        resp = self.client.post(f"/api/hr/recruitment-requests/{self.other_request.pk}/approve/", {}, format="json")
+        self.assertEqual(resp.status_code, 404, resp.content)
+        resp = self.client.post(f"/api/hr/recruitment-requests/{self.company_request.pk}/approve/", {}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.company_request.refresh_from_db()
+        self.assertEqual(self.company_request.status, RecruitmentRequest.Status.DRAFT)
+        resp = self.client.post(f"/api/hr/recruitment-requests/{self.own_request.pk}/approve/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+
+    def test_branch_user_cannot_add_candidate_to_other_branch_request(self):
+        resp = self.client.post(
+            "/api/hr/recruitment-candidates/",
+            {"request": self.other_request.pk, "full_name": "مرشح فرع آخر"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        resp = self.client.post(
+            "/api/hr/recruitment-candidates/",
+            {"request": self.company_request.pk, "full_name": "مرشح مستند شركة"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        resp = self.client.post(
+            "/api/hr/recruitment-candidates/",
+            {"request": self.own_request.pk, "full_name": "مرشح فرعي"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+
+    def test_branch_user_cannot_offer_another_branch(self):
+        candidate = RecruitmentCandidate.objects.create(
+            request=self.own_request, full_name="مرشح", status=RecruitmentCandidate.Status.INTERVIEW
+        )
+        body = {"salary": "8000", "start_date": "2027-01-01"}
+        resp = self.client.post(
+            f"/api/hr/recruitment-candidates/{candidate.pk}/create-offer/",
+            {**body, "branch": self.other_branch.pk},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertFalse(RecruitmentOffer.objects.filter(candidate=candidate).exists())
+        resp = self.client.post(
+            f"/api/hr/recruitment-candidates/{candidate.pk}/create-offer/",
+            {**body, "branch": self.branch.pk},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertTrue(RecruitmentOffer.objects.filter(candidate=candidate, branch=self.branch).exists())

@@ -207,6 +207,25 @@ def _document_branch(request, company):
     return branch_from_request(request)
 
 
+def _assert_branch_path(viewset, obj, path, *, label):
+    """حارس فرع على كائن مرتبط: مستخدم محدود بفرع لا يكتب على مستند
+    يخص فرعًا آخر، ولا على مستند بلا فرع (مستوى الشركة) — يبقى هذا
+    لمدير الشركة أو حامل صلاحية كل الفروع. ترويسة الفرع تُضيّق
+    الرؤية لا السلطة، فصاحب branch:all يمر هنا دائمًا."""
+    branch = _document_branch(viewset.request, viewset.get_company())
+    if branch is None:
+        return
+    value = obj
+    for part in path.split("__"):
+        value = getattr(value, part, None)
+        if value is None:
+            raise DRFValidationError(
+                {"detail": f"{label} بلا فرع (مستوى الشركة)؛ يتولاه مدير الشركة أو حامل صلاحية كل الفروع."}
+            )
+    if value != branch:
+        raise DRFValidationError({"detail": f"{label} خارج نطاق فرعك."})
+
+
 class _EmployeeRecordBranchMixin(BranchScopedMixin):
     """سجل يتبع موظفًا: يُصفّى ويُكتب داخل فرع الموظف.
 
@@ -1094,9 +1113,13 @@ def _treasury_account_from(request, required=True):
         raise DRFValidationError("حساب الخزينة غير موجود.") from None
 
 
-class RecruitmentRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class RecruitmentRequestViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """طلب توظيف: فرعه من إدارته (department__branch)، والطلب بلا إدارة
+    مستند شركة يُقرأ بصلاحية العرض ويُكتب لمدير الشركة وحده."""
+
     queryset = RecruitmentRequest.objects.select_related("position", "department").all()
     serializer_class = RecruitmentRequestSerializer
+    branch_field = "department__branch"
     permission_map = {
         **_HR_CRUD_PERMISSIONS,
         "approve": ("hr", "approve"),
@@ -1104,37 +1127,57 @@ class RecruitmentRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "cancel": ("hr", "edit"),
     }
 
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
+
+    def _assert_branch(self, attrs):
+        if self.action == "create" or "department" in attrs:
+            _assert_branch_path(self, attrs.get("department"), "branch", label="طلب التوظيف")
+
+    def _assert_object_branch(self, request_obj):
+        _assert_branch_path(self, request_obj, "department__branch", label="طلب التوظيف")
+
     def perform_create(self, serializer):
+        self._assert_branch(serializer.validated_data)
         serializer.save(company=self.get_company(), requested_by=self.request.user)
+
+    def perform_update(self, serializer):
+        self._assert_branch(serializer.validated_data)
+        serializer.save()
 
     @_service_error
     @action(detail=True, methods=["post"])
     def approve(self, request, pk=None):
+        target = self.get_object()
+        self._assert_object_branch(target)
         return Response(
-            self.get_serializer(
-                transition_recruitment_request(self.get_object().pk, "approve", actor=request.user)
-            ).data
+            self.get_serializer(transition_recruitment_request(target.pk, "approve", actor=request.user)).data
         )
 
     @_service_error
     @action(detail=True, methods=["post"])
     def open(self, request, pk=None):
-        return Response(
-            self.get_serializer(transition_recruitment_request(self.get_object().pk, "open", actor=request.user)).data
-        )
+        target = self.get_object()
+        self._assert_object_branch(target)
+        return Response(self.get_serializer(transition_recruitment_request(target.pk, "open", actor=request.user)).data)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
+        target = self.get_object()
+        self._assert_object_branch(target)
         return Response(
-            self.get_serializer(transition_recruitment_request(self.get_object().pk, "cancel", actor=request.user)).data
+            self.get_serializer(transition_recruitment_request(target.pk, "cancel", actor=request.user)).data
         )
 
 
-class RecruitmentCandidateViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class RecruitmentCandidateViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """مرشح يتبع فرع طلب التوظيف (request__department__branch)."""
+
     queryset = RecruitmentCandidate.objects.select_related("request").all()
     serializer_class = RecruitmentCandidateSerializer
     company_field = "request__company"
+    branch_field = "request__department__branch"
     permission_map = {
         **_HR_CRUD_PERMISSIONS,
         "reject": ("hr", "edit"),
@@ -1148,25 +1191,44 @@ class RecruitmentCandidateViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return context
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         if self.request.query_params.get("request"):
             qs = qs.filter(request_id=self.request.query_params["request"])
         if self.request.query_params.get("status"):
             qs = qs.filter(status=self.request.query_params["status"])
         return qs
 
+    def _assert_branch(self, attrs):
+        if self.action == "create" or "request" in attrs:
+            _assert_branch_path(self, attrs.get("request"), "department__branch", label="المرشح")
+
+    def _assert_object_branch(self, candidate):
+        _assert_branch_path(self, candidate, "request__department__branch", label="المرشح")
+
+    def perform_create(self, serializer):
+        self._assert_branch(serializer.validated_data)
+        serializer.save()
+
+    def perform_update(self, serializer):
+        self._assert_branch(serializer.validated_data)
+        serializer.save()
+
     @_service_error
     @action(detail=True, methods=["post"])
     def reject(self, request, pk=None):
-        return Response(self.get_serializer(reject_candidate(self.get_object().pk, actor=request.user)).data)
+        candidate = self.get_object()
+        self._assert_object_branch(candidate)
+        return Response(self.get_serializer(reject_candidate(candidate.pk, actor=request.user)).data)
 
     @_service_error
     @action(detail=True, methods=["post"], url_path="schedule-interview")
     def schedule_interview(self, request, pk=None):
         if not request.data.get("scheduled_at"):
             raise DRFValidationError("scheduled_at مطلوب.")
+        candidate = self.get_object()
+        self._assert_object_branch(candidate)
         interview = schedule_interview(
-            self.get_object().pk,
+            candidate.pk,
             scheduled_at=request.data["scheduled_at"],
             interviewer_name=request.data.get("interviewer_name") or "",
             location=request.data.get("location") or "",
@@ -1186,35 +1248,55 @@ class RecruitmentCandidateViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             branch = Branch.objects.get(pk=request.data["branch"])
         except (Branch.DoesNotExist, TypeError, ValueError):
             raise DRFValidationError("الفرع غير موجود.") from None
+        candidate = self.get_object()
+        self._assert_object_branch(candidate)
         offer = create_recruitment_offer(
-            self.get_object().pk,
+            candidate.pk,
             salary=request.data["salary"],
             start_date=request.data["start_date"],
             branch=branch,
             contract_type=request.data.get("contract_type"),
             expires_on=request.data.get("expires_on") or None,
             actor=request.user,
+            branch_scope=_document_branch(request, self.get_company()),
         )
         return Response(RecruitmentOfferSerializer(offer).data, status=status.HTTP_201_CREATED)
 
 
-class RecruitmentInterviewViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class RecruitmentInterviewViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """مقابلة تتبع فرع مرشحها (candidate__request__department__branch)."""
+
     queryset = RecruitmentInterview.objects.select_related("candidate").all()
     serializer_class = RecruitmentInterviewSerializer
     company_field = "candidate__request__company"
+    branch_field = "candidate__request__department__branch"
     permission_map = {**_HR_CRUD_PERMISSIONS, "evaluate": ("hr", "edit")}
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         if self.request.query_params.get("candidate"):
             qs = qs.filter(candidate_id=self.request.query_params["candidate"])
         return qs
 
+    def _assert_branch(self, attrs):
+        if self.action == "create" or "candidate" in attrs:
+            _assert_branch_path(self, attrs.get("candidate"), "request__department__branch", label="المقابلة")
+
+    def perform_create(self, serializer):
+        self._assert_branch(serializer.validated_data)
+        serializer.save()
+
+    def perform_update(self, serializer):
+        self._assert_branch(serializer.validated_data)
+        serializer.save()
+
     @_service_error
     @action(detail=True, methods=["post"])
     def evaluate(self, request, pk=None):
+        interview_obj = self.get_object()
+        _assert_branch_path(self, interview_obj, "candidate__request__department__branch", label="المقابلة")
         interview = evaluate_interview(
-            self.get_object().pk,
+            interview_obj.pk,
             evaluation=request.data.get("evaluation") or "",
             score=request.data.get("score"),
             result=request.data.get("result"),
@@ -1239,7 +1321,11 @@ class RecruitmentOfferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Re
     @action(detail=True, methods=["post"])
     def accept(self, request, pk=None):
         offer = decide_recruitment_offer(
-            self.get_object().pk, accept=True, employee_code=request.data.get("employee_code"), actor=request.user
+            self.get_object().pk,
+            accept=True,
+            employee_code=request.data.get("employee_code"),
+            actor=request.user,
+            branch_scope=_document_branch(request, self.get_company()),
         )
         return Response(self.get_serializer(offer).data)
 

@@ -97,7 +97,12 @@ def audit_snapshot(instance, fields):
         if hasattr(value, "pk"):
             value = value.pk
         elif isinstance(value, (list, tuple, set)):
-            value = sorted(str(item) for item in value)
+            items = list(value)
+            if items and not isinstance(value, set) and all(isinstance(item, dict) for item in items):
+                # قائمة قواميس (مثل بنود المستند): تبقى بنيتها وترتيبها كما هي.
+                value = items
+            else:
+                value = sorted(str(item) for item in items)
         snapshot[field] = value
     return snapshot
 
@@ -111,6 +116,19 @@ def audit_changes(old, new):
     ]
 
 
+def _json_safe(value):
+    """Decimal وdate نصًا، وبشكل متداخل داخل القوائم والقواميس."""
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    if isinstance(value, list):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    return value
+
+
 def audit_values(instance, fields) -> dict:
     """لقطة JSON آمنة لحقول محددة: المبالغ والتواريخ نصًا، والمفاتيح معرّفات.
 
@@ -119,11 +137,7 @@ def audit_values(instance, fields) -> dict:
     """
     values = {}
     for field, value in audit_snapshot(instance, fields).items():
-        if isinstance(value, Decimal):
-            value = str(value)
-        elif isinstance(value, (date, datetime)):
-            value = value.isoformat()
-        values[field] = value
+        values[field] = _json_safe(value)
     return values
 
 

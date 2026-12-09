@@ -373,3 +373,20 @@ class AdminChangeAuditTests(TestCase):
             sorted(rp.permission.code for rp in role.role_permissions.select_related("permission__module")),
             ["core:view"],
         )
+
+
+class AuditSnapshotListOrderTests(TestCase):
+    def test_dict_lists_keep_order_and_plain_lists_stay_sorted(self):
+        from decimal import Decimal
+
+        from audit.services import audit_snapshot, audit_values
+
+        class Doc:
+            lines = [{"n": "ب", "q": Decimal("2")}, {"n": "أ", "q": Decimal("1")}]
+            tags = ["z", "a"]
+
+        doc = Doc()
+        snap = audit_snapshot(doc, ("lines", "tags"))
+        self.assertEqual([row["n"] for row in snap["lines"]], ["ب", "أ"])
+        self.assertEqual(snap["tags"], ["a", "z"])
+        self.assertEqual(audit_values(doc, ("lines",))["lines"][0]["q"], "2")

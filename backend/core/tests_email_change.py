@@ -209,7 +209,7 @@ class EmailChangeTests(TestCase):
             "/api/core/users/",
             {
                 "username": "fresh",
-                "password": "pass1234",
+                "password": "Pass-1234-x",
                 "email": "fresh@example.com",
                 "role": "viewer",
             },

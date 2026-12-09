@@ -83,9 +83,13 @@ class BudgetTests(TestCase):
         self.assertFalse(rows["6000"]["overrun"])
         self.assertEqual(rows["4000"]["budgeted"], "5000.00")
         self.assertEqual(rows["4000"]["actual"], "0.00")
-        # إيراد دون المخطط = تقصير يُعلَّم.
-        self.assertTrue(rows["4000"]["overrun"])
-        self.assertEqual(report["totals"]["budgeted"], "7000.00")
+        # إيراد دون المخطط = تقصير يُعلَّم، لكنه ليس «تجاوزًا» (BG-06).
+        self.assertFalse(rows["4000"]["overrun"])
+        self.assertTrue(rows["4000"]["unfavorable"])
+        # الإجماليات منفصلة: مصروفات، إيرادات، صافي — لا جمع بينهما (BG-01).
+        self.assertEqual(report["totals"]["expense"]["budgeted"], "2000.00")
+        self.assertEqual(report["totals"]["revenue"]["budgeted"], "5000.00")
+        self.assertEqual(report["totals"]["net"]["budgeted"], "3000.00")
 
     def test_overrun_flagged_when_expense_exceeds(self):
         self._save_grid([{"account": "6000", "month": 1, "amount": "100"}])

@@ -26,6 +26,7 @@ from django.utils import timezone
 
 from accounting.services import reverse_journal
 from audit.services import log_action
+from core.permissions import assert_treasury_in_branch
 from treasury.models import TreasuryAccount
 
 from .models import Cheque
@@ -64,6 +65,7 @@ def create_cheque(
     related_invoice_number="",
     treasury_account=None,
     notes="",
+    branch=None,
     created_by=None,
 ):
     """تسجيل شيك جديد — بلا أي قيد محاسبي (وعد فقط)."""
@@ -106,6 +108,8 @@ def create_cheque(
         _require_bank_account(treasury_account)
         if treasury_account.company_id != company.pk:
             raise ValueError("حساب البنك لا ينتمي إلى هذه الشركة.")
+    if branch is not None and branch.company_id != company.pk:
+        raise ValueError("الفرع لا ينتمي إلى هذه الشركة.")
     if Cheque.objects.filter(
         company=company,
         kind=kind,
@@ -128,6 +132,7 @@ def create_cheque(
         related_invoice_number=related_invoice_number or "",
         treasury_account=treasury_account,
         notes=notes or "",
+        branch=branch,
         created_by=created_by,
     )
     log_action(
@@ -174,7 +179,14 @@ def refresh_due_cheques(company):
 
 @transaction.atomic
 def clear_cheque(
-    cheque, *, user=None, treasury_account=None, clear_date=None, allocations=None, confirm_negative_treasury=None
+    cheque,
+    *,
+    user=None,
+    treasury_account=None,
+    clear_date=None,
+    allocations=None,
+    confirm_negative_treasury=None,
+    active_branch=None,
 ):
     """تحصيل شيك وارد / صرف شيك صادر — الإجراء الوحيد الذي يرحّل قيدًا.
 
@@ -197,6 +209,12 @@ def clear_cheque(
     _require_bank_account(account)
     if account.company_id != cheque.company_id:
         raise ValueError("حساب البنك لا ينتمي إلى هذه الشركة.")
+    # فرع حساب البنك يُفحص دائمًا — حتى الحساب المحفوظ مسبقًا على الشيك،
+    # لا الحساب المرسل في الطلب فقط: بلا هذا الفحص كان مستخدم فرع
+    # يحصّل/يصرف على حساب فرع آخر بمجرد أنه كان محفوظًا على الشيك.
+    assert_treasury_in_branch(account, active_branch)
+    if active_branch is not None and cheque.branch_id is not None and cheque.branch_id != active_branch.pk:
+        raise ValueError("الشيك تابع لفرع آخر خارج نطاقك.")
     clear_date = clear_date or timezone.localdate()
     if isinstance(clear_date, str):
         from django.utils.dateparse import parse_date

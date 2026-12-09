@@ -31,6 +31,17 @@ class Cheque(models.Model):
         verbose_name="الشركة",
         related_name="cheques",
     )
+    # فرع الشيك: أساس عزل قوائم الشيكات وإجراءاتها (تحصيل/ارتداد/
+    # إلغاء). الشيكات القديمة بلا فرع (null) تبقى ظاهرة في كل
+    # الفروع كبقية المستندات القديمة، والشيك الجديد يُنسب لفرع منشئه.
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="cheques",
+    )
     kind = models.CharField("النوع", max_length=16, choices=Kind.choices)
     cheque_number = models.CharField("رقم الشيك", max_length=64)
     bank_name = models.CharField("البنك المسحوب عليه", max_length=255)

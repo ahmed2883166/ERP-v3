@@ -11,7 +11,12 @@ from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.permissions import CompanyScopedMixin, assert_treasury_in_branch, branch_from_request
+from core.permissions import (
+    BranchScopedMixin,
+    CompanyScopedMixin,
+    assert_treasury_in_branch,
+    branch_from_request,
+)
 from partners.models import Customer, Supplier
 from treasury.models import TreasuryAccount
 
@@ -46,7 +51,7 @@ def _service_error(func):
     return wrapper
 
 
-class ChequeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = Cheque.objects.select_related(
         "customer",
         "supplier",
@@ -77,7 +82,7 @@ class ChequeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     }
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         company = self.get_company()
         if company is not None:
             refresh_due_cheques(company)
@@ -132,6 +137,7 @@ class ChequeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 related_invoice_number=data.get("related_invoice_number") or "",
                 treasury_account=account,
                 notes=data.get("notes") or "",
+                branch=self.get_branch_for_create(),
                 created_by=request.user,
             )
         except (TypeError, ValueError) as exc:
@@ -184,19 +190,21 @@ class ChequeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=["post"])
     def clear(self, request, pk=None):
         cheque = self.get_object()
+        active_branch = self.get_active_branch()
         account = None
         if request.data.get("treasury_account"):
             try:
                 account = TreasuryAccount.objects.get(pk=request.data["treasury_account"], company=self.get_company())
             except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
                 return Response({"detail": "حساب البنك غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
-            assert_treasury_in_branch(account, branch_from_request(request))
+            assert_treasury_in_branch(account, active_branch)
         cheque = clear_cheque(
             cheque,
             user=request.user,
             treasury_account=account,
             clear_date=request.data.get("clear_date") or None,
             allocations=request.data.get("allocations"),
+            active_branch=active_branch,
         )
         return Response(ChequeSerializer(cheque).data)
 
@@ -220,4 +228,6 @@ class ChequeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         if company is None:
             return Response({"due_today": [], "overdue": [], "due_soon": []})
         groups = due_cheques(company)
-        return Response({key: ChequeSerializer(qs, many=True).data for key, qs in groups.items()})
+        return Response(
+            {key: ChequeSerializer(self.apply_branch_filter(qs), many=True).data for key, qs in groups.items()}
+        )

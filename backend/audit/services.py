@@ -6,6 +6,9 @@
 داخل transaction.atomic) ولا تنجح العملية صامتة بلا أثر.
 """
 
+from datetime import date, datetime
+from decimal import Decimal
+
 from .models import AuditLog
 
 # الاسم العربي لكل نوع مستند — يُستخدم في الواجهة.
@@ -35,6 +38,10 @@ RESOURCE_LABELS = {
     "reset": "تصفير البرنامج",
     "bank_reconciliation": "مطابقة بنك",
     "cheque": "شيك",
+    "financial_approval_request": "طلب اعتماد مالي",
+    "discount_approval_policy": "سياسة اعتماد الخصومات",
+    "attendance": "حضور",
+    "leave_request": "طلب إجازة",
     "user": "مستخدم",
     "branch": "فرع",
     "role": "دور",
@@ -90,3 +97,67 @@ def audit_changes(old, new):
         for field in new
         if old.get(field) != new.get(field)
     ]
+
+
+def audit_values(instance, fields) -> dict:
+    """لقطة JSON آمنة لحقول محددة: المبالغ والتواريخ نصًا، والمفاتيح معرّفات.
+
+    تفاصيل الحدث تُحفظ JSON، فـ Decimal أو date تُحوَّل نصًا هنا بدل أن
+    تفشل الكتابة وقت الحفظ.
+    """
+    values = {}
+    for field, value in audit_snapshot(instance, fields).items():
+        if isinstance(value, Decimal):
+            value = str(value)
+        elif isinstance(value, (date, datetime)):
+            value = value.isoformat()
+        values[field] = value
+    return values
+
+
+def log_model_change(
+    *,
+    instance,
+    fields,
+    action,
+    resource_type,
+    user=None,
+    company=None,
+    object_id=None,
+    label="",
+    before=None,
+    details=None,
+):
+    """الهوك الموحد لأثر تغيير على موديل — بدل نداءات مبعترة في الواجهات.
+
+    - create: التفاصيل تحمل لقطة كاملة (snapshot).
+    - update: تحتاج `before` (لقطة قبل الحفظ) وتحمل changes قديم ← جديد،
+      ولا حدث إن لم يتغيّر شيء فعلًا.
+    - delete: تُستدعى قبل الحذف، فتحمل لقطة الصف كاملة + الفاعل.
+    - أي action آخر (calculate / approve / ...): لقطة + أي تفاصيل إضافية.
+
+    الشركة تُؤخذ من الحقل `company` ما لم تُمرَّر صراحةً (مثل سجل الحضور
+    حيث الشركة على الموظف).
+    """
+    after = audit_values(instance, fields)
+    payload = dict(details or {})
+    if action == "update":
+        if before is None:
+            raise ValueError("تسجيل تعديل يحتاج اللقطة القديمة قبل الحفظ.")
+        changes = audit_changes(before, after)
+        if not changes:
+            return None
+        payload["changes"] = changes
+    else:
+        payload.setdefault("snapshot", after)
+    if company is None:
+        company = getattr(instance, "company", None)
+    return log_action(
+        user=user,
+        company=company,
+        action=action,
+        resource_type=resource_type,
+        object_id=object_id if object_id is not None else instance.pk,
+        label=label,
+        details=payload,
+    )

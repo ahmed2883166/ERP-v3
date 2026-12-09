@@ -13,8 +13,13 @@ from .serializers import (
     FinancialApprovalRequestSerializer,
 )
 from .services import (
+    approval_request_snapshot,
     approve_approval_request,
     create_approval_request,
+    delete_approval_request_draft,
+    discount_policy_snapshot,
+    log_approval_request_update,
+    log_discount_policy_change,
     reject_approval_request,
     submit_approval_request,
 )
@@ -52,9 +57,12 @@ class DiscountPolicyView(APIView):
         if not user_has_permission(request.user, company, "approvals", "edit"):
             return Response({"detail": "ليس لديك صلاحية تعديل سياسة الخصم."}, status=status.HTTP_403_FORBIDDEN)
         policy = DiscountApprovalPolicy.objects.filter(company=company).first()
+        # حدود الخصم تحدد متى يلزم اعتماد — تعديلها يُسجل قبل الحفظ وبعده.
+        before = discount_policy_snapshot(policy) if policy is not None else None
         serializer = DiscountApprovalPolicySerializer(policy, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save(company=company, updated_by=request.user)
+        log_discount_policy_change(serializer.instance, user=request.user, before=before)
         return Response(serializer.data)
 
 
@@ -144,14 +152,21 @@ class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
                 )
         serializer = self.get_serializer(instance, data=data, partial=True)
         serializer.is_valid(raise_exception=True)
+        # أثر التعديل: القيم القديمة والجديدة من الطلب نفسه، قبل الحفظ
+        # وبعده — داخل معاملة الطلب نفسها (ATOMIC_REQUESTS).
+        before = approval_request_snapshot(instance)
         serializer.save()
+        log_approval_request_update(instance, user=request.user, before=before)
         return Response(self.get_serializer(instance).data)
 
     def destroy(self, request, *args, **kwargs):
+        """حذف المسودة فقط — بحدث تدقيق يحفظ من حذف وبيانات الطلب."""
         instance = self.get_object()
-        if instance.status != FinancialApprovalRequest.Status.DRAFT:
-            return Response({"detail": "لا يمكن حذف طلب ليس في حالة مسودة."}, status=status.HTTP_400_BAD_REQUEST)
-        return super().destroy(request, *args, **kwargs)
+        try:
+            delete_approval_request_draft(instance, user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=True, methods=["post"])
     def submit(self, request, pk=None):

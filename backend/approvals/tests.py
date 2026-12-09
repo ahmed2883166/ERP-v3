@@ -148,6 +148,14 @@ class ApprovalTests(TestCase):
             format="json",
         )
 
+    def _request_audit(self, req_id, action):
+        """أحداث التدقيق المسجلة على طلب اعتماد بعينه."""
+        return AuditLog.objects.filter(
+            resource_type="financial_approval_request",
+            object_id=req_id,
+            action=action,
+        )
+
     # ------------------------------------------------------ سياسة الخصم
     def test_policy_get_empty_then_put(self):
         resp = self.client.get("/api/approvals/policy/")
@@ -172,6 +180,22 @@ class ApprovalTests(TestCase):
     def test_policy_invalid_pct_rejected(self):
         resp = self.client.put("/api/approvals/policy/", {"sales_max_discount_pct": "150"}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
+
+    def test_policy_change_logs_old_and_new_limits(self):
+        """تعديل حدود سياسة الخصم يسجل الحدود القديمة والجديدة."""
+        self._set_policy(sales_max_discount_pct="10")
+        entry = AuditLog.objects.filter(resource_type="discount_approval_policy", action="create").first()
+        self.assertIsNotNone(entry, "إنشاء سياسة الخصم بلا حدث تدقيق")
+        self.assertEqual(entry.user, self.user)
+        self.assertEqual(entry.details["snapshot"]["sales_max_discount_pct"], "10.00")
+        self._set_policy(sales_max_discount_pct="25")
+        entry = AuditLog.objects.filter(resource_type="discount_approval_policy", action="update").first()
+        self.assertIsNotNone(entry, "تعديل سياسة الخصم بلا حدث تدقيق")
+        changes = {change["field"]: (change["old"], change["new"]) for change in entry.details["changes"]}
+        self.assertEqual(changes["sales_max_discount_pct"], ("10.00", "25.00"))
+        # حفظ بلا تغيير فعلي لا يضيف حدثًا.
+        self._set_policy(sales_max_discount_pct="25")
+        self.assertEqual(AuditLog.objects.filter(resource_type="discount_approval_policy", action="update").count(), 1)
 
     def test_check_discount_policy_unit(self):
         blocked, _ = check_discount_policy(self.company, "SALES_INVOICE", Decimal("50"), Decimal("100"))
@@ -304,6 +328,88 @@ class ApprovalTests(TestCase):
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["requested_amount"], "90.00")
+
+    def test_request_update_logs_old_and_new_values(self):
+        """تعديل المسودة يترك حدث تدقيق فيه القيم القديمة والجديدة."""
+        inv = self._create_purchase_invoice()
+        resp = self._create_request("PURCHASE_INVOICE", inv["id"], reason="فاتورة كبيرة")
+        req_id = resp.data["id"]
+        self.assertFalse(self._request_audit(req_id, "update").exists())
+        resp = self.client.patch(
+            f"/api/approvals/requests/{req_id}/",
+            {"reason": "المبلغ أقل من قيمة الفاتورة", "requested_amount": "80"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["requested_amount"], "80.00")
+        entry = self._request_audit(req_id, "update").first()
+        self.assertIsNotNone(entry, "تعديل المسودة بلا حدث تدقيق")
+        self.assertEqual(entry.user, self.user)
+        self.assertEqual(entry.company, self.company)
+        self.assertEqual(entry.label, inv["number"])
+        self.assertEqual(entry.details["doc_type"], "PURCHASE_INVOICE")
+        changes = {change["field"]: (change["old"], change["new"]) for change in entry.details["changes"]}
+        self.assertEqual(changes["reason"], ("فاتورة كبيرة", "المبلغ أقل من قيمة الفاتورة"))
+        self.assertEqual(changes["requested_amount"], ("100.00", "80.00"))
+
+    def test_request_update_without_change_logs_nothing(self):
+        """حفظ بلا فرق فعلي ليس تعديلًا — ولا يملأ السجل بلا معنى."""
+        inv = self._create_purchase_invoice()
+        req_id = self._create_request("PURCHASE_INVOICE", inv["id"], reason="نفس السبب").data["id"]
+        resp = self.client.patch(
+            f"/api/approvals/requests/{req_id}/",
+            {"reason": "نفس السبب"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(self._request_audit(req_id, "update").count(), 0)
+
+    def test_request_delete_logs_actor_and_data(self):
+        """حذف المسودة يسجل من حذفها ورقم الطلب وبياناته قبل الحذف."""
+        inv = self._create_purchase_invoice()
+        resp = self._create_request("PURCHASE_INVOICE", inv["id"], reason="فاتورة كبيرة")
+        req_id = resp.data["id"]
+        resp = self.client.delete(f"/api/approvals/requests/{req_id}/")
+        self.assertEqual(resp.status_code, 204, resp.content)
+        self.assertFalse(FinancialApprovalRequest.objects.filter(pk=req_id).exists())
+        entry = self._request_audit(req_id, "delete").first()
+        self.assertIsNotNone(entry, "حذف المسودة بلا حدث تدقيق")
+        self.assertEqual(entry.user, self.user)
+        self.assertEqual(entry.company, self.company)
+        self.assertEqual(entry.label, inv["number"])
+        self.assertEqual(entry.object_id, req_id)
+        details = entry.details
+        self.assertEqual(details["doc_type"], "PURCHASE_INVOICE")
+        self.assertEqual(details["document_id"], inv["id"])
+        self.assertEqual(details["document_number"], inv["number"])
+        self.assertEqual(details["requested_amount"], "100.00")
+        self.assertEqual(details["reason"], "فاتورة كبيرة")
+        self.assertEqual(details["requested_by"], self.user.pk)
+        self.assertEqual(details["snapshot"]["status"], "DRAFT")
+        self.assertEqual(details["document_snapshot"]["number"], inv["number"])
+
+    def test_request_delete_non_draft_refused_without_audit(self):
+        """سلوك الحذف لم يتغير: غير المسودة مرفوض ولا حدث له."""
+        inv = self._create_purchase_invoice()
+        req_id = self._create_request("PURCHASE_INVOICE", inv["id"]).data["id"]
+        self.client.post(f"/api/approvals/requests/{req_id}/submit/", {}, format="json")
+        resp = self.client.delete(f"/api/approvals/requests/{req_id}/")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertTrue(FinancialApprovalRequest.objects.filter(pk=req_id).exists())
+        self.assertEqual(self._request_audit(req_id, "delete").count(), 0)
+
+    def test_request_update_non_draft_refused_without_audit(self):
+        """سلوك التعديل لم يتغير: غير المسودة مرفوض ولا حدث له."""
+        inv = self._create_purchase_invoice()
+        req_id = self._create_request("PURCHASE_INVOICE", inv["id"]).data["id"]
+        self.client.post(f"/api/approvals/requests/{req_id}/submit/", {}, format="json")
+        resp = self.client.patch(
+            f"/api/approvals/requests/{req_id}/",
+            {"reason": "محاولة بعد الإرسال"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(self._request_audit(req_id, "update").count(), 0)
 
     def test_request_create_forbidden_for_viewer(self):
         inv = self._create_purchase_invoice()

@@ -232,6 +232,67 @@ def _models_q_end(start_date):
     return Q(effective_to__isnull=True) | Q(effective_to__gte=start_date)
 
 
+def _payroll_results_snapshot(cycle) -> dict:
+    """إجماليات نتائج الاحتساب الحالية — لمقارنة إعادة الاحتساب قبل/بعد."""
+    totals = {
+        "earnings": Decimal("0"),
+        "employee_deductions": Decimal("0"),
+        "employer_share": Decimal("0"),
+        "net": Decimal("0"),
+        "company_cost": Decimal("0"),
+    }
+    net_by_employee = {}
+    rows = cycle.results.values(
+        "employee__code",
+        "earnings_total",
+        "employee_deductions_total",
+        "employer_share_total",
+        "net_pay",
+        "company_cost",
+    )
+    for row in rows:
+        totals["earnings"] += row["earnings_total"]
+        totals["employee_deductions"] += row["employee_deductions_total"]
+        totals["employer_share"] += row["employer_share_total"]
+        totals["net"] += row["net_pay"]
+        totals["company_cost"] += row["company_cost"]
+        net_by_employee[row["employee__code"]] = row["net_pay"]
+    return {"employee_count": len(net_by_employee), "totals": totals, "net_by_employee": net_by_employee}
+
+
+def _log_payroll_calculation(cycle, *, actor, previous, totals, net_by_employee) -> None:
+    """أثر الاحتساب/إعادة الاحتساب: من، وامتى، والإجماليات قبل وبعد،
+    وصافي المستحق لكل موظف تغيّر — فإعادة الاحتساب تغيّر النتائج قبل
+    الترحيل مباشرة ولا يجوز أن تمر بلا أثر."""
+    changed = []
+    for code in sorted(set(previous["net_by_employee"]) | set(net_by_employee)):
+        before_net = previous["net_by_employee"].get(code)
+        after_net = net_by_employee.get(code)
+        if before_net != after_net:
+            changed.append(
+                {
+                    "employee": code,
+                    "net_before": None if before_net is None else str(money(before_net)),
+                    "net_after": None if after_net is None else str(money(after_net)),
+                }
+            )
+    log_action(
+        user=actor,
+        company=cycle.company,
+        action="recalculate" if previous["employee_count"] else "calculate",
+        resource_type="payroll_cycle",
+        object_id=cycle.pk,
+        label=f"دورة مرتبات {cycle.period_start} — {cycle.period_end}",
+        details={
+            "employees_before": previous["employee_count"],
+            "employees_after": len(net_by_employee),
+            "totals_before": {key: str(money(value)) for key, value in previous["totals"].items()},
+            "totals_after": {key: str(money(value)) for key, value in totals.items()},
+            "changed_employees": changed,
+        },
+    )
+
+
 @transaction.atomic
 def calculate_payroll_cycle(cycle_id, actor=None):
     """احتساب دورة المرتبات ومكوناتها واستقطاعاتها للموظفين المشمولين."""
@@ -306,6 +367,9 @@ def calculate_payroll_cycle(cycle_id, actor=None):
             "department",
         )
     )
+    # إعادة الاحتساب تمسح النتائج السابقة: تُقرأ إجمالياتها أولًا ليظهر
+    # في سجل التدقيق ما تغيّر بالضبط.
+    previous = _payroll_results_snapshot(cycle)
     PayrollResultLine.objects.filter(result__cycle=cycle).delete()
     cycle.results.all().delete()
     totals = {
@@ -315,6 +379,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         "net": Decimal("0"),
         "company_cost": Decimal("0"),
     }
+    net_by_employee = {}
     for employee in employees:
         assignments = (
             EmployeeComponent.objects.filter(
@@ -749,6 +814,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         totals["employer_share"] += employer_share
         totals["net"] += earnings - deductions
         totals["company_cost"] += earnings + employer_share
+        net_by_employee[employee.code] = earnings - deductions
     cycle.status = PayrollCycle.Status.CALCULATED
     cycle.calculated_by = actor
     cycle.calculated_at = timezone.now()
@@ -763,6 +829,13 @@ def calculate_payroll_cycle(cycle_id, actor=None):
             "reviewed_at",
             "updated_at",
         )
+    )
+    _log_payroll_calculation(
+        cycle,
+        actor=actor,
+        previous=previous,
+        totals=totals,
+        net_by_employee=net_by_employee,
     )
     return {
         "cycle_id": cycle.pk,

@@ -8,6 +8,10 @@
   + أن الاعتماد مطلوب)، فتلتقطها واجهات الترحيل كـ 400.
 - طلب الاعتماد: النمط مأخوذ من اعتماد فواتير المبيعات (retail): الحالة
   على الطلب، ولا يجوز لمنشئ الطلب أن يقرره، والرفض بسبب مكتوب.
+- سجل التدقيق: إنشاء/إرسال/اعتماد/رفض/تعديل مسودة/حذف مسودة — كلها
+  أحداث في سجل التدقيق. تعديل المسودة يسجل القيم القديمة والجديدة،
+  والحذف يسجل من حذف وبيانات الطلب كاملة قبل الحذف، فلا يختفي أثر
+  تغيير المبلغ أو السبب أو حذف الطلب بالكامل.
 """
 
 from decimal import Decimal, ROUND_HALF_UP
@@ -15,12 +19,67 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db import transaction
 from django.utils import timezone
 
-from audit.services import log_action
+from audit.services import audit_values, log_action, log_model_change
 
 from .models import DiscountApprovalPolicy, FinancialApprovalRequest
 
 CENT = Decimal("0.01")
 DOC = FinancialApprovalRequest.DocType
+
+# حقول الطلب التي تُقارَن في سجل التدقيق عند تعديل المسودة أو حذفها:
+# ما يمكن تغييره فعلًا بعد الإنشاء (السبب والمبلغ المطلوب) مع رقم
+# الطلب ومستنده وحالته — حتى يظل الأثر مفهومًا بعد حذف الطلب نفسه.
+APPROVAL_REQUEST_AUDIT_FIELDS = (
+    "doc_type",
+    "document_id",
+    "document_number",
+    "requested_amount",
+    "reason",
+    "status",
+)
+
+
+def approval_request_snapshot(req: FinancialApprovalRequest) -> dict:
+    """لقطة الطلب للمقارنة في سجل التدقيق (قديم ← جديد)."""
+    return audit_values(req, APPROVAL_REQUEST_AUDIT_FIELDS)
+
+
+# حدود سياسة الخصم — تغييرها يغيّر متى يلزم اعتماد مالي، فلازم أثر.
+DISCOUNT_POLICY_AUDIT_FIELDS = (
+    "sales_max_discount_pct",
+    "sales_max_discount_amount",
+    "purchase_max_discount_pct",
+    "purchase_max_discount_amount",
+    "order_max_discount_pct",
+    "order_max_discount_amount",
+    "payment_max_discount_pct",
+    "payment_max_discount_amount",
+    "is_active",
+)
+
+
+def discount_policy_snapshot(policy: DiscountApprovalPolicy) -> dict:
+    """لقطة سياسة الخصم للمقارنة في سجل التدقيق (الحدود نصًا)."""
+    return audit_values(policy, DISCOUNT_POLICY_AUDIT_FIELDS)
+
+
+def log_discount_policy_change(policy: DiscountApprovalPolicy, *, user=None, before: dict | None = None):
+    """تسجيل إنشاء/تعديل سياسة الخصم: الحدود القديمة والجديدة.
+
+    تغيير حد الخصم يحدد متى يلزم اعتماد مالي، فتعديله بلا أثر يفتح
+    بابًا لتمرير خصومات بلا اعتماد. `before` لقطة قبل الحفظ، وNone
+    تعني إنشاء أول سياسة للشركة.
+    """
+    return log_model_change(
+        instance=policy,
+        fields=DISCOUNT_POLICY_AUDIT_FIELDS,
+        action="create" if before is None else "update",
+        resource_type="discount_approval_policy",
+        user=user,
+        company=policy.company,
+        label=f"سياسة خصم — {policy.company.name}",
+        before=before,
+    )
 
 
 def _to_cents(value: Decimal) -> Decimal:
@@ -362,6 +421,58 @@ def create_approval_request(company, *, doc_type, document_id, user=None, reason
         details={"doc_type": doc_type, "amount": str(req.requested_amount)},
     )
     return req
+
+
+def log_approval_request_update(req: FinancialApprovalRequest, *, user=None, before: dict):
+    """تسجيل تعديل مسودة طلب اعتماد: القيم القديمة والجديدة.
+
+    `before` لقطة الطلب قبل الحفظ (approval_request_snapshot). لا حدث
+    بلا تغيير فعلي — حفظ بلا فرق ليس تعديلًا. وكتابة السجل تشارك
+    معاملة الطلب (ATOMIC_REQUESTS)، ففشلها يتراجع مع التعديل بدل أن
+    يمر تعديل صامت بلا أثر.
+    """
+    return log_model_change(
+        instance=req,
+        fields=APPROVAL_REQUEST_AUDIT_FIELDS,
+        action="update",
+        resource_type="financial_approval_request",
+        user=user,
+        company=req.company,
+        label=req.document_number,
+        before=before,
+        details={"doc_type": req.doc_type},
+    )
+
+
+@transaction.atomic
+def delete_approval_request_draft(req: FinancialApprovalRequest, *, user=None):
+    """حذف مسودة طلب اعتماد مع تسجيل من حذفها وبياناتها قبل الحذف.
+
+    الحذف لا يمحو الدليل: الحدث يحمل الفاعل (user) ورقم الطلب (label)
+    وبياناته الأساسية ولقطة المستند وقت الطلب، بينما object_id يظل
+    معرّف الطلب المحذوف كما هو (عدد صحيح بلا FK).
+    """
+    if req.status != FinancialApprovalRequest.Status.DRAFT:
+        raise ValueError("لا يمكن حذف طلب ليس في حالة مسودة.")
+    log_model_change(
+        instance=req,
+        fields=APPROVAL_REQUEST_AUDIT_FIELDS,
+        action="delete",
+        resource_type="financial_approval_request",
+        user=user,
+        company=req.company,
+        label=req.document_number,
+        details={
+            "doc_type": req.doc_type,
+            "document_id": req.document_id,
+            "document_number": req.document_number,
+            "requested_amount": str(req.requested_amount),
+            "reason": req.reason,
+            "requested_by": req.requested_by_id,
+            "document_snapshot": req.snapshot,
+        },
+    )
+    req.delete()
 
 
 @transaction.atomic

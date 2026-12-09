@@ -48,6 +48,8 @@ class AuditLog(models.Model):
             "confirm_budget_overrun",
             "تأكيد تجاوز موازنة",
         )
+        CALCULATE = "calculate", "احتساب"
+        RECALCULATE = "recalculate", "إعادة احتساب"
 
     # قابلة للفراغ: تصفير شركة يفصل سجلها التدقيقي عنها ولا يمحوه،
     # فيبقى الدليل بعد حذف الشركة (company=NULL).

@@ -13,6 +13,7 @@ from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from audit.services import audit_values, log_model_change
 from core.permissions import BranchScopedMixin, CompanyScopedMixin, company_from_request
 from permissions.permissions import ModulePermission
 
@@ -121,6 +122,33 @@ from .services import (
 )
 
 HR_READ = ("hr", "view")
+
+# حقول تُسجَّل في سجل التدقيق عند تغييرها — قيم قديمة ← جديدة، والفاعل
+# والوقت من الحدث نفسه. كل نوع له نوع مستند مستقل ليُقرأ السجل وحده.
+_PAYROLL_CYCLE_AUDIT_FIELDS = ("period_start", "period_end", "payment_date", "status", "rule_set")
+_ATTENDANCE_AUDIT_FIELDS = (
+    "employee",
+    "work_date",
+    "status",
+    "worked_hours",
+    "overtime_hours",
+    "friday_worked",
+    "late_minutes",
+    "notes",
+)
+_LEAVE_AUDIT_FIELDS = ("employee", "kind", "start_date", "end_date", "days", "reason", "status")
+
+
+def _payroll_cycle_label(cycle) -> str:
+    return f"دورة مرتبات {cycle.period_start} — {cycle.period_end}"
+
+
+def _attendance_label(record) -> str:
+    return f"{record.employee.code} — {record.work_date}"
+
+
+def _leave_label(leave) -> str:
+    return f"{leave.employee.code} — إجازة {leave.start_date} إلى {leave.end_date}"
 
 
 def _service_error(func):
@@ -381,21 +409,53 @@ class AttendanceViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         try:
-            serializer.save(entered_by=self.request.user)
+            record = serializer.save(entered_by=self.request.user)
         except DjangoValidationError as exc:
             raise DRFValidationError(exc.message_dict if hasattr(exc, "message_dict") else str(exc)) from exc
+        log_model_change(
+            instance=record,
+            fields=_ATTENDANCE_AUDIT_FIELDS,
+            action="create",
+            resource_type="attendance",
+            user=self.request.user,
+            company=record.employee.company,
+            label=_attendance_label(record),
+        )
 
     def perform_update(self, serializer):
+        before = audit_values(serializer.instance, _ATTENDANCE_AUDIT_FIELDS)
         try:
-            serializer.save()
+            record = serializer.save()
         except DjangoValidationError as exc:
             raise DRFValidationError(exc.message_dict if hasattr(exc, "message_dict") else str(exc)) from exc
+        log_model_change(
+            instance=record,
+            fields=_ATTENDANCE_AUDIT_FIELDS,
+            action="update",
+            resource_type="attendance",
+            user=self.request.user,
+            company=record.employee.company,
+            label=_attendance_label(record),
+            before=before,
+        )
 
     def perform_destroy(self, instance):
+        record_id, company, label = instance.pk, instance.employee.company, _attendance_label(instance)
         try:
             instance.delete()
         except DjangoValidationError as exc:
             raise DRFValidationError(exc.message_dict if hasattr(exc, "message_dict") else str(exc)) from exc
+        # بعد الحذف لا يبقى من السجل إلا حدث التدقيق: الفاعل واللقطة.
+        log_model_change(
+            instance=instance,
+            fields=_ATTENDANCE_AUDIT_FIELDS,
+            action="delete",
+            resource_type="attendance",
+            user=self.request.user,
+            company=company,
+            object_id=record_id,
+            label=label,
+        )
 
 
 class LeaveRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
@@ -424,7 +484,44 @@ class LeaveRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return qs
 
     def perform_create(self, serializer):
-        serializer.save(created_by=self.request.user)
+        leave = serializer.save(created_by=self.request.user)
+        log_model_change(
+            instance=leave,
+            fields=_LEAVE_AUDIT_FIELDS,
+            action="create",
+            resource_type="leave_request",
+            user=self.request.user,
+            company=leave.employee.company,
+            label=_leave_label(leave),
+        )
+
+    def perform_update(self, serializer):
+        before = audit_values(serializer.instance, _LEAVE_AUDIT_FIELDS)
+        leave = serializer.save()
+        log_model_change(
+            instance=leave,
+            fields=_LEAVE_AUDIT_FIELDS,
+            action="update",
+            resource_type="leave_request",
+            user=self.request.user,
+            company=leave.employee.company,
+            label=_leave_label(leave),
+            before=before,
+        )
+
+    def perform_destroy(self, instance):
+        leave_id, company, label = instance.pk, instance.employee.company, _leave_label(instance)
+        instance.delete()
+        log_model_change(
+            instance=instance,
+            fields=_LEAVE_AUDIT_FIELDS,
+            action="delete",
+            resource_type="leave_request",
+            user=self.request.user,
+            company=company,
+            object_id=leave_id,
+            label=label,
+        )
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -443,10 +540,21 @@ class LeaveRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             .exists()
         ):
             raise DRFValidationError("توجد إجازة معتمدة متداخلة مع هذه الفترة لنفس الموظف.")
+        from_status = leave.status
         leave.status = LeaveRequest.Status.APPROVED
         leave.approved_by = request.user
         leave.approved_at = timezone.now()
         leave.save(update_fields=("status", "approved_by", "approved_at"))
+        log_model_change(
+            instance=leave,
+            fields=_LEAVE_AUDIT_FIELDS,
+            action="approve",
+            resource_type="leave_request",
+            user=request.user,
+            company=leave.employee.company,
+            label=_leave_label(leave),
+            details={"from_status": from_status, "to_status": leave.status},
+        )
         return Response(self.get_serializer(leave).data)
 
     @_service_error
@@ -455,10 +563,21 @@ class LeaveRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         leave = self.get_object()
         if leave.status != LeaveRequest.Status.PENDING:
             raise DRFValidationError("طلب الإجازة ليس قيد المراجعة.")
+        from_status = leave.status
         leave.status = LeaveRequest.Status.REJECTED
         leave.approved_by = request.user
         leave.approved_at = timezone.now()
         leave.save(update_fields=("status", "approved_by", "approved_at"))
+        log_model_change(
+            instance=leave,
+            fields=_LEAVE_AUDIT_FIELDS,
+            action="reject",
+            resource_type="leave_request",
+            user=request.user,
+            company=leave.employee.company,
+            label=_leave_label(leave),
+            details={"from_status": from_status, "to_status": leave.status},
+        )
         return Response(self.get_serializer(leave).data)
 
 
@@ -584,9 +703,48 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
     def perform_create(self, serializer):
         company = self.get_company()
         if company is not None:
-            serializer.save(company=company, created_by=self.request.user)
+            cycle = serializer.save(company=company, created_by=self.request.user)
         else:
-            serializer.save(created_by=self.request.user)
+            cycle = serializer.save(created_by=self.request.user)
+        log_model_change(
+            instance=cycle,
+            fields=_PAYROLL_CYCLE_AUDIT_FIELDS,
+            action="create",
+            resource_type="payroll_cycle",
+            user=self.request.user,
+            company=cycle.company,
+            label=_payroll_cycle_label(cycle),
+        )
+
+    def perform_update(self, serializer):
+        # تعديل بيانات الدورة نفسها (الفترة/تاريخ الصرف/القواعد) كان بلا
+        # أثر: تتغير بيانات الدورة قبل الترحيل ولا يعرف أحد من عدّلها.
+        before = audit_values(serializer.instance, _PAYROLL_CYCLE_AUDIT_FIELDS)
+        cycle = serializer.save()
+        log_model_change(
+            instance=cycle,
+            fields=_PAYROLL_CYCLE_AUDIT_FIELDS,
+            action="update",
+            resource_type="payroll_cycle",
+            user=self.request.user,
+            company=cycle.company,
+            label=_payroll_cycle_label(cycle),
+            before=before,
+        )
+
+    def perform_destroy(self, instance):
+        cycle_id, company, label = instance.pk, instance.company, _payroll_cycle_label(instance)
+        instance.delete()
+        log_model_change(
+            instance=instance,
+            fields=_PAYROLL_CYCLE_AUDIT_FIELDS,
+            action="delete",
+            resource_type="payroll_cycle",
+            user=self.request.user,
+            company=company,
+            object_id=cycle_id,
+            label=label,
+        )
 
     def get_queryset(self):
         # الدورة نفسها بلا فرع — تُرحَّل لكل فرع على حدة (PayrollPosting).

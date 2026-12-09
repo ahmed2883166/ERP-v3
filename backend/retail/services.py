@@ -757,6 +757,25 @@ def sales_invoice_payment_for(context, invoice):
     )
 
 
+def _assert_treasury_for_document(account, branch, *, label="المستند"):
+    """حساب خزينة حركة نقدية في التجزئة: نشط، وفرعه فرع المستند.
+
+    مسارات التجزئة النقدية ترحّل قيد المستند نفسه وتحدّث رصيد الخزينة
+    داخله (لا عبر post_treasury_transaction)، فتُفحص هنا بنفس ضوابط
+    الخزينة: الحساب النشط، وألا تُقبض نقدية مستند فرع في خزينة فرع
+    آخر. الحساب بلا فرع (قديم) يمر كما في بقية الشاشات.
+    """
+    if account is None:
+        return
+    if not account.is_active:
+        raise ValueError(f"حساب الخزينة «{account.name}» غير نشط — اختر حساب خزينة نشطًا أو فعّله أولًا.")
+    if branch is not None and account.branch_id is not None and account.branch_id != branch.pk:
+        raise ValueError(
+            f"حساب الخزينة «{account.name}» في فرع «{account.branch.name}» و{label} في فرع «{branch.name}» — "
+            "لا يمكن تحريك نقدية بين فرعين: اختر خزينة من فرع المستند، أو نفّذها بمستخدم يرى كل الفروع."
+        )
+
+
 def _sync_invoice_payments(invoice: SalesInvoice):
     """تجهيز دفعات الفاتورة قبل الترحيل حسب طريقة الدفع.
 
@@ -1003,6 +1022,12 @@ def post_sales_invoice(
     assert_approval_gate(invoice, FinancialApprovalRequest.DocType.SALES_INVOICE)
     # فحص حد الائتمان قبل أي خصم مخزون أو قيد.
     check_credit_limit(invoice, allow_over_limit=allow_over_limit, actor=created_by)
+    # حساب خزينة الفاتورة النقدية/البنكية/المختلطة: نشط، وفرعه فرع
+    # الفاتورة — قبل خصم أي مخزون أو ترحيل قيد.
+    if invoice.payment_method != SalesInvoice.PaymentMethod.CREDIT:
+        _assert_treasury_for_document(invoice.treasury_account, invoice.branch, label="الفاتورة")
+        for payment in invoice.payments.all():
+            _assert_treasury_for_document(payment.treasury_account, invoice.branch, label="الفاتورة")
 
     # 1) خصم المخزون بتكلفة فعلية حسب طريقة كل منتج.
     # الجزء المسلَّم مسبقًا بإذن تسليم لا يُخصم مجددًا — تكلفته
@@ -1458,6 +1483,7 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInv
 
         for payment in invoice.payments.all():
             locked = TreasuryAccount.objects.select_for_update().get(pk=payment.treasury_account_id)
+            _assert_treasury_for_document(locked, invoice.branch, label="الفاتورة")
             locked.current_balance -= payment.amount
             locked.save(update_fields=["current_balance"])
     invoice.status = SalesInvoice.Status.REVERSED
@@ -2077,6 +2103,7 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
         from treasury.models import TreasuryAccount
 
         locked = TreasuryAccount.objects.select_for_update().get(pk=sales_return.treasury_account.pk)
+        _assert_treasury_for_document(locked, sales_return.branch, label="المرتجع")
         if locked.current_balance < refund_total:
             raise ValueError("رصيد حساب الخزينة لا يكفي لرد المبلغ.")
         refund_account = locked.account
@@ -2227,6 +2254,7 @@ def reverse_sales_return(sales_return: SalesReturn, *, created_by=None) -> Sales
         from treasury.models import TreasuryAccount
 
         locked = TreasuryAccount.objects.select_for_update().get(pk=sales_return.treasury_account.pk)
+        _assert_treasury_for_document(locked, sales_return.branch, label="المرتجع")
         _wht = Decimal("0")
         if sales_return.sales_invoice_id and (sales_return.sales_invoice.wht_rate or Decimal("0")) > 0:
             _net = sales_return.subtotal - sales_return.discount_total

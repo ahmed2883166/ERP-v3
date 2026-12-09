@@ -45,6 +45,47 @@ def _check(company, field, obj):
         raise serializers.ValidationError({field: "يجب أن يتبع نفس الشركة."})
 
 
+def _check_branch(branch, field, obj):
+    """فرع المستند يطابق فرع مرجعه (عربية/سائق/بوليصة) — لا مستند عابر للفروع.
+
+    المرجع بلا فرع (قديم) أو المستند بلا فرع لا يُفحص، فيبقى الحكم على
+    حدود الشركة وحدها كما كان. فحص الفرع في المسلسل لا في الواجهة وحدها
+    لأن كل مسارات الإنشاء تمر من هنا.
+    """
+    obj_branch_id = getattr(obj, "branch_id", None)
+    if branch is None or obj is None or obj_branch_id is None:
+        return
+    if obj_branch_id != branch.pk:
+        raise serializers.ValidationError({field: "يجب أن يتبع نفس الفرع."})
+
+
+def _branch_scope(serializer):
+    """(فرع الفاعل النشط، هل يملك «كل الفروع») — من الطلب لا من البيانات المُرسلة."""
+    request = serializer.context.get("request")
+    if request is None:
+        return None, True
+    from core.permissions import branch_from_request, can_view_all_branches
+
+    user = getattr(request, "user", None)
+    return branch_from_request(request), can_view_all_branches(user, _company(serializer, {}))
+
+
+def _check_branch_move(serializer, attrs):
+    """نقل مستند قائم إلى فرع آخر: لصاحب «كل الفروع» وحده.
+
+    بدونه يملك مستخدم فرعٍ نقلَ مركبة/سائق/سعر خط/رحلة إلى فرع آخر أو
+    إلى بلا فرع، فتظهر في كل الفروع بعد أن كانت محصورة في فرعه.
+    """
+    sent = attrs.get("branch")
+    if serializer.instance is None or sent is None:
+        return
+    if sent.pk == getattr(serializer.instance, "branch_id", None):
+        return
+    _active, all_branches = _branch_scope(serializer)
+    if not all_branches:
+        raise serializers.ValidationError({"branch": "لا يمكن تغيير فرع المستند بعد إنشائه."})
+
+
 class VehicleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     owner_name = serializers.CharField(source="owner.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
@@ -68,9 +109,11 @@ class VehicleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         read_only_fields = ["company"]
 
     def validate(self, attrs):
+        attrs = default_branch_for_create(self, attrs)
         c = _company(self, attrs)
         _check(c, "owner", attrs.get("owner", getattr(self.instance, "owner", None)))
         _check(c, "branch", attrs.get("branch", getattr(self.instance, "branch", None)))
+        _check_branch_move(self, attrs)
         return attrs
 
 
@@ -107,12 +150,16 @@ class DriverSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
         )
 
     def validate(self, attrs):
+        attrs = default_branch_for_create(self, attrs)
         c = _company(self, attrs)
         owner = attrs.get("owner", getattr(self.instance, "owner", None))
         vehicle = attrs.get("vehicle", getattr(self.instance, "vehicle", None))
+        branch = attrs.get("branch", getattr(self.instance, "branch", None))
         _check(c, "owner", owner)
         _check(c, "vehicle", vehicle)
-        _check(c, "branch", attrs.get("branch", getattr(self.instance, "branch", None)))
+        _check(c, "branch", branch)
+        _check_branch(branch, "vehicle", vehicle)
+        _check_branch_move(self, attrs)
         if vehicle is not None and owner is not None and vehicle.owner_id not in (None, owner.pk):
             raise serializers.ValidationError({"vehicle": "العربية تابعة لصاحب عربية آخر."})
         return attrs
@@ -140,11 +187,15 @@ class ShipmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
 
 
 class TripSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+
     class Meta:
         model = Trip
         fields = [
             "id",
             "company",
+            "branch",
+            "branch_name",
             "vehicle",
             "driver",
             "driver_name",
@@ -155,6 +206,23 @@ class TripSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
             "created_at",
         ]
         read_only_fields = ["company", "created_at"]
+
+    def validate(self, attrs):
+        attrs = default_branch_for_create(self, attrs)
+        c = _company(self, attrs)
+        inst = self.instance
+        branch = attrs.get("branch", getattr(inst, "branch", None))
+        vehicle = attrs.get("vehicle", getattr(inst, "vehicle", None))
+        driver = attrs.get("driver", getattr(inst, "driver", None))
+        _check(c, "branch", branch)
+        _check(c, "vehicle", vehicle)
+        _check(c, "driver", driver)
+        # العربية والسائق على فرع الرحلة نفسه: رحلة على فرع بمركبة فرع آخر
+        # تخلط تشغيل فرعين في مستند واحد.
+        _check_branch(branch, "vehicle", vehicle)
+        _check_branch(branch, "driver", driver)
+        _check_branch_move(self, attrs)
+        return attrs
 
 
 class ShipperProfileSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -250,9 +318,11 @@ class RoutePriceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         read_only_fields = ["company", "created_at", "updated_at"]
 
     def validate(self, attrs):
+        attrs = default_branch_for_create(self, attrs)
         c = _company(self, attrs)
         _check(c, "shipper", attrs.get("shipper", getattr(self.instance, "shipper", None)))
         _check(c, "branch", attrs.get("branch", getattr(self.instance, "branch", None)))
+        _check_branch_move(self, attrs)
         start = attrs.get("effective_from", getattr(self.instance, "effective_from", None))
         end = attrs.get("effective_to", getattr(self.instance, "effective_to", None))
         if start and end and end < start:
@@ -518,6 +588,10 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         }
         for f in ("branch", "shipper", "delegate", "owner", "vehicle", "driver"):
             _check(company, f, vals[f])
+        # العربية والسائق على فرع البوليصة نفسه: بلا هذا كان يمكن إنشاء بوليصة
+        # فرعٍ بمركبة/سائق فرع آخر أو بلا فرع أصلًا.
+        _check_branch(vals["branch"], "vehicle", vals["vehicle"])
+        _check_branch(vals["branch"], "driver", vals["driver"])
         if (
             vals["vehicle"] is not None
             and vals["owner"] is not None
@@ -644,9 +718,12 @@ class OwnerClaimSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         c = _company(self, attrs)
         wb = attrs.get("waybill", getattr(self.instance, "waybill", None))
         owner = attrs.get("owner", getattr(self.instance, "owner", None))
+        branch = attrs.get("branch", getattr(self.instance, "branch", None))
         _check(c, "waybill", wb)
         _check(c, "owner", owner)
-        _check(c, "branch", attrs.get("branch", getattr(self.instance, "branch", None)))
+        _check(c, "branch", branch)
+        # مطالبة فرعٍ على بوليصة فرع آخر تُعتمد وتُخصم من تسوية لا تخصها.
+        _check_branch(branch, "waybill", wb)
         if wb is not None and owner is not None and wb.owner_id != owner.pk:
             raise serializers.ValidationError({"owner": "صاحب العربية لا يطابق بوليصة المطالبة."})
         if self.instance is not None and self.instance.status != OwnerClaim.Status.DRAFT:

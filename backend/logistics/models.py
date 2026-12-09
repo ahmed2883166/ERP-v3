@@ -149,6 +149,14 @@ class Trip(models.Model):
         verbose_name="الشركة",
         related_name="trips",
     )
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="trips",
+    )
     vehicle = models.ForeignKey(
         Vehicle,
         on_delete=models.PROTECT,

@@ -48,6 +48,9 @@ interface SalesTaxData {
   net_payable: string;
   net_is_credit: boolean;
   monthly: TaxMonth[];
+  branch_id?: number | null;
+  branch_name?: string | null;
+  branch_scope_note_ar?: string;
 }
 
 export function SalesTaxPage() {
@@ -107,6 +110,12 @@ export function SalesTaxPage() {
           <p className="muted">لا توجد بيانات.</p>
         ) : (
           <>
+            {report.branch_scope_note_ar && (
+              <div className={report.branch_id ? "notice-box" : "muted"}>
+                {report.branch_scope_note_ar}
+                {report.branch_id && report.branch_name ? ` (الفرع: ${report.branch_name})` : ""}
+              </div>
+            )}
             {report.net_is_credit ? (
               <div className="success-box">
                 رصيد دائن مرحّل: {fmtMoney(report.net_payable)} — ضريبة المدخلات

@@ -762,6 +762,14 @@ textarea:focus {
   padding: 0.7rem 1rem;
   margin: 0.5rem 0;
 }
+.notice-box {
+  background: var(--warning-soft);
+  color: var(--warning);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.7rem 1rem;
+  margin: 0.5rem 0;
+}
 .loading {
   color: var(--muted);
   padding: 1rem 0;

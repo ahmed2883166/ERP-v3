@@ -2316,13 +2316,20 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
     }
 
 
-def _posted_tax_totals(model, company, date_from, date_to, date_field):
-    """مجموع الضريبة وقبلها لمستندات مرحّلة في فترة (حسب تاريخ المستند)."""
-    agg = model.objects.filter(
+def _posted_tax_totals(model, company, date_from, date_to, date_field, branch=None):
+    """مجموع الضريبة وقبلها لمستندات مرحّلة في فترة (حسب تاريخ المستند).
+
+    branch: مستندات الفرع وحده — تصفية صفوف على الضريبة المخزّنة، لا
+    إعادة حساب.
+    """
+    docs = model.objects.filter(
         company=company,
         status="POSTED",
         **{f"{date_field}__gte": date_from, f"{date_field}__lte": date_to},
-    ).aggregate(
+    )
+    if branch is not None:
+        docs = docs.filter(branch=branch)
+    agg = docs.aggregate(
         count=Count("id"),
         subtotal=Sum("subtotal"),
         tax=Sum("tax_total"),
@@ -2336,7 +2343,7 @@ def _posted_tax_totals(model, company, date_from, date_to, date_field):
     }
 
 
-def _purchase_tax_split(model, company, date_from, date_to, date_field):
+def _purchase_tax_split(model, company, date_from, date_to, date_field, branch=None):
     """ضريبة مشتريات/مرتجعات مرحّلة مقسّمة (بالعملة الأساسية).
 
     القابلة للاسترداد فقط تدخل ضريبة المدخلات في الإقرار؛ غير
@@ -2351,13 +2358,14 @@ def _purchase_tax_split(model, company, date_from, date_to, date_field):
         prefetch = ["lines__invoice_line__tax_code", "purchase_invoice"]
     else:
         prefetch = ["lines__tax_code"]
-    docs = list(
-        model.objects.filter(
-            company=company,
-            status="POSTED",
-            **{f"{date_field}__gte": date_from, f"{date_field}__lte": date_to},
-        ).prefetch_related(*prefetch)
+    query = model.objects.filter(
+        company=company,
+        status="POSTED",
+        **{f"{date_field}__gte": date_from, f"{date_field}__lte": date_to},
     )
+    if branch is not None:
+        query = query.filter(branch=branch)
+    docs = list(query.prefetch_related(*prefetch))
     subtotal = Decimal("0")
     recoverable = Decimal("0")
     non_recoverable = Decimal("0")
@@ -2375,7 +2383,7 @@ def _purchase_tax_split(model, company, date_from, date_to, date_field):
     }
 
 
-def _contracting_tax_totals(company, date_from, date_to):
+def _contracting_tax_totals(company, date_from, date_to, branch=None):
     """ضريبة مستخلصات المقاولات المعتمَدة/المدفوعة بقيد فعّال — مخرجات.
 
     الأساس = المنفَّذ + صافي الإضافات/الخصومات، والضريبة هي
@@ -2385,16 +2393,16 @@ def _contracting_tax_totals(company, date_from, date_to):
     """
     from contracting.models import ProgressBilling
 
-    agg = (
-        ProgressBilling.objects.filter(
-            company=company,
-            status__in=[ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID],
-            billing_date__gte=date_from,
-            billing_date__lte=date_to,
-        )
-        .filter(journal_entry__status="POSTED")
-        .aggregate(count=Count("id"), amount=Sum("amount"), adj=Sum("adjustments_total"), tax=Sum("tax_total"))
-    )
+    agg = ProgressBilling.objects.filter(
+        company=company,
+        status__in=[ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID],
+        billing_date__gte=date_from,
+        billing_date__lte=date_to,
+    ).filter(journal_entry__status="POSTED")
+    if branch is not None:
+        # المستخلص لا يحمل فرعًا بنفسه؛ فرعه فرع المشروع.
+        agg = agg.filter(project__branch=branch)
+    agg = agg.aggregate(count=Count("id"), amount=Sum("amount"), adj=Sum("adjustments_total"), tax=Sum("tax_total"))
     return {
         "count": agg["count"] or 0,
         "subtotal": (agg["amount"] or Decimal("0")) + (agg["adj"] or Decimal("0")),
@@ -2402,7 +2410,7 @@ def _contracting_tax_totals(company, date_from, date_to):
     }
 
 
-def _sales_tax_monthly(company, date_from, date_to):
+def _sales_tax_monthly(company, date_from, date_to, branch=None):
     """ضريبة المخرجات/المدخلات شهريًا — المرتجع يُحسب في شهر تاريخه.
 
     ضريبة المدخلات هنا القابلة للاسترداد فقط (مرآة sales_tax)،
@@ -2411,16 +2419,14 @@ def _sales_tax_monthly(company, date_from, date_to):
     months = {}
 
     def add(model, date_field, sign, key):
-        for row in (
-            model.objects.filter(
-                company=company,
-                status="POSTED",
-                **{f"{date_field}__gte": date_from, f"{date_field}__lte": date_to},
-            )
-            .values(date_field)
-            .annotate(tax=Sum("tax_total"))
-            .order_by(date_field)
-        ):
+        docs = model.objects.filter(
+            company=company,
+            status="POSTED",
+            **{f"{date_field}__gte": date_from, f"{date_field}__lte": date_to},
+        )
+        if branch is not None:
+            docs = docs.filter(branch=branch)
+        for row in docs.values(date_field).annotate(tax=Sum("tax_total")).order_by(date_field):
             month = row[date_field].strftime("%Y-%m")
             bucket = months.setdefault(
                 month,
@@ -2435,18 +2441,15 @@ def _sales_tax_monthly(company, date_from, date_to):
     add(SalesReturn, "return_date", -1, "output_tax")
     from contracting.models import ProgressBilling
 
-    for row in (
-        ProgressBilling.objects.filter(
-            company=company,
-            status__in=[ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID],
-            billing_date__gte=date_from,
-            billing_date__lte=date_to,
-        )
-        .filter(journal_entry__status="POSTED")
-        .values("billing_date")
-        .annotate(tax=Sum("tax_total"))
-        .order_by("billing_date")
-    ):
+    billings = ProgressBilling.objects.filter(
+        company=company,
+        status__in=[ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID],
+        billing_date__gte=date_from,
+        billing_date__lte=date_to,
+    ).filter(journal_entry__status="POSTED")
+    if branch is not None:
+        billings = billings.filter(project__branch=branch)
+    for row in billings.values("billing_date").annotate(tax=Sum("tax_total")).order_by("billing_date"):
         month = row["billing_date"].strftime("%Y-%m")
         bucket = months.setdefault(month, {"output_tax": Decimal("0"), "input_tax": Decimal("0")})
         bucket["output_tax"] += row["tax"] or Decimal("0")
@@ -2458,11 +2461,14 @@ def _sales_tax_monthly(company, date_from, date_to):
         # الفاتورة: tax_code على سطورها؛ المرتجع: من سطر الفاتورة الأصلية
         # (سطور المرتجع بلا tax_code).
         prefetch = ["lines__tax_code"] if model is _PI else ["lines__invoice_line__tax_code", "purchase_invoice"]
-        for doc in model.objects.filter(
+        docs = model.objects.filter(
             company=company,
             status="POSTED",
             **{f"{date_field}__gte": date_from, f"{date_field}__lte": date_to},
-        ).prefetch_related(*prefetch):
+        )
+        if branch is not None:
+            docs = docs.filter(branch=branch)
+        for doc in docs.prefetch_related(*prefetch):
             month = getattr(doc, date_field).strftime("%Y-%m")
             bucket = months.setdefault(month, {"output_tax": Decimal("0"), "input_tax": Decimal("0")})
             split = _purchase_tax_split_for_doc(doc, model)
@@ -2494,7 +2500,7 @@ def _purchase_tax_split_for_doc(doc, model):
     }
 
 
-def sales_tax(company, date_from, date_to) -> dict:
+def sales_tax(company, date_from, date_to, branch=None) -> dict:
     """ملخص ضريبة المبيعات والمشتريات — من الضريبة المخزنة على الفواتير
     المرحّلة فقط (مسودة/معكوسة تُستبعد؛ المعكوسة أُلغي أثرها بقيد عكسي).
 
@@ -2506,11 +2512,11 @@ def sales_tax(company, date_from, date_to) -> dict:
     الصافي المستحق = المخرجات − المدخلات (سالب = رصيد دائن مرحّل).
     النسب من بنود الفواتير نفسها — لا يوجد معدل ضريبة موحد في النظام.
     """
-    sales = _posted_tax_totals(SalesInvoice, company, date_from, date_to, "invoice_date")
-    sales_ret = _posted_tax_totals(SalesReturn, company, date_from, date_to, "return_date")
-    purch = _purchase_tax_split(PurchaseInvoice, company, date_from, date_to, "invoice_date")
-    purch_ret = _purchase_tax_split(PurchaseReturn, company, date_from, date_to, "return_date")
-    contracting = _contracting_tax_totals(company, date_from, date_to)
+    sales = _posted_tax_totals(SalesInvoice, company, date_from, date_to, "invoice_date", branch=branch)
+    sales_ret = _posted_tax_totals(SalesReturn, company, date_from, date_to, "return_date", branch=branch)
+    purch = _purchase_tax_split(PurchaseInvoice, company, date_from, date_to, "invoice_date", branch=branch)
+    purch_ret = _purchase_tax_split(PurchaseReturn, company, date_from, date_to, "return_date", branch=branch)
+    contracting = _contracting_tax_totals(company, date_from, date_to, branch=branch)
     output_tax = sales["tax"] - sales_ret["tax"] + contracting["tax"]
     input_tax = purch["recoverable"] - purch_ret["recoverable"]
     net = output_tax - input_tax
@@ -2547,7 +2553,15 @@ def sales_tax(company, date_from, date_to) -> dict:
         },
         "net_payable": _money(net),
         "net_is_credit": net < 0,
-        "monthly": _sales_tax_monthly(company, date_from, date_to),
+        "monthly": _sales_tax_monthly(company, date_from, date_to, branch=branch),
+        # نطاق العرض: شريحة فرع أو الشركة كلها — الشاشة تعرض التنبيه كما هو.
+        "branch_id": getattr(branch, "pk", branch) if branch is not None else None,
+        "branch_name": getattr(branch, "name", None) if branch is not None else None,
+        "branch_scope_note_ar": (
+            "أرقام هذا العرض شريحة فرع واحد فقط، وليست رقم الإقرار: الإقرار الضريبي على مستوى الشركة كلها."
+            if branch is not None
+            else "الأرقام على مستوى الشركة كلها (كل الفروع) — نطاق الإقرار."
+        ),
     }
 
 

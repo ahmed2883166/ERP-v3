@@ -321,7 +321,7 @@ class SalesTaxView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        return Response(services.sales_tax(company, date_from, date_to))
+        return Response(services.sales_tax(company, date_from, date_to, branch=self._branch(request)))
 
 
 class GeneralLedgerView(_ReportView):

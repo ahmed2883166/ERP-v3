@@ -192,7 +192,9 @@ class LogisticsBranchIsolationTests(LogisticsBase):
         resp = self.limited_client.patch(
             f"/api/logistics/vehicles/{self.vehicle['id']}/", {"branch": self.branch2.pk}, format="json"
         )
-        self.assertEqual(resp.status_code, 400, resp.content)
+        # نقل مستند إلى فرع آخر خارج النطاق رفض صلاحيات (403) من المساعد
+        # المشترك default_branch_for_create، لا خطأ تحقق في الواجهة (400).
+        self.assertEqual(resp.status_code, 403, resp.content)
         # إلغاء الفرع صراحةً يجعل المركبة ظاهرة في كل الفروع — مرفوض أيضًا.
         resp = self.limited_client.patch(
             f"/api/logistics/vehicles/{self.vehicle['id']}/", {"branch": None}, format="json"

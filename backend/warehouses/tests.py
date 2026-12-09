@@ -75,7 +75,7 @@ class WarehouseDefaultTests(TestCase):
         wh = ensure_default_warehouse(self.company, self.branch)
         self.assertEqual(wh.code, "MAIN")
         self.assertTrue(wh.is_default)
-        self.assertIs(get_default_warehouse(self.company, self.branch).pk, wh.pk)
+        self.assertEqual(get_default_warehouse(self.company, self.branch).pk, wh.pk)
 
     def test_receive_without_warehouse_uses_legacy_null_row(self):
         # بلا مخزن افتراضي: الاستلام يذهب للصف القديم بلا مخزن.

@@ -1350,7 +1350,16 @@ def delete_sales_invoice_draft(invoice, *, created_by=None):
         resource_type="sales_invoice",
         object_id=invoice.pk,
         label=invoice.number,
-        details={},
+        details={
+            "snapshot": {
+                "customer": invoice.customer_id,
+                "invoice_date": str(invoice.invoice_date),
+                "payment_method": invoice.payment_method,
+                "total": str(invoice.total),
+                "sales_order": invoice.sales_order_id,
+                "lines": invoice.lines.count(),
+            }
+        },
     )
     invoice.delete()
 

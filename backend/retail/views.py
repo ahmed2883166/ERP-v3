@@ -7,7 +7,7 @@ from rest_framework.views import APIView
 
 from audit.models import AuditLog
 from audit.serializers import AuditLogSerializer
-from audit.services import log_action, log_model_change
+from audit.services import audit_values, log_action, log_model_change
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.models import Branch
 from core.permissions import (
@@ -721,7 +721,90 @@ class PosSaleView(APIView):
         return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
 
 
-class SalesQuotationViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+# ---------------------------------------------------------------------------
+# سجل التدقيق لمستندات سلسلة البيع (عرض سعر، أمر بيع، مرتجع)
+# ---------------------------------------------------------------------------
+
+
+class AuditedDocumentMixin:
+    """إنشاء/تعديل/حذف مستند ببنود يمر عبر الهوك الموحد log_model_change.
+
+    القيم القديمة والجديدة تشمل رأس المستند وبنوده (سطر نصي لكل بند).
+    تسجيل التدقيق لا يغيّر سلوك الحفظ أو الحذف؛ فشله يُرجع الطلب كله.
+    """
+
+    audit_resource = None
+    audit_fields = ()
+    audit_line_fields = ("quantity", "unit_price", "tax_rate", "discount_amount")
+
+    def _audit_fields(self):
+        return tuple(self.audit_fields) + ("audit_lines",)
+
+    def _audit_prepare(self, obj):
+        """أرفق ببنود المستند نصوصًا مقروءة قبل أخذ اللقطة."""
+        rows = []
+        for line in obj.lines.select_related("product").all():
+            parts = [f"{line.product.name if line.product_id else ''} (#{line.product_id})"]
+            parts += [f"{name}={getattr(line, name)}" for name in self.audit_line_fields]
+            rows.append(" | ".join(parts))
+        obj.audit_lines = rows
+        return obj
+
+    def audit_document_log(
+        self, obj, action, *, user=None, before=None, details=None, object_id=None, label=None, resource_type=None
+    ):
+        self._audit_prepare(obj)
+        return log_model_change(
+            instance=obj,
+            fields=self._audit_fields(),
+            action=action,
+            resource_type=resource_type or self.audit_resource,
+            user=user or self.request.user,
+            company=obj.company,
+            object_id=object_id,
+            label=label if label is not None else obj.number,
+            before=before,
+            details=details,
+        )
+
+    def perform_create(self, serializer):
+        super().perform_create(serializer)
+        obj = type(serializer.instance).objects.get(pk=serializer.instance.pk)
+        self.audit_document_log(obj, "create")
+
+    def perform_update(self, serializer):
+        current = type(serializer.instance).objects.get(pk=serializer.instance.pk)
+        before = audit_values(self._audit_prepare(current), self._audit_fields())
+        super().perform_update(serializer)
+        obj = type(serializer.instance).objects.get(pk=serializer.instance.pk)
+        self.audit_document_log(obj, "update", before=before)
+
+    def perform_destroy(self, instance):
+        self.audit_document_log(instance, "delete")
+        super().perform_destroy(instance)
+
+    def audit_status_change(self, obj, action, from_status, **extra):
+        """حدث انتقال حالة (إرسال/قبول/رفض/تأكيد/إلغاء) بعد نجاحه."""
+        details = {"from_status": from_status, "to_status": obj.status}
+        details.update(extra)
+        return self.audit_document_log(obj, action, details=details)
+
+
+class SalesQuotationViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource = "sales_quotation"
+    audit_fields = (
+        "customer",
+        "branch",
+        "quotation_date",
+        "valid_until",
+        "price_list",
+        "status",
+        "subtotal",
+        "discount_total",
+        "tax_total",
+        "total",
+        "notes",
+    )
     queryset = SalesQuotation.objects.select_related("customer", "branch").prefetch_related("lines__product").all()
     serializer_class = SalesQuotationSerializer
     permission_map = {
@@ -748,17 +831,21 @@ class SalesQuotationViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mode
                 {"detail": "لا يمكن إرسال عرض بهذه الحالة."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        previous = quotation.status
         quotation.status = SalesQuotation.Status.SENT
         quotation.save(update_fields=["status"])
+        self.audit_status_change(quotation, "send", previous)
         return Response(self.get_serializer(quotation).data)
 
     @action(detail=True, methods=["post"])
     def accept(self, request, pk=None):
         quotation = self.get_object()
+        previous = quotation.status
         try:
             accept_quotation(quotation, created_by=request.user)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        self.audit_status_change(quotation, "accept", previous)
         return Response(self.get_serializer(quotation).data)
 
     @action(detail=True, methods=["post"])
@@ -772,8 +859,10 @@ class SalesQuotationViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mode
                 {"detail": "لا يمكن رفض عرض بهذه الحالة."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        previous = quotation.status
         quotation.status = SalesQuotation.Status.REJECTED
         quotation.save(update_fields=["status"])
+        self.audit_status_change(quotation, "reject", previous)
         return Response(self.get_serializer(quotation).data)
 
     @action(detail=True, methods=["post"])
@@ -781,14 +870,42 @@ class SalesQuotationViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mode
         from .serializers import SalesOrderSerializer
 
         quotation = self.get_object()
+        previous = quotation.status
         try:
             order = convert_quotation_to_order(quotation, created_by=request.user)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        self.audit_status_change(
+            quotation,
+            "convert",
+            previous,
+            target={"resource_type": "sales_order", "object_id": order.pk, "number": order.number},
+        )
+        # الأمر المُنشأ يُسجَّل إنشاؤه بمصدره (العرض) كأي مستند جديد.
+        self.audit_document_log(
+            order,
+            "create",
+            resource_type="sales_order",
+            details={"source": "sales_quotation", "quotation": quotation.number},
+        )
         return Response(SalesOrderSerializer(order).data, status=status.HTTP_201_CREATED)
 
 
-class SalesOrderViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class SalesOrderViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource = "sales_order"
+    audit_fields = (
+        "customer",
+        "branch",
+        "quotation",
+        "order_date",
+        "price_list",
+        "status",
+        "subtotal",
+        "discount_total",
+        "tax_total",
+        "total",
+        "notes",
+    )
     queryset = (
         SalesOrder.objects.select_related("customer", "branch", "quotation").prefetch_related("lines__product").all()
     )
@@ -821,8 +938,10 @@ class SalesOrderViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelVie
                 {"detail": "لا يمكن تأكيد أمر بهذه الحالة."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        previous = order.status
         order.status = SalesOrder.Status.CONFIRMED
         order.save(update_fields=["status"])
+        self.audit_status_change(order, "confirm", previous)
         return Response(self.get_serializer(order).data)
 
     @action(detail=True, methods=["post"])
@@ -833,23 +952,47 @@ class SalesOrderViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelVie
                 {"detail": "لا يمكن إلغاء أمر تم فوترته."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        previous = order.status
         order.status = SalesOrder.Status.CANCELLED
         order.save(update_fields=["status"])
+        self.audit_status_change(order, "cancel", previous)
         return Response(self.get_serializer(order).data)
 
     @action(detail=True, methods=["post"])
     def convert_to_invoice(self, request, pk=None):
         order = self.get_object()
+        previous = order.status
         try:
             invoice = convert_order_to_invoice(
                 order, created_by=request.user, invoice_date=request.data.get("invoice_date") or None
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        order.refresh_from_db()
+        self.audit_status_change(
+            order,
+            "convert",
+            previous,
+            target={"resource_type": "sales_invoice", "object_id": invoice.pk, "number": invoice.number},
+        )
         return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
 
 
-class SalesReturnViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class SalesReturnViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource = "sales_return"
+    audit_fields = (
+        "customer",
+        "branch",
+        "sales_invoice",
+        "treasury_account",
+        "return_date",
+        "status",
+        "subtotal",
+        "discount_total",
+        "tax_total",
+        "total",
+        "notes",
+    )
     queryset = (
         SalesReturn.objects.select_related("customer", "branch", "journal_entry")
         .prefetch_related("lines__product")

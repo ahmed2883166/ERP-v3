@@ -10,6 +10,7 @@ from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from audit.services import audit_values, log_model_change
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import BranchScopedMixin, CompanyScopedMixin, assert_treasury_in_branch, branch_from_request
 from permissions.permissions import ModulePermission
@@ -87,6 +88,37 @@ from .services import (
 )
 
 READ = ("assets", "view")
+
+# بيانات الأصل الأساسية التي يُتتبَّع تعديلها في سجل التدقيق (قديم ← جديد).
+# حركات الاقتناء والإهلاك والاستبعاد تُسجَّل في assets/services.py، لكنها
+# سجل حركات لا يُظهر من غيّر اسم الأصل أو موقعه أو عهدته أو بياناته.
+_ASSET_MASTER_AUDIT_FIELDS = (
+    "code",
+    "name_ar",
+    "description",
+    "branch",
+    "category",
+    "location",
+    "custodian",
+    "serial_number",
+    "acquisition_date",
+    "depreciation_start_date",
+    "original_cost",
+    "salvage_value",
+    "useful_life_months",
+    "depreciation_method",
+    "declining_rate",
+    "total_units",
+    "insurance_company",
+    "insurance_policy_no",
+    "insurance_expiry",
+    "asset_account",
+    "accumulated_depreciation_account",
+    "depreciation_expense_account",
+    "disposal_gain_account",
+    "disposal_loss_account",
+    "status",
+)
 
 
 def _assert_treasury_branch(view, treasury_id):
@@ -183,6 +215,23 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
         context = super().get_serializer_context()
         context["company"] = self.get_company()
         return context
+
+    def perform_update(self, serializer):
+        """تعديل بيانات الأصل الأساسية يُسجَّل بالقيم القديمة والجديدة.
+
+        اللقطة تُؤخذ قبل الحفظ؛ والهوك لا يكتب حدثًا إن لم يتغيّر شيء فعلًا.
+        """
+        before = audit_values(serializer.instance, _ASSET_MASTER_AUDIT_FIELDS)
+        asset = serializer.save()
+        log_model_change(
+            instance=asset,
+            fields=_ASSET_MASTER_AUDIT_FIELDS,
+            action="update",
+            resource_type="asset",
+            user=self.request.user,
+            label=f"{asset.code} — {asset.name_ar}",
+            before=before,
+        )
 
     def perform_destroy(self, instance):
         if instance.is_acquired:

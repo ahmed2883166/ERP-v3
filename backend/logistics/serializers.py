@@ -539,6 +539,7 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
                 destination=vals["destination"],
                 vehicle_type=vals["vehicle"].vehicle_type if vals["vehicle"] else "",
                 on_date=vals["pickup_date"],
+                branch=vals["branch"],
             )
             if route is not None:
                 attrs["route_price"] = route

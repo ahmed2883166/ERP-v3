@@ -79,8 +79,23 @@ def _log(actor, company, action, resource, obj, label, details=None):
     )
 
 
-def lookup_route_price(*, company, shipper, origin, destination, vehicle_type="", on_date=None):
-    """أحدث سعر خط ساري لشركة بعينها؛ النوع المطابق يسبق السعر العام."""
+def _pick_route_price(qs, vehicle_type):
+    """أحدث سعر ساري من مجموعة: النوع المطابق يسبق السعر العام."""
+    if vehicle_type:
+        exact = qs.filter(vehicle_type__iexact=vehicle_type.strip()).order_by("-effective_from", "-id").first()
+        if exact:
+            return exact
+        return qs.filter(vehicle_type="").order_by("-effective_from", "-id").first()
+    return qs.order_by("-effective_from", "-id").first()
+
+
+def lookup_route_price(*, company, shipper, origin, destination, vehicle_type="", on_date=None, branch=None):
+    """أحدث سعر خط ساري لشركة بعينها.
+
+    الفرع يحكم الاختيار: سعر الفرع نفسه يسبق السعر العام (بلا فرع)، وإلا
+    كان أحدث سعر لفرع آخر يغيّر تسعير بوليصة فرع لا يخصّه. بلا branch
+    (بحث عام) يبقى السلوك كما كان: أي فرع.
+    """
     on_date = on_date or timezone.localdate()
     qs = RoutePrice.objects.filter(
         company=company,
@@ -90,13 +105,12 @@ def lookup_route_price(*, company, shipper, origin, destination, vehicle_type=""
         is_active=True,
         effective_from__lte=on_date,
     ).filter(Q(effective_to__isnull=True) | Q(effective_to__gte=on_date))
-    if vehicle_type:
-        exact = qs.filter(vehicle_type__iexact=vehicle_type.strip()).order_by("-effective_from", "-id").first()
-        if exact:
-            return exact
-    if not vehicle_type:
-        return qs.order_by("-effective_from", "-id").first()
-    return qs.filter(vehicle_type="").order_by("-effective_from", "-id").first()
+    if branch is not None:
+        own = _pick_route_price(qs.filter(branch=branch), vehicle_type)
+        if own is not None:
+            return own
+        return _pick_route_price(qs.filter(branch__isnull=True), vehicle_type)
+    return _pick_route_price(qs, vehicle_type)
 
 
 def extra_totals(waybill) -> dict:

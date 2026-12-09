@@ -40,7 +40,7 @@ class ChartOfAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 
 class JournalEntryViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = JournalEntry.objects.select_related("company").prefetch_related("lines__account")
+    queryset = JournalEntry.objects.select_related("company", "currency").prefetch_related("lines__account")
     serializer_class = JournalEntrySerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "description", "source_id"]

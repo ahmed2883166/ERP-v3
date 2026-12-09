@@ -1268,12 +1268,15 @@ def recompute_balances_for_entry(entry):
     from .models import AccountPeriodBalance
 
     company = entry.company
-    latest = (
-        effective_journal_lines(company)
-        .values_list("entry__entry_date__year", "entry__entry_date__month")
-        .order_by("-entry__entry_date__year", "-entry__entry_date__month")
+    # آخر شهر فيه قيد فعّال: من جدول القيود بفهرس (الشركة، الحالة،
+    # التاريخ) بدل مسح كل السطور — نفس النتيجة (كل قيد فعّال له سطور).
+    latest_date = (
+        JournalEntry.objects.filter(company=company, status__in=EFFECTIVE_STATUSES)
+        .order_by("-entry_date")
+        .values_list("entry_date", flat=True)
         .first()
     )
+    latest = (latest_date.year, latest_date.month) if latest_date else None
     stored_latest = (
         AccountPeriodBalance.objects.filter(company=company)
         .values_list("year", "month")
@@ -1419,7 +1422,7 @@ def _trial_balance_result(totals_by_account):
     }
 
 
-def _stored_trial_balance(company, date_from, date_to):
+def _stored_totals(company, date_from, date_to):
     """ميزان المراجعة من الأرصدة الشهرية المخزّنة — أو None إن كان
     النطاق ليس شهورًا كاملة أو كان أي شهر فيه نشاط بلا صفوف مخزّنة
     (فيُرجَع للحساب الحي)."""
@@ -1467,6 +1470,61 @@ def _stored_trial_balance(company, date_from, date_to):
                 agg["opening_set"] = True
             agg["debit"] += row.debit
             agg["credit"] += row.credit
+    return totals
+
+
+def _stored_trial_balance(company, date_from, date_to):
+    totals = _stored_totals(company, date_from, date_to)
+    if totals is None:
+        return None
+    return _trial_balance_result(totals)
+
+
+def _hybrid_trial_balance(company, date_from, date_to):
+    """نطاق يبدأ أول شهر وينتهي وسط شهر: الأشهر الكاملة من الأرصدة
+    المخزّنة + أيام الشهر الأخير الجزئية حيّة (بدل تجميع كل السطور).
+    النتيجة نفسها كالحساب الحي؛ يعيد None إن لم تتوفر الأرصدة المخزّنة
+    لأي سبب فيرجع المستدعي للحساب الحي الكامل."""
+    import calendar
+    import datetime
+
+    from django.db.models import Sum
+
+    try:
+        d_from = datetime.date.fromisoformat(date_from) if isinstance(date_from, str) else date_from
+        d_to = datetime.date.fromisoformat(date_to) if isinstance(date_to, str) else date_to
+    except ValueError:
+        return None
+    if not d_from or not d_to or d_from.day != 1 or d_to < d_from:
+        return None
+    if d_to.day == calendar.monthrange(d_to.year, d_to.month)[1]:
+        return None
+    part_start = d_to.replace(day=1)
+    if part_start <= d_from:
+        return None
+    totals = _stored_totals(company, d_from, part_start - datetime.timedelta(days=1))
+    if totals is None:
+        return None
+    rows = (
+        effective_journal_lines(company)
+        .filter(entry__entry_date__gte=part_start, entry__entry_date__lte=d_to)
+        .values("account__id", "account__code", "account__name_ar", "account__kind")
+        .annotate(debit=Sum("debit"), credit=Sum("credit"))
+    )
+    for row in rows:
+        agg = totals.setdefault(
+            row["account__id"],
+            {
+                "account": row["account__name_ar"],
+                "code": row["account__code"],
+                "kind": row["account__kind"],
+                "opening": Decimal("0"),
+                "debit": Decimal("0"),
+                "credit": Decimal("0"),
+            },
+        )
+        agg["debit"] += row["debit"] or Decimal("0")
+        agg["credit"] += row["credit"] or Decimal("0")
     return _trial_balance_result(totals)
 
 
@@ -1495,6 +1553,10 @@ def trial_balance(company: Company, date_from=None, date_to=None, exclude_closin
     stored = None if (exclude_closing or branch is not None) else _stored_trial_balance(company, date_from, date_to)
     if stored is not None:
         return stored
+    if not (exclude_closing or branch is not None):
+        hybrid = _hybrid_trial_balance(company, date_from, date_to)
+        if hybrid is not None:
+            return hybrid
 
     base = effective_journal_lines(company)
     if branch is not None:

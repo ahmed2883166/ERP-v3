@@ -242,6 +242,25 @@ def compute_summary(recon):
         ZERO,
     ).quantize(CENT, rounding=ROUND_HALF_UP)
     blockers = draft_blockers(recon.company, account, start, end)
+    # بند كشف غير مطابَق (كليًا أو جزئيًا) يمنع الإكمال حتى لو كان صافي
+    # الفرق صفرًا (إيداع 1000 وسحب −1000 غير مطابقين يُلغيان بعضهما).
+    if unmatched_lines:
+        blockers.append(
+            {
+                "kind": "unmatched_statement_lines",
+                "title": "بنود في كشف البنك لم تُطابَق بالدفاتر",
+                "path": "/reconciliation",
+                "count": len(unmatched_lines),
+                "items": [
+                    {
+                        "label": l.reference or str(l.pk),
+                        "date": str(l.line_date),
+                        "detail": f"{l.description or ''} ({_line_unmatched(l)})".strip(),
+                    }
+                    for l in unmatched_lines[:10]
+                ],
+            }
+        )
     return {
         "book_balance": book,
         "statement_balance": statement,
@@ -479,6 +498,7 @@ def complete_reconciliation(recon, *, user=None):
     """إكمال المطابقة وقفلها.
 
     الشروط: مسودة + بلا قيود مسودة معلّقة على الحساب داخل الفترة
+    + بلا أي بند كشف غير مطابَق (حتى لو صافي الفرق صفر)
     + الفرق صفر تمامًا. عند الإكمال تُحفظ لقطة الأرصدة، وتُرحَّل
     البنود الدفترية غير المطابَقة كمعلّقة إلى المطابقة التالية.
     لا يُرحَّل أي قيد محاسبي.

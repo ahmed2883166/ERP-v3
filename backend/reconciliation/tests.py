@@ -380,3 +380,37 @@ class ReconciliationTests(TestCase):
             format="json",
         )
         self.assertEqual(res.status_code, 403)
+
+    # -- بند كشف غير مطابَق يمنع الإكمال حتى بصافي فرق صفر -----------------
+    def test_zero_net_unmatched_lines_block_completion(self):
+        from .services import add_statement_line
+
+        # الرصيد الدفتري 1000 = رصيد الكشف → الفرق صفر قبل أي بنود.
+        recon = self._recon("1000")
+        add_statement_line(recon=recon, line_date=self.start, description="إيداع", amount=Decimal("1000"), user=self.user)
+        add_statement_line(recon=recon, line_date=self.start, description="سحب", amount=Decimal("-1000"), user=self.user)
+        summary = compute_summary(recon)
+        self.assertEqual(summary["difference"], Decimal("0"))
+        self.assertEqual(summary["statement_lines_total"], Decimal("0"))
+        self.assertEqual(len(summary["unmatched_statement_lines"]), 2)
+        self.assertFalse(summary["can_complete"])
+        self.assertEqual([b["kind"] for b in summary["blockers"]], ["unmatched_statement_lines"])
+        with self.assertRaisesMessage(ValueError, "موانع"):
+            complete_reconciliation(recon, user=self.user)
+        recon.refresh_from_db()
+        self.assertEqual(recon.status, BankReconciliation.Status.DRAFT)
+        self.assertEqual(recon.carried_items.count(), 0)
+
+    def test_all_lines_matched_allows_completion(self):
+        from .services import add_statement_line, match_statement_line
+
+        receipt = self._receipt(500)
+        recon = self._recon("1500")
+        line = add_statement_line(recon=recon, line_date=self.start, description="إيداع", amount=Decimal("500"), user=self.user)
+        match_statement_line(recon=recon, line=line, journal_entry=receipt.journal_entry, user=self.user)
+        summary = compute_summary(recon)
+        self.assertEqual(summary["unmatched_statement_lines"], [])
+        self.assertEqual(summary["blockers"], [])
+        self.assertTrue(summary["can_complete"])
+        recon = complete_reconciliation(recon, user=self.user)
+        self.assertEqual(recon.status, BankReconciliation.Status.COMPLETED)

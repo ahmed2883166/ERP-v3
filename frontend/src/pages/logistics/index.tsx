@@ -397,7 +397,7 @@ export function OwnerSettlementsPage() {
       <Select label="خزينة صرف التأمين" value={release.treasury_account} onChange={(v)=>setRelease({...release,treasury_account:v})} options={(common.treasury.data??[]).map((t)=>({id:t.id,name:t.name}))}/>
       <button className="btn btn-outline-success" onClick={()=>void run(()=>apiPost("/logistics/insurance-releases/",{owner:Number(owner),amount:release.amount,release_date:release.release_date,treasury_account:Number(release.treasury_account)}),"تم صرف التأمين/الادخار")}>صرف التأمين</button>
     </div></Card>
-    <Card title="أرصدة التأمين والادخار"><div className="table-wrap"><table><thead><tr><th>صاحب العربية</th><th>تأمين/ادخار محتجَز</th><th>مطالبات باقية</th><th>عهد باقية</th><th>دفعات باقية</th></tr></thead><tbody>{(reports.data?.owner_balances??[]).map((o:Row)=><tr key={o.owner_id}><td>{o.name}</td><td>{money(o.insurance_balance)}</td><td>{money(o.claims_remaining)}</td><td>{money(o.custody_remaining)}</td><td>{money(o.advances_remaining)}</td></tr>)}</tbody></table></div></Card>
+    <Card title="أرصدة التأمين والادخار — على مستوى الشركة"><div className="table-wrap"><table><thead><tr><th>صاحب العربية</th><th>تأمين/ادخار محتجَز</th><th>مطالبات باقية</th><th>عهد باقية</th><th>دفعات باقية</th></tr></thead><tbody>{(reports.data?.owner_balances??[]).map((o:Row)=><tr key={o.id ?? o.owner_id}><td>{o.name}</td><td>{money(o.insurance_balance)}</td><td>{money(o.claims_remaining ?? o.open_claims)}</td><td>{money(o.custody_remaining)}</td><td>{money(o.advances_remaining)}</td></tr>)}</tbody></table></div></Card>
     <Card title="التسويات"><div className="table-wrap"><table><thead><tr><th>التسوية</th><th>صاحب العربية</th><th>المستحق</th><th>عمولة</th><th>تأمين/ادخار</th><th>عهد</th><th>مطالبات</th><th>دفعات</th><th>صافي الصرف</th><th>الحالة</th><th></th></tr></thead><tbody>{(settlements.data??[]).map((s)=><tr key={s.id}><td>{s.number}</td><td>{s.owner_name}</td><td>{money(s.gross_entitlement)}</td><td>{money(s.commission_total)}</td><td>{money(s.withholding_total)}</td><td>{money(s.custody_total)}</td><td>{money(s.claims_total)}</td><td>{money(s.advances_total)}</td><td><strong>{money(s.net_paid)}</strong></td><td><StatusBadge tone={tone(s.status)}>{s.status_display}</StatusBadge></td><td>{s.status==="POSTED"&&<button className="btn btn-sm btn-outline-danger" onClick={()=>void run(()=>apiPost(`/logistics/owner-settlements/${s.id}/reverse/`,{}),"تم عكس التسوية")}>عكس</button>}</td></tr>)}</tbody></table></div></Card>
   </div>;
 }
@@ -466,8 +466,9 @@ export function LogisticsReportsPage() {
       {table("ربح الفترة",report.data?.profit_by_period,[["period","الشهر"],["waybills","بوالص"],["client_total","صافي إيراد مفوتر"],["returns_total","مرتجعات"],["profit","الربح"]])}
       {table("بوالص مسلمة غير مفوترة",report.data?.uninvoiced_delivered,[["number","البوليصة"],["shipper_name","الشركة"],["owner_name","صاحب العربية"],["route","الخط"],["additions_subtotal","مجموع الإضافات"],["grand_total","الإجمالي"],["deferred_cost","تكلفة مؤجلة"]])}
       {table("تحصيل الشركات",report.data?.shipper_receivables,[["name","الشركة"],["invoiced","مفوتر"],["collected","محصّل"],["outstanding","متبقٍ"]])}
+      <p className="muted">الأرصدة التالية على مستوى الشركة كلها، غير مقصورة على الفرع المختار.</p>
       {table("أرصدة أصحاب العربيات",report.data?.owner_balances,[["name","صاحب العربية"],["insurance_balance","تأمين/ادخار"],["claims_remaining","مطالبات"],["custody_remaining","عهد"],["advances_remaining","دفعات مقدمة"]])}
-      {table("عهد السائقين",report.data?.driver_custody,[["name","السائق"],["owner_name","صاحب العربية"],["balance","رصيد العهدة"]])}
+      {table("عهد السائقين",report.data?.driver_custody_balances,[["name","السائق"],["owner_name","صاحب العربية"],["balance","رصيد العهدة"]])}
     </>}
   </div>;
 }

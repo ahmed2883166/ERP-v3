@@ -1330,13 +1330,32 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
             ),
             ZERO,
         )
+        # العهد والدفعات المقدمة تُجمع على مستوى الشركة (بلا تصفية بالفرع)
+        # مثل التأمين والمطالبات، وتُعرض في قسم «على مستوى الشركة».
+        custody_remaining = sum(
+            (
+                c.remaining
+                for c in DriverCustody.objects.filter(company=company, owner=owner).exclude(
+                    status=DriverCustody.Status.REVERSED
+                )
+            ),
+            ZERO,
+        )
+        advances_remaining = sum(
+            (a.remaining for a in OwnerAdvance.objects.filter(company=company, owner=owner)),
+            ZERO,
+        )
         owner_balances.append(
             {
                 "id": owner.pk,
+                "owner_id": owner.pk,
                 "name": owner.name,
                 "unsettled_entitlement": str(money(unsettled)),
                 "insurance_balance": str(insurance_balance(owner, company)),
                 "open_claims": str(money(claims_open)),
+                "claims_remaining": str(money(claims_open)),
+                "custody_remaining": str(money(custody_remaining)),
+                "advances_remaining": str(money(advances_remaining)),
             }
         )
 
@@ -1400,6 +1419,8 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
             for row in sorted(company_rows.values(), key=lambda r: r["name"])
         ],
         "owner_balances": sorted(owner_balances, key=lambda r: r["name"]),
+        # أقسام على مستوى الشركة لا تتبع الفرع المختار (تُعرض معنونة كذلك).
+        "company_level_sections": ["owner_balances", "driver_custody_balances"],
         "driver_custody_balances": [
             {**row, "balance": str(money(row["balance"]))}
             for row in sorted(custody_rows.values(), key=lambda r: r["name"])

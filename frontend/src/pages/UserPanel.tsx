@@ -50,6 +50,12 @@ export default function UserPanelPage() {
   const [passwordBusy, setPasswordBusy] = useState(false);
   const [themeMsg, setThemeMsg] = useState<string | null>(null);
   const [themeError, setThemeError] = useState<string | null>(null);
+  const [newEmail, setNewEmail] = useState("");
+  const [emailPassword, setEmailPassword] = useState("");
+  const [emailMsg, setEmailMsg] = useState<string | null>(null);
+  const [emailError, setEmailError] = useState<string | null>(null);
+  const [emailBusy, setEmailBusy] = useState(false);
+  const [pendingEmail, setPendingEmail] = useState<string>(user?.pending_email ?? "");
 
   const changePassword = async () => {
     setPasswordMsg(null);
@@ -78,6 +84,26 @@ export default function UserPanelPage() {
       setPasswordError(e instanceof Error ? e.message : "تعذّر تغيير كلمة المرور");
     } finally {
       setPasswordBusy(false);
+    }
+  };
+
+  const changeEmail = async () => {
+    setEmailMsg(null);
+    setEmailError(null);
+    setEmailBusy(true);
+    try {
+      const res = await apiPost<{ detail: string; pending_email: string }>("/auth/change-email/", {
+        email: newEmail.trim(),
+        current_password: emailPassword,
+      });
+      setPendingEmail(res.pending_email);
+      setNewEmail("");
+      setEmailPassword("");
+      setEmailMsg(res.detail);
+    } catch (e) {
+      setEmailError(e instanceof Error ? e.message : "تعذّر طلب تغيير البريد");
+    } finally {
+      setEmailBusy(false);
     }
   };
 
@@ -251,6 +277,54 @@ export default function UserPanelPage() {
             </div>
             {passwordMsg && <div className="success-box">{passwordMsg}</div>}
             <ErrorBox message={passwordError} />
+          </Card>
+
+          <Card title="تغيير البريد الإلكتروني">
+            <p className="muted">
+              البريد الحالي: <span dir="ltr">{user?.email || "لا يوجد"}</span>
+              {" — "}
+              لا يتغيّر إلا بعد فتح رابط التأكيد الذي يصل البريد الجديد، ويظل الحالي هو
+              الذي تصله رسائل استعادة كلمة المرور حتى ذلك الحين.
+            </p>
+            {pendingEmail && (
+              <div className="alert alert-warning">
+                بانتظار التأكيد: <span dir="ltr">{pendingEmail}</span> — إن كان العنوان خطأ
+                فاطلب من مدير النظام إلغاء التغيير المعلّق.
+              </div>
+            )}
+            <div className="form-grid">
+              <label className="field">
+                <span>البريد الإلكتروني الجديد</span>
+                <input
+                  type="email"
+                  dir="ltr"
+                  value={newEmail}
+                  onChange={(e) => setNewEmail(e.target.value)}
+                  autoComplete="email"
+                />
+              </label>
+              <label className="field">
+                <span>كلمة المرور الحالية</span>
+                <input
+                  type="password"
+                  value={emailPassword}
+                  onChange={(e) => setEmailPassword(e.target.value)}
+                  autoComplete="current-password"
+                />
+              </label>
+              <div className="form-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={emailBusy || !newEmail.trim() || !emailPassword}
+                  onClick={() => void changeEmail()}
+                >
+                  إرسال رابط التأكيد
+                </button>
+              </div>
+            </div>
+            {emailMsg && <div className="success-box">{emailMsg}</div>}
+            <ErrorBox message={emailError} />
           </Card>
 
           <Card title="اختصارات سريعة حسب دوري">

@@ -24,6 +24,8 @@ interface ManagedUser {
   first_name?: string;
   last_name?: string;
   email?: string;
+  email_verified?: boolean;
+  pending_email?: string;
   phone?: string;
   role?: string;
   company_name?: string;
@@ -230,6 +232,23 @@ export default function UsersPage() {
     }
   };
 
+  const onCancelEmailChange = async (u: ManagedUser) => {
+    setBusyId(u.id);
+    setFormError(null);
+    try {
+      const res = await apiPost<{ detail: string }>(
+        `/core/users/${u.id}/cancel-email-change/`,
+        {},
+      );
+      setNotice(res.detail);
+      await reload();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر إلغاء تغيير البريد.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const onDelete = async (u: ManagedUser) => {
     if (u.id === user?.id) return;
     if (!window.confirm(`حذف المستخدم ${u.username} نهائيًا؟`)) return;
@@ -307,6 +326,11 @@ export default function UsersPage() {
                           {[u.first_name, u.last_name].filter(Boolean).join(" ") || u.username}
                         </strong>
                         <small dir="ltr">{u.email || u.username}</small>
+                        {u.pending_email && (
+                          <small className="muted" dir="ltr">
+                            بانتظار التأكيد: {u.pending_email}
+                          </small>
+                        )}
                       </span>
                     </div>
                   </td>
@@ -358,6 +382,19 @@ export default function UsersPage() {
                           >
                             {u.is_active === false ? "تفعيل" : "إيقاف"}
                           </button>
+                          {u.pending_email && (
+                            <button
+                              type="button"
+                              className="menu-item"
+                              disabled={busyId === u.id}
+                              onClick={() => {
+                                setMenuFor(null);
+                                void onCancelEmailChange(u);
+                              }}
+                            >
+                              إلغاء البريد المعلّق
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="menu-item"

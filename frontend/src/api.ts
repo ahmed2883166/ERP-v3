@@ -265,6 +265,9 @@ export interface User {
   id: number;
   username: string;
   first_name?: string;
+  email?: string;
+  email_verified?: boolean;
+  pending_email?: string;
   role?: string;
   theme?: "light" | "dark" | "emerald" | "emerald-dark" | "ocean";
   branch?: number | null;

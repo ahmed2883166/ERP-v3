@@ -19,4 +19,12 @@
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "SAMEORIGIN"
 	}
+
+	# صفحات الحساب تحمل رمزًا في العنوان لحظة الفتح: لا تُخزَّن، ولا يُرسَل
+	# عنوانها إلى أي موقع خارجي عبر Referer.
+	@account_pages path /reset-password /reset-password/ /confirm-email /confirm-email/
+	header @account_pages {
+		Referrer-Policy "no-referrer"
+		Cache-Control "no-store"
+	}
 }

@@ -33,6 +33,7 @@ const JournalsPage = lazy(() => import("./pages/Journals"));
 const ChartOfAccountsPage = lazy(() => import("./pages/ChartOfAccounts"));
 const CompaniesPage = lazy(() => import("./pages/Companies"));
 import LoginPage from "./pages/Login";
+import ConfirmEmailChangePage from "./pages/ConfirmEmailChange";
 import ResetPasswordPage from "./pages/ResetPassword";
 const ModulesPage = lazy(() => import("./pages/Modules"));
 const PartnersPage = lazy(() => import("./pages/Partners"));
@@ -513,6 +514,7 @@ export default function App() {
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/reset-password" element={<ResetPasswordPage />} />
+      <Route path="/confirm-email" element={<ConfirmEmailChangePage />} />
       <Route path="/setup" element={<SetupPage />} />
       <Route
         path="/*"

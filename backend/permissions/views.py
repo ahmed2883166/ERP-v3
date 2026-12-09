@@ -1,4 +1,5 @@
 from rest_framework import viewsets
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -12,7 +13,15 @@ from .serializers import (
     RoleWriteSerializer,
     UserRoleSerializer,
 )
-from .services import permissions_for_request
+from .services import (
+    ROLE_ASSIGN_PERMISSION,
+    PermissionEscalation,
+    assert_can_delete_role,
+    assert_not_own_assignment,
+    assert_role_within_actor,
+    get_user_permissions,
+    permissions_for_request,
+)
 
 READ = ("permissions", "view")
 
@@ -60,6 +69,18 @@ EDIT = {
     "destroy": ("permissions", "delete"),
 }
 
+# إسناد/سحب الأدوار لمستخدمين يحتاج صلاحية الإسناد المنفصلة (permissions:manage)
+# لا مجرد إنشاء/تعديل/حذف الأدوار، ولا صلاحية إدارة المستخدمين (core:manage).
+ASSIGN = ROLE_ASSIGN_PERMISSION
+USER_ROLE_PERMISSIONS = {
+    "list": READ,
+    "retrieve": READ,
+    "create": ASSIGN,
+    "update": ASSIGN,
+    "partial_update": ASSIGN,
+    "destroy": ASSIGN,
+}
+
 
 class RoleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
@@ -95,6 +116,11 @@ class RoleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         )
 
     def perform_destroy(self, instance):
+        # حذف الدور لا يمر بمسلسل: حارس التصعيد هنا وحده.
+        try:
+            assert_can_delete_role(self.request.user, instance.company, instance)
+        except PermissionEscalation as exc:
+            raise PermissionDenied(str(exc)) from None
         _log_permission_change(
             self.request,
             action="delete",
@@ -118,7 +144,7 @@ class PermissionViewSet(viewsets.ReadOnlyModelViewSet):
 class UserRoleViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = UserRole.objects.select_related("user", "role", "company", "branch").all()
     serializer_class = UserRoleSerializer
-    permission_map = EDIT
+    permission_map = USER_ROLE_PERMISSIONS
 
     def get_queryset(self):
         return self.apply_branch_filter(super().get_queryset())
@@ -147,6 +173,14 @@ class UserRoleViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
         )
 
     def perform_destroy(self, instance):
+        # الحذف لا يمر بمسلسل: الحارس هنا وحده. منع حذف المرء إسناد دوره
+        # بنفسه يُسد باب الرجوع إلى حقل الدور القديم (احتياطي
+        # get_user_permissions) فيمنح ما مُنع.
+        try:
+            assert_not_own_assignment(self.request.user, instance.user)
+            assert_role_within_actor(self.request.user, instance.company, instance.role, verb="سحب")
+        except PermissionEscalation as exc:
+            raise PermissionDenied(str(exc)) from None
         _log_permission_change(
             self.request,
             action="delete",

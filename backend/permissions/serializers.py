@@ -1,8 +1,21 @@
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
 from .models import Permission, Role, RolePermission, UserRole
+from .services import (
+    PermissionEscalation,
+    assert_can_assign_role,
+    assert_can_write_role_permissions,
+    role_permission_codes,
+)
+
+
+def _actor_of(serializer):
+    """مستخدم الطلب — None في الاستدعاء الداخلي بلا طلب (لا حارس حينها)."""
+    request = serializer.context.get("request")
+    return getattr(request, "user", None)
 
 
 class PermissionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -53,6 +66,23 @@ class RoleWriteSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
         model = Role
         fields = ["id", "company", "code", "name_ar", "description", "permission_codes"]
         read_only_fields = ["company"]
+
+    def validate(self, attrs):
+        # حارس التصعيد على السيرفر: كتابة صلاحيات الدور (قديمها وجديدها)
+        # لا تتجاوز صلاحيات من يكتبها. بلا هذا الحارس يكفي أن يعدّل
+        # مستخدم دورًا يملكه ليضيف لنفسه صلاحية لا يملكها.
+        attrs = super().validate(attrs)
+        actor = _actor_of(self)
+        role = self.instance
+        company = getattr(role, "company", None) or self._company()
+        codes = attrs.get("permission_codes", None)
+        if codes is None and role is not None:
+            codes = role_permission_codes(role)
+        try:
+            assert_can_write_role_permissions(actor, company, role, codes or [])
+        except PermissionEscalation as exc:
+            raise PermissionDenied(str(exc)) from None
+        return attrs
 
     def _apply_permissions(self, role, codes):
         role.role_permissions.all().delete()
@@ -116,4 +146,9 @@ class UserRoleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
                 raise serializers.ValidationError({"user": "المستخدم من شركة أخرى — لا يُسند له دور داخل هذه الشركة."})
             if branch is not None and branch.company_id != company.pk:
                 raise serializers.ValidationError({"branch": "الفرع من شركة أخرى — لا يُسند داخل هذه الشركة."})
+        # حارس التصعيد: لا إسناد لدور أعلى من المُسنِد، ولا تعديل ذاتي.
+        try:
+            assert_can_assign_role(_actor_of(self), user, role, company)
+        except PermissionEscalation as exc:
+            raise PermissionDenied(str(exc)) from None
         return attrs

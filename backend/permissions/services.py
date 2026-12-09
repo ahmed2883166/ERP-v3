@@ -46,6 +46,8 @@ PER_MODULE_ACTIONS = {
     "integrations": ["view", "manage"],
     "price_lists": ["view", "create", "edit", "delete"],
     "attachments": ["view", "create", "delete"],
+    # permissions:manage = إسناد/سحب الأدوار — صلاحية الإسناد المنفصلة عن
+    # core:manage التي تدير المستخدمين أنفسهم. create/edit/delete لا تكفي.
     "permissions": ["view", "create", "edit", "delete", "manage"],
     "petty_cash": ["view", "create", "edit", "delete", "post", "reverse"],
     "cash_commitments": ["view", "create", "edit", "delete", "post", "reverse"],
@@ -54,6 +56,13 @@ PER_MODULE_ACTIONS = {
     "approvals": ["view", "create", "edit", "delete", "approve"],
 }
 DEFAULT_ACTIONS = ["view", "create", "edit", "delete"]
+
+# صلاحية إسناد/سحب الأدوار: إجراء manage على موديول permissions.
+# منفصلة عن إدارة المستخدمين (core:manage): من يدير المستخدمين لا يسند
+# أدوارًا إلا إذا ملك صلاحية الإسناد نفسها. موديول permissions يدخل ضمن
+# REGISTRY فتُبذر الصلاحية تلقائيًا في seed_permissions، ودور admin يأخذها
+# كبقية الصلاحيات — فلا تحتاج الشركات القائمة ترحيل بيانات لمنحها.
+ROLE_ASSIGN_PERMISSION = ("permissions", "manage")
 
 # الأدوار الافتراضية: "*" تعني كل الصلاحيات.
 DEFAULT_ROLES = [
@@ -281,11 +290,15 @@ def seed_default_roles(company):
     return roles
 
 
-def assign_role(user, role, company, branch=None):
+def assign_role(user, role, company, branch=None, *, actor=None):
     """إسناد دور لمستخدم داخل شركة (وفرع اختياري).
 
     حدود الشركة صارمة: الدور والمستخدم والفرع يجب أن ينتموا كلهم
     لشركة الإسناد نفسها، وإلا رُفض الإسناد.
+
+    actor: من يقوم بالإسناد (مستخدم الطلب). بتمريره يُفرض حارس التصعيد:
+    لا إسناد لدور أعلى من الفاعل، ولا إسناد ذاتي. استدعاء الخدمة داخليًا
+    (بذر/سكربتات) يمر بلا actor، وواجهة الـAPI تمرره دائمًا.
     """
     if role.company_id != company.pk:
         raise ValueError("الدور من شركة أخرى — لا يُسند داخل هذه الشركة.")
@@ -293,6 +306,8 @@ def assign_role(user, role, company, branch=None):
         raise ValueError("المستخدم من شركة أخرى — لا يُسند له دور داخل هذه الشركة.")
     if branch is not None and branch.company_id != company.pk:
         raise ValueError("الفرع من شركة أخرى — لا يُسند داخل هذه الشركة.")
+    if actor is not None:
+        assert_can_assign_role(actor, user, role, company)
     obj, _ = UserRole.objects.get_or_create(
         user=user,
         role=role,
@@ -458,3 +473,170 @@ def user_has_permission_in_request(request, company, module_code: str, action: s
     if user.is_superuser:
         return True
     return f"{module_code}:{action}" in permissions_for_request(request, company)
+
+
+# ─── حراس تصعيد الصلاحيات في إسناد الأدوار ───────────────────────────────
+# القاعدة: من يسند دورًا لا يمنح ما لا يملك. القارئ هنا يقارن بمجموعة
+# صلاحيات الفاعل (get_user_permissions) بفرع الفاعل نفسه لا بالفرع
+# النشط في ترويسة الطلب (permissions_for_request): ولو حُسب بالترويسة
+# لتغيّر الحكم حسب الفرع الذي يقف عليه الفاعل في الواجهة — تفاوت غير
+# مقصود. (دُمج مع فرع صلاحيات الفرع النشط، فالافتراضي هنا فرع المستخدم.)
+# المقارنة أيضًا لا تعتمد على ترتيب أو «مستوى» مخزَّن على الدور: الدور
+# الأعلى هو حرفيًا الدور الذي يحمل صلاحية لا يحملها الفاعل، فأي صلاحية
+# زائدة تُرفض بالاسم في رسالة واضحة.
+
+
+class PermissionEscalation(ValueError):
+    """محاولة منح/سحب صلاحيات تتجاوز صلاحيات المُسنِد.
+
+    صنف فرعي من ValueError ليبقى متوافقًا مع بقية رفض الخدمة، وتترجمه
+    طبقة الـAPI إلى 403 برسالة عربية واضحة.
+    """
+
+    def __init__(self, message, missing=()):
+        super().__init__(message)
+        self.missing = list(missing)
+
+
+def role_permission_codes(role) -> set[str]:
+    """أكواد صلاحيات الدور ("module:action"). دور غير محفوظ = مجموعة فارغة."""
+    if role is None or role.pk is None:
+        return set()
+    return {
+        f"{module}:{action}"
+        for module, action in RolePermission.objects.filter(role=role).values_list(
+            "permission__module__code", "permission__action"
+        )
+    }
+
+
+def _actor_permissions(actor, company) -> set[str]:
+    """صلاحيات الفاعل في الشركة — بلا نطاق فرع (انظر الملاحظة أعلاه)."""
+    if actor is None or not getattr(actor, "is_authenticated", False):
+        return set()
+    return get_user_permissions(actor, company)
+
+
+def _role_assign_code() -> str:
+    return f"{ROLE_ASSIGN_PERMISSION[0]}:{ROLE_ASSIGN_PERMISSION[1]}"
+
+
+def _holds_role(actor, company, role) -> bool:
+    return UserRole.objects.filter(user=actor, company=company, role=role).exists()
+
+
+def _holds_role_code(actor, company, code) -> bool:
+    return UserRole.objects.filter(user=actor, company=company, role__company=company, role__code=code).exists()
+
+
+def assert_role_within_actor(actor, company, role, *, verb="إسناد"):
+    """الدور لا يحمل أي صلاحية لا يملكها الفاعل — وإلا فهو دور أعلى منه."""
+    if actor is None or getattr(actor, "is_superuser", False):
+        return
+    if company is None:
+        raise PermissionEscalation("لا شركة محددة للطلب — لا يمكن التحقق من صلاحيات الإسناد.")
+    extra = sorted(role_permission_codes(role) - _actor_permissions(actor, company))
+    if extra:
+        raise PermissionEscalation(
+            f"لا يمكنك {verb} دور أعلى من دورك — فيه صلاحيات لا تملكها: {'، '.join(extra)}.",
+            missing=extra,
+        )
+
+
+def assert_not_own_assignment(actor, user):
+    """لا أحد يعدّل إسناد دوره هو بنفسه (إنشاء/تعديل/حذف)."""
+    if actor is not None and user is not None and actor.pk == user.pk:
+        raise PermissionEscalation("لا يمكنك تعديل إسناد دورك بنفسك — اطلب من مستخدم آخر يملك صلاحية إدارة الصلاحيات.")
+
+
+def assert_can_assign_role(actor, user, role, company):
+    """حارس الإسناد: بلا تعديل ذاتي، وبلا دور أعلى من المُسنِد."""
+    assert_not_own_assignment(actor, user)
+    assert_role_within_actor(actor, company, role, verb="إسناد")
+
+
+def assert_can_touch_admin_role(actor, company, role):
+    """دور admin محمي: لا يعدّله ولا يحذفه إلا admin آخر في الشركة."""
+    if actor is None or getattr(actor, "is_superuser", False):
+        return
+    if role is None or role.code != "admin":
+        return
+    if not _holds_role_code(actor, company, "admin"):
+        raise PermissionEscalation("دور admin محمي — لا يعدّله أو يحذفه إلا admin آخر في الشركة.")
+
+
+def assert_keeps_assign_permission(actor, company, role, new_codes):
+    """لا تُزال صلاحية الإسناد من آخر دور يمنحها — وإلا أُغلق باب الإسناد في الشركة."""
+    code = _role_assign_code()
+    if company is None or role is None or role.pk is None:
+        return
+    if code not in role_permission_codes(role) or code in set(new_codes or []):
+        return
+    still_granted = (
+        RolePermission.objects.filter(
+            permission__module__code=ROLE_ASSIGN_PERMISSION[0],
+            permission__action=ROLE_ASSIGN_PERMISSION[1],
+            role__company=company,
+        )
+        .exclude(role=role)
+        .exists()
+    )
+    if not still_granted:
+        raise PermissionEscalation(
+            "لا يمكن إزالة صلاحية إدارة الصلاحيات من آخر دور يمنحها — سيتوقف إسناد الأدوار في الشركة."
+        )
+
+
+def assert_not_stripping_own_role(actor, company, role, new_codes):
+    """الفاعل لا يسحب من دوره صلاحية هو يعتمد عليها الآن (باب خفض/تصعيد ذاتي)."""
+    if actor is None or company is None or role is None or role.pk is None:
+        return
+    if not _holds_role(actor, company, role):
+        return
+    lost = sorted(role_permission_codes(role) - set(new_codes or []))
+    if not lost:
+        return
+    other_roles = (
+        UserRole.objects.filter(user=actor, company=company).exclude(role=role).values_list("role_id", flat=True)
+    )
+    still_owned = {
+        f"{module}:{action}"
+        for module, action in RolePermission.objects.filter(role_id__in=list(other_roles)).values_list(
+            "permission__module__code", "permission__action"
+        )
+    }
+    gone = [code for code in lost if code not in still_owned]
+    if gone:
+        raise PermissionEscalation(
+            f"لا يمكنك سحب صلاحيات من دورك أنت ({role.name_ar}): {'، '.join(gone)}. اطلب من مستخدم آخر.",
+            missing=gone,
+        )
+
+
+def assert_can_write_role_permissions(actor, company, role, codes):
+    """حارس كتابة صلاحيات دور: القديم والجديد كلاهما داخل صلاحيات الفاعل."""
+    if actor is None or getattr(actor, "is_superuser", False):
+        return
+    if company is None:
+        raise PermissionEscalation("لا شركة محددة للطلب — لا يمكن التحقق من صلاحيات الإسناد.")
+    if role is not None and role.pk is not None:
+        assert_can_touch_admin_role(actor, company, role)
+        assert_role_within_actor(actor, company, role, verb="تعديل")
+        assert_not_stripping_own_role(actor, company, role, codes)
+        assert_keeps_assign_permission(actor, company, role, codes)
+    extra = sorted({code for code in (codes or []) if code} - _actor_permissions(actor, company))
+    if extra:
+        raise PermissionEscalation(f"لا يمكنك منح صلاحيات لا تملكها: {'، '.join(extra)}.", missing=extra)
+
+
+def assert_can_delete_role(actor, company, role):
+    """حذف دور: لا دور أعلى، ولا دور يملكه الفاعل، ولا آخر دور يمنح الإسناد."""
+    assert_can_touch_admin_role(actor, company, role)
+    assert_role_within_actor(actor, company, role, verb="حذف")
+    if actor is None or company is None or role is None or role.pk is None:
+        return
+    if _holds_role(actor, company, role):
+        raise PermissionEscalation(
+            "لا يمكنك حذف دور تملكه أنت — حذفه يُسقط إسنادك ويعيدك لحقل الدور القديم. اطلب من مستخدم آخر."
+        )
+    assert_keeps_assign_permission(actor, company, role, [])

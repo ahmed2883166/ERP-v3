@@ -1,6 +1,7 @@
 """واجهات المشتريات الداخلية (REST) — كل إجراءات الترحيل محمية بالأذونات."""
 
 from rest_framework import status, viewsets
+from rest_framework.exceptions import ValidationError
 from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
@@ -45,7 +46,7 @@ class _ProcurementViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
 
     def perform_destroy(self, instance):
         if getattr(instance, "status", None) != "DRAFT":
-            raise ValueError("لا يمكن حذف مستند بعد ترحيله أو اعتماده.")
+            raise ValidationError({"detail": "لا يمكن حذف مستند بعد ترحيله أو اعتماده."})
         return super().perform_destroy(instance)
 
     def _act(self, fn, *args, **kwargs):

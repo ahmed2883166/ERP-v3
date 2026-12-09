@@ -44,6 +44,7 @@ const DOC_TYPE_LABELS: Record<string, string> = {
   PURCHASE_ORDER: "أمر شراء",
   SUPPLIER_PAYMENT: "دفعة مورّد",
   TREASURY_MOVEMENT: "حركة خزينة",
+  TREASURY_TRANSFER: "تحويل خزينة",
   ASSET_PURCHASE: "شراء أصول",
 };
 

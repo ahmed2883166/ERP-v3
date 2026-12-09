@@ -12,7 +12,7 @@ from rest_framework.response import Response
 from accounting.models import ChartOfAccount
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.models import Currency
-from core.permissions import CompanyScopedMixin
+from core.permissions import CompanyScopedMixin, assert_treasury_in_branch, branch_from_request
 from treasury.models import TreasuryAccount
 
 from .models import CashCommitment, CashCommitmentPayment
@@ -114,6 +114,7 @@ class CashCommitmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             treasury_account = TreasuryAccount.objects.get(pk=request.data.get("treasury_account"), company=company)
         except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
             return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        assert_treasury_in_branch(treasury_account, branch_from_request(request))
         payment = pay_commitment(
             commitment,
             amount=request.data.get("amount"),

@@ -2,7 +2,7 @@
 
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
@@ -89,7 +89,7 @@ class PurchaseOrderViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Model
 
     def perform_destroy(self, instance):
         if instance.status != PurchaseOrder.Status.DRAFT:
-            raise ValueError("لا يمكن حذف أمر شراء بعد اعتماده.")
+            raise ValidationError({"detail": "لا يمكن حذف أمر شراء بعد اعتماده."})
         return super().perform_destroy(instance)
 
     @action(detail=True, methods=["post"])
@@ -135,6 +135,7 @@ class PurchaseInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         return qs
 
     def perform_create(self, serializer):
+        fill_branch(serializer, self)
         company = self.get_company()
         invoice = serializer.save(company=company)
         log_action(
@@ -149,7 +150,7 @@ class PurchaseInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
 
     def perform_destroy(self, instance):
         if instance.status != PurchaseInvoice.Status.DRAFT:
-            raise ValueError("لا يمكن حذف فاتورة شراء مرحّلة.")
+            raise ValidationError({"detail": "لا يمكن حذف فاتورة شراء مرحّلة."})
         return super().perform_destroy(instance)
 
     @action(detail=True, methods=["post"])
@@ -191,9 +192,13 @@ class PurchaseReturnViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mode
         qs = filter_by_date_range(qs, self.request, "return_date")
         return self.apply_branch_filter(qs)
 
+    def perform_create(self, serializer):
+        fill_branch(serializer, self)
+        serializer.save(company=self.get_company())
+
     def perform_destroy(self, instance):
         if instance.status != PurchaseReturn.Status.DRAFT:
-            raise ValueError("لا يمكن حذف مرتجع مرحّل.")
+            raise ValidationError({"detail": "لا يمكن حذف مرتجع مرحّل."})
         return super().perform_destroy(instance)
 
     @action(detail=True, methods=["post"])
@@ -247,6 +252,7 @@ class SupplierPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
 
     def perform_create(self, serializer):
+        fill_branch(serializer, self)
         payment = create_supplier_payment(
             company=self.get_company(),
             branch=serializer.validated_data["branch"],
@@ -262,7 +268,7 @@ class SupplierPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         serializer.instance = payment
 
     def perform_destroy(self, instance):
-        raise ValueError("لا يمكن حذف دفعة مورّد مسجلة — اعكسها بإجراء العكس.")
+        raise ValidationError({"detail": "لا يمكن حذف دفعة مورّد مسجلة — اعكسها بإجراء العكس."})
 
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
@@ -350,7 +356,7 @@ class SupplierRFQViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelVi
 
     def perform_destroy(self, instance):
         if instance.status != SupplierRFQ.Status.DRAFT:
-            raise ValueError("لا يمكن حذف طلب عروض بعد إرساله.")
+            raise ValidationError({"detail": "لا يمكن حذف طلب عروض بعد إرساله."})
         return super().perform_destroy(instance)
 
     @action(detail=True, methods=["post"])
@@ -422,7 +428,7 @@ class SupplierQuoteViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def perform_destroy(self, instance):
         if instance.status not in (SupplierQuote.Status.DRAFT, SupplierQuote.Status.SENT):
-            raise ValueError("لا يمكن حذف عرض بهذه الحالة.")
+            raise ValidationError({"detail": "لا يمكن حذف عرض بهذه الحالة."})
         return super().perform_destroy(instance)
 
     @action(detail=True, methods=["post"])
@@ -476,6 +482,7 @@ class GoodsReceiptNoteViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
         return qs
 
     def perform_create(self, serializer):
+        fill_branch(serializer, self)
         company = self.get_company()
         grn = serializer.save(company=company, created_by=self.request.user)
         log_action(
@@ -490,7 +497,7 @@ class GoodsReceiptNoteViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
 
     def perform_destroy(self, instance):
         if instance.status != GoodsReceiptNote.Status.DRAFT:
-            raise ValueError("لا يمكن حذف إذن استلام مرحّل — اعكسه بدلًا من ذلك.")
+            raise ValidationError({"detail": "لا يمكن حذف إذن استلام مرحّل — اعكسه بدلًا من ذلك."})
         return super().perform_destroy(instance)
 
     @action(detail=True, methods=["post"])

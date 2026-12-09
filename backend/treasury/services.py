@@ -1,6 +1,6 @@
 """خدمة الخزينة: كل حركة قبض/صرف ترحّل قيدًا وتحدّث الرصيد ذريًا."""
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import datetime
 
 from django.db import transaction
@@ -16,6 +16,31 @@ from core.confirmations import negative_treasury_confirmed
 
 from .models import TreasuryAccount, TreasuryTransaction, TreasuryTransfer
 from django.utils import timezone
+
+
+def _money(value):
+    """مبلغ من إدخال المستخدم — غير الرقمي ValueError (400) لا
+    InvalidOperation تتسرب 500."""
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValueError("المبلغ غير صحيح.") from exc
+    if not amount.is_finite():
+        raise ValueError("المبلغ غير صحيح.")
+    return amount
+
+
+def _require_date(value, label="التاريخ"):
+    if value is None or value == "":
+        raise ValueError(f"{label} مطلوب.")
+    if isinstance(value, datetime.datetime):
+        return value.date()
+    if isinstance(value, datetime.date):
+        return value
+    try:
+        return datetime.date.fromisoformat(str(value))
+    except ValueError as exc:
+        raise ValueError(f"{label} غير صحيح.") from exc
 
 
 class TreasuryLinkError(ValueError):
@@ -143,7 +168,8 @@ def post_treasury_transaction(
     ومجموعها الصافي يجب أن يساوي مبلغ الحركة (يتحقق post_journal
     من توازن القيد كله).
     """
-    amount = Decimal(str(amount))
+    amount = _money(amount)
+    transaction_date = _require_date(transaction_date, "تاريخ الحركة")
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
     # حساب الخزينة يجب أن ينتمي إلى الشركة نفسها: بلا هذا التحقق كان
@@ -413,7 +439,27 @@ def post_treasury_transfer(
     يحتاج تأكيد رصيد سالب صريحًا كالصرف تمامًا. قفل الحسابين
     بترتيب المعرّف يمنع جمود تحويلين متعاكسين متزامنين.
     """
-    amount = Decimal(str(amount))
+    transfer = create_treasury_transfer_draft(
+        company=company,
+        from_account=from_account,
+        to_account=to_account,
+        amount=amount,
+        transfer_date=transfer_date,
+        description=description,
+        created_by=created_by,
+    )
+    return _execute_treasury_transfer(
+        transfer, confirm_negative_treasury=confirm_negative_treasury, created_by=created_by
+    )
+
+
+def create_treasury_transfer_draft(
+    *, company, from_account, to_account, amount, transfer_date, description="", created_by=None
+) -> TreasuryTransfer:
+    """مسودة تحويل بلا قيد ولا تحريك رصيد — عليها يُنشأ طلب
+    الاعتماد المالي (TREASURY_TRANSFER) قبل الترحيل."""
+    amount = _money(amount)
+    transfer_date = _require_date(transfer_date, "تاريخ التحويل")
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
     if from_account.pk == to_account.pk:
@@ -421,21 +467,58 @@ def post_treasury_transfer(
     for account in (from_account, to_account):
         if account.company_id != company.pk:
             raise ValueError("حساب الخزينة لا ينتمي إلى هذه الشركة.")
-        if not account.is_active:
-            raise ValueError(f"حساب الخزينة «{account.name}» غير نشط.")
     from_currency = from_account.currency_id or company.currency_id
     to_currency = to_account.currency_id or company.currency_id
     if from_currency != to_currency:
         raise ValueError("التحويل بين حسابين بعملتين مختلفتين غير مدعوم؛ سجّله قبضًا وصرفًا بسعر الصرف.")
+    return TreasuryTransfer.objects.create(
+        company=company,
+        from_account=from_account,
+        to_account=to_account,
+        amount=amount,
+        transfer_date=transfer_date,
+        description=description or "",
+        status=TreasuryTransfer.Status.DRAFT,
+        created_by=created_by,
+    )
 
+
+@transaction.atomic
+def post_existing_treasury_transfer(transfer, *, created_by=None, confirm_negative_treasury=None) -> TreasuryTransfer:
+    """ترحيل مسودة تحويل قائمة — بوابة الاعتماد داخل الترحيل."""
+    locked_transfer = TreasuryTransfer.objects.select_for_update().get(pk=transfer.pk)
+    if locked_transfer.status != TreasuryTransfer.Status.DRAFT:
+        raise ValueError("التحويل مرحّل بالفعل.")
+    return _execute_treasury_transfer(
+        locked_transfer, confirm_negative_treasury=confirm_negative_treasury, created_by=created_by
+    )
+
+
+def _execute_treasury_transfer(transfer, *, confirm_negative_treasury=None, created_by=None) -> TreasuryTransfer:
+    company = transfer.company
+    amount = transfer.amount
+    transfer_date = transfer.transfer_date
+    description = transfer.description
+    # بوابة الاعتماد قبل أي قيد أو تحريك رصيد: طلب مفتوح/مرفوض
+    # بلا اعتماد يغطي المبلغ يحظر الترحيل (بلا طلب = لا بوابة،
+    # كحركة الخزينة تمامًا).
+    from approvals.models import FinancialApprovalRequest
+    from approvals.services import assert_approval_gate
+
+    assert_approval_gate(transfer, FinancialApprovalRequest.DocType.TREASURY_TRANSFER)
     locked = {
         account.pk: account
         for account in TreasuryAccount.objects.select_for_update()
-        .filter(pk__in=(from_account.pk, to_account.pk))
+        .filter(pk__in=(transfer.from_account_id, transfer.to_account_id))
         .order_by("pk")
     }
-    sender = locked[from_account.pk]
-    receiver = locked[to_account.pk]
+    sender = locked[transfer.from_account_id]
+    receiver = locked[transfer.to_account_id]
+    # النشاط من الصف المقفل لا الكائن الممرَّر: حساب عُطِّل بين
+    # التحميل والقفل لا يقبل تحويلًا.
+    for account in (sender, receiver):
+        if not account.is_active:
+            raise ValueError(f"حساب الخزينة «{account.name}» غير نشط.")
 
     confirmed_negative = None
     if sender.current_balance < amount:
@@ -477,16 +560,9 @@ def post_treasury_transfer(
         confirm_negative_treasury=confirm_negative_treasury,
         branch=sender.branch,
     )
-    transfer = TreasuryTransfer.objects.create(
-        company=company,
-        from_account=sender,
-        to_account=receiver,
-        amount=amount,
-        transfer_date=transfer_date,
-        description=description,
-        journal_entry=entry,
-        created_by=created_by,
-    )
+    transfer.journal_entry = entry
+    transfer.status = TreasuryTransfer.Status.POSTED
+    transfer.save(update_fields=["journal_entry", "status"])
     sender.current_balance -= amount
     sender.save(update_fields=["current_balance"])
     receiver.current_balance += amount

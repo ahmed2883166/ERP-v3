@@ -11,7 +11,7 @@ from django.utils import timezone
 
 from accounting.services import get_account, post_journal, reverse_journal
 from audit.services import log_action
-from core.services import next_number
+from core.services import assert_not_self_approval, next_number
 from purchasing.services import compute_totals
 from retail.costing import resolve_cost_method
 from treasury.services import post_treasury_transaction
@@ -82,6 +82,7 @@ def submit_requisition(req: PurchaseRequisition, user=None) -> PurchaseRequisiti
 def review_requisition(req: PurchaseRequisition, user=None) -> PurchaseRequisition:
     if req.status != PurchaseRequisition.Status.SUBMITTED:
         raise ValueError("لا يمكن مراجعة طلب لم يُقدَّم بعد.")
+    assert_not_self_approval(req.company_id, req.requester_id, user)
     req.status = PurchaseRequisition.Status.REVIEWED
     req.reviewer = user
     req.reviewed_at = timezone.now()
@@ -892,6 +893,7 @@ def accept_service_acceptance(acc: PurchaseServiceAcceptance, user=None):
     acc = PurchaseServiceAcceptance.objects.select_for_update().get(pk=acc.pk)
     if acc.status != acc.Status.DRAFT:
         raise ValueError("لا يمكن اعتماد استلام ليس في حالة مسودة.")
+    assert_not_self_approval(acc.company_id, acc.created_by_id, user)
     from purchasing.models import PurchaseOrder, PurchaseOrderLine
 
     order = PurchaseOrder.objects.select_for_update().get(pk=acc.purchase_order_id)

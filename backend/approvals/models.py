@@ -96,6 +96,7 @@ class FinancialApprovalRequest(models.Model):
         PURCHASE_ORDER = "PURCHASE_ORDER", "أمر شراء"
         SUPPLIER_PAYMENT = "SUPPLIER_PAYMENT", "دفعة مورّد"
         TREASURY_MOVEMENT = "TREASURY_MOVEMENT", "حركة خزينة"
+        TREASURY_TRANSFER = "TREASURY_TRANSFER", "تحويل خزينة"
         ASSET_PURCHASE = "ASSET_PURCHASE", "شراء أصول"
 
     class Status(models.TextChoices):

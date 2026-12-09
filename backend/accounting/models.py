@@ -212,6 +212,23 @@ class JournalLine(models.Model):
             models.Index(fields=["account", "entry"]),
             models.Index(fields=["cost_center", "entry"]),
         ]
+        constraints = [
+            # حماية على مستوى قاعدة البيانات (CF-04): bulk_create
+            # وأي مسار خارج الخدمة لا يستطيع كتابة سطر سالب أو
+            # مدين ودائن معًا، بالأساسي أو بالعملة الأجنبية.
+            models.CheckConstraint(condition=models.Q(debit__gte=0), name="ck_journalline_debit_nonneg"),
+            models.CheckConstraint(condition=models.Q(credit__gte=0), name="ck_journalline_credit_nonneg"),
+            models.CheckConstraint(condition=models.Q(debit_fc__gte=0), name="ck_journalline_debit_fc_nonneg"),
+            models.CheckConstraint(condition=models.Q(credit_fc__gte=0), name="ck_journalline_credit_fc_nonneg"),
+            models.CheckConstraint(
+                condition=models.Q(debit=0) | models.Q(credit=0),
+                name="ck_journalline_not_both_sides",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(debit_fc=0) | models.Q(credit_fc=0),
+                name="ck_journalline_fc_not_both_sides",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.entry.number} — {self.account.code} ({self.debit}/{self.credit})"

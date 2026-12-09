@@ -54,9 +54,9 @@ def _signed_amount(row):
 def book_balance(company, treasury_account, date_to):
     """الرصيد الدفتري لحساب البنك حتى تاريخ معيّن.
 
-    الرصيد الافتتاحي حقل على حساب الخزينة بلا قيد افتتاحي مقابل
-    (يُنسَخ إلى الرصيد الحالي عند الإنشاء)، لذلك يُجمع صراحةً مع
-    سطور القيود الفعّالة على حساب الدليل.
+    الحساب المنشأ عبر الواجهة له قيد treasury_opening داخل صافي
+    القيود أصلًا، فلا يُضاف opening_balance مرة ثانية. الحساب القديم
+    بلا قيد افتتاحي يُضاف افتتاحيه صراحةً (المسار القديم).
     """
     lines = effective_journal_lines(company).filter(
         account=treasury_account.account,
@@ -67,7 +67,11 @@ def book_balance(company, treasury_account, date_to):
         credit=Sum("credit"),
     )
     journal_net = (total["debit"] or ZERO) - (total["credit"] or ZERO)
-    return ((treasury_account.opening_balance or ZERO) + journal_net).quantize(CENT, rounding=ROUND_HALF_UP)
+    has_opening_journal = JournalEntry.objects.filter(
+        company=company, source_type="treasury_opening", source_id=str(treasury_account.pk)
+    ).exists()
+    legacy_opening = ZERO if has_opening_journal else (treasury_account.opening_balance or ZERO)
+    return (legacy_opening + journal_net).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def draft_blockers(company, treasury_account, start, end):
@@ -792,7 +796,10 @@ def preview_statement_import(recon, csv_text, **parse_kwargs):
     out_rows = []
     for row in parsed["rows"]:
         key = (row["line_date"], row["amount"], row["reference"].strip())
-        duplicate = key in existing or key in seen
+        # بلا مرجع بنكي: صفّان متطابقان داخل الملف (رسوم متكررة في
+        # اليوم نفسه) حركتان حقيقيتان لا تكرار — التكرار داخل الملف
+        # يُحسب بالمرجع فقط. مقابل المحفوظ يبقى الكشف كما هو.
+        duplicate = key in existing or (bool(key[2]) and key in seen)
         seen.add(key)
         out_rows.append(
             {
@@ -834,7 +841,7 @@ def import_statement_csv(recon, csv_text, *, skip_duplicates=True, user=None, **
     created, skipped = [], 0
     for row in parsed["rows"]:
         key = (row["line_date"], row["amount"], row["reference"].strip())
-        if skip_duplicates and (key in existing or key in seen):
+        if skip_duplicates and (key in existing or (bool(key[2]) and key in seen)):
             skipped += 1
             continue
         seen.add(key)

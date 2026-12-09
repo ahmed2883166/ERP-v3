@@ -107,6 +107,7 @@ class JournalCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Seria
     company = serializers.IntegerField()
     entry_date = serializers.DateField()
     description = serializers.CharField(required=False, allow_blank=True, default="")
-    source_type = serializers.CharField(required=False, allow_blank=True, default="")
-    source_id = serializers.CharField(required=False, allow_blank=True, default="")
+    # لا source_type/source_id من العميل: القيد اليدوي لا ينتحل
+    # مصدرًا نظاميًا (closing/revaluation/...) فيتجاوز قفل الإقرار
+    # أو يُستبعد من قائمة الدخل (CF-01).
     lines = JournalLineInputSerializer(many=True)

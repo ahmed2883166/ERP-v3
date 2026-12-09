@@ -835,12 +835,26 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
     from purchasing.services import _invoice_carrying_remaining
 
     partner_ids = {inv.supplier_id for inv in invoices}
+    # PP-01: مستحق تكاليف إضافية قد لا يكون مورّد أي فاتورة (ناقل).
+    from procurement.models import LandedCostDocument
+
+    partner_ids |= set(
+        LandedCostDocument.objects.filter(
+            company=company,
+            status=LandedCostDocument.Status.POSTED,
+            document_date__lte=as_of_date,
+            **({"branch": branch} if branch is not None else {}),
+        )
+        .filter(effective_linked_journal_q("journal_entry"))
+        .values_list("supplier_id", flat=True)
+    )
     if branch is None:
         partner_ids |= set(
             Supplier.objects.filter(company=company).exclude(opening_balance=0).values_list("pk", flat=True)
         )
         partner_ids |= _partners_with_future_opening_adjustment(company, "supplier", as_of_date)
     balances = {}
+    landed_rows = []
     opening_remaining = {}
     for sup in Supplier.objects.filter(company=company, pk__in=partner_ids):
         historical_opening = _opening_balance_as_of(company, "supplier", sup, as_of_date) if branch is None else None
@@ -848,6 +862,7 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
             company, sup, as_of_date=as_of_date, branch=branch, opening_balance=historical_opening
         )
         opening_consumed = carrying.pop("_opening_consumed", Decimal("0"))
+        landed_rows.extend(carrying.pop("_landed_remaining", []))
         opening_remaining[sup.pk] = (
             _opening_remaining_as_of(
                 company, "supplier_opening", sup, as_of_date, opening_consumed, opening_balance=historical_opening
@@ -939,6 +954,40 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
         entry[bucket] += bal
         entry["total"] += bal
 
+    # PP-01: متبقي التكاليف الإضافية في شريحة عمر تاريخ مستندها.
+    for row in landed_rows:
+        bal = row["remaining"]
+        if bal <= 0:
+            continue
+        age = (as_of_date - row["document_date"]).days
+        if age <= 0:
+            bucket = "current"
+        elif age <= 30:
+            bucket = "1_30"
+        elif age <= 60:
+            bucket = "31_60"
+        elif age <= 90:
+            bucket = "61_90"
+        else:
+            bucket = "over_90"
+        buckets[bucket] += bal
+        supplier = Supplier.objects.filter(company=company, pk=row["supplier_id"]).first()
+        entry = per_supplier.setdefault(
+            row["supplier_id"],
+            {
+                "supplier_id": row["supplier_id"],
+                "supplier_name": supplier.name if supplier else "",
+                "current": Decimal("0"),
+                "1_30": Decimal("0"),
+                "31_60": Decimal("0"),
+                "61_90": Decimal("0"),
+                "over_90": Decimal("0"),
+                "total": Decimal("0"),
+            },
+        )
+        entry[bucket] += bal
+        entry["total"] += bal
+
     # الرصيد الافتتاحي المتبقي للموردين — في شريحة 90+ يومًا.
     for sup_id, opening in opening_remaining.items():
         if opening <= 0:
@@ -1004,6 +1053,12 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
         if opening > 0:
             overdue_total += opening
             per_supplier_overdue[sup_id] = per_supplier_overdue.get(sup_id, Decimal("0")) + opening
+    for row in landed_rows:
+        if row["remaining"] > 0 and row["document_date"] < as_of_date:
+            overdue_total += row["remaining"]
+            per_supplier_overdue[row["supplier_id"]] = (
+                per_supplier_overdue.get(row["supplier_id"], Decimal("0")) + row["remaining"]
+            )
     suppliers = [
         {
             **s,
@@ -2900,6 +2955,25 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             status=FxInvoiceRevaluation.Status.POSTED,
             as_of_date__lt=date_from,
         ).aggregate(total=Sum("difference"))["total"] or Decimal("0")
+        # PP-01: التكاليف الإضافية دائنة على 2000 لمستحقها فتظهر
+        # في كشفه افتتاحًا وحركة، وإلا اختلف الكشف عن الدفتر.
+        from procurement.models import LandedCostDocument
+
+        landed_docs = (
+            LandedCostDocument.objects.filter(
+                company=company,
+                supplier=partner,
+                status=LandedCostDocument.Status.POSTED,
+                **({"branch": branch} if branch is not None else {}),
+            )
+            .filter(effective_linked_journal_q("journal_entry"))
+            .order_by("document_date", "id")
+        )
+        opening += sum((doc.total_amount for doc in landed_docs.filter(document_date__lt=date_from)), Decimal("0"))
+        for doc in landed_docs.filter(document_date__gte=date_from, document_date__lte=date_to):
+            events.append(
+                (doc.document_date, 1, "تكاليف إضافية", doc.number, Decimal("0"), doc.total_amount, doc.total_amount)
+            )
         for inv in invoices.filter(invoice_date__gte=date_from, invoice_date__lte=date_to):
             amount = inv.total - (inv.wht_amount or Decimal("0"))
             events.append((inv.invoice_date, 1, "فاتورة شراء", inv.number, Decimal("0"), amount, amount))

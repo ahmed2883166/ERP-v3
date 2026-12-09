@@ -20,7 +20,7 @@ from .serializers import (
     JournalCreateSerializer,
     JournalEntrySerializer,
 )
-from .services import post_journal, reverse_journal, trial_balance
+from .services import journal_screen_reversal_allowed, post_journal, reverse_journal, trial_balance
 from cost_centers.models import CostCenter
 from django.utils import timezone
 
@@ -91,8 +91,8 @@ class JournalEntryViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
                     }
                     for line in data["lines"]
                 ],
-                source_type=data.get("source_type") or "",
-                source_id=data.get("source_id") or "",
+                source_type="",
+                source_id="",
                 created_by=request.user,
                 # القيد اليدوي يُنسب للفرع النشط (أو فرع المستخدم بلا
                 # اختيار) حتى يظهر في ميزان/تقارير الفرع نفسه؛ اختيار
@@ -107,6 +107,11 @@ class JournalEntryViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
     def reverse(self, request, pk=None):
         """عكس قيد مرحّل."""
         entry = self.get_object()
+        if not journal_screen_reversal_allowed(entry):
+            return Response(
+                {"detail": "هذا قيد مستند — ألغِ المستند من شاشته ليتبع الإلغاء مخزونه وحالته وضريبته."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         try:
             new_entry = reverse_journal(entry, created_by=request.user)
         except ValueError as exc:

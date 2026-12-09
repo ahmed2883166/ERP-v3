@@ -119,6 +119,12 @@ class ProcurementBaseTests(TestCase):
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
 
+    def _as_approver(self, url):
+        self.client.force_authenticate(user=self.approver)
+        resp = self.client.post(url)
+        self.client.force_authenticate(user=self.user)
+        return resp
+
     def _post_invoice(self, invoice_id):
         resp = self.client.post(f"/api/purchasing/invoices/{invoice_id}/post/")
         self.assertEqual(resp.status_code, 200, resp.content)
@@ -163,7 +169,7 @@ class RequisitionTests(ProcurementBaseTests):
         req = self._create_req()
         resp = self.client.post(f"/api/procurement/requisitions/{req['id']}/submit/")
         self.assertEqual(resp.status_code, 200, resp.content)
-        resp = self.client.post(f"/api/procurement/requisitions/{req['id']}/review/")
+        resp = self._as_approver(f"/api/procurement/requisitions/{req['id']}/review/")
         self.assertEqual(resp.status_code, 200, resp.content)
         return PurchaseRequisition.objects.get(pk=req["id"])
 
@@ -177,10 +183,10 @@ class RequisitionTests(ProcurementBaseTests):
         resp = self.client.post(f"/api/procurement/requisitions/{req['id']}/submit/")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "SUBMITTED")
-        resp = self.client.post(f"/api/procurement/requisitions/{req['id']}/review/")
+        resp = self._as_approver(f"/api/procurement/requisitions/{req['id']}/review/")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "REVIEWED")
-        self.assertEqual(resp.data["reviewer"], self.user.pk)
+        self.assertEqual(resp.data["reviewer"], self.approver.pk)
 
     def test_convert_to_rfq(self):
         req = self._reviewed_req()
@@ -537,7 +543,7 @@ class ServiceAcceptanceTests(ProcurementBaseTests):
         # استلام مسودة لا يكفي.
         resp = self.client.post(f"/api/purchasing/invoices/{inv['id']}/post/")
         self.assertEqual(resp.status_code, 400)
-        resp = self.client.post(f"/api/procurement/service-acceptances/{acc['id']}/accept/")
+        resp = self._as_approver(f"/api/procurement/service-acceptances/{acc['id']}/accept/")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["status"], "ACCEPTED")
         resp = self.client.post(f"/api/purchasing/invoices/{inv['id']}/post/")
@@ -546,7 +552,7 @@ class ServiceAcceptanceTests(ProcurementBaseTests):
     def test_gate_partial_coverage(self):
         order = self._service_order()
         acc = self._create_acceptance(order, qty="5")
-        self.client.post(f"/api/procurement/service-acceptances/{acc['id']}/accept/")
+        self._as_approver(f"/api/procurement/service-acceptances/{acc['id']}/accept/")
         # فاتورة 10 والاستلام المعتمد 5 فقط — مرفوضة.
         inv = self._create_invoice(qty="10", order_id=order.pk, po_line_id=order.lines.first().pk)
         resp = self.client.post(f"/api/purchasing/invoices/{inv['id']}/post/")
@@ -565,7 +571,7 @@ class ServiceAcceptanceTests(ProcurementBaseTests):
     def test_acceptance_over_order_quantity_rejected(self):
         order = self._service_order()
         acc = self._create_acceptance(order, qty="11")
-        resp = self.client.post(f"/api/procurement/service-acceptances/{acc['id']}/accept/")
+        resp = self._as_approver(f"/api/procurement/service-acceptances/{acc['id']}/accept/")
         self.assertEqual(resp.status_code, 400)
 
     def test_cancelled_acceptance_does_not_block(self):

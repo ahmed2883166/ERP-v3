@@ -216,7 +216,7 @@ def _add_batch_quantity(batch, quantity, unit_cost):
 
 @transaction.atomic
 def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> WarehouseTransfer:
-    """ترحيل تحويل مخازن: نقل الكمية والتكلفة بين المخزنين (بلا قيد).
+    """ترحيل تحويل مخازن: نقل الكمية والتكلفة بين المخزنين.
 
     - مخزنان في نفس الفرع: إجمالي الفرع لا يتغير؛ الطبقات والأرصدة
       تنتقل من مخزن لآخر، والتشغيلات/السيريالات (على مستوى الفرع)
@@ -242,6 +242,7 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
         if line.product.company_id != transfer.company_id:
             raise ValueError(f"المنتج {line.product.name} لا ينتمي إلى شركة التحويل.")
     cross_branch = transfer.to_warehouse.branch_id != transfer.from_warehouse.branch_id
+    total_all = Decimal("0")
     for line in lines:
         total = transfer_stock(
             company=transfer.company,
@@ -311,6 +312,33 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
             else Decimal("0")
         )
         line.save(update_fields=["unit_cost"])
+        total_all += total
+    if cross_branch and total_all > 0:
+        from accounting.services import get_account, post_journal
+
+        account = get_account(transfer.company, "1200")
+        post_journal(
+            company=transfer.company,
+            entry_date=transfer.transfer_date,
+            description=f"تحويل مخازن {transfer.number}",
+            source_type="warehouse_transfer",
+            source_id=transfer.number,
+            created_by=created_by,
+            lines=[
+                {
+                    "account": account,
+                    "branch": transfer.to_warehouse.branch,
+                    "debit": total_all.quantize(CENT, rounding=ROUND_HALF_UP),
+                    "credit": Decimal("0"),
+                },
+                {
+                    "account": account,
+                    "branch": transfer.from_warehouse.branch,
+                    "debit": Decimal("0"),
+                    "credit": total_all.quantize(CENT, rounding=ROUND_HALF_UP),
+                },
+            ],
+        )
     transfer.status = WarehouseTransfer.Status.POSTED
     transfer.save(update_fields=["status"])
     return transfer

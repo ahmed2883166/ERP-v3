@@ -11,7 +11,7 @@ from rest_framework.response import Response
 
 from accounting.models import ChartOfAccount
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.permissions import CompanyScopedMixin
+from core.permissions import CompanyScopedMixin, assert_treasury_in_branch, branch_from_request
 from hr.models import Employee
 from treasury.models import TreasuryAccount
 
@@ -108,6 +108,7 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         treasury_account = _get_treasury(company, request.data.get("funding_treasury_account"))
         if treasury_account is None:
             return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        assert_treasury_in_branch(treasury_account, branch_from_request(request))
         fund = create_fund(
             company=company,
             name=request.data.get("name") or "",
@@ -158,6 +159,7 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         treasury_account = _get_treasury(company, request.data.get("treasury_account"))
         if treasury_account is None:
             return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        assert_treasury_in_branch(treasury_account, branch_from_request(request))
         settlement = settle_fund(
             fund,
             replenishment_amount=request.data.get("replenishment_amount"),
@@ -220,6 +222,7 @@ class PettyCashFundViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             treasury_account = _get_treasury(company, request.data.get("treasury_account"))
             if treasury_account is None:
                 return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+            assert_treasury_in_branch(treasury_account, branch_from_request(request))
         fund = close_fund(fund, treasury_account=treasury_account, created_by=request.user)
         return Response(self.get_serializer(fund).data)
 

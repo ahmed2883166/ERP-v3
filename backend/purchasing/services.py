@@ -369,9 +369,20 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             recalculate_depreciation_after_capitalization(asset, invoice.invoice_date, user=user)
         consume_supplier_advances(invoice, user=user)
         return invoice
-    lines = list(invoice.lines.select_related("product", "tax_code").all())
+    lines = list(
+        invoice.lines.select_related(
+            "product", "tax_code", "purchase_order_line__order", "goods_receipt_line__goods_receipt"
+        ).all()
+    )
     if not lines:
         raise ValueError("فاتورة الشراء بلا بنود.")
+    # PP-02: بند أمر/إذن من شركة أخرى لا يمر ولو أُنشئت الفاتورة
+    # خارج المسلسل وبلا رأس أمر/إذن يفحصه مسار الربط.
+    for line in lines:
+        if line.purchase_order_line_id and line.purchase_order_line.order.company_id != invoice.company_id:
+            raise ValueError("بند أمر الشراء المرتبط لا يتبع شركة الفاتورة.")
+        if line.goods_receipt_line_id and line.goods_receipt_line.goods_receipt.company_id != invoice.company_id:
+            raise ValueError("بند إذن الاستلام المرتبط لا يتبع شركة الفاتورة.")
     # إذن استلام مرتبط: البضاعة في المخزون أصلًا — الفاتورة تُقفل
     # حساب 2020 مقابل المورّد ولا تستلم مخزونًا ثانيةً. وبلا إذن:
     # فاتورة مباشرة تستلم عند ترحيلها كما كانت، ولا تتجاوز المتبقي
@@ -1725,6 +1736,38 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
             remaining_carrying.quantize(CENT, rounding=ROUND_HALF_UP),
             remaining_orig,
         )
+    # PP-01: التكاليف الإضافية المرحّلة دائنة على 2000 لمستحقها
+    # (قد يكون ناقلًا غير مورّد الفاتورة) فهي ذمة قائمة كالفاتورة:
+    # تدخل المستحق والأعمار، ويستهلكها فائض تجمع الدفعات بعد
+    # الفواتير FIFO بتاريخ المستند. المعكوسة/غير الفعّالة القيد
+    # مستبعدة، فعكس المستند يزيلها من الذمة كما يزيلها من الدفتر.
+    from procurement.models import LandedCostDocument
+
+    landed_qs = LandedCostDocument.objects.filter(
+        company=company,
+        supplier=supplier,
+        status=LandedCostDocument.Status.POSTED,
+        **({"branch": branch} if branch is not None else {}),
+    ).filter(effective_linked_journal_q("journal_entry"))
+    if as_of_date is not None:
+        landed_qs = landed_qs.filter(document_date__lte=as_of_date)
+    landed_remaining = []
+    for doc in landed_qs.order_by("document_date", "id"):
+        remaining = doc.total_amount or Decimal("0")
+        if remaining > 0 and pool > 0:
+            take = min(remaining, pool)
+            remaining -= take
+            pool -= take
+        if remaining > 0:
+            landed_remaining.append(
+                {
+                    "supplier_id": supplier.pk,
+                    "document_date": doc.document_date,
+                    "number": doc.number,
+                    "remaining": remaining.quantize(CENT, rounding=ROUND_HALF_UP),
+                }
+            )
+    result["_landed_remaining"] = landed_remaining
     # المستهلك من المقدم يُسجَّل سالبًا: المستحق = الافتتاحي −
     # المستهلك + المتبقي، فيعود المقدم المستهلك إلى الصافي.
     opening_consumed -= advance_initial - advance
@@ -1748,7 +1791,9 @@ def supplier_outstanding(company, supplier) -> Decimal:
     ).filter(effective_linked_journal_q("journal_entry")).aggregate(total=Sum("total"))["total"] or Decimal("0")
     carrying = _invoice_carrying_remaining(company, supplier)
     opening_consumed = carrying.pop("_opening_consumed", Decimal("0"))
+    landed_remaining = carrying.pop("_landed_remaining", [])
     remaining = sum((rem for _owed, rem, _orig in carrying.values()), Decimal("0"))
+    remaining += sum((row["remaining"] for row in landed_remaining), Decimal("0"))
     return (supplier.opening_balance - opening_consumed + remaining - unlinked_returns).quantize(
         CENT, rounding=ROUND_HALF_UP
     )

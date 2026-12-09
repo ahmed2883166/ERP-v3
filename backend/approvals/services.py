@@ -60,6 +60,7 @@ _DISCOUNT_CALCULATORS = {
     DOC.PURCHASE_ORDER: _zero_discount,
     DOC.SUPPLIER_PAYMENT: _zero_discount,
     DOC.TREASURY_MOVEMENT: _zero_discount,
+    DOC.TREASURY_TRANSFER: _zero_discount,
     DOC.ASSET_PURCHASE: _zero_discount,
 }
 
@@ -75,7 +76,7 @@ def resolve_document(company, doc_type: str, document_id: int):
         SupplierPayment,
     )
     from retail.models import SalesInvoice
-    from treasury.models import TreasuryTransaction
+    from treasury.models import TreasuryTransaction, TreasuryTransfer
 
     if doc_type == DOC.SALES_INVOICE:
         doc = (
@@ -154,6 +155,24 @@ def resolve_document(company, doc_type: str, document_id: int):
             "treasury_account": doc.treasury_account.name,
             "transaction_date": str(doc.transaction_date),
             "description": doc.description,
+            "amount": str(doc.amount),
+        }
+        return doc, snapshot, doc.amount, Decimal("0"), Decimal("0")
+    if doc_type == DOC.TREASURY_TRANSFER:
+        doc = (
+            TreasuryTransfer.objects.filter(company=company, pk=document_id)
+            .select_related("from_account", "to_account")
+            .first()
+        )
+        if doc is None:
+            raise ValueError("تحويل الخزينة غير موجود.")
+        snapshot = {
+            "number": f"#{doc.pk}",
+            "from_account": doc.from_account.name,
+            "to_account": doc.to_account.name,
+            "transfer_date": str(doc.transfer_date),
+            "description": doc.description,
+            "status": doc.status,
             "amount": str(doc.amount),
         }
         return doc, snapshot, doc.amount, Decimal("0"), Decimal("0")

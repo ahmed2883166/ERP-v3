@@ -186,6 +186,18 @@ class PurchaseInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
         ]
         read_only_fields = ["line_total"]
 
+    def validate_purchase_order_line(self, pol):
+        company = self._company()
+        if pol is not None and company is not None and pol.order.company_id != company.pk:
+            raise serializers.ValidationError("بند أمر الشراء لا يتبع شركة المستند.")
+        return pol
+
+    def validate_goods_receipt_line(self, grl):
+        company = self._company()
+        if grl is not None and company is not None and grl.goods_receipt.company_id != company.pk:
+            raise serializers.ValidationError("بند إذن الاستلام لا يتبع شركة المستند.")
+        return grl
+
     def to_internal_value(self, data):
         data = dict(data) if hasattr(data, "keys") else data
         # اختيار كود ضريبي يملأ النسبة المخزنة على البند إن لم تُرسل
@@ -309,6 +321,14 @@ class PurchaseInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
 
                 invoice_date = timezone.localdate()
             for line in attrs.get("lines", []):
+                # PP-02: بنود الأمر/الإذن لا تحمل company مباشرة
+                # فيتخطاها تضييق الحقول المرجعية — تُفحص عبر رأسها.
+                pol = line.get("purchase_order_line")
+                if pol is not None and pol.order.company_id != company.pk:
+                    raise serializers.ValidationError("بند أمر الشراء لا يتبع شركة المستند.")
+                grl = line.get("goods_receipt_line")
+                if grl is not None and grl.goods_receipt.company_id != company.pk:
+                    raise serializers.ValidationError("بند إذن الاستلام لا يتبع شركة المستند.")
                 tax_code = line.get("tax_code")
                 if tax_code is not None:
                     if tax_code.company_id != company.pk:
@@ -468,6 +488,7 @@ class PurchaseReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             "journal_entry",
             "created_at",
         ]
+        extra_kwargs = {"branch": {"required": False}}
 
     def validate(self, attrs):
         # الفاتورة المرتبطة (رأسًا أو بندًا) تطابق شركة المرتجع
@@ -588,6 +609,7 @@ class SupplierPaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "draft",
         ]
         read_only_fields = ["company", "number", "treasury_transaction", "status", "reversal_entry", "created_at"]
+        extra_kwargs = {"branch": {"required": False}}
 
     def validate(self, attrs):
         # عزل الفروع: تخصيص الدفعة لا يعبر إلى فاتورة فرع آخر،
@@ -812,6 +834,7 @@ class GoodsReceiptNoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "created_at",
         ]
         read_only_fields = ["company", "number", "status", "journal_entry", "created_at"]
+        extra_kwargs = {"branch": {"required": False}}
 
     def get_warehouse_name(self, obj):
         return obj.warehouse.name if obj.warehouse_id else ""

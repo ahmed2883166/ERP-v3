@@ -624,7 +624,7 @@ class SalesInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         invoice = self.get_object()
         # التجاوز الصريح لحد الائتمان: يحتاج إذن اعتماد المبيعات
         # (retail:approve) + إقرار واضح من المستخدم.
-        allow_over_limit = bool(request.data.get("allow_over_limit"))
+        allow_over_limit = str(request.data.get("allow_over_limit")).lower() in ("1", "true", "yes")
         if allow_over_limit and not user_has_permission(request.user, invoice.company, "retail", "approve"):
             return Response(
                 {"detail": "تجاوز حد الائتمان يحتاج صلاحية اعتماد المبيعات."}, status=status.HTTP_403_FORBIDDEN
@@ -689,6 +689,8 @@ class PosSaleView(APIView):
             branch = Branch.objects.get(pk=request.data.get("branch"), company=company)
         except Exception:
             return Response({"detail": "الفرع غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
+        if not can_view_all_branches(request.user, company) and branch.pk != request.user.branch_id:
+            return Response({"detail": "ليس لديك صلاحية البيع في هذا الفرع."}, status=status.HTTP_403_FORBIDDEN)
         treasury_account = None
         if request.data.get("treasury_account"):
             try:
@@ -702,8 +704,6 @@ class PosSaleView(APIView):
         if not items:
             return Response({"detail": "لا توجد أصناف للبيع."}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            from decimal import Decimal
-
             invoice = pos_sale(
                 company=company,
                 branch=branch,
@@ -712,8 +712,9 @@ class PosSaleView(APIView):
                 items=items,
                 payments=request.data.get("payments"),
                 customer=customer,
-                invoice_discount=Decimal(str(request.data.get("invoice_discount") or "0")),
+                invoice_discount=request.data.get("invoice_discount") or "0",
                 created_by=request.user,
+                can_override_price=user_has_permission(request.user, company, "retail", "approve"),
             )
         except (ValueError, Product.DoesNotExist) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -976,10 +977,20 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
             raise ValueError("لا يمكن حذف تحويل بعد ترحيله أو شحنه.")
         return super().perform_destroy(instance)
 
+    def _branch_guard(self, request, required_branch_id, message):
+        if not can_view_all_branches(request.user, company_from_request(request)) and (
+            request.user.branch_id != required_branch_id
+        ):
+            return Response({"detail": message}, status=status.HTTP_403_FORBIDDEN)
+        return None
+
     @action(detail=True, methods=["post"])
     def ship(self, request, pk=None):
         """شحن التحويل (خطوة أولى): إلى المخزن العابر «في الطريق»."""
         transfer = self.get_object()
+        denied = self._branch_guard(request, transfer.from_branch_id, "الشحن من فرع المصدر فقط.")
+        if denied is not None:
+            return denied
         try:
             ship_stock_transfer(
                 transfer,
@@ -999,6 +1010,9 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
         serial_numbers?}]}
         """
         transfer = self.get_object()
+        denied = self._branch_guard(request, transfer.to_branch_id, "الاستلام في فرع الوجهة فقط.")
+        if denied is not None:
+            return denied
         try:
             receipt = receive_stock_transfer(
                 transfer,
@@ -1029,6 +1043,9 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
         transfer = self.get_object()
+        denied = self._branch_guard(request, transfer.from_branch_id, "ترحيل التحويل من فرع المصدر فقط.")
+        if denied is not None:
+            return denied
         try:
             from warehouses.models import Warehouse
 
@@ -1068,15 +1085,30 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         "update": ("retail", "edit"),
         "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
-        "post": ("retail", "post"),
+        "post": ("retail", "approve"),
     }
 
     def get_queryset(self):
         return self.apply_branch_filter(super().get_queryset())
 
+    def perform_create(self, serializer):
+        fill_branch(serializer, self)
+        serializer.save(company=self.get_company(), created_by=self.request.user)
+
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
         adjustment = self.get_object()
+        from core.services import assert_not_self_approval
+
+        try:
+            assert_not_self_approval(
+                adjustment.company_id,
+                adjustment.created_by_id,
+                request.user,
+                "لا يجوز أن يعتمد منشئ تسوية المخزون تسويته.",
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
         try:
             # تمرير المعرفات كما هي للخدمة: هي تتحقق من وجود المخزن
             # والموقع وتبعيتهما، فلا يتحول معرف خاطئ صامتًا إلى تسوية فرع.

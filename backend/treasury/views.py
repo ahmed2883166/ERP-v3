@@ -19,6 +19,8 @@ from .models import TreasuryAccount, TreasuryTransaction, TreasuryTransfer
 from .serializers import TreasuryAccountSerializer, TreasuryTransactionSerializer, TreasuryTransferSerializer
 from .services import (
     TreasuryLinkError,
+    create_treasury_transfer_draft,
+    post_existing_treasury_transfer,
     post_treasury_opening,
     post_treasury_transaction,
     post_treasury_transfer,
@@ -77,6 +79,18 @@ class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         if branch is False:
             return Response([])
         return Response(treasury_reconciliation(company, branch=branch))
+
+    def perform_destroy(self, instance):
+        # حذف حساب له قيد افتتاحي/حركات يترك القيد يتيمًا يشير
+        # لحساب محذوف — يُرفض 400 ويُوجَّه للتعطيل بدل الحذف.
+        from django.db.models import ProtectedError
+
+        if instance.has_account_movements():
+            raise ValidationError({"detail": "لا يُحذف حساب خزينة عليه حركات أو رصيد افتتاحي مرحّل؛ عطّله بدل الحذف."})
+        try:
+            instance.delete()
+        except ProtectedError as exc:
+            raise ValidationError({"detail": "لا يمكن حذف حساب خزينة مرتبط بسجلات قائمة؛ عطّله بدل الحذف."}) from exc
 
     def perform_update(self, serializer):
         # إعادة فحص الربط تحت قفل صف الخزينة: حركة متزامنة قد تبدأ
@@ -237,6 +251,7 @@ class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
         "list": ("treasury", "view"),
         "retrieve": ("treasury", "view"),
         "create": ("treasury", "post"),
+        "post": ("treasury", "post"),
         "reverse": ("treasury", "reverse"),
     }
 
@@ -272,6 +287,17 @@ class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
             except (TreasuryAccount.DoesNotExist, ValueError, TypeError):
                 return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         try:
+            if data.get("draft"):
+                transfer = create_treasury_transfer_draft(
+                    company=company,
+                    from_account=accounts["from_account"],
+                    to_account=accounts["to_account"],
+                    amount=data.get("amount"),
+                    transfer_date=data.get("transfer_date"),
+                    description=data.get("description") or "",
+                    created_by=request.user,
+                )
+                return Response(TreasuryTransferSerializer(transfer).data, status=status.HTTP_201_CREATED)
             transfer = post_treasury_transfer(
                 company=company,
                 from_account=accounts["from_account"],
@@ -293,6 +319,34 @@ class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
             details={"amount": str(transfer.amount)},
         )
         return Response(TreasuryTransferSerializer(transfer).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        transfer = self.get_object()
+        active_branch = self.get_active_branch()
+        if (
+            active_branch is not None
+            and transfer.from_account.branch_id != active_branch.pk
+            and not can_view_all_branches(request.user, transfer.company)
+        ):
+            return Response(
+                {"detail": "ترحيل التحويل لفرع الإرسال أو إدارة كل الفروع."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        try:
+            transfer = post_existing_treasury_transfer(transfer, created_by=request.user)
+        except (ValueError, TypeError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        log_action(
+            user=request.user,
+            company=transfer.company,
+            action="post",
+            resource_type="treasury_transfer",
+            object_id=transfer.pk,
+            label=f"{transfer.from_account.name} ← {transfer.to_account.name}",
+            details={"amount": str(transfer.amount)},
+        )
+        return Response(TreasuryTransferSerializer(transfer).data)
 
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):

@@ -50,6 +50,41 @@ EFFECTIVE_STATUSES = (JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED)
 FILED_PERIOD_EXEMPT_SOURCES = frozenset({"vat_settlement", "closing", "fiscal_year", "opening_entry", "revaluation"})
 
 
+# مصادر يجوز عكسها من شاشة القيود لأن لا مستند تشغيليًا خلفها
+# ينفصل عن الأستاذ: القيد اليدوي (بلا مصدر)، الافتتاحي العام
+# (تصحيحه الموثق عكسه ثم إعادة إدخاله)، وإهلاك الأصل (مجمعه
+# مشتق من القيود المرحّلة فيعود بصفر ويُعاد تشغيله). ما عداها
+# قيود مستندات: عكسها من اليومية يترك الفاتورة/المخزون/الضريبة
+# على حالها (CF-02) فيُرفض ويُوجَّه المستخدم لشاشة المستند —
+# إلا ما يزامنه reverse_journal نفسه بعلاقة صريحة أدناه.
+JOURNAL_SCREEN_REVERSIBLE_SOURCES = frozenset({"", "opening_entry", "asset_depreciation"})
+
+
+def journal_screen_reversal_allowed(entry) -> bool:
+    """هل يجوز عكس القيد من شاشة القيود مباشرة؟
+
+    مسارات المستندات الداخلية تستدعي reverse_journal بنفسها بعد
+    تحديث مستندها ومخزونها، فلا تتأثر بهذا الفحص؛ هو لبوابة
+    الواجهة العامة فقط. العلاقات المزامَنة داخل reverse_journal
+    (خزينة/تحويل/اعتراف دفعة/استهلاك سلفة/استبعاد أصل/مطالبة
+    تأمين) تبقى قابلة للعكس من الشاشة كما كانت.
+    """
+    root = entry
+    while root.reversal_of_id is not None:
+        root = root.reversal_of
+    if root.source_type in JOURNAL_SCREEN_REVERSIBLE_SOURCES:
+        return True
+    return bool(
+        getattr(root, "treasury_transaction", None) is not None
+        or getattr(root, "treasury_transfer", None) is not None
+        or getattr(root, "advance_recognition", None) is not None
+        or getattr(root, "supplier_advance_consumption", None) is not None
+        or root.asset_disposals.exists()
+        or root.asset_insurance_collections.exists()
+        or root.asset_insurance_entitlements.exists()
+    )
+
+
 def branch_line_q(branch):
     """نطاق فرع واحد لسطور القيود: فرع السطر إن وُجد وإلا فرع القيد.
 
@@ -1120,7 +1155,7 @@ def reverse_journal(
 
 
 @transaction.atomic
-def recompute_period_balances(company, year, month):
+def recompute_period_balances(company, year, month, *, use_stored_opening=False):
     """إعادة حساب الأرصدة الشهرية المخزّنة لحسابات الشركة في شهر معيّن.
 
     من سطور القيود الفعّالة (نفس اتفاق count both): opening = صافي
@@ -1150,14 +1185,33 @@ def recompute_period_balances(company, year, month):
     fiscal_year = company.fiscal_years.filter(start_date__lte=month_start, end_date__gte=month_start).first()
 
     lines = effective_journal_lines(company)
-    opening = (
-        lines.filter(entry__entry_date__lt=month_start)
-        .values("account__id")
-        .annotate(debit=Sum("debit"), credit=Sum("credit"))
-    )
-    opening_by_account = {
-        row["account__id"]: (row["debit"] or Decimal("0")) - (row["credit"] or Decimal("0")) for row in opening
-    }
+    opening_by_account = None
+    if use_stored_opening:
+        # افتتاح الشهر = إقفال الشهر السابق المخزّن (CF-03): بلا
+        # تجميع على كل تاريخ الشركة في كل ترحيل. الصفوف المخزّنة
+        # تحفظ كل حساب افتتاحه غير صفر، فغياب حساب يعني افتتاحه
+        # صفر. إن لم توجد صفوف للشهر السابق أصلًا (بيانات قديمة
+        # قبل الأرصدة المخزّنة) نرجع للتجميع الكامل مرة واحدة،
+        # وبعده تصبح الصفوف موجودة للشهور التالية.
+        prev_year, prev_month = (year - 1, 12) if month == 1 else (year, month - 1)
+        stored_prev = list(
+            AccountPeriodBalance.objects.filter(company=company, year=prev_year, month=prev_month).values(
+                "account_id", "closing"
+            )
+        )
+        if stored_prev:
+            opening_by_account = {row["account_id"]: row["closing"] for row in stored_prev}
+        elif not lines.filter(entry__entry_date__lt=month_start).exists():
+            opening_by_account = {}
+    if opening_by_account is None:
+        opening = (
+            lines.filter(entry__entry_date__lt=month_start)
+            .values("account__id")
+            .annotate(debit=Sum("debit"), credit=Sum("credit"))
+        )
+        opening_by_account = {
+            row["account__id"]: (row["debit"] or Decimal("0")) - (row["credit"] or Decimal("0")) for row in opening
+        }
     month_rows = (
         lines.filter(entry__entry_date__gte=month_start, entry__entry_date__lte=month_end)
         .values("account__id")
@@ -1229,7 +1283,7 @@ def recompute_balances_for_entry(entry):
     last = max(filter(None, [latest, stored_latest]), default=(entry_date.year, entry_date.month))
     year, month = entry_date.year, entry_date.month
     while (year, month) <= last:
-        recompute_period_balances(company, year, month)
+        recompute_period_balances(company, year, month, use_stored_opening=True)
         month += 1
         if month == 13:
             year, month = year + 1, 1

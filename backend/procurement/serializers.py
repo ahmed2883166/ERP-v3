@@ -84,7 +84,8 @@ class PurchaseRequisitionSerializer(CompanyScopedRelatedFieldsMixin, serializers
     def create(self, validated_data):
         lines_data = validated_data.pop("lines")
         request = self.context.get("request")
-        if validated_data.get("requester") is None and request is not None:
+        if request is not None and getattr(request, "user", None) is not None and request.user.is_authenticated:
+            # مقدِّم الطلب هو المنشئ فعلًا — لا انتحال يلتف على فصل المهام.
             validated_data["requester"] = request.user
         validated_data["number"] = _next_number(validated_data["company"], "requisition")
         req = PurchaseRequisition.objects.create(**validated_data)
@@ -95,6 +96,7 @@ class PurchaseRequisitionSerializer(CompanyScopedRelatedFieldsMixin, serializers
         return req
 
     def update(self, instance, validated_data):
+        validated_data.pop("requester", None)
         if instance.status != PurchaseRequisition.Status.DRAFT:
             raise serializers.ValidationError("لا يمكن تعديل طلب بعد تقديمه.")
         lines_data = validated_data.pop("lines", None)
@@ -366,6 +368,9 @@ class PurchaseServiceAcceptanceSerializer(CompanyScopedRelatedFieldsMixin, seria
 
     def create(self, validated_data):
         lines_data = validated_data.pop("lines")
+        request = self.context.get("request")
+        if request is not None and getattr(request, "user", None) is not None and request.user.is_authenticated:
+            validated_data["created_by"] = request.user
         validated_data["number"] = _next_number(validated_data["company"], "service_acceptance")
         acc = PurchaseServiceAcceptance.objects.create(**validated_data)
         for d in lines_data:

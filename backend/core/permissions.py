@@ -89,6 +89,24 @@ def branch_from_request(request, explicit_only=False):
     return None if explicit_only else own
 
 
+def assert_treasury_in_branch(account, active_branch):
+    """حساب خزينة فرع آخر خارج نطاق مستخدم محدود بفرع — يُرفض 400.
+
+    active_branch=None تعني كل الفروع (مدير/branch:all) فيمر.
+    الحساب بلا فرع (قديم) يبقى متاحًا كظهوره في قوائم كل الفروع،
+    تمامًا كمسار حركات الخزينة نفسه.
+    """
+    from rest_framework.exceptions import ValidationError
+
+    if (
+        account is not None
+        and active_branch is not None
+        and account.branch_id is not None
+        and account.branch_id != active_branch.pk
+    ):
+        raise ValidationError({"detail": "حساب الخزينة تابع لفرع آخر خارج نطاقك."})
+
+
 class BranchScopedMixin:
     """ViewSet تُصفّى قوائمه بالفرع النشط (إن وُجد).
 

@@ -13,6 +13,20 @@ interface DraftLine {
   cost_center?: string;
 }
 
+// قيود المستندات تُعكس من شاشة مستندها لا من اليومية (CF-02)؛
+// الخادم هو الحكم، وهذه القائمة لإخفاء زر سيرفضه أصلًا.
+const JOURNAL_SCREEN_REVERSIBLE_SOURCES = new Set([
+  "",
+  "opening_entry",
+  "asset_depreciation",
+  "treasury_transaction",
+  "treasury_transfer",
+  "customer_advance_recognition",
+  "supplier_advance_consumption",
+  "asset_disposal",
+  "asset_insurance_collection",
+]);
+
 function today(): string {
   return new Date().toISOString().slice(0, 10);
 }
@@ -290,13 +304,17 @@ export default function JournalsPage() {
                     </td>
                     {canReverse && (
                       <td>
-                        <button
-                          className="btn btn-sm btn-outline-danger"
-                          disabled={busyId === j.id}
-                          onClick={() => void reverse(j)}
-                        >
-                          عكس
-                        </button>
+                        {JOURNAL_SCREEN_REVERSIBLE_SOURCES.has(j.source_type ?? "") ? (
+                          <button
+                            className="btn btn-sm btn-outline-danger"
+                            disabled={busyId === j.id}
+                            onClick={() => void reverse(j)}
+                          >
+                            عكس
+                          </button>
+                        ) : (
+                          <span className="muted small">من شاشة المستند</span>
+                        )}
                       </td>
                     )}
                   </tr>

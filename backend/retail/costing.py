@@ -299,16 +299,47 @@ def receive_stock(
     variance = Decimal("0")
 
     if method == "FIFO":
-        StockCostLayer.objects.create(
-            company=company,
-            branch=branch,
-            warehouse=resolved,
-            product=product,
-            quantity=quantity,
-            unit_cost=unit_cost,
-            source_type=source_type,
-            source_id=str(source_id),
-        )
+        # PP-06: تكلفة الوحدة 4 منازل قد تجعل قيمة الطبقة تختلف
+        # عن قيمة الاستلام بالقرش (3 × 37.9967 = 113.9901 مقابل
+        # 113.99 في 1200). تُفصل وحدة أخيرة بتكلفة الباقي فيساوي
+        # مجموع الطبقات قيمة الاستلام بالقرش تمامًا.
+        unit_q = unit_cost.quantize(COST4, rounding=ROUND_HALF_UP)
+        total_cent = (quantity * unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+        residual_qty = min(Decimal("1"), quantity)
+        main_qty = quantity - residual_qty
+        residual_unit = ((total_cent - main_qty * unit_q) / residual_qty).quantize(COST4, rounding=ROUND_HALF_UP)
+        if main_qty > 0 and residual_unit >= 0 and residual_unit != unit_q:
+            StockCostLayer.objects.create(
+                company=company,
+                branch=branch,
+                warehouse=resolved,
+                product=product,
+                quantity=main_qty,
+                unit_cost=unit_q,
+                source_type=source_type,
+                source_id=str(source_id),
+            )
+            StockCostLayer.objects.create(
+                company=company,
+                branch=branch,
+                warehouse=resolved,
+                product=product,
+                quantity=residual_qty,
+                unit_cost=residual_unit,
+                source_type=source_type,
+                source_id=str(source_id),
+            )
+        else:
+            StockCostLayer.objects.create(
+                company=company,
+                branch=branch,
+                warehouse=resolved,
+                product=product,
+                quantity=quantity,
+                unit_cost=unit_cost,
+                source_type=source_type,
+                source_id=str(source_id),
+            )
     elif method == "AVG":
         old_qty = stock.quantity
         old_avg = _avg_unit_cost(stock, product) if old_qty > 0 else Decimal("0")

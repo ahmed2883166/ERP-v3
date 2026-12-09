@@ -169,6 +169,7 @@ class TreasuryTransfer(models.Model):
     """
 
     class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
         POSTED = "POSTED", "مرحّل"
         REVERSED = "REVERSED", "معكوس"
 

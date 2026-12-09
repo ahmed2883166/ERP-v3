@@ -879,7 +879,7 @@ def _notify_invoice_creator(invoice: SalesInvoice, *, approved: bool, reason: st
 
 
 @transaction.atomic
-def check_credit_limit(invoice: SalesInvoice, *, allow_over_limit=False) -> None:
+def check_credit_limit(invoice: SalesInvoice, *, allow_over_limit=False, actor=None) -> None:
     """فحص حد الائتمان قبل ترحيل بيع آجل — يرفض بصوت عالٍ عند التجاوز.
 
     القاعدة: حد الائتمان صفر يعني بلا حد. التجاوز مرفوض افتراضيًا؛
@@ -902,7 +902,7 @@ def check_credit_limit(invoice: SalesInvoice, *, allow_over_limit=False) -> None
     if new_total > customer.credit_limit:
         if allow_over_limit:
             log_action(
-                user=None,
+                user=actor,
                 company=invoice.company,
                 action="approve",
                 resource_type="sales_invoice",
@@ -966,7 +966,7 @@ def post_sales_invoice(
 
     assert_approval_gate(invoice, FinancialApprovalRequest.DocType.SALES_INVOICE)
     # فحص حد الائتمان قبل أي خصم مخزون أو قيد.
-    check_credit_limit(invoice, allow_over_limit=allow_over_limit)
+    check_credit_limit(invoice, allow_over_limit=allow_over_limit, actor=created_by)
 
     # 1) خصم المخزون بتكلفة فعلية حسب طريقة كل منتج.
     # الجزء المسلَّم مسبقًا بإذن تسليم لا يُخصم مجددًا — تكلفته
@@ -1442,6 +1442,7 @@ def reverse_sales_invoice_and_returns(invoice: SalesInvoice, *, created_by=None)
 
 
 @transaction.atomic
+@transaction.atomic
 def pos_sale(
     *,
     company,
@@ -1455,6 +1456,7 @@ def pos_sale(
     created_by=None,
     warehouse=None,
     location=None,
+    can_override_price=False,
 ) -> SalesInvoice:
     """بيع سريع (نقطة بيع): إنشاء فاتورة من items وترحيلها فورًا.
 
@@ -1484,6 +1486,15 @@ def pos_sale(
         kind = getattr(account, "kind", None)
         if kind is None:
             kind = TreasuryAccount.objects.filter(pk=account_id, company=company).values_list("kind", flat=True).first()
+        account_branch_id = getattr(account, "branch_id", None)
+        if account_branch_id is None and not hasattr(account, "branch_id"):
+            account_branch_id = (
+                TreasuryAccount.objects.filter(pk=account_id, company=company)
+                .values_list("branch_id", flat=True)
+                .first()
+            )
+        if account_branch_id is not None and account_branch_id != branch.pk:
+            raise ValueError("حساب الخزينة لا ينتمي إلى فرع البيع.")
         if (str(method or "").upper() == SalesPayment.Method.CASH or kind == TreasuryAccount.Kind.CASH) and (
             account_id != session.treasury_account_id
         ):
@@ -1494,6 +1505,47 @@ def pos_sale(
         _check_cash(pay.get("treasury_account"), pay.get("method", SalesPayment.Method.CASH))
     if payment_method == SalesInvoice.PaymentMethod.CASH and treasury_account is None:
         treasury_account = session.treasury_account
+    from decimal import InvalidOperation
+
+    from price_lists.services import resolve_price
+
+    def _decimal(value, label):
+        try:
+            result = Decimal(str(value))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValueError(f"{label} غير صحيح.") from None
+        if not result.is_finite():
+            raise ValueError(f"{label} غير صحيح.")
+        return result
+
+    invoice_discount = _decimal(invoice_discount or "0", "خصم الفاتورة")
+    if invoice_discount < 0:
+        raise ValueError("خصم الفاتورة لا يمكن أن يكون سالبًا.")
+    resolved_items = []
+    overriding = invoice_discount != 0
+    for item in items:
+        product = item["product"]
+        if isinstance(product, (int, str)):
+            product = Product.objects.get(pk=product, company=company)
+        elif product.company_id != company.pk:
+            raise ValueError("المنتج لا ينتمي إلى شركة البيع.")
+        quantity = _decimal(item["quantity"], "الكمية")
+        if quantity <= 0:
+            raise ValueError("الكمية يجب أن تكون أكبر من صفر.")
+        list_price = resolve_price(company=company, kind="SALE", product=product, partner=customer, quantity=quantity)
+        server_price = list_price if list_price is not None else product.sale_price
+        supplied_price = item.get("unit_price")
+        unit_price = server_price if supplied_price in (None, "") else _decimal(supplied_price, "سعر الوحدة")
+        supplied_tax = item.get("tax_rate")
+        tax_rate = product.tax_rate if supplied_tax in (None, "") else _decimal(supplied_tax, "نسبة الضريبة")
+        discount_amount = _decimal(item.get("discount_amount") or "0", "خصم البند")
+        if unit_price < 0 or tax_rate < 0 or discount_amount < 0:
+            raise ValueError("السعر والضريبة والخصم لا يمكن أن تكون سالبة.")
+        if unit_price != server_price or tax_rate != product.tax_rate or discount_amount != 0:
+            overriding = True
+        resolved_items.append((product, quantity, unit_price, tax_rate, discount_amount))
+    if overriding and not can_override_price:
+        raise ValueError("تعديل سعر الوحدة أو الضريبة أو الخصم في نقطة البيع يحتاج صلاحية الاعتماد.")
     number = next_number(company, "invoice_counter", "INV")
 
     invoice = SalesInvoice.objects.create(
@@ -1508,17 +1560,14 @@ def pos_sale(
         discount_total_fc=Decimal(str(invoice_discount or "0")),
         created_by=created_by,
     )
-    for item in items:
-        product = item["product"]
-        if isinstance(product, int):
-            product = Product.objects.get(pk=product, company=company)
+    for product, quantity, unit_price, tax_rate, discount_amount in resolved_items:
         SalesInvoiceLine.objects.create(
             invoice=invoice,
             product=product,
-            quantity=Decimal(str(item["quantity"])),
-            unit_price=Decimal(str(item.get("unit_price") or product.sale_price)),
-            tax_rate=Decimal(str(item.get("tax_rate", product.tax_rate))),
-            discount_amount=Decimal(str(item.get("discount_amount") or "0")),
+            quantity=quantity,
+            unit_price=unit_price,
+            tax_rate=tax_rate,
+            discount_amount=discount_amount,
         )
     if payment_method == SalesInvoice.PaymentMethod.MIXED and payments:
         from treasury.models import TreasuryAccount

@@ -11,7 +11,7 @@ from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.permissions import CompanyScopedMixin
+from core.permissions import CompanyScopedMixin, assert_treasury_in_branch, branch_from_request
 from partners.models import Customer, Supplier
 from treasury.models import TreasuryAccount
 
@@ -25,6 +25,7 @@ from .services import (
     due_cheques,
     refresh_due_cheques,
 )
+from django.db import transaction
 from django.utils import timezone
 
 READ = ("cheques", "view")
@@ -115,6 +116,7 @@ class ChequeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 account = TreasuryAccount.objects.get(pk=data["treasury_account"], company=company)
             except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
                 return Response({"detail": "حساب البنك غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+            assert_treasury_in_branch(account, branch_from_request(request))
         try:
             cheque = create_cheque(
                 company=company,
@@ -140,32 +142,42 @@ class ChequeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def partial_update(self, request, *args, **kwargs):
         """تعديل بيانات شيك قبل تحصيله — لا يمسّ الحالة ولا المبالغ
         بعد التحصيل."""
-        cheque = self.get_object()
-        if cheque.status not in (Cheque.Status.PENDING, Cheque.Status.DUE):
-            return Response(
-                {"detail": "لا يمكن تعديل شيك بعد تحصيله أو ارتداده أو إلغائه."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        allowed = {"bank_name", "notes", "related_invoice_number", "treasury_account"}
-        data = {k: v for k, v in request.data.items() if k in allowed}
-        if "treasury_account" in data:
-            if data["treasury_account"]:
-                try:
-                    account = TreasuryAccount.objects.get(pk=data["treasury_account"], company=self.get_company())
-                except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
-                    return Response({"detail": "حساب البنك غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
-                if account.kind != TreasuryAccount.Kind.BANK:
-                    return Response(
-                        {"detail": "حساب البنك يجب أن يكون من نوع بنك."}, status=status.HTTP_400_BAD_REQUEST
-                    )
-                cheque.treasury_account = account
-            else:
-                cheque.treasury_account = None
-            data.pop("treasury_account")
-        for field in ("bank_name", "notes", "related_invoice_number"):
-            if field in data:
-                setattr(cheque, field, data[field])
-        cheque.save()
+        # قفل الصف وإعادة قراءة الحالة تحته: تحصيل متزامن بين
+        # التحميل والحفظ كان يُكتب فوقه status=PENDING من الكائن
+        # القديم فيُحصَّل الشيك ثانيةً. الحفظ بـupdate_fields للحقول
+        # المعدّلة فقط فلا تُمس الحالة ولا أي حقل آخر.
+        with transaction.atomic():
+            cheque = Cheque.objects.select_for_update().get(pk=self.get_object().pk)
+            if cheque.status not in (Cheque.Status.PENDING, Cheque.Status.DUE):
+                return Response(
+                    {"detail": "لا يمكن تعديل شيك بعد تحصيله أو ارتداده أو إلغائه."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            allowed = {"bank_name", "notes", "related_invoice_number", "treasury_account"}
+            data = {k: v for k, v in request.data.items() if k in allowed}
+            changed = []
+            if "treasury_account" in data:
+                if data["treasury_account"]:
+                    try:
+                        account = TreasuryAccount.objects.get(pk=data["treasury_account"], company=self.get_company())
+                    except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
+                        return Response({"detail": "حساب البنك غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+                    if account.kind != TreasuryAccount.Kind.BANK:
+                        return Response(
+                            {"detail": "حساب البنك يجب أن يكون من نوع بنك."}, status=status.HTTP_400_BAD_REQUEST
+                        )
+                    assert_treasury_in_branch(account, branch_from_request(request))
+                    cheque.treasury_account = account
+                else:
+                    cheque.treasury_account = None
+                changed.append("treasury_account")
+                data.pop("treasury_account")
+            for field in ("bank_name", "notes", "related_invoice_number"):
+                if field in data:
+                    setattr(cheque, field, data[field])
+                    changed.append(field)
+            if changed:
+                cheque.save(update_fields=changed)
         return Response(ChequeSerializer(cheque).data)
 
     @_service_error
@@ -178,6 +190,7 @@ class ChequeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 account = TreasuryAccount.objects.get(pk=request.data["treasury_account"], company=self.get_company())
             except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
                 return Response({"detail": "حساب البنك غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+            assert_treasury_in_branch(account, branch_from_request(request))
         cheque = clear_cheque(
             cheque,
             user=request.user,

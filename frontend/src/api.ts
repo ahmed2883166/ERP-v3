@@ -397,6 +397,8 @@ export interface Journal {
   entry_date: string;
   status?: string;
   description?: string;
+  source_type?: string;
+  source_id?: string;
   /** عملة القيد (فارغة = عملة الشركة) + سعر الصرف. */
   currency?: number | null;
   currency_code?: string | null;

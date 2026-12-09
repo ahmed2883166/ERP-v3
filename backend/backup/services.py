@@ -190,14 +190,34 @@ def secondary_drive_warning(path_str):
     return None
 
 
-def validate_secondary_dir(path_str):
-    """التحقق أن المجلد موجود أو قابل للإنشاء وقابل للكتابة.
+def secondary_root():
+    """جذر مجلدات النسخة الثانية المسموح بها (BACKUP_SECONDARY_ROOT)."""
+    return str(getattr(settings, "BACKUP_SECONDARY_ROOT", "") or "").strip()
 
+
+def validate_secondary_dir(path_str):
+    """التحقق أن المجلد داخل الجذر المسموح، وقابل للإنشاء والكتابة.
+
+    المسار مقيّد بـ BACKUP_SECONDARY_ROOT: أي مسار خارجه يُرفض قبل إنشاء
+    أي مجلد، فلا يستطيع مدير ضبط الوجهة الثانية على مسار نظام حساس.
     يعيد (Path, warning) أو يرفع BackupError برسالة عربية واضحة.
     """
     text = (path_str or "").strip()
     if not text:
         raise BackupError("أدخل مسار مجلد النسخة الثانية، مثل D:\\ERP-v3-Backups.")
+    root = secondary_root()
+    if not root:
+        raise BackupError(
+            "لم يُضبط جذر مجلدات النسخة الثانية (BACKUP_SECONDARY_ROOT) على السيرفر — "
+            "اضبطه أولًا (مثل D:\\ERP-v3-Backups) ثم ضع مجلد النسخة داخله."
+        )
+    try:
+        root_path = Path(root).resolve()
+        resolved = Path(text).resolve()
+    except OSError as exc:
+        raise BackupError(f"تعذّر تحليل مسار النسخة الثانية «{text}». ({exc.strerror or exc})")
+    if not resolved.is_relative_to(root_path):
+        raise BackupError(f"مجلد النسخة الثانية «{text}» خارج الجذر المسموح «{root}» — اختر مجلدًا داخله.")
     path = Path(text)
     try:
         path.mkdir(parents=True, exist_ok=True)

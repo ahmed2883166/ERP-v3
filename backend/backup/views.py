@@ -99,6 +99,8 @@ def _secondary_payload(request):
         return None
     return {
         "secondary_dir": settings_obj.secondary_dir,
+        "root": services.secondary_root(),
+        "root_configured": bool(services.secondary_root()),
         "warning": services.secondary_drive_warning(settings_obj.secondary_dir),
         "last_status": settings_obj.last_secondary_status,
         "last_error": settings_obj.last_secondary_error,

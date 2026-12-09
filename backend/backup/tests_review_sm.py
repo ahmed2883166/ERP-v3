@@ -20,12 +20,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase, TransactionTestCase
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from audit.models import AuditLog
-from backup.models import BackupRun, BackupSchedule, RestoreRequest
+from backup.models import BackupRun, BackupSchedule, BackupSettings, RestoreRequest
 from backup.services import (
     RESTORE_STAGING_PREFIX,
     RESTORE_SUPERUSER_REQUIRED,
@@ -40,6 +40,7 @@ from backup.services import (
     prune_auto_backups,
     request_restore,
     run_scheduled_backup,
+    validate_secondary_dir,
     verify_backup_file_owner,
 )
 from core.models import User
@@ -444,3 +445,76 @@ class PrivateDownloadTempFileTests(TransactionTestCase):
         self.assertEqual(b"".join(resp.streaming_content), b"PGDMP-enc")
         resp.close()
         self.assertFalse(path.parent.exists())
+
+
+class SecondaryDirRootTests(TestCase):
+    """SM-09: وجهة النسخة الثانية على أي مسار في السيرفر.
+
+    الثغرة: secondary_dir كان يُقبل بأي مسار، فيستطيع مدير كتابة نسخة
+    كاملة من قاعدة البيانات (وإنشاء مجلدات) في أي مكان على السيرفر.
+    الآن: المسار مقيّد بـ BACKUP_SECONDARY_ROOT بـ
+    Path.resolve().is_relative_to، وغياب الجذر يمنع ضبط أي وجهة.
+    """
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "backups-root"
+        self.root.mkdir()
+
+    def test_dir_outside_root_is_refused(self):
+        outside = Path(self.tmp.name) / "outside"
+        with override_settings(BACKUP_SECONDARY_ROOT=str(self.root)):
+            with self.assertRaises(BackupError) as exc:
+                validate_secondary_dir(str(outside))
+        self.assertIn("خارج الجذر المسموح", str(exc.exception))
+        self.assertFalse(outside.exists(), "لا يُنشأ مجلد خارج الجذر")
+
+    def test_dir_inside_root_is_accepted(self):
+        inside = self.root / "secondary"
+        with override_settings(BACKUP_SECONDARY_ROOT=str(self.root)):
+            path, warning = validate_secondary_dir(str(inside))
+        self.assertEqual(path, inside)
+        self.assertTrue(inside.is_dir())
+        self.assertIsNone(warning)
+
+    def test_unconfigured_root_refuses_every_destination(self):
+        with override_settings(BACKUP_SECONDARY_ROOT=""):
+            with self.assertRaises(BackupError) as exc:
+                validate_secondary_dir(str(self.root / "secondary"))
+        self.assertIn("BACKUP_SECONDARY_ROOT", str(exc.exception))
+
+    def test_settings_endpoint_enforces_root(self):
+        with override_settings(BACKUP_SECONDARY_ROOT=str(self.root)):
+            resp = self.client.put(
+                "/api/backup/settings/",
+                {"secondary_dir": str(Path(self.tmp.name) / "elsewhere")},
+                format="json",
+            )
+            self.assertEqual(resp.status_code, 400, resp.content)
+            self.assertIn("خارج الجذر المسموح", resp.data["detail"])
+            resp = self.client.put(
+                "/api/backup/settings/",
+                {"secondary_dir": str(self.root / "secondary")},
+                format="json",
+            )
+            self.assertEqual(resp.status_code, 200, resp.content)
+            self.assertTrue(resp.data["root_configured"])
+            self.assertEqual(resp.data["root"], str(self.root))
+
+    def test_secondary_copy_fails_outside_root_without_breaking_primary(self):
+        with override_settings(BACKUP_SECONDARY_ROOT=str(self.root)):
+            BackupSettings.objects.update_or_create(
+                company=self.company,
+                defaults={"secondary_dir": str(Path(self.tmp.name) / "outside")},
+            )
+            with patch("backup.services.run_pg_dump", side_effect=lambda p: Path(p).write_bytes(b"PGDMP-FAKE")):
+                data = create_auto_backup(company=self.company)
+        self.addCleanup(lambda: (backup_dir() / data["filename"]).unlink(missing_ok=True))
+        self.assertTrue(data["secondary"]["configured"])
+        self.assertFalse(data["secondary"]["ok"])
+        self.assertIn("خارج الجذر المسموح", data["secondary"]["error"])
+        self.assertTrue((backup_dir() / data["filename"]).exists())

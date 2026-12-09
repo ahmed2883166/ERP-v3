@@ -481,7 +481,7 @@ class SecondaryBackupTests(TestCase):
         self.primary.mkdir()
         from django.test import override_settings
 
-        self._override = override_settings(BACKUP_DIR=str(self.primary))
+        self._override = override_settings(BACKUP_DIR=str(self.primary), BACKUP_SECONDARY_ROOT=str(self.tmp.name))
         self._override.enable()
         self.addCleanup(self._override.disable)
 
@@ -495,7 +495,8 @@ class SecondaryBackupTests(TestCase):
         # نسخ ثانية قديمة زائدة عن الاحتفاظ
         self.secondary.mkdir(parents=True)
         for i in range(4):
-            old = self.secondary / f"erp-v3-scheduled-backup-2026010{i}_000000.dump"
+            # أسماء النسخ القديمة تحمل شركة الجدول (SM-04)، والحذف لكل شركة (SM-09).
+            old = self.secondary / f"erp-v3-scheduled-backup-c{self.company.pk}-2026010{i}_000000.dump"
             old.write_bytes(b"old")
         schedule = BackupSchedule.objects.create(
             company=self.company,

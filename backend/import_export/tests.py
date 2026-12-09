@@ -532,8 +532,71 @@ class PartnersImportPermissionTests(ImportExportTestBase):
         both = (("partners", "create"), ("accounting", "create"))
         self.assertEqual(entity_import_permissions("customers"), both)
         self.assertEqual(entity_import_permissions("suppliers"), both)
-        self.assertEqual(entity_import_permissions("products"), ())
-        self.assertEqual(entity_import_permissions("employees"), ())
+        self.assertEqual(entity_import_permissions("products"), (("retail", "create"),))
+        self.assertEqual(entity_import_permissions("employees"), (("hr", "create"),))
+
+
+class EntityImportOwnershipTests(ImportExportTestBase):
+    """استيراد كل كيان يتطلب صلاحية الموديول الذي ينشئ فيه.
+
+    دور المبيعات يملك import_export:create بلا hr:create، وكان يستورد
+    موظفين برواتبهم. ودور المحاسب يملك import_export:create بلا
+    retail:create، وكان يستورد أصنافًا بأسعارها.
+    """
+
+    def test_sales_cannot_import_employees(self):
+        sales = make_user(self.company, self.branch, "sales3", "sales", self.roles)
+        self.client.force_authenticate(user=sales)
+        res = self.upload(
+            "employees",
+            ["الكود", "الاسم", "التعيين"],
+            [["E900", "موظف مبيعات", "2024-01-15"]],
+            {"code": 0, "full_name_ar": 1, "hire_date": 2},
+        )
+        self.assertEqual(res.status_code, 403, res.data)
+        self.assertIn("hr:create", res.data["detail"])
+        self.assertEqual(Employee.objects.filter(company=self.company).count(), 0)
+
+    def test_accountant_cannot_import_products(self):
+        """المحاسب يملك retail:view وretail:approve — لا retail:create."""
+        accountant = make_user(self.company, self.branch, "acct2", "accountant", self.roles)
+        self.client.force_authenticate(user=accountant)
+        res = self.upload(
+            "products",
+            ["الاسم", "الكود", "سعر البيع"],
+            [["قلم", "P900", 5]],
+            {"name": 0, "sku": 1, "sale_price": 2},
+        )
+        self.assertEqual(res.status_code, 403, res.data)
+        self.assertIn("retail:create", res.data["detail"])
+        self.assertEqual(Product.objects.filter(company=self.company).count(), 0)
+        self.assertEqual(Category.objects.filter(company=self.company).count(), 0)
+
+    def test_sales_can_still_import_products(self):
+        sales = make_user(self.company, self.branch, "sales4", "sales", self.roles)
+        self.client.force_authenticate(user=sales)
+        res = self.upload(
+            "products",
+            ["الاسم", "الكود", "سعر البيع"],
+            [["قلم", "P901", 5]],
+            {"name": 0, "sku": 1, "sale_price": 2},
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["created"], 1)
+        self.assertTrue(Product.objects.filter(company=self.company, sku="P901").exists())
+
+    def test_hr_can_still_import_employees(self):
+        hr = make_user(self.company, self.branch, "hr3", "hr", self.roles)
+        self.client.force_authenticate(user=hr)
+        res = self.upload(
+            "employees",
+            ["الكود", "الاسم", "التعيين"],
+            [["E901", "موظف جديد", "2024-01-15"]],
+            {"code": 0, "full_name_ar": 1, "hire_date": 2},
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["created"], 1)
+        self.assertTrue(Employee.objects.filter(company=self.company, code="E901").exists())
 
 
 class EmployeesImportTests(ImportExportTestBase):

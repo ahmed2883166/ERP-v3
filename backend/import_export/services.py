@@ -39,15 +39,16 @@ _ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 # kind: str | decimal | date
 # permission: (موديول، إجراء) الذي يملك بيانات الكيان — تصديره يتطلبه
 #   ولا يكفي import_export:view (راتب الموظف ليس بيانات استيراد).
-# import_permissions: صلاحيات إضافية يلزم توفرها للاستيراد، لأن الصف
-#   الواحد لا ينشئ سجلًا في كيان الاستيراد فقط (عميل برصيد افتتاحي يرحّل
-#   قيدًا محاسبيًا).
+# import_permissions: صلاحيات إضافية يلزم توفرها للاستيراد — الاستيراد
+#   ينشئ سجلات يملكها موديول آخر (موظف، صنف، عميل بقيد افتتاحي)، فلا
+#   تكفي import_export:create وحدها لأي كيان.
 # ---------------------------------------------------------------------------
 ENTITY_DEFS = {
     "products": {
         "label_ar": "المنتجات",
         "permission": ("retail", "view"),
-        "import_permissions": (),
+        # الاستيراد ينشئ أصنافًا وتصنيفات — بيانات التجزئة نفسها.
+        "import_permissions": (("retail", "create"),),
         "fields": [
             {"key": "name", "label_ar": "اسم المنتج", "required": True, "kind": "str"},
             {"key": "sku", "label_ar": "كود الصنف", "required": True, "kind": "str"},
@@ -91,7 +92,8 @@ ENTITY_DEFS = {
     "employees": {
         "label_ar": "الموظفون",
         "permission": ("hr", "view"),
-        "import_permissions": (),
+        # الاستيراد ينشئ سجلات موظفين (ومنها الراتب) — صلاحية الموارد البشرية.
+        "import_permissions": (("hr", "create"),),
         "fields": [
             {"key": "code", "label_ar": "كود الموظف", "required": True, "kind": "str"},
             {"key": "full_name_ar", "label_ar": "اسم الموظف", "required": True, "kind": "str"},

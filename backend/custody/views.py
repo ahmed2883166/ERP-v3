@@ -11,7 +11,7 @@ from rest_framework.response import Response
 
 from accounting.models import ChartOfAccount
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.permissions import CompanyScopedMixin, assert_treasury_in_branch, branch_from_request
+from core.permissions import BranchScopedMixin, CompanyScopedMixin, assert_treasury_in_branch, branch_from_request
 from hr.models import Employee
 from treasury.models import TreasuryAccount
 
@@ -37,11 +37,13 @@ def _service_error(func):
     return wrapper
 
 
-class CustodyViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class CustodyViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = Custody.objects.select_related("employee", "treasury_account", "company").prefetch_related(
         "settlements__lines", "settlements__lines__expense_account"
     )
     serializer_class = CustodySerializer
+    # لا عمود فرع على العهدة: فرعها فرع الموظف المسلَّمة له.
+    branch_field = "employee__branch"
     filter_backends = [SearchFilter]
     search_fields = ["purpose", "employee__full_name_ar", "employee__full_name_en", "employee__code"]
     http_method_names = ["get", "post", "head", "options"]
@@ -54,7 +56,7 @@ class CustodyViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     }
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         employee = self.request.query_params.get("employee")
         if employee:
             qs = qs.filter(employee_id=employee)
@@ -66,6 +68,7 @@ class CustodyViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def create(self, request, *args, **kwargs):
         """صرف عهدة جديدة من الخزينة (مدين 1160 / دائن الخزينة)."""
         company = self.get_company()
+        branch = branch_from_request(request)
         try:
             employee = Employee.objects.get(pk=request.data.get("employee"), company=company)
         except (Employee.DoesNotExist, TypeError, ValueError):
@@ -74,7 +77,7 @@ class CustodyViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             treasury_account = TreasuryAccount.objects.get(pk=request.data.get("treasury_account"), company=company)
         except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
             return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
-        assert_treasury_in_branch(treasury_account, branch_from_request(request))
+        assert_treasury_in_branch(treasury_account, branch)
         custody = issue_custody(
             company=company,
             employee=employee,
@@ -83,6 +86,7 @@ class CustodyViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             treasury_account=treasury_account,
             issue_date=request.data.get("issue_date"),
             created_by=request.user,
+            branch=branch,
         )
         return Response(self.get_serializer(custody).data, status=status.HTTP_201_CREATED)
 
@@ -96,6 +100,7 @@ class CustodyViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         """
         custody = self.get_object()
         company = self.get_company()
+        branch = branch_from_request(request)
         lines = []
         for raw in request.data.get("lines") or []:
             try:
@@ -115,7 +120,7 @@ class CustodyViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 treasury_account = TreasuryAccount.objects.get(pk=request.data.get("treasury_account"), company=company)
             except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
                 return Response({"detail": "حساب الخزينة للمرتجع غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
-            assert_treasury_in_branch(treasury_account, branch_from_request(request))
+            assert_treasury_in_branch(treasury_account, branch)
         settlement = settle_custody(
             custody,
             lines=lines,
@@ -123,6 +128,7 @@ class CustodyViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             treasury_account=treasury_account,
             settlement_date=request.data.get("settlement_date"),
             created_by=request.user,
+            branch=branch,
         )
         return Response(CustodySettlementSerializer(settlement).data, status=status.HTTP_201_CREATED)
 
@@ -131,20 +137,30 @@ class CustodyViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def reverse_issue(self, request, pk=None):
         """عكس صرف عهدة لم تُسوَّ بعد (يبقى السجل REVERSED مربوطًا بالعكس)."""
         custody = self.get_object()
-        custody = reverse_issue(custody.pk, actor=request.user, reversal_date=request.data.get("reversal_date"))
+        custody = reverse_issue(
+            custody.pk,
+            actor=request.user,
+            reversal_date=request.data.get("reversal_date"),
+            branch=branch_from_request(request),
+        )
         return Response(self.get_serializer(custody).data)
 
 
-class CustodySettlementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+class CustodySettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
     queryset = CustodySettlement.objects.select_related("custody", "treasury_account", "company").prefetch_related(
         "lines"
     )
     serializer_class = CustodySettlementSerializer
+    # التسوية تتبع فرع عهدتها، والعهدة تتبع فرع الموظف.
+    branch_field = "custody__employee__branch"
     permission_map = {
         "list": READ,
         "retrieve": READ,
         "reverse": ("custody", "reverse"),
     }
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -152,6 +168,9 @@ class CustodySettlementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet
         """عكس تسوية عهدة بقيد عكسي (تُستعاد العهدة كما كانت)."""
         settlement = self.get_object()
         settlement = reverse_settlement(
-            settlement.pk, actor=request.user, reversal_date=request.data.get("reversal_date")
+            settlement.pk,
+            actor=request.user,
+            reversal_date=request.data.get("reversal_date"),
+            branch=branch_from_request(request),
         )
         return Response(self.get_serializer(settlement).data)

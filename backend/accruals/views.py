@@ -12,7 +12,7 @@ from rest_framework.views import APIView
 
 from accounting.models import ChartOfAccount
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.permissions import CompanyScopedMixin
+from core.permissions import CompanyScopedMixin, assert_treasury_in_branch, branch_from_request
 from permissions.permissions import ModulePermission
 from treasury.models import TreasuryAccount
 
@@ -121,6 +121,9 @@ class AccrualViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         treasury_account = _treasury_account(request, company)
         if treasury_account is None:
             return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        # نطاق الفرع: مستخدم محدود بفرع لا يدفع استحقاقًا من خزينة فرع
+        # آخر ولو عرف رقم حسابها (نفس قاعدة الخزينة والعهد والنثريات).
+        assert_treasury_in_branch(treasury_account, branch_from_request(request))
         payment = pay_accrual(
             accrual,
             treasury_account=treasury_account,
@@ -217,6 +220,9 @@ class PrepaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         treasury_account = _treasury_account(request, company)
         if treasury_account is None:
             return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        # نطاق الفرع: صرف المصروف المقدم من خزينة فرع آخر مرفوض لمستخدم
+        # محدود بفرع.
+        assert_treasury_in_branch(treasury_account, branch_from_request(request))
         raw_start = request.data.get("start_month")
         if not raw_start:
             return Response(

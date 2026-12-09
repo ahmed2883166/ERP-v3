@@ -14,7 +14,7 @@ from accounting.services import (
     reverse_journal,
     treasury_journal_is_effective,
 )
-from audit.services import log_action
+from audit.services import log_action, log_model_change
 from core.services import assert_not_self_approval, next_number
 from partners.models import Supplier
 from retail.costing import (
@@ -30,6 +30,7 @@ from retail.costing import (
 )
 from treasury.services import post_treasury_transaction
 
+from .audit_trail import PURCHASE_ORDER_AUDIT_FIELDS, SUPPLIER_QUOTE_AUDIT_FIELDS, quote_label
 from .models import (
     BranchPurchasePolicy,
     GoodsReceiptLine,
@@ -2514,11 +2515,47 @@ def award_rfq(rfq: SupplierRFQ, *, quote_id, user=None) -> PurchaseOrder:
     order.tax_total = totals["tax_total"]
     order.total = totals["total"]
     order.save(update_fields=["subtotal", "tax_total", "total"])
+    # أمر الشراء الناتج عن الترسية: حدث إنشاء كامل كأي أمر من الواجهة.
+    log_model_change(
+        instance=order,
+        fields=PURCHASE_ORDER_AUDIT_FIELDS,
+        action="create",
+        resource_type="purchase_order",
+        user=user,
+        company=rfq.company,
+        label=order.number,
+        details={"rfq": rfq.number, "quote": quote.pk, "supplier": quote.supplier.name},
+    )
     quote.status = SupplierQuote.Status.AWARDED
     quote.save(update_fields=["status"])
-    rfq.quotes.exclude(pk=quote.pk).filter(status=SupplierQuote.Status.SENT).update(
-        status=SupplierQuote.Status.DECLINED
+    log_model_change(
+        instance=quote,
+        fields=SUPPLIER_QUOTE_AUDIT_FIELDS,
+        action="approve",
+        resource_type="supplier_quote",
+        user=user,
+        company=rfq.company,
+        label=quote_label(quote),
+        details={"rfq": rfq.number, "order": order.number, "total": str(order.total)},
     )
+    # العروض المرسلة الأخرى ترفض بالترسية: تسجل واحدًا واحدًا
+    # بدل تحديث جماعي صامت يغيّر حالة عروض بلا أثر.
+    declined_quotes = list(
+        rfq.quotes.exclude(pk=quote.pk).filter(status=SupplierQuote.Status.SENT).select_related("supplier", "rfq")
+    )
+    for other in declined_quotes:
+        other.status = SupplierQuote.Status.DECLINED
+        other.save(update_fields=["status"])
+        log_model_change(
+            instance=other,
+            fields=SUPPLIER_QUOTE_AUDIT_FIELDS,
+            action="reject",
+            resource_type="supplier_quote",
+            user=user,
+            company=rfq.company,
+            label=quote_label(other),
+            details={"rfq": rfq.number, "reason": "awarded_other_quote", "awarded_quote": quote.pk},
+        )
     rfq.status = SupplierRFQ.Status.AWARDED
     rfq.save(update_fields=["status"])
     log_action(

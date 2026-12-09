@@ -644,8 +644,9 @@ class SupplierQuote(models.Model):
 
     @property
     def total(self) -> Decimal:
+        # السعر في بند العرض، والكمية في بند الطلب — لا quantity على بند العرض.
         return sum(
-            (line.quantity * line.unit_price for line in self.lines.all()),
+            (line.rfq_line.quantity * line.unit_price for line in self.lines.all()),
             Decimal("0"),
         ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 

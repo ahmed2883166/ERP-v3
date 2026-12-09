@@ -673,7 +673,9 @@ class SupplierRFQSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
             "branch",
             "branch_name",
             "number",
+            "title",
             "rfq_date",
+            "needed_by",
             "status",
             "notes",
             "lines",
@@ -682,7 +684,13 @@ class SupplierRFQSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
         ]
         read_only_fields = ["company", "number", "status", "created_at"]
         # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
-        extra_kwargs = {"branch": {"required": False}}
+        # العنوان اختياري هنا رغم أن الموديل بلا blank: نموذج الواجهة
+        # لا يرسله، وإلزامه يرفض إنشاء الطلبات القائمة (400) بلا مدخل
+        # بديل. تاريخ الاحتياج اختياري في الموديل أصلًا.
+        extra_kwargs = {
+            "branch": {"required": False},
+            "title": {"required": False, "allow_blank": True},
+        }
 
     def create(self, validated_data):
         lines_data = validated_data.pop("lines", [])

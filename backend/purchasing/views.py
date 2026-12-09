@@ -10,6 +10,15 @@ from audit.services import log_action
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import BranchScopedMixin, CompanyScopedMixin, can_view_all_branches, fill_branch
 
+from .audit_trail import (
+    GOODS_RECEIPT_AUDIT_FIELDS,
+    PURCHASE_INVOICE_AUDIT_FIELDS,
+    PURCHASE_ORDER_AUDIT_FIELDS,
+    PURCHASE_RETURN_AUDIT_FIELDS,
+    SUPPLIER_QUOTE_AUDIT_FIELDS,
+    SUPPLIER_RFQ_AUDIT_FIELDS,
+    PurchaseAuditMixin,
+)
 from .models import (
     BranchPurchasePolicy,
     GoodsReceiptNote,
@@ -51,7 +60,9 @@ from .services import (
 )
 
 
-class PurchaseOrderViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class PurchaseOrderViewSet(PurchaseAuditMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "purchase_order"
+    audit_fields = PURCHASE_ORDER_AUDIT_FIELDS
     queryset = PurchaseOrder.objects.select_related("supplier", "branch").prefetch_related("lines")
     serializer_class = PurchaseOrderSerializer
     filter_backends = [SearchFilter]
@@ -109,7 +120,9 @@ class PurchaseOrderViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Model
         return Response(self.get_serializer(self.get_object()).data)
 
 
-class PurchaseInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+class PurchaseInvoiceViewSet(PurchaseAuditMixin, CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "purchase_invoice"
+    audit_fields = PURCHASE_INVOICE_AUDIT_FIELDS
     queryset = PurchaseInvoice.objects.select_related("supplier", "branch", "journal_entry").prefetch_related("lines")
     serializer_class = PurchaseInvoiceSerializer
     filter_backends = [SearchFilter]
@@ -170,7 +183,9 @@ class PurchaseInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         return Response(self.get_serializer(self.get_object()).data)
 
 
-class PurchaseReturnViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class PurchaseReturnViewSet(PurchaseAuditMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "purchase_return"
+    audit_fields = PURCHASE_RETURN_AUDIT_FIELDS
     queryset = PurchaseReturn.objects.select_related("supplier", "branch", "journal_entry").prefetch_related("lines")
     serializer_class = PurchaseReturnSerializer
     filter_backends = [SearchFilter]
@@ -194,7 +209,8 @@ class PurchaseReturnViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mode
 
     def perform_create(self, serializer):
         fill_branch(serializer, self)
-        serializer.save(company=self.get_company())
+        purchase_return = serializer.save(company=self.get_company())
+        self.log_audit(purchase_return, "create")
 
     def perform_destroy(self, instance):
         if instance.status != PurchaseReturn.Status.DRAFT:
@@ -317,7 +333,9 @@ class SupplierPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
 # ---------------------------------------------------------------------------
 
 
-class SupplierRFQViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class SupplierRFQViewSet(PurchaseAuditMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "supplier_rfq"
+    audit_fields = SUPPLIER_RFQ_AUDIT_FIELDS
     queryset = SupplierRFQ.objects.select_related("branch").prefetch_related("lines__product", "quotes__lines").all()
     serializer_class = SupplierRFQSerializer
     filter_backends = [SearchFilter]
@@ -366,8 +384,10 @@ class SupplierRFQViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelVi
             return Response({"detail": "الطلب أُرسل بالفعل."}, status=status.HTTP_400_BAD_REQUEST)
         if not rfq.lines.exists():
             return Response({"detail": "الطلب بلا بنود."}, status=status.HTTP_400_BAD_REQUEST)
+        previous_status = rfq.status
         rfq.status = SupplierRFQ.Status.SENT
         rfq.save(update_fields=["status"])
+        self.log_status_change(rfq, "submit", from_status=previous_status)
         return Response(self.get_serializer(rfq).data)
 
     @action(detail=True, methods=["get"])
@@ -393,12 +413,16 @@ class SupplierRFQViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelVi
         rfq = self.get_object()
         if rfq.status in (SupplierRFQ.Status.AWARDED, SupplierRFQ.Status.CANCELLED):
             return Response({"detail": "لا يمكن إلغاء طلب بهذه الحالة."}, status=status.HTTP_400_BAD_REQUEST)
+        previous_status = rfq.status
         rfq.status = SupplierRFQ.Status.CANCELLED
         rfq.save(update_fields=["status"])
+        self.log_status_change(rfq, "cancel", from_status=previous_status)
         return Response(self.get_serializer(rfq).data)
 
 
-class SupplierQuoteViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class SupplierQuoteViewSet(PurchaseAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "supplier_quote"
+    audit_fields = SUPPLIER_QUOTE_AUDIT_FIELDS
     queryset = (
         SupplierQuote.objects.select_related("rfq", "supplier").prefetch_related("lines__rfq_line__product").all()
     )
@@ -426,6 +450,11 @@ class SupplierQuoteViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             qs = qs.filter(supplier_id=supplier)
         return qs
 
+    def perform_create(self, serializer):
+        # عرض المورّد بلا حقل company: الشركة تأتي من طلبه (rfq__company).
+        super().perform_create(serializer)
+        self.log_audit(serializer.instance, "create")
+
     def perform_destroy(self, instance):
         if instance.status not in (SupplierQuote.Status.DRAFT, SupplierQuote.Status.SENT):
             raise ValidationError({"detail": "لا يمكن حذف عرض بهذه الحالة."})
@@ -436,8 +465,10 @@ class SupplierQuoteViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         quote = self.get_object()
         if quote.status != SupplierQuote.Status.DRAFT:
             return Response({"detail": "العرض أُرسل بالفعل."}, status=status.HTTP_400_BAD_REQUEST)
+        previous_status = quote.status
         quote.status = SupplierQuote.Status.SENT
         quote.save(update_fields=["status"])
+        self.log_status_change(quote, "submit", from_status=previous_status)
         return Response(self.get_serializer(quote).data)
 
     @action(detail=True, methods=["post"])
@@ -445,14 +476,20 @@ class SupplierQuoteViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         quote = self.get_object()
         if quote.status == SupplierQuote.Status.AWARDED:
             return Response({"detail": "لا يمكن رفض عرض فائز."}, status=status.HTTP_400_BAD_REQUEST)
+        previous_status = quote.status
         quote.status = SupplierQuote.Status.DECLINED
         quote.save(update_fields=["status"])
+        # رفض متكرر لا يغيّر حالة: لا حدث جديد بلا تغيير.
+        if previous_status != SupplierQuote.Status.DECLINED:
+            self.log_status_change(quote, "reject", from_status=previous_status)
         return Response(self.get_serializer(quote).data)
 
 
-class GoodsReceiptNoteViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+class GoodsReceiptNoteViewSet(PurchaseAuditMixin, CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     """أذونات استلام البضاعة (GRN) المرتبطة بأوامر الشراء."""
 
+    audit_resource_type = "goods_receipt"
+    audit_fields = GOODS_RECEIPT_AUDIT_FIELDS
     queryset = (
         GoodsReceiptNote.objects.select_related("supplier", "branch", "purchase_order", "warehouse", "journal_entry")
         .prefetch_related("lines__product")

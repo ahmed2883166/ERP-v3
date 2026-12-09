@@ -109,6 +109,40 @@ class RfqTests(TestCase):
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(resp.data["supplier"], self.s1.pk)
 
+    def test_api_create_saves_title_and_needed_by(self):
+        needed_by = datetime.date.today() + datetime.timedelta(days=7)
+        resp = self.client.post(
+            "/api/purchasing/rfqs/",
+            {
+                "branch": self.branch.pk,
+                "rfq_date": self.today,
+                "title": "قطع غيار خط التعبئة",
+                "needed_by": str(needed_by),
+                "lines": [{"product": self.product.pk, "quantity": "3"}],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data["title"], "قطع غيار خط التعبئة")
+        self.assertEqual(resp.data["needed_by"], str(needed_by))
+        rfq = SupplierRFQ.objects.get(pk=resp.data["id"])
+        self.assertEqual(rfq.title, "قطع غيار خط التعبئة")
+        self.assertEqual(rfq.needed_by, needed_by)
+
+    def test_api_create_without_title_still_accepted(self):
+        # نموذج الواجهة لا يرسل عنوانًا: الإنشاء يبقى ناجحًا كما كان.
+        resp = self.client.post(
+            "/api/purchasing/rfqs/",
+            {
+                "branch": self.branch.pk,
+                "rfq_date": self.today,
+                "lines": [{"product": self.product.pk, "quantity": "2"}],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(SupplierRFQ.objects.get(pk=resp.data["id"]).title, "")
+
 
 class SupplierAllocationTests(TestCase):
     def setUp(self):

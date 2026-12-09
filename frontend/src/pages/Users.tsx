@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import {
   apiDelete,
@@ -46,6 +46,9 @@ export default function UsersPage() {
   const { hasPerm } = usePermissions();
   const companyId = companyIdOf(user);
   const canManage = hasPerm("core:manage");
+  // إنشاء مستخدم بدور أو تغييره يحتاج permissions:manage (السيرفر يفرضه
+  // أيضًا) — الشاشة لا ترسله ولا تعرض اختياره بدونه.
+  const canAssignRole = hasPerm("permissions:manage");
 
   const [editing, setEditing] = useState<ManagedUser | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -75,6 +78,30 @@ export default function UsersPage() {
     () => apiGet<Branch[] | { results: Branch[] }>(`/core/branches/?company=${companyId}`).then(asList),
     [companyId],
   );
+
+  // الأدوار القابلة للاختيار: الأدوار التي صلاحياتها ⊆ صلاحيات المستخدم
+  // الحالي. إن تعذّر تحميلها (بلا permissions:view) تُعرض القائمة العامة
+  // ويبقى السيرفر هو من يرفض ما يتجاوز الصلاحيات.
+  interface RoleRow {
+    code: string;
+    name_ar: string;
+    permissions?: string[];
+  }
+  const roleList = useLoad<RoleRow[]>(
+    () =>
+      canAssignRole
+        ? apiGet<RoleRow[] | { results: RoleRow[] }>(`/permissions/roles/?company=${companyId}`).then(asList)
+        : Promise.resolve([]),
+    [canAssignRole, companyId],
+  );
+
+  const roleOptions = useMemo(() => {
+    const allowed = (roleList.data ?? [])
+      .filter((r) => (r.permissions ?? []).every((code) => hasPerm(code)))
+      .map((r) => ({ code: r.code, label: r.name_ar }));
+    const base = allowed.length > 0 ? allowed : ROLES;
+    return base.some((r) => r.code === role) ? base : [{ code: role, label: roleLabel(role) }, ...base];
+  }, [roleList.data, hasPerm, role]);
 
   const reload = async () => {
     const fresh = await apiGet<ManagedUser[] | { results: ManagedUser[] }>(
@@ -151,9 +178,11 @@ export default function UsersPage() {
         last_name: lastName.trim(),
         email: email.trim(),
         phone: phone.trim(),
-        role,
         branch: branch ? Number(branch) : null,
       };
+      // الدور لا يُرسل إلا لحامل permissions:manage؛ إرساله لغيره يرفض
+      // الطلب كله على السيرفر، وإغفاله يبقي الدور كما هو.
+      if (canAssignRole) body.role = role;
       if (editing) {
         await apiPatch(`/core/users/${editing.id}/`, body);
         setNotice(`تم حفظ المستخدم ${username.trim()}.`);
@@ -441,16 +470,28 @@ export default function UsersPage() {
               <span>الهاتف</span>
               <input value={phone} onChange={(e) => setPhone(e.target.value)} dir="ltr" />
             </label>
-            <label className="field">
-              <span>الدور</span>
-              <select value={role} onChange={(e) => setRole(e.target.value)}>
-                {ROLES.map((r) => (
-                  <option key={r.code} value={r.code}>
-                    {r.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {canAssignRole ? (
+              <label className="field">
+                <span>الدور</span>
+                <select value={role} onChange={(e) => setRole(e.target.value)}>
+                  {roleOptions.map((r) => (
+                    <option key={r.code} value={r.code}>
+                      {r.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <label className="field">
+                <span>الدور</span>
+                <input value={editing ? roleLabel(editing.role) : "بلا دور"} disabled readOnly />
+                <small>
+                  {editing
+                    ? "تغيير الدور يحتاج صلاحية إدارة الصلاحيات — يُسند من شاشة الصلاحيات."
+                    : "سيُنشأ بلا دور — أسند الدور من شاشة الصلاحيات."}
+                </small>
+              </label>
+            )}
             <label className="field field-wide">
               <span>الفرع</span>
               <select value={branch} onChange={(e) => setBranch(e.target.value)}>

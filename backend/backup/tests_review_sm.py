@@ -14,6 +14,7 @@
 import os
 import shutil
 import tempfile
+from datetime import time as dtime
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -24,17 +25,25 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from audit.models import AuditLog
-from backup.models import RestoreRequest
+from backup.models import BackupRun, BackupSchedule, RestoreRequest
 from backup.services import (
     RESTORE_STAGING_PREFIX,
     RESTORE_SUPERUSER_REQUIRED,
     RESTORE_TOKEN_TTL_MINUTES,
     BackupError,
     RestoreNotAllowed,
+    backup_dir,
+    backup_file_company_id,
     confirm_restore,
+    create_auto_backup,
+    list_auto_backups,
+    prune_auto_backups,
     request_restore,
+    run_scheduled_backup,
+    verify_backup_file_owner,
 )
 from core.models import User
+from core.services import create_company_with_setup
 from permissions.services import seed_default_roles
 from retail.tests import make_company
 
@@ -252,3 +261,139 @@ class RestoreConfirmationTests(TestCase):
         self.assertLessEqual(remaining, 10 * 60)
         self.assertGreater(remaining, 9 * 60)
         self.assertTrue(data["expires_at"])
+
+
+class CompanyScopedBackupFilesTests(TestCase):
+    """SM-04: نسخ كل الشركات في مجلد واحد، وتنزيل بلا تحقق من الملكية.
+
+    الثغرة: أسماء الملفات لا تحمل شركة، وAutoBackupDownloadView كان يفحص
+    الصيغة وbackup:manage فقط، فحامل الصلاحية في شركة ينزّل نسخة كاملة
+    تعود لشركة أخرى (وpg_dump ينسخ قاعدة البيانات كلها).
+
+    ما أُصلح بلا تغيير مخطط: اسم الملف يحمل معرّف الشركة، والتنزيل يتحقق
+    من الملكية (اسم الملف + سجل BackupRun/ResetRequest)، والحذف التلقائي
+    لا يمحو ملفات شركة أخرى. ما تبقى (محتوى الملف نفسه يضم كل الشركات)
+    موضّح في التقرير مع الترحيل المقترح.
+    """
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.other = create_company_with_setup(name="شركة أخرى")
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.primary = Path(self.tmp.name) / "primary"
+        self.primary.mkdir()
+        from django.test import override_settings
+
+        self._override = override_settings(BACKUP_DIR=str(self.primary))
+        self._override.enable()
+        self.addCleanup(self._override.disable)
+
+    def _file(self, name, content=b"PGDMP-stored"):
+        path = backup_dir() / name
+        path.write_bytes(content)
+        return path
+
+    def _name(self, company_id, kind="scheduled", stamp="20261209_120000_000000-abcdef01"):
+        tag = f"c{company_id}-" if company_id else ""
+        return f"erp-v3-{kind}-backup-{tag}{stamp}.dump"
+
+    # -- الاسم يحمل الشركة -------------------------------------------------
+
+    def test_scheduled_backup_filename_carries_company(self):
+        schedule = BackupSchedule.objects.create(
+            company=self.company,
+            frequency=BackupSchedule.FREQUENCY_DAILY,
+            time_of_day=dtime(0, 0),
+            keep_n=2,
+            is_active=True,
+        )
+        with patch("backup.services.run_pg_dump", side_effect=lambda p: Path(p).write_bytes(b"PGDMP-FAKE")):
+            run = run_scheduled_backup(schedule)
+        self.assertEqual(run.status, BackupRun.STATUS_OK)
+        self.assertIn(f"-c{self.company.pk}-", run.filename)
+        self.assertEqual(backup_file_company_id(run.filename), self.company.pk)
+
+    def test_auto_backup_filename_carries_company(self):
+        with patch("backup.services.run_pg_dump", side_effect=lambda p: Path(p).write_bytes(b"PGDMP-FAKE")):
+            data = create_auto_backup(company=self.company)
+        self.addCleanup(lambda: (backup_dir() / data["filename"]).unlink(missing_ok=True))
+        self.assertIn(f"-c{self.company.pk}-", data["filename"])
+        self.assertEqual(backup_file_company_id(data["filename"]), self.company.pk)
+
+    # -- التنزيل: الملكية قبل الملف ---------------------------------------
+
+    def test_download_of_other_company_file_is_refused(self):
+        name = self._name(self.other.pk)
+        self._file(name)
+        BackupRun.objects.create(company=self.other, filename=name, status=BackupRun.STATUS_OK)
+        resp = self.client.get(f"/api/backup/auto/{name}/")
+        self.assertEqual(resp.status_code, 403, resp.content)
+        self.assertIn("شركة أخرى", resp.data["detail"])
+
+    def test_download_of_own_file_with_record_is_served(self):
+        name = self._name(self.company.pk)
+        self._file(name)
+        BackupRun.objects.create(company=self.company, filename=name, status=BackupRun.STATUS_OK)
+        self.assertEqual(verify_backup_file_owner(self.user, name), self.company.pk)
+        resp = self.client.get(f"/api/backup/auto/{name}/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn(name, resp["Content-Disposition"])
+
+    def test_download_without_record_is_refused_even_with_matching_tag(self):
+        name = self._name(self.company.pk)
+        self._file(name)
+        resp = self.client.get(f"/api/backup/auto/{name}/")
+        self.assertEqual(resp.status_code, 403, resp.content)
+        self.assertIn("لا يوجد سجل", resp.data["detail"])
+
+    def test_legacy_file_without_company_tag_uses_record(self):
+        name = self._name(None)
+        self._file(name)
+        BackupRun.objects.create(company=self.company, filename=name, status=BackupRun.STATUS_OK)
+        self.assertEqual(verify_backup_file_owner(self.user, name), self.company.pk)
+        resp = self.client.get(f"/api/backup/auto/{name}/")
+        self.assertEqual(resp.status_code, 200)
+
+    def test_superuser_may_download_any_valid_file(self):
+        root = User.objects.create_superuser(username="root-download", password="pass1234")
+        self.client.force_authenticate(user=root)
+        name = self._name(self.other.pk)
+        self._file(name)
+        self.assertIsNone(verify_backup_file_owner(root, name))
+        resp = self.client.get(f"/api/backup/auto/{name}/")
+        self.assertEqual(resp.status_code, 200)
+
+    # -- الاحتفاظ والقائمة: لكل شركة ملفاتها ------------------------------
+
+    def test_pruning_one_company_keeps_other_company_files(self):
+        for company_id in (self.company.pk, self.other.pk):
+            for i in range(3):
+                self._file(self._name(company_id, kind="auto", stamp=f"2026010{i}_000000"))
+        prune_auto_backups(keep=1, company=self.company)
+        self.assertEqual(len(list(self.primary.glob(f"*c{self.company.pk}-*.dump"))), 1)
+        self.assertEqual(len(list(self.primary.glob(f"*c{self.other.pk}-*.dump"))), 3)
+
+    def test_auto_backup_list_hides_other_companies(self):
+        mine = self._name(self.company.pk, kind="auto")
+        theirs = self._name(self.other.pk, kind="auto")
+        legacy = self._name(None, kind="auto")
+        for name in (mine, theirs, legacy):
+            self._file(name)
+        names = [row["filename"] for row in list_auto_backups(company=self.company)]
+        self.assertIn(mine, names)
+        self.assertIn(legacy, names)
+        self.assertNotIn(theirs, names)
+
+    def test_status_endpoint_lists_only_own_company_backups(self):
+        mine = self._name(self.company.pk, kind="auto")
+        theirs = self._name(self.other.pk, kind="auto")
+        for name in (mine, theirs):
+            self._file(name)
+        resp = self.client.get("/api/backup/status/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        names = [row["filename"] for row in resp.data["auto_backups"]]
+        self.assertIn(mine, names)
+        self.assertNotIn(theirs, names)

@@ -87,6 +87,7 @@ REQUIRED_TOC_TABLES = ("core_company", "audit_auditlog", "modules_module")
 RESET_TOKEN_TTL_MINUTES = 10
 AUTO_BACKUP_KEEP = 5
 AUTO_BACKUP_PREFIX = "erp-v3-auto-backup-"
+COMPANY_TAG = "c"  # يلي البادئة في اسم الملف: erp-v3-auto-backup-c3-...
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 غيغابايت كحد أقصى لملف الاستعادة
 
 
@@ -233,6 +234,54 @@ def _prune_dir(directory, prefix, keep):
             logger.warning("تعذّر حذف نسخة قديمة: %s", old)
 
 
+def _company_tag(prefix, company):
+    """بادئة ملف النسخة ومعها معرّف الشركة: erp-v3-...-c<id>-<وقت>-<رمز>.
+
+    اسم الملف يحمل الشركة التي تخصها النسخة، فيُعرف مالك الملف من اسمه
+    حتى لو ضاع سجل التشغيل، ولا يُخدم ملف شركة لحساب شركة أخرى.
+    """
+    company_id = company if isinstance(company, int) else getattr(company, "pk", None)
+    return f"{prefix}{COMPANY_TAG}{company_id}-" if company_id else prefix
+
+
+def backup_file_company_id(filename):
+    """معرّف الشركة من اسم ملف النسخة، أو None لملف قديم بلا معرّف."""
+    import re
+
+    match = re.search(r"-c(\d+)-\d{8}_\d{6}", filename or "")
+    return int(match.group(1)) if match else None
+
+
+def verify_backup_file_owner(user, filename):
+    """يتحقق أن ملف نسخة محفوظة يخص شركة الطالب، وإلا رفض صريح.
+
+    ثلاث طبقات: مشرف عام يمر (هو مالك السيرفر)، ثم معرّف الشركة في اسم
+    الملف، ثم سجل يثبت الملكية (BackupRun للنسخ المجدولة أو ResetRequest
+    للنسخ التلقائية). ملف بلا سجل ولا معرّف لا يُخدم لأحد غير المشرف
+    العام: لا نسخة كاملة بلا دليل ملكية.
+
+    يعيد معرّف الشركة المالك (أو None للمشرف العام).
+    """
+    if getattr(user, "is_superuser", False):
+        return None
+    company_id = getattr(user, "company_id", None)
+    if company_id is None:
+        raise BackupError("لا توجد شركة نشطة لهذا المستخدم — لا يمكن تحديد مالك النسخة.")
+    tagged = backup_file_company_id(filename)
+    if tagged is not None and tagged != company_id:
+        raise BackupError("ملف النسخة يخص شركة أخرى — لا يمكن تنزيله من حسابك.")
+    from .models import BackupRun, ResetRequest
+
+    owner = BackupRun.objects.filter(filename=filename).values_list("company_id", flat=True).first()
+    if owner is None:
+        owner = ResetRequest.objects.filter(backup_filename=filename).values_list("company_id", flat=True).first()
+    if owner is None:
+        raise BackupError("لا يوجد سجل يثبت أن هذه النسخة تخص شركتك — تنزيلها مرفوض.")
+    if owner != company_id:
+        raise BackupError("ملف النسخة يخص شركة أخرى — لا يمكن تنزيله من حسابك.")
+    return owner
+
+
 def copy_to_secondary(company, primary_path, *, prefix, keep):
     """نسخ نسخة جديدة إلى الوجهة الثانية إن ضُبطت.
 
@@ -252,7 +301,7 @@ def copy_to_secondary(company, primary_path, *, prefix, keep):
         dest_dir, _ = validate_secondary_dir(settings_obj.secondary_dir)
         dest = dest_dir / Path(primary_path).name
         shutil.copy2(primary_path, dest)
-        _prune_dir(dest_dir, prefix, keep)
+        _prune_dir(dest_dir, _company_tag(prefix, company), keep)
         result.update(ok=True, path=str(dest))
     except Exception as exc:  # فشل الثانية يُسجَّل ولا يكسر الأساسية
         result["error"] = str(exc)
@@ -329,11 +378,15 @@ def write_encrypted_backup(output_path):
     return output_path
 
 
-def backup_filename_now(prefix="erp-v3-backup-"):
-    # ميكروثانية + رمز عشوائي: عمليتان تبدآن في الثانية نفسها لا
-    # تتشاركان اسم الملف أبدًا فلا تكتب إحداهما فوق نسخة الأخرى.
+def backup_filename_now(prefix="erp-v3-backup-", company=None):
+    """اسم ملف نسخة فريد، ويحمل شركته إن مُرِّرت.
+
+    ميكروثانية + رمز عشوائي: عمليتان تبدآن في الثانية نفسها لا تتشاركان
+    اسم الملف أبدًا فلا تكتب إحداهما فوق نسخة الأخرى. ومع `company`
+    يدخل معرّف الشركة في الاسم (c<id>) فيُعرف مالك الملف من اسمه.
+    """
     ts = timezone.now().strftime("%Y%m%d_%H%M%S_%f")
-    return f"{prefix}{ts}-{secrets.token_hex(4)}.dump"
+    return f"{_company_tag(prefix, company)}{ts}-{secrets.token_hex(4)}.dump"
 
 
 def create_auto_backup(company=None):
@@ -342,12 +395,12 @@ def create_auto_backup(company=None):
     تعيد بياناتها (اسم الملف/الحجم/التاريخ/رابط التنزيل). النسخ القديمة
     تُحذف تلقائيًا ويُحتفظ بآخر AUTO_BACKUP_KEEP نسخ فقط.
     """
-    filename = backup_filename_now(prefix=AUTO_BACKUP_PREFIX)
+    filename = backup_filename_now(prefix=AUTO_BACKUP_PREFIX, company=company)
     path = backup_dir() / filename
     write_encrypted_backup(path)
     size = path.stat().st_size
     secondary = copy_to_secondary(company, path, prefix=AUTO_BACKUP_PREFIX, keep=AUTO_BACKUP_KEEP)
-    prune_auto_backups()
+    prune_auto_backups(company=company)
     return {
         "filename": filename,
         "size": size,
@@ -360,9 +413,13 @@ def create_auto_backup(company=None):
 SCHEDULED_BACKUP_PREFIX = "erp-v3-scheduled-backup-"
 
 
-def prune_scheduled_backups(keep=7):
-    """حذف النسخ المجدولة القديمة والاحتفاظ بآخر `keep` نسخة."""
-    _prune_dir(backup_dir(), SCHEDULED_BACKUP_PREFIX, keep)
+def prune_scheduled_backups(keep=7, company=None):
+    """حذف النسخ المجدولة القديمة والاحتفاظ بآخر `keep` نسخة.
+
+    مع `company` يقتصر الحذف على ملفات تلك الشركة وحدها: جدول شركة لا
+    يمحو احتياطي شركة أخرى مهما كان الاحتفاظ صغيرًا.
+    """
+    _prune_dir(backup_dir(), _company_tag(SCHEDULED_BACKUP_PREFIX, company), keep)
 
 
 SCHEDULED_BACKUP_MAX_ATTEMPTS = 3
@@ -467,7 +524,7 @@ def _run_scheduled_backup_locked(schedule):
         schedule=schedule,
         status=BackupRun.STATUS_RUNNING,
     )
-    filename = backup_filename_now(prefix=SCHEDULED_BACKUP_PREFIX)
+    filename = backup_filename_now(prefix=SCHEDULED_BACKUP_PREFIX, company=schedule.company)
     path = backup_dir() / filename
     delay = getattr(settings, "BACKUP_RETRY_DELAY_SECONDS", SCHEDULED_BACKUP_RETRY_DELAY_SECONDS)
     last_error = None
@@ -539,27 +596,36 @@ def _run_scheduled_backup_locked(schedule):
         ]
     )
     if run.status == BackupRun.STATUS_OK:
-        prune_scheduled_backups(keep=schedule.keep_n)
+        prune_scheduled_backups(keep=schedule.keep_n, company=schedule.company)
     return run
 
 
-def prune_auto_backups(keep=AUTO_BACKUP_KEEP):
-    _prune_dir(backup_dir(), AUTO_BACKUP_PREFIX, keep)
+def prune_auto_backups(keep=AUTO_BACKUP_KEEP, company=None):
+    _prune_dir(backup_dir(), _company_tag(AUTO_BACKUP_PREFIX, company), keep)
 
 
-def list_auto_backups():
-    """قائمة النسخ التلقائية المحفوظة (الأحدث أولًا)."""
+def list_auto_backups(company=None):
+    """قائمة النسخ التلقائية المحفوظة (الأحدث أولًا).
+
+    مع `company` تُعرض ملفات تلك الشركة والملفات القديمة التي لا تحمل
+    معرّف شركة (قبل SM-04) — ولا تُعرض ملفات شركة أخرى.
+    """
     import datetime
 
+    company_id = company if isinstance(company, int) else getattr(company, "pk", None)
     out = []
     for path in sorted(
         backup_dir().glob(f"{AUTO_BACKUP_PREFIX}*.dump"),
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     ):
+        owner = backup_file_company_id(path.name)
+        if company_id is not None and owner is not None and owner != company_id:
+            continue
         out.append(
             {
                 "filename": path.name,
+                "company_id": owner,
                 "size": path.stat().st_size,
                 "created_at": datetime.datetime.fromtimestamp(
                     path.stat().st_mtime,

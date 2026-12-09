@@ -28,7 +28,9 @@ from .models import BackupRun, BackupSchedule
 from .serializers import BackupRunSerializer, BackupScheduleSerializer
 from .services import BackupError, backup_dir, is_test_database
 
-SAFE_FILENAME = re.compile(r"^erp-v3-(auto-)?backup-\d{8}_\d{6}(_\d{6}-[0-9a-f]{8})?\.dump$")
+# اسم ملف نسخة محفوظة: معرّف الشركة (c<id>) اختياري لأن الملفات القديمة
+# سابقة له، والملكية تُتحقق من السجل على أي حال.
+SAFE_FILENAME = re.compile(r"^erp-v3-(auto-|scheduled-)?backup-(c\d+-)?\d{8}_\d{6}(_\d{6}-[0-9a-f]{8})?\.dump$")
 
 
 def _admin_company(request):
@@ -64,7 +66,7 @@ class BackupStatusView(_BackupBase):
                 "host": s["HOST"],
                 "size_bytes": services.database_size_bytes(),
                 "pg_tools": services.pg_tools_available(),
-                "auto_backups": (services.list_auto_backups() if can_manage else []),
+                "auto_backups": (services.list_auto_backups(company=_admin_company(request)) if can_manage else []),
                 "secondary": _secondary_payload(request) if can_manage else None,
                 "scheduler": services.scheduler_status(_admin_company(request)) if can_manage else None,
             }
@@ -153,12 +155,21 @@ class BackupDownloadView(_BackupBase):
 
 @method_decorator(transaction.non_atomic_requests, name="dispatch")
 class AutoBackupDownloadView(_BackupBase):
-    """تحميل نسخة تلقائية محفوظة (من طلبات التصفير) — إدارة فقط، لأن
-    الملف نسخة كاملة من قاعدة البيانات."""
+    """تحميل نسخة تلقائية محفوظة (من طلبات التصفير أو جدول مجدول).
+
+    إدارة فقط، لأن الملف نسخة كاملة من قاعدة البيانات، ولشركة الملف
+    وحدها: معرّف الشركة في الاسم + سجل يثبت الملكية، وإلا رُفض الطلب.
+    """
 
     def get(self, request, filename):
         if not SAFE_FILENAME.match(filename or ""):
             return Response({"detail": "اسم الملف غير صالح."}, status=status.HTTP_400_BAD_REQUEST)
+        # الملكية قبل أي شيء: الملف نسخة كاملة من قاعدة البيانات، فلا
+        # يُخدم لغير شركته (أو للمشرف العام) ولو حمل backup:manage.
+        try:
+            owner_company_id = services.verify_backup_file_owner(request.user, filename)
+        except BackupError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
         path = backup_dir() / filename
         if not path.exists():
             return Response({"detail": "ملف النسخة غير موجود."}, status=status.HTTP_404_NOT_FOUND)
@@ -169,7 +180,7 @@ class AutoBackupDownloadView(_BackupBase):
             action="backup",
             resource_type="backup",
             label=filename,
-            details={"auto_backup_download": True},
+            details={"auto_backup_download": True, "owner_company_id": owner_company_id},
         )
         return FileResponse(
             open(path, "rb"),

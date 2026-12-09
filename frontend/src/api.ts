@@ -63,7 +63,10 @@ async function handle<T>(res: Response): Promise<T> {
     else if (d && typeof d === "object") {
       const parts: string[] = [];
       for (const [k, v] of Object.entries(d)) {
-        parts.push(Array.isArray(v) ? `${k}: ${v.join(", ")}` : `${k}: ${String(v)}`);
+        const text = Array.isArray(v) ? v.join(", ") : String(v);
+        // أخطاء النموذج العامة (non_field_errors) تُعرض كنص مباشر —
+        // اسم الحقل لا يعني شيئًا للمستخدم.
+        parts.push(k === "non_field_errors" ? text : `${k}: ${text}`);
       }
       if (parts.length) msg = parts.join(" | ");
     }

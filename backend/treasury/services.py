@@ -158,6 +158,8 @@ def post_treasury_transaction(
     created_by=None,
     confirm_negative_treasury=None,
     branch=None,
+    journal_source_type=None,
+    journal_source_id=None,
 ) -> TreasuryTransaction:
     """إنشاء حركة خزينة + ترحيل قيدها + تحديث الرصيد.
 
@@ -167,6 +169,13 @@ def post_treasury_transaction(
     (سداد فاتورة أجنبية: ذمة بقيمتها الدفترية + فرق عملة محقق)،
     ومجموعها الصافي يجب أن يساوي مبلغ الحركة (يتحقق post_journal
     من توازن القيد كله).
+
+    journal_source_type/journal_source_id اختياريان: وسم القيد بمصدر
+    المستند الذي أنشأ الحركة بدل الوسم العام treasury_transaction —
+    تسوية إقرار القيمة المضافة مثلًا مصدر نظامي معفى من حظر الترحيل
+    داخل فترة إقرار مقدَّم (FILED_PERIOD_EXEMPT_SOURCES)، فبلا وسمها
+    كانت التسوية بتاريخ داخل فترة مقدَّمة تُرفض بعد تمريرها على
+    الخزينة بعد أن كانت تمرّ.
     """
     amount = _money(amount)
     transaction_date = _require_date(transaction_date, "تاريخ الحركة")
@@ -221,6 +230,8 @@ def post_treasury_transaction(
         confirm_negative_treasury=confirm_negative_treasury,
         created_by=created_by,
         branch=branch,
+        journal_source_type=journal_source_type,
+        journal_source_id=journal_source_id,
     )
 
 
@@ -272,6 +283,8 @@ def _execute_treasury_posting(
     created_by=None,
     gate_checked=False,
     branch=None,
+    journal_source_type=None,
+    journal_source_id=None,
 ):
     """تنفيذ ترحيل حركة: بوابة اعتماد، فحص رصيد سالب، قيد، رصيد.
 
@@ -328,7 +341,8 @@ def _execute_treasury_posting(
         entry_date=transaction_date,
         description=description or ("قبض" if kind == "RECEIPT" else "صرف"),
         lines=lines,
-        source_type="treasury_transaction",
+        source_type=journal_source_type or "treasury_transaction",
+        source_id=journal_source_id or "",
         created_by=created_by,
         confirm_negative_treasury=confirm_negative_treasury,
         # فرع المستند صاحب الحركة إن مُرّر (دفعة مقدمة بخزينة عامة

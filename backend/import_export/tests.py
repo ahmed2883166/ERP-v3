@@ -333,6 +333,99 @@ class PartnersImportTests(ImportExportTestBase):
         self.assertEqual(res.data["created"], 1)
 
 
+class ImportAtomicityTests(ImportExportTestBase):
+    """قيمة خارج حدود العمود المالي لا تُنتج 500 ولا تترك صفوفًا محفوظة (SM-06).
+
+    قبل الإصلاح: خلية 1e20 كانت تمرّ من التحقق ثم ترفع DataError من قاعدة
+    البيانات فترجع 500، والصفوف السابقة في الملف تبقى محفوظة.
+    """
+
+    def _products(self):
+        return Product.objects.filter(company=self.company).count()
+
+    def test_huge_decimal_is_row_error_not_500(self):
+        res = self.upload(
+            "products",
+            ["الاسم", "الكود", "سعر البيع"],
+            [
+                ["قلم", "P001", 5],
+                ["دفتر", "P002", 1e20],
+            ],
+            {"name": 0, "sku": 1, "sale_price": 2},
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["created"], 1)
+        self.assertEqual(res.data["skipped"], 1)
+        self.assertEqual(res.data["errors"][0]["row"], 3)
+        self.assertEqual(res.data["errors"][0]["field"], "sale_price")
+        self.assertIn("خارج الحد", res.data["errors"][0]["message"])
+        self.assertTrue(Product.objects.filter(company=self.company, sku="P001").exists())
+        self.assertFalse(Product.objects.filter(company=self.company, sku="P002").exists())
+
+    def test_preview_reports_huge_decimal_as_invalid(self):
+        res = self.preview(
+            "products",
+            ["الاسم", "الكود", "سعر البيع"],
+            [["قلم", "P001", 1e20]],
+            {"name": 0, "sku": 1, "sale_price": 2},
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["valid_rows"], 0)
+        self.assertEqual(res.data["invalid_rows"], 1)
+        self.assertIn("خارج الحد", res.data["errors"][0]["message"])
+        self.assertEqual(self._products(), 0)
+
+    def test_largest_allowed_decimal_still_imports(self):
+        """الحد لا يمنع مبالغ كبيرة مشروعة (999,999,999,999.99)."""
+        res = self.upload(
+            "products",
+            ["الاسم", "الكود", "سعر البيع"],
+            [["أصل", "P100", 999999999999.99]],
+            {"name": 0, "sku": 1, "sale_price": 2},
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["created"], 1)
+        self.assertEqual(str(Product.objects.get(company=self.company, sku="P100").sale_price), "999999999999.99")
+
+    def test_database_error_returns_clean_400_and_rolls_back_whole_file(self):
+        """خطأ من قاعدة البيانات في الصف الثاني يتراجع عن الأول أيضًا."""
+        from unittest.mock import patch
+
+        from django.db import DataError
+
+        from import_export.services import _create_row as real_create_row
+
+        def flaky(entity_key, company, values):
+            if values["name"] == "ثانٍ":
+                raise DataError("value too long for type character varying(10)")
+            return real_create_row(entity_key, company, values)
+
+        with patch("import_export.services._create_row", side_effect=flaky):
+            res = self.upload(
+                "products",
+                ["الاسم", "الكود"],
+                [["أول", "P001"], ["ثانٍ", "P002"]],
+                {"name": 0, "sku": 1},
+            )
+        self.assertEqual(res.status_code, 400, res.data)
+        self.assertIn("تعذّر حفظ البيانات", res.data["detail"])
+        # الصف الأول كان سيُحفظ قبل الإصلاح؛ الآن الملف كله لم يُستورد.
+        self.assertEqual(self._products(), 0)
+
+    def test_two_rows_one_bad_value_leaves_only_valid_row(self):
+        """صفّان: أحدهما بقيمة خارج الحد — يُنشأ الصالح ويُرفض الفاسد."""
+        res = self.upload(
+            "products",
+            ["الاسم", "الكود", "سعر الشراء"],
+            [["أول", "P001", 10], ["ثانٍ", "P002", "1e20"]],
+            {"name": 0, "sku": 1, "purchase_price": 2},
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["created"], 1)
+        self.assertEqual(res.data["skipped"], 1)
+        self.assertEqual(self._products(), 1)
+
+
 class PartnersImportPermissionTests(ImportExportTestBase):
     """استيراد العملاء والموردين يرحّل قيد رصيد افتتاحي — فلا يكفي
     import_export:create (SM-02).

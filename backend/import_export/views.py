@@ -11,6 +11,7 @@
 import json
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import DatabaseError
 from django.http import HttpResponse
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied
@@ -35,7 +36,12 @@ XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml
 
 
 def _service_error(func):
-    """غلاف يحول ValidationError من الخدمات إلى 400 بدل 500."""
+    """غلاف يحول أخطاء الخدمات إلى 400 بدل 500.
+
+    DatabaseError (ومنها DataError لقيمة تتجاوز عمودًا) تُترجم إلى رسالة
+    نظيفة: تفاصيل SQL لا تخرج للعميل، والمعاملة تكون قد تراجعت في
+    run_import فلا يبقى صف محفوظ من ملف فاشل.
+    """
 
     def wrapper(*args, **kwargs):
         try:
@@ -46,6 +52,11 @@ def _service_error(func):
             )
         except (ValueError, KeyError, json.JSONDecodeError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except DatabaseError:
+            return Response(
+                {"detail": "تعذّر حفظ البيانات — تحقق من القيم المدخلة (قيمة أو نص خارج الحد المسموح)."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
     wrapper.__name__ = func.__name__
     return wrapper

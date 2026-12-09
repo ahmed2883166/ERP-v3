@@ -26,6 +26,11 @@ from retail.models import Category, Product
 
 MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB
 MAX_ROWS = 5000
+# حد قيمة عشرية في أي عمود: أكبر من أعمدة المال في النظام (15 رقمًا
+# منها رقمان عشريان). القيمة 1e20 مثلًا تجاوزت عمود numeric فيرتفع
+# DataError من قاعدة البيانات بعد أن حُفظت صفوف سابقة — هنا تُرفض
+# الصف قبل أي كتابة، برسالة عربية مفهومة.
+MAX_ABS_DECIMAL = Decimal(10) ** 12
 
 _ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 
@@ -226,13 +231,19 @@ def _parse_decimal(value, label):
     if isinstance(value, bool):
         raise ValidationError(f"قيمة غير صالحة في «{label}» — أرقام فقط.")
     if isinstance(value, (int, float)):
-        return Decimal(str(value))
-    text = str(value).strip().translate(_ARABIC_DIGITS)
-    text = text.replace(",", "").replace("٫", ".").replace("٬", "")
-    try:
-        return Decimal(text)
-    except InvalidOperation as exc:
-        raise ValidationError(f"قيمة غير صالحة في «{label}» — أرقام فقط.") from exc
+        parsed = Decimal(str(value))
+    else:
+        text = str(value).strip().translate(_ARABIC_DIGITS)
+        text = text.replace(",", "").replace("٫", ".").replace("٬", "")
+        try:
+            parsed = Decimal(text)
+        except InvalidOperation as exc:
+            raise ValidationError(f"قيمة غير صالحة في «{label}» — أرقام فقط.") from exc
+    # NaN / Infinity من خلية Excel لا معنى لها في عمود مالي، والمبالغ
+    # الأكبر من الحد تُرفض هنا بدل أن تنفجر في قاعدة البيانات.
+    if not parsed.is_finite() or abs(parsed) >= MAX_ABS_DECIMAL:
+        raise ValidationError(f"قيمة «{label}» خارج الحد المسموح — يجب أن تقل عن 1,000,000,000,000.")
+    return parsed
 
 
 def _parse_date(value, label):
@@ -415,14 +426,19 @@ def run_import(entity_key, company, mapping, rows):
 
     يعيد {created, skipped, errors}: created عدد ما أُنشئ، وskipped عدد
     ما رُفض، وerrors قائمة الأخطاء (رقم الصف + الحقل + السبب بالعربية).
+
+    كل الصفوف في معاملة واحدة: خطأ غير متوقع في صف (DataError مثلًا)
+    يتراجع عن الملف كله — ملف نصف مستورد أسوأ من ملف لم يُستورد، لأن
+    من يراه يفترض أنه اكتمل. الصفوف المرفوضة بالتحقق تُستبعد قبل أي
+    كتابة، فلا تشارك في هذه المعاملة.
     """
     entity_def(entity_key)
     clean_rows, errors = validate_rows(entity_key, company, mapping, rows)
     created = 0
-    for row in clean_rows:
-        with transaction.atomic():
+    with transaction.atomic():
+        for row in clean_rows:
             _create_row(entity_key, company, row["values"])
-        created += 1
+            created += 1
     return {"created": created, "skipped": len(rows) - created, "errors": errors}
 
 

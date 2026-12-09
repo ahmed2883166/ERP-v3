@@ -7,6 +7,7 @@ import threading
 from unittest import mock
 
 from django.core.cache import cache
+from django.db import connection
 from django.test import TestCase, TransactionTestCase, override_settings
 from rest_framework.test import APIClient
 
@@ -102,15 +103,18 @@ class SetupConcurrencyTests(TransactionTestCase):
         results = []
 
         def attempt(username):
-            client = APIClient()
-            barrier.wait(timeout=10)
-            resp = client.post(
-                "/api/setup/",
-                _setup_payload(username=username, company=f"شركة {username}"),
-                format="json",
-                REMOTE_ADDR="10.9.9.9",
-            )
-            results.append(resp.status_code)
+            try:
+                client = APIClient()
+                barrier.wait(timeout=10)
+                resp = client.post(
+                    "/api/setup/",
+                    _setup_payload(username=username, company=f"شركة {username}"),
+                    format="json",
+                    REMOTE_ADDR="10.9.9.9",
+                )
+                results.append(resp.status_code)
+            finally:
+                connection.close()
 
         threads = [threading.Thread(target=attempt, args=(f"admin{i}",)) for i in (1, 2)]
         for thread in threads:

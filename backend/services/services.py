@@ -1002,6 +1002,44 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
             }
         )
 
+    # أوامر بمبلغ ثابت (> 0) تحت عقد اشتراك شهري: دورة العقد تغطي الخدمة
+    # بالاشتراك، والأمر لا يُفوتر منفردًا — فمبلغه الثابت لا يدخل أي
+    # فاتورة. القرار المحاسبي مفتوح (هل يُفوتر فوق الاشتراك؟)، فهذا
+    # التقرير يُظهر المال المعلّق بوضوح ولا يغيّر الفوترة نفسها.
+    fixed_under_subscription = []
+    fixed_under_subscription_total = Decimal("0")
+    fixed_orders = (
+        orders.filter(
+            contract__billing_mode=ServiceContract.BillingMode.MONTHLY,
+            amount__gt=0,
+            status=ServiceOrder.Status.DONE,
+            sales_invoice__isnull=True,
+        )
+        .select_related("customer", "contract")
+        .order_by("completed_at", "id")
+    )
+    for order in fixed_orders:
+        if order.completed_at is not None:
+            reference_day = timezone.localtime(order.completed_at).date()
+        else:
+            reference_day = order.scheduled_date or order.order_date or today
+        period_start, period_end = _period_for(order.contract, reference_day)
+        fixed_under_subscription_total += order.amount
+        fixed_under_subscription.append(
+            {
+                "id": order.pk,
+                "title": order.title,
+                "customer_name": order.customer.name if order.customer_id else None,
+                "contract": order.contract_id,
+                "contract_title": order.contract.title,
+                "amount": str(_money(order.amount)),
+                "completed_at": order.completed_at.isoformat() if order.completed_at else None,
+                "period": f"{period_start:%Y-%m}",
+                "period_start": str(period_start),
+                "period_end": str(period_end),
+            }
+        )
+
     total_revenue = sum((Decimal(row["revenue"]) for row in by_period), Decimal("0"))
     return {
         "total_revenue": str(_money(total_revenue)),
@@ -1012,4 +1050,9 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         "unassigned_open": unassigned_open,
         "unbilled_done": unbilled,
         "unbilled_total": str(_money(unbilled_total)),
+        "fixed_under_subscription_label": (
+            "أوامر شغل بمبلغ ثابت تحت اشتراك شهري منفذة ولم تُفوتر — الاشتراك يغطي الخدمة فلا تدخل أي فاتورة"
+        ),
+        "fixed_under_subscription": fixed_under_subscription,
+        "fixed_under_subscription_total": str(_money(fixed_under_subscription_total)),
     }

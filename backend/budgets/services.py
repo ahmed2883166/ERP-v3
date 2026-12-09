@@ -1,7 +1,12 @@
 """خدمات الموازنات: مخطط مقابل فعلي من القيود الفعّالة.
 
-الموازنة رقابة لا قيد: تجاوز سطر موازنة لا يمنع الترحيل أبدًا —
-التقرير فقط يبرز التجاوز بوضوح.
+الموازنة رقابة قبل الترحيل، لا تقرير بعدها فقط: `accounting.services.post_journal`
+يفحص كل قيد يجعل حساب مصروف يتجاوز سطر موازنة شهره، ويرفض ترحيله بـ
+`BudgetOverrunConfirmationRequired` حتى يأتي تأكيد صريح (`confirm_budget_overrun=True`
+أو الترويسة `X-CONFIRM-BUDGET-OVERRUN`)؛ وبعد التأكيد يُرحَّل القيد ويُسجَّل
+التأكيد في سجل التدقيق ويُرسَل إشعار بريد لمديري الشركة. هذا التقرير يعرض
+بعد ذلك المخطط مقابل الفعلي والانحراف، ويفصل المصروفات عن الإيرادات لأن
+جمعهما في رقم واحد لا معنى محاسبي له.
 """
 
 import calendar
@@ -11,6 +16,13 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db.models import Sum
 
 from accounting.services import effective_journal_lines
+
+# أقسام التقرير: كل سطر يُنسب إلى قسم بطبيعة حسابه.
+SECTIONS = ("expense", "revenue", "asset", "liability", "equity")
+# الاتجاه السيئ للانحراف حسب طبيعة الحساب: مصروف/أصل/خصم يتجاوز المخطط
+# تجاوزٌ (التزامات أكبر من المخطط عبء زائد)، وإيراد/حقوق ملكية دون
+# المخطط تقصيرٌ.
+BAD_WHEN_ABOVE = ("expense", "asset", "liability")
 
 
 def _to_cents(value: Decimal) -> Decimal:
@@ -25,12 +37,49 @@ def _natural_net(kind: str, debit: Decimal, credit: Decimal) -> Decimal:
     return _to_cents(net)
 
 
-def budget_vs_actual(company, fiscal_year, up_to_month=None) -> dict:
-    """تقرير موازنة مقابل فعلي لسنة مالية: لكل حساب له موازنة.
+def _build_row(code, name, kind, budget, actual, has_budget):
+    """سطر تقرير واحد: مخطط، فعلي، انحراف، وعلامتا التجاوز والانحراف غير الملائم.
 
-    المخطط = مجموع أشهر السنة (أو حتى الشهر المحدد)؛ الفعلي = صافي
+    `overrun` حرفيًا: الفعلي أكبر من المخطط (يتجاوز السقف) — صحيح للمصروف،
+    وهو «فوق المستهدف» للإيراد وليس تجاوزًا سيئًا. `unfavorable` هو الانحراف
+    في الاتجاه السيئ حسب طبيعة الحساب، وهو ما يُبرَز في الواجهة.
+    """
+    variance = _to_cents(actual - budget)
+    if kind in BAD_WHEN_ABOVE:
+        unfavorable = has_budget and actual > budget
+    else:
+        unfavorable = has_budget and budget > 0 and actual < budget
+    return {
+        "account_code": code,
+        "account_name": name,
+        "kind": kind,
+        "section": kind if kind in SECTIONS else "expense",
+        "has_budget": has_budget,
+        "budgeted": str(budget),
+        "actual": str(actual),
+        "variance": str(variance),
+        "variance_pct": (str(_to_cents(variance / budget * Decimal("100"))) if budget != 0 else None),
+        "overrun": actual > budget,
+        "unfavorable": unfavorable,
+    }
+
+
+def _totals():
+    return {section: {"budgeted": Decimal("0.00"), "actual": Decimal("0.00")} for section in SECTIONS}
+
+
+def budget_vs_actual(company, fiscal_year, up_to_month=None) -> dict:
+    """تقرير موازنة مقابل فعلي لسنة مالية.
+
+    السطور: كل حساب له سطر موازنة (أي طبيعة)، زائد كل حساب مصروف أو إيراد
+    له حركة فعلية بلا سطر موازنة — وإلا خفّض إجمالي الفعلي نفقات حقيقية
+    بصمت. المخطط = مجموع أشهر السنة (أو حتى الشهر المحدد)؛ الفعلي = صافي
     القيود الفعّالة (مرحّلة + معكوسة يلغيها قيد العكس) في الفترة نفسها
     بالاتجاه الطبيعي للحساب؛ الانحراف = فعلي − مخطط.
+
+    الإجماليات منفصلة: مصروفات، إيرادات، وصافي = إيرادات − مصروفات، مع
+    إجمالي لكل طبيعة حساب أخرى لها سطور موازنة. لا يوجد «إجمالي مخطط»
+    واحد يجمع المصروفات والإيرادات معًا.
     """
     from .models import BudgetLine
 
@@ -48,7 +97,7 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None) -> dict:
         months = list(range(1, 13))
         end = fiscal_year.end_date
 
-    budgeted = (
+    budget_rows = list(
         BudgetLine.objects.filter(
             company=company,
             fiscal_year=fiscal_year,
@@ -58,56 +107,71 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None) -> dict:
         .annotate(amount=Sum("amount"))
         .order_by("account__code")
     )
-    actuals = {
-        row["account__code"]: _natural_net(row["account__kind"], row["debit"], row["credit"])
+    actual_rows = {
+        row["account__code"]: row
         for row in (
             effective_journal_lines(company)
             .filter(entry__entry_date__gte=fiscal_year.start_date, entry__entry_date__lte=end)
             # قيود الإقفال تصفّر الإيراد/المصروف إلى حقوق الملكية؛
             # إدخالها في الفعلي يلغي أداء السنة، فتُستبعد (وعكسها يرث نوعها).
             .exclude(entry__source_type="closing")
-            .values("account__code", "account__kind")
+            .values("account__code", "account__name_ar", "account__kind")
             .annotate(debit=Sum("debit"), credit=Sum("credit"))
         )
     }
+
     rows = []
-    total_budgeted = Decimal("0")
-    total_actual = Decimal("0")
-    for row in budgeted:
+    totals = _totals()
+    budgeted_codes = set()
+    for row in budget_rows:
         code = row["account__code"]
+        budgeted_codes.add(code)
         budget = _to_cents(row["amount"] or Decimal("0"))
-        actual = _to_cents(actuals.get(code, Decimal("0")))
-        variance = _to_cents(actual - budget)
-        # التجاوز في الاتجاه السيئ حسب طبيعة الحساب: مصروف/أصل/خصوم
-        # يتجاوز المخطط تجاوزٌ (التزامات أكبر من المخطط عبء زائد)،
-        # وإيراد/حقوق ملكية دون المخطط تقصيرٌ.
-        if row["account__kind"] in ("expense", "asset", "liability"):
-            overrun = actual > budget
-        else:
-            overrun = budget > 0 and actual < budget
-        rows.append(
-            {
-                "account_code": code,
-                "account_name": row["account__name_ar"],
-                "kind": row["account__kind"],
-                "budgeted": str(budget),
-                "actual": str(actual),
-                "variance": str(variance),
-                "variance_pct": (str(_to_cents(variance / budget * Decimal("100"))) if budget != 0 else None),
-                "overrun": overrun,
-            }
+        actual_row = actual_rows.get(code)
+        actual = (
+            _natural_net(actual_row["account__kind"], actual_row["debit"], actual_row["credit"])
+            if actual_row
+            else Decimal("0.00")
         )
-        total_budgeted += budget
-        total_actual += actual
+        rows.append(_build_row(code, row["account__name_ar"], row["account__kind"], budget, actual, True))
+
+    # حسابات مصروف/إيراد لها حركة فعلية بلا سطر موازنة: تظهر بمخطط صفر
+    # (has_budget = False) حتى لا يخفّض إجمالي الفعلي نفقات أو إيرادات
+    # حقيقية. حسابات الميزانية (أصل/خصم/حقوق ملكية) لا تُدخَل بلا موازنة:
+    # حركتها مركز مالي لا أداء، وحضورها بلا سطر موازنة ضجيج لا تقرير.
+    for code in sorted(actual_rows):
+        if code in budgeted_codes:
+            continue
+        row = actual_rows[code]
+        if row["account__kind"] not in ("expense", "revenue"):
+            continue
+        actual = _natural_net(row["account__kind"], row["debit"], row["credit"])
+        if actual == 0:
+            continue
+        rows.append(_build_row(code, row["account__name_ar"], row["account__kind"], Decimal("0.00"), actual, False))
+
+    rows.sort(key=lambda r: r["account_code"])
+    for row in rows:
+        bucket = totals[row["section"]]
+        bucket["budgeted"] += Decimal(row["budgeted"])
+        bucket["actual"] += Decimal(row["actual"])
+
+    totals["net"] = {
+        "budgeted": _to_cents(totals["revenue"]["budgeted"] - totals["expense"]["budgeted"]),
+        "actual": _to_cents(totals["revenue"]["actual"] - totals["expense"]["actual"]),
+    }
+    for section in list(totals):
+        totals[section]["budgeted"] = str(_to_cents(totals[section]["budgeted"]))
+        totals[section]["actual"] = str(_to_cents(totals[section]["actual"]))
+        totals[section]["variance"] = str(
+            _to_cents(Decimal(totals[section]["actual"]) - Decimal(totals[section]["budgeted"]))
+        )
+
     return {
         "fiscal_year": fiscal_year.name,
         "up_to_month": up_to_month,
         "date_from": str(fiscal_year.start_date),
         "date_to": str(end),
         "rows": rows,
-        "totals": {
-            "budgeted": str(_to_cents(total_budgeted)),
-            "actual": str(_to_cents(total_actual)),
-            "variance": str(_to_cents(total_actual - total_budgeted)),
-        },
+        "totals": totals,
     }

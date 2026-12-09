@@ -12,7 +12,7 @@ from accounting.services import get_account
 from core.models import FiscalYear
 from core.permissions import CompanyScopedMixin, company_from_request
 
-from .models import BudgetLine
+from .models import MAX_BUDGET_AMOUNT, BudgetLine
 from .serializers import BudgetLineSerializer
 from .services import budget_vs_actual
 
@@ -89,9 +89,7 @@ class BudgetLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             if not amount.is_finite() or amount < 0:
                 errors.append(f"الصف {index}: المبلغ يجب أن يكون صفرًا أو أكبر.")
                 continue
-            if amount != amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) or amount > Decimal(
-                "9999999999999.99"
-            ):
+            if amount != amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) or amount > MAX_BUDGET_AMOUNT:
                 errors.append(f"الصف {index}: المبلغ غير صحيح.")
                 continue
             if isinstance(account_ref, str):

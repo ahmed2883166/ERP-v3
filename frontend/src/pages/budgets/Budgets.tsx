@@ -1,7 +1,8 @@
 // موازنات الشركة: مبلغ مخطط لكل حساب ولكل شهر من السنة المالية.
 // الأشهر 1..12 أشهر السنة المالية (الشهر 1 = أول شهر في السنة المالية).
-// الموازنة رقابة لا قيد: تجاوز سطر موازنة لا يمنع الترحيل أبدًا —
-// التقرير فقط يبرز التجاوز بوضوح (مصروف فوق المخطط، أو إيراد دون المخطط).
+// الموازنة رقابة قبل الترحيل: قيد يجعل مصروفًا يتجاوز موازنة شهره يرفضه
+// الخادم (409) حتى تأكيد صريح، ثم يُرحَّل ويُسجَّل ويُبلَّغ. التقرير يفصل
+// المصروفات عن الإيرادات، والصافي = إيرادات − مصروفات.
 import { useMemo, useState, type FormEvent } from "react";
 import {
   apiGet,
@@ -19,11 +20,22 @@ interface BudgetRow {
   account_code: string;
   account_name: string;
   kind: string;
+  section: string;
+  has_budget: boolean;
   budgeted: string;
   actual: string;
   variance: string;
   variance_pct: string | null;
+  /** الفعلي أكبر من المخطط حرفيًا (للإيراد: فوق المستهدف، وليس سيئًا). */
   overrun: boolean;
+  /** الانحراف في الاتجاه السيئ حسب طبيعة الحساب (مصروف فوق المخطط أو إيراد دونه). */
+  unfavorable: boolean;
+}
+
+interface BudgetSectionTotals {
+  budgeted: string;
+  actual: string;
+  variance: string;
 }
 
 interface BudgetReport {
@@ -32,7 +44,29 @@ interface BudgetReport {
   date_from: string;
   date_to: string;
   rows: BudgetRow[];
-  totals: { budgeted: string; actual: string; variance: string };
+  totals: Record<string, BudgetSectionTotals>;
+}
+
+// أقسام الإجمالي: المصروفات والإيرادات والصافي دائمًا، وأي طبيعة حساب
+// أخرى (أصل/خصم/حقوق ملكية) فقط عند وجود سطور موازنة لها.
+const TOTAL_SECTIONS: { key: string; label: string; always: boolean }[] = [
+  { key: "expense", label: "إجمالي المصروفات", always: true },
+  { key: "revenue", label: "إجمالي الإيرادات", always: true },
+  { key: "net", label: "الصافي (إيرادات − مصروفات)", always: true },
+  { key: "asset", label: "إجمالي الأصول", always: false },
+  { key: "liability", label: "إجمالي الخصوم", always: false },
+  { key: "equity", label: "إجمالي حقوق الملكية", always: false },
+];
+
+function isZeroSection(t: BudgetSectionTotals | undefined): boolean {
+  if (!t) return true;
+  return Number(t.budgeted) === 0 && Number(t.actual) === 0;
+}
+
+function statusLabel(row: BudgetRow): string {
+  if (!row.has_budget) return "بلا موازنة";
+  if (!row.unfavorable) return "ضمن المخطط";
+  return row.kind === "revenue" ? "دون المستهدف" : "تجاوز";
 }
 
 interface BudgetLine {
@@ -183,7 +217,7 @@ export function BudgetsPage() {
     <div>
       <PageHeader
         title="موازنات الشركة"
-        subtitle="مبلغ مخطط لكل حساب ولكل شهر من السنة المالية — الموازنة رقابة لا قيد، فالتجاوز لا يمنع الترحيل"
+        subtitle="مبلغ مخطط لكل حساب ولكل شهر من السنة المالية — ترحيل يتجاوز موازنة شهره يوقف حتى تأكيد صريح"
       />
       <Card title="السنة المالية">
         <div className="form-grid">
@@ -336,7 +370,7 @@ export function BudgetsPage() {
                 </thead>
                 <tbody>
                   {report.data.rows.map((r) => (
-                    <tr key={r.account_code} className={r.overrun ? "row-danger" : undefined}>
+                    <tr key={r.account_code} className={r.unfavorable ? "row-danger" : undefined}>
                       <td>
                         {r.account_code} — {r.account_name}
                       </td>
@@ -344,24 +378,31 @@ export function BudgetsPage() {
                       <td>{fmtMoney(r.actual)}</td>
                       <td>{fmtMoney(r.variance)}</td>
                       <td>{r.variance_pct === null ? "—" : `${r.variance_pct}%`}</td>
-                      <td>{r.overrun ? "تجاوز" : "ضمن المخطط"}</td>
+                      <td>{statusLabel(r)}</td>
                     </tr>
                   ))}
-                  <tr>
-                    <td>
-                      <strong>الإجمالي</strong>
-                    </td>
-                    <td>
-                      <strong>{fmtMoney(report.data.totals.budgeted)}</strong>
-                    </td>
-                    <td>
-                      <strong>{fmtMoney(report.data.totals.actual)}</strong>
-                    </td>
-                    <td>
-                      <strong>{fmtMoney(report.data.totals.variance)}</strong>
-                    </td>
-                    <td colSpan={2}>—</td>
-                  </tr>
+                  {TOTAL_SECTIONS.filter(
+                    (s) => s.always || !isZeroSection(report.data?.totals[s.key]),
+                  ).map((s) => {
+                    const t = report.data?.totals[s.key];
+                    return (
+                      <tr key={s.key}>
+                        <td>
+                          <strong>{s.label}</strong>
+                        </td>
+                        <td>
+                          <strong>{fmtMoney(t?.budgeted ?? "0")}</strong>
+                        </td>
+                        <td>
+                          <strong>{fmtMoney(t?.actual ?? "0")}</strong>
+                        </td>
+                        <td>
+                          <strong>{fmtMoney(t?.variance ?? "0")}</strong>
+                        </td>
+                        <td colSpan={2}>—</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

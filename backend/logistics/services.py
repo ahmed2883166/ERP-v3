@@ -668,6 +668,12 @@ def issue_driver_custody(
         raise ValueError("السائق تابع لصاحب عربية آخر.")
     if waybill is not None and (waybill.company_id != company.pk or waybill.owner_id != owner.pk):
         raise ValueError("البوليصة لا تتبع صاحب العربية المحدد.")
+    # عهدة على فرع غير فرع البوليصة تُخصم في تسوية فرع آخر؛ فرع البوليصة
+    # هو المرجع عند وجود بوليصة.
+    if waybill is not None and waybill.branch_id and branch is not None:
+        branch_id = getattr(branch, "pk", branch)
+        if branch_id != waybill.branch_id:
+            raise ValueError("فرع العهدة لا يطابق فرع البوليصة — اختر فرع البوليصة أو بوليصة من نفس الفرع.")
     custody = DriverCustody.objects.create(
         company=company,
         branch=branch,

@@ -1854,11 +1854,15 @@ def _ratio_str(value):
     return None if value is None else str(value.quantize(FOUR_PLACES, rounding=ROUND_HALF_UP))
 
 
-def _ratio_components(company, date_from, date_to):
-    """مكوّنات النسب لفترة وتاريخ: قائمة دخل الفترة + ميزانية آخر الفترة."""
-    isd = income_statement(company, date_from, date_to)
-    bsd = balance_sheet(company, date_to)
-    bal = _balance_map(company, date_to=date_to)
+def _ratio_components(company, date_from, date_to, branch=None):
+    """مكوّنات النسب لفترة وتاريخ: قائمة دخل الفترة + ميزانية آخر الفترة.
+
+    branch: النسب كلها على نطاق الفرع نفسه (دخل + ميزانية + أرصدة)،
+    فلا تختلط أصول فرع بإيراد فرع آخر.
+    """
+    isd = income_statement(company, date_from, date_to, branch=branch)
+    bsd = balance_sheet(company, date_to, branch=branch)
+    bal = _balance_map(company, date_to=date_to, branch=branch)
     # الأصول المتداولة: كل حساب أصل (kind) ليس تحت 1400/1410 — أي
     # حساب مخصص تحت 1100 (مثل 1101) يدخل، وحساب مخصص تحت 1400
     # (مثل 1401) يبقى ثابتًا. CURRENT_ASSET_CODES ثابتٌ مقصودًا
@@ -1925,14 +1929,18 @@ def _ratio_components(company, date_from, date_to):
     }
 
 
-def financial_ratios(company, date_from, date_to, compare_year):
+def financial_ratios(company, date_from, date_to, compare_year, branch=None):
     """النسب المالية — الحالية + سنة المقارنة، كلها من القيود المرحّلة.
-    أيام التحصيل/المخزون/السداد تُحسب على أيام الفترة المطلوبة نفسها."""
+    أيام التحصيل/المخزون/السداد تُحسب على أيام الفترة المطلوبة نفسها.
+
+    branch: نطاق الفرع (يُمرَّر للمكوّنات كلها)؛ بلا فرع = كل الفروع
+    شاملًا القيود بلا فرع، كما في الميزان.
+    """
     prior_from = _replace_year(date_from, compare_year)
     prior_to = _replace_year(date_to, compare_year)
     days = Decimal((date_to - date_from).days + 1)
-    cur = _ratio_components(company, date_from, date_to)
-    pri = _ratio_components(company, prior_from, prior_to)
+    cur = _ratio_components(company, date_from, date_to, branch=branch)
+    pri = _ratio_components(company, prior_from, prior_to, branch=branch)
 
     def _days_ratio(balance, base):
         value = _div(balance, base)
@@ -2147,7 +2155,7 @@ def _tax_version_label(country, on_date):
     }
 
 
-def payroll_tax(company, date_from, date_to) -> dict:
+def payroll_tax(company, date_from, date_to, branch=None) -> dict:
     """تقرير ضريبة كسب العمل — من سطور الضريبة المخزنة في دورات معتمدة.
 
     مصر: صف لكل موظف في كل دورة (الإجمالي، الوعاء الشهري بعد خصم
@@ -2155,6 +2163,11 @@ def payroll_tax(company, date_from, date_to) -> dict:
     على نهاية الدورة، الصافي).
     السعودية: لا ضريبة دخل على الرواتب إطلاقًا — النتيجة صريحة بلا
     جدول صفري، مع إحالة لتقرير التأمينات (GOSI).
+
+    branch: تصفية صفوف فقط على فرع الموظف (الضريبة المخزنة لكل موظف
+    لا تُعاد حسابها). الدورة قد تكون على مستوى الشركة، فصفوف فرع ما
+    تظهر وحدها ومجاميعها جزء من مجاميع الشركة لا رقم جديد. بلا فرع =
+    كل الفروع كما قبل.
     """
     pack = get_tax_pack(company.country)
     cycles = list(_tax_cycles(company, date_from, date_to))
@@ -2169,7 +2182,10 @@ def payroll_tax(company, date_from, date_to) -> dict:
     if pack["has_income_tax"]:
         for cycle in cycles:
             version = _tax_version_label(company.country, cycle.period_end)
-            for result in cycle.results.select_related("employee").prefetch_related("lines"):
+            results = cycle.results.select_related("employee").prefetch_related("lines")
+            if branch is not None:
+                results = results.filter(employee__branch=branch)
+            for result in results:
                 lines = _statutory_lines(result)
                 tax_amount = sum((l.amount for l in lines["tax"]), Decimal("0"))
                 taxable = None
@@ -2223,13 +2239,16 @@ def payroll_tax(company, date_from, date_to) -> dict:
     }
 
 
-def social_insurance(company, date_from, date_to) -> dict:
+def social_insurance(company, date_from, date_to, branch=None) -> dict:
     """تقرير التأمينات الاجتماعية — من سطور التأمينات المخزنة في دورات معتمدة.
 
     مصر: تأمينات اجتماعية (موظف 11% / صاحب عمل 18.75% — من إعدادات
     مجموعة قواعد الدورة). السعودية: GOSI — سعودي (9.75% / 11.75%)
     وغير سعودي (موظف 0% / صاحب عمل 2% أخطار مهنية)، حسب جنسية الموظف
     المخزنة. الأجر الخاضع = الأجر التأميني مقيدًا بالحدين الأدنى والأقصى.
+
+    branch: تصفية صفوف فقط على فرع الموظف (الاشتراكات المخزنة لا تُعاد
+    حسابها)؛ بلا فرع = كل الفروع كما قبل.
     """
     pack = get_tax_pack(company.country)
     cycles = list(_tax_cycles(company, date_from, date_to))
@@ -2237,7 +2256,10 @@ def social_insurance(company, date_from, date_to) -> dict:
     totals = {"employee_share": Decimal("0"), "employer_share": Decimal("0")}
     employees_seen = set()
     for cycle in cycles:
-        for result in cycle.results.select_related("employee").prefetch_related("lines"):
+        results = cycle.results.select_related("employee").prefetch_related("lines")
+        if branch is not None:
+            results = results.filter(employee__branch=branch)
+        for result in results:
             lines = _statutory_lines(result)
             if not lines["employee_insurance"] and not lines["employer_insurance"]:
                 continue
@@ -3108,11 +3130,14 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
     }
 
 
-def analytical_expenses(company, date_from, date_to, cost_center=None) -> dict:
+def analytical_expenses(company, date_from, date_to, cost_center=None, branch=None) -> dict:
     """المصروفات التحليلية: مصروفات 6xxx من القيود الفعّالة مجمّعة
     حسب مركز التكلفة × الحساب، مع سلة «بدون مركز تكلفة» للسطور بلا مركز.
 
     صافي السطر = مدين − دائن (فقيد العكس يلغي أثر الأصل في المركز نفسه).
+
+    branch: نطاق فرع واحد بنفس قاعدة الميزان (فرع السطر وإلا فرع القيد)؛
+    بلا فرع = كل الفروع شاملًا القيود بلا فرع.
     """
     lines = (
         effective_journal_lines(company)
@@ -3127,6 +3152,8 @@ def analytical_expenses(company, date_from, date_to, cost_center=None) -> dict:
     )
     if cost_center is not None:
         lines = lines.filter(cost_center=cost_center)
+    if branch is not None:
+        lines = lines.filter(branch_line_q(branch))
     grouped = {}
     for line in lines:
         bucket = grouped.setdefault(
@@ -3182,8 +3209,12 @@ def analytical_expenses(company, date_from, date_to, cost_center=None) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def purchase_by_supplier(company, date_from, date_to) -> dict:
-    """المشتريات حسب المورّد (فواتير مرحّلة مطروحًا منها المرتجعات)."""
+def purchase_by_supplier(company, date_from, date_to, branch=None) -> dict:
+    """المشتريات حسب المورّد (فواتير مرحّلة مطروحًا منها المرتجعات).
+
+    branch: نطاق فرع واحد على الفواتير والمرتجعات معًا (وثائق المشتريات
+    تحمل فرعًا إلزاميًا، فلا صفوف بلا فرع هنا).
+    """
     rows = {}
     invoices = PurchaseInvoice.objects.filter(
         company=company,
@@ -3191,6 +3222,8 @@ def purchase_by_supplier(company, date_from, date_to) -> dict:
         invoice_date__gte=date_from,
         invoice_date__lte=date_to,
     ).select_related("supplier")
+    if branch is not None:
+        invoices = invoices.filter(branch=branch)
     for inv in invoices:
         row = rows.setdefault(
             inv.supplier_id,
@@ -3209,6 +3242,8 @@ def purchase_by_supplier(company, date_from, date_to) -> dict:
         return_date__gte=date_from,
         return_date__lte=date_to,
     ).select_related("supplier")
+    if branch is not None:
+        returns = returns.filter(branch=branch)
     for ret in returns:
         row = rows.setdefault(
             ret.supplier_id,
@@ -3238,8 +3273,11 @@ def purchase_by_supplier(company, date_from, date_to) -> dict:
     }
 
 
-def purchase_by_product(company, date_from, date_to) -> dict:
-    """المشتريات حسب المنتج/التصنيف (بنود فواتير مرحّلة)."""
+def purchase_by_product(company, date_from, date_to, branch=None) -> dict:
+    """المشتريات حسب المنتج/التصنيف (بنود فواتير مرحّلة).
+
+    branch: نطاق فرع واحد على بنود الفواتير والمرتجعات.
+    """
     from purchasing.models import PurchaseInvoiceLine, PurchaseReturnLine
 
     lines = (
@@ -3253,6 +3291,8 @@ def purchase_by_product(company, date_from, date_to) -> dict:
         .annotate(quantity=Sum("quantity"), total=Sum("line_total"))
         .order_by("-total")
     )
+    if branch is not None:
+        lines = lines.filter(invoice__branch=branch)
     ret_lines = (
         PurchaseReturnLine.objects.filter(
             purchase_return__company=company,
@@ -3263,6 +3303,8 @@ def purchase_by_product(company, date_from, date_to) -> dict:
         .values("product__id")
         .annotate(quantity=Sum("quantity"), total=Sum("line_total"))
     )
+    if branch is not None:
+        ret_lines = ret_lines.filter(purchase_return__branch=branch)
     ret_by_product = {r["product__id"]: r for r in ret_lines}
     rows = []
     for row in lines:
@@ -3291,9 +3333,13 @@ def purchase_by_product(company, date_from, date_to) -> dict:
     }
 
 
-def purchase_price_variance(company, date_from, date_to) -> dict:
+def purchase_price_variance(company, date_from, date_to, branch=None) -> dict:
     """تباين الأسعار: سعر كل بند في أمر شراء مقابل آخر سعر شراء سابق
-    لنفس المنتج (من فاتورة مرحّلة) — الفرق % لكل بند ومتوسط لكل منتج."""
+    لنفس المنتج (من فاتورة مرحّلة) — الفرق % لكل بند ومتوسط لكل منتج.
+
+    branch: أوامر وفواتير الفرع نفسه (سعر مرجعي من فرع آخر كان يقارن
+    سعر فرع بسعر غيره).
+    """
     from purchasing.models import PurchaseInvoiceLine, PurchaseOrderLine
 
     # آخر سعر شراء لكل منتج قبل الفترة (مرجع)، وآخر سعر داخل الفترة.
@@ -3307,17 +3353,18 @@ def purchase_price_variance(company, date_from, date_to) -> dict:
         .select_related("order", "product")
         .order_by("order__order_date", "id")
     )
+    if branch is not None:
+        po_lines = po_lines.filter(order__branch=branch)
     for line in po_lines:
-        prior = (
-            PurchaseInvoiceLine.objects.filter(
-                invoice__company=company,
-                product=line.product,
-                invoice__status=PurchaseInvoice.Status.POSTED,
-                invoice__invoice_date__lt=line.order.order_date,
-            )
-            .order_by("-invoice__invoice_date", "-id")
-            .first()
+        prior_qs = PurchaseInvoiceLine.objects.filter(
+            invoice__company=company,
+            product=line.product,
+            invoice__status=PurchaseInvoice.Status.POSTED,
+            invoice__invoice_date__lt=line.order.order_date,
         )
+        if branch is not None:
+            prior_qs = prior_qs.filter(invoice__branch=branch)
+        prior = prior_qs.order_by("-invoice__invoice_date", "-id").first()
         if prior is None:
             continue
         old = prior.unit_cost
@@ -3348,7 +3395,7 @@ def purchase_price_variance(company, date_from, date_to) -> dict:
     }
 
 
-def purchase_on_time_delivery(company, date_from, date_to) -> dict:
+def purchase_on_time_delivery(company, date_from, date_to, branch=None) -> dict:
     """التزام التوريد: مدة الاستلام لكل أمر شراء (تاريخ أول فاتورة
     مرتبطة به − تاريخ الأمر) — متوسط المدة + عدد الأوامر المستلمة
     خلال 7 أيام مقابل ما بعدها. لا تاريخ تسليم متوقع مسجَّل على
@@ -3366,6 +3413,8 @@ def purchase_on_time_delivery(company, date_from, date_to) -> dict:
         .select_related("supplier")
         .prefetch_related("invoices")
     )
+    if branch is not None:
+        orders = orders.filter(branch=branch)
     rows = []
     for order in orders:
         posted_invoices = [inv for inv in order.invoices.all() if inv.status == PurchaseInvoice.Status.POSTED]
@@ -3397,9 +3446,9 @@ def purchase_on_time_delivery(company, date_from, date_to) -> dict:
     }
 
 
-def top_suppliers(company, date_from, date_to, limit=10) -> dict:
+def top_suppliers(company, date_from, date_to, limit=10, branch=None) -> dict:
     """أكبر الموردين إنفاقًا في الفترة (من purchase_by_supplier)."""
-    data = purchase_by_supplier(company, date_from, date_to)
+    data = purchase_by_supplier(company, date_from, date_to, branch=branch)
     return {
         "company": company.id,
         "date_from": str(date_from),

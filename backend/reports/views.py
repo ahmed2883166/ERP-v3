@@ -53,7 +53,8 @@ class _ReportView(APIView):
         """نطاق فرع التقرير — الاختيار الصريح (X-Branch أو ?branch=)،
         وإلا فرع المستخدم: مستخدم محدود بفرع يرى فرعه وحده، وكل
         الفروع لمدير الشركة/حامل branch:all فقط (وحده يقرأ القيود
-        بلا فرع أيضًا)."""
+        بلا فرع أيضًا). فمجموع تقرير فرع قد لا يطابق تقرير الشركة —
+        متوقع ومقبول، وليس عيبًا."""
         return report_branch_from_request(request)
 
     def _period(self, request):
@@ -197,7 +198,9 @@ class RatiosView(_ReportView):
             return err
         if compare_year is None:
             compare_year = date_from.year - 1
-        return Response(services.financial_ratios(company, date_from, date_to, compare_year))
+        return Response(
+            services.financial_ratios(company, date_from, date_to, compare_year, branch=self._branch(request))
+        )
 
 
 class ArAgingView(_ReportView):
@@ -292,7 +295,7 @@ class PayrollTaxView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        return Response(services.payroll_tax(company, date_from, date_to))
+        return Response(services.payroll_tax(company, date_from, date_to, branch=self._branch(request)))
 
 
 class SocialInsuranceView(_ReportView):
@@ -305,7 +308,7 @@ class SocialInsuranceView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        return Response(services.social_insurance(company, date_from, date_to))
+        return Response(services.social_insurance(company, date_from, date_to, branch=self._branch(request)))
 
 
 class SalesTaxView(_ReportView):
@@ -417,7 +420,11 @@ class AnalyticalExpensesView(_ReportView):
             cost_center = CostCenter.objects.filter(company=company, pk=raw).first()
             if cost_center is None:
                 return Response({"detail": "مركز التكلفة غير موجود."}, status=status.HTTP_404_NOT_FOUND)
-        return Response(services.analytical_expenses(company, date_from, date_to, cost_center=cost_center))
+        return Response(
+            services.analytical_expenses(
+                company, date_from, date_to, cost_center=cost_center, branch=self._branch(request)
+            )
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -433,7 +440,7 @@ class PurchaseBySupplierView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        return Response(services.purchase_by_supplier(company, date_from, date_to))
+        return Response(services.purchase_by_supplier(company, date_from, date_to, branch=self._branch(request)))
 
 
 class PurchaseByProductView(_ReportView):
@@ -444,7 +451,7 @@ class PurchaseByProductView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        return Response(services.purchase_by_product(company, date_from, date_to))
+        return Response(services.purchase_by_product(company, date_from, date_to, branch=self._branch(request)))
 
 
 class PurchasePriceVarianceView(_ReportView):
@@ -455,7 +462,7 @@ class PurchasePriceVarianceView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        return Response(services.purchase_price_variance(company, date_from, date_to))
+        return Response(services.purchase_price_variance(company, date_from, date_to, branch=self._branch(request)))
 
 
 class PurchaseOnTimeDeliveryView(_ReportView):
@@ -466,7 +473,7 @@ class PurchaseOnTimeDeliveryView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        return Response(services.purchase_on_time_delivery(company, date_from, date_to))
+        return Response(services.purchase_on_time_delivery(company, date_from, date_to, branch=self._branch(request)))
 
 
 class TopSuppliersView(_ReportView):
@@ -481,4 +488,8 @@ class TopSuppliersView(_ReportView):
             limit = int(request.query_params.get("limit") or 10)
         except ValueError:
             limit = 10
-        return Response(services.top_suppliers(company, date_from, date_to, limit=max(1, min(limit, 50))))
+        return Response(
+            services.top_suppliers(
+                company, date_from, date_to, limit=max(1, min(limit, 50)), branch=self._branch(request)
+            )
+        )

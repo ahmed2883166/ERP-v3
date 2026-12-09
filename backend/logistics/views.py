@@ -2,10 +2,13 @@
 
 import datetime
 import functools
+import os
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.http import FileResponse
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import NotFound
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
@@ -327,7 +330,7 @@ class WaybillExtraChargeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
     serializer_class = WaybillExtraChargeSerializer
     company_field = "waybill__company"
     branch_field = "waybill__branch"
-    permission_map = BASE
+    permission_map = {**BASE, "receipt": READ}
 
     def get_queryset(self):
         qs = self.apply_branch_filter(super().get_queryset())
@@ -357,6 +360,18 @@ class WaybillExtraChargeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
 
         refresh_waybill_snapshots(waybill)
         waybill.save()
+
+    @action(detail=True, methods=["get"])
+    def receipt(self, request, pk=None):
+        """تنزيل إيصال الإضافة — بنفس نطاق الشركة والفرع للبوليصة، لا مسار media."""
+        charge = self.get_object()
+        if not charge.receipt:
+            raise NotFound("لا يوجد إيصال مرفق بهذه الإضافة.")
+        return FileResponse(
+            charge.receipt.open("rb"),
+            as_attachment=True,
+            filename=os.path.basename(charge.receipt.name),
+        )
 
 
 class OwnerClaimViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):

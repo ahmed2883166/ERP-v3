@@ -1,5 +1,8 @@
 from decimal import Decimal, ROUND_HALF_UP
+import os
+
 from rest_framework import serializers
+from rest_framework.reverse import reverse
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
 from core.permissions import default_branch_for_create
@@ -265,6 +268,11 @@ class WaybillExtraChargeSerializer(CompanyScopedRelatedFieldsMixin, serializers.
     bearer_display = serializers.CharField(source="get_bearer_display", read_only=True)
     paid_by_display = serializers.CharField(source="get_paid_by_display", read_only=True)
     reimburse_to_display = serializers.CharField(source="get_reimburse_to_display", read_only=True)
+    # الإيصال يُرفع فقط؛ يُقرأ باسمه ورابط تنزيل مقيّد بنطاق البوليصة،
+    # لا بمسار التخزين الداخلي.
+    receipt = serializers.FileField(required=False, allow_null=True, write_only=True)
+    receipt_name = serializers.SerializerMethodField()
+    receipt_download_url = serializers.SerializerMethodField()
 
     class Meta:
         model = WaybillExtraCharge
@@ -283,6 +291,8 @@ class WaybillExtraChargeSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "reimburse_to",
             "reimburse_to_display",
             "receipt",
+            "receipt_name",
+            "receipt_download_url",
             "notes",
             "created_at",
             "updated_at",
@@ -327,6 +337,37 @@ class WaybillExtraChargeSerializer(CompanyScopedRelatedFieldsMixin, serializers.
         refresh_waybill_snapshots(obj.waybill)
         obj.waybill.save()
         return obj
+
+    def get_receipt_name(self, obj):
+        return os.path.basename(obj.receipt.name) if obj.receipt else None
+
+    def get_receipt_download_url(self, obj):
+        if not obj.receipt:
+            return None
+        path = reverse("waybillextracharge-receipt", args=[obj.pk])
+        request = self.context.get("request")
+        return request.build_absolute_uri(path) if request is not None else path
+
+    def validate_receipt(self, upload):
+        """الإيصال مرفق كبقية المرفقات: أنواع آمنة، فحص محتوى، وحد 10 ميجابايت.
+
+        كان الحقل يقبل أي ملف بأي حجم وبأي امتداد — مسار رفع بلا فحص.
+        """
+        from attachments.models import ALLOWED_EXTENSIONS, MAX_SIZE_BYTES
+        from attachments.views import _content_matches_extension
+
+        if upload is None:
+            return upload
+        ext = os.path.splitext(upload.name)[1].lstrip(".").lower()
+        if ext not in ALLOWED_EXTENSIONS:
+            raise serializers.ValidationError(
+                f"نوع الملف غير مسموح ({ext}). الأنواع المسموحة: {', '.join(sorted(ALLOWED_EXTENSIONS))}."
+            )
+        if not _content_matches_extension(upload, ext):
+            raise serializers.ValidationError("محتوى الملف لا يطابق نوعه المعلن.")
+        if upload.size > MAX_SIZE_BYTES:
+            raise serializers.ValidationError("حجم الملف يتجاوز 10 ميجابايت.")
+        return upload
 
 
 class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

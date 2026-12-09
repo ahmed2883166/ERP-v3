@@ -7,12 +7,18 @@ from .models import ChartOfAccount, JournalEntry, JournalLine
 
 class ChartOfAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     def _company(self):
-        if self.instance is not None:
-            return self.instance.company
+        # عند many=True يمرر DRF QuerySet لا عنصرًا واحدًا، وقراءة
+        # .company منه كانت تُسقط الطلب بـ 500. نقرأ الشركة من العنصر
+        # إن وُجد، وإلا من الطلب.
+        company = getattr(self.instance, "company", None)
+        if company is not None:
+            return company
         request = self.context.get("request")
         user = getattr(request, "user", None)
         if user is not None and getattr(user, "is_superuser", False):
-            cid = request.query_params.get("company") or request.data.get("company")
+            params = getattr(request, "query_params", None) or {}
+            data = getattr(request, "data", None) or {}
+            cid = params.get("company") or data.get("company")
             if cid:
                 from core.models import Company
 

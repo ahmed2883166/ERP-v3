@@ -23,6 +23,19 @@ interface LedgerLine {
   balance: string;
 }
 
+/** حجم الصفحة الذي تطلبه الشاشة من الخادم. */
+const PAGE_SIZE = 200;
+
+/** ترويسة الترقيم: الأرصدة والإجماليات محسوبة على الفترة كاملة لا على الصفحة. */
+interface LedgerPagination {
+  page: number;
+  page_size: number;
+  total_rows: number;
+  total_pages: number;
+  has_next: boolean;
+  has_prev: boolean;
+}
+
 interface GeneralLedgerData {
   company: number;
   account: string;
@@ -34,6 +47,7 @@ interface GeneralLedgerData {
   lines: LedgerLine[];
   totals: { debit: string; credit: string };
   closing_balance: string;
+  pagination?: LedgerPagination | null;
 }
 
 function LedgerTable({ lines }: { lines: LedgerLine[] }) {
@@ -76,7 +90,12 @@ export function GeneralLedgerPage() {
   const [dateFrom, setDateFrom] = useState(monthStart());
   const [dateTo, setDateTo] = useState(today());
   const [accountCode, setAccountCode] = useState("6000");
+  const [page, setPage] = useState(1);
   const [showPrint, setShowPrint] = useState(false);
+  // الطباعة تحتاج الفترة كاملة، فتُجلب بلا ترقيم عند الضغط.
+  const [printReport, setPrintReport] = useState<GeneralLedgerData | null>(null);
+  const [printBusy, setPrintBusy] = useState(false);
+  const [printError, setPrintError] = useState<string | null>(null);
   const [applied, setApplied] = useState({
     from: monthStart(),
     to: today(),
@@ -87,14 +106,32 @@ export function GeneralLedgerPage() {
     () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
     [companyId],
   );
+  const periodQuery = `company=${companyId}&account=${applied.account}&date_from=${applied.from}&date_to=${applied.to}`;
   const rep = useLoad<GeneralLedgerData>(
     () =>
       apiGet<GeneralLedgerData>(
-        `/reports/general-ledger/?company=${companyId}&account=${applied.account}&date_from=${applied.from}&date_to=${applied.to}`,
+        `/reports/general-ledger/?${periodQuery}&page=${page}&page_size=${PAGE_SIZE}`,
       ),
-    [companyId, applied.from, applied.to, applied.account],
+    [companyId, applied.from, applied.to, applied.account, page],
   );
   const report = rep.data;
+  const pg = report?.pagination ?? null;
+
+  async function openPrint() {
+    setPrintBusy(true);
+    setPrintError(null);
+    try {
+      const full = await apiGet<GeneralLedgerData>(
+        `/reports/general-ledger/?${periodQuery}`,
+      );
+      setPrintReport(full);
+      setShowPrint(true);
+    } catch (e: unknown) {
+      setPrintError(e instanceof Error ? e.message : "تعذر تجهيز الطباعة");
+    } finally {
+      setPrintBusy(false);
+    }
+  }
 
   return (
     <div>
@@ -137,25 +174,26 @@ export function GeneralLedgerPage() {
             <button
               className="btn btn-primary"
               type="button"
-              onClick={() =>
-                setApplied({ from: dateFrom, to: dateTo, account: accountCode })
-              }
+              onClick={() => {
+                setPage(1);
+                setApplied({ from: dateFrom, to: dateTo, account: accountCode });
+              }}
             >
               عرض
             </button>
             <button
               className="btn btn-outline-secondary"
               type="button"
-              disabled={!report}
-              onClick={() => setShowPrint(true)}
+              disabled={!report || printBusy}
+              onClick={() => void openPrint()}
             >
-              طباعة / PDF
+              {printBusy ? "جاري التجهيز…" : "طباعة / PDF"}
             </button>
           </div>
         </div>
       </Card>
       <Card title="الحركات">
-        {rep.loading ? (
+        {rep.loading && !report ? (
           <Loading />
         ) : rep.error ? (
           <ErrorBox message={rep.error} />
@@ -181,6 +219,7 @@ export function GeneralLedgerPage() {
                 <strong>{fmtMoney(report.closing_balance)}</strong>
               </div>
             </div>
+            {printError && <ErrorBox message={printError} />}
             {report.lines.length === 0 ? (
               <p className="muted">لا حركات في هذه الفترة.</p>
             ) : (
@@ -197,8 +236,10 @@ export function GeneralLedgerPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {report.lines.map((line) => (
-                      <tr key={`${line.entry_id}-${line.date}`}>
+                    {report.lines.map((line, idx) => (
+                      // المفتاح بالفهرس: قيد واحد له أكثر من سطر بنفس التاريخ،
+                      // فتكرار المفتاح كان يترك صفوف الصفحة السابقة في الجدول.
+                      <tr key={`${idx}-${line.entry_id}`}>
                         <td>{line.date}</td>
                         <td>
                           {line.entry_number}
@@ -216,27 +257,63 @@ export function GeneralLedgerPage() {
                 </table>
               </div>
             )}
+            {pg && pg.total_pages > 1 && (
+              <div
+                className="pager"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "0.75rem",
+                  marginTop: "0.75rem",
+                  flexWrap: "wrap",
+                }}
+              >
+                <button
+                  className="btn btn-outline-secondary btn-sm"
+                  type="button"
+                  disabled={!pg.has_prev || rep.loading}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  السابق
+                </button>
+                <span className="muted">
+                  صفحة {pg.page} من {pg.total_pages} — {pg.total_rows} سطر
+                </span>
+                <button
+                  className="btn btn-outline-secondary btn-sm"
+                  type="button"
+                  disabled={!pg.has_next || rep.loading}
+                  onClick={() => setPage((p) => p + 1)}
+                >
+                  التالي
+                </button>
+              </div>
+            )}
           </>
         )}
       </Card>
-      {showPrint && report && (
+      {showPrint && printReport && (
         <PrintPreview
           docType="general_ledger"
-          title={`دفتر الأستاذ العام — ${report.account} ${report.account_name} (${report.date_from} ← ${report.date_to})`}
+          title={`دفتر الأستاذ العام — ${printReport.account} ${printReport.account_name} (${printReport.date_from} ← ${printReport.date_to})`}
           companyName={typeof user?.company === "object" ? user.company?.name : ""}
           meta={[
-            { label: "الحساب", value: `${report.account} — ${report.account_name}` },
-            { label: "الفترة", value: `${report.date_from} ← ${report.date_to}` },
+            { label: "الحساب", value: `${printReport.account} — ${printReport.account_name}` },
+            { label: "الفترة", value: `${printReport.date_from} ← ${printReport.date_to}` },
           ]}
           totals={[
-            { label: "رصيد افتتاحي", value: fmtMoney(report.opening_balance) },
-            { label: "إجمالي مدين", value: fmtMoney(report.totals.debit) },
-            { label: "إجمالي دائن", value: fmtMoney(report.totals.credit) },
-            { label: "رصيد ختامي", value: fmtMoney(report.closing_balance), strong: true },
+            { label: "رصيد افتتاحي", value: fmtMoney(printReport.opening_balance) },
+            { label: "إجمالي مدين", value: fmtMoney(printReport.totals.debit) },
+            { label: "إجمالي دائن", value: fmtMoney(printReport.totals.credit) },
+            { label: "رصيد ختامي", value: fmtMoney(printReport.closing_balance), strong: true },
           ]}
-          onClose={() => setShowPrint(false)}
+          onClose={() => {
+            setShowPrint(false);
+            setPrintReport(null);
+          }}
         >
-          <LedgerTable lines={report.lines} />
+          <LedgerTable lines={printReport.lines} />
         </PrintPreview>
       )}
     </div>

@@ -276,15 +276,13 @@ class AdminChangeAuditTests(TestCase):
 
         resp = self.client.patch(
             f"/api/core/users/{user_id}/",
-            {"role": User.Role.ACCOUNTANT, "branch": self.branch2.pk, "is_active": False},
+            # role للقراءة فقط في بطاقة المستخدم (تغييره عبر إسناد الأدوار —
+            # test_role_permissions_and_assignment_audited)، فلا يُرسل هنا.
+            {"branch": self.branch2.pk, "is_active": False},
             format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         entry = self._entry("user", user_id, "update")
-        self.assertIn(
-            {"field": "role", "old": User.Role.VIEWER, "new": User.Role.ACCOUNTANT},
-            entry.details["changes"],
-        )
         self.assertIn(
             {"field": "branch_id", "old": self.branch.pk, "new": self.branch2.pk},
             entry.details["changes"],

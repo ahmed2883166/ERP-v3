@@ -498,12 +498,24 @@ class AttendanceRecord(models.Model):
         constraints = [models.UniqueConstraint(fields=("employee", "work_date"), name="uq_hr_attendance_day")]
         indexes = [models.Index(fields=("employee", "work_date"), name="hr_attendance_period_idx")]
 
+    POSTED_PERIOD_MESSAGE = (
+        "لا يمكن إضافة أو تعديل أو حذف الحضور داخل فترة مرتبات مرحّلة أو مصروفة — "
+        "اعكس ترحيل دورة المرتبات (أو صرفها) أولًا ثم أعد المحاولة."
+    )
+
     @staticmethod
     def _is_locked_by_paid_payroll(employee_id, work_date):
+        """هل يقع اليوم داخل دورة مرتبات مرحّلة أو مصروفة لشركة الموظف؟
+
+        القفل على مستوى الشركة والفترة لا على مستوى نتيجة الموظف: نتيجة
+        المرتبات لقطة لحظة الترحيل، فأي تعديل للحضور بعدها يجعل السجل
+        يخالف ما دُفع فعلًا. ويُقفل اليوم حتى لو لم يكن للموظف نتيجة في
+        الدورة (موظف أُضيف بعد الترحيل مثلًا) لأن الفترة نفسها أُغلقت
+        محاسبيًا على تواريخها.
+        """
         employee = Employee.objects.only("company_id").get(pk=employee_id)
         return PayrollCycle.objects.filter(
             company_id=employee.company_id,
-            results__employee_id=employee_id,
             period_start__lte=work_date,
             period_end__gte=work_date,
             status__in=(
@@ -519,14 +531,14 @@ class AttendanceRecord(models.Model):
                 self._is_locked_by_paid_payroll(old["employee_id"], old["work_date"])
                 or self._is_locked_by_paid_payroll(self.employee_id, self.work_date)
             ):
-                raise ValidationError("لا يمكن تعديل الحضور بعد ترحيل أو صرف مرتبات الفترة؛ استخدم إجراء تصحيح موثق.")
+                raise ValidationError(self.POSTED_PERIOD_MESSAGE)
         elif self._is_locked_by_paid_payroll(self.employee_id, self.work_date):
-            raise ValidationError("لا يمكن إضافة حضور لفترة مرتبات مرحلة أو مصروفة.")
+            raise ValidationError(self.POSTED_PERIOD_MESSAGE)
         return super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):
         if self._is_locked_by_paid_payroll(self.employee_id, self.work_date):
-            raise ValidationError("لا يمكن حذف الحضور بعد ترحيل أو صرف مرتبات الفترة؛ استخدم إجراء تصحيح موثق.")
+            raise ValidationError(self.POSTED_PERIOD_MESSAGE)
         return super().delete(*args, **kwargs)
 
     def clean(self):

@@ -100,6 +100,20 @@ def _as_date(value, field_name="التاريخ"):
     return parsed
 
 
+def _assert_branch_scope(record_branch, branch, label="المستند"):
+    """سجل فرع آخر خارج نطاق مستخدم محدود بفرع — يُرفض قبل أي كتابة.
+
+    branch=None تعني كل الفروع (مدير الشركة/صلاحية branch:all) فيمر
+    الفحص كما كان؛ والسجل بلا فرع (قديم) يبقى متاحًا كبقية المسارات.
+    الفحص هنا في الخدمة لا في الواجهة وحدها: معرفة رقم السجل تكفي
+    لتجاوز قائمة مصفّاة بالفرع.
+    """
+    if branch is None or record_branch is None:
+        return
+    if getattr(record_branch, "pk", record_branch) != getattr(branch, "pk", branch):
+        raise ValueError(f"{label} تابع لفرع آخر خارج نطاقك.")
+
+
 def monthly_amount(cost, salvage_value, useful_life_months) -> Decimal:
     """قسط الشهر الكامل لمكوّن/أصل (قسط ثابت)."""
     cost, salvage_value = Decimal(str(cost)), Decimal(str(salvage_value))
@@ -957,7 +971,7 @@ def _check_no_later_depreciation(asset: Asset, component, up_to):
         raise ValueError("توجد أقساط إهلاك بتاريخ لاحق؛ لا يمكن احتساب إهلاك بتاريخ أسبق.")
 
 
-def _assets_with_started_unit(company, up_to):
+def _assets_with_started_unit(company, up_to, branch=None):
     """أصول نشطة مقتناة بدأت وحدة إهلاك واحدة على الأقل فيها حتى التاريخ.
 
     الأهلية على مستوى الوحدة لا الأصل الرئيسي: مكوّن يبدأ في أبريل
@@ -965,22 +979,21 @@ def _assets_with_started_unit(company, up_to):
     أبريل–يونيو وفي فحص المستحقات، لا أن يُرحَّل متراكمه دفعة في
     يوليو. مكوّن بلا تاريخ خاص يرث تاريخ الأصل (units()).
     """
-    return (
-        Asset.objects.filter(
-            company=company,
-            status=Asset.Status.ACTIVE,
-            acquisition_journal__isnull=False,
+    assets = Asset.objects.filter(
+        company=company,
+        status=Asset.Status.ACTIVE,
+        acquisition_journal__isnull=False,
+    ).filter(
+        Q(depreciation_start_date__lte=up_to)
+        | Q(
+            components__status=AssetComponent.Status.ACTIVE,
+            components__depreciation_start_date__lte=up_to,
         )
-        .filter(
-            Q(depreciation_start_date__lte=up_to)
-            | Q(
-                components__status=AssetComponent.Status.ACTIVE,
-                components__depreciation_start_date__lte=up_to,
-            )
-        )
-        .distinct()
-        .order_by("code")
     )
+    if branch is not None:
+        # مستخدم محدود بفرع يشغّل إهلاك فرعه وحده — لا يهلك أصول غيره.
+        assets = assets.filter(branch=branch)
+    return assets.distinct().order_by("code")
 
 
 @transaction.atomic
@@ -1021,7 +1034,7 @@ def post_partial_depreciation(asset: Asset, up_to_date, user=None, component=Non
 
 
 @transaction.atomic
-def run_monthly_depreciation(company, year, month, user=None):
+def run_monthly_depreciation(company, year, month, user=None, branch=None):
     """تشغيل الإهلاك الشهري لكل أصول الشركة النشطة المقتناة.
 
     قيد واحد لكل أصل (مصروف الإهلاك / مجمع الإهلاك) يجمع وحداته، وسطر
@@ -1031,7 +1044,7 @@ def run_monthly_depreciation(company, year, month, user=None):
     if not (1 <= month <= 12):
         raise ValueError("الشهر يجب أن يكون بين 1 و 12.")
     month_end = date(year, month, calendar.monthrange(year, month)[1])
-    assets = _assets_with_started_unit(company, month_end)
+    assets = _assets_with_started_unit(company, month_end, branch=branch)
     posted, skipped, errors = [], [], []
     total_amount = ZERO
     for asset in assets:
@@ -2005,7 +2018,7 @@ def _sync_disposal_journal_reversal(disposal, reversal_entry, *, applied, user=N
 
 
 @transaction.atomic
-def reverse_disposal(disposal: AssetDisposal, user=None) -> AssetDisposal:
+def reverse_disposal(disposal: AssetDisposal, user=None, branch=None) -> AssetDisposal:
     """عكس استبعاد أصل/مكوّن بقيد عكسي وإعادة الحالة كما كانت.
 
     المستند الأصلي يبقى مربوطًا بقيد العكس (تدقيق)، وحركة الخزينة
@@ -2015,6 +2028,7 @@ def reverse_disposal(disposal: AssetDisposal, user=None) -> AssetDisposal:
     """
     disposal = AssetDisposal.objects.select_for_update().get(pk=disposal.pk)
     asset = Asset.objects.select_for_update().get(pk=disposal.asset_id)
+    _assert_branch_scope(asset.branch, branch, "استبعاد الأصل")
     if disposal.is_reversed:
         raise ValueError("هذا الاستبعاد معكوس بالفعل.")
     component = disposal.component
@@ -2039,7 +2053,7 @@ def reverse_disposal(disposal: AssetDisposal, user=None) -> AssetDisposal:
 
 
 @transaction.atomic
-def reverse_replacement(replacement: AssetReplacement, user=None) -> AssetReplacement:
+def reverse_replacement(replacement: AssetReplacement, user=None, branch=None) -> AssetReplacement:
     """عكس استبدال مكوّن: عكس قيدي الشراء والتقاعد وإعادة الحالة.
 
     المستند الأصلي وقيوده يبقون للتدقيق (الحالة REVERSED وقيود العكس
@@ -2057,6 +2071,7 @@ def reverse_replacement(replacement: AssetReplacement, user=None) -> AssetReplac
     """
     replacement = AssetReplacement.objects.select_for_update().get(pk=replacement.pk)
     asset = Asset.objects.select_for_update().get(pk=replacement.asset_id)
+    _assert_branch_scope(asset.branch, branch, "استبدال المكوّن")
     old = AssetComponent.objects.select_for_update().get(pk=replacement.old_component_id)
     new = AssetComponent.objects.select_for_update().get(pk=replacement.new_component_id)
     if replacement.status == AssetReplacement.Status.REVERSED:
@@ -2236,7 +2251,7 @@ def depreciation_schedule(asset: Asset, as_of=None):
     }
 
 
-def register_report(company):
+def register_report(company, branch=None):
     """تقرير السجل: كل أصل بتكلفته ومجمعه وقيمته الدفترية + الإجماليات.
 
     الأصل المستبعد يبقى في الصفوف بتاريخه وحالته، لكنه خارج
@@ -2245,11 +2260,15 @@ def register_report(company):
     """
     rows = []
     totals = {"cost": ZERO, "accumulated": ZERO, "net_book_value": ZERO}
-    for asset in (
+    assets = (
         Asset.objects.filter(company=company)
         .select_related("category", "branch")
         .prefetch_related("components", "depreciations")
-    ):
+    )
+    if branch is not None:
+        # تقرير السجل لفرع واحد لمستخدم محدود بفرع — لا تكاليف غيره.
+        assets = assets.filter(branch=branch)
+    for asset in assets:
         accumulated = asset.accumulated_depreciation
         # المستبعد قيمته الدفترية صفر (أُقفل في الدفتر) — لا تكلفته
         # الأصلية، خاصة أصلًا مكوّنًا بالكامل استُبعدت كل مكوناته.
@@ -2882,7 +2901,7 @@ def _impairment_reversal_snapshot(asset, component, recoverable_value, event_dat
 
 @transaction.atomic
 def create_impairment_reversal(
-    asset: Asset, recoverable_value, event_date, user=None, component=None, notes=""
+    asset: Asset, recoverable_value, event_date, user=None, component=None, notes="", branch=None
 ) -> AssetImpairmentReversal:
     """إنشاء مسودة عكس اضمحلال بلقطة محسوبة — بلا قيد حتى الترحيل.
 
@@ -2891,6 +2910,7 @@ def create_impairment_reversal(
     فتطابق أرقام المسودة أرقام الترحيل ما لم تتغير الحركات بينهما.
     """
     asset = Asset.objects.select_for_update().get(pk=asset.pk)
+    _assert_branch_scope(asset.branch, branch, "عكس الاضمحلال")
     recoverable_value = _money_or_raise(recoverable_value, "القيمة القابلة للاسترداد")
     if recoverable_value < 0:
         raise ValueError("القيمة القابلة للاسترداد لا يمكن أن تكون سالبة.")
@@ -2916,7 +2936,7 @@ def create_impairment_reversal(
 
 
 @transaction.atomic
-def post_impairment_reversal(reversal: AssetImpairmentReversal, user=None) -> AssetImpairmentReversal:
+def post_impairment_reversal(reversal: AssetImpairmentReversal, user=None, branch=None) -> AssetImpairmentReversal:
     """ترحيل عكس الاضمحلال: قسط الإهلاك حتى التاريخ أولًا (كما في
     الاستبعاد)، ثم إعادة حساب اللقطة، ثم قيد الدخل: مدين مجمع
     الإهلاك / دائن إيرادات أخرى (4200). إعادة الحساب لحظة الترحيل
@@ -2929,6 +2949,7 @@ def post_impairment_reversal(reversal: AssetImpairmentReversal, user=None) -> As
     if reversal.status != AssetImpairmentReversal.Status.DRAFT:
         raise ValueError("عكس الاضمحلال ليس مسودة — لا يُرحَّل مرتين.")
     asset = Asset.objects.select_for_update().get(pk=reversal.asset_id)
+    _assert_branch_scope(asset.branch, branch, "عكس الاضمحلال")
     component = reversal.component
     if component is not None:
         component = AssetComponent.objects.select_for_update().get(pk=component.pk)
@@ -3000,7 +3021,7 @@ def post_impairment_reversal(reversal: AssetImpairmentReversal, user=None) -> As
 
 @transaction.atomic
 def reverse_impairment_reversal(
-    reversal: AssetImpairmentReversal, user=None, reversal_date=None
+    reversal: AssetImpairmentReversal, user=None, reversal_date=None, branch=None
 ) -> AssetImpairmentReversal:
     """إلغاء عكس اضمحلال مرحّل بقيد عكسي (`reverse_journal`) — يبقى
     القيدان في التاريخ وتعود القيمة الدفترية لما قبل العكس.
@@ -3018,6 +3039,7 @@ def reverse_impairment_reversal(
     if reversal.journal_entry is None or reversal.journal_entry.status != "POSTED":
         raise ValueError("قيد عكس الاضمحلال ليس مرحّلًا؛ راجع المستندات.")
     asset = Asset.objects.select_for_update().get(pk=reversal.asset_id)
+    _assert_branch_scope(asset.branch, branch, "عكس الاضمحلال")
     if asset.status != Asset.Status.ACTIVE:
         raise ValueError("الأصل مستبعد — لا يمكن إلغاء عكس اضمحلاله.")
     component = reversal.component
@@ -3057,18 +3079,25 @@ def reverse_impairment_reversal(
 
 # ------------------------------------------------------- الجرد الفعلي
 @transaction.atomic
-def create_asset_count(company, count_date, user=None, notes=""):
+def create_asset_count(company, count_date, user=None, notes="", branch=None):
     """إنشاء جرد جديد بأسطر افتراضية لكل أصل نشط مقتنًى (موجود = نعم)."""
     count_date = _as_date(count_date, "تاريخ الجرد")
     count = AssetCount.objects.create(company=company, count_date=count_date, notes=notes or "", created_by=user)
     assets = Asset.objects.filter(company=company, status=Asset.Status.ACTIVE, acquisition_journal__isnull=False)
+    if branch is not None:
+        # جرد مستخدم الفرع يغطي أصول فرعه وحده.
+        assets = assets.filter(branch=branch)
     AssetCountLine.objects.bulk_create([AssetCountLine(count=count, asset=asset, found=True) for asset in assets])
     return count
 
 
-def count_summary(count: AssetCount) -> dict:
+def count_summary(count: AssetCount, branch=None) -> dict:
     """ملخص الجرد: الإجمالي والموجود والمفقود (أكواد)."""
-    lines = list(count.lines.select_related("asset").all())
+    lines_qs = count.lines.select_related("asset")
+    if branch is not None:
+        # جرد الشركة يبقى لمستخدم كل الفروع؛ مستخدم الفرع يرى أسطره.
+        lines_qs = lines_qs.filter(asset__branch=branch)
+    lines = list(lines_qs)
     missing = [line.asset.code for line in lines if not line.found]
     return {
         "id": count.id,
@@ -3116,6 +3145,7 @@ def create_asset_movement(
     reason="",
     notes="",
     user=None,
+    branch=None,
 ):
     """إنشاء نقل مفتوح: لقطة من مكان الأصل الحالي + الوجهة المطلوبة.
 
@@ -3127,6 +3157,9 @@ def create_asset_movement(
     asset = Asset.objects.select_for_update().get(pk=asset.pk)
     if asset.company_id != company.id:
         raise ValueError("الأصل لا يتبع الشركة.")
+    # النقل يُفتح من فرع الأصل وحده: مستخدم محدود بفرع لا ينقل أصل
+    # فرع آخر ولو عرف رقمه (الوجهة قد تكون أي فرع في الشركة).
+    _assert_branch_scope(asset.branch, branch, "الأصل")
     if asset.status == Asset.Status.DISPOSED:
         raise ValueError("لا يمكن نقل أصل مستبعد.")
     if asset.movements.filter(status=AssetMovement.Status.OPEN).exists():
@@ -3185,7 +3218,7 @@ def to_branch_id_or_none(branch):
 
 
 @transaction.atomic
-def complete_asset_movement(movement, user=None):
+def complete_asset_movement(movement, user=None, branch=None):
     """إكمال النقل: يطبّق الوجهة على الأصل (فرع/أمين/موقع) ويغلق النقل.
 
     يعيد فحص الاستبعاد لحظة الإكمال — أصل استُبعد بعد فتح النقل لا يُنقل.
@@ -3197,6 +3230,10 @@ def complete_asset_movement(movement, user=None):
     if movement.status != AssetMovement.Status.OPEN:
         raise ValueError("النقل ليس مفتوحًا.")
     asset = Asset.objects.select_for_update().get(pk=movement.asset_id)
+    if branch is not None and branch.pk not in (asset.branch_id, movement.to_branch_id):
+        # فرع الأصل (المُرسِل) أو فرع الوجهة (المستقبِل) وحدهما يكملان
+        # النقل — غيرهما لا يحرّك أصل فرع آخر إلى وجهة ثالثة.
+        raise ValueError("نقل الأصل يخص فرعًا آخر خارج نطاقك.")
     if asset.status == Asset.Status.DISPOSED:
         raise ValueError("لا يمكن إكمال نقل أصل استُبعد.")
     if movement.to_branch is not None:
@@ -3224,9 +3261,10 @@ def complete_asset_movement(movement, user=None):
 
 
 @transaction.atomic
-def cancel_asset_movement(movement, user=None):
+def cancel_asset_movement(movement, user=None, branch=None):
     """إلغاء نقل مفتوح — لا يمسّ الأصل."""
     movement = AssetMovement.objects.select_for_update().get(pk=movement.pk)
+    _assert_branch_scope(movement.asset.branch, branch, "نقل الأصل")
     if movement.status != AssetMovement.Status.OPEN:
         raise ValueError("لا يمكن إلغاء نقل غير مفتوح.")
     movement.status = AssetMovement.Status.CANCELLED
@@ -3477,6 +3515,7 @@ def create_insurance_claim(
     damage_loss_amount=ZERO,
     post_damage_loss=False,
     user=None,
+    branch=None,
 ) -> AssetInsuranceClaim:
     """تسجيل حادث/تلف ومطالبة تأمين مرتبطة بالأصل — بلا قيد تعويض.
 
@@ -3485,6 +3524,7 @@ def create_insurance_claim(
     (`post_damage_loss`) عبر مسار انخفاض القيمة القائم.
     """
     asset = Asset.objects.select_for_update().get(pk=asset.pk)
+    _assert_branch_scope(asset.branch, branch, "الأصل")
     if not asset.is_acquired:
         raise ValueError("الأصل لم يُقتنَ بعد.")
     incident_date = _as_date(incident_date, "تاريخ الحادث")
@@ -3546,7 +3586,7 @@ def create_insurance_claim(
 
 
 @transaction.atomic
-def approve_insurance_claim(claim, *, approved_amount, approval_date, user=None) -> AssetInsuranceClaim:
+def approve_insurance_claim(claim, *, approved_amount, approval_date, user=None, branch=None) -> AssetInsuranceClaim:
     """اعتماد شركة التأمين = الاستحقاق: مدين 1420 / دائن 4220 مرة واحدة.
 
     قفل صف المطالبة وإعادة فحص الحالة بعد القفل يمنعان إثبات التعويض
@@ -3557,6 +3597,7 @@ def approve_insurance_claim(claim, *, approved_amount, approval_date, user=None)
         .select_related("asset", "asset__company", "asset__branch")
         .get(pk=claim.pk)
     )
+    _assert_branch_scope(claim.asset.branch, branch, "مطالبة التأمين")
     if claim.status != AssetInsuranceClaim.Status.SUBMITTED:
         raise ValueError("المطالبة ليست مقدمة — الاعتماد مرة واحدة فقط.")
     assert_not_self_approval(claim.asset.company_id, claim.created_by_id, user)
@@ -3612,9 +3653,10 @@ def approve_insurance_claim(claim, *, approved_amount, approval_date, user=None)
 
 
 @transaction.atomic
-def reject_insurance_claim(claim, user=None) -> AssetInsuranceClaim:
+def reject_insurance_claim(claim, user=None, branch=None) -> AssetInsuranceClaim:
     """رفض مطالبة مقدمة — بلا قيد (لم يُثبت شيء أصلًا)."""
     claim = AssetInsuranceClaim.objects.select_for_update().select_related("asset").get(pk=claim.pk)
+    _assert_branch_scope(claim.asset.branch, branch, "مطالبة التأمين")
     if claim.status != AssetInsuranceClaim.Status.SUBMITTED:
         raise ValueError("لا تُرفض إلا مطالبة مقدمة لم تُعتمد.")
     claim.status = AssetInsuranceClaim.Status.REJECTED
@@ -3624,7 +3666,7 @@ def reject_insurance_claim(claim, user=None) -> AssetInsuranceClaim:
 
 @transaction.atomic
 def collect_insurance_claim(
-    claim, *, amount, collection_date, treasury_account_id, user=None
+    claim, *, amount, collection_date, treasury_account_id, user=None, branch=None
 ) -> AssetInsuranceCollection:
     """تحصيل تعويض معتمد (جزئي أو كامل): مدين الخزينة / دائن 1420.
 
@@ -3636,6 +3678,7 @@ def collect_insurance_claim(
         .select_related("asset", "asset__company", "asset__branch")
         .get(pk=claim.pk)
     )
+    _assert_branch_scope(claim.asset.branch, branch, "مطالبة التأمين")
     if claim.status not in (
         AssetInsuranceClaim.Status.APPROVED,
         AssetInsuranceClaim.Status.PARTIALLY_COLLECTED,
@@ -3700,12 +3743,13 @@ def collect_insurance_claim(
 
 
 @transaction.atomic
-def reverse_insurance_collection(collection, user=None) -> AssetInsuranceCollection:
+def reverse_insurance_collection(collection, user=None, branch=None) -> AssetInsuranceCollection:
     """عكس تحصيل خاطئ: قيد عكسي يرد الخزينة والذمة، والمطالبة
     ينقص محصلها وتعود حالتها (معتمدة/جزئية) — المزامنة في
     `accounting.reverse_journal` حتى يعمل العكس من المحاسبة العامة
     أيضًا. العكس المكرر مرفوض."""
     claim = AssetInsuranceClaim.objects.select_for_update().get(pk=collection.claim_id)
+    _assert_branch_scope(claim.asset.branch, branch, "مطالبة التأمين")
     collection = AssetInsuranceCollection.objects.select_for_update().get(pk=collection.pk)
     if collection.is_reversed:
         raise ValueError("هذا التحصيل معكوس بالفعل.")
@@ -3724,12 +3768,13 @@ def reverse_insurance_collection(collection, user=None) -> AssetInsuranceCollect
 
 
 @transaction.atomic
-def reverse_insurance_approval(claim, user=None) -> AssetInsuranceClaim:
+def reverse_insurance_approval(claim, user=None, branch=None) -> AssetInsuranceClaim:
     """عكس اعتماد المطالبة: قيد عكسي يلغي الذمة والإيراد وتعود
     المطالبة مقدمة (يمكن إعادة اعتمادها بمبلغ مصحح). يشترط ألا
     يوجد تحصيل قائم — اعكس التحصيلات أولًا. العكس المكرر مرفوض
     لأن الحالة لم تعد معتمدة."""
     claim = AssetInsuranceClaim.objects.select_for_update().select_related("asset", "asset__company").get(pk=claim.pk)
+    _assert_branch_scope(claim.asset.branch, branch, "مطالبة التأمين")
     if claim.status != AssetInsuranceClaim.Status.APPROVED or claim.entitlement_journal_id is None:
         raise ValueError("لا يُعكس إلا اعتماد قائم لم يُحصَّل منه شيء.")
     if claim.collections.filter(reversal_journal__isnull=True).exists():

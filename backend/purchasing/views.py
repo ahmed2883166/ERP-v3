@@ -8,7 +8,13 @@ from rest_framework.response import Response
 
 from audit.services import log_action
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.permissions import BranchScopedMixin, CompanyScopedMixin, can_view_all_branches, fill_branch
+from core.permissions import (
+    BranchScopedMixin,
+    CompanyScopedMixin,
+    can_view_all_branches,
+    fill_branch,
+    scope_branch_read,
+)
 
 from .audit_trail import (
     GOODS_RECEIPT_AUDIT_FIELDS,
@@ -421,6 +427,12 @@ class SupplierRFQViewSet(PurchaseAuditMixin, BranchScopedMixin, CompanyScopedMix
 
 
 class SupplierQuoteViewSet(PurchaseAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """عروض أسعار الموردين — فرعُها فرعُ طلب العرض المرجعي.
+
+    القائمة والقراءة والتعديل والحذف داخل فرع العرض، وربط العرض بطلب
+    فرع آخر مرفوض على مسار الكتابة (انظر SupplierQuoteSerializer).
+    """
+
     audit_resource_type = "supplier_quote"
     audit_fields = SUPPLIER_QUOTE_AUDIT_FIELDS
     queryset = (
@@ -440,7 +452,7 @@ class SupplierQuoteViewSet(PurchaseAuditMixin, CompanyScopedMixin, viewsets.Mode
     }
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = scope_branch_read(self.request, super().get_queryset(), "rfq__branch")
         qs = filter_by_status(qs, self.request)
         rfq = self.request.query_params.get("rfq")
         if rfq:

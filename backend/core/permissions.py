@@ -159,6 +159,52 @@ def assert_treasury_in_branch(account, active_branch):
         raise ValidationError({"detail": "حساب الخزينة تابع لفرع آخر خارج نطاقك."})
 
 
+def branch_read_scope(request):
+    """فرع نطاق القراءة لقائمة/تقرير: None تعني كل الفروع.
+
+    صاحب «كل الفروع» يرى الشركة كلها كما كانت القائمة قبل العزل،
+    وتضييق الترويسة (X-Branch/?branch=) يعمل له كالمعتاد؛ ومستخدم
+    محدود بفرع يرى فرعه وحده. الفرق عن branch_from_request أن غياب
+    الترويسة لصاحب branch:all هنا «كل الفروع» لا فرعه المسجَّل —
+    حتى لا يتغيّر عمل من يعمل على كل الفروع اليوم.
+    """
+    user = getattr(request, "user", None)
+    company = company_from_request(request)
+    if can_view_all_branches(user, company):
+        if request.headers.get("X-Branch") is None and request.query_params.get("branch") is None:
+            return None
+    return branch_from_request(request)
+
+
+def scope_branch_read(request, qs, branch_field="branch"):
+    """تضييق قائمة قراءة على نطاق الفرع (انظر branch_read_scope)."""
+    branch = branch_read_scope(request)
+    if branch is None:
+        return qs
+    return qs.filter(**{branch_field: branch})
+
+
+def write_branch_from_request(request):
+    """نطاق فرع الكتابة: فرع المستخدم لمن لا يملك «كل الفروع»، وNone لغيره.
+
+    ترويسة الفرع تضيّق ما يُرى لا ما يُفعل: صاحب branch:all يكتب في
+    أي فرع كما كان، ومستخدم محدود بفرع يُقيَّد بفرعه حتى لو لم يرسل
+    ترويسة. ومن لا فرع له ولا الصلاحية يُرفض 403 صريحًا بدل أن تعني
+    None له كل الفروع.
+    """
+    from rest_framework.exceptions import PermissionDenied
+
+    user = getattr(request, "user", None)
+    if not user or not user.is_authenticated:
+        return None
+    if can_view_all_branches(user, company_from_request(request)):
+        return None
+    own = getattr(user, "branch", None)
+    if own is None:
+        raise PermissionDenied("حسابك غير مرتبط بفرع؛ اطلب من المدير ربطه بفرع.")
+    return own
+
+
 class BranchScopedMixin:
     """ViewSet تُصفّى قوائمه بالفرع النشط (إن وُجد).
 

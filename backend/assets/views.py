@@ -3,6 +3,7 @@
 import functools
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db.models import Q
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
@@ -12,7 +13,17 @@ from rest_framework.views import APIView
 
 from audit.services import audit_values, log_model_change
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.permissions import BranchScopedMixin, CompanyScopedMixin, assert_treasury_in_branch, branch_from_request
+from core.permissions import (
+    BranchScopedMixin,
+    CompanyScopedMixin,
+    assert_treasury_in_branch,
+    branch_from_request,
+    branch_read_scope,
+    can_view_all_branches,
+    fill_branch,
+    scope_branch_read,
+    write_branch_from_request,
+)
 from permissions.permissions import ModulePermission
 
 from .models import (
@@ -218,6 +229,8 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
 
     def perform_create(self, serializer):
         """إنشاء أصل جديد يُسجَّل بلقطة كاملة وفاعل — قبل أي اقتناء."""
+        # فرع الأصل: مستخدم محدود بفرع ينشئ في فرعه وحده.
+        fill_branch(serializer, self)
         super().perform_create(serializer)
         asset = serializer.instance
         log_model_change(
@@ -229,12 +242,26 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
             label=f"{asset.code} — {asset.name_ar}",
         )
 
+    def _assert_branch_change_allowed(self, serializer):
+        """نقل الأصل بين الفروع بحركة نقل لا بتعديل بياناته.
+
+        مستخدم محدود بفرع لا ينقل أصله إلى فرع آخر بتعديل الحقل، وإلا
+        صار التعديل طريقًا يلتف على حركة النقل وسجلها. صاحب branch:all
+        يعمل كما كان.
+        """
+        new_branch = serializer.validated_data.get("branch")
+        if new_branch is None or new_branch.pk == serializer.instance.branch_id:
+            return
+        if not can_view_all_branches(self.request.user, self.get_company()):
+            raise DRFValidationError({"branch": "نقل الأصل إلى فرع آخر يكون بحركة نقل، لا بتعديل بيانات الأصل."})
+
     def perform_update(self, serializer):
         """تعديل بيانات الأصل الأساسية يُسجَّل بالقيم القديمة والجديدة.
 
         اللقطة تُؤخذ قبل الحفظ؛ والهوك لا يكتب حدثًا إن لم يتغيّر شيء فعلًا.
         """
         before = audit_values(serializer.instance, _ASSET_MASTER_AUDIT_FIELDS)
+        self._assert_branch_change_allowed(serializer)
         asset = serializer.save()
         log_model_change(
             instance=asset,
@@ -486,14 +513,30 @@ class AssetComponentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     }
     company_field = "asset__company"
 
+    def get_queryset(self):
+        # مكوّن الأصل فرعُه فرعُ أصله: قراءته وتعديله داخل الفرع.
+        return scope_branch_read(self.request, super().get_queryset(), "asset__branch")
+
+    def _assert_asset_in_branch(self, asset):
+        """الأصل الأم داخل فرع المستخدم — وإلا 400 واضح."""
+        branch = write_branch_from_request(self.request)
+        if branch is not None and asset.branch_id != branch.pk:
+            raise DRFValidationError({"asset": "الأصل تابع لفرع آخر خارج نطاقك."})
+
     def perform_create(self, serializer):
         asset = serializer.validated_data["asset"]
         if asset.company_id != self.get_company().id:
             raise DjangoValidationError("المكوّن يجب أن يتبع أصلًا من نفس الشركة.")
+        self._assert_asset_in_branch(asset)
         obj = serializer.save()
         from .services import sync_asset_cost
 
         sync_asset_cost(obj.asset)
+
+    def perform_update(self, serializer):
+        asset = serializer.validated_data.get("asset") or serializer.instance.asset
+        self._assert_asset_in_branch(asset)
+        super().perform_update(serializer)
 
     def perform_destroy(self, instance):
         if instance.depreciations.exists():
@@ -513,7 +556,8 @@ class AssetDepreciationViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet
     company_field = "asset__company"
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        # أقساط إهلاك فرع آخر ومبالغها خارج نطاق مستخدم الفرع.
+        qs = scope_branch_read(self.request, super().get_queryset(), "asset__branch")
         asset_id = self.request.query_params.get("asset")
         if asset_id:
             qs = qs.filter(asset_id=asset_id)
@@ -526,11 +570,16 @@ class AssetDisposalViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     permission_map = {"list": READ, "retrieve": READ, "reverse": ("assets", "reverse")}
     company_field = "asset__company"
 
+    def get_queryset(self):
+        return scope_branch_read(self.request, super().get_queryset(), "asset__branch")
+
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
         """عكس الاستبعاد بقيد عكسي وإعادة حالة الأصل/المكوّن."""
-        disposal = reverse_disposal(self.get_object(), user=request.user)
+        disposal = reverse_disposal(
+            self.get_object(), user=request.user, branch=write_branch_from_request(self.request)
+        )
         return Response(AssetDisposalSerializer(disposal).data)
 
 
@@ -540,11 +589,16 @@ class AssetReplacementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet)
     permission_map = {"list": READ, "retrieve": READ, "reverse": ("assets", "edit")}
     company_field = "asset__company"
 
+    def get_queryset(self):
+        return scope_branch_read(self.request, super().get_queryset(), "asset__branch")
+
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
         """عكس الاستبدال: عكس قيدي الشراء والتقاعد وإعادة المكوّن القديم."""
-        replacement = reverse_replacement(self.get_object(), user=request.user)
+        replacement = reverse_replacement(
+            self.get_object(), user=request.user, branch=write_branch_from_request(self.request)
+        )
         return Response(AssetReplacementSerializer(replacement).data)
 
 
@@ -555,7 +609,7 @@ class AssetAdjustmentViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     company_field = "asset__company"
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = scope_branch_read(self.request, super().get_queryset(), "asset__branch")
         asset_id = self.request.query_params.get("asset")
         if asset_id:
             qs = qs.filter(asset_id=asset_id)
@@ -587,7 +641,7 @@ class AssetImpairmentReversalViewSet(
     company_field = "asset__company"
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = scope_branch_read(self.request, super().get_queryset(), "asset__branch")
         asset_id = self.request.query_params.get("asset")
         if asset_id:
             qs = qs.filter(asset_id=asset_id)
@@ -614,6 +668,7 @@ class AssetImpairmentReversalViewSet(
             user=request.user,
             component=component,
             notes=request.data.get("notes") or "",
+            branch=write_branch_from_request(request),
         )
         return Response(AssetImpairmentReversalSerializer(reversal).data, status=status.HTTP_201_CREATED)
 
@@ -621,7 +676,9 @@ class AssetImpairmentReversalViewSet(
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
         """ترحيل المسودة: إهلاك حتى التاريخ + إعادة حساب + قيد دخل."""
-        reversal = post_impairment_reversal(self.get_object(), user=request.user)
+        reversal = post_impairment_reversal(
+            self.get_object(), user=request.user, branch=write_branch_from_request(request)
+        )
         return Response(AssetImpairmentReversalSerializer(reversal).data)
 
     @_service_error
@@ -632,6 +689,7 @@ class AssetImpairmentReversalViewSet(
             self.get_object(),
             user=request.user,
             reversal_date=request.data.get("reversal_date") or None,
+            branch=write_branch_from_request(request),
         )
         return Response(AssetImpairmentReversalSerializer(reversal).data)
 
@@ -643,7 +701,7 @@ class AssetProductionViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     company_field = "asset__company"
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = scope_branch_read(self.request, super().get_queryset(), "asset__branch")
         asset_id = self.request.query_params.get("asset")
         if asset_id:
             qs = qs.filter(asset_id=asset_id)
@@ -671,6 +729,7 @@ class AssetCountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             count_date=request.data.get("count_date"),
             user=request.user,
             notes=request.data.get("notes") or "",
+            branch=write_branch_from_request(request),
         )
         return Response(AssetCountSerializer(count).data, status=status.HTTP_201_CREATED)
 
@@ -682,13 +741,16 @@ class AssetCountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     @action(detail=True, methods=["get"])
     def summary(self, request, pk=None):
-        return Response(count_summary(self.get_object()))
+        return Response(count_summary(self.get_object(), branch=branch_read_scope(request)))
 
     @_service_error
     @action(detail=True, methods=["post"], url_path="lines/(?P<line_id>[^/.]+)/mark")
     def mark_line(self, request, pk=None, line_id=None):
         count = self.get_object()
         line = count.lines.get(pk=line_id)
+        branch = write_branch_from_request(request)
+        if branch is not None and line.asset.branch_id != branch.pk:
+            raise DRFValidationError({"detail": "سطر أصل تابع لفرع آخر خارج نطاقك."})
         if count.status != AssetCount.Status.DRAFT:
             raise DjangoValidationError("الجرد مكتمل — لا يمكن تعديل الأسطر.")
         line.found = bool(request.data.get("found"))
@@ -713,7 +775,15 @@ class DepreciationRunView(APIView):
             month = int(request.data.get("month"))
         except (TypeError, ValueError):
             return Response({"detail": "أدخل السنة والشهر."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(run_monthly_depreciation(company, year, month, user=request.user))
+        return Response(
+            run_monthly_depreciation(
+                company,
+                year,
+                month,
+                user=request.user,
+                branch=write_branch_from_request(request),
+            )
+        )
 
 
 class RegisterReportView(APIView):
@@ -726,7 +796,7 @@ class RegisterReportView(APIView):
         company = getattr(request.user, "company", None)
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(register_report(company))
+        return Response(register_report(company, branch=branch_read_scope(request)))
 
 
 class AssetMovementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
@@ -745,12 +815,28 @@ class AssetMovementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = super().get_queryset()
+        qs = self._scope_movement_branch(qs)
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "movement_date")
         asset_id = self.request.query_params.get("asset")
         if asset_id:
             qs = qs.filter(asset_id=asset_id)
         return qs
+
+    def _scope_movement_branch(self, qs):
+        """نقل الأصل يخص فرع الأصل، وفرع الوجهة يرى الوارد إليه.
+
+        صاحب «كل الفروع» يرى الكل كما كان ما لم يضيّق بترويسة.
+        """
+        request = self.request
+        if can_view_all_branches(request.user, self.get_company()) and (
+            request.headers.get("X-Branch") is None and request.query_params.get("branch") is None
+        ):
+            return qs
+        branch = branch_from_request(request)
+        if branch is None:
+            return qs
+        return qs.filter(Q(asset__branch=branch) | Q(from_branch=branch) | Q(to_branch=branch))
 
     @_service_error
     def create(self, request, *args, **kwargs):
@@ -787,6 +873,7 @@ class AssetMovementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             reason=request.data.get("reason") or "",
             notes=request.data.get("notes") or "",
             user=request.user,
+            branch=write_branch_from_request(request),
         )
         return Response(AssetMovementSerializer(movement).data, status=status.HTTP_201_CREATED)
 
@@ -798,13 +885,17 @@ class AssetMovementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @_service_error
     @action(detail=True, methods=["post"])
     def complete(self, request, pk=None):
-        movement = complete_asset_movement(self.get_object(), user=request.user)
+        movement = complete_asset_movement(
+            self.get_object(), user=request.user, branch=write_branch_from_request(request)
+        )
         return Response(AssetMovementSerializer(movement).data)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
-        movement = cancel_asset_movement(self.get_object(), user=request.user)
+        movement = cancel_asset_movement(
+            self.get_object(), user=request.user, branch=write_branch_from_request(request)
+        )
         return Response(AssetMovementSerializer(movement).data)
 
 
@@ -844,6 +935,11 @@ class AssetPhysicalInventoryViewSet(BranchScopedMixin, CompanyScopedMixin, views
                 branch = Branch.objects.get(pk=branch_id, company=company)
             except (Branch.DoesNotExist, TypeError, ValueError):
                 return Response({"detail": "الفرع غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        scope = write_branch_from_request(request)
+        if scope is not None:
+            if branch is not None and branch.pk != scope.pk:
+                return Response({"detail": "جرد فرع آخر خارج نطاقك."}, status=status.HTTP_400_BAD_REQUEST)
+            branch = scope
         inventory = create_physical_inventory(
             company,
             count_date=request.data.get("count_date"),
@@ -932,7 +1028,7 @@ class AssetInsuranceClaimViewSet(
     company_field = "asset__company"
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = scope_branch_read(self.request, super().get_queryset(), "asset__branch")
         asset_id = self.request.query_params.get("asset")
         if asset_id:
             qs = qs.filter(asset_id=asset_id)
@@ -954,6 +1050,7 @@ class AssetInsuranceClaimViewSet(
             damage_loss_amount=request.data.get("damage_loss_amount") or 0,
             post_damage_loss=bool(request.data.get("post_damage_loss")),
             user=request.user,
+            branch=write_branch_from_request(request),
         )
         return Response(AssetInsuranceClaimSerializer(claim).data, status=status.HTTP_201_CREATED)
 
@@ -965,6 +1062,7 @@ class AssetInsuranceClaimViewSet(
             approved_amount=request.data.get("approved_amount"),
             approval_date=request.data.get("approval_date"),
             user=request.user,
+            branch=write_branch_from_request(request),
         )
         return Response(AssetInsuranceClaimSerializer(claim).data)
 
@@ -978,6 +1076,7 @@ class AssetInsuranceClaimViewSet(
             collection_date=request.data.get("collection_date"),
             treasury_account_id=request.data.get("treasury_account"),
             user=request.user,
+            branch=write_branch_from_request(request),
         )
         claim = self.get_queryset().get(pk=pk)
         return Response(AssetInsuranceClaimSerializer(claim).data)
@@ -985,7 +1084,9 @@ class AssetInsuranceClaimViewSet(
     @_service_error
     @action(detail=True, methods=["post"], url_path="reverse-approval")
     def reverse_approval(self, request, pk=None):
-        claim = reverse_insurance_approval(self.get_object(), user=request.user)
+        claim = reverse_insurance_approval(
+            self.get_object(), user=request.user, branch=write_branch_from_request(request)
+        )
         return Response(AssetInsuranceClaimSerializer(claim).data)
 
     @_service_error
@@ -995,12 +1096,12 @@ class AssetInsuranceClaimViewSet(
         collection = claim.collections.filter(pk=request.data.get("collection")).first()
         if collection is None:
             return Response({"detail": "التحصيل غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
-        reverse_insurance_collection(collection, user=request.user)
+        reverse_insurance_collection(collection, user=request.user, branch=write_branch_from_request(request))
         claim = self.get_queryset().get(pk=pk)
         return Response(AssetInsuranceClaimSerializer(claim).data)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def reject(self, request, pk=None):
-        claim = reject_insurance_claim(self.get_object(), user=request.user)
+        claim = reject_insurance_claim(self.get_object(), user=request.user, branch=write_branch_from_request(request))
         return Response(AssetInsuranceClaimSerializer(claim).data)

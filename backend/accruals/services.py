@@ -245,7 +245,12 @@ def pay_accrual(accrual, *, treasury_account, amount, payment_date, created_by=N
 
 @transaction.atomic
 def reverse_accrual_payment(payment_id, *, actor=None) -> AccrualPayment:
-    """عكس دفعة استحقاق: حركة خزينة مقابلة (قبض) تعيد المبلغ للالتزام."""
+    """عكس دفعة استحقاق: حركة خزينة مقابلة (قبض) تعيد المبلغ للالتزام.
+
+    تاريخ حركة العكس يتبع سياسة عكس الاستحقاق نفسها
+    (``_reversal_entry_date``): تاريخ الدفعة الأصلي إن كانت فترته
+    مفتوحة، وإلا أول يوم في أول فترة مفتوحة لاحقة.
+    """
     payment = (
         AccrualPayment.objects.select_for_update(of=("self",))
         .select_related("accrual", "company", "transaction", "transaction__journal_entry")
@@ -264,7 +269,7 @@ def reverse_accrual_payment(payment_id, *, actor=None) -> AccrualPayment:
         treasury_account=txn.treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=txn.amount,
-        transaction_date=timezone.localdate(),
+        transaction_date=_reversal_entry_date(txn.journal_entry),
         description=f"عكس دفعة من مصروف مستحق: {accrual.description}",
         counterpart_account=get_or_create_account(payment.company, "2120"),
         created_by=actor,
@@ -620,7 +625,12 @@ def reverse_amortization(amortization_id, *, actor=None, reversal_date=None, ent
 
 @transaction.atomic
 def reverse_prepayment(prepayment_id, *, actor=None) -> Prepayment:
-    """عكس تسجيل مصروف مقدم بلا أقساط مرحّلة: حركة خزينة مقابلة (قبض)."""
+    """عكس تسجيل مصروف مقدم بلا أقساط مرحّلة: حركة خزينة مقابلة (قبض).
+
+    تاريخ حركة العكس يتبع سياسة عكس الاستحقاق نفسها
+    (``_reversal_entry_date``): تاريخ الدفع الأصلي إن كانت فترته
+    مفتوحة، وإلا أول يوم في أول فترة مفتوحة لاحقة.
+    """
     prep = Prepayment.objects.select_for_update().get(pk=prepayment_id)
     if prep.status == Prepayment.Status.REVERSED:
         raise ValidationError("هذا المصروف المقدم معكوس بالفعل.")
@@ -636,7 +646,7 @@ def reverse_prepayment(prepayment_id, *, actor=None) -> Prepayment:
         treasury_account=txn.treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=txn.amount,
-        transaction_date=timezone.localdate(),
+        transaction_date=_reversal_entry_date(txn.journal_entry),
         description=f"عكس مصروف مقدم: {prep.description}",
         counterpart_account=get_or_create_account(prep.company, "1300"),
         created_by=actor,

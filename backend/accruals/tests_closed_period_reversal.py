@@ -21,10 +21,13 @@ from treasury.services import post_treasury_transaction
 from .models import Accrual, Amortization
 from .services import (
     amortize_prepayment,
+    pay_accrual,
     record_accrual,
     record_prepayment,
     reverse_accrual,
+    reverse_accrual_payment,
     reverse_amortization,
+    reverse_prepayment,
 )
 
 
@@ -194,3 +197,110 @@ class AccrualRecordPeriodCoverageTests(TestCase):
         self.assertEqual(reversal.entry_date, datetime.date(2026, 12, 5))
         self.assertEqual(gl_balance(self.company, "6000"), Decimal("0"))
         self.assertEqual(gl_balance(self.company, "2120"), Decimal("0"))
+
+
+class TreasuryReversalDateTests(TestCase):
+    """AC-02: عكس الدفعة وعكس المقدم بتاريخ مطابق لسياسة عكس الاستحقاق.
+
+    حركة الخزينة العكسية تُؤرَّخ بتاريخ الحركة الأصلية إن كانت فترته
+    مفتوحة، وإلا بأول يوم في أول فترة مفتوحة لاحقة — لا بتاريخ اليوم.
+    """
+
+    def setUp(self):
+        self.company = create_company_with_setup(name="شركة الخزينة", currency_code="EGP", country="EG")
+        seed_default_chart(self.company)
+        create_fiscal_year(self.company, 2026)
+        self.cash = TreasuryAccount.objects.create(
+            company=self.company,
+            name="الصندوق",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.company, "1000"),
+        )
+        self.funding = post_treasury_transaction(
+            company=self.company,
+            treasury_account=self.cash,
+            kind=TreasuryTransaction.Kind.RECEIPT,
+            amount=Decimal("100000"),
+            transaction_date=datetime.date(2026, 1, 1),
+            description="تمويل الصندوق",
+        )
+        self.expense = get_account(self.company, "6000")
+
+    def _close_month(self, year, month):
+        updated = Period.objects.filter(
+            fiscal_year__company=self.company,
+            start_date=datetime.date(year, month, 1),
+        ).update(is_closed=True)
+        self.assertEqual(updated, 1)
+
+    def _paid_accrual(self):
+        accrual = record_accrual(
+            company=self.company,
+            expense_account=self.expense,
+            amount=Decimal("1000"),
+            description="إيجار",
+            due_date=datetime.date(2026, 3, 31),
+            record_date=datetime.date(2026, 3, 1),
+        )
+        return pay_accrual(
+            accrual,
+            treasury_account=self.cash,
+            amount=Decimal("400"),
+            payment_date=datetime.date(2026, 3, 5),
+        )
+
+    def _prepayment(self):
+        return record_prepayment(
+            company=self.company,
+            expense_account=self.expense,
+            total_amount=Decimal("1200"),
+            months=12,
+            start_month=datetime.date(2026, 3, 1),
+            description="إيجار سنة",
+            treasury_account=self.cash,
+            record_date=datetime.date(2026, 3, 1),
+        )
+
+    def test_payment_reversal_uses_original_payment_date_in_open_period(self):
+        payment = self._paid_accrual()
+
+        reverse_accrual_payment(payment.pk)
+
+        payment.refresh_from_db()
+        counter = payment.reversal_transaction
+        self.assertEqual(counter.transaction_date, datetime.date(2026, 3, 5))
+        self.assertEqual(counter.journal_entry.entry_date, datetime.date(2026, 3, 5))
+
+    def test_payment_reversal_in_closed_period_posts_in_first_open_period(self):
+        payment = self._paid_accrual()
+        self._close_month(2026, 3)
+
+        reverse_accrual_payment(payment.pk)
+
+        payment.refresh_from_db()
+        counter = payment.reversal_transaction
+        self.assertEqual(counter.transaction_date, datetime.date(2026, 4, 1))
+        self.assertEqual(counter.journal_entry.entry_date, datetime.date(2026, 4, 1))
+
+    def test_prepayment_reversal_uses_original_record_date_in_open_period(self):
+        prep = self._prepayment()
+
+        reverse_prepayment(prep.pk)
+
+        counter = TreasuryTransaction.objects.filter(
+            company=self.company, kind=TreasuryTransaction.Kind.RECEIPT
+        ).exclude(pk=self.funding.pk)
+        self.assertEqual(counter.count(), 1)
+        self.assertEqual(counter.get().transaction_date, datetime.date(2026, 3, 1))
+
+    def test_prepayment_reversal_in_closed_period_posts_in_first_open_period(self):
+        prep = self._prepayment()
+        self._close_month(2026, 3)
+
+        reverse_prepayment(prep.pk)
+
+        counter = TreasuryTransaction.objects.filter(
+            company=self.company, kind=TreasuryTransaction.Kind.RECEIPT
+        ).exclude(pk=self.funding.pk)
+        self.assertEqual(counter.count(), 1)
+        self.assertEqual(counter.get().transaction_date, datetime.date(2026, 4, 1))

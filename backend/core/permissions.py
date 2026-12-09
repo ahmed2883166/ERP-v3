@@ -217,6 +217,8 @@ def write_branch_from_request(request):
     if own is None:
         raise PermissionDenied("حسابك غير مرتبط بفرع؛ اطلب من المدير ربطه بفرع.")
     return own
+
+
 def assert_company_wide_admin(user, company, *, action="هذا الإجراء"):
     """إجراء يخص الشركة كلها: فرع، سنة مالية، إعدادات محاسبية، موديولات.
 

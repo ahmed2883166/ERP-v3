@@ -55,9 +55,7 @@ class BranchScopedCreateTests(TestCase):
         self.admin_client.force_authenticate(user=self.admin)
 
     def test_branch_user_create_fills_own_branch(self):
-        resp = self.clerk_client.post(
-            "/api/hr/departments/", {"code": "D1", "name_ar": "قسم أول"}, format="json"
-        )
+        resp = self.clerk_client.post("/api/hr/departments/", {"code": "D1", "name_ar": "قسم أول"}, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
         department = Department.objects.get(pk=resp.data["id"])
         self.assertEqual(department.branch_id, self.branch2.pk)
@@ -91,9 +89,7 @@ class BranchScopedCreateTests(TestCase):
 
     def test_company_admin_can_create_company_wide_record(self):
         """صاحب كل الفروع يبقى حرًا: سجل على مستوى الشركة (بلا فرع)."""
-        resp = self.admin_client.post(
-            "/api/hr/departments/", {"code": "ALL", "name_ar": "قسم الشركة"}, format="json"
-        )
+        resp = self.admin_client.post("/api/hr/departments/", {"code": "ALL", "name_ar": "قسم الشركة"}, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
         department = Department.objects.get(pk=resp.data["id"])
         self.assertIsNone(department.branch_id)

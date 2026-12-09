@@ -73,9 +73,7 @@ class CompanyWideAdminTests(TestCase):
         self.assertFalse(Branch.objects.filter(company=self.company, name="فرع جديد").exists())
 
     def test_branch_admin_cannot_edit_or_delete_branch(self):
-        resp = self.branch_client.patch(
-            f"/api/core/branches/{self.branch2.pk}/", {"name": "اسم معدل"}, format="json"
-        )
+        resp = self.branch_client.patch(f"/api/core/branches/{self.branch2.pk}/", {"name": "اسم معدل"}, format="json")
         self.assertEqual(resp.status_code, 403, resp.content)
         resp = self.branch_client.delete(f"/api/core/branches/{self.main_branch.pk}/")
         self.assertEqual(resp.status_code, 403, resp.content)
@@ -163,9 +161,7 @@ class CompanyWideAdminTests(TestCase):
 
     # ── الفرع النشط (set-branch) ───────────────────────────────────
     def test_branch_admin_cannot_move_itself_to_another_branch(self):
-        resp = self.branch_client.post(
-            "/api/core/users/set-branch/", {"branch": self.main_branch.pk}, format="json"
-        )
+        resp = self.branch_client.post("/api/core/users/set-branch/", {"branch": self.main_branch.pk}, format="json")
         self.assertEqual(resp.status_code, 403, resp.content)
         self.branch_admin.refresh_from_db()
         self.assertEqual(self.branch_admin.branch_id, self.branch2.pk)
@@ -190,17 +186,13 @@ class CompanyWideAdminTests(TestCase):
         self.assertIsNone(user.branch_id)
 
     def test_branch_admin_can_keep_its_own_branch(self):
-        resp = self.branch_client.post(
-            "/api/core/users/set-branch/", {"branch": self.branch2.pk}, format="json"
-        )
+        resp = self.branch_client.post("/api/core/users/set-branch/", {"branch": self.branch2.pk}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.branch_admin.refresh_from_db()
         self.assertEqual(self.branch_admin.branch_id, self.branch2.pk)
 
     def test_admin_can_switch_branch_and_back_to_all(self):
-        resp = self.admin_client.post(
-            "/api/core/users/set-branch/", {"branch": self.branch2.pk}, format="json"
-        )
+        resp = self.admin_client.post("/api/core/users/set-branch/", {"branch": self.branch2.pk}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.admin.refresh_from_db()
         self.assertEqual(self.admin.branch_id, self.branch2.pk)
@@ -237,9 +229,7 @@ class OtherCompanyDeniedTests(TestCase):
         resp = self.other_client.get("/api/core/branches/", format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual({row["company"] for row in resp.data}, {self.other_company.pk})
-        resp = self.other_client.patch(
-            f"/api/core/branches/{self.branch2.pk}/", {"name": "اختراق"}, format="json"
-        )
+        resp = self.other_client.patch(f"/api/core/branches/{self.branch2.pk}/", {"name": "اختراق"}, format="json")
         self.assertEqual(resp.status_code, 404, resp.content)
         resp = self.other_client.delete(f"/api/core/branches/{self.main_branch.pk}/")
         self.assertEqual(resp.status_code, 404, resp.content)
@@ -255,9 +245,11 @@ class OtherCompanyDeniedTests(TestCase):
         from modules.models import CompanyModule
 
         def state(company):
-            return CompanyModule.objects.filter(company=company, module__code="assets").values_list(
-                "is_active", flat=True
-            ).first()
+            return (
+                CompanyModule.objects.filter(company=company, module__code="assets")
+                .values_list("is_active", flat=True)
+                .first()
+            )
 
         before = state(self.company)
         resp = self.other_client.post(

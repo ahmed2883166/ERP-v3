@@ -1,8 +1,10 @@
 """واجهات مراكز التكلفة — CRUD بسيط تحت صلاحيات الموديول."""
 
-from rest_framework import viewsets
+from rest_framework import status, viewsets
 from rest_framework.filters import SearchFilter
+from rest_framework.response import Response
 
+from accounting.models import JournalLine
 from core.permissions import CompanyScopedMixin
 
 from .models import CostCenter
@@ -29,3 +31,25 @@ class CostCenterViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         if active in ("true", "false"):
             qs = qs.filter(is_active=(active == "true"))
         return qs
+
+    def destroy(self, request, *args, **kwargs):
+        """حذف مركز تكلفة — مرفوض إن كان مستخدمًا في سطر قيد.
+
+        الحذف يترك سطور القيود التاريخية بلا مركز (SET_NULL)، فيتغيّر
+        تقرير المصروفات التحليلية لسنة سابقة بصمت وبلا أثر — وهو نفس
+        رقم لا يمكن استرجاعه بعد الحذف. فالمسار الصحيح للخروج من
+        الاستخدام هو التعطيل (is_active=false): يوقف الإسناد الجديد
+        ويُبقي التاريخ كما هو.
+        """
+        instance = self.get_object()
+        if JournalLine.objects.filter(cost_center=instance).exists():
+            return Response(
+                {
+                    "detail": (
+                        "لا يمكن حذف مركز تكلفة مستخدم في سطور قيود — "
+                        "عطّله (إيقاف) بدل حذفه ليبقى تقرير الفترات السابقة كما هو."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return super().destroy(request, *args, **kwargs)

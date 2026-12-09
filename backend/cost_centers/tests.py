@@ -1,5 +1,6 @@
 """اختبارات مراكز التكلفة: CRUD + إسنادها لسطور القيود."""
 
+import datetime
 from decimal import Decimal
 
 from django.test import TestCase
@@ -10,6 +11,7 @@ from accounting.services import get_account, post_journal
 from core.services import create_company_with_setup
 from cost_centers.models import CostCenter
 from purchasing.tests import make_company
+from reports.services import analytical_expenses
 
 
 class CostCenterTests(TestCase):
@@ -132,3 +134,83 @@ class CostCenterTests(TestCase):
             format="json",
         )
         self.assertEqual(resp.status_code, 400)
+
+
+class CostCenterUsageGuardTests(TestCase):
+    """حماية التاريخ التحليلي: لا حذف لمركز تكلفة مستخدم في سطور قيود."""
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.center = CostCenter.objects.create(company=self.company, code="CC-A", name="إدارة")
+        self.day = datetime.date(2026, 12, 4)
+
+    def _expense(self, *, center=None, account="6000", amount="100"):
+        return post_journal(
+            company=self.company,
+            entry_date=self.day,
+            description="مصروف اختبار",
+            lines=[
+                {
+                    "account": get_account(self.company, account),
+                    "debit": Decimal(amount),
+                    "credit": Decimal("0"),
+                    "cost_center": center,
+                },
+                {
+                    "account": get_account(self.company, "1000"),
+                    "debit": Decimal("0"),
+                    "credit": Decimal(amount),
+                },
+            ],
+            confirm_negative_treasury=True,
+        )
+
+    def _journal_payload(self, *, account="6000", center_id=None):
+        line = {"account": get_account(self.company, account).id, "debit": "100", "credit": "0"}
+        if center_id is not None:
+            line["cost_center"] = center_id
+        return {
+            "company": self.company.id,
+            "entry_date": "2026-12-04",
+            "description": "مصروف",
+            "confirm_negative_treasury": True,
+            "lines": [line, {"account": get_account(self.company, "1000").id, "debit": "0", "credit": "100"}],
+        }
+
+    def _analytical(self):
+        return analytical_expenses(self.company, self.day, self.day)
+
+    def test_delete_refused_when_used_and_deactivation_is_the_path(self):
+        entry = self._expense(center=self.center)
+        before = self._analytical()
+        self.assertEqual(Decimal(before["grand_total"]), Decimal("100.00"))
+
+        # الحذف مرفوض برسالة عربية توجّه للتعطيل.
+        resp = self.client.delete(f"/api/cost_centers/cost-centers/{self.center.id}/")
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("عطّله", resp.data["detail"])
+        self.assertTrue(CostCenter.objects.filter(pk=self.center.id).exists())
+        # السطر التاريخي ما زال على مركزه، والتقرير التحليلي لم يتغيّر.
+        line = JournalLine.objects.get(entry=entry, account__code="6000")
+        self.assertEqual(line.cost_center, self.center)
+        self.assertEqual(self._analytical(), before)
+
+        # التعطيل هو المسار المتاح: ينجح ويُبقي السطر والتقرير كما هما.
+        resp = self.client.patch(
+            f"/api/cost_centers/cost-centers/{self.center.id}/",
+            {"is_active": False},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertFalse(resp.data["is_active"])
+        self.assertEqual(self._analytical(), before)
+        # ومع ذلك يبقى الحذف مرفوضًا: التعطيل لا يفرّغ السطور التاريخية.
+        resp = self.client.delete(f"/api/cost_centers/cost-centers/{self.center.id}/")
+        self.assertEqual(resp.status_code, 400)
+
+    def test_delete_allowed_when_never_used(self):
+        resp = self.client.delete(f"/api/cost_centers/cost-centers/{self.center.id}/")
+        self.assertEqual(resp.status_code, 204)
+        self.assertFalse(CostCenter.objects.filter(pk=self.center.id).exists())

@@ -31,6 +31,12 @@ export default function CostReportPage() {
   const r = report.data;
   const marginPct = r ? Number(r.margin_pct ?? 0) : 0;
   const billedPct = r ? Number(r.billed_pct ?? 0) : 0;
+  const adjMarginPct = r ? Number(r.adjusted_margin_pct ?? 0) : 0;
+  // سطر الإضافات والخصومات يظهر فقط إن كان على مستخلصات المشروع بنود فعلية،
+  // فيبقى شكل التقرير العادي كما هو بلا بنود.
+  const hasAdjustments = r
+    ? Number(r.adjustments_additions ?? 0) !== 0 || Number(r.adjustments_deductions ?? 0) !== 0
+    : false;
 
   return (
     <div>
@@ -101,6 +107,14 @@ export default function CostReportPage() {
                 <tbody>
                   {moneyRow("قيمة العقود السارية", r.contract_value)}
                   {moneyRow("الإيراد (مستخلصات معتمدة)", r.revenue, true)}
+                  {hasAdjustments ? (
+                    <>
+                      {moneyRow("إضافات (بنود إضافة معتمدة)", r.adjustments_additions)}
+                      {moneyRow("خصومات (بنود خصم معتمدة)", r.adjustments_deductions)}
+                      {moneyRow("صافي الإضافات والخصومات", r.adjustments_net, true)}
+                      {moneyRow("الإيراد بعد الإضافات والخصومات", r.adjusted_revenue, true)}
+                    </>
+                  ) : null}
                   <tr>
                     <th>نسبة الفوترة من العقود</th>
                     <td>{billedPct.toFixed(1)}%</td>
@@ -120,6 +134,15 @@ export default function CostReportPage() {
                     <th>هامش الربح</th>
                     <td><strong>{marginPct.toFixed(1)}%</strong></td>
                   </tr>
+                  {hasAdjustments ? (
+                    <>
+                      {moneyRow("الربح بعد الإضافات والخصومات", r.profit_after_adjustments, true)}
+                      <tr>
+                        <th>هامش الربح بعد الإضافات والخصومات</th>
+                        <td><strong>{adjMarginPct.toFixed(1)}%</strong></td>
+                      </tr>
+                    </>
+                  ) : null}
                   {moneyRow("الميزانية", r.budget)}
                   {moneyRow("فرق الميزانية (ميزانية − تكلفة فعلية)", r.budget_variance)}
                 </tbody>

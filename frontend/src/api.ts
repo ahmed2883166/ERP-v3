@@ -2151,6 +2151,13 @@ export interface ProjectCostReport {
   budget: number;
   contract_value: number;
   revenue: number;
+  // سطر الإضافات والخصومات مستقل عن الإيراد — يظهر فقط عند وجود بنود.
+  adjustments_additions?: number;
+  adjustments_deductions?: number;
+  adjustments_net?: number;
+  adjusted_revenue?: number;
+  profit_after_adjustments?: number;
+  adjusted_margin_pct?: number;
   billed_pct: number;
   retention_held: number;
   retention_released: number;

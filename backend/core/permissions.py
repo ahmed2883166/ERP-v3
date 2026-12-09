@@ -141,6 +141,25 @@ def report_branch_from_request(request):
     raise PermissionDenied("حسابك غير مرتبط بفرع؛ اطلب من المدير ربطه بفرع.")
 
 
+def treasury_branch_mismatch(account, active_branch):
+    """هل حساب الخزينة تابع لفرع آخر خارج نطاق المستخدم؟
+
+    active_branch=None تعني كل الفروع (مدير/branch:all) فلا تعارض.
+    الحساب بلا فرع (قديم) يبقى داخل النطاق كظهوره في قوائم كل
+    الفروع، تمامًا كمسار حركات الخزينة نفسه.
+
+    دالة صرفة (بلا DRF) ليستعملها الطرفان: طبقة الواجهات عبر
+    assert_treasury_in_branch، والخدمات عبر ValidationError عربية
+    قبل أي ترحيل — فلا يعتمد منع الفرع على مسار واحد دون غيره.
+    """
+    return (
+        account is not None
+        and active_branch is not None
+        and account.branch_id is not None
+        and account.branch_id != active_branch.pk
+    )
+
+
 def assert_treasury_in_branch(account, active_branch):
     """حساب خزينة فرع آخر خارج نطاق مستخدم محدود بفرع — يُرفض 400.
 
@@ -150,12 +169,7 @@ def assert_treasury_in_branch(account, active_branch):
     """
     from rest_framework.exceptions import ValidationError
 
-    if (
-        account is not None
-        and active_branch is not None
-        and account.branch_id is not None
-        and account.branch_id != active_branch.pk
-    ):
+    if treasury_branch_mismatch(account, active_branch):
         raise ValidationError({"detail": "حساب الخزينة تابع لفرع آخر خارج نطاقك."})
 
 

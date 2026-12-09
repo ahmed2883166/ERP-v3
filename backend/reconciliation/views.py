@@ -10,7 +10,7 @@ from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.response import Response
 
 from accounting.models import JournalEntry
-from core.permissions import CompanyScopedMixin
+from core.permissions import BranchScopedMixin, CompanyScopedMixin, assert_treasury_in_branch, branch_from_request
 from treasury.models import TreasuryAccount
 
 from .models import BankReconciliation, StatementImportMapping, StatementLine
@@ -55,7 +55,7 @@ def _service_error(func):
     return wrapper
 
 
-class BankReconciliationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class BankReconciliationViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = BankReconciliation.objects.select_related(
         "treasury_account",
         "company",
@@ -63,6 +63,10 @@ class BankReconciliationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "created_by",
     )
     http_method_names = ["get", "post", "patch", "delete", "head", "options"]
+    # المطابقة فرعُها فرعُ حساب البنك المطابَق: قائمة وسجلًا وتعديلًا
+    # وإكمالًا وإعادة فتح وحذفًا. كانت الواجهة شركةً فقط، فكان محاسب
+    # فرع يطابَق ويُكمل ويُعيد فتح مطابقة بنك فرع آخر بمعرفة رقمها.
+    branch_field = "treasury_account__branch"
     permission_map = {
         "list": READ,
         "retrieve": READ,
@@ -88,7 +92,7 @@ class BankReconciliationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return BankReconciliationSerializer
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         account = self.request.query_params.get("treasury_account")
         if account:
             qs = qs.filter(treasury_account_id=account)
@@ -110,6 +114,9 @@ class BankReconciliationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             account = TreasuryAccount.objects.get(pk=request.data.get("treasury_account"), company=company)
         except (TreasuryAccount.DoesNotExist, TypeError, ValueError):
             return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        # نطاق الفرع: مطابقة بنك فرع آخر مرفوضة لمستخدم محدود بفرع ولو
+        # أرسل رقم حسابها.
+        assert_treasury_in_branch(account, branch_from_request(request))
         try:
             recon = create_reconciliation(
                 company=company,
@@ -322,7 +329,9 @@ class BankReconciliationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 return Response({"detail": "الصلاحية غير كافية."}, status=status.HTTP_403_FORBIDDEN)
             return self._create_import_mapping(request)
         company = self.get_company()
-        qs = StatementImportMapping.objects.filter(company=company)
+        # تعيين الأعمدة المحفوظ يخصّ حساب بنك محدّد: قائمته ومطابقته
+        # داخل فرع الحساب.
+        qs = self.apply_branch_filter(StatementImportMapping.objects.filter(company=company))
         account = request.query_params.get("treasury_account")
         if account:
             qs = qs.filter(treasury_account_id=account)
@@ -335,6 +344,7 @@ class BankReconciliationViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             account = TreasuryAccount.objects.filter(pk=request.data.get("treasury_account"), company=company).first()
             if account is None:
                 return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+            assert_treasury_in_branch(account, branch_from_request(request))
         serializer = StatementImportMappingSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         serializer.save(company=company, treasury_account=account, created_by=request.user)

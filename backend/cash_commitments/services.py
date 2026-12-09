@@ -25,6 +25,7 @@ from django.db.models import Sum
 from django.utils import timezone
 
 from audit.services import log_action
+from core.permissions import treasury_branch_mismatch
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
@@ -56,6 +57,18 @@ def _validate_treasury_account(company, treasury_account):
         raise ValidationError("حساب الخزينة لا يتبع الشركة.")
     if not treasury_account.is_active:
         raise ValidationError("حساب الخزينة غير نشط.")
+
+
+def _assert_treasury_branch(treasury_account, branch):
+    """حساب خزينة فرع آخر خارج نطاق المستخدم — يُرفض قبل أي ترحيل.
+
+    مسارات الدفع والعكس كلها تمرّ من هنا، فلا يبقى إجراء يفحص فرع
+    الخزينة في الدفع وحده ثم يعكس من فرع آخر. ``branch=None`` تعني
+    كل الفروع (مدير/branch:all)، والحساب بلا فرع يبقى داخل النطاق
+    كما في قوائم كل الفروع.
+    """
+    if treasury_branch_mismatch(treasury_account, branch):
+        raise ValidationError("حساب الخزينة تابع لفرع آخر خارج نطاقك.")
 
 
 @transaction.atomic
@@ -117,7 +130,7 @@ def create_commitment(
 
 @transaction.atomic
 def pay_commitment(
-    commitment, *, amount, treasury_account, payment_date=None, exchange_rate=None, created_by=None
+    commitment, *, amount, treasury_account, payment_date=None, exchange_rate=None, created_by=None, branch=None
 ) -> CashCommitmentPayment:
     """دفعة (جزئية أو كاملة) من التزام — مدين المستحق / دائن الخزينة."""
     locked = CashCommitment.objects.select_for_update().get(pk=commitment.pk)
@@ -130,6 +143,7 @@ def pay_commitment(
     if amount > remaining:
         raise ValidationError(f"الدفعة ({amount}) تتجاوز المتبقي من الالتزام ({remaining}).")
     _validate_treasury_account(locked.company, treasury_account)
+    _assert_treasury_branch(treasury_account, branch)
     if locked.currency_id == locked.company.currency_id:
         rate = Decimal("1")
     else:
@@ -202,7 +216,7 @@ def pay_commitment(
 
 
 @transaction.atomic
-def reverse_payment(payment_id, *, actor=None) -> CashCommitmentPayment:
+def reverse_payment(payment_id, *, actor=None, branch=None) -> CashCommitmentPayment:
     """عكس دفعة التزام: حركة خزينة مقابلة (قبض) تعيد المبلغ للخزينة."""
     payment = (
         CashCommitmentPayment.objects.select_for_update(of=("self",))
@@ -218,6 +232,9 @@ def reverse_payment(payment_id, *, actor=None) -> CashCommitmentPayment:
 
     if txn.journal_entry.status != JournalEntry.Status.POSTED:
         raise ValidationError("قيد الدفعة ليس مرحّلًا؛ راجع المستندات.")
+    # نطاق الفرع: الدفع يفحص فرع حساب الخزينة، والعكس يعيد المبلغ
+    # إلى الخزينة نفسها — فيخضع لنفس الفحص.
+    _assert_treasury_branch(txn.treasury_account, branch)
     # عكس مرآة لأسطر القيد الأصلي غير الخزينة (المستحق بقيمته
     # الدفترية وفرق العملة المحقق) لا تحميل كامل النقد على المستحق.
     counterpart_lines = [

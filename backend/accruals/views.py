@@ -12,7 +12,7 @@ from rest_framework.views import APIView
 
 from accounting.models import ChartOfAccount
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.permissions import CompanyScopedMixin, assert_treasury_in_branch, branch_from_request
+from core.permissions import BranchScopedMixin, CompanyScopedMixin, assert_treasury_in_branch, branch_from_request
 from permissions.permissions import ModulePermission
 from treasury.models import TreasuryAccount
 
@@ -130,6 +130,7 @@ class AccrualViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             amount=request.data.get("amount"),
             payment_date=request.data.get("payment_date"),
             created_by=request.user,
+            branch=branch_from_request(request),
         )
         return Response(AccrualPaymentSerializer(payment).data, status=status.HTTP_201_CREATED)
 
@@ -169,25 +170,32 @@ class AccrualViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         )
 
 
-class AccrualPaymentViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+class AccrualPaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
     queryset = AccrualPayment.objects.select_related("accrual", "treasury_account", "company")
     serializer_class = AccrualPaymentSerializer
+    # الدفعة فرعُها فرعُ حساب الخزينة الذي صُرفت منه: قائمة وسجلًا
+    # وعكسًا. بلا هذا النطاق كان محاسب فرع يقرأ دفعات فرع آخر
+    # ويعكسها (وقد كانت الواجهة شركةً فقط).
+    branch_field = "treasury_account__branch"
     permission_map = {
         "list": READ,
         "retrieve": READ,
         "reverse": ("accruals", "reverse"),
     }
 
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
+
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
         """عكس دفعة استحقاق (حركة خزينة مقابلة)."""
         payment = self.get_object()
-        payment = reverse_accrual_payment(payment.pk, actor=request.user)
+        payment = reverse_accrual_payment(payment.pk, actor=request.user, branch=branch_from_request(request))
         return Response(self.get_serializer(payment).data)
 
 
-class PrepaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = Prepayment.objects.select_related("expense_account", "treasury_account", "company").prefetch_related(
         "amortizations"
     )
@@ -195,6 +203,9 @@ class PrepaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     filter_backends = [SearchFilter]
     search_fields = ["description", "expense_account__name_ar", "expense_account__code"]
     http_method_names = ["get", "post", "head", "options"]
+    # المقدم فرعُه فرعُ الخزينة التي صُرف منها: قراءةً وعكسًا واستهلاكًا.
+    branch_field = "treasury_account__branch"
+    branch_field = "treasury_account__branch"
     permission_map = {
         "list": READ,
         "retrieve": READ,
@@ -205,7 +216,7 @@ class PrepaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     }
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "record_date")
         return qs
@@ -245,6 +256,7 @@ class PrepaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             treasury_account=treasury_account,
             record_date=request.data.get("record_date"),
             created_by=request.user,
+            branch=branch_from_request(request),
         )
         return Response(self.get_serializer(prep).data, status=status.HTTP_201_CREATED)
 
@@ -264,7 +276,13 @@ class PrepaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def amortize(self, request, pk=None):
         """استهلاك شهر واحد من المصروف المقدم."""
         prep = self.get_object()
-        row = amortize_prepayment(prep, request.data.get("year"), request.data.get("month"), created_by=request.user)
+        row = amortize_prepayment(
+            prep,
+            request.data.get("year"),
+            request.data.get("month"),
+            created_by=request.user,
+            branch=branch_from_request(request),
+        )
         return Response(AmortizationSerializer(row).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["get"])
@@ -287,18 +305,23 @@ class PrepaymentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def reverse(self, request, pk=None):
         """عكس تسجيل مصروف مقدم بلا أقساط (حركة خزينة مقابلة)."""
         prep = self.get_object()
-        prep = reverse_prepayment(prep.pk, actor=request.user)
+        prep = reverse_prepayment(prep.pk, actor=request.user, branch=branch_from_request(request))
         return Response(self.get_serializer(prep).data)
 
 
-class AmortizationViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+class AmortizationViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
     queryset = Amortization.objects.select_related("prepayment", "company", "journal_entry")
     serializer_class = AmortizationSerializer
+    # القسط فرعُه فرعُ خزينة مقدمه (عبر المصروف المقدم).
+    branch_field = "prepayment__treasury_account__branch"
     permission_map = {
         "list": READ,
         "retrieve": READ,
         "reverse": ("accruals", "reverse"),
     }
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -309,6 +332,7 @@ class AmortizationViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
             row.pk,
             actor=request.user,
             reversal_date=request.data.get("reversal_date") or request.data.get("entry_date") or None,
+            branch=branch_from_request(request),
         )
         return Response(self.get_serializer(row).data)
 
@@ -326,5 +350,11 @@ class AmortizationRunView(APIView):
         company = company_from_request(request)
         if company is None:
             return Response({"detail": "حدد الشركة."}, status=status.HTTP_400_BAD_REQUEST)
-        result = run_amortization(company, request.data.get("year"), request.data.get("month"), user=request.user)
+        result = run_amortization(
+            company,
+            request.data.get("year"),
+            request.data.get("month"),
+            user=request.user,
+            branch=branch_from_request(request),
+        )
         return Response(result)

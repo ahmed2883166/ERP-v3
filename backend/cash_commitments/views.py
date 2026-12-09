@@ -12,7 +12,7 @@ from rest_framework.response import Response
 from accounting.models import ChartOfAccount
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.models import Currency
-from core.permissions import CompanyScopedMixin, assert_treasury_in_branch, branch_from_request
+from core.permissions import BranchScopedMixin, CompanyScopedMixin, assert_treasury_in_branch, branch_from_request
 from treasury.models import TreasuryAccount
 
 from .models import CashCommitment, CashCommitmentPayment
@@ -122,6 +122,7 @@ class CashCommitmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             payment_date=request.data.get("payment_date"),
             exchange_rate=request.data.get("exchange_rate"),
             created_by=request.user,
+            branch=branch_from_request(request),
         )
         return Response(CashCommitmentPaymentSerializer(payment).data, status=status.HTTP_201_CREATED)
 
@@ -132,9 +133,13 @@ class CashCommitmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(monthly_planning(company, year=request.query_params.get("year")))
 
 
-class CashCommitmentPaymentViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+class CashCommitmentPaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
     queryset = CashCommitmentPayment.objects.select_related("commitment", "treasury_account", "company")
     serializer_class = CashCommitmentPaymentSerializer
+    # الدفعة فرعُها فرعُ حساب الخزينة الذي دُفعت منه: قائمة وسجلًا
+    # وعكسًا. كانت الواجهة شركةً فقط، فتقرأ قائمة الدفعات دفعات
+    # فروع أخرى رغم أن حساب خزينتها محدّد بفرع.
+    branch_field = "treasury_account__branch"
     permission_map = {
         "list": READ,
         "retrieve": READ,
@@ -142,7 +147,7 @@ class CashCommitmentPaymentViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelVie
     }
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         commitment = self.request.query_params.get("commitment")
         if commitment:
             qs = qs.filter(commitment_id=commitment)
@@ -154,5 +159,5 @@ class CashCommitmentPaymentViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelVie
     def reverse(self, request, pk=None):
         """عكس دفعة التزام (حركة خزينة مقابلة تعيد المبلغ للخزينة)."""
         payment = self.get_object()
-        payment = reverse_payment(payment.pk, actor=request.user)
+        payment = reverse_payment(payment.pk, actor=request.user, branch=branch_from_request(request))
         return Response(self.get_serializer(payment).data)

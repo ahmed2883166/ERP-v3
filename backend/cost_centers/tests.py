@@ -3,11 +3,12 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from accounting.models import JournalLine
 from accounting.services import get_account, post_journal, reverse_journal
+from core.models import User
 from core.services import create_company_with_setup
 from cost_centers.models import CostCenter
 from purchasing.tests import make_company
@@ -275,3 +276,76 @@ class CostCenterUsageGuardTests(TestCase):
         reversal = reverse_journal(entry, created_by=self.user)
         line = JournalLine.objects.get(entry=reversal, account__code="5000")
         self.assertEqual(line.cost_center, self.center)
+
+
+# لوحة الإدارة تُصيّر وسوم static عبر تخزين manifest (whitenoise) الذي
+# يحتاج collectstatic قبل الاختبارات؛ يُستبدل بتخزين الملفات المباشر
+# هنا فقط، فالأثر المطلوب اختباره هو صلاحية الحذف لا الأصول الساكنة.
+@override_settings(
+    STORAGES={
+        "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+        "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+    }
+)
+class CostCenterAdminGuardTests(TestCase):
+    """اللوحة (/admin/) مسار حذف ثانٍ — نفس قاعدة الواجهة عليه."""
+
+    def setUp(self):
+        self.company, self.branch, _user = make_company()
+        self.superuser = User.objects.create_superuser(
+            username="root", email="root@example.com", password="root-pass-123"
+        )
+        self.client.force_login(self.superuser)
+        self.center = CostCenter.objects.create(company=self.company, code="CC-A", name="إدارة")
+        post_journal(
+            company=self.company,
+            entry_date="2026-12-04",
+            description="مصروف",
+            lines=[
+                {
+                    "account": get_account(self.company, "6000"),
+                    "debit": Decimal("100"),
+                    "credit": Decimal("0"),
+                    "cost_center": self.center,
+                },
+                {"account": get_account(self.company, "1000"), "debit": Decimal("0"), "credit": Decimal("100")},
+            ],
+            confirm_negative_treasury=True,
+        )
+        self.free = CostCenter.objects.create(company=self.company, code="CC-B", name="مبيعات")
+
+    def test_admin_refuses_deleting_referenced_center(self):
+        resp = self.client.post(f"/admin/cost_centers/costcenter/{self.center.id}/delete/", {"post": "yes"})
+        self.assertEqual(resp.status_code, 403)
+        self.assertTrue(CostCenter.objects.filter(pk=self.center.id).exists())
+
+    def test_admin_deletes_unused_center(self):
+        resp = self.client.post(f"/admin/cost_centers/costcenter/{self.free.id}/delete/", {"post": "yes"})
+        self.assertEqual(resp.status_code, 302)
+        self.assertFalse(CostCenter.objects.filter(pk=self.free.id).exists())
+
+    def test_admin_bulk_delete_skips_used_and_reports(self):
+        resp = self.client.post(
+            "/admin/cost_centers/costcenter/",
+            {
+                "action": "delete_selected",
+                "_selected_action": [str(self.center.pk), str(self.free.pk)],
+                "post": "yes",
+            },
+            follow=True,
+        )
+        self.assertEqual(resp.status_code, 200)
+        # المستخدم يبقى، وغير المستخدم يُحذف، والسبب مكتوب بالعربية.
+        self.assertTrue(CostCenter.objects.filter(pk=self.center.pk).exists())
+        self.assertFalse(CostCenter.objects.filter(pk=self.free.pk).exists())
+        self.assertContains(resp, "عطّله")
+
+    def test_admin_bulk_confirmation_lists_only_deletable(self):
+        resp = self.client.post(
+            "/admin/cost_centers/costcenter/",
+            {"action": "delete_selected", "_selected_action": [str(self.center.pk), str(self.free.pk)]},
+        )
+        self.assertEqual(resp.status_code, 200)
+        deletable = str(resp.context["deletable_objects"])
+        self.assertIn("CC-B", deletable)
+        self.assertNotIn("CC-A", deletable)

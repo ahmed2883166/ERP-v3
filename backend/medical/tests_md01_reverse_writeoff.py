@@ -1,0 +1,124 @@
+"""MD-01: عكس فاتورة زيارة فيها دواء مصروف — رفض، أو شطب صريح بتكلفة مسماة.
+
+القاعدة: لا عكس صامت يُسقط الإيراد ويُبقي تكلفة الدواء داخل 5000. فإما
+شطب صريح بسبب مكتوب ينقل التكلفة إلى 5700 «شطب أدوية مصروفة»، وإما
+تبقى الفاتورة كما هي.
+"""
+
+from decimal import Decimal
+
+from django.db.models import Sum
+from django.utils import timezone
+
+from accounting.models import JournalEntry, JournalLine
+from audit.models import AuditLog
+from medical.models import Visit, VisitInvoice
+from medical.tests import MedicalBase, journal_lines
+
+
+class ReverseDispensedInvoiceTests(MedicalBase):
+    def _dispensed_posted_visit(self, fee="200"):
+        """زيارة فيها دواء مصروف (٢ × ٥٠ = ١٠٠ تكلفة) وفاتورة مرحّلة."""
+        visit = self._make_visit()
+        product = self._make_product()
+        rx = self._make_prescription(visit["id"], product, qty="2")
+        self._dispense(rx["id"])
+        invoice = self._make_invoice(visit["id"], fee=fee)
+        posted = self._post_invoice(invoice["id"])
+        return visit, posted
+
+    def test_reverse_without_dispensing_still_works(self):
+        visit = self._make_visit()
+        invoice = self._make_invoice(visit["id"], fee="200")
+        posted = self._post_invoice(invoice["id"])
+
+        resp = self.client.post(f"/api/medical/visit-invoices/{posted['id']}/reverse/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["status"], VisitInvoice.Status.REVERSED)
+        self.assertEqual(Visit.objects.get(pk=visit["id"]).status, Visit.Status.OPEN)
+        self.assertTrue(JournalEntry.objects.filter(source_type="visit_invoice").exists())
+        self.assertFalse(JournalEntry.objects.filter(source_type="medicine_writeoff").exists())
+
+    def test_reverse_after_dispensing_refused_and_posts_nothing(self):
+        visit, posted = self._dispensed_posted_visit()
+        entries_before = JournalEntry.objects.count()
+
+        resp = self.client.post(f"/api/medical/visit-invoices/{posted['id']}/reverse/", {}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        detail = str(resp.data)
+        self.assertIn("الأدوية صُرفت", detail)
+        self.assertIn("5700", detail)
+        self.assertIn("write_off_dispensed_medicine=True", detail)
+
+        # لم يُرحَّل شيء: لا قيد عكس ولا شطب، والفاتورة والزيارة كما كانتا.
+        self.assertEqual(JournalEntry.objects.count(), entries_before)
+        invoice = VisitInvoice.objects.get(pk=posted["id"])
+        self.assertEqual(invoice.status, VisitInvoice.Status.POSTED)
+        self.assertFalse(JournalEntry.objects.filter(reversal_of=invoice.journal_entry).exists())
+        self.assertEqual(Visit.objects.get(pk=visit["id"]).status, Visit.Status.BILLED)
+
+    def test_write_off_posts_cost_to_named_account_and_records_reason(self):
+        _, posted = self._dispensed_posted_visit()
+        reason = "المريض لم يستكمل العلاج وأُتلف الدواء"
+
+        resp = self.client.post(
+            f"/api/medical/visit-invoices/{posted['id']}/reverse/",
+            {"write_off_dispensed_medicine": True, "write_off_reason": reason},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        invoice = VisitInvoice.objects.get(pk=posted["id"])
+        self.assertEqual(invoice.status, VisitInvoice.Status.REVERSED)
+
+        entry = JournalEntry.objects.get(source_type="medicine_writeoff")
+        self.assertEqual(entry.entry_date, max(timezone.localdate(), invoice.journal_entry.entry_date))
+        lines = journal_lines(entry)
+        self.assertEqual(lines["5700"], (Decimal("100"), Decimal("0")))
+        self.assertEqual(lines["5000"], (Decimal("0"), Decimal("100")))
+        self.assertIn(reason, entry.description)
+        totals = JournalLine.objects.filter(entry=entry).aggregate(
+            debit=Sum("debit"),
+            credit=Sum("credit"),
+        )
+        self.assertEqual(totals["debit"], totals["credit"])
+
+        log = AuditLog.objects.get(resource_type="visit_invoice", action="medicine_writeoff")
+        self.assertEqual(log.details["reason"], reason)
+        self.assertEqual(log.details["amount"], "100.00")
+        self.assertEqual(log.details["account"], "5700")
+
+    def test_write_off_without_reason_refused(self):
+        _, posted = self._dispensed_posted_visit()
+        resp = self.client.post(
+            f"/api/medical/visit-invoices/{posted['id']}/reverse/",
+            {"write_off_dispensed_medicine": True},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("سببًا", str(resp.data))
+        self.assertFalse(JournalEntry.objects.filter(source_type="medicine_writeoff").exists())
+        self.assertEqual(VisitInvoice.objects.get(pk=posted["id"]).status, VisitInvoice.Status.POSTED)
+
+    def test_second_write_off_for_same_visit_refused(self):
+        visit, posted = self._dispensed_posted_visit()
+        payload = {"write_off_dispensed_medicine": True, "write_off_reason": "إتلاف"}
+        resp = self.client.post(
+            f"/api/medical/visit-invoices/{posted['id']}/reverse/",
+            payload,
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+
+        # إعادة إصدار فاتورة على الزيارة نفسها ثم عكسها مع الشطب مرة أخرى:
+        # تكلفة الدواء نفسها لا تُشطب مرتين.
+        reissued = self._make_invoice(visit["id"], fee="200")
+        self._post_invoice(reissued["id"])
+        resp = self.client.post(
+            f"/api/medical/visit-invoices/{reissued['id']}/reverse/",
+            payload,
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("سبق شطب", str(resp.data))
+        self.assertEqual(JournalEntry.objects.filter(source_type="medicine_writeoff").count(), 1)
+        self.assertEqual(VisitInvoice.objects.get(pk=reissued["id"]).status, VisitInvoice.Status.POSTED)

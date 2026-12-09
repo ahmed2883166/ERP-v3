@@ -75,6 +75,13 @@ EDIT = {
 }
 
 
+def _flag(value) -> bool:
+    """قيمة منطقية من جسم الطلب: تقبل true و"true" و"1"."""
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes")
+    return bool(value)
+
+
 def _service_error(func):
     """غلاف يحول ValidationError من الخدمات إلى 400 بدل 500."""
 
@@ -462,7 +469,15 @@ class VisitInvoiceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
-        invoice = reverse_visit_invoice(self.get_object().pk, company=self.get_company(), actor=request.user)
+        # عكس فاتورة فيها دواء مصروف يحتاج شطبًا صريحًا بسببه (MD-01)؛
+        # بدونه يُرفض العكس برسالته.
+        invoice = reverse_visit_invoice(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            write_off_dispensed_medicine=_flag(request.data.get("write_off_dispensed_medicine")),
+            write_off_reason=request.data.get("write_off_reason") or "",
+        )
         return Response(self.get_serializer(invoice).data)
 
     @_service_error

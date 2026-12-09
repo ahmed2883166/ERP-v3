@@ -208,6 +208,9 @@ DEFAULT_CHART = [
     ("5000", "تكلفة البضاعة المباعة", ChartOfAccount.Kind.EXPENSE),
     ("5100", "فروقات التكلفة المعيارية", ChartOfAccount.Kind.EXPENSE),
     ("5200", "فروقات جرد المخزون", ChartOfAccount.Kind.EXPENSE),
+    # شطب دواء صُرف للمريض ثم أُلغيت فاتورته: تُنقل تكلفته من 5000
+    # (تكلفة البضاعة المباعة) إلى خسارة مسماة بدل أن تبقى بلا تفسير.
+    ("5700", "شطب أدوية مصروفة", ChartOfAccount.Kind.EXPENSE),
     ("6000", "مصروفات عمومية وإدارية", ChartOfAccount.Kind.EXPENSE),
     ("6100", "مصروفات النقل والشحن", ChartOfAccount.Kind.EXPENSE),
     # حسابات الموارد البشرية والمرتبات (النواة).
@@ -279,6 +282,7 @@ _KNOWN_ACCOUNTS = {
     "2020": ("بضاعة مستلمة لم تُفوتر", ChartOfAccount.Kind.LIABILITY),
     "5100": ("فروقات التكلفة المعيارية", ChartOfAccount.Kind.EXPENSE),
     "5200": ("فروقات جرد المخزون", ChartOfAccount.Kind.EXPENSE),
+    "5700": ("شطب أدوية مصروفة", ChartOfAccount.Kind.EXPENSE),
     "1150": ("سلف الموظفين", ChartOfAccount.Kind.ASSET),
     "1160": ("عهد الموظفين", ChartOfAccount.Kind.ASSET),
     "2110": ("ضريبة كسب العمل المستحقة", ChartOfAccount.Kind.LIABILITY),

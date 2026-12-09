@@ -236,6 +236,38 @@ class GeneralLedgerTests(LedgerBase):
         self.assertIsNone(result.get("pagination"))
         self.assertEqual(len(result["lines"]), 2)
 
+    def test_page_size_zero_does_not_disable_pagination(self):
+        # حساب عليه حركات كثيرة (25 سطرًا): page_size=0 كان يسقط لمسار «بلا ترقيم»
+        # فيرجع الحركات كلها؛ صار صفحة من سطر واحد وإجمالي الفترة كما هو.
+        for _ in range(25):
+            self._journal(
+                [("6000", "100", "0"), ("1000", "0", "100")],
+                self.first,
+            )
+        result = general_ledger(
+            self.company, get_account(self.company, "6000"), self.first, self.today, page=1, page_size=0
+        )
+        self.assertIsNotNone(result.get("pagination"))
+        self.assertEqual(result["pagination"]["page_size"], 1)
+        self.assertEqual(result["pagination"]["total_rows"], 25)
+        self.assertEqual(len(result["lines"]), 1)
+        self.assertEqual(Decimal(result["closing_balance"]), Decimal("2500.00"))
+        # وبلا page_size (مسار الطباعة) ما زالت كل الحركات ترجع.
+        full = general_ledger(self.company, get_account(self.company, "6000"), self.first, self.today)
+        self.assertIsNone(full.get("pagination"))
+        self.assertEqual(len(full["lines"]), 25)
+
+    def test_endpoint_rejects_page_size_zero(self):
+        self._journal([("6000", "100", "0"), ("1000", "0", "100")], self.today)
+        base = (
+            f"/api/reports/general-ledger/?company={self.company.id}"
+            f"&account=6000&date_from={self.first}&date_to={self.today}"
+        )
+        for bad in ("0", "-5"):
+            resp = self.client.get(f"{base}&page=1&page_size={bad}")
+            self.assertEqual(resp.status_code, 400, bad)
+            self.assertIn("page_size", resp.data["detail"])
+
     def test_general_ledger_endpoint(self):
         self._journal([("6000", "100", "0"), ("1000", "0", "100")], self.today)
         resp = self.client.get(

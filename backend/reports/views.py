@@ -348,6 +348,13 @@ class GeneralLedgerView(_ReportView):
                 {"detail": "page و page_size لازم يكونوا أرقامًا صحيحة."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        if page_size is not None and page_size < 1:
+            # page_size=0 كان يُفهم كـ«بلا ترقيم» فيرجّع كل الحركات؛
+            # صار خطأً صريحًا بدل تعطيل الترقيم بالخطأ.
+            return Response(
+                {"detail": "page_size لازم يكون 1 على الأقل."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         return Response(
             services.general_ledger(
                 company,

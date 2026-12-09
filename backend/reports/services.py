@@ -2583,7 +2583,7 @@ def general_ledger(company, account, date_from, date_to, branch=None, page=None,
     )
     ordered = period.order_by("entry__entry_date", "entry__id", "id")
     pagination = None
-    if page_size:
+    if page_size is not None:
         page_size = max(1, min(int(page_size), 1000))
         page = max(1, int(page or 1))
         total_rows = period_rows

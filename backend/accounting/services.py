@@ -66,19 +66,23 @@ def journal_screen_reversal_allowed(entry) -> bool:
     مسارات المستندات الداخلية تستدعي reverse_journal بنفسها بعد
     تحديث مستندها ومخزونها، فلا تتأثر بهذا الفحص؛ هو لبوابة
     الواجهة العامة فقط. العلاقات المزامَنة داخل reverse_journal
-    (خزينة/تحويل/اعتراف دفعة/استهلاك سلفة/استبعاد أصل/مطالبة
-    تأمين) تبقى قابلة للعكس من الشاشة كما كانت.
+    (تحويل خزينة/اعتراف دفعة/استهلاك سلفة/استبعاد أصل/مطالبة
+    تأمين) تبقى قابلة للعكس من الشاشة، أما قيدا الإيصال والدفعة
+    فلهما مسار مستند يزامن المستند نفسه فيُرفضان هنا.
     """
     root = entry
     while root.reversal_of_id is not None:
         root = root.reversal_of
     if root.source_type in JOURNAL_SCREEN_REVERSIBLE_SOURCES:
         return True
-    # قيد إيصال تحصيل: عكسه من اليومية يردّ الخزينة ويترك الإيصال
-    # قائمًا، فعكسه من شاشته ليمرّ على reverse_customer_receipt
-    # ويصبغ المستند REVERSED في معاملة واحدة.
-    receipt_txn = getattr(root, "treasury_transaction", None)
-    if receipt_txn is not None and getattr(receipt_txn, "customer_receipt", None) is not None:
+    # قيد مستند خزينة (إيصال تحصيل أو دفعة مورّد): عكسه من اليومية
+    # يردّ الخزينة ويترك المستند قائمًا، فعكسه من شاشته ليمرّ على
+    # reverse_customer_receipt / reverse_supplier_payment ويصبغ
+    # المستند REVERSED (وقيد العكس) في معاملة واحدة.
+    doc_txn = getattr(root, "treasury_transaction", None)
+    if doc_txn is not None and (
+        getattr(doc_txn, "customer_receipt", None) is not None or getattr(doc_txn, "supplier_payment", None) is not None
+    ):
         return False
     return bool(
         getattr(root, "treasury_transaction", None) is not None

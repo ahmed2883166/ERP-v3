@@ -86,6 +86,11 @@ if os.environ.get("TRUST_PROXY", "").lower() in ("1", "true", "yes"):
 # منها — وإلا يستطيع أي عميل تزوير الترويسة وتجاوز حدود المعدل.
 TRUSTED_PROXY_IPS = [p.strip() for p in os.environ.get("TRUSTED_PROXY_IPS", "").split(",") if p.strip()]
 
+# سياسة الإحالة: لا يُرسَل عنوان الصفحة إلى أي موقع خارجي. صفحات الحساب
+# (استعادة كلمة المرور، تأكيد البريد) تحمل رموزًا في جزء الـfragment أو في
+# جسم الطلب، وهذه السياسة تغلق آخر مسار لتسريبها عبر Referer.
+SECURE_REFERRER_POLICY = "no-referrer"
+
 INSTALLED_APPS = [
     "django.contrib.admin",
     "django.contrib.auth",
@@ -279,3 +284,25 @@ else:
             "LOCATION": "erp-v3-cache",
         }
     }
+
+# السجلات: كل سطر يمر على فلتر يحجب قيم الرموز وكلمات المرور قبل كتابته.
+# روابط الاستعادة صارت تحمل الرمز في fragment (لا يصل للسيرفر)، لكن رابطًا
+# قديمًا أو عنوانًا ملصوقًا في شريط المتصفح قد يحمل ?token= في مسار الطلب،
+# فلا يُكتب في السجل. لا يُغيّر هذا الإعداد بقية اللوجرات (propagate كما هو).
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "filters": {
+        "redact_secrets": {"()": "core.log_redaction.RedactSecretsFilter"},
+    },
+    "handlers": {
+        "console": {
+            "class": "logging.StreamHandler",
+            "filters": ["redact_secrets"],
+        },
+    },
+    "loggers": {
+        "django.request": {"handlers": ["console"], "level": "ERROR", "propagate": False},
+        "django.server": {"handlers": ["console"], "level": "INFO", "propagate": False},
+    },
+}

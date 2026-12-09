@@ -176,12 +176,29 @@ class User(AbstractUser):
     phone = models.CharField("الهاتف", max_length=32, blank=True)
     theme = models.CharField("الثيم", max_length=20, choices=Theme.choices, default=Theme.LIGHT)
 
+    # البريد الفعّال لا يتغيّر إلا بتأكيد صاحبه: البريد الجديد يُحفظ معلّقًا
+    # في pending_email، ويبقى email القديم هو الفعّال — وهو وحده الذي تصله
+    # روابط إعادة تعيين كلمة المرور — حتى يُفتح رابط التحقق.
+    # email_verified يعني: البريد الفعّال جاء من مسار موثوق (إنشاء الحساب
+    # أو تأكيد رابط)، لا من تغيير لم يُؤكَّد بعد.
+    email_verified = models.BooleanField("البريد مؤكد", default=True)
+    pending_email = models.EmailField("البريد المعلّق", blank=True, default="")
+    pending_email_token_hash = models.CharField(
+        "بصمة توكن تأكيد البريد", max_length=64, blank=True, default=""
+    )
+    pending_email_requested_at = models.DateTimeField("طُلب تغيير البريد في", null=True, blank=True)
+
     class Meta:
         verbose_name = "مستخدم"
         verbose_name_plural = "المستخدمون"
 
     def __str__(self):
         return self.username
+
+    @property
+    def has_pending_email(self) -> bool:
+        """هل هناك تغيير بريد ينتظر التأكيد؟"""
+        return bool(self.pending_email)
 
 
 class FiscalYear(models.Model):
@@ -314,6 +331,31 @@ class PasswordResetToken(models.Model):
     class Meta:
         verbose_name = "رمز إعادة تعيين كلمة المرور"
         verbose_name_plural = "رموز إعادة تعيين كلمة المرور"
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.user.username} — {self.created_at:%Y-%m-%d %H:%M}"
+
+
+class PasswordResetSession(models.Model):
+    """جلسة استعادة قصيرة تُصرف مقابل رمز الرابط، وتحل محله في الطلبات.
+
+    الرمز نفسه لا يُرسل في كل طلب (فيقل ظهوره في السجلات والذاكرة)،
+    والجلسة محفوظة على السيرفر فهي المرجع: تنتهي بعد دقائق، وأول استخدام
+    ناجح يُبطلها ويُبطل كل جلسات المستخدم الأخرى.
+    """
+
+    user = models.ForeignKey(
+        User, on_delete=models.CASCADE, verbose_name="المستخدم", related_name="password_reset_sessions"
+    )
+    session_hash = models.CharField("بصمة الجلسة", max_length=64, unique=True)
+    expires_at = models.DateTimeField("تنتهي في")
+    used_at = models.DateTimeField("استُخدمت في", null=True, blank=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "جلسة استعادة كلمة المرور"
+        verbose_name_plural = "جلسات استعادة كلمة المرور"
         ordering = ["-created_at"]
 
     def __str__(self):

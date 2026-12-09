@@ -1,5 +1,6 @@
 from rest_framework import serializers
 
+from .email_change import EmailChangeError, normalize_email, request_email_change
 from .models import Branch, Company, Currency, FiscalYear, Period, User
 
 
@@ -134,6 +135,9 @@ class UserSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
             "first_name",
             "last_name",
             "email",
+            "email_verified",
+            "pending_email",
+            "pending_email_requested_at",
             "phone",
             "role",
             "company",
@@ -144,7 +148,14 @@ class UserSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
         ]
         # role للقراءة فقط: تغيير دور مستخدم يمر بإسناد الأدوار
         # (permissions.UserRole) المحمي، لا بتعديل بطاقة المستخدم.
-        read_only_fields = ["id", "company", "role"]
+        read_only_fields = [
+            "id",
+            "company",
+            "role",
+            "email_verified",
+            "pending_email",
+            "pending_email_requested_at",
+        ]
 
     def to_internal_value(self, data):
         # الواجهة تعيد إرسال نموذج المستخدم كاملًا ومعه الدور الحالي؛
@@ -156,6 +167,24 @@ class UserSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
             if str(data.get("role") or "") == instance.role:
                 data = {k: v for k, v in data.items() if k != "role"}
         return super().to_internal_value(data)
+
+    def update(self, instance, validated_data):
+        """تعديل البريد لا يُطبَّق مباشرة حتى من المدير.
+
+        البريد الجديد يمر بنفس مسار المستخدم: يُحفظ معلّقًا ويُرسل إليه
+        رابط تحقق، ويبقى القديم هو الفعّال. فلا يستطيع من يملك جلسة إدارة
+        (أو مدير أخطأ في الكتابة) أن يحوّل البريد ثم يستقبل رابط الاستعادة.
+        """
+        new_email = validated_data.pop("email", None)
+        user = super().update(instance, validated_data)
+        if new_email is not None and normalize_email(new_email) != normalize_email(user.email):
+            request = self.context.get("request")
+            actor = getattr(request, "user", None)
+            try:
+                request_email_change(user, new_email, actor=actor, request=request)
+            except EmailChangeError as exc:
+                raise serializers.ValidationError({"email": exc.message}) from None
+        return user
 
 
 def _permissions_for_role_code(role_code):

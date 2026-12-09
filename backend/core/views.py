@@ -37,6 +37,8 @@ _USER_AUDIT_FIELDS = (
     "first_name",
     "last_name",
     "email",
+    "email_verified",
+    "pending_email",
     "phone",
     "role",
     "company_id",
@@ -463,6 +465,7 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         "destroy": ("core", "manage"),
         "set_branch": ("core", "view"),
         "reset_password": ("core", "manage"),
+        "cancel_email_change": ("core", "manage"),
     }
 
     def get_queryset(self):
@@ -596,6 +599,29 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
             )
         return Response({"detail": f"تم تعيين كلمة مرور مؤقتة للمستخدم {user.username}."})
 
+    @action(detail=True, methods=["post"], url_path="cancel-email-change")
+    def cancel_email_change(self, request, pk=None):
+        """إلغاء تغيير بريد معلّق (المدير فقط).
+
+        الطريق المسدود لو كُتب البريد الجديد خطأ أو تعذّر على صاحبه فتحه:
+        يُلغى المعلّق، ويبقى البريد الفعّال كما هو، ويمكن للمدير تعيين
+        كلمة مرور مؤقتة بدل انتظار رابط بالبريد.
+        """
+        from .email_change import EmailChangeError, cancel_pending_email
+
+        user = self.get_object()
+        try:
+            cancelled = cancel_pending_email(user, actor=request.user)
+        except EmailChangeError as exc:
+            return Response({"detail": exc.message}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            {
+                "detail": f"أُلغي تغيير البريد المعلّق ({cancelled}). البريد الفعّال: {user.email or 'لا يوجد'}.",
+                "pending_email": "",
+                "email": user.email,
+            }
+        )
+
 
 class CurrencyViewSet(viewsets.ReadOnlyModelViewSet):
     pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
@@ -706,123 +732,3 @@ class PeriodViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
 
     serializer_class = PeriodSerializer
 
-
-# رد عام دائمًا حتى لا يُكشف وجود الحساب أو بريده.
-_FORGOT_GENERIC = (
-    "إذا كان الحساب موجودًا وله بريد إلكتروني مسجل، ستصلك رسالة لإعادة تعيين كلمة المرور. "
-    "إن لم تصلك الرسالة، اطلب من مدير النظام إعادة تعيين كلمة المرور من صفحة المستخدمين."
-)
-
-
-@api_view(["POST"])
-@permission_classes([AllowAny])
-def forgot_password(request):
-    """طلب رابط إعادة تعيين كلمة المرور بالبريد — رد عام دائمًا."""
-    import hashlib
-    import secrets
-    from datetime import timedelta
-
-    from django.conf import settings
-    from django.db.models import Q
-    from django.utils import timezone
-
-    identifier = (request.data.get("identifier") or "").strip()
-    # حد إساءة: 5 طلبات/ساعة لكل معرّف + IP عميل حقيقي (XFF من
-    # بروكسي موثوق فقط)، والرد يبقى عامًا دائمًا.
-    if _rate_limited(f"forgot-password:{identifier.lower()}|{_client_ip(request)}", limit=5):
-        return Response({"detail": _FORGOT_GENERIC})
-    if identifier:
-        user = (
-            User.objects.filter(Q(username__iexact=identifier) | Q(email__iexact=identifier), is_active=True)
-            .exclude(email="")
-            .select_related("company")
-            .first()
-        )
-        smtp_unconfigured = (
-            settings.EMAIL_BACKEND.endswith("smtp.EmailBackend")
-            and not settings.EMAIL_HOST_USER
-            and settings.EMAIL_HOST in ("", "localhost")
-        )
-        if user is not None and user.company_id and not smtp_unconfigured:
-            raw_token = secrets.token_urlsafe(32)
-            PasswordResetToken.objects.filter(user=user, used_at__isnull=True).update(used_at=timezone.now())
-            PasswordResetToken.objects.create(
-                user=user,
-                token_hash=hashlib.sha256(raw_token.encode()).hexdigest(),
-                expires_at=timezone.now() + timedelta(hours=1),
-            )
-            link = request.build_absolute_uri(f"/reset-password?token={raw_token}")
-            from notifications.services import send_notification_email
-
-            sent = send_notification_email(
-                company=user.company,
-                to=user.email,
-                subject="إعادة تعيين كلمة مرور ERP-v3",
-                body=(
-                    f"مرحبًا {user.first_name or user.username}،\n\n"
-                    "طلبت إعادة تعيين كلمة المرور. افتح الرابط التالي خلال ساعة واحدة:\n"
-                    f"{link}\n\n"
-                    "الرابط يعمل مرة واحدة فقط. إن لم تطلب ذلك، تجاهل هذه الرسالة."
-                ),
-                event="password_reset",
-                related_type="user",
-                related_id=user.pk,
-            )
-            if not sent:
-                # لا ابتلاع صامت: الرد يبقى عامًا للمستخدم، والفشل
-                # يُسجَّل للمدير (EmailLog يحمل التفاصيل أيضًا).
-                logger.error(
-                    "فشل إرسال بريد إعادة تعيين كلمة المرور للمستخدم %s (شركة %s)",
-                    user.pk,
-                    user.company_id,
-                )
-    return Response({"detail": _FORGOT_GENERIC})
-
-
-@api_view(["POST"])
-@permission_classes([AllowAny])
-def reset_password(request):
-    """تعيين كلمة مرور جديدة برمز البريد — أحادي الاستخدام ومنتهي الصلاحية."""
-    import hashlib
-
-    from django.utils import timezone
-
-    raw_token = (request.data.get("token") or "").strip()
-    new_password = request.data.get("new_password") or ""
-    confirm_password = request.data.get("confirm_password")
-    if len(new_password) < 6:
-        return Response({"detail": "كلمة المرور الجديدة 6 أحرف فأكثر."}, status=status.HTTP_400_BAD_REQUEST)
-    if confirm_password is not None and confirm_password != new_password:
-        return Response({"detail": "تأكيد كلمة المرور غير مطابق."}, status=status.HTTP_400_BAD_REQUEST)
-    token_hash = hashlib.sha256(raw_token.encode()).hexdigest() if raw_token else ""
-    with transaction.atomic():
-        # RISK-018: قفل صف الرمز داخل المعاملة — طلبان متزامنان بالرمز
-        # نفسه يتسلسلان والثاني يرى used_at فيُرفض.
-        reset = (
-            PasswordResetToken.objects.select_for_update(of=("self",))
-            .select_related("user")
-            .filter(token_hash=token_hash, used_at__isnull=True, expires_at__gt=timezone.now())
-            .first()
-        )
-        if reset is None:
-            return Response(
-                {"detail": "رابط إعادة التعيين غير صالح أو منتهي الصلاحية. اطلب رابطًا جديدًا أو راجع مدير النظام."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        user = reset.user
-        user.set_password(new_password)
-        user.save(update_fields=["password"])
-        reset.used_at = timezone.now()
-        reset.save(update_fields=["used_at"])
-        PasswordResetToken.objects.filter(user=user, used_at__isnull=True).update(used_at=timezone.now())
-        Token.objects.filter(user=user).delete()
-        log_action(
-            user=user,
-            company=user.company,
-            action="update",
-            resource_type="user",
-            object_id=user.pk,
-            label=user.username,
-            details={"event": "password_reset_by_email"},
-        )
-    return Response({"detail": "تم تعيين كلمة المرور الجديدة. سجّل دخولك بها الآن."})

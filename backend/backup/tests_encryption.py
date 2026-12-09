@@ -183,7 +183,7 @@ class EncryptedBackupRealDumpTests(TransactionTestCase):
         with self.assertRaises(BackupError):
             services.restore_to_database(self.enc, SCRATCH_DB)
         with self.assertRaises(BackupError):
-            services.perform_restore(self.enc)
+            services.perform_restore(self.enc, actor=self.user)
         # لم تُنشأ قاعدة مؤقتة.
         with services._maintenance_conn() as conn:
             n = conn.execute("SELECT count(*) FROM pg_database WHERE datname = %s", (SCRATCH_DB,)).fetchone()[0]

@@ -475,6 +475,29 @@ def user_has_permission_in_request(request, company, module_code: str, action: s
     return f"{module_code}:{action}" in permissions_for_request(request, company)
 
 
+def permission_is_company_wide(user, company, module_code: str, action: str) -> bool:
+    """هل الصلاحية ممنوحة على مستوى الشركة كلها، لا داخل فرع واحد؟
+
+    الصلاحيات تُحسب بنطاق الفرع النشط: دور مسند لفرع يمنح صلاحياته في
+    ذلك الفرع وحده. بعض العمليات ليست فرعية بطبيعتها — نسخة كاملة من
+    قاعدة البيانات، استعادتها، تصفير الشركة، وإعداد المجدول — فلا يصح أن
+    يملكها حاملُ دورٍ مقيّد بفرع ولو حمل صلاحيتها (backup:manage مثلًا):
+    نطاقها الفعلي هو الشركة كلها لا فرعه.
+
+    الشرط: الصلاحية ممنوحة من دور عام غير مرتبط بفرع، أو المستخدم يحمل
+    core:branch_all (غير مقيّد بفرع أصلًا فتُحتسب أدواره كلها)، أو مشرف
+    عام. يُحسب ذلك بنطاق «بلا فرع» في get_user_permissions: أدوار الشركة
+    العامة وحدها، مع استثناء core:branch_all الموجود فيه أصلًا.
+    """
+    if not user or not getattr(user, "is_authenticated", False):
+        return False
+    if user.is_superuser:
+        return True
+    if company is None:
+        return False
+    return f"{module_code}:{action}" in get_user_permissions(user, company, None)
+
+
 # ─── حراس تصعيد الصلاحيات في إسناد الأدوار ───────────────────────────────
 # القاعدة: من يسند دورًا لا يمنح ما لا يملك. القارئ هنا يقارن بمجموعة
 # صلاحيات الفاعل (get_user_permissions) بفرع الفاعل نفسه لا بالفرع

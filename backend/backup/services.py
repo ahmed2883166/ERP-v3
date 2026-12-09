@@ -47,6 +47,11 @@
 حارس قاعدة الاختبار: الاستعادة والتصفير يرفضان تمامًا عندما تكون قاعدة
 البيانات الحالية قاعدة اختبار (اسمها يبدأ بـ test_) — الحارس في طبقة
 العرض، والدوال هنا قابلة للاختبار مباشرة.
+
+حارس الصلاحية: النسخة الكاملة والاستعادة والتصفير وإعداد وجهة النسخة
+الثانية وجداول النسخ إجراءات على مستوى الشركة كلها، لا على مستوى فرع.
+تُرفض لدور مقيّد بفرع ولو حمل backup:manage (انظر
+assert_system_backup_admin)، لأن العملية تتجاوز فرعه بكثير.
 """
 
 import hashlib
@@ -85,6 +90,50 @@ MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 غيغابايت كحد أقصى 
 
 class BackupError(ValueError):
     """خطأ تشغيلي في النسخ/الاستعادة/التصفير — يُعرض للمستخدم كما هو."""
+
+
+class BackupNotAllowed(PermissionError):
+    """عملية إدارية على مستوى الشركة رفضها حارس الصلاحية.
+
+    ليست BackupError عن قصد: الرفض هنا 403 لا 400، فلا يختلط بأخطاء
+    التشغيل التي تُعرض كخطأ في الطلب.
+    """
+
+
+# إجراءات ليست فرعية بطبيعتها: نطاقها الشركة كلها (أو قاعدة البيانات كلها).
+ACTION_DOWNLOAD = "تنزيل النسخة الاحتياطية"
+ACTION_RESTORE = "استعادة نسخة احتياطية"
+ACTION_RESET = "تصفير البرنامج"
+ACTION_SETTINGS = "تغيير وجهة النسخة الثانية"
+ACTION_SCHEDULE = "تعديل جداول النسخ المجدولة"
+
+# نص الرفض الموحد: يذكر سبب الرفض (نطاق العملية) وما ينقص المستخدم.
+SYSTEM_ADMIN_REQUIRED = (
+    "«{action}» إجراء إداري على مستوى الشركة كلها، لا على مستوى فرع: "
+    "النسخة الاحتياطية تشمل قاعدة البيانات كاملة، والاستعادة تستبدلها، "
+    "والتصفير يمسح بيانات الشركة كلها. يحتاج صلاحية backup:manage من دور "
+    "عام غير مقيّد بفرع (أو صلاحية «كل الفروع»)؛ دورك مقيّد بفرع فلا يكفي "
+    "لتنفيذ هذا الإجراء."
+)
+
+
+def system_admin_message(action):
+    """نص رفض موحد لعمليات النسخ/الاستعادة/التصفير بنطاق الشركة كلها."""
+    return SYSTEM_ADMIN_REQUIRED.format(action=action)
+
+
+def assert_system_backup_admin(user, company=None, *, action):
+    """حارس العمليات الإدارية للنسخ الاحتياطي — طبقة الخدمة.
+
+    الواجهة ترفض هذه العمليات بصلاحية DRF قبل الوصول إلى هنا؛ هذا الحارس
+    يغطي أي مسار آخر يستدعي الخدمة مباشرة (كود، أمر إداري، اختبار)، حتى
+    لا تبقى العملية متاحة لدور فرعي بمجرد تجاوز طبقة العرض.
+    """
+    company = company if company is not None else getattr(user, "company", None)
+    from permissions.services import permission_is_company_wide
+
+    if not permission_is_company_wide(user, company, "backup", "manage"):
+        raise BackupNotAllowed(system_admin_message(action))
 
 
 # ---------------------------------------------------------------------------
@@ -754,7 +803,7 @@ def _restore_plain_to_database(path, target_db):
         raise
 
 
-def perform_restore(path):
+def perform_restore(path, *, actor):
     """استعادة كاملة: تحقق → قاعدة مؤقتة → تحقق → تبديل مع نسخة أمان.
 
     تعيد {"database", "previous_database", "restored_from"}. القاعدة
@@ -762,9 +811,13 @@ def perform_restore(path):
     بعد التأكد من سلامة الاستعادة. تضيف أيضًا "encrypted" و
     "legacy_unencrypted" (نسخة قديمة قُبلت بلا تشفير) لتنبيه المستخدم.
 
+    actor: من طلب الاستعادة. إلزامي عن قصد: الاستعادة تبدّل قاعدة البيانات
+    كلها (كل الشركات) فلا تُترك لدور مقيّد بفرع.
+
     الملف المشفر يُفك ويُتحقق من سلامته ومطابقته للمفتاح أولًا؛ أي
     رفض يحدث قبل تحرير اتصال Django وقبل أي قاعدة مؤقتة أو تبديل.
     """
+    assert_system_backup_admin(actor, getattr(actor, "company", None), action=ACTION_RESTORE)
     with plain_backup(path) as (plain, was_encrypted):
         result = _perform_restore_plain(plain, Path(path).name)
     result["encrypted"] = was_encrypted
@@ -915,6 +968,7 @@ def request_reset(user):
     """
     from .models import ResetRequest
 
+    assert_system_backup_admin(user, getattr(user, "company", None), action=ACTION_RESET)
     company = user.company
     if company is None:
         raise BackupError("لا توجد شركة نشطة لهذا المستخدم.")
@@ -982,14 +1036,19 @@ def _wipe_order(models):
     return ordered
 
 
-def perform_wipe(company):
+def perform_wipe(company, *, actor):
     """مسح بيانات شركة واحدة فقط في معاملة واحدة.
 
     بيانات الشركات الأخرى لا تُمسّ، وسجل التدقيق لا يُمحى: صفوفه
     تُفصل عن الشركة المحذوفة (company=NULL) وتبقى بفعلها وفاعلها
     وبيانها وتفاصيلها — ومنها حدث التصفير نفسه. يعيد ملخص ما حُذف.
+
+    actor: من طلب المسح. إلزامي عن قصد: مسح كل بيانات شركة إجراء
+    إداري على مستوى الشركة لا على مستوى فرع، فلا يُسمح به لدور مقيّد بفرع.
     """
     from core.models import User
+
+    assert_system_backup_admin(actor, company, action=ACTION_RESET)
 
     scoped = _company_scoped_querysets(company)
     counts = {model._meta.label: qs.count() for model, qs in scoped.items()}
@@ -1025,6 +1084,8 @@ def confirm_reset(user, token, password, confirmation):
     التصفير دون مسح أي صف.
     """
     from .models import ResetRequest
+
+    assert_system_backup_admin(user, getattr(user, "company", None), action=ACTION_RESET)
 
     # كل شيء في معاملة واحدة تبدأ بقفل سجل الطلب: طلبان متزامنان بنفس
     # الرمز يتسلسلان على الصف، فالثاني ينتظر حتى تثبت الأولى (أو تتراجع)
@@ -1072,7 +1133,7 @@ def confirm_reset(user, token, password, confirmation):
                 "company_id": req.company_id,
             },
         )
-        summary = perform_wipe(company)
+        summary = perform_wipe(company, actor=user)
     summary["backup"] = {
         "filename": req.backup_filename,
         "size": req.backup_size,

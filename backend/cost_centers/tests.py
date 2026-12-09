@@ -138,7 +138,7 @@ class CostCenterTests(TestCase):
 
 class CostCenterUsageGuardTests(TestCase):
     """حماية التاريخ التحليلي: لا حذف لمركز مستخدم، ولا قيد جديد على
-    مركز معطّل."""
+    مركز معطّل، ولا مركز على سطر ليس من سطور المصروفات."""
 
     def setUp(self):
         self.company, self.branch, self.user = make_company()
@@ -241,3 +241,37 @@ class CostCenterUsageGuardTests(TestCase):
         self.assertEqual(line.cost_center, self.center)
         # وقيد العكس ألغى أثر الأصل في المركز نفسه.
         self.assertEqual(Decimal(self._analytical()["grand_total"]), Decimal("0.00"))
+
+    def test_cost_center_refused_on_non_expense_account(self):
+        # حساب أصل: مركز التكلفة لا يُسند إليه.
+        with self.assertRaisesMessage(ValueError, "6xxx"):
+            self._expense(center=self.center, account="1000")
+        # تكلفة البضاعة المباعة (5000) مصروف في الدليل لكنها خارج نطاق
+        # التقرير التحليلي (6xxx)، فلا تُقبل بمركز يضيع بلا أثر.
+        with self.assertRaisesMessage(ValueError, "6xxx"):
+            self._expense(center=self.center, account="5000")
+        resp = self.client.post(
+            "/api/accounting/journals/",
+            self._journal_payload(account="1000", center_id=self.center.id),
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("6xxx", resp.data["detail"])
+        self.assertFalse(JournalLine.objects.filter(cost_center=self.center).exists())
+
+    def test_reversal_inherits_legacy_center_on_non_expense_line(self):
+        # سطر قديم أُسند فيه مركز على حساب خارج نطاق التقرير (قبل القاعدة)
+        # يبقى قابلًا للعكس: العكس ينسخ المركز كما هو بلا فحص.
+        entry = post_journal(
+            company=self.company,
+            entry_date=self.day,
+            description="تكلفة بضاعة",
+            lines=[
+                {"account": get_account(self.company, "5000"), "debit": Decimal("100"), "credit": Decimal("0")},
+                {"account": get_account(self.company, "1200"), "debit": Decimal("0"), "credit": Decimal("100")},
+            ],
+        )
+        JournalLine.objects.filter(entry=entry, account__code="5000").update(cost_center=self.center)
+        reversal = reverse_journal(entry, created_by=self.user)
+        line = JournalLine.objects.get(entry=reversal, account__code="5000")
+        self.assertEqual(line.cost_center, self.center)

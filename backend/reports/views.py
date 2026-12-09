@@ -338,7 +338,27 @@ class GeneralLedgerView(_ReportView):
         account = ChartOfAccount.objects.filter(company=company, code=code).first()
         if account is None:
             return Response({"detail": "الحساب غير موجود."}, status=status.HTTP_404_NOT_FOUND)
-        return Response(services.general_ledger(company, account, date_from, date_to, branch=self._branch(request)))
+        page = request.query_params.get("page")
+        page_size = request.query_params.get("page_size")
+        try:
+            page = int(page) if page not in (None, "") else None
+            page_size = int(page_size) if page_size not in (None, "") else None
+        except (TypeError, ValueError):
+            return Response(
+                {"detail": "page و page_size لازم يكونوا أرقامًا صحيحة."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(
+            services.general_ledger(
+                company,
+                account,
+                date_from,
+                date_to,
+                branch=self._branch(request),
+                page=page,
+                page_size=page_size,
+            )
+        )
 
 
 class PartnerStatementView(_ReportView):

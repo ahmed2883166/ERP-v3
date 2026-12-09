@@ -9,7 +9,7 @@ from collections import defaultdict
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.core.exceptions import ValidationError
-from django.db.models import Count, Sum
+from django.db.models import Count, Q, Sum
 
 from accounting.models import ChartOfAccount, JournalEntry, JournalLine
 from accounting.services import (
@@ -2543,7 +2543,7 @@ def _signed_balance(kind, debit, credit):
     return net.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
-def general_ledger(company, account, date_from, date_to, branch=None) -> dict:
+def general_ledger(company, account, date_from, date_to, branch=None, page=None, page_size=None) -> dict:
     """دفتر الأستاذ العام لحساب واحد: رصيد افتتاحي + حركات مرتبة زمنيًا
     مع رصيد متحرك بعد كل سطر + مجاميع + رصيد ختامي.
 
@@ -2553,43 +2553,80 @@ def general_ledger(company, account, date_from, date_to, branch=None) -> dict:
     branch: قصر الافتتاحي والحركات على قيود الفرع نفسه فيطابق
     الختامي رصيد الحساب في ميزان مراجعة الفرع؛ بلا فرع (None)
     كل القيود شاملًا بلا فرع.
+    
+    الترقيم (اختياري): page_size يرجّع صفحة واحدة من الحركات فقط، لكن
+    الرصيد الافتتاحي والمجاميع والرصيد الختامي تُحسب على الفترة كاملة من
+    SQL، لا من الصفحة المعروضة. الرصيد المتحرك داخل الصفحة يبدأ من مجموع
+    كل ما قبلها في الفترة. بدون page_size السلوك كما كان: كل الحركات.
     """
     base = effective_journal_lines(company).filter(account=account)
     if branch is not None:
         base = base.filter(branch_line_q(branch))
-    opening = sum(
-        (
-            _signed_balance(account.kind, line.debit, line.credit)
-            for line in base.filter(entry__entry_date__lt=date_from)
-        ),
-        Decimal("0"),
-    ).quantize(CENT, rounding=ROUND_HALF_UP)
-    period = (
-        base.filter(entry__entry_date__gte=date_from, entry__entry_date__lte=date_to)
-        .select_related("entry")
-        .order_by("entry__entry_date", "entry__id", "id")
+    _op = base.filter(entry__entry_date__lt=date_from).aggregate(d=Sum("debit"), c=Sum("credit"))
+    opening = _signed_balance(account.kind, _op["d"], _op["c"])
+    period = base.filter(entry__entry_date__gte=date_from, entry__entry_date__lte=date_to)
+    _tot = period.aggregate(d=Sum("debit"), c=Sum("credit"), n=Count("id"))
+    total_debit = _tot["d"] or Decimal("0")
+    total_credit = _tot["c"] or Decimal("0")
+    period_rows = _tot["n"] or 0
+    closing = opening + _signed_balance(account.kind, total_debit, total_credit)
+    cols = (
+        "entry__entry_date",
+        "entry__number",
+        "entry__id",
+        "entry__status",
+        "description",
+        "entry__description",
+        "debit",
+        "credit",
+        "id",
     )
-    running = opening
-    total_debit = Decimal("0")
-    total_credit = Decimal("0")
+    ordered = period.order_by("entry__entry_date", "entry__id", "id")
+    pagination = None
+    if page_size:
+        page_size = max(1, min(int(page_size), 1000))
+        page = max(1, int(page or 1))
+        total_rows = period_rows
+        offset = (page - 1) * page_size
+        rows = list(ordered.values_list(*cols)[offset : offset + page_size])
+        if rows:
+            f_date, _n, f_eid, _s, _d, _ed, _dr, _cr, f_lid = rows[0]
+            _pre = period.filter(
+                Q(entry__entry_date__lt=f_date)
+                | Q(entry__entry_date=f_date, entry__id__lt=f_eid)
+                | Q(entry__entry_date=f_date, entry__id=f_eid, id__lt=f_lid)
+            ).aggregate(d=Sum("debit"), c=Sum("credit"))
+            running = opening + _signed_balance(account.kind, _pre["d"], _pre["c"])
+        else:
+            running = closing
+        total_pages = (total_rows + page_size - 1) // page_size
+        pagination = {
+            "page": page,
+            "page_size": page_size,
+            "total_rows": total_rows,
+            "total_pages": total_pages,
+            "has_next": page < total_pages,
+            "has_prev": page > 1,
+        }
+    else:
+        rows = ordered.values_list(*cols).iterator(chunk_size=5000)
+        running = opening
     lines = []
-    for line in period:
-        total_debit += line.debit
-        total_credit += line.credit
-        running += _signed_balance(account.kind, line.debit, line.credit)
+    for (e_date, e_number, e_id, e_status, l_desc, e_desc, debit, credit, _lid) in rows:
+        running += _signed_balance(account.kind, debit, credit)
         lines.append(
             {
-                "date": str(line.entry.entry_date),
-                "entry_number": line.entry.number,
-                "entry_id": line.entry.id,
-                "entry_status": line.entry.status,
-                "description": line.description or line.entry.description,
-                "debit": _money(line.debit),
-                "credit": _money(line.credit),
+                "date": str(e_date),
+                "entry_number": e_number,
+                "entry_id": e_id,
+                "entry_status": e_status,
+                "description": l_desc or e_desc,
+                "debit": _money(debit),
+                "credit": _money(credit),
                 "balance": _money(running),
             }
         )
-    return {
+    result = {
         "company": company.id,
         "branch_id": branch.pk if branch else None,
         "account": account.code,
@@ -2600,9 +2637,11 @@ def general_ledger(company, account, date_from, date_to, branch=None) -> dict:
         "opening_balance": _money(opening),
         "lines": lines,
         "totals": {"debit": _money(total_debit), "credit": _money(total_credit)},
-        "closing_balance": _money(running),
+        "closing_balance": _money(closing),
     }
-
+    if pagination is not None:
+        result["pagination"] = pagination
+    return result
 
 def partner_statement(company, partner_type, partner, date_from, date_to, branch=None) -> dict:
     """دفتر الأستاذ المساعد — كشف حساب عميل أو مورّد.

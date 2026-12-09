@@ -2155,10 +2155,32 @@ def reject_candidate(candidate_id, actor=None):
 
 
 @transaction.atomic
-def approve_salary_increase(decision_id, actor=None):
+def _assert_company_document_branch(branch, *, scope, department, employees, document):
+    """مستند شركة (قرار زيادة/دورة مكافآت): مستخدم محدود بفرع لا يعتمد
+    ولا يطبّق مستندًا يمس موظفي فرع آخر. branch=None = الشركة كلها."""
+    if branch is None:
+        return
+    if scope == "all":
+        raise ValidationError(
+            f"{document} بنطاق «كل الموظفين» تخص الشركة كلها؛ يعتمدها مدير الشركة أو حامل صلاحية كل الفروع."
+        )
+    if department is not None and department.branch_id != branch.pk:
+        raise ValidationError(f"إدارة {document} خارج نطاق فرعك (أو إدارة مركزية تخص الشركة كلها).")
+    if employees.exclude(branch=branch).exists():
+        raise ValidationError(f"{document} تضم موظفًا من فرع آخر خارج نطاقك.")
+
+
+def approve_salary_increase(decision_id, actor=None, branch=None):
     decision = SalaryIncreaseDecision.objects.select_for_update().get(pk=decision_id)
     if decision.status != SalaryIncreaseDecision.Status.DRAFT:
         raise ValidationError("قرار الزيادة ليس مسودة؛ لا يمكن اعتماده الآن.")
+    _assert_company_document_branch(
+        branch,
+        scope=decision.scope,
+        department=decision.department,
+        employees=decision.employees,
+        document="قرار الزيادة",
+    )
     assert_not_self_approval(decision.company_id, decision.created_by_id, actor, exc=ValidationError)
     decision.status = SalaryIncreaseDecision.Status.APPROVED
     decision.approved_by = actor
@@ -2168,7 +2190,7 @@ def approve_salary_increase(decision_id, actor=None):
 
 
 @transaction.atomic
-def apply_salary_increase(decision_id, actor=None):
+def apply_salary_increase(decision_id, actor=None, branch=None):
     """تطبيق قرار معتمد مرة واحدة: سجل راتب مؤرخ بأول شهر السريان لكل موظف.
 
     الراتب السابق = الساري في اليوم قبل السريان (salary_for_date)، فمرتبات
@@ -2183,9 +2205,18 @@ def apply_salary_increase(decision_id, actor=None):
         raise ValidationError("قرار الزيادة طُبّق من قبل؛ لا يُطبَّق مرتين.")
     if decision.status != SalaryIncreaseDecision.Status.APPROVED:
         raise ValidationError("يجب اعتماد قرار الزيادة قبل تطبيقه.")
+    _assert_company_document_branch(
+        branch,
+        scope=decision.scope,
+        department=decision.department,
+        employees=decision.employees,
+        document="قرار الزيادة",
+    )
     employees = list(
         _scope_employees(decision.company, decision.scope, decision.department, list(decision.employees.all()))
     )
+    if branch is not None:
+        employees = [emp for emp in employees if emp.branch_id == branch.pk]
     excluded_ids = set(decision.excluded_employees.values_list("pk", flat=True))
     employees = [emp for emp in employees if emp.pk not in excluded_ids]
     if not employees:
@@ -2572,15 +2603,13 @@ def approve_bonus_run(run_id, actor=None, branch=None):
     if run.status != BonusRun.Status.DRAFT:
         raise ValidationError("دورة المكافآت ليست مسودة؛ لا يمكن اعتمادها الآن.")
     assert_not_self_approval(run.company_id, run.created_by_id, actor, exc=ValidationError)
-    if branch is not None:
-        if run.scope == BonusRun.Scope.ALL:
-            raise ValidationError(
-                "دورة المكافآت بنطاق «كل الموظفين» تخص الشركة كلها؛ يعتمدها مدير الشركة أو حامل صلاحية كل الفروع."
-            )
-        if run.department is not None and run.department.branch_id not in (None, branch.pk):
-            raise ValidationError("إدارة دورة المكافآت تتبع فرعًا آخر خارج نطاقك.")
-        if run.employees.exclude(branch=branch).exists():
-            raise ValidationError("دورة المكافآت تضم موظفًا من فرع آخر خارج نطاقك.")
+    _assert_company_document_branch(
+        branch,
+        scope=run.scope,
+        department=run.department,
+        employees=run.employees,
+        document="دورة المكافآت",
+    )
     if not run.lines.exists():
         if run.value <= 0:
             raise ValidationError("أدخل سطور المكافآت يدويًا أو قيمة موجبة لتوليدها من النطاق.")

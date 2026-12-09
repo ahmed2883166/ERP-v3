@@ -20,6 +20,7 @@ from core.services import create_fiscal_year
 from hr.models import (
     AttendanceRecord,
     BonusLine,
+    Department,
     Employee,
     EmployeeBenefit,
     EmployeeBonus,
@@ -721,3 +722,137 @@ class BonusRunBranchScopeTests(TestCase):
         self.assertEqual(
             set(lines.values_list("employee__branch_id", flat=True)), {self.branch.pk, self.other_branch.pk}
         )
+
+
+class SalaryIncreaseBranchScopeTests(TestCase):
+    """قرار زيادة جماعي: نفس معاملة دورة المكافآت (مستند شركة، سطور فرع)."""
+
+    def setUp(self):
+        self.company, self.branch, self.admin, self.roles = make_company()
+        self.other_branch = Branch.objects.create(company=self.company, name="فرع ثانٍ")
+        self.hr = make_user(self.company, self.branch, "hr_raise_scope", "hr", self.roles)
+        self.approver = make_user(self.company, self.branch, "raise_approver", "admin", self.roles)
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.hr)
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(user=self.admin)
+        self.approver_client = APIClient()
+        self.approver_client.force_authenticate(user=self.approver)
+        self.emp = make_employee(self.company, self.branch, "E001")
+        self.other_emp = make_employee(self.company, self.other_branch, "E002")
+
+    def _body(self, **extra):
+        body = {
+            "title": "زيادة سنوية",
+            "increase_type": "percent",
+            "value": "10",
+            "scope": "list",
+            "employees": [],
+            "effective_year": 2027,
+            "effective_month": 1,
+        }
+        body.update(extra)
+        return body
+
+    def test_branch_user_cannot_create_company_wide_decision(self):
+        resp = self.client.post("/api/hr/salary-increase-decisions/", self._body(scope="all"), format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("scope", resp.data)
+
+    def test_branch_user_cannot_include_other_branch_employee(self):
+        resp = self.client.post(
+            "/api/hr/salary-increase-decisions/", self._body(employees=[self.other_emp.pk]), format="json"
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("employees", resp.data)
+        resp = self.client.post(
+            "/api/hr/salary-increase-decisions/", self._body(employees=[self.emp.pk]), format="json"
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+
+    def test_branch_user_cannot_scope_to_company_level_department(self):
+        company_department = Department.objects.create(company=self.company, code="D0", name_ar="إدارة مركزية")
+        resp = self.client.post(
+            "/api/hr/salary-increase-decisions/",
+            self._body(scope="department", department=company_department.pk),
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("department", resp.data)
+        own_department = Department.objects.create(
+            company=self.company, branch=self.branch, code="D1", name_ar="إدارة الفرع"
+        )
+        resp = self.client.post(
+            "/api/hr/salary-increase-decisions/",
+            self._body(scope="department", department=own_department.pk),
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+
+    def test_branch_user_cannot_move_decision_to_other_branch(self):
+        resp = self.client.post(
+            "/api/hr/salary-increase-decisions/", self._body(employees=[self.emp.pk]), format="json"
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        decision_id = resp.data["id"]
+        other_department = Department.objects.create(
+            company=self.company, branch=self.other_branch, code="D2", name_ar="إدارة الفرع الثاني"
+        )
+        resp = self.client.patch(
+            f"/api/hr/salary-increase-decisions/{decision_id}/", {"department": other_department.pk}, format="json"
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("department", resp.data)
+        resp = self.client.patch(f"/api/hr/salary-increase-decisions/{decision_id}/", {"scope": "all"}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("scope", resp.data)
+
+    def test_branch_user_cannot_approve_or_apply_company_wide_decision(self):
+        resp = self.admin_client.post(
+            "/api/hr/salary-increase-decisions/", self._body(scope="all"), format="json", HTTP_X_BRANCH="all"
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        decision_id = resp.data["id"]
+        resp = self.client.post(f"/api/hr/salary-increase-decisions/{decision_id}/approve/", {}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        resp = self.approver_client.post(
+            f"/api/hr/salary-increase-decisions/{decision_id}/approve/", {}, format="json", HTTP_X_BRANCH="all"
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        # قرار معتمد على الشركة كلها لا يطبّقه مستخدم فرع.
+        resp = self.client.post(f"/api/hr/salary-increase-decisions/{decision_id}/apply/", {}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertFalse(EmployeeSalaryHistory.objects.filter(employee=self.other_emp).exists())
+
+    def test_branch_user_applies_own_branch_decision(self):
+        resp = self.client.post(
+            "/api/hr/salary-increase-decisions/", self._body(employees=[self.emp.pk]), format="json"
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        decision_id = resp.data["id"]
+        resp = self.approver_client.post(f"/api/hr/salary-increase-decisions/{decision_id}/approve/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        resp = self.client.post(f"/api/hr/salary-increase-decisions/{decision_id}/apply/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertTrue(EmployeeSalaryHistory.objects.filter(employee=self.emp).exists())
+        self.assertFalse(EmployeeSalaryHistory.objects.filter(employee=self.other_emp).exists())
+
+
+class BranchAllWriteTests(TestCase):
+    """ترويسة الفرع تُضيّق الرؤية لا السلطة: صاحب branch:all يكتب في أي فرع."""
+
+    def setUp(self):
+        self.company, self.branch, self.admin, self.roles = make_company()
+        self.other_branch = Branch.objects.create(company=self.company, name="فرع ثانٍ")
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(user=self.admin)
+        self.other_emp = make_employee(self.company, self.other_branch, "E002")
+
+    def test_branch_all_user_writes_with_header(self):
+        resp = self.admin_client.post(
+            "/api/hr/attendance/",
+            {"employee": self.other_emp.pk, "work_date": "2026-12-02", "status": "present", "worked_hours": "8"},
+            format="json",
+            HTTP_X_BRANCH=str(self.branch.pk),
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)

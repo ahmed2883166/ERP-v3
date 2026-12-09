@@ -173,6 +173,40 @@ def _service_error(func):
     return wrapper
 
 
+def _assert_company_document_in_branch(viewset, attrs, *, document):
+    """مستند على مستوى الشركة (دورة مكافآت/قرار زيادة): مستخدم محدود
+    بفرع لا ينشئه ولا يعدّله بنطاق يمس فروعًا أخرى.
+
+    النطاق «كل الموظفين» قرار شركة كاملة (branch:all)، وإدارة أو قائمة
+    من فرع آخر مرفوضة. مدير الشركة يمر كما هو (الترويسة تُضيّق الرؤية
+    لا السلطة).
+    """
+    if can_view_all_branches(viewset.request.user, viewset.get_company()):
+        return
+    branch = branch_from_request(viewset.request)
+    if branch is None:
+        return
+    scope = attrs.get("scope")
+    if scope == "all":
+        raise DRFValidationError(
+            {"scope": f"{document} بنطاق «كل الموظفين» تخص الشركة كلها؛ أنشئها بنطاق إدارة أو قائمة داخل فرعك."}
+        )
+    department = attrs.get("department")
+    if department is not None and department.branch_id != branch.pk:
+        raise DRFValidationError({"department": "الإدارة خارج نطاق فرعك (أو إدارة مركزية تخص الشركة كلها)."})
+    for employee in attrs.get("employees") or []:
+        if employee.branch_id != branch.pk:
+            raise DRFValidationError({"employees": "القائمة تضم موظفًا من فرع آخر خارج نطاقك."})
+
+
+def _document_branch(request, company):
+    """الفرع الذي يُقيَّد به مستند شركة (مكافآت/زيادة): فرع المستخدم
+    المحدود وحده؛ صاحب branch:all يعمل على الشركة كلها."""
+    if can_view_all_branches(getattr(request, "user", None), company):
+        return None
+    return branch_from_request(request)
+
+
 class _EmployeeRecordBranchMixin(BranchScopedMixin):
     """سجل يتبع موظفًا: يُصفّى ويُكتب داخل فرع الموظف.
 
@@ -186,9 +220,15 @@ class _EmployeeRecordBranchMixin(BranchScopedMixin):
     branch_field = "employee__branch"
 
     def assert_employee_in_branch(self, employee):
-        """كتابة سجل على موظف فرع آخر مرفوضة لمستخدم محدود بفرع."""
+        """كتابة سجل على موظف فرع آخر مرفوضة لمستخدم محدود بفرع.
+
+        ترويسة الفرع تُضيّق ما تراه، لا ما تملكه: صاحب branch:all يكتب
+        في أي فرع ولو كان له فرع نشط — كـ fill_branch تمامًا.
+        """
+        if employee is None or can_view_all_branches(self.request.user, self.get_company()):
+            return
         branch = self.get_active_branch()
-        if branch is not None and employee is not None and employee.branch_id != branch.pk:
+        if branch is not None and employee.branch_id != branch.pk:
             raise DRFValidationError({"employee": "الموظف تابع لفرع آخر خارج نطاقك."})
 
     def perform_create(self, serializer):
@@ -1223,17 +1263,34 @@ class SalaryIncreaseDecisionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return context
 
     def perform_create(self, serializer):
+        _assert_company_document_in_branch(self, serializer.validated_data, document="قرار الزيادة")
         serializer.save(company=self.get_company(), created_by=self.request.user)
+
+    def perform_update(self, serializer):
+        _assert_company_document_in_branch(self, serializer.validated_data, document="قرار الزيادة")
+        serializer.save()
 
     @_service_error
     @action(detail=True, methods=["post"])
     def approve(self, request, pk=None):
-        return Response(self.get_serializer(approve_salary_increase(self.get_object().pk, actor=request.user)).data)
+        return Response(
+            self.get_serializer(
+                approve_salary_increase(
+                    self.get_object().pk, actor=request.user, branch=_document_branch(request, self.get_company())
+                )
+            ).data
+        )
 
     @_service_error
     @action(detail=True, methods=["post"])
     def apply(self, request, pk=None):
-        return Response(self.get_serializer(apply_salary_increase(self.get_object().pk, actor=request.user)).data)
+        return Response(
+            self.get_serializer(
+                apply_salary_increase(
+                    self.get_object().pk, actor=request.user, branch=_document_branch(request, self.get_company())
+                )
+            ).data
+        )
 
 
 class EndOfServiceSettlementViewSet(_EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
@@ -1340,28 +1397,10 @@ class BonusRunViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         مدير الشركة/حامل branch:all يعمل على الشركة كلها حتى مع فرع
         نشط، كما في fill_branch — التقييد لمستخدم محدود بفرع.
         """
-        if can_view_all_branches(self.request.user, self.get_company()):
-            return None
-        return branch_from_request(self.request)
+        return _document_branch(self.request, self.get_company())
 
     def assert_bonus_run_in_branch(self, attrs):
-        """دورة مكافآت داخل فرع واحد: نطاق «كل الموظفين» للشركة كلها،
-        والإدارة والقائمة داخل الفرع النشط — لا مكافأة على موظف فرع آخر."""
-        branch = self.bonus_run_branch()
-        if branch is None:
-            return
-        scope = attrs.get("scope")
-        if scope == BonusRun.Scope.ALL:
-            raise DRFValidationError(
-                {"scope": "دورة المكافآت بنطاق «كل الموظفين» تخص الشركة كلها؛ أنشئها بنطاق إدارة أو قائمة داخل فرعك."}
-            )
-        department = attrs.get("department")
-        if scope == BonusRun.Scope.DEPARTMENT and department is not None:
-            if department.branch_id not in (None, branch.pk):
-                raise DRFValidationError({"department": "الإدارة تتبع فرعًا آخر خارج نطاقك."})
-        for employee in attrs.get("employees") or []:
-            if employee.branch_id != branch.pk:
-                raise DRFValidationError({"employees": "قائمة الموظفين تضم موظفًا من فرع آخر خارج نطاقك."})
+        _assert_company_document_in_branch(self, attrs, document="دورة المكافآت")
 
     def perform_create(self, serializer):
         self.assert_bonus_run_in_branch(serializer.validated_data)

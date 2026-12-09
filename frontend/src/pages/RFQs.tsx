@@ -53,6 +53,9 @@ export default function RFQsPage() {
   const [quoteLines, setQuoteLines] = useState<QuoteLineDraft[]>([]);
   const [quoteError, setQuoteError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // عنوان الطلب وتاريخ الاحتياج — اختياريان الآن (الباك اند يقبلهما).
+  const [rfqTitle, setRfqTitle] = useState("");
+  const [neededBy, setNeededBy] = useState("");
 
   const listUrl = () => {
     const q = new URLSearchParams({ company: String(companyId ?? "") });
@@ -121,11 +124,15 @@ export default function RFQsPage() {
         company: companyId,
         branch: Number(branch),
         rfq_date: rfqDate,
+        title: rfqTitle.trim() || undefined,
+        needed_by: neededBy || undefined,
         notes: notes || undefined,
         lines: valid.map((l) => ({ product: Number(l.product), quantity: l.quantity })),
       });
       setLines([{ product: "", quantity: 1 }]);
       setNotes("");
+      setRfqTitle("");
+      setNeededBy("");
       await reload();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر إنشاء الطلب");
@@ -200,6 +207,19 @@ export default function RFQsPage() {
               <label className="field">
                 <span>التاريخ *</span>
                 <input type="date" value={rfqDate} onChange={(e) => setRfqDate(e.target.value)} required />
+              </label>
+              <label className="field">
+                <span>عنوان الطلب</span>
+                <input
+                  value={rfqTitle}
+                  onChange={(e) => setRfqTitle(e.target.value)}
+                  maxLength={200}
+                  placeholder="مثال: خامات تعبئة — الربع الأول"
+                />
+              </label>
+              <label className="field">
+                <span>مطلوب قبل</span>
+                <input type="date" value={neededBy} onChange={(e) => setNeededBy(e.target.value)} />
               </label>
               <label className="field">
                 <span>ملاحظات</span>
@@ -278,6 +298,7 @@ export default function RFQsPage() {
               <thead>
                 <tr>
                   <th>الرقم</th>
+                  <th>العنوان</th>
                   <th>التاريخ</th>
                   <th>الفرع</th>
                   <th>البنود</th>
@@ -291,6 +312,7 @@ export default function RFQsPage() {
                   <>
                     <tr key={r.id}>
                       <td>{r.number ?? r.id}</td>
+                      <td>{r.title || "—"}</td>
                       <td>{r.rfq_date}</td>
                       <td>{r.branch_name ?? "—"}</td>
                       <td>{linesSummary((r.lines ?? []).map((l) => ({ product_name: l.product_name, quantity: l.quantity })))}</td>

@@ -3326,6 +3326,8 @@ export interface SupplierRFQ {
   branch?: number;
   branch_name?: string;
   number?: string;
+  title?: string;
+  needed_by?: string | null;
   rfq_date: string;
   status?: string;
   notes?: string;

@@ -1136,6 +1136,15 @@ class SalesReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
                 raise serializers.ValidationError({"branch": message})
         return attrs
 
+    def update(self, instance, validated_data):
+        # واجهة المرتجع لا تعدّل البنود (تعديلها يعيد حساب الإجماليات والتتبّع):
+        # رفض واضح بدل خطأ 500، والتعديل المتاح رأس المستند فقط.
+        if "lines" in validated_data:
+            raise serializers.ValidationError(
+                {"lines": "تعديل بنود المرتجع غير مدعوم — احذف المسودة وأنشئ مرتجعًا جديدًا."}
+            )
+        return super().update(instance, validated_data)
+
     def create(self, validated_data):
         from .services import compute_return_totals, _next_number
 

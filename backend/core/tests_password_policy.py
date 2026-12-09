@@ -103,9 +103,7 @@ class PasswordPolicyAdminResetTests(TestCase):
         self.client.force_authenticate(user=self.admin)
 
     def test_weak_temporary_password_rejected(self):
-        resp = self.client.post(
-            f"/api/core/users/{self.target.pk}/reset-password/", {"password": WEAK}, format="json"
-        )
+        resp = self.client.post(f"/api/core/users/{self.target.pk}/reset-password/", {"password": WEAK}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
         self.target.refresh_from_db()
         self.assertTrue(self.target.check_password("pass12345"))

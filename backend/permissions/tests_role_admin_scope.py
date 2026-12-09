@@ -158,9 +158,7 @@ class RoleSharedAcrossBranchesTests(TestCase):
     def test_branch_manager_cannot_edit_role_assigned_company_wide(self):
         shared = _make_role(self.company, "shared2", "دور بلا فرع", [("retail", "view")])
         assign_role(self.other_user, shared, self.company, None)
-        resp = self.manager_client.patch(
-            f"/api/permissions/roles/{shared.pk}/", {"name_ar": "اسم"}, format="json"
-        )
+        resp = self.manager_client.patch(f"/api/permissions/roles/{shared.pk}/", {"name_ar": "اسم"}, format="json")
         self.assertEqual(resp.status_code, 403, resp.content)
 
     def test_branch_manager_cannot_delete_role_used_by_another_branch(self):
@@ -191,9 +189,7 @@ class RoleSharedAcrossBranchesTests(TestCase):
         other_role = Role.objects.filter(company=other).first()
         resp = self.admin_client.get(f"/api/permissions/roles/{other_role.pk}/", format="json")
         self.assertEqual(resp.status_code, 404, resp.content)
-        resp = self.admin_client.patch(
-            f"/api/permissions/roles/{other_role.pk}/", {"name_ar": "اسم"}, format="json"
-        )
+        resp = self.admin_client.patch(f"/api/permissions/roles/{other_role.pk}/", {"name_ar": "اسم"}, format="json")
         self.assertEqual(resp.status_code, 404, resp.content)
         resp = self.admin_client.delete(f"/api/permissions/roles/{other_role.pk}/")
         self.assertEqual(resp.status_code, 404, resp.content)

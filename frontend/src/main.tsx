@@ -6,6 +6,7 @@ import { BrowserRouter } from 'react-router-dom'
 // حتى تتقدّم قواعدنا المخصصة عليه عند التعارض.
 import 'bootstrap/dist/css/bootstrap.rtl.min.css'
 import './index.css'
+import './look.css'
 import App from './App.tsx'
 import { AuthProvider } from './auth.tsx'
 import { PermissionsProvider } from './permissions.tsx'

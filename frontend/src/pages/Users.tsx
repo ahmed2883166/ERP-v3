@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import {
   apiDelete,
   apiGet,
@@ -52,6 +53,8 @@ export default function UsersPage() {
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [tempPassword, setTempPassword] = useState("");
+  const [q, setQ] = useState("");
+  const [menuFor, setMenuFor] = useState<number | null>(null);
   const [resetFor, setResetFor] = useState<number | null>(null);
 
   // نموذج الإنشاء / التعديل.
@@ -213,174 +216,265 @@ export default function UsersPage() {
   };
 
   const list = users.data ?? [];
+  const term = q.trim().toLowerCase();
+  const shown = term
+    ? list.filter((u) =>
+        [u.username, u.first_name, u.last_name, u.email]
+          .filter(Boolean)
+          .some((v) => String(v).toLowerCase().includes(term)),
+      )
+    : list;
+
   return (
     <div>
-      <PageHeader title="المستخدمون" subtitle="إنشاء المستخدمين وتعديل أدوارهم وفروعهم وإيقافهم." />
+      <PageHeader
+        title="المستخدمون والصلاحيات"
+        subtitle="إنشاء المستخدمين وتعديل أدوارهم وفروعهم وإيقافهم."
+      />
       {formError && <ErrorBox message={formError} />}
       {notice && <div className="alert alert-success">{notice}</div>}
 
-      <Card title={editing ? `تعديل: ${editing.username}` : "مستخدم جديد"}>
-        <form onSubmit={onSubmit} className="form-grid">
-          <label>
-            اسم المستخدم *
-            <input value={username} onChange={(e) => setUsername(e.target.value)} disabled={!!editing} />
-          </label>
-          {!editing && (
-            <label>
-              كلمة المرور *
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoComplete="new-password"
-              />
-            </label>
-          )}
-          <label>
-            الاسم الأول
-            <input value={firstName} onChange={(e) => setFirstName(e.target.value)} />
-          </label>
-          <label>
-            اسم العائلة
-            <input value={lastName} onChange={(e) => setLastName(e.target.value)} />
-          </label>
-          <label>
-            البريد الإلكتروني
-            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} dir="ltr" />
-          </label>
-          <label>
-            الهاتف
-            <input value={phone} onChange={(e) => setPhone(e.target.value)} dir="ltr" />
-          </label>
-          <label>
-            الدور
-            <select value={role} onChange={(e) => setRole(e.target.value)}>
-              {ROLES.map((r) => (
-                <option key={r.code} value={r.code}>
-                  {r.label}
-                </option>
+      <div className="tabs">
+        <button type="button" className="tab active">
+          المستخدمون <span className="tab-count">{list.length}</span>
+        </button>
+        <Link className="tab" to="/permissions/roles">
+          الأدوار
+        </Link>
+        <Link className="tab" to="/core/companies">
+          إعدادات الشركة
+        </Link>
+      </div>
+
+      <div className="split-layout">
+        <Card title={`المستخدمون (${shown.length})`}>
+          <div className="users-search">
+            <input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="ابحث بالاسم أو اسم الدخول أو البريد…"
+            />
+          </div>
+          <table className="table users-table">
+            <thead>
+              <tr>
+                <th>المستخدم</th>
+                <th>الدور</th>
+                <th>الفرع</th>
+                <th>الحالة</th>
+                <th>إجراءات</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((u) => (
+                <tr key={u.id}>
+                  <td>
+                    <div className="user-cell">
+                      <span className="user-avatar">
+                        {(u.first_name || u.username).slice(0, 1)}
+                      </span>
+                      <span className="user-id">
+                        <strong>
+                          {[u.first_name, u.last_name].filter(Boolean).join(" ") || u.username}
+                        </strong>
+                        <small dir="ltr">{u.email || u.username}</small>
+                      </span>
+                    </div>
+                  </td>
+                  <td>
+                    <span className="chip-soft">{roleLabel(u.role)}</span>
+                  </td>
+                  <td>{branchName(u.branch)}</td>
+                  <td>
+                    <span
+                      className={
+                        u.is_active === false ? "status-dot is-off" : "status-dot"
+                      }
+                    >
+                      {u.is_active === false ? "موقوف" : "نشط"}
+                    </span>
+                  </td>
+                  <td className="actions-cell">
+                    <div className="row-menu-wrap">
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label="إجراءات"
+                        aria-haspopup="menu"
+                        aria-expanded={menuFor === u.id}
+                        onClick={() => setMenuFor(menuFor === u.id ? null : u.id)}
+                      >
+                        ⋯
+                      </button>
+                      {menuFor === u.id && (
+                        <div className="row-menu" role="menu">
+                          <button
+                            type="button"
+                            className="menu-item"
+                            onClick={() => {
+                              startEdit(u);
+                              setMenuFor(null);
+                            }}
+                          >
+                            تعديل
+                          </button>
+                          <button
+                            type="button"
+                            className="menu-item"
+                            disabled={busyId === u.id}
+                            onClick={() => {
+                              void toggleActive(u);
+                              setMenuFor(null);
+                            }}
+                          >
+                            {u.is_active === false ? "تفعيل" : "إيقاف"}
+                          </button>
+                          <button
+                            type="button"
+                            className="menu-item"
+                            onClick={() => {
+                              setResetFor(u.id);
+                              setTempPassword("");
+                              setFormError(null);
+                            }}
+                          >
+                            كلمة مرور
+                          </button>
+                          {resetFor === u.id && (
+                            <div className="menu-reset">
+                              <input
+                                type="password"
+                                placeholder="كلمة مؤقتة"
+                                value={tempPassword}
+                                onChange={(e) => setTempPassword(e.target.value)}
+                                autoComplete="new-password"
+                              />
+                              <div className="menu-reset-actions">
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-primary"
+                                  disabled={busyId === u.id}
+                                  onClick={() => void onResetPassword(u)}
+                                >
+                                  تأكيد
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={() => setResetFor(null)}
+                                >
+                                  إلغاء
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                          {u.id !== user?.id && (
+                            <button
+                              type="button"
+                              className="menu-item danger"
+                              disabled={busyId === u.id}
+                              onClick={() => {
+                                setMenuFor(null);
+                                void onDelete(u);
+                              }}
+                            >
+                              حذف
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </td>
+                </tr>
               ))}
-            </select>
-          </label>
-          <label>
-            الفرع
-            <select value={branch} onChange={(e) => setBranch(e.target.value)}>
-              <option value="">— بلا فرع —</option>
-              {(branches.data ?? []).map((b) => (
-                <option key={b.id} value={String(b.id)}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div className="form-actions">
-            <button type="submit" className="btn btn-primary" disabled={saving}>
-              {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "إنشاء المستخدم"}
-            </button>
-            {editing && (
-              <button type="button" className="btn" onClick={startCreate}>
-                إلغاء التعديل
+              {shown.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="muted">
+                    {list.length === 0 ? "لا يوجد مستخدمون بعد." : "لا نتائج مطابقة للبحث."}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </Card>
+
+        <aside className="side-panel">
+          <div className="side-panel-head">
+            <h3>{editing ? `تعديل: ${editing.username}` : "مستخدم جديد"}</h3>
+            {editing ? (
+              <button type="button" className="btn btn-sm" onClick={startCreate}>
+                جديد
               </button>
+            ) : (
+              <span className="chip-soft">مسودة</span>
             )}
           </div>
-        </form>
-      </Card>
-
-      <Card title={`المستخدمون (${list.length})`}>
-        <table className="table">
-          <thead>
-            <tr>
-              <th>المستخدم</th>
-              <th>الاسم</th>
-              <th>البريد</th>
-              <th>الدور</th>
-              <th>الفرع</th>
-              <th>الحالة</th>
-              <th>إجراءات</th>
-            </tr>
-          </thead>
-          <tbody>
-            {list.map((u) => (
-              <tr key={u.id}>
-                <td>{u.username}</td>
-                <td>
-                  {[u.first_name, u.last_name].filter(Boolean).join(" ") || "—"}
-                </td>
-                <td dir="ltr">{u.email || "—"}</td>
-                <td>{roleLabel(u.role)}</td>
-                <td>{branchName(u.branch)}</td>
-                <td>{u.is_active === false ? "موقوف" : "نشط"}</td>
-                <td>
-                  <div className="row-actions">
-                    <button type="button" className="btn btn-sm" onClick={() => startEdit(u)}>
-                      تعديل
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={busyId === u.id}
-                      onClick={() => toggleActive(u)}
-                    >
-                      {u.is_active === false ? "تفعيل" : "إيقاف"}
-                    </button>
-                    {resetFor === u.id ? (
-                      <span className="row-actions">
-                        <input
-                          type="password"
-                          placeholder="كلمة مؤقتة"
-                          value={tempPassword}
-                          onChange={(e) => setTempPassword(e.target.value)}
-                          autoComplete="new-password"
-                        />
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          disabled={busyId === u.id}
-                          onClick={() => onResetPassword(u)}
-                        >
-                          تأكيد
-                        </button>
-                        <button type="button" className="btn btn-sm" onClick={() => setResetFor(null)}>
-                          إلغاء
-                        </button>
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => {
-                          setResetFor(u.id);
-                          setTempPassword("");
-                          setFormError(null);
-                        }}
-                      >
-                        كلمة مرور
-                      </button>
-                    )}
-                    {u.id !== user?.id && (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-danger"
-                        disabled={busyId === u.id}
-                        onClick={() => onDelete(u)}
-                      >
-                        حذف
-                      </button>
-                    )}
-                  </div>
-                </td>
-              </tr>
-            ))}
-            {list.length === 0 && (
-              <tr>
-                <td colSpan={7} className="muted">
-                  لا يوجد مستخدمون بعد.
-                </td>
-              </tr>
+          <form onSubmit={onSubmit} className="form-grid">
+            <label className="field">
+              <span>اسم الدخول *</span>
+              <input value={username} onChange={(e) => setUsername(e.target.value)} disabled={!!editing} />
+            </label>
+            {!editing && (
+              <label className="field">
+                <span>كلمة المرور *</span>
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  autoComplete="new-password"
+                />
+              </label>
             )}
-          </tbody>
-        </table>
-      </Card>
+            <label className="field">
+              <span>الاسم الأول</span>
+              <input value={firstName} onChange={(e) => setFirstName(e.target.value)} />
+            </label>
+            <label className="field">
+              <span>اسم العائلة</span>
+              <input value={lastName} onChange={(e) => setLastName(e.target.value)} />
+            </label>
+            <label className="field field-wide">
+              <span>البريد الإلكتروني</span>
+              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} dir="ltr" />
+            </label>
+            <label className="field">
+              <span>الهاتف</span>
+              <input value={phone} onChange={(e) => setPhone(e.target.value)} dir="ltr" />
+            </label>
+            <label className="field">
+              <span>الدور</span>
+              <select value={role} onChange={(e) => setRole(e.target.value)}>
+                {ROLES.map((r) => (
+                  <option key={r.code} value={r.code}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field field-wide">
+              <span>الفرع</span>
+              <select value={branch} onChange={(e) => setBranch(e.target.value)}>
+                <option value="">— بلا فرع —</option>
+                {(branches.data ?? []).map((b) => (
+                  <option key={b.id} value={String(b.id)}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="form-actions field-wide">
+              <button type="submit" className="btn btn-primary" disabled={saving}>
+                {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "إنشاء المستخدم"}
+              </button>
+              {editing && (
+                <button type="button" className="btn" onClick={startCreate}>
+                  إلغاء التعديل
+                </button>
+              )}
+            </div>
+          </form>
+        </aside>
+      </div>
     </div>
   );
 }

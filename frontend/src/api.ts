@@ -266,7 +266,7 @@ export interface User {
   username: string;
   first_name?: string;
   role?: string;
-  theme?: "light" | "dark" | "emerald" | "ocean";
+  theme?: "light" | "dark" | "emerald" | "emerald-dark" | "ocean";
   branch?: number | null;
   company?: number | { id: number; name?: string } | null;
 }

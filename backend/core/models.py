@@ -153,6 +153,7 @@ class User(AbstractUser):
         LIGHT = "light", "فاتح"
         DARK = "dark", "داكن"
         EMERALD = "emerald", "زمردي"
+        EMERALD_DARK = "emerald-dark", "زمردي داكن"
         OCEAN = "ocean", "محيطي"
 
     role = models.CharField("الدور", max_length=20, choices=Role.choices, default=Role.VIEWER)

@@ -26,6 +26,11 @@ interface LedgerLine {
 /** حجم الصفحة الذي تطلبه الشاشة من الخادم. */
 const PAGE_SIZE = 200;
 
+/** خانة مدين/دائن الفارغة تُعرض شرطة باهتة بدل 0.00. */
+function isZero(value: string): boolean {
+  return !value || Number(value) === 0;
+}
+
 /** ترويسة الترقيم: الأرصدة والإجماليات محسوبة على الفترة كاملة لا على الصفحة. */
 interface LedgerPagination {
   page: number;
@@ -139,8 +144,7 @@ export function GeneralLedgerPage() {
         title="دفتر الأستاذ العام"
         subtitle="رصيد افتتاحي + حركات الحساب برصيد متحرك"
       />
-      <Card title="الحساب والفترة">
-        <div className="form-grid">
+      <div className="filter-bar">
           <label className="field">
             <span>الحساب *</span>
             <select
@@ -190,8 +194,7 @@ export function GeneralLedgerPage() {
               {printBusy ? "جاري التجهيز…" : "طباعة / PDF"}
             </button>
           </div>
-        </div>
-      </Card>
+      </div>
       <Card title="الحركات">
         {rep.loading && !report ? (
           <Loading />
@@ -214,7 +217,8 @@ export function GeneralLedgerPage() {
                 <span>إجمالي دائن</span>
                 <strong>{fmtMoney(report.totals.credit)}</strong>
               </div>
-              <div className="kpi">
+              <div className="kpi kpi--accent">
+                <span className="kpi-badge">مغلق</span>
                 <span>رصيد ختامي</span>
                 <strong>{fmtMoney(report.closing_balance)}</strong>
               </div>
@@ -223,8 +227,8 @@ export function GeneralLedgerPage() {
             {report.lines.length === 0 ? (
               <p className="muted">لا حركات في هذه الفترة.</p>
             ) : (
-              <div className="table-wrap">
-                <table className="table">
+              <div className="table-wrap ledger-scroll">
+                <table className="table ledger-table">
                   <thead>
                     <tr>
                       <th>التاريخ</th>
@@ -232,7 +236,7 @@ export function GeneralLedgerPage() {
                       <th>البيان</th>
                       <th>مدين</th>
                       <th>دائن</th>
-                      <th>الرصيد</th>
+                      <th className="balance">الرصيد</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -246,11 +250,13 @@ export function GeneralLedgerPage() {
                           {line.entry_status === "REVERSED" ? " (معكوس)" : ""}
                         </td>
                         <td>{line.description || "—"}</td>
-                        <td>{fmtMoney(line.debit)}</td>
-                        <td>{fmtMoney(line.credit)}</td>
-                        <td>
-                          <strong>{fmtMoney(line.balance)}</strong>
+                        <td className={isZero(line.debit) ? "num is-empty" : "num"}>
+                          {isZero(line.debit) ? "–" : fmtMoney(line.debit)}
                         </td>
+                        <td className={isZero(line.credit) ? "num is-empty" : "num"}>
+                          {isZero(line.credit) ? "–" : fmtMoney(line.credit)}
+                        </td>
+                        <td className="balance">{fmtMoney(line.balance)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -258,17 +264,7 @@ export function GeneralLedgerPage() {
               </div>
             )}
             {pg && pg.total_pages > 1 && (
-              <div
-                className="pager"
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: "0.75rem",
-                  marginTop: "0.75rem",
-                  flexWrap: "wrap",
-                }}
-              >
+              <div className="pager ledger-pager">
                 <button
                   className="btn btn-outline-secondary btn-sm"
                   type="button"

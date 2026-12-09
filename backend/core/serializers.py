@@ -340,6 +340,18 @@ class FiscalYearSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             instance.clean()
         except DjangoValidationError as exc:
             raise serializers.ValidationError(exc.messages) from exc
+        # CR-03: تعديل حدود السنة لا يترك قيودًا مرحّلة خارجها ولا يمسّ
+        # فترة مقفلة — وإلا خرجت قيود من نطاق الإقفال والتقارير بصمت.
+        if self.instance is not None and self.instance.pk:
+            from .services import fiscal_year_date_change_blockers
+
+            blockers = fiscal_year_date_change_blockers(
+                self.instance,
+                attrs.get("start_date", self.instance.start_date),
+                attrs.get("end_date", self.instance.end_date),
+            )
+            if blockers:
+                raise serializers.ValidationError({"detail": " ".join(blockers)})
         return attrs
 
 
@@ -361,4 +373,16 @@ class PeriodSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             instance.clean()
         except DjangoValidationError as exc:
             raise serializers.ValidationError(exc.messages) from exc
+        # CR-03: تعديل حدود السنة لا يترك قيودًا مرحّلة خارجها ولا يمسّ
+        # فترة مقفلة — وإلا خرجت قيود من نطاق الإقفال والتقارير بصمت.
+        if self.instance is not None and self.instance.pk:
+            from .services import fiscal_year_date_change_blockers
+
+            blockers = fiscal_year_date_change_blockers(
+                self.instance,
+                attrs.get("start_date", self.instance.start_date),
+                attrs.get("end_date", self.instance.end_date),
+            )
+            if blockers:
+                raise serializers.ValidationError({"detail": " ".join(blockers)})
         return attrs

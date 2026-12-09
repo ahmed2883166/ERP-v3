@@ -150,3 +150,42 @@ class ClosedFiscalYearDeleteTests(TestCase):
         self.assertTrue(self.fy.is_closed)
         self.assertEqual(self.fy.closing_entry_id, self.closing_entry.pk)
         self.assertFalse(self.fy.periods.filter(is_closed=False).exists())
+
+
+class FiscalYearDateChangeGuardTests(TestCase):
+    """CR-03: تعديل حدود السنة لا يترك قيودًا مرحّلة خارج الفترات."""
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.fy = create_fiscal_year(self.company, 2024)
+        self.url = f"/api/core/fiscal-years/{self.fy.pk}/"
+
+    def test_shrinking_year_below_posted_entry_is_refused(self):
+        post_journal(
+            company=self.company,
+            entry_date=datetime.date(2024, 11, 20),
+            description="قيد اختبار",
+            lines=[
+                {"account": "1000", "debit": Decimal("100")},
+                {"account": "4000", "credit": Decimal("100")},
+            ],
+        )
+        resp = self.client.patch(self.url, {"end_date": "2024-06-30"}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertIn("مرحّل", str(resp.data))
+        self.fy.refresh_from_db()
+        self.assertEqual(self.fy.end_date, datetime.date(2024, 12, 31))
+
+    def test_year_without_entries_accepts_date_edit(self):
+        resp = self.client.patch(self.url, {"end_date": "2024-11-30"}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.fy.refresh_from_db()
+        self.assertEqual(self.fy.end_date, datetime.date(2024, 11, 30))
+
+    def test_date_change_touching_closed_period_is_refused(self):
+        self.fy.periods.filter(name__startswith="يناير").update(is_closed=True)
+        resp = self.client.patch(self.url, {"start_date": "2024-02-01"}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.data)
+        self.assertIn("مقفلة", str(resp.data))

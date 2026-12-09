@@ -190,3 +190,45 @@ def fiscal_year_delete_blockers(fiscal_year) -> list[str]:
             "حذف السنة يُسقط فتراتها فتترك هذه القيود بلا فترة وتنكسر المطابقة الشهرية للسنة كلها."
         )
     return blockers
+
+
+def fiscal_year_date_change_blockers(fiscal_year, start_date, end_date) -> list[str]:
+    """أسباب رفض تعديل حدود سنة مالية — قائمة عربية فارغة تعني السماح.
+
+    تقصير السنة يترك قيودًا مرحّلة داخل حدودها القديمة خارج أي فترة
+    تغطيها، فلا تدخل في أرصدة الإقفال ولا في تقارير السنة، ويصير
+    الإقفال ناقصًا بلا أن يشتكي أحد. وكذلك حدود سنة بها فترة مقفلة:
+    الفترة المقفلة أرقامها اعتُمدت، وتغيير السنة حولها يمسّها.
+    سنة بلا قيود مرحّلة ولا فترات مقفلة تُقبل حدودها الجديدة.
+    """
+    current = (
+        FiscalYear.objects.filter(pk=fiscal_year.pk).values("start_date", "end_date").first()
+        if fiscal_year.pk
+        else None
+    )
+    if current is not None and (start_date, end_date) == (current["start_date"], current["end_date"]):
+        return []
+    if current is not None:
+        old_start, old_end = current["start_date"], current["end_date"]
+    else:
+        old_start, old_end = fiscal_year.start_date, fiscal_year.end_date
+
+    blockers: list[str] = []
+    closed = fiscal_year.periods.filter(is_closed=True).order_by("start_date").first()
+    if closed is not None:
+        blockers.append(
+            f"السنة المالية «{fiscal_year.name}» بها فترة مقفلة («{closed.name}») — "
+            "لا تُعدّل حدودها قبل إعادة فتح الفترات."
+        )
+    outside = _posted_entries_in_range(fiscal_year.company_id, old_start, old_end).exclude(
+        entry_date__gte=start_date,
+        entry_date__lte=end_date,
+    )
+    count = outside.count()
+    if count:
+        first = outside.order_by("entry_date", "pk").first()
+        blockers.append(
+            f"تعديل الحدود يترك {count} من القيود المرحّلة خارج السنة المالية الجديدة "
+            f"(أقدمها {first.number} بتاريخ {first.entry_date}) — أبقِ الحدود أو راجع القيود أولًا."
+        )
+    return blockers

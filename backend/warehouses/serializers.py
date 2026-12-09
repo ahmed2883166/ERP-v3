@@ -29,6 +29,8 @@ class WarehouseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
             "created_at",
         ]
         read_only_fields = ["company", "created_at"]
+        # الفرع يُملأ من الفرع النشط عند الإنشاء (fill_branch) إن لم يُرسل.
+        extra_kwargs = {"branch": {"required": False}}
 
     def get_locations_count(self, obj):
         return obj.locations.count()
@@ -57,6 +59,21 @@ class WarehouseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
             if qs.exists():
                 raise serializers.ValidationError({"code": "يوجد مخزن بهذا الكود في الشركة."})
         return attrs
+
+
+class WarehouseLookupSerializer(serializers.ModelSerializer):
+    """قراءة خفيفة للمخازن: الكود والاسم والفرع فقط.
+
+    تُستخدم لاختيار وجهة تحويل بين فرعين: مستخدم محدود بفرع يرى اسم
+    مخزن الفرع الآخر ليختاره وجهةً، بلا أرصدة ولا مواقع ولا تفاصيل.
+    """
+
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+
+    class Meta:
+        model = Warehouse
+        fields = ["id", "code", "name", "branch", "branch_name"]
+        read_only_fields = fields
 
 
 class StorageLocationSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

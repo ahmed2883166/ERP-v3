@@ -13,7 +13,8 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from core.models import Branch
+from core.models import Branch, User
+from permissions.services import assign_role, seed_default_roles
 from retail.costing import consume_stock, receive_stock, stock_value
 from retail.models import Product, Stock, StockCostLayer, StockMovement
 from retail.services import (
@@ -611,3 +612,285 @@ class WarehouseTransferTrackingScenarioTests(TestCase):
         self.assertTrue(all(s.branch_id == self.branch2.pk for s in moved))
         self.assertEqual(ProductSerial.objects.get(serial_number="SN-3").branch_id, self.branch.pk)
         self.assertEqual(Stock.objects.get(branch=self.branch2, product=product).quantity, Decimal("2"))
+
+
+class WarehouseBranchIsolationTests(TestCase):
+    """عزل الفروع في المخازن ومواقع التخزين (ملاحظة 7).
+
+    مستخدم محدود بفرع لا يرى ولا يكتب مخازن أو مواقع تخزين فرع آخر في
+    الشركة نفسها، ومدير الشركة (branch:all) يبقى يرى كل الفروع ويعمل فيها.
+    """
+
+    def setUp(self):
+        self.company, self.branch, self.admin = make_company()
+        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ", is_main=False)
+        self.wh_own = Warehouse.objects.create(
+            company=self.company, branch=self.branch, code="OWN", name="مخزن الفرع الأول", is_default=True
+        )
+        self.wh_other = Warehouse.objects.create(
+            company=self.company, branch=self.branch2, code="OTH", name="مخزن الفرع الثاني", is_default=True
+        )
+        self.loc_own = StorageLocation.objects.create(
+            company=self.company,
+            warehouse=self.wh_own,
+            code="Z1",
+            name="منطقة الفرع الأول",
+            kind=StorageLocation.Kind.ZONE,
+        )
+        self.loc_other = StorageLocation.objects.create(
+            company=self.company,
+            warehouse=self.wh_other,
+            code="Z2",
+            name="منطقة الفرع الثاني",
+            kind=StorageLocation.Kind.ZONE,
+        )
+        self.product = _product(self.company, "W-SCOPE")
+        _receive(self.company, self.branch2, self.product, 7, 50, warehouse=self.wh_other)
+        roles = seed_default_roles(self.company)
+        self.limited = User.objects.create_user(
+            username="branch_wh7",
+            password="pass12345",
+            role=User.Role.ACCOUNTANT,
+            company=self.company,
+            branch=self.branch,
+        )
+        assign_role(self.limited, roles["accountant"], self.company, self.branch)
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.limited)
+
+    def _list_ids(self, path):
+        resp = self.client.get(path, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        return {row["id"] for row in resp.data["results"]}
+
+    # --- القراءة: فرع آخر غير مرئي ---
+
+    def test_warehouse_list_shows_own_branch_only(self):
+        self.assertEqual(self._list_ids("/api/warehouses/warehouses/"), {self.wh_own.pk})
+
+    def test_other_branch_warehouse_detail_is_404(self):
+        resp = self.client.get(f"/api/warehouses/warehouses/{self.wh_other.pk}/", format="json")
+        self.assertEqual(resp.status_code, 404, resp.content)
+
+    def test_other_branch_warehouse_stock_is_404(self):
+        resp = self.client.get(f"/api/warehouses/warehouses/{self.wh_other.pk}/stock/", format="json")
+        self.assertEqual(resp.status_code, 404, resp.content)
+
+    def test_location_list_shows_own_branch_only(self):
+        self.assertEqual(self._list_ids("/api/warehouses/locations/"), {self.loc_own.pk})
+
+    def test_other_branch_location_detail_and_balances_are_404(self):
+        for suffix in ("", "balances/"):
+            resp = self.client.get(f"/api/warehouses/locations/{self.loc_other.pk}/{suffix}", format="json")
+            self.assertEqual(resp.status_code, 404, (suffix, resp.content))
+
+    def test_branch_header_for_other_branch_is_refused(self):
+        resp = self.client.get("/api/warehouses/warehouses/", HTTP_X_BRANCH=str(self.branch2.pk), format="json")
+        self.assertEqual(resp.status_code, 403, resp.content)
+
+    # --- الكتابة: لا إنشاء ولا نقل إلى فرع آخر ---
+
+    def test_create_warehouse_in_other_branch_refused(self):
+        resp = self.client.post(
+            "/api/warehouses/warehouses/",
+            {"branch": self.branch2.pk, "code": "NEW", "name": "مخزن جديد"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 403, resp.content)
+        self.assertFalse(Warehouse.objects.filter(company=self.company, code="NEW").exists())
+
+    def test_create_warehouse_without_branch_defaults_to_own_branch(self):
+        resp = self.client.post("/api/warehouses/warehouses/", {"code": "NEW", "name": "مخزن جديد"}, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data["branch"], self.branch.pk)
+
+    def test_update_cannot_move_warehouse_to_other_branch(self):
+        resp = self.client.patch(
+            f"/api/warehouses/warehouses/{self.wh_own.pk}/", {"branch": self.branch2.pk}, format="json"
+        )
+        self.assertEqual(resp.status_code, 403, resp.content)
+        self.wh_own.refresh_from_db()
+        self.assertEqual(self.wh_own.branch_id, self.branch.pk)
+
+    def test_create_location_in_other_branch_warehouse_refused(self):
+        resp = self.client.post(
+            "/api/warehouses/locations/",
+            {"warehouse": self.wh_other.pk, "code": "Z9", "name": "منطقة ٩", "kind": "ZONE"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertFalse(StorageLocation.objects.filter(company=self.company, code="Z9").exists())
+
+    def test_update_location_to_other_branch_warehouse_refused(self):
+        resp = self.client.patch(
+            f"/api/warehouses/locations/{self.loc_own.pk}/", {"warehouse": self.wh_other.pk}, format="json"
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.loc_own.refresh_from_db()
+        self.assertEqual(self.loc_own.warehouse_id, self.wh_own.pk)
+
+    def test_create_location_in_own_warehouse_still_works(self):
+        resp = self.client.post(
+            "/api/warehouses/locations/",
+            {"warehouse": self.wh_own.pk, "code": "Z3", "name": "منطقة ٣", "kind": "ZONE"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+
+    # --- مدير الشركة (branch:all): كل الفروع كما هي ---
+
+    def test_company_level_user_sees_every_branch_with_all_scope(self):
+        self.client.force_authenticate(user=self.admin)
+        # بلا اختيار صريح النطاق فرع المستخدم نفسه (سلوك النظام كله) —
+        # و«كل الفروع» بطلب صريح (X-Branch: all).
+        resp = self.client.get("/api/warehouses/warehouses/", HTTP_X_BRANCH="all", format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual({row["id"] for row in resp.data["results"]}, {self.wh_own.pk, self.wh_other.pk})
+        resp = self.client.get(f"/api/warehouses/warehouses/{self.wh_other.pk}/", HTTP_X_BRANCH="all", format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        resp = self.client.get(
+            f"/api/warehouses/warehouses/{self.wh_other.pk}/stock/", HTTP_X_BRANCH="all", format="json"
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual([row["quantity"] for row in resp.data], ["7.000"])
+        resp = self.client.get("/api/warehouses/locations/", HTTP_X_BRANCH="all", format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual({row["id"] for row in resp.data["results"]}, {self.loc_own.pk, self.loc_other.pk})
+
+    def test_company_level_user_can_create_and_move_across_branches(self):
+        self.client.force_authenticate(user=self.admin)
+        resp = self.client.post(
+            "/api/warehouses/warehouses/",
+            {"branch": self.branch2.pk, "code": "NEW2", "name": "مخزن ثانٍ جديد"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        new_id = resp.data["id"]
+        self.assertEqual(resp.data["branch"], self.branch2.pk)
+        resp = self.client.post(
+            "/api/warehouses/locations/",
+            {"warehouse": new_id, "code": "Z5", "name": "منطقة ٥", "kind": "ZONE"},
+            HTTP_X_BRANCH=str(self.branch2.pk),
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        resp = self.client.patch(
+            f"/api/warehouses/warehouses/{new_id}/",
+            {"branch": self.branch.pk},
+            HTTP_X_BRANCH="all",
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["branch"], self.branch.pk)
+
+    # --- قراءة خفيفة لاختيار وجهة تحويل بين فرعين ---
+
+    def test_lookup_lists_every_branch_with_light_fields(self):
+        resp = self.client.get("/api/warehouses/warehouses/lookup/", format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        rows = {row["id"]: row for row in resp.data}
+        self.assertEqual(set(rows), {self.wh_own.pk, self.wh_other.pk})
+        for row in rows.values():
+            self.assertEqual(set(row), {"id", "code", "name", "branch", "branch_name"})
+        self.assertEqual(rows[self.wh_other.pk]["branch"], self.branch2.pk)
+        self.assertEqual(rows[self.wh_other.pk]["branch_name"], self.branch2.name)
+
+    # --- تحويل بين فرعين: الوجهة في فرع آخر مشروعة، والمصدر في فرع آخر ممنوع ---
+
+    def _transfer_body(self, from_wh, to_wh, **extra):
+        return {
+            "from_warehouse": from_wh.pk,
+            "to_warehouse": to_wh.pk,
+            "transfer_date": str(datetime.date.today()),
+            "lines": [{"product": self.product.pk, "quantity": "1"}],
+            **extra,
+        }
+
+    def test_transfer_to_other_branch_from_own_warehouse_allowed(self):
+        resp = self.client.post(
+            "/api/warehouses/transfers/",
+            self._transfer_body(self.wh_own, self.wh_other),
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data["branch"], self.branch.pk)
+
+    def test_transfer_from_other_branch_warehouse_refused(self):
+        resp = self.client.post(
+            "/api/warehouses/transfers/",
+            self._transfer_body(self.wh_other, self.wh_own),
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 403, resp.content)
+        self.assertFalse(WarehouseTransfer.objects.filter(company=self.company).exists())
+
+    def test_transfer_recorded_on_other_branch_refused(self):
+        resp = self.client.post(
+            "/api/warehouses/transfers/",
+            self._transfer_body(self.wh_own, self.wh_other, branch=self.branch2.pk),
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 403, resp.content)
+
+    def test_company_level_user_can_transfer_between_branches(self):
+        self.client.force_authenticate(user=self.admin)
+        resp = self.client.post(
+            "/api/warehouses/transfers/",
+            self._transfer_body(self.wh_other, self.wh_own),
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data["branch"], self.branch2.pk)
+
+    # --- كمية الصنف في مخازن الفروع الأخرى: كمية فقط بلا أي رقم مالي ---
+
+    def _availability(self, product):
+        resp = self.client.get(f"/api/warehouses/warehouses/availability/?product={product.pk}", format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        return {row["warehouse_id"]: row for row in resp.data}
+
+    def test_availability_shows_other_branch_quantity_without_money(self):
+        rows = self._availability(self.product)
+        self.assertEqual(set(rows), {self.wh_own.pk, self.wh_other.pk})
+        other = rows[self.wh_other.pk]
+        self.assertEqual(other["quantity"], "7.000")
+        self.assertEqual(other["branch"], self.branch2.pk)
+        self.assertEqual(other["branch_name"], self.branch2.name)
+        self.assertEqual(rows[self.wh_own.pk]["quantity"], "0")
+        for row in rows.values():
+            self.assertEqual(
+                set(row),
+                {"warehouse_id", "warehouse_code", "warehouse_name", "branch", "branch_name", "quantity"},
+            )
+            # لا تكلفة ولا قيمة ولا أي رقم مالي في الرد.
+            for key in row:
+                for banned in ("cost", "value", "price", "amount"):
+                    self.assertNotIn(banned, key)
+
+    def test_availability_same_for_company_level_user(self):
+        self.client.force_authenticate(user=self.admin)
+        rows = self._availability(self.product)
+        self.assertEqual(set(rows), {self.wh_own.pk, self.wh_other.pk})
+        self.assertEqual(rows[self.wh_other.pk]["quantity"], "7.000")
+        self.assertEqual(rows[self.wh_own.pk]["quantity"], "0")
+
+    def test_availability_requires_a_product_of_the_company(self):
+        for query in ("", "?product=abc", "?product=999999"):
+            resp = self.client.get(f"/api/warehouses/warehouses/availability/{query}", format="json")
+            self.assertEqual(resp.status_code, 400, (query, resp.content))
+            self.assertIn("product", resp.data)
+
+    # --- لا نقل مخزن إلى فرع آخر بعد وجود رصيد أو حركات ---
+
+    def test_company_level_user_cannot_move_warehouse_with_stock(self):
+        self.client.force_authenticate(user=self.admin)
+        resp = self.client.patch(
+            f"/api/warehouses/warehouses/{self.wh_other.pk}/",
+            {"branch": self.branch.pk},
+            HTTP_X_BRANCH="all",
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("branch", resp.data)
+        self.wh_other.refresh_from_db()
+        self.assertEqual(self.wh_other.branch_id, self.branch2.pk)

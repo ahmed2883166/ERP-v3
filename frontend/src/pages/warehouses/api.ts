@@ -76,6 +76,27 @@ export interface WarehouseStockRow {
   value: string;
 }
 
+// قراءة خفيفة لكل مخازن الشركة (كود + اسم + فرع) — لاختيار وجهة تحويل
+// في فرع آخر بلا كشف أرصدة ذلك المخزن ولا مواقعه ولا تفاصيله.
+export interface WarehouseLookupRow {
+  id: number;
+  code: string;
+  name: string;
+  branch: number;
+  branch_name?: string;
+}
+
+// كمية صنف في مخزن — كمية فقط، بلا تكلفة ولا قيمة (لاختيار وجهة تحويل
+// أو طلب مخزون من فرع آخر).
+export interface WarehouseAvailabilityRow {
+  warehouse_id: number;
+  warehouse_code: string;
+  warehouse_name: string;
+  branch: number;
+  branch_name?: string;
+  quantity: string;
+}
+
 export const KIND_AR: Record<string, string> = {
   ZONE: "منطقة",
   SHELF: "رف",
@@ -107,6 +128,14 @@ export const warehousesApi = {
     apiPostNoBody<Warehouse>(`/warehouses/warehouses/${id}/set-default/`),
   stock: (id: number) =>
     apiGet<WarehouseStockRow[]>(`/warehouses/warehouses/${id}/stock/`),
+  lookup: (companyId: number | null) =>
+    apiGet<WarehouseLookupRow[]>(
+      `/warehouses/warehouses/lookup/?company=${companyId ?? ""}`,
+    ),
+  availability: (companyId: number | null, productId: number) =>
+    apiGet<WarehouseAvailabilityRow[]>(
+      `/warehouses/warehouses/availability/?company=${companyId ?? ""}&product=${productId}`,
+    ),
   locations: (companyId: number | null, warehouseId: number) =>
     apiGet<StorageLocation[]>(
       `/warehouses/locations/?company=${companyId}&warehouse=${warehouseId}`,

@@ -6,7 +6,13 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { statusAr, today, useLookups, type QtyLineDraft } from "../commercial";
-import { warehousesApi, type Warehouse, type WarehouseTransfer } from "./api";
+import {
+  warehousesApi,
+  type Warehouse,
+  type WarehouseAvailabilityRow,
+  type WarehouseLookupRow,
+  type WarehouseTransfer,
+} from "./api";
 
 export default function WarehouseTransfersPage() {
   const { user } = useAuth();
@@ -30,6 +36,12 @@ export default function WarehouseTransfersPage() {
     () => warehousesApi.list(companyId),
     [companyId],
   );
+  // وجهات التحويل: قراءة خفيفة لكل مخازن الشركة (كود + اسم + فرع) —
+  // فيمكن اختيار وجهة في فرع آخر دون كشف أرصدة مخازن ذلك الفرع.
+  const destinationWarehouses = useLoad<WarehouseLookupRow[]>(
+    () => warehousesApi.lookup(companyId),
+    [companyId],
+  );
   const transfers = useLoad<WarehouseTransfer[]>(
     () => apiGet<WarehouseTransfer[]>(`/warehouses/transfers/?company=${companyId}`),
     [companyId],
@@ -47,8 +59,33 @@ export default function WarehouseTransfersPage() {
   const warehouseList = branch
     ? allWarehouses.filter((w) => String(w.branch) === branch)
     : allWarehouses;
+  // فروع المصدر: التي يرى المستخدم مخزنًا فيها فقط (مستخدم الفرع يرى فرعه).
+  const sourceBranches = branches.filter((b) =>
+    allWarehouses.some((w) => w.branch === b.id),
+  );
+  const destinationList = destinationWarehouses.data ?? [];
   const fromWh = warehouseList.find((w) => String(w.id) === fromWarehouse);
-  const toWh = warehouseList.find((w) => String(w.id) === toWarehouse);
+  const toWh = destinationList.find((w) => String(w.id) === toWarehouse);
+  // الكميات المعروضة في قائمة الوجهة لصنف واحد فقط (صنف البند الوحيد):
+  // بند بأكثر من صنف لا تُعرض له كمية مخزن واحدة تلبسًا. كمية فقط —
+  // لا تكلفة ولا قيمة لأي مخزن في فرع آخر.
+  const lineProducts = [...new Set(lines.map((l) => l.product).filter(Boolean))];
+  const availabilityProduct = lineProducts.length === 1 ? Number(lineProducts[0]) : 0;
+  const availability = useLoad<WarehouseAvailabilityRow[]>(
+    () =>
+      availabilityProduct
+        ? warehousesApi.availability(companyId, availabilityProduct)
+        : Promise.resolve([]),
+    [companyId, availabilityProduct],
+  );
+  const availableByWarehouse = new Map(
+    (availability.data ?? []).map((row) => [row.warehouse_id, row.quantity]),
+  );
+  const availableQty = (warehouseId: number): string | null => {
+    const qty = availableByWarehouse.get(warehouseId);
+    if (qty === undefined || !availabilityProduct) return null;
+    return Number(qty).toLocaleString("en-US", { maximumFractionDigits: 3 });
+  };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -109,7 +146,7 @@ export default function WarehouseTransfersPage() {
                   }}
                 >
                   <option value="">— اختر الفرع —</option>
-                  {branches.map((b) => (
+                  {sourceBranches.map((b) => (
                     <option key={b.id} value={String(b.id)}>
                       {b.name}
                     </option>
@@ -131,12 +168,16 @@ export default function WarehouseTransfersPage() {
                 <span>إلى مخزن</span>
                 <select value={toWarehouse} onChange={(e) => setToWarehouse(e.target.value)}>
                   <option value="">— اختر المخزن —</option>
-                  {allWarehouses.map((w) => (
-                    <option key={w.id} value={String(w.id)}>
-                      {w.code} — {w.name}
-                      {w.branch !== fromWh?.branch ? ` (${w.branch_name ?? ""})` : ""}
-                    </option>
-                  ))}
+                  {destinationList.map((w) => {
+                    const qty = availableQty(w.id);
+                    return (
+                      <option key={w.id} value={String(w.id)}>
+                        {w.code}
+                        {qty !== null ? ` — متاح: ${qty}` : ""} — {w.name}
+                        {w.branch !== fromWh?.branch ? ` (${w.branch_name ?? ""})` : ""}
+                      </option>
+                    );
+                  })}
                 </select>
               </label>
               <label className="field">
@@ -148,6 +189,13 @@ export default function WarehouseTransfersPage() {
                 />
               </label>
             </div>
+            {toWh && availableQty(toWh.id) !== null && (
+              <p className="muted">
+                المتاح في {toWh.code} — {toWh.name}
+                {toWh.branch !== fromWh?.branch ? ` (${toWh.branch_name ?? ""})` : ""}:{" "}
+                {availableQty(toWh.id)} وحدة
+              </p>
+            )}
             {fromWh && toWh && fromWh.branch !== toWh.branch && (
               <p className="muted">
                 تحويل بين فرعين: تُنقل الكمية والتكلفة والتشغيلات/السيريالات إلى فرع الوجهة.

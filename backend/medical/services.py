@@ -348,6 +348,10 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
             if remaining <= 0:
                 break
             take = min(remaining, stock.quantity)
+            # النوع SALE مقصود ومُبقى (MD-03): لا تقرير مبيعات يقرأ حركات
+            # SALE كلها — تقارير المبيعات تُبنى من بنود فواتير البيع
+            # المرحّلة ومن مردوداتها، ودفتر حركة المخزون يعرض الحركة
+            # بنوعها، فصرف الدواء لا يُحتسب بيعًا لم يُفوتر.
             cost += consume_stock(
                 company=rx.company,
                 branch=visit.branch,

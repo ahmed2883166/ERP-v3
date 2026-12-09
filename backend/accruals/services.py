@@ -161,13 +161,28 @@ def _reversal_entry_date(entry, reversal_date=None, entry_date=None):
 # ------------------------------------------------------------------ مستحق
 @transaction.atomic
 def record_accrual(*, company, expense_account, amount, description, due_date, record_date, created_by=None) -> Accrual:
-    """تسجيل مصروف مستحق: مدين المصروف / دائن 2120."""
+    """تسجيل مصروف مستحق: مدين المصروف / دائن 2120.
+
+    تاريخ التسجيل يخضع لقاعدة الفترات نفسها التي يحكم بها العكس:
+    لا تسجيل في تاريخ لا تغطيه فترة مفتوحة، فلا ينشأ استحقاق
+    يتعذّر عكسه من الموديول لاحقًا (AC-01).
+    """
     amount = _money(amount)
     if amount <= 0:
         raise ValidationError("مبلغ الاستحقاق يجب أن يكون أكبر من صفر.")
     if not description or not str(description).strip():
         raise ValidationError("بيان الاستحقاق مطلوب.")
     _validate_expense_account(company, expense_account)
+    record_date = _as_date(record_date, "تاريخ تسجيل الاستحقاق")
+    if not _date_is_in_open_period(company, record_date):
+        raise ValidationError(
+            f"تاريخ تسجيل الاستحقاق ({record_date}) خارج فترة محاسبية مفتوحة — سجّل الاستحقاق بتاريخ تغطيه فترة مفتوحة."
+        )
+    # استحقاق يستحق قبل تاريخ تسجيله خطأ إدخال: يفسد أعمار الديون
+    # وتنبيهات التأخر من أول يوم (AC-04).
+    due_date = _as_date(due_date, "تاريخ استحقاق المصروف المستحق")
+    if due_date < record_date:
+        raise ValidationError(f"تاريخ الاستحقاق ({due_date}) لا يمكن أن يسبق تاريخ التسجيل ({record_date}).")
     journal = post_journal(
         company=company,
         entry_date=record_date,
@@ -251,7 +266,12 @@ def pay_accrual(accrual, *, treasury_account, amount, payment_date, created_by=N
 
 @transaction.atomic
 def reverse_accrual_payment(payment_id, *, actor=None, branch=None) -> AccrualPayment:
-    """عكس دفعة استحقاق: حركة خزينة مقابلة (قبض) تعيد المبلغ للالتزام."""
+    """عكس دفعة استحقاق: حركة خزينة مقابلة (قبض) تعيد المبلغ للالتزام.
+
+    تاريخ حركة العكس يتبع سياسة عكس الاستحقاق نفسها
+    (``_reversal_entry_date``): تاريخ الدفعة الأصلي إن كانت فترته
+    مفتوحة، وإلا أول يوم في أول فترة مفتوحة لاحقة.
+    """
     payment = (
         AccrualPayment.objects.select_for_update(of=("self",))
         .select_related("accrual", "company", "transaction", "transaction__journal_entry")
@@ -274,7 +294,7 @@ def reverse_accrual_payment(payment_id, *, actor=None, branch=None) -> AccrualPa
         treasury_account=txn.treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=txn.amount,
-        transaction_date=timezone.localdate(),
+        transaction_date=_reversal_entry_date(txn.journal_entry),
         description=f"عكس دفعة من مصروف مستحق: {accrual.description}",
         counterpart_account=get_or_create_account(payment.company, "2120"),
         created_by=actor,
@@ -646,7 +666,12 @@ def reverse_amortization(
 
 @transaction.atomic
 def reverse_prepayment(prepayment_id, *, actor=None, branch=None) -> Prepayment:
-    """عكس تسجيل مصروف مقدم بلا أقساط مرحّلة: حركة خزينة مقابلة (قبض)."""
+    """عكس تسجيل مصروف مقدم بلا أقساط مرحّلة: حركة خزينة مقابلة (قبض).
+
+    تاريخ حركة العكس يتبع سياسة عكس الاستحقاق نفسها
+    (``_reversal_entry_date``): تاريخ الدفع الأصلي إن كانت فترته
+    مفتوحة، وإلا أول يوم في أول فترة مفتوحة لاحقة.
+    """
     prep = Prepayment.objects.select_for_update().get(pk=prepayment_id)
     if prep.status == Prepayment.Status.REVERSED:
         raise ValidationError("هذا المصروف المقدم معكوس بالفعل.")
@@ -665,7 +690,7 @@ def reverse_prepayment(prepayment_id, *, actor=None, branch=None) -> Prepayment:
         treasury_account=txn.treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=txn.amount,
-        transaction_date=timezone.localdate(),
+        transaction_date=_reversal_entry_date(txn.journal_entry),
         description=f"عكس مصروف مقدم: {prep.description}",
         counterpart_account=get_or_create_account(prep.company, "1300"),
         created_by=actor,
@@ -724,6 +749,10 @@ def set_accrual_installments(accrual, installments, *, actor=None):
     parsed = []
     total = ZERO
     for row in rows:
+        # عنصر غير كائن في الحمولة (نص أو رقم) كان يرمي AttributeError
+        # فيخرج 500 بدل رسالة تحقق عربية (AC-03).
+        if not isinstance(row, dict):
+            raise ValidationError("كل قسط يجب أن يكون كائنًا فيه due_date و amount.")
         amount = _money(row.get("amount"))
         if amount <= 0:
             raise ValidationError("مبلغ كل قسط يجب أن يكون أكبر من صفر.")
@@ -735,6 +764,15 @@ def set_accrual_installments(accrual, installments, *, actor=None):
                 raise ValidationError("تاريخ استحقاق قسط غير صحيح.") from exc
         if due is None:
             raise ValidationError("تاريخ استحقاق كل قسط مطلوب.")
+        if isinstance(due, datetime):
+            due = due.date()
+        if not isinstance(due, date):
+            raise ValidationError("تاريخ استحقاق قسط غير صحيح.")
+        # قسط يستحق قبل تاريخ تسجيل الاستحقاق خطأ إدخال (AC-04).
+        if due < locked.record_date:
+            raise ValidationError(
+                f"تاريخ استحقاق القسط ({due}) لا يمكن أن يسبق تاريخ تسجيل الاستحقاق ({locked.record_date})."
+            )
         parsed.append((due, amount))
         total += amount
     if total != locked.amount:

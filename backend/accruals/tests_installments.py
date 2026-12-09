@@ -18,6 +18,24 @@ class AccrualInstallmentTests(AccrualsTestBase):
             format="json",
         )
 
+    def test_non_object_installment_is_validation_error(self):
+        data = self._record_accrual(amount="12000")
+
+        resp = self._schedule(data["id"], ["2027-01-31"])
+
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("كائن", str(resp.data))
+        self.assertEqual(Accrual.objects.get(pk=data["id"]).installments.count(), 0)
+
+    def test_installment_before_record_date_refused(self):
+        data = self._record_accrual(amount="12000")
+
+        resp = self._schedule(data["id"], [{"due_date": "2027-01-05", "amount": "12000"}])
+
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("لا يمكن أن يسبق", str(resp.data))
+        self.assertEqual(Accrual.objects.get(pk=data["id"]).installments.count(), 0)
+
     def test_schedule_sum_must_equal_total(self):
         data = self._record_accrual(amount="12000")
         resp = self._schedule(

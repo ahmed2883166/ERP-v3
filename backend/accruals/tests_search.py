@@ -13,7 +13,8 @@ class AccrualSearchTests(AccrualsTestBase):
     def setUp(self):
         super().setUp()
         self.a1 = self._record_accrual(amount="12000", date="2027-01-10")  # «إيجار يناير»
-        self.a2 = self._record_accrual(amount="5000", date="2027-03-05")
+        # استحقاق مارس: تاريخ استحقاقه بعد تاريخ تسجيله (AC-04).
+        self.a2 = self._record_accrual(amount="5000", date="2027-03-05", due="2027-03-31")
         # تغيير بيان الثاني عبر ORM لتمييز البحث (الـ helper يثبّت البيان).
         from accruals.models import Accrual
 

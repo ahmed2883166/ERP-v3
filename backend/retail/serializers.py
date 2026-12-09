@@ -1055,6 +1055,9 @@ class SalesOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
 
 
 class SalesReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # بند الفاتورة الأصلية: يُقيَّد بشركة المرتجع عبر فاتورته (SEC-03).
+    company_lookups = {"invoice_line": "invoice"}
+
     product_name = serializers.CharField(source="product.name", read_only=True)
 
     class Meta:
@@ -1577,6 +1580,9 @@ class ProductSerialSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
 
 
 class DeliveryNoteLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # بند أمر البيع: يُقيَّد بشركة إذن التسليم عبر أمره (SEC-03).
+    company_lookups = {"order_line": "order"}
+
     product_name = serializers.CharField(source="product.name", read_only=True)
     order_line_product = serializers.CharField(source="order_line.product.name", read_only=True)
 

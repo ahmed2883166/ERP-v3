@@ -344,6 +344,9 @@ class LabOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
 
 
 class VisitInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # بند الروشتة: يُقيَّد بشركة بند الفاتورة عبر روشتته (SEC-03).
+    company_lookups = {"prescription_line": "prescription"}
+
     class Meta:
         model = VisitInvoiceLine
         fields = [

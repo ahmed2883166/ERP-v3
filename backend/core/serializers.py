@@ -14,7 +14,16 @@ class CompanyScopedRelatedFieldsMixin:
     فحص صريح ثانٍ لأي قيمة وصلت من مسار لا يمر بالاستعلام
     (كائنات متداخلة). بلا طلب في السياق (استدعاء داخلي) لا
     تضييق — الخدمات تفحص الشركة صراحة في مساراتها.
+
+    company_lookups: للحقول التي تشير إلى موديل بلا حقل company نفسه
+    (سطور المستندات: بند فاتورة، بند أمر شراء، بند استلام...). القيد
+    هنا عبر مسار إلى الشركة: {"invoice_line": "invoice"} يعني أن
+    invoice_line يجب أن يكون بندًا في فاتورة تابعة لشركة المستند.
+    بلا هذا الخريطة يمرّ بند من شركة أخرى لأنه لا يحمل company_id
+    فيُفلت من الفحصين أعلاه (مراجعة أمان SEC-03).
     """
+
+    company_lookups = {}
 
     def _company(self):
         # شركة المستند نفسه عند التعديل أولى من شركة الطلب،
@@ -48,6 +57,16 @@ class CompanyScopedRelatedFieldsMixin:
             if qs is None or not hasattr(qs.model, "company"):
                 continue
             target.queryset = qs.filter(company=company)
+        # حقول السطور: المرجع نفسه بلا company، فالتضييق عبر مساره.
+        for name, path in self.company_lookups.items():
+            field = fields.get(name)
+            if field is None:
+                continue
+            target = getattr(field, "child_relation", field)
+            qs = getattr(target, "queryset", None)
+            if qs is None:
+                continue
+            target.queryset = qs.filter(**{f"{path}__company": company})
         return fields
 
     def to_internal_value(self, data):
@@ -84,6 +103,23 @@ class CompanyScopedRelatedFieldsMixin:
             for item in values:
                 item_company_id = getattr(item, "company_id", None)
                 if item_company_id is not None and item_company_id != company.pk:
+                    raise serializers.ValidationError({name: "هذا المرجع تابع لشركة أخرى."})
+        # حقول السطور: فحص ثانٍ صريح بعد التضييق، لمسار لا يمر بالاستعلام.
+        for name, path in self.company_lookups.items():
+            if name not in attrs:
+                continue
+            value = attrs[name]
+            values = value if isinstance(value, (list, tuple)) else [value]
+            for item in values:
+                owner = item
+                for part in path.split("__"):
+                    owner = getattr(owner, part, None)
+                    if owner is None:
+                        break
+                # المسار يشير إلى المستند الأب، والشركة على المستند نفسه.
+                owner = getattr(owner, "company", None) if owner is not None else None
+                owner_pk = getattr(owner, "pk", None)
+                if owner_pk is not None and owner_pk != company.pk:
                     raise serializers.ValidationError({name: "هذا المرجع تابع لشركة أخرى."})
         return attrs
 

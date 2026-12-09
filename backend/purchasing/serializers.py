@@ -161,6 +161,10 @@ class PurchaseOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
 
 
 class PurchaseInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # بند أمر الشراء وبند الاستلام كانا مُقيَّدين هنا صراحةً
+    # (validate_purchase_order_line / validate_goods_receipt_line) — تحقّقت
+    # المراجعة أن القيد قائم فعليًا، فلم يُضَف لهما company_lookups.
+
     product_name = serializers.CharField(source="product.name", read_only=True)
     tax_code_name = serializers.CharField(source="tax_code.name", read_only=True)
     quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.0001"))
@@ -430,6 +434,9 @@ class PurchaseInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
 
 
 class PurchaseReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # بند فاتورة الشراء: يُقيَّد بشركة المرتجع عبر فاتورته (SEC-03).
+    company_lookups = {"invoice_line": "invoice"}
+
     product_name = serializers.CharField(source="product.name", read_only=True)
 
     class Meta:
@@ -717,6 +724,9 @@ class SupplierRFQSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
 
 
 class SupplierQuoteLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # بند طلب عرض السعر: يُقيَّد بشركة عرض المورد عبر طلبه (SEC-03).
+    company_lookups = {"rfq_line": "rfq"}
+
     rfq_line_product = serializers.CharField(source="rfq_line.product.name", read_only=True)
     line_total = serializers.SerializerMethodField()
 
@@ -786,6 +796,9 @@ class SupplierQuoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
 
 
 class GoodsReceiptLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # بند أمر الشراء: يُقيَّد بشركة إذن الاستلام عبر أمره (SEC-03).
+    company_lookups = {"purchase_order_line": "order"}
+
     product_name = serializers.CharField(source="product.name", read_only=True)
     uninvoiced_quantity = serializers.DecimalField(max_digits=14, decimal_places=3, read_only=True)
 

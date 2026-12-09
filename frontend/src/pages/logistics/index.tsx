@@ -26,6 +26,34 @@ const tone = (status: string): BadgeTone =>
   status === "INVOICED" || status === "IN_TRANSIT" || status === "POSTED" ? "blue" :
   status === "CANCELLED" || status === "REJECTED" ? "red" :
   status === "CONFIRMED" || status === "PARTIAL" ? "amber" : "grey";
+// المطالبة تُعكس بعد الاعتماد فقط: المسودة والمرفوضة والمعكوسة بلا قيد لعكسه.
+const CLAIM_REVERSIBLE = ["APPROVED", "PARTIAL", "SETTLED"];
+
+/** زر العكس: يُعطّل برسالة توضيحية عندما يكون المستند مخصومًا في تسوية (لا يُعكس إلا بعد عكسها). */
+function ReverseButton({ disabledReason, onClick }: { disabledReason?: string; onClick: () => void }) {
+  return <button type="button" className="btn btn-sm btn-outline-danger" disabled={Boolean(disabledReason)} title={disabledReason} onClick={onClick}>عكس</button>;
+}
+
+/** نافذة تأكيد العكس — بنفس تنسيق erp-modal المستخدم في اعتماد الجرد وطباعة المستندات. */
+function ReverseDialog({ id, title, summary, effects, confirmLabel, busy, error, onConfirm, onCancel }: {
+  id: string; title: string; summary: string; effects: string[]; confirmLabel: string;
+  busy: boolean; error: string | null; onConfirm: () => void; onCancel: () => void;
+}) {
+  return <div className="erp-modal-backdrop" onClick={() => !busy && onCancel()}>
+    <div className="erp-modal" role="dialog" aria-modal="true" aria-labelledby={id} onClick={(e) => e.stopPropagation()}>
+      <div className="erp-modal-head"><div><h2 id={id}>{title}</h2><p className="muted small">{summary}</p></div></div>
+      <div className="form-col">
+        <p className="small"><strong>ما سيترتب على العكس:</strong></p>
+        <ul className="muted small">{effects.map((line) => <li key={line}>{line}</li>)}</ul>
+        <ErrorBox message={error} />
+        <div className="erp-modal-actions">
+          <button className="btn btn-danger" type="button" disabled={busy} onClick={onConfirm}>{busy ? "جارٍ العكس…" : confirmLabel}</button>
+          <button className="btn" type="button" disabled={busy} onClick={onCancel}>إلغاء</button>
+        </div>
+      </div>
+    </div>
+  </div>;
+}
 
 function useCommon() {
   const { user } = useAuth();
@@ -361,6 +389,9 @@ export function OwnerSettlementsPage() {
   const common=useCommon(); const [owner,setOwner]=useState(""); const [treasury,setTreasury]=useState(""); const [branch,setBranch]=useState("");
   const [waybillIds,setWaybillIds]=useState<number[]>([]); const [claimIds,setClaimIds]=useState<number[]>([]); const [custodyIds,setCustodyIds]=useState<number[]>([]); const [advanceIds,setAdvanceIds]=useState<number[]>([]);
   const [error,setError]=useState<string|null>(null); const [notice,setNotice]=useState<string|null>(null);
+  const { hasPerm } = usePermissions(); const canReverse = hasPerm("logistics:reverse");
+  const [reverseFor, setReverseFor] = useState<{ kind: "custody" | "advance"; row: Row } | null>(null);
+  const [reversing, setReversing] = useState(false); const [reverseError, setReverseError] = useState<string | null>(null);
   const waybills=useLoad<Row[]>(()=>owner?apiGet(`/logistics/waybills/?company=${common.companyId ?? 0}&owner=${owner}&unsettled=1`):Promise.resolve([]),[common.companyId,owner]);
   const claims=useLoad<Row[]>(()=>owner?apiGet(`/logistics/claims/?company=${common.companyId ?? 0}&owner=${owner}&status=APPROVED`):Promise.resolve([]),[common.companyId,owner]);
   const custodies=useLoad<Row[]>(()=>owner?apiGet(`/logistics/driver-custodies/?company=${common.companyId ?? 0}&owner=${owner}`):Promise.resolve([]),[common.companyId,owner]);
@@ -372,6 +403,22 @@ export function OwnerSettlementsPage() {
   const [release,setRelease]=useState<Row>({amount:"",release_date:today(),treasury_account:""});
   const toggle=(ids:number[],set:(v:number[])=>void,id:number,checked:boolean)=>set(checked?[...ids,id]:ids.filter((x)=>x!==id));
   const run=async(fn:()=>Promise<unknown>,msg:string)=>{setError(null);setNotice(null);try{await fn();setNotice(msg);settlements.setData(await apiGet(`/logistics/owner-settlements/?company=${common.companyId ?? 0}`));reports.setData(await apiGet(`/logistics/reports/?company=${common.companyId ?? 0}`));}catch(e){setError(e instanceof Error?e.message:"تعذّرت العملية");}};
+  // العكس يبقى داخل النافذة عند الرفض حتى تُقرأ رسالة النظام كما هي (اعكس التسوية أولًا).
+  const reverseDoc=async()=>{
+    if(!reverseFor) return;
+    const {kind,row}=reverseFor; const base=`/logistics/${kind==="custody"?"driver-custodies":"owner-advances"}`;
+    setReversing(true); setReverseError(null); setError(null); setNotice(null);
+    try{
+      await apiPost(`${base}/${row.id}/reverse/`,{});
+      setReverseFor(null);
+      setNotice(kind==="custody"?"تم عكس عهدة السائق":"تم عكس الدفعة المقدمة");
+      const q=`?company=${common.companyId ?? 0}&owner=${owner}`;
+      if(kind==="custody") custodies.setData(await apiGet(`/logistics/driver-custodies/${q}`));
+      else advances.setData(await apiGet(`/logistics/owner-advances/${q}`));
+      reports.setData(await apiGet(`/logistics/reports/?company=${common.companyId ?? 0}`));
+    }catch(e){setReverseError(e instanceof Error?e.message:"تعذّر عكس المستند");}
+    finally{setReversing(false);}
+  };
   return <div><PageHeader title="تسويات أصحاب العربيات" subtitle="المستحق ناقص العمولة والتأمين/الادخار والعهد والمطالبات والدفعات المقدمة = صافي الصرف."/><ErrorBox message={error}/>{notice&&<div className="success-box">{notice}</div>}
     <Card title="تسوية جديدة"><div className="form-grid">
       <Select label="صاحب العربية" required value={owner} onChange={(v)=>{setOwner(v);setWaybillIds([]);setClaimIds([]);setCustodyIds([]);setAdvanceIds([]);}} options={common.suppliers.data??[]}/>
@@ -397,19 +444,68 @@ export function OwnerSettlementsPage() {
       <Select label="خزينة صرف التأمين" value={release.treasury_account} onChange={(v)=>setRelease({...release,treasury_account:v})} options={(common.treasury.data??[]).map((t)=>({id:t.id,name:t.name}))}/>
       <button className="btn btn-outline-success" onClick={()=>void run(()=>apiPost("/logistics/insurance-releases/",{owner:Number(owner),amount:release.amount,release_date:release.release_date,treasury_account:Number(release.treasury_account)}),"تم صرف التأمين/الادخار")}>صرف التأمين</button>
     </div></Card>
+    <Card title="عكس عهدة سائق أو دفعة مقدمة">
+      <p className="muted small">العكس يردّ حركة الخزينة وقيدها ويعيد المستند «معكوسًا» فلا يُحسب في التسويات. المستند المخصوم في تسوية لا يُعكس — اعكس التسوية أولًا.</p>
+      {!owner?<p className="muted">اختر صاحب العربية لعرض عهده ودفعاته المقدمة.</p>:<>
+        <h3>عهد السائقين</h3>
+        {custodies.loading?<Loading/>:(custodies.data??[]).length===0?<p className="muted">لا عهد سائقين لهذا الصاحب.</p>
+          :<div className="table-wrap"><table><thead><tr><th>السائق</th><th>البوليصة</th><th>التاريخ</th><th>المبلغ</th><th>المخصوم</th><th>الباقي</th><th>الحالة</th><th></th></tr></thead><tbody>
+            {(custodies.data??[]).map((c)=><tr key={c.id}><td>{c.driver_name||"—"}</td><td>{c.waybill_number||"—"}</td><td>{c.custody_date}</td><td>{money(c.amount)}</td><td>{money(c.amount_recovered)}</td><td>{money(c.remaining)}</td><td><StatusBadge tone={tone(c.status)}>{c.status_display}</StatusBadge></td><td>{canReverse&&c.status!=="REVERSED"&&<ReverseButton disabledReason={Number(c.amount_recovered)>0?"سبق خصم جزء منها في تسوية — اعكس التسوية أولًا":undefined} onClick={()=>{setReverseError(null);setReverseFor({kind:"custody",row:c});}}/>}</td></tr>)}
+          </tbody></table></div>}
+        <h3>الدفعات المقدمة</h3>
+        {advances.loading?<Loading/>:(advances.data??[]).length===0?<p className="muted">لا دفعات مقدمة لهذا الصاحب.</p>
+          :<div className="table-wrap"><table><thead><tr><th>التاريخ</th><th>المبلغ</th><th>المخصوم</th><th>الباقي</th><th>الحالة</th><th></th></tr></thead><tbody>
+            {(advances.data??[]).map((a)=><tr key={a.id}><td>{a.advance_date}</td><td>{money(a.amount)}</td><td>{money(a.amount_recovered)}</td><td>{money(a.remaining)}</td><td><StatusBadge tone={tone(a.status)}>{a.status_display}</StatusBadge></td><td>{canReverse&&a.status!=="REVERSED"&&<ReverseButton disabledReason={Number(a.amount_recovered)>0?"سبق خصم جزء منها في تسوية — اعكس التسوية أولًا":undefined} onClick={()=>{setReverseError(null);setReverseFor({kind:"advance",row:a});}}/>}</td></tr>)}
+          </tbody></table></div>}
+      </>}
+    </Card>
     <Card title="أرصدة التأمين والادخار — على مستوى الشركة"><div className="table-wrap"><table><thead><tr><th>صاحب العربية</th><th>تأمين/ادخار محتجَز</th><th>مطالبات باقية</th><th>عهد باقية</th><th>دفعات باقية</th></tr></thead><tbody>{(reports.data?.owner_balances??[]).map((o:Row)=><tr key={o.id ?? o.owner_id}><td>{o.name}</td><td>{money(o.insurance_balance)}</td><td>{money(o.claims_remaining ?? o.open_claims)}</td><td>{money(o.custody_remaining)}</td><td>{money(o.advances_remaining)}</td></tr>)}</tbody></table></div></Card>
     <Card title="التسويات"><div className="table-wrap"><table><thead><tr><th>التسوية</th><th>صاحب العربية</th><th>المستحق</th><th>عمولة</th><th>تأمين/ادخار</th><th>عهد</th><th>مطالبات</th><th>دفعات</th><th>صافي الصرف</th><th>الحالة</th><th></th></tr></thead><tbody>{(settlements.data??[]).map((s)=><tr key={s.id}><td>{s.number}</td><td>{s.owner_name}</td><td>{money(s.gross_entitlement)}</td><td>{money(s.commission_total)}</td><td>{money(s.withholding_total)}</td><td>{money(s.custody_total)}</td><td>{money(s.claims_total)}</td><td>{money(s.advances_total)}</td><td><strong>{money(s.net_paid)}</strong></td><td><StatusBadge tone={tone(s.status)}>{s.status_display}</StatusBadge></td><td>{s.status==="POSTED"&&<button className="btn btn-sm btn-outline-danger" onClick={()=>void run(()=>apiPost(`/logistics/owner-settlements/${s.id}/reverse/`,{}),"تم عكس التسوية")}>عكس</button>}</td></tr>)}</tbody></table></div></Card>
+    {reverseFor&&<ReverseDialog
+      id="reverse-custody-title"
+      title={reverseFor.kind==="custody"?"عكس عهدة سائق":"عكس دفعة مقدمة"}
+      summary={reverseFor.kind==="custody"
+        ?`${reverseFor.row.driver_name||"سائق"} — ${money(reverseFor.row.amount)} — بتاريخ ${reverseFor.row.custody_date}${reverseFor.row.waybill_number?` — بوليصة ${reverseFor.row.waybill_number}`:""}`
+        :`${money(reverseFor.row.amount)} — بتاريخ ${reverseFor.row.advance_date} — ${reverseFor.row.owner_name||""}`}
+      effects={reverseFor.kind==="custody"?[
+        "سيُعكس قيد حركة الخزينة الخاصة بالعهدة، ويعود رصيد الخزينة كما كان.",
+        "ستصبح العهدة «معكوسة» ولن تُحسب ضمن عهد السائق في التسويات.",
+        "إن سبق خصم جزء منها في تسوية فسيُرفض العكس — اعكس التسوية أولًا.",
+      ]:[
+        "سيُعكس قيد حركة الخزينة الخاصة بالدفعة، ويعود رصيد الخزينة كما كان.",
+        "ستصبح الدفعة «معكوسة» ولن تُحسب ضمن الدفعات المقدمة في التسويات.",
+        "إن سبق خصم جزء منها في تسوية فسيُرفض العكس — اعكس التسوية أولًا.",
+      ]}
+      confirmLabel={reverseFor.kind==="custody"?"تأكيد عكس العهدة":"تأكيد عكس الدفعة"}
+      busy={reversing}
+      error={reverseError}
+      onConfirm={()=>void reverseDoc()}
+      onCancel={()=>{if(!reversing){setReverseFor(null);setReverseError(null);}}}
+    />}
   </div>;
 }
 
 export function ClaimsPage() {
   const common=useCommon(); const [search,setSearch]=useState(""); const debounced=useDebouncedValue(search); const [status,setStatus]=useState("");
+  const { hasPerm }=usePermissions(); const canReverse=hasPerm("logistics:reverse");
+  const [reverseFor,setReverseFor]=useState<Row|null>(null); const [reversing,setReversing]=useState(false); const [reverseError,setReverseError]=useState<string|null>(null);
   const [error,setError]=useState<string|null>(null); const [notice,setNotice]=useState<string|null>(null); const [selected,setSelected]=useState<Row|null>(null);
   const query=`company=${common.companyId ?? 0}${debounced?`&search=${encodeURIComponent(debounced)}`:""}${status?`&status=${status}`:""}`;
   const list=useLoad<Row[]>(()=>apiGet(`/logistics/claims/?${query}`),[query]);
   const waybills=useLoad<Row[]>(()=>apiGet(`/logistics/waybills/?company=${common.companyId ?? 0}`),[common.companyId]);
   const [form,setForm]=useState<Row>({branch:"",waybill:"",owner:"",kind:"SHORTAGE",amount:"",reason:"",deduction_source:"SETTLEMENT",destination:"SHIPPER",claim_date:today()});
   const run=async(fn:()=>Promise<unknown>,msg:string)=>{setError(null);try{await fn();setNotice(msg);list.setData(await apiGet(`/logistics/claims/?${query}`));}catch(e){setError(e instanceof Error?e.message:"تعذّرت العملية");}};
+  // رسالة الرفض (اعكس التسوية أو صرف التأمين أولًا) تُعرض كما وردت من الخلفية.
+  const reverseClaim=async()=>{
+    if(!reverseFor) return;
+    setReversing(true); setReverseError(null); setError(null); setNotice(null);
+    try{
+      await apiPost(`/logistics/claims/${reverseFor.id}/reverse/`,{});
+      setReverseFor(null); setNotice("تم عكس المطالبة");
+      list.setData(await apiGet(`/logistics/claims/?${query}`));
+    }catch(e){setReverseError(e instanceof Error?e.message:"تعذّرت العملية");}
+    finally{setReversing(false);}
+  };
   return <div><PageHeader title="المطالبات والخصومات" subtitle="عجز أو تلف أو حادث أو تأخير أو خصم شركة — بمستند واعتماد، ولا خصم صامت."/><ErrorBox message={error}/>{notice&&<div className="success-box">{notice}</div>}
     <Card title="مطالبة جديدة"><form className="form-grid" onSubmit={(e)=>{e.preventDefault();void run(()=>apiPost("/logistics/claims/",{...form,branch:form.branch?Number(form.branch):null,waybill:Number(form.waybill),owner:Number(form.owner)}),"تم إنشاء المطالبة كمسودة");}}>
       <Select label="البوليصة" required value={form.waybill} onChange={(v)=>{const w=(waybills.data??[]).find((x)=>String(x.id)===v);setForm({...form,waybill:v,owner:w?String(w.owner):form.owner});}} options={(waybills.data??[]).map((w)=>({id:w.id,name:`${w.number} — ${w.shipper_name} — ${w.owner_name}`}))}/>
@@ -419,12 +515,32 @@ export function ClaimsPage() {
       <label>يخصم من<select value={form.deduction_source} onChange={(e)=>setForm({...form,deduction_source:e.target.value})}><option value="SETTLEMENT">تسوية صاحب العربية</option><option value="INSURANCE">رصيد التأمين/الادخار</option></select></label>
       <label>لصالح<select value={form.destination} onChange={(e)=>setForm({...form,destination:e.target.value})}><option value="SHIPPER">الشركة المشحون لها</option><option value="USER">نحن (استرداد)</option></select></label>
       <Field label="التاريخ" type="date" value={form.claim_date} onChange={(v)=>setForm({...form,claim_date:v})}/><button className="btn btn-primary">إنشاء مطالبة</button></form></Card>
-    <Card title="المطالبات"><ListFilters search={search} onSearchChange={setSearch} status={status} onStatusChange={setStatus} statusOptions={[{value:"DRAFT",label:"مسودة"},{value:"APPROVED",label:"معتمدة"},{value:"PARTIAL",label:"مخصومة جزئيًا"},{value:"SETTLED",label:"مخصومة"},{value:"REJECTED",label:"مرفوضة"}]} count={list.data?.length??null}/>
+    <Card title="المطالبات"><ListFilters search={search} onSearchChange={setSearch} status={status} onStatusChange={setStatus} statusOptions={[{value:"DRAFT",label:"مسودة"},{value:"APPROVED",label:"معتمدة"},{value:"PARTIAL",label:"مخصومة جزئيًا"},{value:"SETTLED",label:"مخصومة"},{value:"REJECTED",label:"مرفوضة"},{value:"REVERSED",label:"معكوسة"}]} count={list.data?.length??null}/>
     <div className="table-wrap"><table><thead><tr><th>البوليصة</th><th>الشركة</th><th>صاحب العربية</th><th>النوع</th><th>المبلغ</th><th>المخصوم</th><th>الباقي</th><th>الحالة</th><th></th></tr></thead><tbody>{(list.data??[]).map((c)=><tr key={c.id}><td>{c.waybill_number}</td><td><strong>{c.shipper_name}</strong></td><td>{c.owner_name}</td><td>{c.kind_display}</td><td>{money(c.amount)}</td><td>{money(c.amount_applied)}</td><td>{money(c.remaining)}</td><td><StatusBadge tone={tone(c.status)}>{c.status_display}</StatusBadge></td><td>
       <button className="btn btn-sm btn-outline-primary" onClick={()=>setSelected(c)}>مرفقات</button>{" "}
-      {c.status==="DRAFT"&&<><button className="btn btn-sm btn-success" onClick={()=>void run(()=>apiPost(`/logistics/claims/${c.id}/approve/`,{}),"تم اعتماد المطالبة")}>اعتماد</button>{" "}<button className="btn btn-sm btn-outline-danger" onClick={()=>void run(()=>apiPost(`/logistics/claims/${c.id}/reject/`,{}),"تم رفض المطالبة")}>رفض</button></>}
+      {c.status==="DRAFT"&&<><button className="btn btn-sm btn-success" onClick={()=>void run(()=>apiPost(`/logistics/claims/${c.id}/approve/`,{}),"تم اعتماد المطالبة")}>اعتماد</button>{" "}<button className="btn btn-sm btn-outline-danger" onClick={()=>void run(()=>apiPost(`/logistics/claims/${c.id}/reject/`,{}),"تم رفض المطالبة")}>رفض</button></>}{" "}
+      {canReverse&&CLAIM_REVERSIBLE.includes(c.status)&&<ReverseButton disabledReason={c.deduction_source==="SETTLEMENT"&&Number(c.amount_applied)>0?"سبقت خصمها في تسوية — اعكس التسوية أولًا":undefined} onClick={()=>{setReverseError(null);setReverseFor(c);}}/>}
     </td></tr>)}</tbody></table></div></Card>
     {selected&&<AttachmentsCard model="logistics.ownerclaim" objectId={selected.id} title={`أدلة مطالبة ${selected.waybill_number}`}/>}
+    {reverseFor&&<ReverseDialog
+      id="reverse-claim-title"
+      title="عكس المطالبة"
+      summary={`${reverseFor.kind_display} — ${money(reverseFor.amount)} — بوليصة ${reverseFor.waybill_number} — ${reverseFor.owner_name}`}
+      effects={reverseFor.deduction_source==="INSURANCE"?[
+        "سيُعكس قيد اعتماد المطالبة من رصيد التأمين/الادخار، ويعود الرصيد كما كان قبل الاعتماد.",
+        "ستصبح المطالبة «معكوسة» ولن تُحسب ضمن الباقي في تسويات صاحب العربية.",
+        "إن صُرف التأمين نقدًا بعد تاريخ المطالبة فسيُرفض العكس — اعكس صرف التأمين أولًا.",
+      ]:[
+        "ستصبح المطالبة «معكوسة» ولن تُحسب ضمن الباقي في تسويات صاحب العربية.",
+        "إن سبق خصمها في تسوية فسيُرفض العكس — اعكس التسوية أولًا.",
+        "لا يمكن التراجع عن العكس.",
+      ]}
+      confirmLabel="تأكيد عكس المطالبة"
+      busy={reversing}
+      error={reverseError}
+      onConfirm={()=>void reverseClaim()}
+      onCancel={()=>{if(!reversing){setReverseFor(null);setReverseError(null);}}}
+    />}
   </div>;
 }
 

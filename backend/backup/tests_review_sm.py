@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -397,3 +397,50 @@ class CompanyScopedBackupFilesTests(TestCase):
         names = [row["filename"] for row in resp.data["auto_backups"]]
         self.assertIn(mine, names)
         self.assertNotIn(theirs, names)
+
+
+class PrivateDownloadTempFileTests(TransactionTestCase):
+    """SM-08: ملفات النسخ المؤقتة بأسماء متوقعة وصلاحيات افتراضية.
+
+    الثغرة: BackupDownloadView (وقبله الاستعادة) كان يكتب في
+    tempfile.gettempdir() باسم متوقع `<erp-v3-backup-...>` وبصلاحيات
+    الملف الافتراضية — أي مستخدم على الجهاز يقرأ نسخة كاملة من قاعدة
+    البيانات. الآن: مجلد خاص (0700) + mkstemp (0600)، ويُحذف المجلد
+    كله عند إغلاق الاستجابة.
+    """
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.primary = Path(self.tmp.name) / "primary"
+        self.primary.mkdir()
+        from django.test import override_settings
+
+        self._override = override_settings(BACKUP_DIR=str(self.primary))
+        self._override.enable()
+        self.addCleanup(self._override.disable)
+
+    def test_download_temp_file_is_private_and_removed(self):
+        seen = []
+
+        def fake_write(path):
+            Path(path).write_bytes(b"PGDMP-enc")
+            seen.append(Path(path))
+
+        with patch("backup.services.write_encrypted_backup", side_effect=fake_write):
+            resp = self.client.get("/api/backup/download/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(seen), 1)
+        path = seen[0]
+        # 0600 للملف و0700 للمجلد، وليس مجلد النظام العام.
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(path.parent).st_mode & 0o777, 0o700)
+        self.assertNotEqual(path.parent, Path(tempfile.gettempdir()))
+        self.assertNotIn(str(path.parent), str(tempfile.gettempdir()) + "/erp-v3-backup-")
+        # المحتوى يُقرأ من الملف نفسه، ثم يُحذف المجلد المؤقت كله.
+        self.assertEqual(b"".join(resp.streaming_content), b"PGDMP-enc")
+        resp.close()
+        self.assertFalse(path.parent.exists())

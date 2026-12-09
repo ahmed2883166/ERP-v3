@@ -7,7 +7,9 @@
 على خطوتين: رفع الملف ورمز تأكيد، ثم كلمة السر واسم القاعدة.
 """
 
+import os
 import re
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -31,6 +33,24 @@ from .services import BackupError, backup_dir, is_test_database
 # اسم ملف نسخة محفوظة: معرّف الشركة (c<id>) اختياري لأن الملفات القديمة
 # سابقة له، والملكية تُتحقق من السجل على أي حال.
 SAFE_FILENAME = re.compile(r"^erp-v3-(auto-|scheduled-)?backup-(c\d+-)?\d{8}_\d{6}(_\d{6}-[0-9a-f]{8})?\.dump$")
+
+
+class _TempFileResponse(FileResponse):
+    """استجابة ملف من مجلد مؤقت خاص، تحذفه كله عند إغلاق الاستجابة.
+
+    الملف المشفر يُكتب في مجلد 0700 بملف 0600، ويُحذف المجلد بعد أن
+    يقرأه العميل — لا تبقى نسخة كاملة في مجلد النظام بعد التنزيل.
+    """
+
+    def __init__(self, *args, temp_dir, **kwargs):
+        self._temp_dir = Path(temp_dir)
+        super().__init__(*args, **kwargs)
+
+    def close(self):
+        try:
+            super().close()
+        finally:
+            shutil.rmtree(self._temp_dir, ignore_errors=True)
 
 
 def _admin_company(request):
@@ -122,10 +142,16 @@ class BackupDownloadView(_BackupBase):
 
     def get(self, request):
         # تحميل النسخة قراءة فقط — مسموح حتى في الاختبارات (لا يغيّر شيئًا).
+        # مجلد خاص (0700) وملف 0600 من لحظة الإنشاء (mkstemp): لا اسم متوقع
+        # في مجلد النظام ولا قراءة للملف من مستخدم آخر على الجهاز.
+        work = Path(tempfile.mkdtemp(prefix="erp-v3-download-"))
         try:
             filename = services.backup_filename_now()
-            tmp = Path(tempfile.gettempdir()) / filename
+            fd, tmp_name = tempfile.mkstemp(prefix="backup-", suffix=".dump", dir=work)
+            os.close(fd)
+            tmp = Path(tmp_name)
             services.write_encrypted_backup(tmp)
+            os.chmod(tmp, 0o600)
             size = tmp.stat().st_size
             secondary = services.copy_to_secondary(_admin_company(request), tmp, prefix="erp-v3-backup-", keep=7)
             log_action(
@@ -136,8 +162,9 @@ class BackupDownloadView(_BackupBase):
                 label=filename,
                 details={"size": size, "secondary": secondary},
             )
-            response = FileResponse(
+            response = _TempFileResponse(
                 open(tmp, "rb"),
+                temp_dir=work,
                 as_attachment=True,
                 filename=filename,
                 content_type="application/octet-stream",
@@ -150,7 +177,11 @@ class BackupDownloadView(_BackupBase):
             response["Content-Length"] = str(size)
             return response
         except BackupError as exc:
+            shutil.rmtree(work, ignore_errors=True)
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except BaseException:
+            shutil.rmtree(work, ignore_errors=True)
+            raise
 
 
 @method_decorator(transaction.non_atomic_requests, name="dispatch")

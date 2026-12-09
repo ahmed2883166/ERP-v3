@@ -151,3 +151,46 @@ class ClosedPeriodReversalTests(TestCase):
         self.assertEqual(accrual.status, Accrual.Status.OPEN)
         self.assertFalse(JournalEntry.objects.filter(reversal_of=accrual.record_journal).exists())
         self.assertEqual(gl_balance(self.company, "2120"), Decimal("-12000"))
+
+
+class AccrualRecordPeriodCoverageTests(TestCase):
+    """AC-01: قاعدة الفترة المفتوحة تحكم تسجيل الاستحقاق وعكسه معًا.
+
+    شركة فتراتها لسنة 2026 فقط: تسجيل استحقاق بتاريخ 2027 مرفوض
+    بوضوح بدل أن يُنشأ استحقاق يتعذّر عكسه، والتسجيل داخل فترة
+    مفتوحة يُعكس عادةً بتاريخ قيده.
+    """
+
+    def setUp(self):
+        self.company = create_company_with_setup(name="شركة 2026", currency_code="EGP", country="EG")
+        seed_default_chart(self.company)
+        create_fiscal_year(self.company, 2026)
+        self.expense = get_account(self.company, "6000")
+
+    def _record(self, record_date):
+        return record_accrual(
+            company=self.company,
+            expense_account=self.expense,
+            amount=Decimal("12000"),
+            description="إيجار",
+            due_date=datetime.date(2027, 1, 31),
+            record_date=record_date,
+        )
+
+    def test_record_outside_any_open_period_is_refused(self):
+        with self.assertRaisesMessage(ValidationError, "خارج فترة محاسبية مفتوحة"):
+            self._record(datetime.date(2027, 1, 1))
+
+        self.assertFalse(Accrual.objects.filter(company=self.company).exists())
+        self.assertFalse(JournalEntry.objects.filter(company=self.company, source_type="accrual").exists())
+
+    def test_record_inside_open_period_reverses_normally(self):
+        accrual = self._record(datetime.date(2026, 12, 5))
+
+        reversed_accrual = reverse_accrual(accrual.pk)
+
+        reversal = JournalEntry.objects.get(reversal_of=accrual.record_journal)
+        self.assertEqual(reversed_accrual.status, Accrual.Status.REVERSED)
+        self.assertEqual(reversal.entry_date, datetime.date(2026, 12, 5))
+        self.assertEqual(gl_balance(self.company, "6000"), Decimal("0"))
+        self.assertEqual(gl_balance(self.company, "2120"), Decimal("0"))

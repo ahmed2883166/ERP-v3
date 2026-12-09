@@ -146,13 +146,23 @@ def _reversal_entry_date(entry, reversal_date=None, entry_date=None):
 # ------------------------------------------------------------------ مستحق
 @transaction.atomic
 def record_accrual(*, company, expense_account, amount, description, due_date, record_date, created_by=None) -> Accrual:
-    """تسجيل مصروف مستحق: مدين المصروف / دائن 2120."""
+    """تسجيل مصروف مستحق: مدين المصروف / دائن 2120.
+
+    تاريخ التسجيل يخضع لقاعدة الفترات نفسها التي يحكم بها العكس:
+    لا تسجيل في تاريخ لا تغطيه فترة مفتوحة، فلا ينشأ استحقاق
+    يتعذّر عكسه من الموديول لاحقًا (AC-01).
+    """
     amount = _money(amount)
     if amount <= 0:
         raise ValidationError("مبلغ الاستحقاق يجب أن يكون أكبر من صفر.")
     if not description or not str(description).strip():
         raise ValidationError("بيان الاستحقاق مطلوب.")
     _validate_expense_account(company, expense_account)
+    record_date = _as_date(record_date, "تاريخ تسجيل الاستحقاق")
+    if not _date_is_in_open_period(company, record_date):
+        raise ValidationError(
+            f"تاريخ تسجيل الاستحقاق ({record_date}) خارج فترة محاسبية مفتوحة — سجّل الاستحقاق بتاريخ تغطيه فترة مفتوحة."
+        )
     journal = post_journal(
         company=company,
         entry_date=record_date,

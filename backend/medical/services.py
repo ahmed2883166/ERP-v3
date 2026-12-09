@@ -21,7 +21,7 @@ from django.db import connection, transaction
 from django.db.models import Sum
 from django.utils import timezone
 
-from accounting.services import get_or_create_account, post_journal, reverse_journal
+from accounting.services import get_or_create_account, period_open_for, post_journal, reverse_journal
 from audit.services import log_action
 from core.services import next_number
 from retail.costing import consume_stock
@@ -266,7 +266,14 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
     + قيد مدين 5000 / دائن 1200 بإجمالي التكلفة.
 
     يرفض الذرة كاملة إن نقص مخزون أي صنف (المعاملة الذرية تتراجع عن كل
-    شيء)؛ السطور الخارجية تُتخطى بلا أثر على المخزون."""
+    شيء)؛ السطور الخارجية تُتخطى بلا أثر على المخزون.
+
+    تاريخ القيد = تاريخ الصرف الفعلي (اليوم) لا تاريخ الزيارة: حركة
+    المخزون تُسجَّل بتاريخ خروجها الآن، فقيد بتاريخ زيارة قديمة كان
+    يضع التكلفة في فترة سابقة ويُخرج المخزون اليوم — فتختلف تقارير
+    الفترة عن تقارير المخزون عن الحركة نفسها. وتاريخ الصرف هذا
+    يُفحص قبل أي استهلاك: إن كانت فترته مقفلة أو لا تغطيها فترة
+    مفتوحة يُرفض الصرف كله برسالته ولا يُستهلك شيء."""
     # ترتيب الأقفال: الزيارة ثم الروشتة ثم الفاتورة — نفس ترتيب
     # إلغاء الزيارة وإنشاء فاتورتها، فلا جمود مع عملية متزامنة.
     visit_id = (
@@ -320,6 +327,11 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
                 f"الكمية المتاحة من {line.medicine_name} غير كافية "
                 f"(المتاح {available}، المطلوب {required_by_product[line.product_id]}) — لم يُصرف شيء."
             )
+    # تاريخ الصرف = تاريخ خروج المخزون فعليًا (نفس تاريخ حركة المخزون)،
+    # ويُفحص قبل الاستهلاك: فترة مقفلة ترفض الصرف كله بلا أثر.
+    dispensed_on = timezone.localdate()
+    if not period_open_for(rx.company, dispensed_on):
+        raise ValueError(f"تاريخ الصرف {dispensed_on} داخل فترة مقفلة أو لا تغطيها فترة محاسبية مفتوحة — لم يُصرف شيء.")
     accounts = _accounts(rx.company)
     total_cost = Decimal("0")
     for line in stocked:
@@ -362,7 +374,7 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
     if total_cost > 0:
         post_journal(
             company=rx.company,
-            entry_date=visit.visit_date,
+            entry_date=dispensed_on,
             description=f"صرف أدوية — زيارة {visit.number}",
             lines=[
                 {"account": accounts["cogs"], "debit": total_cost, "credit": Decimal("0")},

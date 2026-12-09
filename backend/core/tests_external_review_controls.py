@@ -3,6 +3,9 @@
 كل اختبار هنا يفشل على الكود قبل الإصلاح ويمر بعده:
 - CR-01: تعديل «منع اعتماد المنشئ لمستنده» من واجهة الشركات كان متاحًا
   لصاحب core.manage، فيعطّله ثم يعتمد مستنده بنفسه.
+- CR-02: حذف سنة مالية بها قيود مرحّلة/فترات مقفلة/قيد إقفال كان ينجح
+  فتترك القيود بلا فترة وتُكسر المطابقة الشهرية.
+- CR-05: حذف سنة مقفلة كان ينجح ويسقط قفلها.
 """
 
 import datetime
@@ -11,6 +14,7 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
+from accounting.closing import close_fiscal_year
 from accounting.services import post_journal
 from audit.models import AuditLog
 from core.models import FiscalYear, User
@@ -111,3 +115,38 @@ class FiscalYearDeleteGuardTests(TestCase):
         self.assertEqual(resp.status_code, 400, getattr(resp, "data", None))
         self.assertIn("مقفلة", str(resp.data))
         self.assertTrue(FiscalYear.objects.filter(pk=self.fy.pk).exists())
+
+
+class ClosedFiscalYearDeleteTests(TestCase):
+    """CR-05: السنة المقفلة لا تُحذف فيسقط قفلها ويبقى قيد إقفالها معلّقًا.
+
+    الحارس في CR-02 يغطيها (قيد إقفال + فترات مقفلة)، وهذا الاختبار
+    يثبّت الحالة نفسها صراحةً: القفل والقيود تبقى بعد محاولة الحذف.
+    """
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.fy = create_fiscal_year(self.company, 2024)
+        post_journal(
+            company=self.company,
+            entry_date=datetime.date(2024, 5, 10),
+            description="إيراد اختبار",
+            lines=[
+                {"account": "1000", "debit": Decimal("500")},
+                {"account": "4000", "credit": Decimal("500")},
+            ],
+        )
+        self.fy, self.closing_entry = close_fiscal_year(self.company, self.fy, user=self.user)
+
+    def test_closed_year_is_refused_and_keeps_its_lock(self):
+        self.assertTrue(self.fy.is_closed)
+        self.assertIsNotNone(self.closing_entry)
+        resp = self.client.delete(f"/api/core/fiscal-years/{self.fy.pk}/")
+        self.assertEqual(resp.status_code, 400, getattr(resp, "data", None))
+        self.assertIn("إقفال", str(resp.data))
+        self.fy.refresh_from_db()
+        self.assertTrue(self.fy.is_closed)
+        self.assertEqual(self.fy.closing_entry_id, self.closing_entry.pk)
+        self.assertFalse(self.fy.periods.filter(is_closed=False).exists())

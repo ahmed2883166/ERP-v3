@@ -6,7 +6,7 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.permissions import branch_from_request, company_from_request
+from core.permissions import company_from_request, report_branch_from_request
 
 # ملاحظة: ModulePermission كلاس افتراضي في REST_FRAMEWORK — يكفي تعريف
 # permission_map على كل View لفرض (الموديول:الإجراء).
@@ -50,10 +50,11 @@ class _ReportView(APIView):
     permission_map = {"get": ("reports", "view")}
 
     def _branch(self, request):
-        """نطاق فرع التقرير — اختيار صريح فقط (X-Branch أو ?branch=)؛
-        بلا اختيار None = كل الفروع شاملًا القيود بلا فرع (دلالة
-        «كل الفروع» في الداش بورد)، لا فرع المستخدم الافتراضي."""
-        return branch_from_request(request, explicit_only=True)
+        """نطاق فرع التقرير — الاختيار الصريح (X-Branch أو ?branch=)،
+        وإلا فرع المستخدم: مستخدم محدود بفرع يرى فرعه وحده، وكل
+        الفروع لمدير الشركة/حامل branch:all فقط (وحده يقرأ القيود
+        بلا فرع أيضًا)."""
+        return report_branch_from_request(request)
 
     def _period(self, request):
         date_from = _parse_date(

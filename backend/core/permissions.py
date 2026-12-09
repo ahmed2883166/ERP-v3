@@ -109,6 +109,34 @@ def branch_from_request(request, explicit_only=False):
     return None if explicit_only else own
 
 
+def report_branch_from_request(request):
+    """نطاق فرع تقارير الأرصدة والحركة: الاختيار الصريح، وإلا فرع المستخدم.
+
+    بلا اختيار صريح (X-Branch/?branch=) النطاق هو فرع المستخدم نفسه —
+    لا كل فروع الشركة؛ فمستخدم محدود بفرع لا يقرأ أرقام فرع آخر من
+    تقرير لم يطلب له فرعًا. «كل الفروع» تبقى لمدير الشركة أو حامل
+    branch:all (ومنهم من لا فرع له)، ومن لا فرع له ولا الصلاحية يُرفض
+    403 صريحًا بدل أن تعني None له كل الفروع.
+
+    اختيار صريح صالح يُمرَّر كما هو (بما فيه all لمَن يملك الصلاحية،
+    وفرع آخر يُرفض لغير المالك). القيود بلا فرع لا تظهر في تقرير فرع،
+    وهذا مقصود: ميزان الفرع = قيود الفرع وحدها.
+    """
+    from rest_framework.exceptions import PermissionDenied
+
+    user = request.user
+    if not user or not user.is_authenticated:
+        return None
+    if request.headers.get("X-Branch") is not None or request.query_params.get("branch") is not None:
+        return branch_from_request(request)
+    if can_view_all_branches(user, company_from_request(request)):
+        return None
+    own = getattr(user, "branch", None)
+    if own is not None:
+        return own
+    raise PermissionDenied("حسابك غير مرتبط بفرع؛ اطلب من المدير ربطه بفرع.")
+
+
 def assert_treasury_in_branch(account, active_branch):
     """حساب خزينة فرع آخر خارج نطاق مستخدم محدود بفرع — يُرفض 400.
 

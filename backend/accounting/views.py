@@ -11,7 +11,13 @@ from rest_framework.views import APIView
 from core.cache_utils import TRIAL_BALANCE_TTL, trial_balance_cache_key
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.models import Company
-from core.permissions import BranchScopedMixin, CompanyScopedMixin, branch_from_request, company_from_request
+from core.permissions import (
+    BranchScopedMixin,
+    CompanyScopedMixin,
+    branch_from_request,
+    company_from_request,
+    report_branch_from_request,
+)
 
 from .models import ChartOfAccount, JournalEntry
 from .opening import opening_entry_status, post_opening_entry
@@ -137,10 +143,10 @@ class TrialBalanceView(APIView):
 
         date_from = request.query_params.get("date_from")
         date_to = request.query_params.get("date_to")
-        # نطاق الفرع: اختيار صريح فقط (X-Branch أو ?branch=) كما في
-        # تقارير /reports — بلا اختيار الميزان على الشركة كلها شاملًا
-        # القيود بلا فرع (قيد الإقفال)، لا على فرع المستخدم الافتراضي.
-        branch = branch_from_request(request, explicit_only=True)
+        # نطاق الفرع كما في تقارير /reports: الاختيار الصريح، وإلا فرع
+        # المستخدم — فمستخدم محدود بفرع لا يقرأ ميزان فرع آخر؛ وكل
+        # الفروع (شاملة القيود بلا فرع) لمدير الشركة/حامل branch:all.
+        branch = report_branch_from_request(request)
         key = trial_balance_cache_key(company.pk, date_from, date_to, branch.pk if branch else None)
         result = cache.get(key)
         if result is None:

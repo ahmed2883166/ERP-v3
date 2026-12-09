@@ -48,6 +48,24 @@ from .models import (
 )
 
 
+def _frozen_value(value):
+    """قيمة حقل للمقارنة: معرّف الكائن المرتبط بدل الكائن نفسه."""
+    return getattr(value, "pk", value)
+
+
+def _reject_frozen_changes(attrs, instance, frozen, message):
+    """يرفض تعديل حقول مجمّدة بعد الإنشاء — رسالة عربية لكل حقل تغيّر."""
+    if instance is None:
+        return
+    changed = [
+        field
+        for field in frozen
+        if field in attrs and _frozen_value(attrs[field]) != _frozen_value(getattr(instance, field))
+    ]
+    if changed:
+        raise serializers.ValidationError({field: message for field in changed})
+
+
 class ValidatedModelSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     """ModelSerializer يستدعي full_clean() قبل الحفظ — تحقق النموذج
     (بما فيه القيود الفريدة) يصل للعميل كـ 400."""
@@ -406,6 +424,30 @@ class EmployeeLoanSerializer(ValidatedModelSerializer):
             "status",
         ]
 
+    # بعد الصرف لا تتغير حقول أساس القرض: الأقساط وقيد 1150 (أو الحساب
+    # المخصص للسلفة) بُنيت على هذه القيم، فتعديلها يترك الأقساط تُرحَّل
+    # على حساب آخر وأرصدة لا تطابق الأصل.
+    LOCKED_AFTER_DISBURSEMENT = (
+        "employee",
+        "principal",
+        "installment_count",
+        "installment_amount",
+        "issue_date",
+        "receivable_account",
+    )
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        if self.instance is not None and (self.instance.disbursed_at or self.instance.disbursement_transaction_id):
+            _reject_frozen_changes(
+                attrs,
+                self.instance,
+                self.LOCKED_AFTER_DISBURSEMENT,
+                "هذا الحقل مجمّد بعد صرف السلفة؛ لا يُعدَّل حتى لا تختلف الأقساط "
+                "والقيود عن أصل السلفة وحسابها — ألغِ السلفة أو سوِّها بسلفة جديدة.",
+            )
+        return attrs
+
     def create(self, validated_data):
         validated_data["outstanding_balance"] = validated_data["principal"]
         return super().create(validated_data)
@@ -532,7 +574,9 @@ class PayrollRuleSetSerializer(ValidatedModelSerializer):
 
         divisor = configuration.get("monthly_daily_divisor")
         if divisor is not None:
-            numeric(divisor, "monthly_daily_divisor", minimum=Decimal("0.0001"))
+            # المقسم هو أيام الشهر (28–31): مقسم أقل من 28 يدفع أساسًا أكبر
+            # من الراتب (26 مقابل شهر 30 يومًا = 115%)، وأكثر من 31 يخفضه.
+            numeric(divisor, "monthly_daily_divisor", minimum=Decimal("28"), maximum=Decimal("31"))
         for section_name in ("insurance", "insurance_expat"):
             insurance = configuration.get(section_name, {})
             if insurance is None:
@@ -723,6 +767,20 @@ class PayrollCycleSerializer(ValidatedModelSerializer):
                 raise serializers.ValidationError(
                     {"rule_set": "مجموعة القواعد المختارة لا تغطي كامل فترة الدورة أو غير نشطة."}
                 )
+        # بعد المسودة/الاحتساب تُجمَّد فترة الدورة وتاريخ الصرف ومجموعة
+        # القواعد: القيود المرحّلة بُنيت عليها، فتعديلها يجعل السجل لا يطابق
+        # ما رُحّل فعلًا.
+        if self.instance is not None and self.instance.status not in (
+            PayrollCycle.Status.DRAFT,
+            PayrollCycle.Status.CALCULATED,
+        ):
+            _reject_frozen_changes(
+                attrs,
+                self.instance,
+                ("period_start", "period_end", "payment_date", "rule_set"),
+                "لا يمكن تعديل فترة الدورة أو تاريخ صرفها أو قواعدها بعد إرسالها للمراجعة "
+                "أو اعتمادها أو ترحيلها؛ هذه البيانات أساس القيود المرحّلة.",
+            )
         return attrs
 
 
@@ -1037,6 +1095,29 @@ class EndOfServiceSettlementSerializer(ValidatedModelSerializer):
             "paid_at",
             "created_at",
         ]
+
+    # لقطات المبلغ (eos_amount / months_due / net_amount) تُحسب عند الإنشاء
+    # من هذه الحقول؛ تعديلها بعد الإنشاء يحرّك المبلغ عن أساسه بلا إعادة
+    # حساب (تغيير السبب أو تاريخ الإنهاء أو أيام الإجازة أو حساب المصروف).
+    # بعد الإنشاء تُجمَّد، والتصحيح يكون بمسودة جديدة.
+    FROZEN_AFTER_CREATE = (
+        "employee",
+        "termination_date",
+        "reason",
+        "unused_leave_days",
+        "expense_account",
+    )
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        _reject_frozen_changes(
+            attrs,
+            self.instance,
+            self.FROZEN_AFTER_CREATE,
+            "هذا الحقل مجمّد بعد إنشاء التسوية لأنه أساس مبلغها المحسوب؛ "
+            "احذف المسودة وأنشئ تسوية جديدة بالبيانات الصحيحة بدل تعديلها.",
+        )
+        return attrs
 
 
 class BonusLineSerializer(ValidatedModelSerializer):

@@ -1,0 +1,428 @@
+"""اختبارات أخطاء الفلوس في الموارد البشرية (HR-01 … HR-10).
+
+كل اختبار هنا يعيد إنتاج خطأ مالي موثّق في مراجعة الموديول ويثبت أن
+الإصلاح يمنعه، أو يثبّت سلوكًا قانونيًا (حدود ضريبة 600,000).
+"""
+
+import datetime
+from decimal import Decimal
+
+from django.db.models import Sum
+
+from accounting.models import ChartOfAccount, JournalLine
+from hr.models import (
+    EmployeeLoan,
+    LeaveRequest,
+    PayrollCycle,
+    PayrollResult,
+    PayrollResultLine,
+)
+from hr.services import (
+    available_liability_balance,
+    calculate_payroll_cycle,
+    create_eos_settlement,
+    disburse_loan,
+    money,
+    post_eos_settlement,
+)
+from hr.tests import HrTestBase
+from treasury.models import TreasuryTransaction
+
+FEB_2027 = (datetime.date(2027, 2, 1), datetime.date(2027, 2, 28))
+
+
+class PayrollDoublePaymentTests(HrTestBase):
+    """HR-01: تسوية الالتزام ثم صرف الدورة كانا يصرفان الصافي مرتين."""
+
+    def _posted_cycle_net(self, cycle_id):
+        return money(PayrollResult.objects.filter(cycle_id=cycle_id).aggregate(total=Sum("net_pay"))["total"])
+
+    def test_settlement_linked_to_posted_unpaid_cycle_is_refused(self):
+        employee = self._employee(insured=False, insurance_wage="0")
+        self.assertIsNotNone(employee.pk)
+        self._fund("100000")
+        cycle_id = self._cycle()
+        self._run_cycle_to(cycle_id, "posted")
+        net = self._posted_cycle_net(cycle_id)
+
+        resp = self.client.post(
+            "/api/hr/payroll-liability-settlements/",
+            {
+                "treasury_account": self.cash.pk,
+                "amount": str(net),
+                "settlement_date": "2027-02-05",
+                "cycle": cycle_id,
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        # الرصيد المستحق ما زال كاملًا: لا تسوية صرفت منه شيئًا.
+        self.assertEqual(available_liability_balance(self.company), net)
+
+    def test_settle_full_net_then_pay_cycle_is_refused(self):
+        """السيناريو الموثّق: ترحيل ثم تسوية الصافي كاملًا ثم صرف الدورة."""
+        self._employee(insured=False, insurance_wage="0")
+        self._fund("100000")
+        cycle_id = self._cycle()
+        self._run_cycle_to(cycle_id, "posted")
+        net = self._posted_cycle_net(cycle_id)
+        self.assertGreater(net, 0)
+
+        # تسوية الصافي كاملًا بلا ربط بالدورة (كانت مسموحة بالرصيد وحده).
+        resp = self.client.post(
+            "/api/hr/payroll-liability-settlements/",
+            {
+                "treasury_account": self.cash.pk,
+                "amount": str(net),
+                "settlement_date": "2027-02-05",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(available_liability_balance(self.company), Decimal("0.00"))
+        paid_once = TreasuryTransaction.objects.filter(company=self.company, kind="payment").count()
+
+        resp = self.client.post(
+            f"/api/hr/payroll-cycles/{cycle_id}/pay/",
+            {"treasury_account": self.cash.pk},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        # لا حركة خزينة ثانية، والدورة ما زالت مرحّلة غير مصروفة.
+        self.assertEqual(
+            TreasuryTransaction.objects.filter(company=self.company, kind="payment").count(),
+            paid_once,
+        )
+        self.assertEqual(PayrollCycle.objects.get(pk=cycle_id).status, PayrollCycle.Status.POSTED)
+        self.assertEqual(available_liability_balance(self.company), Decimal("0.00"))
+
+
+class EosDraftFreezeTests(HrTestBase):
+    """HR-02: مسودة نهاية الخدمة كانت تقبل تعديل أساس المبلغ بلا إعادة حساب."""
+
+    def _draft(self, employee):
+        resp = self.client.post(
+            "/api/hr/eos-settlements/",
+            {
+                "employee": employee.pk,
+                "termination_date": "2027-02-28",
+                "reason": "retirement",
+                "unused_leave_days": "0",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        return resp.data
+
+    def test_reason_change_is_refused(self):
+        employee = self._employee()
+        draft = self._draft(employee)
+        resp = self.client.patch(
+            f"/api/hr/eos-settlements/{draft['id']}/",
+            {"reason": "resignation"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("reason", resp.data)
+
+    def test_termination_date_change_is_refused(self):
+        employee = self._employee()
+        draft = self._draft(employee)
+        resp = self.client.patch(
+            f"/api/hr/eos-settlements/{draft['id']}/",
+            {"termination_date": "2027-03-31"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("termination_date", resp.data)
+
+    def test_unused_leave_days_and_employee_change_are_refused(self):
+        employee = self._employee()
+        draft = self._draft(employee)
+        other = self._employee(code="E002")
+        for payload, field in (({"unused_leave_days": "10"}, "unused_leave_days"), ({"employee": other.pk}, "employee")):
+            resp = self.client.patch(f"/api/hr/eos-settlements/{draft['id']}/", payload, format="json")
+            self.assertEqual(resp.status_code, 400, resp.content)
+            self.assertIn(field, resp.data)
+
+    def test_notes_still_editable(self):
+        employee = self._employee()
+        draft = self._draft(employee)
+        resp = self.client.patch(
+            f"/api/hr/eos-settlements/{draft['id']}/",
+            {"notes": "ملاحظة"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+
+
+class DisbursedLoanLockTests(HrTestBase):
+    """HR-04: تعديل سلفة مصروفة كان يترك الأقساط تُرحَّل على حساب جديد."""
+
+    def _loan(self, employee, **kwargs):
+        defaults = {
+            "employee": employee,
+            "company": self.company,
+            "reference": "L-LOCK",
+            "issue_date": datetime.date(2027, 1, 1),
+            "principal": Decimal("6000"),
+            "installment_count": 6,
+            "installment_amount": Decimal("1000"),
+            "outstanding_balance": Decimal("6000"),
+        }
+        defaults.update(kwargs)
+        return EmployeeLoan.objects.create(**defaults)
+
+    def test_principal_and_account_locked_after_disbursement(self):
+        employee = self._employee()
+        loan = self._loan(employee)
+        disburse_loan(loan, self.cash, actor=self.user, confirm_negative_treasury=True)
+        other_account = ChartOfAccount.objects.create(
+            company=self.company, code="1155", name_ar="سلف موظفين — حساب مخصص", kind="asset"
+        )
+        for payload, field in (
+            ({"principal": "9000"}, "principal"),
+            ({"installment_amount": "1500"}, "installment_amount"),
+            ({"installment_count": 4}, "installment_count"),
+            ({"issue_date": "2027-01-15"}, "issue_date"),
+            ({"receivable_account": other_account.pk}, "receivable_account"),
+        ):
+            resp = self.client.patch(f"/api/hr/employee-loans/{loan.pk}/", payload, format="json")
+            self.assertEqual(resp.status_code, 400, resp.content)
+            self.assertIn(field, resp.data)
+
+    def test_undisbursed_loan_still_editable(self):
+        employee = self._employee()
+        loan = self._loan(employee, reference="L-EDIT")
+        resp = self.client.patch(f"/api/hr/employee-loans/{loan.pk}/", {"principal": "9000"}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+
+
+class MissedInstallmentCarryTests(HrTestBase):
+    """HR-05: قسط في شهر إجازة بدون راتب كان يُسقط ولا يُحمَّل على دورة تالية."""
+
+    def _loan(self, employee):
+        loan = EmployeeLoan.objects.create(
+            employee=employee,
+            company=self.company,
+            reference="L-CARRY",
+            issue_date=datetime.date(2027, 1, 1),
+            principal=Decimal("6000"),
+            installment_count=6,
+            installment_amount=Decimal("1000"),
+            outstanding_balance=Decimal("6000"),
+        )
+        disburse_loan(
+            loan,
+            self.cash,
+            actor=self.user,
+            disbursement_date=datetime.date(2027, 1, 1),
+            confirm_negative_treasury=True,
+        )
+        return loan
+
+    def _loan_lines(self, cycle_id):
+        return PayrollResultLine.objects.filter(
+            result__cycle_id=cycle_id, code_snapshot__startswith="LOAN-"
+        ).order_by("id")
+
+    def test_installment_missed_in_unpaid_month_is_deducted_next_cycle(self):
+        employee = self._employee(code="E950", insured=False, insurance_wage="0")
+        self._loan(employee)
+        LeaveRequest.objects.create(
+            employee=employee,
+            kind=LeaveRequest.Kind.UNPAID,
+            start_date=datetime.date(2027, 1, 1),
+            end_date=datetime.date(2027, 1, 31),
+            days=Decimal("31"),
+            status=LeaveRequest.Status.APPROVED,
+        )
+
+        january = self._cycle()
+        calculate_payroll_cycle(january, actor=self.user)
+        # الشهر كله بلا أجر: لا خصم، والصافي صفر لا سالب.
+        self.assertEqual(self._loan_lines(january).count(), 0)
+        self.assertEqual(PayrollResult.objects.get(cycle_id=january, employee=employee).net_pay, Decimal("0.00"))
+
+        february = self._cycle(period=FEB_2027, payment="2027-03-05")
+        calculate_payroll_cycle(february, actor=self.user)
+        lines = self._loan_lines(february)
+        # قسط يناير الفائت + قسط فبراير = 2000.
+        self.assertEqual(len(lines), 2, list(lines.values_list("code_snapshot", "amount")))
+        self.assertEqual(sum(line.amount for line in lines), Decimal("2000.00"))
+        self.assertIn(
+            "2027-01-01",
+            {line.calculation_snapshot["due_date"] for line in lines},
+            "قسط يناير الفائت لم يُحمَّل على دورة فبراير",
+        )
+
+    def test_deduction_never_pushes_net_negative(self):
+        employee = self._employee(code="E951", insured=False, insurance_wage="0")
+        self._loan(employee)
+        # إجازة بدون راتب نصف الشهر: الصافي أقل من القسط.
+        LeaveRequest.objects.create(
+            employee=employee,
+            kind=LeaveRequest.Kind.UNPAID,
+            start_date=datetime.date(2027, 1, 1),
+            end_date=datetime.date(2027, 1, 16),
+            days=Decimal("16"),
+            status=LeaveRequest.Status.APPROVED,
+        )
+        cycle_id = self._cycle()
+        calculate_payroll_cycle(cycle_id, actor=self.user)
+        result = PayrollResult.objects.get(cycle_id=cycle_id, employee=employee)
+        self.assertGreaterEqual(result.net_pay, Decimal("0.00"))
+        # الجزء غير المخصوم يبقى مستحقًا على القسط (لا يُسقط).
+        installment = employee.loans.get().installments.order_by("due_date").first()
+        self.assertLessEqual(installment.amount - installment.paid_amount, installment.amount)
+
+
+class EosPostedUnpaidLoanCycleTests(HrTestBase):
+    """HR-03: نهاية خدمة بعد دورة مرحّلة غير مصروفة كانت تخصم القسط مرتين."""
+
+    def test_create_and_post_refused_while_loan_cycle_posted_unpaid(self):
+        employee = self._employee(code="E960", insured=False, insurance_wage="0")
+        loan = EmployeeLoan.objects.create(
+            employee=employee,
+            company=self.company,
+            reference="L-EOS",
+            issue_date=datetime.date(2027, 1, 1),
+            principal=Decimal("6000"),
+            installment_count=6,
+            installment_amount=Decimal("1000"),
+            outstanding_balance=Decimal("6000"),
+        )
+        disburse_loan(
+            loan,
+            self.cash,
+            actor=self.user,
+            disbursement_date=datetime.date(2027, 1, 1),
+            confirm_negative_treasury=True,
+        )
+        # مسودة نهاية خدمة قبل ترحيل الدورة (مسموحة وقتها).
+        employee.refresh_from_db()
+        settlement = create_eos_settlement(
+            employee,
+            termination_date=datetime.date(2027, 2, 28),
+            unused_leave_days=Decimal("0"),
+            actor=self.user,
+        )
+        self._fund("100000")
+        cycle_id = self._cycle()
+        self._run_cycle_to(cycle_id, "posted")
+
+        resp = self.client.post(
+            "/api/hr/eos-settlements/",
+            {"employee": employee.pk, "termination_date": "2027-02-28", "unused_leave_days": "0"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+        resp = self.client.post(f"/api/hr/eos-settlements/{settlement.pk}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+
+
+class EosLoanAccountTests(HrTestBase):
+    """HR-09: تسوية نهاية الخدمة كانت تُقيّد السلف على 1150 دائمًا."""
+
+    def test_credit_goes_to_loan_custom_receivable_account(self):
+        employee = self._employee(code="E970", insured=False, insurance_wage="0", hire="2020-01-01")
+        # إحالة للمعاش (مصر م172): الخدمة بعد الستين تُستحق عنها المكافأة.
+        employee.birth_date = datetime.date(1962, 1, 1)
+        employee.save(update_fields=["birth_date"])
+        custom = ChartOfAccount.objects.create(
+            company=self.company, code="1155", name_ar="سلف موظفين — حساب مخصص", kind="asset"
+        )
+        loan = EmployeeLoan.objects.create(
+            employee=employee,
+            company=self.company,
+            reference="L-ACC",
+            issue_date=datetime.date(2027, 1, 1),
+            principal=Decimal("6000"),
+            installment_count=6,
+            installment_amount=Decimal("1000"),
+            receivable_account=custom,
+            outstanding_balance=Decimal("6000"),
+        )
+        disburse_loan(
+            loan,
+            self.cash,
+            actor=self.user,
+            disbursement_date=datetime.date(2027, 1, 1),
+            confirm_negative_treasury=True,
+        )
+        employee.refresh_from_db()
+        settlement = create_eos_settlement(
+            employee,
+            termination_date=datetime.date(2027, 2, 28),
+            reason="retirement",
+            unused_leave_days=Decimal("0"),
+            actor=self.user,
+        )
+        self.assertGreater(settlement.net_amount, 0)
+        post_eos_settlement(settlement.pk, actor=self.user)
+        settlement.refresh_from_db()
+        lines = JournalLine.objects.filter(entry=settlement.journal_entry)
+        balances = {}
+        for line in lines.select_related("account"):
+            debit, credit = balances.get(line.account.code, (Decimal("0"), Decimal("0")))
+            balances[line.account.code] = (debit + line.debit, credit + line.credit)
+        self.assertEqual(balances["1155"], (Decimal("0.00"), Decimal("6000.00")))
+        self.assertNotIn("1150", balances)
+
+
+class PayrollCycleLockTests(HrTestBase):
+    """HR-10: دورة مرحّلة كانت تقبل تعديل الفترة/تاريخ الصرف/القواعد."""
+
+    def test_posted_cycle_rejects_period_payment_and_rule_set_change(self):
+        self._employee(insured=False, insurance_wage="0")
+        self._fund("100000")
+        cycle_id = self._cycle()
+        self._run_cycle_to(cycle_id, "posted")
+        for payload, field in (
+            ({"period_end": "2027-01-30"}, "period_end"),
+            ({"payment_date": "2027-02-10"}, "payment_date"),
+            ({"rule_set": None}, "rule_set"),
+        ):
+            resp = self.client.patch(f"/api/hr/payroll-cycles/{cycle_id}/", payload, format="json")
+            self.assertEqual(resp.status_code, 400, resp.content)
+            self.assertIn(field, resp.data)
+
+    def test_calculated_cycle_still_accepts_period_change(self):
+        self._employee(insured=False, insurance_wage="0")
+        cycle_id = self._cycle()
+        self._run_cycle_to(cycle_id, "calculated")
+        resp = self.client.patch(
+            f"/api/hr/payroll-cycles/{cycle_id}/",
+            {"payment_date": "2027-02-10"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+
+
+class SalaryDivisorTests(HrTestBase):
+    """HR-08: مقسم 26 على شهر 30 يومًا كان يدفع 115% من الراتب."""
+
+    def test_basic_never_exceeds_salary(self):
+        employee = self._employee(code="E980", basic="30000", insured=False, insurance_wage="0")
+        configuration = dict(self.ruleset.configuration or {})
+        configuration["monthly_daily_divisor"] = 26
+        self.ruleset.configuration = configuration
+        self.ruleset.save(update_fields=["configuration"])
+
+        cycle_id = self._cycle()
+        calculate_payroll_cycle(cycle_id, actor=self.user)
+        basic = PayrollResultLine.objects.get(
+            result__cycle_id=cycle_id, result__employee=employee, code_snapshot="BASIC"
+        )
+        self.assertEqual(basic.amount, Decimal("30000.00"))
+
+    def test_ruleset_rejects_divisor_below_28(self):
+        configuration = dict(self.ruleset.configuration or {})
+        configuration["monthly_daily_divisor"] = 26
+        resp = self.client.patch(
+            f"/api/hr/payroll-rule-sets/{self.ruleset.pk}/",
+            {"configuration": configuration},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)

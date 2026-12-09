@@ -417,7 +417,17 @@ class AnalyticalExpensesView(_ReportView):
         if raw:
             from cost_centers.models import CostCenter
 
-            cost_center = CostCenter.objects.filter(company=company, pk=raw).first()
+            # معرّف مركز التكلفة رقمي دائمًا؛ قيمة غير رقمية كانت تُمرَّر
+            # إلى filter(pk=...) فترفع ValueError وتُرجع 500 — تُرفض هنا
+            # برسالة عربية واضحة قبل الاستعلام.
+            try:
+                cost_center_id = int(raw)
+            except (TypeError, ValueError):
+                return Response(
+                    {"detail": "مركز التكلفة يجب أن يُمرَّر كمعرّف رقمي."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            cost_center = CostCenter.objects.filter(company=company, pk=cost_center_id).first()
             if cost_center is None:
                 return Response({"detail": "مركز التكلفة غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         return Response(

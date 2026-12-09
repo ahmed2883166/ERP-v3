@@ -527,3 +527,14 @@ class AnalyticalExpensesTests(LedgerBase):
             f"&date_from={self.first}&date_to={self.today}&cost_center=99999"
         )
         self.assertEqual(resp.status_code, 404)
+
+    def test_non_numeric_cost_center_filter_is_400(self):
+        # قيمة غير رقمية كانت تمرّ إلى filter(pk=...) فترفع ValueError
+        # وتُرجع 500 — صارت 400 برسالة عربية.
+        for raw in ("abc", "12abc", "1.5", "-"):
+            resp = self.client.get(
+                f"/api/reports/analytical-expenses/?company={self.company.id}"
+                f"&date_from={self.first}&date_to={self.today}&cost_center={raw}"
+            )
+            self.assertEqual(resp.status_code, 400, raw)
+            self.assertIn("رقمي", resp.data["detail"])

@@ -309,9 +309,7 @@ def transition_waybill(waybill_id, target, *, company, actor=None, delivery_date
                 waybill.unbilled_revenue_journal = post_journal(
                     company=waybill.company,
                     entry_date=waybill.delivery_date,
-                    description=(
-                        f"إيراد نقل غير مفوتر — بوليصة {waybill.number} لشركة {waybill.shipper.name}"
-                    ),
+                    description=(f"إيراد نقل غير مفوتر — بوليصة {waybill.number} لشركة {waybill.shipper.name}"),
                     lines=[
                         {"account": unbilled_receivable_account, "debit": amounts["client_total"]},
                         {"account": unbilled_revenue_account, "credit": amounts["client_total"]},
@@ -458,10 +456,7 @@ def restore_waybill_unbilled_revenue_for_invoice(invoice, *, actor=None):
         waybill.unbilled_revenue_journal = post_journal(
             company=waybill.company,
             entry_date=reversal.entry_date,
-            description=(
-                f"إعادة إثبات إيراد نقل غير مفوتر — بوليصة {waybill.number} "
-                f"(عكس فاتورة {invoice.number})"
-            ),
+            description=(f"إعادة إثبات إيراد نقل غير مفوتر — بوليصة {waybill.number} (عكس فاتورة {invoice.number})"),
             lines=lines,
             source_type="waybill_unbilled_revenue",
             source_id=str(waybill.pk),

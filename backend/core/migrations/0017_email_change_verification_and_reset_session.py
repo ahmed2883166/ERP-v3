@@ -6,46 +6,53 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('core', '0016_user_theme_emerald_dark'),
+        ("core", "0016_user_theme_emerald_dark"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='user',
-            name='email_verified',
-            field=models.BooleanField(default=True, verbose_name='البريد مؤكد'),
+            model_name="user",
+            name="email_verified",
+            field=models.BooleanField(default=True, verbose_name="البريد مؤكد"),
         ),
         migrations.AddField(
-            model_name='user',
-            name='pending_email',
-            field=models.EmailField(blank=True, default='', max_length=254, verbose_name='البريد المعلّق'),
+            model_name="user",
+            name="pending_email",
+            field=models.EmailField(blank=True, default="", max_length=254, verbose_name="البريد المعلّق"),
         ),
         migrations.AddField(
-            model_name='user',
-            name='pending_email_requested_at',
-            field=models.DateTimeField(blank=True, null=True, verbose_name='طُلب تغيير البريد في'),
+            model_name="user",
+            name="pending_email_requested_at",
+            field=models.DateTimeField(blank=True, null=True, verbose_name="طُلب تغيير البريد في"),
         ),
         migrations.AddField(
-            model_name='user',
-            name='pending_email_token_hash',
-            field=models.CharField(blank=True, default='', max_length=64, verbose_name='بصمة توكن تأكيد البريد'),
+            model_name="user",
+            name="pending_email_token_hash",
+            field=models.CharField(blank=True, default="", max_length=64, verbose_name="بصمة توكن تأكيد البريد"),
         ),
         migrations.CreateModel(
-            name='PasswordResetSession',
+            name="PasswordResetSession",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('session_hash', models.CharField(max_length=64, unique=True, verbose_name='بصمة الجلسة')),
-                ('expires_at', models.DateTimeField(verbose_name='تنتهي في')),
-                ('used_at', models.DateTimeField(blank=True, null=True, verbose_name='استُخدمت في')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('user', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='password_reset_sessions', to=settings.AUTH_USER_MODEL, verbose_name='المستخدم')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("session_hash", models.CharField(max_length=64, unique=True, verbose_name="بصمة الجلسة")),
+                ("expires_at", models.DateTimeField(verbose_name="تنتهي في")),
+                ("used_at", models.DateTimeField(blank=True, null=True, verbose_name="استُخدمت في")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "user",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="password_reset_sessions",
+                        to=settings.AUTH_USER_MODEL,
+                        verbose_name="المستخدم",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'جلسة استعادة كلمة المرور',
-                'verbose_name_plural': 'جلسات استعادة كلمة المرور',
-                'ordering': ['-created_at'],
+                "verbose_name": "جلسة استعادة كلمة المرور",
+                "verbose_name_plural": "جلسات استعادة كلمة المرور",
+                "ordering": ["-created_at"],
             },
         ),
     ]

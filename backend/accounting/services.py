@@ -365,8 +365,7 @@ def linked_account(company: Company, field: str) -> ChartOfAccount:
     account = getattr(accounting_settings(company), field, None)
     if account is None:
         raise ValueError(
-            f"حساب «{label}» غير مربوط لهذه الشركة — اربطه من دليل الحسابات ← ربط الحسابات المحاسبية "
-            "قبل ترحيل العملية."
+            f"حساب «{label}» غير مربوط لهذه الشركة — اربطه من دليل الحسابات ← ربط الحسابات المحاسبية قبل ترحيل العملية."
         )
     if account.company_id != company.pk:
         raise ValueError(f"الحساب المربوط لـ«{label}» يتبع شركة أخرى — صحّح الربط من إعدادات المحاسبة.")

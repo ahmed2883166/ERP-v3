@@ -519,9 +519,7 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         if self.action == "list":
             from permissions.services import user_has_permission_in_request
 
-            if not user_has_permission_in_request(
-                self.request, self.get_company(), "core", "manage"
-            ):
+            if not user_has_permission_in_request(self.request, self.get_company(), "core", "manage"):
                 return UserLookupSerializer
         return UserSerializer
 
@@ -781,4 +779,3 @@ class PeriodViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         return qs
 
     serializer_class = PeriodSerializer
-

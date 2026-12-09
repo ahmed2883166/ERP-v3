@@ -32,9 +32,7 @@ def change_email(request):
         )
     if not user.check_password(current_password):
         # كلمة المرور الحالية شرط: جلسة مسروقة وحدها لا تكفي لبدء تغيير البريد.
-        return Response(
-            {"detail": "كلمة المرور الحالية غير صحيحة."}, status=status.HTTP_400_BAD_REQUEST
-        )
+        return Response({"detail": "كلمة المرور الحالية غير صحيحة."}, status=status.HTTP_400_BAD_REQUEST)
     try:
         pending = request_email_change(user, new_email, actor=user, request=request)
     except EmailChangeError as exc:

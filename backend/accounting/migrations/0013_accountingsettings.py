@@ -5,26 +5,63 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0012_perf_ledger_indexes'),
-        ('core', '0016_user_theme_emerald_dark'),
+        ("accounting", "0012_perf_ledger_indexes"),
+        ("core", "0016_user_theme_emerald_dark"),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='AccountingSettings',
+            name="AccountingSettings",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('updated_at', models.DateTimeField(auto_now=True, verbose_name='آخر تحديث')),
-                ('company', models.OneToOneField(on_delete=django.db.models.deletion.CASCADE, related_name='accounting_settings', to='core.company', verbose_name='الشركة')),
-                ('transport_cost_account', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='settings_transport_cost', to='accounting.chartofaccount', verbose_name='حساب تكلفة النقل')),
-                ('unbilled_receivable_account', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='settings_unbilled_receivable', to='accounting.chartofaccount', verbose_name='حساب الذمم غير المفوترة')),
-                ('unbilled_revenue_account', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='settings_unbilled_revenue', to='accounting.chartofaccount', verbose_name='حساب الإيراد غير المفوتر')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("updated_at", models.DateTimeField(auto_now=True, verbose_name="آخر تحديث")),
+                (
+                    "company",
+                    models.OneToOneField(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="accounting_settings",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
+                (
+                    "transport_cost_account",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="settings_transport_cost",
+                        to="accounting.chartofaccount",
+                        verbose_name="حساب تكلفة النقل",
+                    ),
+                ),
+                (
+                    "unbilled_receivable_account",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="settings_unbilled_receivable",
+                        to="accounting.chartofaccount",
+                        verbose_name="حساب الذمم غير المفوترة",
+                    ),
+                ),
+                (
+                    "unbilled_revenue_account",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="settings_unbilled_revenue",
+                        to="accounting.chartofaccount",
+                        verbose_name="حساب الإيراد غير المفوتر",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'إعدادات محاسبية',
-                'verbose_name_plural': 'إعدادات محاسبية',
+                "verbose_name": "إعدادات محاسبية",
+                "verbose_name_plural": "إعدادات محاسبية",
             },
         ),
     ]

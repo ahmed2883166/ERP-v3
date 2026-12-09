@@ -238,9 +238,7 @@ def reset_password(request):
     session_raw = (request.data.get("reset_session") or "").strip()
     token_raw = (request.data.get("token") or "").strip()
     if len(new_password) < 6:
-        return Response(
-            {"detail": "كلمة المرور الجديدة 6 أحرف فأكثر."}, status=status.HTTP_400_BAD_REQUEST
-        )
+        return Response({"detail": "كلمة المرور الجديدة 6 أحرف فأكثر."}, status=status.HTTP_400_BAD_REQUEST)
     if confirm_password is not None and confirm_password != new_password:
         return Response({"detail": "تأكيد كلمة المرور غير مطابق."}, status=status.HTTP_400_BAD_REQUEST)
     now = timezone.now()

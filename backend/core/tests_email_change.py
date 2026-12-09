@@ -124,9 +124,7 @@ class EmailChangeTests(TestCase):
         self.user.refresh_from_db()
         self.assertEqual(self.user.email, "old@example.com")
         self.assertEqual(self.user.pending_email, "second@example.com")
-        self.assertTrue(
-            AuditLog.objects.filter(details__event="email_change_rejected").exists()
-        )
+        self.assertTrue(AuditLog.objects.filter(details__event="email_change_rejected").exists())
 
     # 7) توكن موقّع صحيح لكنه يحمل بريدًا آخر يُرفض
     def test_token_bound_to_another_address_rejected(self):

@@ -186,9 +186,7 @@ class User(AbstractUser):
     # أو تأكيد رابط)، لا من تغيير لم يُؤكَّد بعد.
     email_verified = models.BooleanField("البريد مؤكد", default=True)
     pending_email = models.EmailField("البريد المعلّق", blank=True, default="")
-    pending_email_token_hash = models.CharField(
-        "بصمة توكن تأكيد البريد", max_length=64, blank=True, default=""
-    )
+    pending_email_token_hash = models.CharField("بصمة توكن تأكيد البريد", max_length=64, blank=True, default="")
     pending_email_requested_at = models.DateTimeField("طُلب تغيير البريد في", null=True, blank=True)
 
     class Meta:

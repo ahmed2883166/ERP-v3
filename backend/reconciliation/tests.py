@@ -387,8 +387,12 @@ class ReconciliationTests(TestCase):
 
         # الرصيد الدفتري 1000 = رصيد الكشف → الفرق صفر قبل أي بنود.
         recon = self._recon("1000")
-        add_statement_line(recon=recon, line_date=self.start, description="إيداع", amount=Decimal("1000"), user=self.user)
-        add_statement_line(recon=recon, line_date=self.start, description="سحب", amount=Decimal("-1000"), user=self.user)
+        add_statement_line(
+            recon=recon, line_date=self.start, description="إيداع", amount=Decimal("1000"), user=self.user
+        )
+        add_statement_line(
+            recon=recon, line_date=self.start, description="سحب", amount=Decimal("-1000"), user=self.user
+        )
         summary = compute_summary(recon)
         self.assertEqual(summary["difference"], Decimal("0"))
         self.assertEqual(summary["statement_lines_total"], Decimal("0"))
@@ -406,7 +410,9 @@ class ReconciliationTests(TestCase):
 
         receipt = self._receipt(500)
         recon = self._recon("1500")
-        line = add_statement_line(recon=recon, line_date=self.start, description="إيداع", amount=Decimal("500"), user=self.user)
+        line = add_statement_line(
+            recon=recon, line_date=self.start, description="إيداع", amount=Decimal("500"), user=self.user
+        )
         match_statement_line(recon=recon, line=line, journal_entry=receipt.journal_entry, user=self.user)
         summary = compute_summary(recon)
         self.assertEqual(summary["unmatched_statement_lines"], [])

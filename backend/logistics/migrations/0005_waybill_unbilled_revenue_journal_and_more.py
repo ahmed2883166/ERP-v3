@@ -5,21 +5,34 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0013_accountingsettings'),
-        ('logistics', '0004_transportinvoiceadjustmentitem_and_more'),
+        ("accounting", "0013_accountingsettings"),
+        ("logistics", "0004_transportinvoiceadjustmentitem_and_more"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='waybill',
-            name='unbilled_revenue_journal',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='waybill_unbilled_revenues', to='accounting.journalentry', verbose_name='قيد الإيراد غير المفوتر عند التسليم'),
+            model_name="waybill",
+            name="unbilled_revenue_journal",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="waybill_unbilled_revenues",
+                to="accounting.journalentry",
+                verbose_name="قيد الإيراد غير المفوتر عند التسليم",
+            ),
         ),
         migrations.AddField(
-            model_name='waybill',
-            name='unbilled_revenue_reversal_journal',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='waybill_unbilled_revenue_reversals', to='accounting.journalentry', verbose_name='قيد عكس الإيراد غير المفوتر عند الفوترة'),
+            model_name="waybill",
+            name="unbilled_revenue_reversal_journal",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="waybill_unbilled_revenue_reversals",
+                to="accounting.journalentry",
+                verbose_name="قيد عكس الإيراد غير المفوتر عند الفوترة",
+            ),
         ),
     ]

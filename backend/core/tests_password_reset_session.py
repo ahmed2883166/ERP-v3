@@ -132,9 +132,7 @@ class PasswordResetSessionTests(TestCase):
         with mock.patch("notifications.services.send_notification_email", return_value=False):
             resp = self._forgot()
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(
-            PasswordResetToken.objects.filter(user=self.user, used_at__isnull=True).count(), before
-        )
+        self.assertEqual(PasswordResetToken.objects.filter(user=self.user, used_at__isnull=True).count(), before)
         # القديم ما زال صالحًا
         self.assertEqual(self._exchange(first_token).status_code, 200)
 

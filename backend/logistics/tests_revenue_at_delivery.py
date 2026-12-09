@@ -122,14 +122,10 @@ class RevenueAtDeliveryTests(LogisticsBase):
         before = (self.gl("1230"), self.gl("4010"), self.gl("6100"))
 
         # تعديل الملاحظات مسموح ولا يمس الاستحقاق.
-        resp = self.client.patch(
-            f"/api/logistics/waybills/{wb['id']}/", {"notes": "تعديل بعد التسليم"}, format="json"
-        )
+        resp = self.client.patch(f"/api/logistics/waybills/{wb['id']}/", {"notes": "تعديل بعد التسليم"}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         # تعديل السعر مرفوض بعد التسليم.
-        resp = self.client.patch(
-            f"/api/logistics/waybills/{wb['id']}/", {"client_price": "5000"}, format="json"
-        )
+        resp = self.client.patch(f"/api/logistics/waybills/{wb['id']}/", {"client_price": "5000"}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
         # الإلغاء بعد التسليم مرفوض.
         resp = self.client.post(f"/api/logistics/waybills/{wb['id']}/cancel/", {}, format="json")

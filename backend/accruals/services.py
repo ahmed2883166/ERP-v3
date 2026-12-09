@@ -15,6 +15,7 @@ from decimal import Decimal
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from accounting.models import JournalEntry
@@ -25,6 +26,7 @@ from accounting.services import (
 )
 from audit.services import log_action
 from core.models import Period
+from core.permissions import treasury_branch_mismatch
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
@@ -68,6 +70,19 @@ def _validate_treasury_account(company, treasury_account):
         raise ValidationError("حساب الخزينة لا يتبع الشركة.")
     if not treasury_account.is_active:
         raise ValidationError("حساب الخزينة غير نشط.")
+
+
+def _assert_treasury_branch(treasury_account, branch):
+    """حساب خزينة فرع آخر خارج نطاق المستخدم — يُرفض قبل أي ترحيل.
+
+    مصدر الحقيقة لمنع الفرع في هذا الموديول: مسارات الاستحقاق
+    والمقدم كلها تمرّ من هنا، فلا يبقى إجراء واحد (دفع، عكس دفعة،
+    عكس مقدم، استهلاك قسط، عكس قسط) بلا فحص فرع. ``branch=None``
+    تعني كل الفروع (مدير/branch:all)، والحساب بلا فرع يبقى داخل
+    النطاق كما في قوائم كل الفروع.
+    """
+    if treasury_branch_mismatch(treasury_account, branch):
+        raise ValidationError("حساب الخزينة تابع لفرع آخر خارج نطاقك.")
 
 
 def _validate_expense_account(company, account):
@@ -187,7 +202,7 @@ def record_accrual(*, company, expense_account, amount, description, due_date, r
 
 
 @transaction.atomic
-def pay_accrual(accrual, *, treasury_account, amount, payment_date, created_by=None) -> AccrualPayment:
+def pay_accrual(accrual, *, treasury_account, amount, payment_date, created_by=None, branch=None) -> AccrualPayment:
     """دفع (جزئي أو كامل) من مصروف مستحق: مدين 2120 / دائن الخزينة."""
     locked = Accrual.objects.select_for_update().get(pk=accrual.pk)
     if locked.status in (Accrual.Status.PAID, Accrual.Status.REVERSED):
@@ -196,6 +211,7 @@ def pay_accrual(accrual, *, treasury_account, amount, payment_date, created_by=N
     if amount <= 0:
         raise ValidationError("مبلغ الدفع يجب أن يكون أكبر من صفر.")
     _validate_treasury_account(locked.company, treasury_account)
+    _assert_treasury_branch(treasury_account, branch)
     remaining = locked.remaining_balance
     if amount > remaining:
         raise ValidationError(f"مبلغ الدفع ({amount}) يتجاوز المتبقي من الاستحقاق ({remaining}).")
@@ -234,7 +250,7 @@ def pay_accrual(accrual, *, treasury_account, amount, payment_date, created_by=N
 
 
 @transaction.atomic
-def reverse_accrual_payment(payment_id, *, actor=None) -> AccrualPayment:
+def reverse_accrual_payment(payment_id, *, actor=None, branch=None) -> AccrualPayment:
     """عكس دفعة استحقاق: حركة خزينة مقابلة (قبض) تعيد المبلغ للالتزام."""
     payment = (
         AccrualPayment.objects.select_for_update(of=("self",))
@@ -248,6 +264,10 @@ def reverse_accrual_payment(payment_id, *, actor=None) -> AccrualPayment:
         raise ValidationError("الدفعة بلا حركة خزينة مرحّلة؛ راجع المستندات.")
     if txn.journal_entry.status != JournalEntry.Status.POSTED:
         raise ValidationError("قيد الدفعة ليس مرحّلًا؛ راجع المستندات.")
+    # نطاق الفرع هنا لا في الواجهة وحدها: عكس الدفعة يعيد المبلغ
+    # إلى خزينة الدفعة نفسها، فمستخدم محدود بفرع لا يعكس دفعة
+    # صُرفت من خزينة فرع آخر.
+    _assert_treasury_branch(txn.treasury_account, branch)
     accrual = Accrual.objects.select_for_update().get(pk=payment.accrual_id)
     counter = post_treasury_transaction(
         company=payment.company,
@@ -330,6 +350,7 @@ def record_prepayment(
     treasury_account,
     record_date,
     created_by=None,
+    branch=None,
 ) -> Prepayment:
     """تسجيل مصروف مقدم: مدين 1300 / دائن الخزينة (عبر حركة صرف)."""
     total = _money(total_amount)
@@ -343,6 +364,7 @@ def record_prepayment(
         raise ValidationError("عدد الشهور يجب أن يكون بين 1 و 120.")
     _validate_expense_account(company, expense_account)
     _validate_treasury_account(company, treasury_account)
+    _assert_treasury_branch(treasury_account, branch)
     if not description or not str(description).strip():
         raise ValidationError("بيان المصروف المقدم مطلوب.")
     if start_month is None or (isinstance(start_month, str) and not start_month.strip()):
@@ -422,13 +444,14 @@ def _validate_year_month(year, month) -> tuple[int, int]:
 
 
 @transaction.atomic
-def amortize_prepayment(prepayment, year, month, *, created_by=None) -> Amortization:
+def amortize_prepayment(prepayment, year, month, *, created_by=None, branch=None) -> Amortization:
     """استهلاك شهر واحد من مصروف مقدم: مدين المصروف / دائن 1300.
 
     يُرفض استهلاك الشهر نفسه مرتين، ويُرفض الشهر خارج مدة المقدم،
     ويُرفض أي قسط فوق المتبقي.
     """
     locked = Prepayment.objects.select_for_update().get(pk=prepayment.pk)
+    _assert_treasury_branch(locked.treasury_account, branch)
     if locked.status == Prepayment.Status.REVERSED:
         raise ValidationError("لا يمكن استهلاك مصروف مقدم معكوس.")
     if locked.status == Prepayment.Status.COMPLETED:
@@ -489,13 +512,21 @@ def amortize_prepayment(prepayment, year, month, *, created_by=None) -> Amortiza
     return row
 
 
-def run_amortization(company, year, month, user=None):
+def run_amortization(company, year, month, user=None, *, branch=None):
     """تشغيل استهلاك شهر لكل مصروفات الشركة المقدمة النشطة.
 
     إعادة التشغيل للشهر نفسه آمنة: المُستهلك يُتخطّى، والجديد يُرحَّل فقط.
+
+    branch: نطاق الفرع للطلب — مستخدم محدود بفرع لا يستهلك مصروفات
+    مقدمة صُرفت من خزينة فرع آخر. ``None`` تعني كل الفروع (مدير أو
+    حامل branch:all)، والمقدمات المسجّلة على حساب خزينة بلا فرع تبقى
+    داخل النطاق كما في القوائم.
     """
     year, month = _validate_year_month(year, month)
-    prepayments = Prepayment.objects.filter(company=company, status=Prepayment.Status.ACTIVE).order_by("id")
+    prepayments = Prepayment.objects.filter(company=company, status=Prepayment.Status.ACTIVE)
+    if branch is not None:
+        prepayments = prepayments.filter(Q(treasury_account__branch=branch) | Q(treasury_account__branch__isnull=True))
+    prepayments = prepayments.order_by("id")
     posted, skipped, errors = [], [], []
     total_amount = ZERO
     for prep in prepayments:
@@ -513,7 +544,7 @@ def run_amortization(company, year, month, user=None):
                 ).exists():
                     skipped.append({"prepayment": locked.id, "reason": "مستهلك بالفعل"})
                     continue
-                row = amortize_prepayment(locked, year, month, created_by=user)
+                row = amortize_prepayment(locked, year, month, created_by=user, branch=branch)
                 posted.append({"prepayment": locked.id, "amount": str(row.amount), "journal": row.journal_entry.number})
                 total_amount += row.amount
         except ValidationError as exc:
@@ -573,7 +604,9 @@ def due_prepayment_amortization(company, up_to):
 
 
 @transaction.atomic
-def reverse_amortization(amortization_id, *, actor=None, reversal_date=None, entry_date=None) -> Amortization:
+def reverse_amortization(
+    amortization_id, *, actor=None, reversal_date=None, entry_date=None, branch=None
+) -> Amortization:
     """عكس قسط استهلاك: عكس قيد القسط، فيُعاد الشهر قابلًا للاستهلاك.
 
     إن كانت فترة قيد القسط مقفلة رُحّل العكس في أول فترة مفتوحة
@@ -581,13 +614,16 @@ def reverse_amortization(amortization_id, *, actor=None, reversal_date=None, ent
     """
     row = (
         Amortization.objects.select_for_update(of=("self",))
-        .select_related("prepayment", "journal_entry")
+        .select_related("prepayment__treasury_account", "journal_entry")
         .get(pk=amortization_id)
     )
     if row.status != Amortization.Status.POSTED:
         raise ValidationError("هذا القسط معكوس بالفعل.")
     if row.journal_entry.status != JournalEntry.Status.POSTED:
         raise ValidationError("قيد القسط ليس مرحّلًا؛ راجع المستندات.")
+    # نطاق الفرع: قسط مصروف مقدم من خزينة فرع آخر لا يُعكس لمستخدم
+    # محدود بفرع.
+    _assert_treasury_branch(row.prepayment.treasury_account, branch)
     reversal_entry_date = _reversal_entry_date(row.journal_entry, reversal_date=reversal_date, entry_date=entry_date)
     reverse_journal(row.journal_entry, created_by=actor, entry_date=reversal_entry_date)
     row.status = Amortization.Status.REVERSED
@@ -609,13 +645,16 @@ def reverse_amortization(amortization_id, *, actor=None, reversal_date=None, ent
 
 
 @transaction.atomic
-def reverse_prepayment(prepayment_id, *, actor=None) -> Prepayment:
+def reverse_prepayment(prepayment_id, *, actor=None, branch=None) -> Prepayment:
     """عكس تسجيل مصروف مقدم بلا أقساط مرحّلة: حركة خزينة مقابلة (قبض)."""
     prep = Prepayment.objects.select_for_update().get(pk=prepayment_id)
     if prep.status == Prepayment.Status.REVERSED:
         raise ValidationError("هذا المصروف المقدم معكوس بالفعل.")
     if prep.amortizations.filter(status=Amortization.Status.POSTED).exists():
         raise ValidationError("للمصروف المقدم أقساط مرحّلة — اعكس الأقساط أولًا قبل عكس التسجيل.")
+    # نطاق الفرع: العكس يعيد المبلغ إلى خزينة المقدم نفسها، فلا يعكسه
+    # مستخدم محدود بفرع إذا كانت تلك الخزينة في فرع آخر.
+    _assert_treasury_branch(prep.treasury_account, branch)
     txn = prep.record_transaction
     if txn is None or txn.journal_entry is None:
         raise ValidationError("المصروف المقدم بلا حركة دفع مرحّلة؛ راجع المستندات.")

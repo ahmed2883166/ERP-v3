@@ -329,7 +329,7 @@ class BackupTests(TestCase):
     # -- المسح المباشر (وحدة perform_wipe) ----------------------------------
 
     def test_perform_wipe_keeps_system_tables(self):
-        summary = perform_wipe(self.company)
+        summary = perform_wipe(self.company, actor=self.user)
         self.assertEqual(Company.objects.count(), 0)
         self.assertEqual(Product.objects.count(), 0)
         self.assertTrue(User.objects.filter(username="admin").exists())

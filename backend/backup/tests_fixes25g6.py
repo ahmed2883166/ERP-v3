@@ -55,7 +55,7 @@ class CompanyScopedWipeTests(TestCase):
     def test_wipe_only_own_company_and_keeps_audit(self):
         audit_before = AuditLog.objects.count()
         self.assertGreaterEqual(audit_before, 2)
-        summary = perform_wipe(self.company)
+        summary = perform_wipe(self.company, actor=self.user)
         # شركة الطالب وبياناتها ذهبت، والأخرى كاملة.
         self.assertFalse(Company.objects.filter(pk=self.company.pk).exists())
         self.assertTrue(Company.objects.filter(pk=self.other.pk).exists())

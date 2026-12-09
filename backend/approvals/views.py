@@ -5,7 +5,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.permissions import CompanyScopedMixin
+from core.permissions import CompanyScopedMixin, branch_from_request
 
 from .models import DiscountApprovalPolicy, FinancialApprovalRequest
 from .serializers import (
@@ -13,6 +13,7 @@ from .serializers import (
     FinancialApprovalRequestSerializer,
 )
 from .services import (
+    approval_branch_q,
     approval_request_snapshot,
     approve_approval_request,
     create_approval_request,
@@ -85,6 +86,11 @@ class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
         from core.list_filters import filter_by_status
 
         qs = super().get_queryset()
+        # نطاق الفرع: مستخدم محدود بفرع لا يرى ولا يعتمد طلبًا على مستند
+        # فرع آخر (وإلا صارت بوابة الاعتماد نفسها منفذًا بين الفروع).
+        branch = branch_from_request(self.request)
+        if branch is not None:
+            qs = qs.filter(approval_branch_q(branch))
         qs = filter_by_status(qs, self.request)
         doc_type = self.request.query_params.get("doc_type")
         if doc_type:
@@ -115,6 +121,7 @@ class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
                 user=request.user,
                 reason=request.data.get("reason", ""),
                 requested_amount=request.data.get("requested_amount"),
+                branch=branch_from_request(request),
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

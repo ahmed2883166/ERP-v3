@@ -250,6 +250,57 @@ def resolve_document(company, doc_type: str, document_id: int):
     raise ValueError("نوع المستند غير معروف.")
 
 
+def document_branch(doc, doc_type: str):
+    """فرع المستند صاحب طلب الاعتماد — None إن كان المستند بلا فرع.
+
+    حركة الخزينة تتبع فرع حساب خزينتها، والتحويل فرع الحساب المُحوَّل
+    منه؛ وباقي المستندات فرعها المسجّل عليها. المستندات القديمة بلا
+    فرع (None) تبقى مرئية في كل الفروع، كاتفاق نطاق الفروع في بقية
+    الشاشات.
+    """
+    if doc_type == DOC.TREASURY_MOVEMENT:
+        return getattr(getattr(doc, "treasury_account", None), "branch", None)
+    if doc_type == DOC.TREASURY_TRANSFER:
+        return getattr(getattr(doc, "from_account", None), "branch", None)
+    return getattr(doc, "branch", None)
+
+
+def _branch_sources():
+    """(نوع المستند، النموذج، مسار الفرع من المستند) — استيراد مؤجل
+    لنماذج المستندات (تجنّب دورات الاستيراد)."""
+    from assets.models import Asset
+    from purchasing.models import PurchaseInvoice, PurchaseOrder, SupplierPayment
+    from retail.models import SalesInvoice
+    from treasury.models import TreasuryTransaction, TreasuryTransfer
+
+    return (
+        (DOC.SALES_INVOICE, SalesInvoice, "branch"),
+        (DOC.PURCHASE_INVOICE, PurchaseInvoice, "branch"),
+        (DOC.PURCHASE_ORDER, PurchaseOrder, "branch"),
+        (DOC.SUPPLIER_PAYMENT, SupplierPayment, "branch"),
+        (DOC.TREASURY_MOVEMENT, TreasuryTransaction, "treasury_account__branch"),
+        (DOC.TREASURY_TRANSFER, TreasuryTransfer, "from_account__branch"),
+        (DOC.ASSET_PURCHASE, Asset, "branch"),
+    )
+
+
+def approval_branch_q(branch):
+    """شرط نطاق الفرع لطلبات الاعتماد: مستند الطلب في الفرع أو بلا فرع.
+
+    الطلب نفسه بلا حقل فرع (يخدم سبعة أنواع مستندات)، فالفرع يُقرأ من
+    المستند عبر استعلامات فرعية لكل نوع — بلا حلقة لكل صف.
+    """
+    from django.db.models import Q
+
+    condition = Q(pk__in=[])
+    for doc_type, model, path in _branch_sources():
+        ids = model.objects.filter(**{path: branch}).values("pk") | model.objects.filter(
+            **{f"{path}__isnull": True}
+        ).values("pk")
+        condition |= Q(doc_type=doc_type, document_id__in=ids)
+    return condition
+
+
 # ------------------------------------------------------------ سياسة الخصم
 def check_discount_policy(company, doc_type: str, discount_pct: Decimal, discount_amount: Decimal):
     """هل الخصم يتجاوز حد السياسة؟ يعيد (محظور؟، رسالة السبب أو None).
@@ -373,13 +424,22 @@ def _require_approver(user, company):
 
 
 @transaction.atomic
-def create_approval_request(company, *, doc_type, document_id, user=None, reason="", requested_amount=None):
+def create_approval_request(
+    company, *, doc_type, document_id, user=None, reason="", requested_amount=None, branch=None
+):
     """إنشاء طلب اعتماد مسودة على مستند — اللقطة والمبلغ والخصم من
-    المستند نفسه وقت الطلب."""
+    المستند نفسه وقت الطلب.
+
+    branch: الفرع النشط للطلب (None = كل الفروع) — مستند فرع آخر مرفوض.
+    """
     reason = str(reason or "").strip()
     if not reason:
         raise ValueError("سبب طلب الاعتماد مطلوب.")
-    _, snapshot, total, pct, amount = resolve_document(company, doc_type, document_id)
+    doc, snapshot, total, pct, amount = resolve_document(company, doc_type, document_id)
+    if branch is not None:
+        doc_branch = document_branch(doc, doc_type)
+        if doc_branch is not None and doc_branch.pk != branch.pk:
+            raise ValueError("المستند تابع لفرع آخر خارج نطاقك — لا يمكن طلب اعتماد عليه.")
     if requested_amount is not None:
         try:
             requested = Decimal(str(requested_amount))

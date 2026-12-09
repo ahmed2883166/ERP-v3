@@ -71,7 +71,9 @@ def _totals():
 def budget_vs_actual(company, fiscal_year, up_to_month=None) -> dict:
     """تقرير موازنة مقابل فعلي لسنة مالية.
 
-    السطور: كل حساب له سطر موازنة (أي طبيعة). المخطط = مجموع أشهر السنة (أو حتى الشهر المحدد)؛ الفعلي = صافي
+    السطور: كل حساب له سطر موازنة (أي طبيعة)، زائد كل حساب مصروف أو إيراد
+    له حركة فعلية بلا سطر موازنة — وإلا خفّض إجمالي الفعلي نفقات حقيقية
+    بصمت. المخطط = مجموع أشهر السنة (أو حتى الشهر المحدد)؛ الفعلي = صافي
     القيود الفعّالة (مرحّلة + معكوسة يلغيها قيد العكس) في الفترة نفسها
     بالاتجاه الطبيعي للحساب؛ الانحراف = فعلي − مخطط.
 
@@ -120,8 +122,10 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None) -> dict:
 
     rows = []
     totals = _totals()
+    budgeted_codes = set()
     for row in budget_rows:
         code = row["account__code"]
+        budgeted_codes.add(code)
         budget = _to_cents(row["amount"] or Decimal("0"))
         actual_row = actual_rows.get(code)
         actual = (
@@ -130,6 +134,21 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None) -> dict:
             else Decimal("0.00")
         )
         rows.append(_build_row(code, row["account__name_ar"], row["account__kind"], budget, actual, True))
+
+    # حسابات مصروف/إيراد لها حركة فعلية بلا سطر موازنة: تظهر بمخطط صفر
+    # (has_budget = False) حتى لا يخفّض إجمالي الفعلي نفقات أو إيرادات
+    # حقيقية. حسابات الميزانية (أصل/خصم/حقوق ملكية) لا تُدخَل بلا موازنة:
+    # حركتها مركز مالي لا أداء، وحضورها بلا سطر موازنة ضجيج لا تقرير.
+    for code in sorted(actual_rows):
+        if code in budgeted_codes:
+            continue
+        row = actual_rows[code]
+        if row["account__kind"] not in ("expense", "revenue"):
+            continue
+        actual = _natural_net(row["account__kind"], row["debit"], row["credit"])
+        if actual == 0:
+            continue
+        rows.append(_build_row(code, row["account__name_ar"], row["account__kind"], Decimal("0.00"), actual, False))
 
     rows.sort(key=lambda r: r["account_code"])
     for row in rows:

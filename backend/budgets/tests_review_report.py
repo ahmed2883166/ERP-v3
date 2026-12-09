@@ -1,7 +1,9 @@
-"""BG-01 وBG-06: تقرير مخطط مقابل فعلي.
+"""BG-01 وBG-05 وBG-06: تقرير مخطط مقابل فعلي.
 
 BG-01 إجمالي واحد يجمع المصروفات والإيرادات لا معنى له: الإجماليات منفصلة
       والصافي = إيرادات − مصروفات.
+BG-05 حساب له حركة فعلية بلا سطر موازنة كان يختفي من السطور ومن الإجمالي،
+      فيقل إجمالي الفعلي عن الإنفاق الحقيقي بصمت.
 BG-06 سطر إيراد دون المخطط كان يُعلَّم «تجاوزًا»، وهو عكس معناه.
 """
 
@@ -97,6 +99,48 @@ class BudgetReportTests(TestCase):
         _, rows = self._rows()
         self.assertEqual(rows["6000"]["section"], "expense")
         self.assertEqual(rows["4000"]["section"], "revenue")
+
+    # ---------- BG-05 ----------
+
+    def test_unbudgeted_expense_account_appears_with_zero_budget(self):
+        self._budget(self.expense, 1, "1000")
+        self._expense_entry("1500")
+        self._expense_entry("700", account=self.other_expense)
+
+        report, rows = self._rows(up_to_month=1)
+        self.assertIn("6100", rows)
+        row = rows["6100"]
+        self.assertEqual(row["budgeted"], "0.00")
+        self.assertEqual(row["actual"], "700.00")
+        self.assertEqual(row["variance"], "700.00")
+        self.assertIsNone(row["variance_pct"])
+        self.assertFalse(row["has_budget"])
+        self.assertTrue(rows["6000"]["has_budget"])
+        # إجمالي المصروفات يشمل الفعلي بلا موازنة.
+        self.assertEqual(report["totals"]["expense"]["budgeted"], "1000.00")
+        self.assertEqual(report["totals"]["expense"]["actual"], "2200.00")
+
+    def test_unbudgeted_revenue_account_included_in_revenue_total(self):
+        self._budget(self.revenue, 1, "5000")
+        self._revenue_entry("2000")
+        self._post(
+            [
+                {"account": self.cash, "debit": Decimal("300"), "credit": Decimal("0")},
+                {"account": self.other_revenue, "debit": Decimal("0"), "credit": Decimal("300")},
+            ]
+        )
+        report, rows = self._rows(up_to_month=1)
+        self.assertEqual(rows["4100"]["actual"], "300.00")
+        self.assertFalse(rows["4100"]["has_budget"])
+        self.assertEqual(report["totals"]["revenue"]["actual"], "2300.00")
+
+    def test_balance_sheet_accounts_without_budget_stay_out(self):
+        self._budget(self.expense, 1, "1000")
+        self._expense_entry("1500")
+        report, rows = self._rows(up_to_month=1)
+        # النقدية (أصل) تحركت بقيد المصروف لكنها ليست أداءً ولا سطر موازنة.
+        self.assertNotIn("1000", rows)
+        self.assertEqual([row["account_code"] for row in report["rows"]], ["6000"])
 
     # ---------- BG-06 ----------
 

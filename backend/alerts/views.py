@@ -65,6 +65,17 @@ class TaxFilingSettingViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def perform_create(self, serializer):
         serializer.save(company=self.get_company())
 
+    def perform_update(self, serializer):
+        """تعديل الإعداد يغيّر الفترات المستحقة، فلا تبقى نسخة قديمة مخزّنة."""
+        setting = serializer.save()
+        cache.delete(tax_periods_cache_key(setting.company_id))
+
+    def perform_destroy(self, instance):
+        # مفتاح الشركة يُحفظ قبل الحذف لأن الصف يختفي بعده.
+        company_id = instance.company_id
+        super().perform_destroy(instance)
+        cache.delete(tax_periods_cache_key(company_id))
+
     @action(detail=False, methods=["put"], url_path="save")
     def save(self, request):
         """حفظ إعداد التقويم (مفرد لكل شركة — يُنشأ عند أول حفظ)."""

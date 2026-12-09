@@ -3,12 +3,14 @@
 import datetime
 from decimal import Decimal
 
+from django.core.cache import cache
 from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.services import get_account, post_journal, seed_default_chart
 from accruals.services import record_accrual
 from alerts.services import collect_alerts, tax_due_periods
+from core.cache_utils import tax_periods_cache_key
 from assets.models import Asset, AssetCategory
 from assets.services import seed_asset_categories
 from cheques.models import Cheque
@@ -261,3 +263,61 @@ class AlertsTests(TestCase):
         self.assertTrue(
             CompanyModule.objects.filter(company=self.company, module__code="alerts", is_active=True).exists()
         )
+
+
+class TaxSettingsCacheTests(TestCase):
+    """تغيير إعداد التقويم أو حذفه يُبطل الفترات المخزّنة — لا فترات قديمة.
+
+    الحفظ وتسجيل التقديم كانا يمسحان المخزّن، أما التعديل والحذف العاديان
+    فكانا يتركان نسخة قديمة 300 ثانية يراها المستخدم بعد تغيير الإعداد.
+    """
+
+    def setUp(self):
+        cache.clear()
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.qs = f"?company={self.company.pk}"
+
+    def _periods(self):
+        resp = self.client.get(f"/api/alerts/tax-settings/due-periods/{self.qs}")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        return resp.data
+
+    def _cached(self):
+        return cache.get(tax_periods_cache_key(self.company.pk))
+
+    def test_update_clears_cached_periods(self):
+        first = self._periods()
+        self.assertEqual(first["setting"]["frequency"], "monthly")
+        self.assertIsNotNone(self._cached())
+
+        resp = self.client.patch(
+            f"/api/alerts/tax-settings/{first['setting']['id']}/{self.qs}",
+            {"frequency": "quarterly", "due_day": 20},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+
+        self.assertIsNone(self._cached())
+        after = self._periods()
+        self.assertEqual(after["setting"]["frequency"], "quarterly")
+        self.assertEqual(after["setting"]["due_day"], 20)
+
+    def test_delete_clears_cached_periods(self):
+        setting_id = self._periods()["setting"]["id"]
+        resp = self.client.put(
+            f"/api/alerts/tax-settings/save/{self.qs}", {"frequency": "annual", "due_day": 30}, format="json"
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        # إعادة تخزين الفترات بالإعداد السنوي ثم حذف الإعداد.
+        self.assertEqual(self._periods()["setting"]["frequency"], "annual")
+        self.assertIsNotNone(self._cached())
+
+        resp = self.client.delete(f"/api/alerts/tax-settings/{setting_id}/{self.qs}")
+        self.assertEqual(resp.status_code, 204, resp.content)
+
+        self.assertIsNone(self._cached())
+        after = self._periods()
+        self.assertEqual(after["setting"]["frequency"], "monthly")
+        self.assertEqual(after["setting"]["due_day"], 15)

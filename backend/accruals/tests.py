@@ -9,6 +9,7 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
+from accounting.models import JournalEntry
 from accounting.services import (
     effective_journal_lines,
     get_account,
@@ -22,7 +23,7 @@ from permissions.services import assign_role, seed_default_roles
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
-from .models import Amortization, Prepayment
+from .models import Accrual, Amortization, Prepayment
 
 
 def gl_balance(company, code):
@@ -63,14 +64,14 @@ class AccrualsTestBase(TestCase):
         )
         self.exp6000 = get_account(self.company, "6000")
 
-    def _record_accrual(self, amount="12000", date="2027-01-10"):
+    def _record_accrual(self, amount="12000", date="2027-01-10", due="2027-01-31"):
         resp = self.client.post(
             "/api/accruals/accruals/",
             {
                 "expense_account": self.exp6000.pk,
                 "amount": amount,
                 "description": "إيجار يناير",
-                "due_date": "2027-01-31",
+                "due_date": due,
                 "record_date": date,
             },
             format="json",
@@ -180,6 +181,43 @@ class AccrualTests(AccrualsTestBase):
         ChartOfAccount.objects.filter(company=self.company, code="2120").delete()
         account = get_or_create_account(self.company, "2120")
         self.assertEqual(account.kind, "liability")
+
+
+class AccrualDueDateTests(AccrualsTestBase):
+    """AC-04: تاريخ استحقاق الاستحقاق لا يسبق تاريخ تسجيله."""
+
+    def test_due_date_before_record_date_refused(self):
+        resp = self.client.post(
+            "/api/accruals/accruals/",
+            {
+                "expense_account": self.exp6000.pk,
+                "amount": "12000",
+                "description": "إيجار يناير",
+                "due_date": "2027-01-05",
+                "record_date": "2027-01-10",
+            },
+            format="json",
+        )
+
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("لا يمكن أن يسبق", str(resp.data))
+        self.assertFalse(Accrual.objects.filter(company=self.company).exists())
+        self.assertFalse(JournalEntry.objects.filter(company=self.company, source_type="accrual").exists())
+
+    def test_due_date_equal_to_record_date_accepted(self):
+        resp = self.client.post(
+            "/api/accruals/accruals/",
+            {
+                "expense_account": self.exp6000.pk,
+                "amount": "12000",
+                "description": "إيجار يناير",
+                "due_date": "2027-01-10",
+                "record_date": "2027-01-10",
+            },
+            format="json",
+        )
+
+        self.assertEqual(resp.status_code, 201, resp.content)
 
 
 class PrepaymentTests(AccrualsTestBase):

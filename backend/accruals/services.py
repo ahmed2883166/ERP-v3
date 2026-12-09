@@ -163,6 +163,11 @@ def record_accrual(*, company, expense_account, amount, description, due_date, r
         raise ValidationError(
             f"تاريخ تسجيل الاستحقاق ({record_date}) خارج فترة محاسبية مفتوحة — سجّل الاستحقاق بتاريخ تغطيه فترة مفتوحة."
         )
+    # استحقاق يستحق قبل تاريخ تسجيله خطأ إدخال: يفسد أعمار الديون
+    # وتنبيهات التأخر من أول يوم (AC-04).
+    due_date = _as_date(due_date, "تاريخ استحقاق المصروف المستحق")
+    if due_date < record_date:
+        raise ValidationError(f"تاريخ الاستحقاق ({due_date}) لا يمكن أن يسبق تاريخ التسجيل ({record_date}).")
     journal = post_journal(
         company=company,
         entry_date=record_date,
@@ -720,6 +725,15 @@ def set_accrual_installments(accrual, installments, *, actor=None):
                 raise ValidationError("تاريخ استحقاق قسط غير صحيح.") from exc
         if due is None:
             raise ValidationError("تاريخ استحقاق كل قسط مطلوب.")
+        if isinstance(due, datetime):
+            due = due.date()
+        if not isinstance(due, date):
+            raise ValidationError("تاريخ استحقاق قسط غير صحيح.")
+        # قسط يستحق قبل تاريخ تسجيل الاستحقاق خطأ إدخال (AC-04).
+        if due < locked.record_date:
+            raise ValidationError(
+                f"تاريخ استحقاق القسط ({due}) لا يمكن أن يسبق تاريخ تسجيل الاستحقاق ({locked.record_date})."
+            )
         parsed.append((due, amount))
         total += amount
     if total != locked.amount:

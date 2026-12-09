@@ -705,6 +705,10 @@ def set_accrual_installments(accrual, installments, *, actor=None):
     parsed = []
     total = ZERO
     for row in rows:
+        # عنصر غير كائن في الحمولة (نص أو رقم) كان يرمي AttributeError
+        # فيخرج 500 بدل رسالة تحقق عربية (AC-03).
+        if not isinstance(row, dict):
+            raise ValidationError("كل قسط يجب أن يكون كائنًا فيه due_date و amount.")
         amount = _money(row.get("amount"))
         if amount <= 0:
             raise ValidationError("مبلغ كل قسط يجب أن يكون أكبر من صفر.")

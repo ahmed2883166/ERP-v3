@@ -18,6 +18,15 @@ class AccrualInstallmentTests(AccrualsTestBase):
             format="json",
         )
 
+    def test_non_object_installment_is_validation_error(self):
+        data = self._record_accrual(amount="12000")
+
+        resp = self._schedule(data["id"], ["2027-01-31"])
+
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("كائن", str(resp.data))
+        self.assertEqual(Accrual.objects.get(pk=data["id"]).installments.count(), 0)
+
     def test_schedule_sum_must_equal_total(self):
         data = self._record_accrual(amount="12000")
         resp = self._schedule(

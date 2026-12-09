@@ -77,7 +77,8 @@ if DOMAIN and f"https://{DOMAIN}" not in CSRF_TRUSTED_ORIGINS:
     CSRF_TRUSTED_ORIGINS.append(f"https://{DOMAIN}")
 
 # خلف Caddy (ينهي TLS) — أخبر Django أن الطلب الأصلي https
-if os.environ.get("TRUST_PROXY", "").lower() in ("1", "true", "yes"):
+_TRUST_PROXY = os.environ.get("TRUST_PROXY", "").lower() in ("1", "true", "yes")
+if _TRUST_PROXY:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
     USE_X_FORWARDED_HOST = True
 
@@ -90,6 +91,24 @@ TRUSTED_PROXY_IPS = [p.strip() for p in os.environ.get("TRUSTED_PROXY_IPS", "").
 # (استعادة كلمة المرور، تأكيد البريد) تحمل رموزًا في جزء الـfragment أو في
 # جسم الطلب، وهذه السياسة تغلق آخر مسار لتسريبها عبر Referer.
 SECURE_REFERRER_POLICY = "no-referrer"
+
+# --- أمان النقل — مسار الإنتاج فقط (مراجعة أمان SEC-05) ---
+# تُفعَّل هذه الإعدادات فقط عندما يكون DEBUG=false وليس تشغيل اختبارات:
+#   * DEBUG=true (تطوير محلي / شبكة محلية على HTTP) لا يمسّه شيء هنا.
+#   * الاختبارات (manage.py test) لا تمسّها أيضًا، فلا يكسرها توجيه HTTPS.
+# الكوكيز Secure: لا تُرسَل جلسة ولا CSRF عبر HTTP في الإنتاج.
+# HSTS: سنة كاملة بلا includeSubDomains ولا preload — قيد على النطاق نفسه
+# فقط، فلا يُلزم نطاقات فرعية لم تُختبر (قرار مقصود).
+# SECURE_SSL_REDIRECT: يُفعَّل فقط حين يعرف Django أنه خلف بروكسي HTTPS
+# (TRUST_PROXY، وهو مضبوط في docker-compose.cloud.yml)؛ وإلا دار كل طلب
+# على نفسه في حلقة توجيه على نشر HTTP بلا TLS. يمكن ضبطه صراحة من البيئة
+# إن كان TLS يُنهى داخل التطبيق نفسه.
+if not DEBUG and not _TESTING:
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_HSTS_SECONDS = int(os.environ.get("SECURE_HSTS_SECONDS", str(365 * 24 * 60 * 60)))
+    _ssl_redirect = os.environ.get("SECURE_SSL_REDIRECT", "true" if _TRUST_PROXY else "false")
+    SECURE_SSL_REDIRECT = _ssl_redirect.strip().lower() in ("1", "true", "yes")
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -246,6 +265,10 @@ REST_FRAMEWORK = {
     "DEFAULT_PAGINATION_CLASS": "core.pagination.DefaultPagination",
     "PAGE_SIZE": 100,
 }
+
+# عمر رمز الدخول (أيام) — يُفرض في core.authentication. 0 تعني بلا انتهاء
+# (غير مستحسن، وموثّق في .env.example). الافتراضي 30 يومًا (SEC-05).
+AUTH_TOKEN_TTL_DAYS = int(os.environ.get("AUTH_TOKEN_TTL_DAYS", "30"))
 
 # CORS — السماح للكل في DEBUG فقط. في الإنتاج قائمة أصول صريحة
 # إلزامية: غيابها أو "*" خطأ تشغيل فوري بدل فتح CORS بصمت.

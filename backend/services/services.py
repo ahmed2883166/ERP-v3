@@ -794,13 +794,18 @@ def generate_due_invoices(*, company=None, as_of=None, actor=None) -> dict:
 
 
 @transaction.atomic
-def release_invoiced_order(order_id, actor=None) -> ServiceOrder:
-    """تحرير أمر بعد حذف فاتورته المسودة أو عكس فاتورته المرحّلة."""
+def release_invoiced_order(order_id, actor=None, *, draft_invoice=False) -> ServiceOrder:
+    """تحرير أمر بعد حذف فاتورته المسودة أو عكس فاتورته المرحّلة.
+
+    draft_invoice=True لحظة حذف المسودة نفسها: الفاتورة ما زالت قائمة
+    بالحالة لكنها تُحذف في المعاملة نفسها، فتُحرَّر الأوامر قبل الحذف
+    بدل أن تبقى «مفوترة» بفاتورة لم تعد موجودة.
+    """
     order = _locked_order(order_id)
     if order.status != ServiceOrder.Status.INVOICED:
         raise ValueError("الأمر ليس مفوترًا.")
     invoice = order.sales_invoice
-    if invoice is not None and invoice.status != SalesInvoice.Status.REVERSED:
+    if invoice is not None and invoice.status != SalesInvoice.Status.REVERSED and not draft_invoice:
         raise ValueError("لا يمكن تحرير أمر وفاتورته قائمة — احذف المسودة أو اعكس المرحّلة أولًا.")
     cycle = order.billing_cycle
     order.status = ServiceOrder.Status.DONE
@@ -818,12 +823,12 @@ def release_invoiced_order(order_id, actor=None) -> ServiceOrder:
 
 
 @transaction.atomic
-def release_billing_cycle(cycle_id, actor=None) -> ServiceBillingCycle:
+def release_billing_cycle(cycle_id, actor=None, *, draft_invoice=False) -> ServiceBillingCycle:
     cycle = ServiceBillingCycle.objects.select_for_update().get(pk=cycle_id)
     if cycle.status == ServiceBillingCycle.Status.CANCELLED:
         return cycle
     invoice = cycle.sales_invoice
-    if invoice is not None and invoice.status != SalesInvoice.Status.REVERSED:
+    if invoice is not None and invoice.status != SalesInvoice.Status.REVERSED and not draft_invoice:
         raise ValueError("لا يمكن تحرير دورة وفاتورتها قائمة — احذف المسودة أو اعكس المرحّلة أولًا.")
     for order in list(cycle.work_orders.select_for_update(of=("self",))):
         order.status = ServiceOrder.Status.DONE
@@ -849,24 +854,26 @@ def release_billing_cycle(cycle_id, actor=None) -> ServiceBillingCycle:
 
 
 @transaction.atomic
-def release_services_for_reversed_invoice(invoice, actor=None) -> dict:
-    """تحرير أوامر الشغل ودورات الفوترة المرتبطة بفاتورة عُكست.
+def release_services_for_invoice(invoice, actor=None, *, draft_invoice=False) -> dict:
+    """تحرير أوامر الشغل ودورات الفوترة المرتبطة بفاتورة عُكست أو مسودة تُحذف.
 
     عكس فاتورة خدمة كان يترك أمر الشغل «مفوترًا» بفاتورة معكوسة والدورة
     «منشأة»، فلا يعيد التوليد فوترتها ولا يراها تقرير «منفذ غير مفوتر» —
-    يختفي الشهر من الفوترة بلا إشعار. يُستدعى هذا من مسار العكس في
-    retail بعد أن تصبح الفاتورة معكوسة، ويعيد استخدام
+    يختفي الشهر من الفوترة بلا إشعار. نفس الأثر يحدث عند حذف مسودة
+    فاتورة الخدمة (draft_invoice=True): تُحرَّر الأوامر والدورة قبل
+    الحذف. يُستدعى من مساري العكس والحذف في retail، ويعيد استخدام
     release_invoiced_order و release_billing_cycle نفسيهما بدل تكرار
-    منطقهما. أي أمر مرتبط بالفاتورة لا يمكن تحريره يوقف العكس كله
+    منطقهما. أي أمر مرتبط بالفاتورة لا يمكن تحريره يوقف العملية كلها
     (معاملة واحدة) بدل ترك نصف حالة.
     """
-    if invoice.status != SalesInvoice.Status.REVERSED:
-        raise ValueError("تحرير مستندات الخدمة بعد عكس الفاتورة فقط.")
+    expected = SalesInvoice.Status.DRAFT if draft_invoice else SalesInvoice.Status.REVERSED
+    if invoice.status != expected:
+        raise ValueError("تحرير مستندات الخدمة بعد عكس الفاتورة أو أثناء حذف مسودتها فقط.")
     released_cycles = []
     for cycle in list(ServiceBillingCycle.objects.select_for_update().filter(sales_invoice=invoice).order_by("id")):
         if cycle.status == ServiceBillingCycle.Status.CANCELLED:
             continue
-        release_billing_cycle(cycle.pk, actor=actor)
+        release_billing_cycle(cycle.pk, actor=actor, draft_invoice=draft_invoice)
         released_cycles.append(cycle.pk)
     released_orders = []
     for order in list(
@@ -875,9 +882,9 @@ def release_services_for_reversed_invoice(invoice, actor=None) -> dict:
         if order.status != ServiceOrder.Status.INVOICED:
             raise ValueError(
                 f"أمر الشغل «{order.title}» مرتبط بالفاتورة لكن حالته «{order.get_status_display()}» "
-                "لا تسمح بتحريره — راجع الأمر قبل عكس الفاتورة."
+                "لا تسمح بتحريره — راجع الأمر قبل عكس الفاتورة أو حذف مسودتها."
             )
-        release_invoiced_order(order.pk, actor=actor)
+        release_invoiced_order(order.pk, actor=actor, draft_invoice=draft_invoice)
         released_orders.append(order.pk)
     return {"orders": released_orders, "cycles": released_cycles}
 

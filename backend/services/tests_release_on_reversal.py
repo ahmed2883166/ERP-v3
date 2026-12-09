@@ -86,6 +86,45 @@ class ReverseServiceInvoiceTests(ServicesBase):
         self.assertEqual(order_obj.status, ServiceOrder.Status.INVOICED)
         self.assertEqual(order_obj.billed_amount, 200)
 
+    def test_deleting_draft_cycle_invoice_releases_and_month_is_rebilled(self):
+        contract = self.make_monthly_contract()
+        order = self.make_order(contract=contract["id"], customer=None, branch=None, amount="0", hourly_rate="0")
+        self.run_order_to_done(order["id"], actual_hours="2")
+        cycle = self.generate_cycle(contract["id"])
+        order_obj = ServiceOrder.objects.get(pk=order["id"])
+        self.assertEqual(order_obj.status, ServiceOrder.Status.INVOICED)
+
+        resp = self.client.delete(f"/api/retail/invoices/{cycle['sales_invoice']}/")
+        self.assertEqual(resp.status_code, 204, resp.content)
+
+        # الأمر عاد منفذًا، والدورة أُلغيت بدل أن تبقى بلا فاتورة.
+        order_obj.refresh_from_db()
+        self.assertEqual(order_obj.status, ServiceOrder.Status.DONE)
+        self.assertIsNone(order_obj.sales_invoice_id)
+        self.assertIsNone(order_obj.billing_cycle_id)
+        self.assertEqual(order_obj.billed_amount, 0)
+        cycle_obj = ServiceBillingCycle.objects.get(pk=cycle["id"])
+        self.assertEqual(cycle_obj.status, ServiceBillingCycle.Status.CANCELLED)
+        self.assertIsNone(cycle_obj.sales_invoice_id)
+        self.assertFalse(SalesInvoice.objects.filter(pk=cycle["sales_invoice"]).exists())
+
+        resp = self.client.get("/api/services/reports/")
+        self.assertIn(order["id"], [row["id"] for row in resp.data["unbilled_done"]])
+
+        # الشهر يعود للفوترة بلا أي «تحتاج تحريرًا».
+        resp = self.client.post(
+            "/api/services/contracts/generate-due-invoices/",
+            {"as_of": str(self.today)},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        created = [row for row in resp.data["created"] if row["contract"] == contract["id"]]
+        self.assertEqual(len(created), 1, resp.data)
+        self.assertEqual(resp.data["needs_release"], [])
+        order_obj.refresh_from_db()
+        self.assertEqual(order_obj.status, ServiceOrder.Status.INVOICED)
+        self.assertEqual(order_obj.billed_amount, 200)
+
     def test_reversing_work_order_invoice_releases_order_for_rebilling(self):
         order = self.make_order(amount="500")
         self.run_order_to_done(order["id"], actual_hours="0")

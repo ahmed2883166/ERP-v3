@@ -15,6 +15,7 @@ from .models import AuditLog
 RESOURCE_LABELS = {
     "login_security": "أمان الدخول",
     "sales_invoice": "فاتورة مبيعات",
+    "product_category": "فئة منتج",
     "sales_quotation": "عرض سعر",
     "sales_order": "أمر بيع",
     "sales_return": "مرتجع مبيعات",

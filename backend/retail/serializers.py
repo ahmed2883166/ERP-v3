@@ -205,6 +205,11 @@ class OpeningStockSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "created_at",
             "reversed_at",
         ]
+        extra_kwargs = {"branch": {"required": False}}
+
+    def validate(self, attrs):
+        # الفرع يُملأ من فرع المستخدم عند الإنشاء، وفرع آخر مرفوض.
+        return default_branch_for_create(self, attrs)
 
 
 class StockCostLayerSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -833,6 +838,7 @@ class SalesQuotationSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
     class Meta:
         model = SalesQuotation
+        extra_kwargs = {"branch": {"required": False}}
         fields = [
             "id",
             "company",
@@ -862,6 +868,11 @@ class SalesQuotationSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             "total",
             "created_at",
         ]
+
+    def validate(self, attrs):
+        # الفرع يُملأ من فرع المستخدم عند الإنشاء (default_branch_for_create)
+        # وفرع آخر مرفوض إنشاءً وتعديلًا لمستخدم محدود بفرع.
+        return default_branch_for_create(self, attrs)
 
     def create(self, validated_data):
         from .services import compute_quotation_totals, _next_number
@@ -958,6 +969,7 @@ class SalesOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
 
     class Meta:
         model = SalesOrder
+        extra_kwargs = {"branch": {"required": False}}
         fields = [
             "id",
             "company",
@@ -987,6 +999,15 @@ class SalesOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             "total",
             "created_at",
         ]
+
+    def validate(self, attrs):
+        # الفرع داخل نطاق المستخدم — إنشاءً وتعديلًا (انظر default_branch_for_create).
+        attrs = default_branch_for_create(self, attrs)
+        quotation = attrs.get("quotation", getattr(self.instance, "quotation", None))
+        branch = attrs.get("branch", getattr(self.instance, "branch", None))
+        if quotation is not None and branch is not None and quotation.branch_id != branch.pk:
+            raise serializers.ValidationError({"quotation": "عرض السعر لفرع آخر غير فرع الأمر."})
+        return attrs
 
     def create(self, validated_data):
         from .services import compute_order_totals, _next_number
@@ -1121,10 +1142,12 @@ class SalesReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
             "journal_entry",
             "created_at",
         ]
+        extra_kwargs = {"branch": {"required": False}}
 
     def validate(self, attrs):
         # فرع المرتجع = فرع الفاتورة الأصلية (إنشاءً وتعديلًا)؛ الخدمة
         # تعيد الفحص عند الترحيل حارسًا أخيرًا قبل أي حركة مخزون.
+        attrs = default_branch_for_create(self, attrs)
         branch = attrs.get("branch", getattr(self.instance, "branch", None))
         invoice = attrs.get("sales_invoice", getattr(self.instance, "sales_invoice", None))
         message = "فرع المرتجع لا يطابق فرع الفاتورة الأصلية — يُردّ المرتجع على فرع البيع نفسه."
@@ -1525,6 +1548,11 @@ class PosSessionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             "expected_cash",
             "cash_difference",
         ]
+        extra_kwargs = {"branch": {"required": False}}
+
+    def validate(self, attrs):
+        # الفرع يُملأ من فرع المستخدم عند الإنشاء، وفرع آخر مرفوض.
+        return default_branch_for_create(self, attrs)
 
 
 # ---------------------------------------------------------------------------
@@ -1772,6 +1800,12 @@ class StockCountSessionSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
             "created_at",
         ]
         read_only_fields = ["company", "number", "status", "adjustment", "created_at"]
+        extra_kwargs = {"branch": {"required": False}}
+
+    def validate(self, attrs):
+        # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch في العرض
+        # لم يعد لازمًا)، وفرع آخر مرفوض إنشاءً وتعديلًا.
+        return default_branch_for_create(self, attrs)
 
     def _create_lines(self, session, lines_data, products_data):
         company = session.company
@@ -1881,8 +1915,12 @@ class InventoryValuationAssessmentSerializer(CompanyScopedRelatedFieldsMixin, se
             "reversal_journal_entry",
             "created_at",
         ]
+        extra_kwargs = {"branch": {"required": False}}
 
     def validate(self, attrs):
+        # الفرع يُملأ من فرع المستخدم عند الإنشاء، وفرع آخر مرفوض — وإلا
+        # أُنشئت مسودة تقييم على مخزن فرع آخر ثم رُحّلت عليه.
+        attrs = default_branch_for_create(self, attrs)
         warehouse = attrs.get("warehouse", getattr(self.instance, "warehouse", None))
         branch = attrs.get("branch", getattr(self.instance, "branch", None))
         if warehouse is not None and branch is not None and warehouse.branch_id != branch.pk:

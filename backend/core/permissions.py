@@ -158,6 +158,22 @@ def treasury_branch_mismatch(account, active_branch):
         and account.branch_id is not None
         and account.branch_id != active_branch.pk
     )
+def assert_document_branch(document, branch, *, label="المستند"):
+    """مستند فرع آخر خارج نطاق الطلب — ValueError في مسار الخدمات.
+
+    branch=None تعني كل الفروع (مدير/branch:all) فيمر. والمستند بلا
+    فرع (صف قديم أُنشئ قبل الميزة) لا يُرفض، كاتفاق نطاق الفروع في
+    بقية الشاشات: الصفوف بلا فرع تظهر في كل الفروع.
+
+    الفحص هنا لا في العرض وحده: كل إجراء على مستند قائم (ترحيل،
+    اعتماد، عكس) يمر بالخدمة، فمستند فرع آخر لا يُحرَّك ولو وصل
+    المستدعي إليه بمعرّفه من مسار لا يمر بمرشح الفرع.
+    """
+    if branch is None:
+        return
+    document_branch_id = getattr(document, "branch_id", None)
+    if document_branch_id is not None and document_branch_id != branch.pk:
+        raise ValueError(f"{label} تابع لفرع آخر خارج نطاقك.")
 
 
 def assert_treasury_in_branch(account, active_branch):
@@ -301,15 +317,30 @@ def fill_branch(serializer, viewset):
 
 
 def default_branch_for_create(serializer, attrs):
-    """ملء الفرع عند إنشاء مستند إن لم يُرسل: النشط، وإلا فرع
-    المستخدم؛ وإن تعذّر فخطأ واضح (لا فرع صامت أبدًا). التعديل
-    الجزئي لا يمس الفرع (يُملأ عند الإنشاء فقط)."""
-    from rest_framework import serializers as drf_serializers
+    """فرع المستند داخل نطاق المستخدم — عند الإنشاء والتعديل معًا.
 
-    if serializer.instance is not None or "branch" in attrs:
-        return attrs
+    الإنشاء: يُملأ الفرع من الفرع النشط إن لم يُرسل، وإن تعذّر فخطأ
+    واضح (لا فرع صامت أبدًا). التعديل لا يملأ فرعًا (لا يمس الفرع
+    إن لم يُرسل) لكنه يرفض نقل المستند إلى فرع آخر لغير صاحب كل
+    الفروع — وإلا صار تعديل مستند منفذًا بين الفروع: يُنشأ في فرع
+    المستخدم ثم يُنقل إلى فرع آخر، أو يُنقل مستند فرع آخر إلى فرعه.
+    """
+    from rest_framework import serializers as drf_serializers
+    from rest_framework.exceptions import PermissionDenied
+
     request = serializer.context.get("request")
     branch = branch_from_request(request) if request is not None else None
+    sent = attrs.get("branch")
+    if sent is not None:
+        if (
+            branch is not None
+            and sent.pk != branch.pk
+            and not can_view_all_branches(getattr(request, "user", None), branch.company)
+        ):
+            raise PermissionDenied("لا يمكن إنشاء مستند في فرع آخر ولا نقله إلى فرع آخر.")
+        return attrs
+    if serializer.instance is not None:
+        return attrs
     if branch is None:
         raise drf_serializers.ValidationError({"branch": "اختر الفرع."})
     attrs["branch"] = branch

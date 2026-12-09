@@ -13,6 +13,7 @@ from core.models import Branch
 from core.permissions import (
     BranchScopedMixin,
     CompanyScopedMixin,
+    branch_from_request,
     can_view_all_branches,
     company_from_request,
     fill_branch,
@@ -108,6 +109,10 @@ from django.utils import timezone
 
 RETAIL_READ = ("retail", "view")
 
+# حقول فئة المنتج التي يُتتبَّع تعديلها: الفئة تصنّف الأصناف وتحدد
+# تقاريرها، فتغييرها تغيير إداري يجب أن يُعرف فاعله.
+_CATEGORY_AUDIT_FIELDS = ("name", "parent", "description")
+
 
 class CategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = Category.objects.all()
@@ -120,6 +125,48 @@ class CategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
     }
+
+    def perform_create(self, serializer):
+        """إنشاء فئة يُسجَّل بلقطة كاملة وفاعل — كبيانات الصنف نفسها."""
+        super().perform_create(serializer)
+        category = serializer.instance
+        log_model_change(
+            instance=category,
+            fields=_CATEGORY_AUDIT_FIELDS,
+            action="create",
+            resource_type="product_category",
+            user=self.request.user,
+            label=category.name,
+        )
+
+    def perform_update(self, serializer):
+        """تعديل الفئة يُسجَّل بالقيم القديمة والجديدة، ولا حدث إن لم يتغيّر شيء."""
+        before = audit_values(serializer.instance, _CATEGORY_AUDIT_FIELDS)
+        category = serializer.save()
+        log_model_change(
+            instance=category,
+            fields=_CATEGORY_AUDIT_FIELDS,
+            action="update",
+            resource_type="product_category",
+            user=self.request.user,
+            label=category.name,
+            before=before,
+        )
+
+    def perform_destroy(self, instance):
+        # المعرّف والوسم يُحفظان قبل الحذف لأن الصف يختفي بعده.
+        category_id, company, label = instance.pk, instance.company, instance.name
+        super().perform_destroy(instance)
+        log_model_change(
+            instance=instance,
+            fields=_CATEGORY_AUDIT_FIELDS,
+            action="delete",
+            resource_type="product_category",
+            user=self.request.user,
+            company=company,
+            object_id=category_id,
+            label=label,
+        )
 
 
 class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
@@ -226,45 +273,54 @@ class OpeningStockViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
     def reverse(self, request, pk=None):
         try:
             entry = reverse_opening_stock(
-                self.get_object(), reason=request.data.get("reason", ""), created_by=request.user
+                self.get_object(),
+                reason=request.data.get("reason", ""),
+                created_by=request.user,
+                branch=self.get_active_branch(),
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(entry).data)
 
 
-class StockCostLayerViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+class StockCostLayerViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
+    """طبقات التكلفة: نطاق الفرع النشط لا مرشح ?branch= حر.
+
+    الشركة وحدها كانت النطاق، فمستخدم فرع يقرأ تكلفة وحركة فرع آخر
+    بمرشح ?branch= أو بمعرفة رقم السجل.
+    """
+
     queryset = StockCostLayer.objects.select_related("product", "branch", "warehouse").all()
     serializer_class = StockCostLayerSerializer
     permission_map = {"list": RETAIL_READ, "retrieve": RETAIL_READ}
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         product = self.request.query_params.get("product")
         if product:
             qs = qs.filter(product_id=product)
-        branch = self.request.query_params.get("branch")
-        if branch:
-            qs = qs.filter(branch_id=branch)
         warehouse = self.request.query_params.get("warehouse")
         if warehouse:
             qs = qs.filter(warehouse_id=warehouse)
         return qs
 
 
-class StockMovementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+class StockMovementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
+    """حركات المخزون: نطاق الفرع النشط لا مرشح ?branch= حر.
+
+    حركة فرع آخر تحمل تكلفتها ومصدرها (نوع المستند ورقمه)؛ فالمرشح
+    الحر أو معرف السجل المباشر كانا يكشفان حركة وتكلفة فرع آخر.
+    """
+
     queryset = StockMovement.objects.select_related("product", "branch", "warehouse", "location").all()
     serializer_class = StockMovementSerializer
     permission_map = {"list": RETAIL_READ, "retrieve": RETAIL_READ, "ledger": RETAIL_READ}
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         product = self.request.query_params.get("product")
         if product:
             qs = qs.filter(product_id=product)
-        branch = self.request.query_params.get("branch")
-        if branch:
-            qs = qs.filter(branch_id=branch)
         warehouse = self.request.query_params.get("warehouse")
         if warehouse:
             qs = qs.filter(warehouse_id=warehouse)
@@ -292,12 +348,9 @@ class StockMovementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         except Product.DoesNotExist:
             return Response({"detail": "المنتج غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         params = request.query_params
-        branch_id = params.get("branch")
-        branch = None
-        if branch_id:
-            from core.models import Branch
-
-            branch = Branch.objects.filter(pk=branch_id, company=self.get_company()).first()
+        # الفرع النشط (ترويسة/معامل/فرع المستخدم): فرع آخر يُرفض، و?branch=
+        # ليس مرشحًا حرًا يُقرأ به دفتر حركة فرع آخر.
+        branch = branch_from_request(request)
         warehouse = None
         warehouse_id = params.get("warehouse")
         if warehouse_id:
@@ -312,8 +365,8 @@ class StockMovementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
             location = StorageLocation.objects.filter(pk=location_id, company=self.get_company()).first()
         return Response(
             stock_movement_ledger(
-                self.get_company(),
-                product,
+                company=self.get_company(),
+                product=product,
                 date_from=params.get("date_from"),
                 date_to=params.get("date_to"),
                 branch=branch,
@@ -437,10 +490,18 @@ class SalesInvoiceAdjustmentItemViewSet(CompanyScopedMixin, viewsets.ModelViewSe
         instance.delete()
 
 
-class SalesInvoiceAdjustmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class SalesInvoiceAdjustmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    """بنود إضافة/خصم الفواتير: نطاق الفرع يُقرأ من فاتورة البند.
+
+    البند مربوط بفاتورة فرع بعينه ولا حقل فرع له؛ بلا هذا النطاق
+    كان مستخدم فرع يقرأ بند فرع آخر ويعدّل مبلغه (فيُعاد حساب
+    إجمالي فاتورة الفرع الآخر) أو يحذفه وهو مسودة.
+    """
+
     queryset = SalesInvoiceAdjustment.objects.select_related("invoice", "item", "account").all()
     serializer_class = SalesInvoiceAdjustmentSerializer
     company_field = "invoice__company"
+    branch_field = "invoice__branch"
     permission_map = {
         "list": RETAIL_READ,
         "retrieve": RETAIL_READ,
@@ -451,7 +512,7 @@ class SalesInvoiceAdjustmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     }
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         invoice = self.request.query_params.get("invoice")
         return qs.filter(invoice_id=invoice) if invoice else qs
 
@@ -843,7 +904,7 @@ class SalesQuotationViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScop
         quotation = self.get_object()
         previous = quotation.status
         try:
-            accept_quotation(quotation, created_by=request.user)
+            accept_quotation(quotation, created_by=request.user, branch=self.get_active_branch())
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         self.audit_status_change(quotation, "accept", previous)
@@ -873,7 +934,7 @@ class SalesQuotationViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScop
         quotation = self.get_object()
         previous = quotation.status
         try:
-            order = convert_quotation_to_order(quotation, created_by=request.user)
+            order = convert_quotation_to_order(quotation, created_by=request.user, branch=self.get_active_branch())
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         self.audit_status_change(
@@ -965,7 +1026,10 @@ class SalesOrderViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScopedMi
         previous = order.status
         try:
             invoice = convert_order_to_invoice(
-                order, created_by=request.user, invoice_date=request.data.get("invoice_date") or None
+                order,
+                created_by=request.user,
+                invoice_date=request.data.get("invoice_date") or None,
+                branch=self.get_active_branch(),
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -1023,7 +1087,7 @@ class SalesReturnViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScopedM
     def post(self, request, pk=None):
         sales_return = self.get_object()
         try:
-            post_sales_return(sales_return, created_by=request.user)
+            post_sales_return(sales_return, created_by=request.user, branch=self.get_active_branch())
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(sales_return).data)
@@ -1032,7 +1096,7 @@ class SalesReturnViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScopedM
     def reverse(self, request, pk=None):
         sales_return = self.get_object()
         try:
-            reverse_sales_return(sales_return, created_by=request.user)
+            reverse_sales_return(sales_return, created_by=request.user, branch=self.get_active_branch())
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(sales_return).data)
@@ -1561,7 +1625,7 @@ class PosSessionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelVie
                 status=status.HTTP_400_BAD_REQUEST,
             )
         try:
-            close_pos_session(session, counted_cash=counted, closed_by=request.user)
+            close_pos_session(session, counted_cash=counted, closed_by=request.user, branch=self.get_active_branch())
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(session).data)
@@ -1585,6 +1649,13 @@ class ZReportView(APIView):
             branch = Branch.objects.get(pk=branch_id, company=company)
         except Branch.DoesNotExist:
             return Response({"detail": "الفرع غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
+        # الفرع المطلوب داخل نطاق المستخدم: فحص تبعية الفرع للشركة وحده
+        # كان يسمح لمستخدم فرع بقراءة مبيعات ونقدية فرع آخر برقمه.
+        active_branch = branch_from_request(request)
+        if active_branch is not None and active_branch.pk != branch.pk:
+            from rest_framework.exceptions import PermissionDenied
+
+            raise PermissionDenied("ليس لديك صلاحية عرض بيانات فرع آخر.")
         date_str = request.query_params.get("date") or str(timezone.localdate())
         try:
             report_date = datetime.date.fromisoformat(date_str)
@@ -1598,19 +1669,22 @@ class ZReportView(APIView):
 # ---------------------------------------------------------------------------
 
 
-class ProductBatchViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+class ProductBatchViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
+    """تشغيلات المنتجات: نطاق الفرع النشط.
+
+    التشغيلة تحمل كمية وتاريخ انتهاء وفرعًا؛ والشركة وحدها كانت
+    النطاق فتُقرأ تشغيلة فرع آخر وكميته وتاريخ انتهائه.
+    """
+
     queryset = ProductBatch.objects.select_related("product", "branch").all()
     serializer_class = ProductBatchSerializer
     permission_map = {"list": RETAIL_READ, "retrieve": RETAIL_READ}
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         product = self.request.query_params.get("product")
         if product:
             qs = qs.filter(product_id=product)
-        branch = self.request.query_params.get("branch")
-        if branch:
-            qs = qs.filter(branch_id=branch)
         expiring = self.request.query_params.get("expiring")
         if expiring == "1":
             import datetime
@@ -1623,19 +1697,18 @@ class ProductBatchViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         return qs.order_by("expiry_date", "id")
 
 
-class ProductSerialViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+class ProductSerialViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
+    """سيريالات المنتجات: نطاق الفرع النشط (السيريال مملوك لفرع)."""
+
     queryset = ProductSerial.objects.select_related("product", "branch").all()
     serializer_class = ProductSerialSerializer
     permission_map = {"list": RETAIL_READ, "retrieve": RETAIL_READ}
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         product = self.request.query_params.get("product")
         if product:
             qs = qs.filter(product_id=product)
-        branch = self.request.query_params.get("branch")
-        if branch:
-            qs = qs.filter(branch_id=branch)
         stat = self.request.query_params.get("status")
         if stat:
             qs = qs.filter(status=stat)
@@ -1691,7 +1764,13 @@ class DeliveryNoteViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
         return Response(self.get_serializer(note).data)
 
 
-class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    """جلسات الجرد: نطاق الفرع النشط قراءة وإنشاءً وتعديلًا.
+
+    مرشح ?branch= الاختياري لم يكن قيدًا أمنيًا، والفرع كان يُقبل كما
+    يُرسل، فتفتح جلسة جرد على فرع آخر (واعتمادها يسوّي مخزونه).
+    """
+
     queryset = (
         StockCountSession.objects.select_related("branch").prefetch_related("lines__product", "lines__batch").all()
     )
@@ -1712,12 +1791,9 @@ class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     }
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "count_date")
-        branch = self.request.query_params.get("branch")
-        if branch:
-            qs = qs.filter(branch_id=branch)
         return qs.order_by("-count_date", "-id")
 
     def perform_create(self, serializer):
@@ -1829,7 +1905,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def start(self, request, pk=None):
         session = self.get_object()
         try:
-            start_count_session(session, created_by=request.user)
+            start_count_session(session, created_by=request.user, branch=self.get_active_branch())
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(session).data)
@@ -1842,7 +1918,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         counts = request.data.get("counts") or []
         try:
             save_counted_quantities(session, counts=counts)
-            submit_count_session(session, created_by=request.user)
+            submit_count_session(session, created_by=request.user, branch=self.get_active_branch())
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(session).data)
@@ -1860,6 +1936,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 session,
                 created_by=request.user,
                 reason=str(request.data.get("reason") or "").strip(),
+                branch=self.get_active_branch(),
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -1876,7 +1953,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def cancel(self, request, pk=None):
         session = self.get_object()
         try:
-            cancel_count_session(session, created_by=request.user)
+            cancel_count_session(session, created_by=request.user, branch=self.get_active_branch())
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(session).data)
@@ -1920,7 +1997,7 @@ class InventoryValuationAssessmentViewSet(CompanyScopedMixin, BranchScopedMixin,
     def post(self, request, pk=None):
         assessment = self.get_object()
         try:
-            post_nrv_assessment(assessment, created_by=request.user)
+            post_nrv_assessment(assessment, created_by=request.user, branch=self.get_active_branch())
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(assessment).data)
@@ -1929,7 +2006,7 @@ class InventoryValuationAssessmentViewSet(CompanyScopedMixin, BranchScopedMixin,
     def reverse(self, request, pk=None):
         assessment = self.get_object()
         try:
-            reverse_nrv_assessment(assessment, created_by=request.user)
+            reverse_nrv_assessment(assessment, created_by=request.user, branch=self.get_active_branch())
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(assessment).data)

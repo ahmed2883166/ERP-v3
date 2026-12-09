@@ -22,6 +22,7 @@ from accounting.services import (
 )
 from audit.services import log_action, log_model_change
 from core.models import Branch
+from core.permissions import assert_document_branch
 from core.services import assert_not_self_approval, next_number
 
 from .costing import (
@@ -1878,12 +1879,15 @@ def _validate_return_tracking(sales_return: SalesReturn, lines) -> dict:
 
 
 @transaction.atomic
-def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=None) -> SalesReturn:
+def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=None, branch=None) -> SalesReturn:
     """ترحيل مرتجع: إعادة المخزون بتكلفة البيع الأصلية + قيد عكس البيع.
 
     الكمية تعود إلى نفس المخزن الذي صُرفت منه عند البيع (من حركة البيع
     الأصلية)؛ warehouse الصريح يتقدم عليها، والمفقود يُحلّ إلى الافتراضي.
+
+    branch: الفرع النشط للطلب (None = كل الفروع) — مرتجع فرع آخر مرفوض.
     """
+    assert_document_branch(sales_return, branch, label="المرتجع")
     locked = SalesReturn.objects.select_for_update().get(pk=sales_return.pk)
     sales_return.__dict__.update(locked.__dict__)
     sales_return._state.fields_cache.clear()
@@ -2182,8 +2186,12 @@ def post_sales_return(sales_return: SalesReturn, *, created_by=None, warehouse=N
 
 
 @transaction.atomic
-def reverse_sales_return(sales_return: SalesReturn, *, created_by=None) -> SalesReturn:
-    """عكس مرتجع مرحّل: خصم المخزون مجددًا + عكس قيده + رد مبلغ الخزينة."""
+def reverse_sales_return(sales_return: SalesReturn, *, created_by=None, branch=None) -> SalesReturn:
+    """عكس مرتجع مرحّل: خصم المخزون مجددًا + عكس قيده + رد مبلغ الخزينة.
+
+    branch: الفرع النشط للطلب (None = كل الفروع) — مرتجع فرع آخر مرفوض.
+    """
+    assert_document_branch(sales_return, branch, label="المرتجع")
     # قفل صف المرتجع قبل قراءة حالته — كترحيله تمامًا. عكسان متزامنان
     # يتسلسلان على القفل، والثاني يقرأ REVERSED بعد حفظ الأول فيُرفض
     # قبل أي خصم مخزون/تشغيلة أو رد خزينة ثانٍ؛ transaction.atomic
@@ -2308,12 +2316,15 @@ def compute_order_totals(order: SalesOrder) -> SalesOrder:
     return order
 
 
-def accept_quotation(quotation: SalesQuotation, *, created_by=None) -> SalesQuotation:
+def accept_quotation(quotation: SalesQuotation, *, created_by=None, branch=None) -> SalesQuotation:
     """قبول عرض سعر (مع التحقق من صلاحيته).
 
     العرض المنتهي يُحفظ بحالة EXPIRED ثم يُرفض القبول؛ الحفظ يسبق الرفض
     خارج أي savepoint خاص بهذه الدالة حتى لا يتراجع مع الاستثناء.
+
+    branch: الفرع النشط للطلب (None = كل الفروع) — عرض فرع آخر مرفوض.
     """
+    assert_document_branch(quotation, branch, label="عرض السعر")
     if quotation.status not in (
         SalesQuotation.Status.DRAFT,
         SalesQuotation.Status.SENT,
@@ -2329,8 +2340,12 @@ def accept_quotation(quotation: SalesQuotation, *, created_by=None) -> SalesQuot
 
 
 @transaction.atomic
-def convert_quotation_to_order(quotation: SalesQuotation, *, created_by=None) -> SalesOrder:
-    """تحويل عرض مقبول إلى أمر بيع (بنفس البنود والأسعار)."""
+def convert_quotation_to_order(quotation: SalesQuotation, *, created_by=None, branch=None) -> SalesOrder:
+    """تحويل عرض مقبول إلى أمر بيع (بنفس البنود والأسعار).
+
+    branch: الفرع النشط للطلب (None = كل الفروع) — عرض فرع آخر مرفوض.
+    """
+    assert_document_branch(quotation, branch, label="عرض السعر")
     if quotation.status != SalesQuotation.Status.ACCEPTED:
         raise ValueError("لا يمكن تحويل عرض غير مقبول إلى أمر بيع.")
     number = _next_number(quotation.company, "sales_order_counter", "SO")
@@ -2362,11 +2377,14 @@ def convert_quotation_to_order(quotation: SalesQuotation, *, created_by=None) ->
 
 
 @transaction.atomic
-def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date=None) -> SalesInvoice:
+def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date=None, branch=None) -> SalesInvoice:
     """إنشاء فاتورة مسودة من أمر بيع — بالكميات غير المُفوترة فقط.
 
     لا ترحيل هنا (الفاتورة مسودة)، فلا ازدواج في القيد أو المخزون.
+
+    branch: الفرع النشط للطلب (None = كل الفروع) — أمر فرع آخر مرفوض.
     """
+    assert_document_branch(order, branch, label="أمر البيع")
     if order.status == SalesOrder.Status.CANCELLED:
         raise ValueError("لا يمكن فوترة أمر ملغي.")
     all_lines = list(order.lines.all())
@@ -2951,8 +2969,12 @@ def create_opening_stock(
 
 
 @transaction.atomic
-def reverse_opening_stock(entry, *, reason, created_by=None):
-    """عكس موثق بدل الحذف: حركة عكس + خصم الطبقة/المتوسط + عكس القيد."""
+def reverse_opening_stock(entry, *, reason, created_by=None, branch=None):
+    """عكس موثق بدل الحذف: حركة عكس + خصم الطبقة/المتوسط + عكس القيد.
+
+    branch: الفرع النشط للطلب (None = كل الفروع) — رصيد فرع آخر مرفوض.
+    """
+    assert_document_branch(entry, branch, label="الرصيد الافتتاحي")
     if not (reason or "").strip():
         raise ValueError("سبب عكس الرصيد الافتتاحي مطلوب.")
     locked = OpeningStock.objects.select_for_update().get(pk=entry.pk)
@@ -3343,8 +3365,12 @@ def z_report(*, company, branch, report_date):
 
 
 @transaction.atomic
-def close_pos_session(session: PosSession, *, counted_cash, closed_by=None) -> PosSession:
-    """إغلاق جلسة نقطة بيع: مطابقة النقدية المتوقعة مع المعدودة."""
+def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, branch=None) -> PosSession:
+    """إغلاق جلسة نقطة بيع: مطابقة النقدية المتوقعة مع المعدودة.
+
+    branch: الفرع النشط للطلب (None = كل الفروع) — جلسة فرع آخر مرفوضة.
+    """
+    assert_document_branch(session, branch, label="جلسة نقطة البيع")
     if session.status != PosSession.Status.OPEN:
         raise ValueError("الجلسة مغلقة بالفعل.")
     counted_cash = Decimal(str(counted_cash))
@@ -3640,14 +3666,17 @@ def _open_count_session_for_branch(company, branch, exclude_pk=None):
 
 
 @transaction.atomic
-def start_count_session(session: StockCountSession, *, created_by=None) -> StockCountSession:
+def start_count_session(session: StockCountSession, *, created_by=None, branch=None) -> StockCountSession:
     """بدء العدّ: لقطة الكميات الدفترية لبنود الجلسة (لا تُعرض على العادّ).
 
     يُرفض إن كانت هناك جلسة مفتوحة أخرى لنفس الفرع.
     COUNT-TEST-03: قفل صف الفرع أولًا يُسلسل بدء جلستين متزامنتين
     لنفس الفرع، ثم إعادة قراءة الجلسة مقفلة والتحقق بعد القفل —
     فلا تجتاز جلستان فحص «لا جلسة مفتوحة» معًا.
+
+    branch: الفرع النشط للطلب (None = كل الفروع) — جلسة فرع آخر مرفوضة.
     """
+    assert_document_branch(session, branch, label="جلسة الجرد")
     Branch.objects.select_for_update().get(pk=session.branch_id)
     locked = StockCountSession.objects.select_for_update().get(pk=session.pk)
     # تحديث كائن المستدعي من الصف المقفل (حالته قد تكون قديمة).
@@ -3746,8 +3775,12 @@ def save_counted_quantities(session: StockCountSession, *, counts) -> StockCount
     return session
 
 
-def submit_count_session(session: StockCountSession, *, created_by=None) -> StockCountSession:
-    """إرسال العدّ للمراجعة: كل البنود يجب أن تحمل كمية معدودة."""
+def submit_count_session(session: StockCountSession, *, created_by=None, branch=None) -> StockCountSession:
+    """إرسال العدّ للمراجعة: كل البنود يجب أن تحمل كمية معدودة.
+
+    branch: الفرع النشط للطلب (None = كل الفروع) — جلسة فرع آخر مرفوضة.
+    """
+    assert_document_branch(session, branch, label="جلسة الجرد")
     if session.status != StockCountSession.Status.COUNTING:
         raise ValueError("لا يمكن إرسال جلسة ليست في حالة العدّ للمراجعة.")
     if session.lines.filter(counted_quantity__isnull=True).exists():
@@ -3797,7 +3830,7 @@ def count_session_variances(session: StockCountSession) -> list:
 
 
 @transaction.atomic
-def approve_count_session(session: StockCountSession, *, created_by=None, reason="") -> StockCountSession:
+def approve_count_session(session: StockCountSession, *, created_by=None, reason="", branch=None) -> StockCountSession:
     """اعتماد الجرد: إنشاء تسوية (COUNT) من الفروقات وترحيلها عبر
     المسار القائم (post_stock_adjustment) — لا كتابة مباشرة على الأرصدة.
 
@@ -3807,7 +3840,10 @@ def approve_count_session(session: StockCountSession, *, created_by=None, reason
 
     reason (اختياري): سبب فرق الجرد كما يذكره المعتمد — يُحفظ على
     التسوية الناتجة وفي سجل التدقيق؛ وبلا سبب يُستخدم بيان الجلسة.
+
+    branch: الفرع النشط للطلب (None = كل الفروع) — جلسة فرع آخر مرفوضة.
     """
+    assert_document_branch(session, branch, label="جلسة الجرد")
     locked = StockCountSession.objects.select_for_update().get(pk=session.pk)
     session.__dict__.update(locked.__dict__)
     session._state.fields_cache.clear()
@@ -3891,8 +3927,9 @@ def approve_count_session(session: StockCountSession, *, created_by=None, reason
 
 
 @transaction.atomic
-def cancel_count_session(session: StockCountSession, *, created_by=None) -> StockCountSession:
+def cancel_count_session(session: StockCountSession, *, created_by=None, branch=None) -> StockCountSession:
     """إلغاء جلسة في المسودة/العدّ/المراجعة — بلا أي أثر مخزني."""
+    assert_document_branch(session, branch, label="جلسة الجرد")
     if session.status not in (
         StockCountSession.Status.DRAFT,
         StockCountSession.Status.COUNTING,
@@ -4381,8 +4418,11 @@ def receive_stock_transfer(
 
 
 @transaction.atomic
-def post_nrv_assessment(assessment: InventoryValuationAssessment, *, created_by=None) -> InventoryValuationAssessment:
+def post_nrv_assessment(
+    assessment: InventoryValuationAssessment, *, created_by=None, branch=None
+) -> InventoryValuationAssessment:
     """ترحيل تقييم NRV: تخفيض الطبقات/المتوسط + قيد Dr 5200 / Cr 1200."""
+    assert_document_branch(assessment, branch, label="تقييم NRV")
     # قفل صف التقييم قبل فحص الحالة: ترحيلان متزامنان يتسلسلان،
     # والثاني يرى الحالة بعد الأول فيُرفض.
     locked = InventoryValuationAssessment.objects.select_for_update().get(pk=assessment.pk)
@@ -4457,13 +4497,14 @@ def post_nrv_assessment(assessment: InventoryValuationAssessment, *, created_by=
 
 @transaction.atomic
 def reverse_nrv_assessment(
-    assessment: InventoryValuationAssessment, *, created_by=None
+    assessment: InventoryValuationAssessment, *, created_by=None, branch=None
 ) -> InventoryValuationAssessment:
     """عكس تقييم NRV: إعادة الطبقات/المتوسط بالضبط + عكس القيد.
 
     يُرفض إن صُرف جزء من الكمية المخفَّضة أو تغيّرت التكلفة بعد
     التقييم (انظر restore_nrv_write_down) — لا عكس تقريبي.
     """
+    assert_document_branch(assessment, branch, label="تقييم NRV")
     if assessment.status != InventoryValuationAssessment.Status.POSTED:
         raise ValueError("لا يمكن عكس تقييم NRV غير مرحّل.")
     if not assessment.journal_entry_id:

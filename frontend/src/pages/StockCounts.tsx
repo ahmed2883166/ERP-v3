@@ -1,7 +1,7 @@
 // الجرد الفعلي (الحزمة ب): إنشاء جلسة ← بدء (لقطة الكميات الدفترية،
 // العدّ أعمى: العادّ لا يرى الكمية الدفترية) ← إدخال المعدود ←
 // مراجعة الفروق ← اعتماد يرحّل تسوية مخزون عبر المسار القائم.
-import { useState, type FormEvent } from "react";
+import { Fragment, useState, type FormEvent } from "react";
 import {
   apiGet,
   apiPost,
@@ -266,7 +266,7 @@ export default function StockCountsPage() {
               </thead>
               <tbody>
                 {(list.data ?? []).map((s) => (
-                  <>
+                  <Fragment key={s.id}>
                     <tr key={s.id}>
                       <td>{s.number ?? s.id}</td>
                       <td>{s.count_date}</td>
@@ -374,7 +374,7 @@ export default function StockCountsPage() {
                         </td>
                       </tr>
                     )}
-                  </>
+                  </Fragment>
                 ))}
               </tbody>
             </table>

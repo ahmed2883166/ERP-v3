@@ -331,6 +331,9 @@ export const STATUS_AR: Record<string, string> = {
   INVOICED: "مفوترة",
   OPEN: "مفتوحة",
   CLOSED: "مغلقة",
+  COUNTING: "جارٍ العدّ",
+  REVIEW: "بانتظار المراجعة",
+  SUBMITTED: "مقدَّمة",
 };
 
 export function statusAr(s?: string | null): string {

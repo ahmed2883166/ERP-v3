@@ -63,6 +63,60 @@ def _money(value) -> Decimal:
     return Decimal(str(value)).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+def _require_company(company, document, label: str) -> None:
+    """مستند مرتبط تابع لشركة أخرى — يُرفض بدل أن يُقرأ أو يُرحّل.
+
+    المعرّف وحده لا يكفي: مستند الشركة «أ» قد يشير إلى مشروع أو عقد أو
+    حساب خزينة من «ب» (صف قديم أو مسار داخلي يكتب بلا مسلسل)، فيُمرَّر
+    بالمعرّف ويُرحّل على دفاتر الشركتين معًا. كل مستند مرتبط يمر من هنا.
+    """
+    if document is not None and document.company_id != company.pk:
+        raise ValueError(f"{label} لا يتبع هذه الشركة.")
+
+
+def _assert_billing_documents(billing: ProgressBilling, company) -> None:
+    """مشروع المستخلص وعقده من شركة المستخلص نفسها."""
+    _require_company(company, billing.project, "مشروع المستخلص")
+    _require_company(company, billing.contract, "عقد المستخلص")
+
+
+def _assert_certificate_documents(certificate: SubcontractorCertificate, company) -> None:
+    """عقد الشهادة ومشروع العقد من الشركة نفسها."""
+    _require_company(company, certificate.contract, "عقد الشهادة")
+    _require_company(company, certificate.contract.project, "مشروع عقد الشهادة")
+
+
+def _assert_payment_documents(payment: SubcontractorPayment, company) -> None:
+    """عقد الدفعة وحساب خزينتها من الشركة نفسها."""
+    _require_company(company, payment.contract, "عقد الدفعة")
+    _require_company(company, payment.treasury_account, "حساب خزينة الدفعة")
+
+
+def _assert_collection_documents(collection: BillingCollection, company) -> None:
+    """مستخلص التحصيل وحساب خزينته من الشركة نفسها."""
+    _require_company(company, collection.billing, "مستخلص التحصيل")
+    _require_company(company, collection.treasury_account, "حساب خزينة التحصيل")
+
+
+def _assert_retention_release_documents(release: RetentionRelease, company) -> None:
+    """مستخلص الإفراج من الشركة نفسها."""
+    _require_company(company, release.billing, "مستخلص الإفراج")
+
+
+def _assert_material_issue_documents(issue: MaterialIssue, company) -> None:
+    """مشروع الصرفية وفرعها وصنفها من الشركة نفسها."""
+    _require_company(company, issue.project, "مشروع الصرفية")
+    _require_company(company, issue.branch, "فرع الصرفية")
+    _require_company(company, issue.product, "صنف الصرفية")
+
+
+def _assert_direct_expense_documents(expense: DirectExpense, company) -> None:
+    """مشروع المصروف وفرعه وحساب خزينته من الشركة نفسها."""
+    _require_company(company, expense.project, "مشروع المصروف")
+    _require_company(company, expense.branch, "فرع المصروف")
+    _require_company(company, expense.treasury_account, "حساب خزينة المصروف")
+
+
 # ---------------------------------------------------------------------------
 # عقود مقاولي الباطن ومدفوعاتهم
 # ---------------------------------------------------------------------------
@@ -132,7 +186,7 @@ def create_subcontractor_certificate(
 
 
 @transaction.atomic
-def approve_subcontractor_certificate(certificate_id, actor=None) -> SubcontractorCertificate:
+def approve_subcontractor_certificate(certificate_id, *, company, actor=None) -> SubcontractorCertificate:
     """اعتماد شهادة أعمال: مدين 6300 / دائن 2000 بالصافي + دائن 2300 بالمحجوز.
 
     التكلفة تُعترف بها هنا (أساس الاستحقاق) لا عند الدفع؛ والدفعة
@@ -143,13 +197,16 @@ def approve_subcontractor_certificate(certificate_id, actor=None) -> Subcontract
     (قفل العقد صريح هنا؛ قفل الشهادة بـ select_related كان يقفل
     صفوف العقد/الشركة المضمومة ضمنيًا، لكن الاعتماد على ذلك هش.)
     """
-    contract_id = SubcontractorCertificate.objects.values_list("contract_id", flat=True).get(pk=certificate_id)
+    contract_id = SubcontractorCertificate.objects.values_list("contract_id", flat=True).get(
+        pk=certificate_id, company=company
+    )
     SubcontractorContract.objects.select_for_update().get(pk=contract_id)
     certificate = (
         SubcontractorCertificate.objects.select_for_update()
         .select_related("company", "contract", "contract__project")
-        .get(pk=certificate_id)
+        .get(pk=certificate_id, company=company)
     )
+    _assert_certificate_documents(certificate, company)
     if certificate.status != SubcontractorCertificate.Status.DRAFT:
         raise ValueError("الشهادة ليست مسودة.")
     assert_not_self_approval(certificate.company_id, certificate.created_by_id, actor)
@@ -216,6 +273,8 @@ def create_subcontractor_payment(
     retention_held = _money(retention_held)
     if contract.company_id != company.pk:
         raise ValueError("العقد لا ينتمي إلى هذه الشركة.")
+    _require_company(company, branch, "فرع الدفعة")
+    _require_company(company, treasury_account, "حساب خزينة الدفعة")
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
     if retention_held < 0:
@@ -291,7 +350,7 @@ def create_subcontractor_payment(
 
 
 @transaction.atomic
-def reverse_subcontractor_payment(payment_id, actor=None) -> SubcontractorPayment:
+def reverse_subcontractor_payment(payment_id, *, company, actor=None) -> SubcontractorPayment:
     """عكس دفعة مقاول باطن: حركة خزينة عكسية (قبض) + عكس قيد المحجوز
     إن وُجد — بلا حذف."""
     payment = (
@@ -301,8 +360,9 @@ def reverse_subcontractor_payment(payment_id, actor=None) -> SubcontractorPaymen
             "contract",
             "treasury_account",
         )
-        .get(pk=payment_id)
+        .get(pk=payment_id, company=company)
     )
+    _assert_payment_documents(payment, company)
     if payment.status != SubcontractorPayment.Status.POSTED:
         raise ValueError("لا يوجد دفعة مرحّلة لعكسها.")
     txn = payment.treasury_transaction
@@ -479,8 +539,17 @@ def apply_billing_adjustments(billing, adjustments=None):
 
 
 @transaction.atomic
-def submit_billing(billing_id, actor=None) -> ProgressBilling:
-    billing = ProgressBilling.objects.select_for_update().get(pk=billing_id)
+def submit_billing(billing_id, *, company, actor=None) -> ProgressBilling:
+    """تقديم مستخلص: الشركة إلزامية والمستند يُجلب بها مع معرّفه.
+
+    بلا شرط الشركة كان معرّف مستخلص شركة «ب» يُقدَّم من «أ» بلا فحص.
+    """
+    billing = (
+        ProgressBilling.objects.select_for_update(of=("self",))
+        .select_related("project", "contract")
+        .get(pk=billing_id, company=company)
+    )
+    _assert_billing_documents(billing, company)
     if billing.status != ProgressBilling.Status.DRAFT:
         raise ValueError("لا يمكن تقديم مستخلص ليس مسودة.")
     if not billing.lines.exists():
@@ -491,9 +560,13 @@ def submit_billing(billing_id, actor=None) -> ProgressBilling:
 
 
 @transaction.atomic
-def approve_billing(billing_id, actor=None) -> ProgressBilling:
+def approve_billing(billing_id, *, company, actor=None) -> ProgressBilling:
     """اعتماد مستخلص وترحيل قيده: مدين 1100 بالصافي + مدين 1310 بالمحجوز /
-    دائن 4300 بالإجمالي. يرفض تجاوز كمية المقايسة في أي بند."""
+    دائن 4300 بالإجمالي. يرفض تجاوز كمية المقايسة في أي بند.
+
+    الشركة إلزامية: المستند يُجلب بمعرّفه وشركته معًا، وكل مستند
+    مرتبط به (المشروع، العقد، بنود المقايسة، حسابات بنود الإضافة)
+    يُفحص أنه من الشركة نفسها."""
     billing = (
         ProgressBilling.objects.select_for_update(of=("self",))
         .select_related(
@@ -501,8 +574,9 @@ def approve_billing(billing_id, actor=None) -> ProgressBilling:
             "project",
             "contract",
         )
-        .get(pk=billing_id)
+        .get(pk=billing_id, company=company)
     )
+    _assert_billing_documents(billing, company)
     if billing.status not in (
         ProgressBilling.Status.DRAFT,
         ProgressBilling.Status.SUBMITTED,
@@ -517,6 +591,7 @@ def approve_billing(billing_id, actor=None) -> ProgressBilling:
     for line in lines:
         if line.boq_item.project_id != billing.project_id:
             raise ValueError("بند مقايسة يخص مشروعًا آخر.")
+        _require_company(company, line.boq_item, "بند مقايسة المستخلص")
     # RISK-014: قفل بنود المقايسة قبل فحص الكمية — اعتمادان متزامنان
     # على البند نفسه يتسلسلان فلا يتجاوز مجموع المعتمد قيمة البند.
     from .models import BOQItem
@@ -559,7 +634,7 @@ def approve_billing(billing_id, actor=None) -> ProgressBilling:
     # هذا المستخلص لا يتجاوز قيمة العقد (عقد 100,000 لا يعتمد
     # مستخلصات بـ120,000). قفل صف العقد يسلّسل اعتمادين متزامنين.
     if billing.contract_id is not None:
-        contract = Contract.objects.select_for_update().get(pk=billing.contract_id)
+        contract = Contract.objects.select_for_update().get(pk=billing.contract_id, company=company)
         approved_total = ProgressBilling.objects.filter(
             contract=contract,
             status__in=(ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID),
@@ -574,6 +649,7 @@ def approve_billing(billing_id, actor=None) -> ProgressBilling:
     for adj in adjustments:
         if adj.account.company_id != billing.company_id:
             raise ValueError("حساب بند تابع لشركة أخرى.")
+        _require_company(company, adj.item, "بند إضافة/خصم المستخلص")
         if not adj.account.is_active:
             raise ValueError("حساب بند غير نشط — فعّله أو غيّر حساب البند.")
         if adj.item.customer_id != billing.project.client_id:
@@ -633,9 +709,14 @@ def approve_billing(billing_id, actor=None) -> ProgressBilling:
 
 
 @transaction.atomic
-def reverse_billing(billing_id, actor=None) -> ProgressBilling:
+def reverse_billing(billing_id, *, company, actor=None) -> ProgressBilling:
     """عكس مستخلص معتمَد — مرفوض إن وُجد تحصيل أو إفراج محجوز مرحّل."""
-    billing = ProgressBilling.objects.select_for_update().get(pk=billing_id)
+    billing = (
+        ProgressBilling.objects.select_for_update(of=("self",))
+        .select_related("project", "contract")
+        .get(pk=billing_id, company=company)
+    )
+    _assert_billing_documents(billing, company)
     if billing.status != ProgressBilling.Status.APPROVED:
         raise ValueError("لا يوجد مستخلص معتمَد لعكسه (اعكس التحصيلات أولًا).")
     if billing_collected(billing) > 0:
@@ -664,6 +745,7 @@ def collect_billing(
     # فيظهر التحصيل في فرع وقيده/مستخلصه في فرع آخر.
     if billing.company_id != company.pk:
         raise ValueError("المستخلص لا يتبع هذه الشركة.")
+    _require_company(company, billing.project, "مشروع المستخلص")
     if branch is None:
         branch = billing.project.branch
     if branch is None:
@@ -715,7 +797,7 @@ def collect_billing(
 
 
 @transaction.atomic
-def reverse_collection(collection_id, actor=None) -> BillingCollection:
+def reverse_collection(collection_id, *, company, actor=None) -> BillingCollection:
     """عكس تحصيل مستخلص: حركة خزينة عكسية (صرف) — مرفوضة عند عدم كفاية
     رصيد الخزينة."""
     collection = (
@@ -725,8 +807,9 @@ def reverse_collection(collection_id, actor=None) -> BillingCollection:
             "billing",
             "treasury_account",
         )
-        .get(pk=collection_id)
+        .get(pk=collection_id, company=company)
     )
+    _assert_collection_documents(collection, company)
     if collection.status != BillingCollection.Status.POSTED:
         raise ValueError("لا يوجد تحصيل مرحّل لعكسه.")
     txn = collection.treasury_transaction
@@ -753,7 +836,7 @@ def reverse_collection(collection_id, actor=None) -> BillingCollection:
 
 
 @transaction.atomic
-def release_retention(billing_id, amount, release_date=None, actor=None) -> RetentionRelease:
+def release_retention(billing_id, amount, *, company, release_date=None, actor=None) -> RetentionRelease:
     """إفراج عن محجوز ضمان مستخلص عند التسليم: مدين 1100 / دائن 1310."""
     amount = _money(amount)
     billing = (
@@ -762,8 +845,9 @@ def release_retention(billing_id, amount, release_date=None, actor=None) -> Rete
             "company",
             "project",
         )
-        .get(pk=billing_id)
+        .get(pk=billing_id, company=company)
     )
+    _assert_billing_documents(billing, company)
     if billing.status not in (
         ProgressBilling.Status.APPROVED,
         ProgressBilling.Status.PAID,
@@ -803,7 +887,7 @@ def release_retention(billing_id, amount, release_date=None, actor=None) -> Rete
 
 
 @transaction.atomic
-def reverse_retention_release(release_id, actor=None) -> RetentionRelease:
+def reverse_retention_release(release_id, *, company, actor=None) -> RetentionRelease:
     """عكس إفراج محجوز — مرفوض إن كان المبلغ المُفرَج عنه قد حُصِّل بالفعل."""
     release = (
         RetentionRelease.objects.select_for_update()
@@ -811,8 +895,9 @@ def reverse_retention_release(release_id, actor=None) -> RetentionRelease:
             "company",
             "billing",
         )
-        .get(pk=release_id)
+        .get(pk=release_id, company=company)
     )
+    _assert_retention_release_documents(release, company)
     if release.status != RetentionRelease.Status.POSTED:
         raise ValueError("لا يوجد إفراج مرحّل لعكسه.")
     billing = release.billing
@@ -833,7 +918,7 @@ def reverse_retention_release(release_id, actor=None) -> RetentionRelease:
 
 
 @transaction.atomic
-def post_material_issue(issue_id, actor=None) -> MaterialIssue:
+def post_material_issue(issue_id, *, company, actor=None) -> MaterialIssue:
     """ترحيل صرفية مواد: صرف من المخزون بتكلفة محرك الجرد + قيد
     مدين 6300 / دائن 1200."""
     issue = (
@@ -844,8 +929,9 @@ def post_material_issue(issue_id, actor=None) -> MaterialIssue:
             "project",
             "product",
         )
-        .get(pk=issue_id)
+        .get(pk=issue_id, company=company)
     )
+    _assert_material_issue_documents(issue, company)
     if issue.status != MaterialIssue.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل صرفية ليست مسودة.")
     if issue.quantity <= 0:
@@ -885,7 +971,7 @@ def post_material_issue(issue_id, actor=None) -> MaterialIssue:
 
 
 @transaction.atomic
-def reverse_material_issue(issue_id, actor=None) -> MaterialIssue:
+def reverse_material_issue(issue_id, *, company, actor=None) -> MaterialIssue:
     """عكس صرفية مواد: إعادة شرائح الطبقات المستهلَكة بعينها
     (لا متوسط مخلوط يغيّر FIFO اللاحق) + عكس القيد. صرفية قديمة
     بلا تفصيل محفوظ تعود بالمتوسط كما كان."""
@@ -897,8 +983,9 @@ def reverse_material_issue(issue_id, actor=None) -> MaterialIssue:
             "project",
             "product",
         )
-        .get(pk=issue_id)
+        .get(pk=issue_id, company=company)
     )
+    _assert_material_issue_documents(issue, company)
     if issue.status != MaterialIssue.Status.POSTED:
         raise ValueError("لا يوجد صرفية مرحّلة لعكسها.")
     if issue.journal_entry is None:
@@ -941,6 +1028,9 @@ def create_direct_expense(
     amount = _money(amount)
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
+    _require_company(company, project, "مشروع المصروف")
+    _require_company(company, branch, "فرع المصروف")
+    _require_company(company, treasury_account, "حساب خزينة المصروف")
     txn = post_treasury_transaction(
         company=company,
         treasury_account=treasury_account,
@@ -968,16 +1058,19 @@ def create_direct_expense(
 
 
 @transaction.atomic
-def reverse_direct_expense(expense_id, actor=None) -> DirectExpense:
+def reverse_direct_expense(expense_id, *, company, actor=None) -> DirectExpense:
     """عكس مصروف مباشر: حركة خزينة عكسية (قبض) مقابل 6300."""
     expense = (
         DirectExpense.objects.select_for_update()
         .select_related(
             "company",
+            "project",
+            "branch",
             "treasury_account",
         )
-        .get(pk=expense_id)
+        .get(pk=expense_id, company=company)
     )
+    _assert_direct_expense_documents(expense, company)
     if expense.status != DirectExpense.Status.POSTED:
         raise ValueError("لا يوجد مصروف مرحّل لعكسه.")
     txn = expense.treasury_transaction

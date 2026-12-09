@@ -63,7 +63,9 @@ class CollectBillingBranchTests(TestCase):
         BillingLine.objects.create(
             billing=billing, boq_item=boq, executed_quantity=Decimal("40"), unit_price=Decimal("1000")
         )
-        self.billing = approve_billing(billing.pk, actor=self.approver)  # إجمالي 40,000، صافي 36,000
+        self.billing = approve_billing(
+            billing.pk, actor=self.approver, company=self.company
+        )  # إجمالي 40,000، صافي 36,000
 
     def _collect(self, branch, treasury=None):
         return collect_billing(

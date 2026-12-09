@@ -107,7 +107,7 @@ class ProjectCostReportAdjustmentsTests(TestCase):
                 {"item": self.ded_item.pk, "amount": "200"},
             ],
         )
-        approve_billing(billing.pk, actor=self.approver)
+        approve_billing(billing.pk, actor=self.approver, company=self.company)
         billing.refresh_from_db()
         return billing
 
@@ -141,7 +141,7 @@ class ProjectCostReportAdjustmentsTests(TestCase):
 
     def test_billing_without_adjustments_keeps_the_old_numbers(self):
         billing = self._billing()
-        approve_billing(billing.pk, actor=self.approver)
+        approve_billing(billing.pk, actor=self.approver, company=self.company)
         billing.refresh_from_db()
 
         report = project_cost_report(self.project)
@@ -178,7 +178,7 @@ class ProjectCostReportAdjustmentsTests(TestCase):
     def test_deduction_only_billing_reports_negative_net(self):
         billing = self._billing()
         apply_billing_adjustments(billing, [{"item": self.ded_item.pk, "amount": "200"}])
-        approve_billing(billing.pk, actor=self.approver)
+        approve_billing(billing.pk, actor=self.approver, company=self.company)
         billing.refresh_from_db()
         report = project_cost_report(self.project)
         self.assertEqual(report["revenue"], Decimal("10000.00"))

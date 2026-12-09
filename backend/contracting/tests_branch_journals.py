@@ -90,14 +90,16 @@ class ContractingBranchJournalTests(TestCase):
 
     def test_billing_and_retention_journals_carry_project_branch(self):
         project, contract, boq = self._project(self.branch)
-        billing = approve_billing(self._billing(project, contract, boq).pk, actor=self.user)
+        billing = approve_billing(self._billing(project, contract, boq).pk, actor=self.user, company=self.company)
         # مستخلص 40000، محجوز 4000، صافي 36000 — القيد بفرع المشروع.
         self.assertEqual(billing.journal_entry.branch_id, self.branch.pk)
         self.assertEqual(tb_balance(self.company, "4300", self.branch), Decimal("-40000"))
         self.assertEqual(tb_balance(self.company, "4300", self.branch_b), Decimal("0"))
         self.assertEqual(tb_balance(self.company, "4300"), Decimal("-40000"))
 
-        release = release_retention(billing.pk, Decimal("4000"), release_date=self.today, actor=self.user)
+        release = release_retention(
+            billing.pk, Decimal("4000"), release_date=self.today, actor=self.user, company=self.company
+        )
         self.assertEqual(release.journal_entry.branch_id, self.branch.pk)
         # بعد الإفراج: 1310 يتصفّر في ميزان الفرع، و1100 = 40000.
         self.assertEqual(tb_balance(self.company, "1310", self.branch), Decimal("0"))
@@ -126,7 +128,7 @@ class ContractingBranchJournalTests(TestCase):
             amount=Decimal("20000"),
             user=self.user,
         )
-        cert = approve_subcontractor_certificate(cert.pk, actor=self.approver)
+        cert = approve_subcontractor_certificate(cert.pk, actor=self.approver, company=self.company)
         self.assertEqual(cert.journal_entry.branch_id, self.branch.pk)
         self.assertEqual(tb_balance(self.company, "6300", self.branch), Decimal("20000"))
         self.assertEqual(tb_balance(self.company, "6300", self.branch_b), Decimal("0"))
@@ -134,7 +136,7 @@ class ContractingBranchJournalTests(TestCase):
 
     def test_branchless_project_journals_company_level_only(self):
         project, contract, boq = self._project(None)
-        billing = approve_billing(self._billing(project, contract, boq).pk, actor=self.user)
+        billing = approve_billing(self._billing(project, contract, boq).pk, actor=self.user, company=self.company)
         self.assertIsNone(billing.journal_entry.branch_id)
         self.assertEqual(tb_balance(self.company, "4300", self.branch), Decimal("0"))
         self.assertEqual(tb_balance(self.company, "4300"), Decimal("-40000"))

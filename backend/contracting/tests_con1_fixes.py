@@ -88,7 +88,7 @@ class ContractingCon1Tests(TestCase):
             created_by=self.user,
         )
         BillingLine.objects.create(billing=billing, boq_item=self.boq, executed_quantity=D(qty), unit_price=D("1000"))
-        return approve_billing(billing.pk, actor=self.approver)
+        return approve_billing(billing.pk, actor=self.approver, company=self.company)
 
     def test_approved_uncollected_billing_does_not_block_year_close(self):
         billing = self._billing(qty="100", tax_rate="0")
@@ -118,7 +118,7 @@ class ContractingCon1Tests(TestCase):
             amount=D("120000"),
             user=self.user,
         )
-        cert = approve_subcontractor_certificate(cert.pk, actor=self.approver)
+        cert = approve_subcontractor_certificate(cert.pk, actor=self.approver, company=self.company)
         self.assertEqual(cert.retention_amount, D("6000.00"))
         self.assertEqual(self.gl("2300"), D("-6000"))
         self.assertEqual(self.gl("2000"), D("-114000"))

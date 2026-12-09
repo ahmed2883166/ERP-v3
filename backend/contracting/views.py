@@ -234,7 +234,7 @@ class SubcontractorPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewset
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
-        payment = reverse_subcontractor_payment(pk, actor=request.user)
+        payment = reverse_subcontractor_payment(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(payment).data)
 
 
@@ -279,7 +279,9 @@ class SubcontractorCertificateViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
     @_service_error
     @action(detail=True, methods=["post"])
     def approve(self, request, pk=None):
-        certificate = approve_subcontractor_certificate(pk, actor=request.user)
+        certificate = approve_subcontractor_certificate(
+            self.get_object().pk, company=self.get_company(), actor=request.user
+        )
         return Response(self.get_serializer(certificate).data)
 
 
@@ -314,19 +316,19 @@ class ProgressBillingViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @_service_error
     @action(detail=True, methods=["post"])
     def submit(self, request, pk=None):
-        billing = submit_billing(pk, actor=request.user)
+        billing = submit_billing(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(billing).data)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def approve(self, request, pk=None):
-        billing = approve_billing(pk, actor=request.user)
+        billing = approve_billing(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(billing).data)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
-        billing = reverse_billing(pk, actor=request.user)
+        billing = reverse_billing(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(billing).data)
 
     @_service_error
@@ -359,6 +361,7 @@ class ProgressBillingViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         release = release_retention(
             billing.pk,
             serializer.validated_data["amount"],
+            company=self.get_company(),
             release_date=serializer.validated_data["release_date"],
             actor=request.user,
         )
@@ -440,7 +443,7 @@ class BillingCollectionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.M
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
-        collection = reverse_collection(pk, actor=request.user)
+        collection = reverse_collection(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(collection).data)
 
 
@@ -470,7 +473,7 @@ class RetentionReleaseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
-        release = reverse_retention_release(pk, actor=request.user)
+        release = reverse_retention_release(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(release).data)
 
 
@@ -505,13 +508,13 @@ class MaterialIssueViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Model
     @_service_error
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
-        issue = post_material_issue(pk, actor=request.user)
+        issue = post_material_issue(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(issue).data)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
-        issue = reverse_material_issue(pk, actor=request.user)
+        issue = reverse_material_issue(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(issue).data)
 
 
@@ -562,7 +565,7 @@ class DirectExpenseViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Model
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
-        expense = reverse_direct_expense(pk, actor=request.user)
+        expense = reverse_direct_expense(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(expense).data)
 
 

@@ -90,7 +90,7 @@ class ContractingConcurrencyTests(TransactionTestCase):
 
     def test_concurrent_collections_reject_excess(self):
         billing = self._billing("PB-1", "10")  # صافي 10000
-        approve_billing(billing.pk, actor=self.approver)
+        approve_billing(billing.pk, actor=self.approver, company=self.company)
 
         def collect():
             return collect_billing(
@@ -117,7 +117,7 @@ class ContractingConcurrencyTests(TransactionTestCase):
         def approve():
             with lock:
                 billing_id = next(ids)
-            return approve_billing(billing_id, actor=self.approver).pk
+            return approve_billing(billing_id, actor=self.approver, company=self.company).pk
 
         results = run_concurrent(approve)
         self.assertEqual(sorted(kind for kind, _ in results), ["err", "ok"], results)
@@ -142,22 +142,22 @@ class ContractingConcurrencyTests(TransactionTestCase):
     def test_duplicate_boq_lines_aggregated_rejected(self):
         billing = self._billing_lines("PB-DUP", ["60", "60"])
         with self.assertRaisesMessage(ValueError, "تتجاوز كمية المقايسة"):
-            approve_billing(billing.pk, actor=self.approver)
+            approve_billing(billing.pk, actor=self.approver, company=self.company)
         billing.refresh_from_db()
         self.assertNotEqual(billing.status, ProgressBilling.Status.APPROVED)
 
     def test_duplicate_boq_lines_within_quantity_accepted(self):
         billing = self._billing_lines("PB-OK", ["40", "60"])
-        approve_billing(billing.pk, actor=self.approver)
+        approve_billing(billing.pk, actor=self.approver, company=self.company)
         billing.refresh_from_db()
         self.assertEqual(billing.status, ProgressBilling.Status.APPROVED)
         self.assertEqual(billing.amount, Decimal("100000.00"))
 
     def test_duplicate_boq_lines_count_prior_billings(self):
-        approve_billing(self._billing("PB-PRIOR", "50").pk, actor=self.user)
+        approve_billing(self._billing("PB-PRIOR", "50").pk, actor=self.user, company=self.company)
         billing = self._billing_lines("PB-DUP2", ["30", "30"])
         with self.assertRaisesMessage(ValueError, "تتجاوز كمية المقايسة"):
-            approve_billing(billing.pk, actor=self.approver)
+            approve_billing(billing.pk, actor=self.approver, company=self.company)
 
 
 class SubcontractorConcurrencyTests(TransactionTestCase):
@@ -259,7 +259,7 @@ class SubcontractorConcurrencyTests(TransactionTestCase):
             with lock:
                 cert_id = next(ids)
             barrier.wait(timeout=30)
-            return approve_subcontractor_certificate(cert_id, actor=self.approver).pk
+            return approve_subcontractor_certificate(cert_id, actor=self.approver, company=self.company).pk
 
         results = run_concurrent(approve)
         self.assertEqual(sorted(kind for kind, _ in results), ["err", "ok"], results)
@@ -273,7 +273,7 @@ class SubcontractorConcurrencyTests(TransactionTestCase):
         from contracting.services import approve_subcontractor_certificate, certificate_paid_total
 
         cert = self._certificate("50000")
-        approve_subcontractor_certificate(cert.pk, actor=self.approver)
+        approve_subcontractor_certificate(cert.pk, actor=self.approver, company=self.company)
         cert = self.SubcontractorCertificate.objects.get(pk=cert.pk)
 
         def pay():

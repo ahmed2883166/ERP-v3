@@ -153,7 +153,7 @@ class ContractingReconciliationTests(TestCase):
             executed_quantity=D("80"),
             unit_price=D("1000"),
         )
-        billing = approve_billing(billing.pk)
+        billing = approve_billing(billing.pk, company=self.company)
         self.assertEqual(billing.amount, D("80000.00"))
         self.assertEqual(billing.retention_amount, D("8000.00"))
         self.assertEqual(billing.net_amount, D("72000.00"))
@@ -169,6 +169,7 @@ class ContractingReconciliationTests(TestCase):
         release_retention(
             billing.pk,
             D("3000"),
+            company=self.company,
             release_date=datetime.date(YEAR, 2, 10),
         )
         collect_billing(
@@ -186,7 +187,7 @@ class ContractingReconciliationTests(TestCase):
             certificate_date=datetime.date(YEAR, 2, 12),
             amount=D("45000"),
         )
-        first_certificate = approve_subcontractor_certificate(first_certificate.pk)
+        first_certificate = approve_subcontractor_certificate(first_certificate.pk, company=self.company)
         payment = create_subcontractor_payment(
             company=self.company,
             branch=self.branch,
@@ -203,7 +204,7 @@ class ContractingReconciliationTests(TestCase):
             certificate_date=datetime.date(YEAR, 2, 20),
             amount=D("10000"),
         )
-        second_certificate = approve_subcontractor_certificate(second_certificate.pk)
+        second_certificate = approve_subcontractor_certificate(second_certificate.pk, company=self.company)
 
         billing.refresh_from_db()
         self.assertEqual(billing.status, ProgressBilling.Status.APPROVED)

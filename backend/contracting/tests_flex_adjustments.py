@@ -107,7 +107,7 @@ class ContractingFlexAdjustmentTests(TestCase):
     def test_default_items_totals_and_journal(self):
         billing = self._billing()
         apply_billing_adjustments(billing)
-        approve_billing(billing.pk, actor=self.approver)
+        approve_billing(billing.pk, actor=self.approver, company=self.company)
         billing.refresh_from_db()
         # منفذ 10000 + إضافة 500 - خصم 200 + ضريبة 42 - محجوز 1000
         self.assertEqual(billing.adjustments_total, Decimal("300.00"))
@@ -135,7 +135,7 @@ class ContractingFlexAdjustmentTests(TestCase):
                 {"item": self.ded_item.pk, "amount": "3000"},
             ],
         )
-        approve_billing(billing.pk, actor=self.approver)
+        approve_billing(billing.pk, actor=self.approver, company=self.company)
         billing.refresh_from_db()
         self.assertEqual(billing.adjustments_total, Decimal("-1000.00"))
         self.assertEqual(billing.tax_total, Decimal("-140.00"))
@@ -157,18 +157,18 @@ class ContractingFlexAdjustmentTests(TestCase):
         self.add_item.value = Decimal("9999")
         self.add_item.name = "معدل"
         self.add_item.save()
-        approve_billing(billing.pk, actor=self.approver)
+        approve_billing(billing.pk, actor=self.approver, company=self.company)
         snap = ContractingInvoiceAdjustment.objects.get(billing=billing)
         self.assertEqual((snap.name, snap.amount), ("إضافة", Decimal("700.00")))
 
     def test_reverse_reissue_no_duplicate(self):
         billing = self._billing()
         apply_billing_adjustments(billing)
-        approve_billing(billing.pk, actor=self.approver)
-        reverse_billing(billing.pk, actor=self.approver)
+        approve_billing(billing.pk, actor=self.approver, company=self.company)
+        reverse_billing(billing.pk, actor=self.approver, company=self.company)
         billing2 = self._billing(number="BILL-2")
         apply_billing_adjustments(billing2)
-        approve_billing(billing2.pk, actor=self.approver)
+        approve_billing(billing2.pk, actor=self.approver, company=self.company)
         billing2.refresh_from_db()
         self.assertEqual(billing2.adjustments.count(), 2)
         self.assertEqual(billing2.net_amount, Decimal("9342.00"))
@@ -206,7 +206,7 @@ class ContractingFlexAdjustmentTests(TestCase):
         # مستخلص بالبنود الافتراضية: صافي 9,342 ومحجوز 1,000.
         billing = self._billing()
         apply_billing_adjustments(billing)
-        approve_billing(billing.pk, actor=self.approver)
+        approve_billing(billing.pk, actor=self.approver, company=self.company)
         billing.refresh_from_db()
         self.assertEqual(billing.net_amount, Decimal("9342.00"))
         cash = TreasuryAccount.objects.create(
@@ -240,14 +240,14 @@ class ContractingFlexAdjustmentTests(TestCase):
         self.assertEqual(lines["1100"], (Decimal("0.00"), Decimal("4000.00")))
 
         # عكس التحصيل يرجع المستحق والخزينة كما كانا.
-        reverse_collection(collection.pk, actor=self.approver)
+        reverse_collection(collection.pk, actor=self.approver, company=self.company)
         cash.refresh_from_db()
         self.assertEqual(billing_collected(billing), Decimal("0.00"))
         self.assertEqual(billing_outstanding(billing), Decimal("9342.00"))
         self.assertEqual(cash.current_balance, Decimal("0.00"))
 
         # إفراج 600 من المحجوز: مدين 1100 / دائن 1310، والمستحق يزيد.
-        release = release_retention(billing.pk, Decimal("600"), actor=self.approver)
+        release = release_retention(billing.pk, Decimal("600"), actor=self.approver, company=self.company)
         self.assertEqual(retention_remaining(billing), Decimal("400.00"))
         self.assertEqual(billing_outstanding(billing), Decimal("9942.00"))
         lines = journal_lines(release.journal_entry)
@@ -255,7 +255,7 @@ class ContractingFlexAdjustmentTests(TestCase):
         self.assertEqual(lines["1310"], (Decimal("0.00"), Decimal("600.00")))
 
         # عكس الإفراج يرجع المحجوز والمستحق.
-        reverse_retention_release(release.pk, actor=self.approver)
+        reverse_retention_release(release.pk, actor=self.approver, company=self.company)
         self.assertEqual(retention_remaining(billing), Decimal("1000.00"))
         self.assertEqual(billing_outstanding(billing), Decimal("9342.00"))
 
@@ -343,13 +343,13 @@ class ContractingFlexAdjustmentTests(TestCase):
         billing.contract = other_contract
         billing.save(update_fields=("contract",))
         with self.assertRaises(ValueError):
-            approve_billing(billing.pk, actor=self.approver)
+            approve_billing(billing.pk, actor=self.approver, company=self.company)
         billing.contract = self.contract
         billing.save(update_fields=("contract",))
         billing.lines.all().delete()
         billing.lines.create(boq_item=other_boq, executed_quantity=Decimal("10"), unit_price=Decimal("1000"))
         with self.assertRaises(ValueError):
-            approve_billing(billing.pk, actor=self.approver)
+            approve_billing(billing.pk, actor=self.approver, company=self.company)
 
     def test_delete_used_adjustment_definition_rejected(self):
         billing = self._billing()
@@ -387,7 +387,7 @@ class ContractingFlexAdjustmentTests(TestCase):
         account.is_active = False
         account.save(update_fields=("is_active",))
         with self.assertRaises(ValueError):
-            approve_billing(billing.pk, actor=self.approver)
+            approve_billing(billing.pk, actor=self.approver, company=self.company)
 
     def test_project_client_change_clears_draft_adjustments(self):
         billing = self._billing()
@@ -399,7 +399,7 @@ class ContractingFlexAdjustmentTests(TestCase):
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(billing.adjustments.count(), 0)
-        approve_billing(billing.pk, actor=self.approver)
+        approve_billing(billing.pk, actor=self.approver, company=self.company)
         billing.refresh_from_db()
         self.assertEqual(billing.net_amount, Decimal("9000.00"))
         # تغيير العميل خارج الواجهة مع لقطات قديمة يوقف الاعتماد.
@@ -410,12 +410,12 @@ class ContractingFlexAdjustmentTests(TestCase):
         self.project.client = new_client
         self.project.save(update_fields=("client",))
         with self.assertRaises(ValueError):
-            approve_billing(billing2.pk, actor=self.approver)
+            approve_billing(billing2.pk, actor=self.approver, company=self.company)
 
     def _approved_with_cash(self):
         billing = self._billing()
         apply_billing_adjustments(billing)
-        approve_billing(billing.pk, actor=self.approver)
+        approve_billing(billing.pk, actor=self.approver, company=self.company)
         billing.refresh_from_db()
         cash = TreasuryAccount.objects.create(
             company=self.company,
@@ -440,29 +440,29 @@ class ContractingFlexAdjustmentTests(TestCase):
 
     def test_partial_retention_release_remainder_then_reverse(self):
         billing, _ = self._approved_with_cash()  # محجوز 1,000
-        first = release_retention(billing.pk, Decimal("400"), actor=self.approver)
+        first = release_retention(billing.pk, Decimal("400"), actor=self.approver, company=self.company)
         self.assertEqual(retention_remaining(billing), Decimal("600.00"))
         self.assertEqual(billing_outstanding(billing), Decimal("9742.00"))
-        second = release_retention(billing.pk, Decimal("600"), actor=self.approver)
+        second = release_retention(billing.pk, Decimal("600"), actor=self.approver, company=self.company)
         self.assertEqual(retention_remaining(billing), Decimal("0.00"))
         self.assertEqual(billing_outstanding(billing), Decimal("10342.00"))
         with self.assertRaises(ValueError):
-            release_retention(billing.pk, Decimal("1"), actor=self.approver)
-        reverse_retention_release(second.pk, actor=self.approver)
+            release_retention(billing.pk, Decimal("1"), actor=self.approver, company=self.company)
+        reverse_retention_release(second.pk, actor=self.approver, company=self.company)
         self.assertEqual(retention_remaining(billing), Decimal("600.00"))
-        reverse_retention_release(first.pk, actor=self.approver)
+        reverse_retention_release(first.pk, actor=self.approver, company=self.company)
         self.assertEqual(retention_remaining(billing), Decimal("1000.00"))
         self.assertEqual(billing_outstanding(billing), Decimal("9342.00"))
 
     def test_reverse_release_blocked_after_collecting_released_amount(self):
         billing, cash = self._approved_with_cash()
-        release = release_retention(billing.pk, Decimal("600"), actor=self.approver)
+        release = release_retention(billing.pk, Decimal("600"), actor=self.approver, company=self.company)
         # تحصيل 9,600 يتجاوز الصافي الأصلي 9,342 أي يشمل المُفرَج عنه.
         collection = self._collect(billing, cash, "9600")
         with self.assertRaises(ValueError):
-            reverse_retention_release(release.pk, actor=self.approver)
-        reverse_collection(collection.pk, actor=self.approver)
-        reverse_retention_release(release.pk, actor=self.approver)
+            reverse_retention_release(release.pk, actor=self.approver, company=self.company)
+        reverse_collection(collection.pk, actor=self.approver, company=self.company)
+        reverse_retention_release(release.pk, actor=self.approver, company=self.company)
         self.assertEqual(retention_remaining(billing), Decimal("1000.00"))
         self.assertEqual(billing_outstanding(billing), Decimal("9342.00"))
 
@@ -470,13 +470,13 @@ class ContractingFlexAdjustmentTests(TestCase):
         billing, cash = self._approved_with_cash()
         collection = self._collect(billing, cash, "1000")
         with self.assertRaises(ValueError):
-            reverse_billing(billing.pk, actor=self.approver)
-        reverse_collection(collection.pk, actor=self.approver)
-        release = release_retention(billing.pk, Decimal("500"), actor=self.approver)
+            reverse_billing(billing.pk, actor=self.approver, company=self.company)
+        reverse_collection(collection.pk, actor=self.approver, company=self.company)
+        release = release_retention(billing.pk, Decimal("500"), actor=self.approver, company=self.company)
         with self.assertRaises(ValueError):
-            reverse_billing(billing.pk, actor=self.approver)
-        reverse_retention_release(release.pk, actor=self.approver)
-        reverse_billing(billing.pk, actor=self.approver)
+            reverse_billing(billing.pk, actor=self.approver, company=self.company)
+        reverse_retention_release(release.pk, actor=self.approver, company=self.company)
+        reverse_billing(billing.pk, actor=self.approver, company=self.company)
         billing.refresh_from_db()
         self.assertEqual(billing.status, ProgressBilling.Status.REVERSED)
 

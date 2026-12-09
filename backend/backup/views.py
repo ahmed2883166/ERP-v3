@@ -123,7 +123,7 @@ class BackupDownloadView(_BackupBase):
         try:
             filename = services.backup_filename_now()
             tmp = Path(tempfile.gettempdir()) / filename
-            services.run_pg_dump(tmp)
+            services.write_encrypted_backup(tmp)
             size = tmp.stat().st_size
             secondary = services.copy_to_secondary(_admin_company(request), tmp, prefix="erp-v3-backup-", keep=7)
             log_action(
@@ -226,6 +226,14 @@ class BackupRestoreView(_BackupBase):
                     "database": result["database"],
                     "previous_database": result["previous_database"],
                     "restored_from": result["restored_from"],
+                    "encrypted": result["encrypted"],
+                    "legacy_unencrypted": result["legacy_unencrypted"],
+                    "warning": (
+                        "الملف نسخة قديمة غير مشفرة — أُخذت قبل تفعيل التشفير. "
+                        "خذ نسخة جديدة مشفرة واحذف القديمة من كل مكان."
+                        if result["legacy_unencrypted"]
+                        else None
+                    ),
                 }
             )
         except BackupError as exc:

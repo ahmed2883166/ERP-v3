@@ -2,11 +2,20 @@
 
 النسخة الاحتياطية:
   pg_dump بالصيغة المخصصة (-Fc) — ملف واحد مضغوط، تُسترجع بـ pg_restore.
+  الصيغة -Fc ضغط وتنسيق وليست تشفيرًا؛ لذلك تُشفَّر النسخة كلها
+  (AES-256-GCM، انظر crypto.py) بمفتاح مستقل عن مفتاح قاعدة البيانات
+  قبل أن تُكتب على أي وجهة (الأساسية أو الثانية أو التنزيل). النص
+  الصريح يُكتب فقط في مجلد مؤقت خاص (0700) يُحذف فور انتهاء التشفير.
+  بدون مفتاح مضبوط لا تُؤخذ نسخة أصلًا (لا نسخة غير مشفرة أبدًا).
   إعدادات الاتصال تُؤخذ من DATABASE_URL كما يراها التطبيق نفسه (لا يوجد
   localhost مكتوبًا في الكود)، فتعمل في Docker (المضيف `db`) كما تعمل
   في التشغيل المباشر على جهاز المستخدم.
 
 الاستعادة — آلية آمنة (لا مسح بلا رجعة):
+  0. الملف المشفر يُفك ويُتحقق من سلامته كله (وسم GCM لكل قطعة + مطابقة
+     المفتاح) قبل أي شيء: الملف المعدَّل أو المقطوع أو بمفتاح خطأ يُرفض
+     قبل أي مسح. النسخ القديمة غير المشفرة تُقبل افتراضيًا (مع تنبيه)
+     إلا إذا ضُبط BACKUP_ALLOW_UNENCRYPTED_RESTORE=false.
   1. التحقق من الملف (بصمة PGDMP + قراءة فهرس pg_restore -l + بصمة
      جداول ERP-v3) — ملف ليس نسخة من هذا البرنامج يُرفض قبل أي مسح.
   2. الاستعادة في قاعدة بيانات مؤقتة جديدة، والتحقق منها (جداول
@@ -47,7 +56,9 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
 
@@ -58,6 +69,8 @@ from django.db import connection, models, transaction
 from django.utils import timezone
 
 from audit.services import log_action
+
+from . import crypto
 
 logger = logging.getLogger(__name__)
 
@@ -218,6 +231,9 @@ def copy_to_secondary(company, primary_path, *, prefix, keep):
     result["configured"] = True
     result["warning"] = secondary_drive_warning(settings_obj.secondary_dir)
     try:
+        if not crypto.is_encrypted_file(primary_path):
+            # لا يصل ملف غير مشفر إلى أي وجهة أبدًا.
+            raise BackupError("رُفض نسخ ملف غير مشفر إلى الوجهة الثانية.")
         dest_dir, _ = validate_secondary_dir(settings_obj.secondary_dir)
         dest = dest_dir / Path(primary_path).name
         shutil.copy2(primary_path, dest)
@@ -270,6 +286,34 @@ def run_pg_dump(output_path):
     return Path(output_path)
 
 
+def write_encrypted_backup(output_path):
+    """نسخة pg_dump مشفرة في output_path — المسار الوحيد لإنشاء نسخة.
+
+    1. تحميل المفتاح أولًا (غيابه يفشل قبل أي pg_dump).
+    2. pg_dump إلى ملف صريح مؤقت داخل مجلد خاص (0700) بجوار الوجهة.
+    3. تشفير إلى الوجهة بكتابة ذرية (لا يظهر الملف إلا كاملًا).
+    4. حذف المجلد المؤقت في كل الحالات.
+    الوجهة الثانية والتنزيل يأخذان الملف المشفر فقط.
+    """
+    try:
+        key, _ = crypto.load_keys()
+    except crypto.BackupCryptoError as exc:
+        raise BackupError(str(exc))
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=".erp-v3-plain-", dir=output_path.parent))
+    try:
+        plain = work / f"{output_path.name}.plain"
+        run_pg_dump(plain)
+        try:
+            crypto.encrypt_file(plain, output_path, key)
+        except (crypto.BackupCryptoError, OSError) as exc:
+            raise BackupError(f"فشل تشفير النسخة الاحتياطية: {exc}")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return output_path
+
+
 def backup_filename_now(prefix="erp-v3-backup-"):
     # ميكروثانية + رمز عشوائي: عمليتان تبدآن في الثانية نفسها لا
     # تتشاركان اسم الملف أبدًا فلا تكتب إحداهما فوق نسخة الأخرى.
@@ -285,7 +329,7 @@ def create_auto_backup(company=None):
     """
     filename = backup_filename_now(prefix=AUTO_BACKUP_PREFIX)
     path = backup_dir() / filename
-    run_pg_dump(path)
+    write_encrypted_backup(path)
     size = path.stat().st_size
     secondary = copy_to_secondary(company, path, prefix=AUTO_BACKUP_PREFIX, keep=AUTO_BACKUP_KEEP)
     prune_auto_backups()
@@ -415,7 +459,7 @@ def _run_scheduled_backup_locked(schedule):
     for attempt in range(1, SCHEDULED_BACKUP_MAX_ATTEMPTS + 1):
         run.attempts = attempt
         try:
-            run_pg_dump(path)
+            write_encrypted_backup(path)
             last_error = None
             break
         except BackupError as exc:
@@ -517,12 +561,54 @@ def list_auto_backups():
 # ---------------------------------------------------------------------------
 
 
+@contextmanager
+def plain_backup(path):
+    """يعطي مسار نص صريح لنسخة جاهزة للاستعادة: (مسار, كان_مشفرًا).
+
+    الملف المشفر يُفك إلى مجلد مؤقت خاص (0700) بعد التحقق من سلامته
+    كله ومطابقة المفتاح — أي خلل يرفع BackupError قبل أن يُستخدم
+    أي بايت — ويُحذف المجلد عند الخروج. الملف القديم غير المشفر
+    يمر كما هو إن سمحت الإعدادات (BACKUP_ALLOW_UNENCRYPTED_RESTORE).
+    """
+    p = Path(path)
+    if crypto.is_encrypted_file(p):
+        work = Path(tempfile.mkdtemp(prefix="erp-v3-restore-plain-"))
+        try:
+            try:
+                crypto.decrypt_file(p, work / "plain.dump")
+            except crypto.BackupCryptoError as exc:
+                raise BackupError(str(exc))
+            yield work / "plain.dump", True
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        return
+    if not getattr(settings, "BACKUP_ALLOW_UNENCRYPTED_RESTORE", True):
+        try:
+            with open(p, "rb") as f:
+                looks_like_dump = f.read(len(BACKUP_MAGIC)) == BACKUP_MAGIC
+        except OSError:
+            looks_like_dump = False
+        if looks_like_dump:
+            raise BackupError(
+                "هذه نسخة قديمة غير مشفرة، والإعدادات ترفض استعادة النسخ غير المشفرة "
+                "(BACKUP_ALLOW_UNENCRYPTED_RESTORE=false)."
+            )
+    yield p, False
+
+
 def validate_backup(path):
     """التحقق أن الملف نسخة pg_dump مخصصة من قاعدة هذا البرنامج.
 
+    الملف المشفر يُفك ويُتحقق من سلامته أولًا ثم يُفحص نصه الصريح.
     تعيد (True, "") أو (False, سبب الرفض بالعربية).
     """
     p = Path(path)
+    if p.exists() and crypto.is_encrypted_file(p):
+        try:
+            with plain_backup(p) as (plain, _):
+                return validate_backup(plain)
+        except BackupError as exc:
+            return False, str(exc)
     if not p.exists():
         return False, "ملف النسخة غير موجود."
     if p.stat().st_size == 0:
@@ -623,6 +709,11 @@ def restore_to_database(path, target_db):
 
     تُستخدم للتبديل وللاختبارات. عند أي فشل تُحذف القاعدة المؤقتة.
     """
+    with plain_backup(path) as (plain, _was_encrypted):
+        _restore_plain_to_database(plain, target_db)
+
+
+def _restore_plain_to_database(path, target_db):
     ok, reason = validate_backup(path)
     if not ok:
         raise BackupError(reason)
@@ -668,8 +759,20 @@ def perform_restore(path):
 
     تعيد {"database", "previous_database", "restored_from"}. القاعدة
     القديمة تبقى باسم *_prev_* ولا تُحذف تلقائيًا — يحذفها المدير يدويًا
-    بعد التأكد من سلامة الاستعادة.
+    بعد التأكد من سلامة الاستعادة. تضيف أيضًا "encrypted" و
+    "legacy_unencrypted" (نسخة قديمة قُبلت بلا تشفير) لتنبيه المستخدم.
+
+    الملف المشفر يُفك ويُتحقق من سلامته ومطابقته للمفتاح أولًا؛ أي
+    رفض يحدث قبل تحرير اتصال Django وقبل أي قاعدة مؤقتة أو تبديل.
     """
+    with plain_backup(path) as (plain, was_encrypted):
+        result = _perform_restore_plain(plain, Path(path).name)
+    result["encrypted"] = was_encrypted
+    result["legacy_unencrypted"] = not was_encrypted
+    return result
+
+
+def _perform_restore_plain(path, restored_from):
     ok, reason = validate_backup(path)
     if not ok:
         raise BackupError(reason)
@@ -681,7 +784,7 @@ def perform_restore(path):
     connection.close()
     swapped = False
     try:
-        restore_to_database(path, tmp_db)
+        _restore_plain_to_database(path, tmp_db)
         with _maintenance_conn() as conn:
             _terminate_backends(conn, target)
             _terminate_backends(conn, tmp_db)
@@ -701,7 +804,7 @@ def perform_restore(path):
         return {
             "database": target,
             "previous_database": prev_db,
-            "restored_from": Path(path).name,
+            "restored_from": restored_from,
         }
     finally:
         if not swapped:

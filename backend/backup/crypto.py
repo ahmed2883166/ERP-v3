@@ -1,0 +1,268 @@
+"""تشفير النسخ الاحتياطية وفك تشفيرها (AES-256-GCM بالتدفق).
+
+الهدف: ملف النسخة لا يُقرأ ولا يُستعاد لمن يأخذه بلا مفتاح النسخ.
+صيغة pg_dump -Fc ضغط وتنسيق فقط، وليست تشفيرًا؛ لذلك يُشفَّر الملف
+كله قبل أن يُكتب على أي وجهة (الأساسية أو الثانية أو التنزيل).
+
+المفتاح مستقل عن مفتاح قاعدة البيانات وعن SECRET_KEY وعن
+FIELD_ENCRYPTION_KEY: يأتي من BACKUP_ENCRYPTION_KEY (أو الملف
+BACKUP_ENCRYPTION_KEY_FILE) — 32 بايت بصيغة base64 (نفس شكل
+Fernet.generate_key()). للتدوير: المفتاح القديم يُوضع في
+BACKUP_ENCRYPTION_KEY_PREVIOUS (يفصل بينها فاصلة) فتبقى النسخ القديمة
+قابلة للاستعادة، والنسخ الجديدة تُشفَّر بالحالي فقط.
+
+تنسيق الملف (الإصدار 1):
+  رأس (37 بايت): "ERPBKENC" | إصدار(1) | معرّف المفتاح(8) | ملح(16) | حجم القطعة(4)
+  بصمة المفتاح (32 بايت): HMAC-SHA256 على الرأس بمفتاح الملف
+  ثم قطع: كل قطعة AES-GCM بمفتاح ملف مشتق (HKDF-SHA256 من المفتاح + الملح)،
+  nonce = رقم القطعة(8) + علامة "آخر قطعة"(1) + 3 أصفار، والرأس كله AAD.
+
+الضمانات: أي تعديل في أي بايت (الرأس أو أي قطعة) يُرفض، والقطع أو
+الإضافة أو إعادة ترتيب القطع تُرفض (رقم القطعة وعلامة النهاية داخل
+التوثيق)، والمفتاح الخطأ يُميَّز برسالة مستقلة عن الملف التالف.
+"""
+
+import base64
+import binascii
+import hashlib
+import hmac
+import os
+import struct
+from pathlib import Path
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from django.conf import settings
+
+MAGIC = b"ERPBKENC"
+VERSION = 1
+CHUNK_SIZE = 1024 * 1024  # 1 ميغابايت لكل قطعة
+TAG_SIZE = 16
+_HEADER_LEN = len(MAGIC) + 1 + 8 + 16 + 4
+_KEYCHECK_LEN = 32
+_PREAMBLE_LEN = _HEADER_LEN + _KEYCHECK_LEN
+_MAX_CHUNK = 64 * 1024 * 1024  # سقف معقول لحجم القطعة المعلن في الرأس
+
+
+class BackupCryptoError(ValueError):
+    """خطأ تشفير: الرسالة بالعربية وتُعرض للمستخدم كما هي."""
+
+
+class WrongKeyError(BackupCryptoError):
+    """الملف مشفر لكن لا يوجد عندنا مفتاح يطابقه."""
+
+
+class TamperedFileError(BackupCryptoError):
+    """الملف مشفر بمفتاح صحيح لكن محتواه معدَّل أو مقطوع أو تالف."""
+
+
+# ---------------------------------------------------------------------------
+# المفاتيح
+# ---------------------------------------------------------------------------
+
+
+def _decode_key(text, label):
+    try:
+        raw = base64.urlsafe_b64decode(text.strip().encode())
+    except (binascii.Error, ValueError):
+        raise BackupCryptoError(f"{label} ليس base64 صالحًا — ولّده بالأمر الموثَّق في README.")
+    if len(raw) != 32:
+        raise BackupCryptoError(f"{label} يجب أن يكون 32 بايت (base64) — ولّده بالأمر الموثَّق في README.")
+    return raw
+
+
+def _forbidden_values():
+    """قيم لا يجوز أن يساويها مفتاح النسخ (استقلال المفتاح)."""
+    out = set()
+    for name in ("FIELD_ENCRYPTION_KEY", "SECRET_KEY"):
+        value = (getattr(settings, name, "") or "").strip()
+        if value:
+            out.add(value)
+    return out
+
+
+def load_keys():
+    """يعيد (المفتاح الحالي, [كل المفاتيح المقبولة للفك]) كبايتات خام.
+
+    يرفع BackupCryptoError إن لم يُضبط مفتاح أو كان غير صالح أو يساوي
+    مفتاح قاعدة البيانات/التطبيق. لا بديل صامت ولا مفتاح مشتق.
+    """
+    text = (getattr(settings, "BACKUP_ENCRYPTION_KEY", "") or "").strip()
+    key_file = (getattr(settings, "BACKUP_ENCRYPTION_KEY_FILE", "") or "").strip()
+    if not text and key_file:
+        try:
+            text = Path(key_file).read_text(encoding="utf-8").strip()
+        except OSError:
+            raise BackupCryptoError("تعذّرت قراءة ملف مفتاح النسخ الاحتياطي (BACKUP_ENCRYPTION_KEY_FILE).")
+    if not text:
+        raise BackupCryptoError(
+            "مفتاح تشفير النسخ الاحتياطي غير مضبوط — اضبط BACKUP_ENCRYPTION_KEY "
+            "(أو BACKUP_ENCRYPTION_KEY_FILE) قبل أخذ أي نسخة. لا تُكتب نسخة غير مشفرة."
+        )
+    if text in _forbidden_values():
+        raise BackupCryptoError("مفتاح النسخ الاحتياطي يجب أن يكون مستقلًا عن SECRET_KEY و FIELD_ENCRYPTION_KEY.")
+    current = _decode_key(text, "BACKUP_ENCRYPTION_KEY")
+    keys = [current]
+    previous = (getattr(settings, "BACKUP_ENCRYPTION_KEY_PREVIOUS", "") or "").strip()
+    for part in [p for p in previous.split(",") if p.strip()]:
+        key = _decode_key(part, "BACKUP_ENCRYPTION_KEY_PREVIOUS")
+        if key not in keys:
+            keys.append(key)
+    return current, keys
+
+
+def key_id(key):
+    return hashlib.sha256(b"erp-v3-backup-key-id" + key).digest()[:8]
+
+
+def _file_key(master, salt):
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=salt, info=b"erp-v3-backup-file-key").derive(master)
+
+
+def _keycheck(file_key, header):
+    return hmac.new(file_key, b"erp-v3-backup-keycheck" + header, hashlib.sha256).digest()
+
+
+def _nonce(index, final):
+    return struct.pack(">QB", index, 1 if final else 0) + b"\x00\x00\x00"
+
+
+# ---------------------------------------------------------------------------
+# التشفير
+# ---------------------------------------------------------------------------
+
+
+def is_encrypted_file(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read(len(MAGIC)) == MAGIC
+    except OSError:
+        return False
+
+
+def encrypt_file(src, dst, key=None):
+    """يشفّر src إلى dst (كتابة في ملف مؤقت ثم استبدال ذري).
+
+    لا يظهر dst أبدًا إلا كاملًا ومشفرًا. عند أي فشل لا يبقى ملف.
+    """
+    if key is None:
+        key = load_keys()[0]
+    dst = Path(dst)
+    salt = os.urandom(16)
+    header = MAGIC + bytes([VERSION]) + key_id(key) + salt + struct.pack(">I", CHUNK_SIZE)
+    fkey = _file_key(key, salt)
+    aead = AESGCM(fkey)
+    tmp = dst.with_name(f".{dst.name}.{os.urandom(4).hex()}.part")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as out, open(src, "rb") as inp:
+            out.write(header)
+            out.write(_keycheck(fkey, header))
+            index = 0
+            current = inp.read(CHUNK_SIZE)
+            while True:
+                nxt = inp.read(CHUNK_SIZE) if len(current) == CHUNK_SIZE else b""
+                final = not nxt
+                out.write(aead.encrypt(_nonce(index, final), current, header))
+                if final:
+                    break
+                current = nxt
+                index += 1
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, dst)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    return dst
+
+
+# ---------------------------------------------------------------------------
+# الفك والتحقق
+# ---------------------------------------------------------------------------
+
+
+def _read_preamble(f):
+    raw = f.read(_PREAMBLE_LEN)
+    if len(raw) < _PREAMBLE_LEN or raw[: len(MAGIC)] != MAGIC:
+        raise TamperedFileError("رأس الملف المشفر تالف أو مقطوع — لن يُستعاد.")
+    header, check = raw[:_HEADER_LEN], raw[_HEADER_LEN:]
+    if header[len(MAGIC)] != VERSION:
+        raise BackupCryptoError("إصدار تنسيق النسخة المشفرة غير مدعوم في هذا البرنامج.")
+    kid = header[len(MAGIC) + 1 : len(MAGIC) + 9]
+    salt = header[len(MAGIC) + 9 : len(MAGIC) + 25]
+    (chunk,) = struct.unpack(">I", header[-4:])
+    if chunk < 1 or chunk > _MAX_CHUNK:
+        raise TamperedFileError("رأس الملف المشفر تالف — لن يُستعاد.")
+    return header, kid, salt, check, chunk
+
+
+def _stream(src, keys):
+    """مولّد يعيد قطع النص الصريح بعد التحقق من كل قطعة. يرفع عند أي خلل."""
+    with open(src, "rb") as f:
+        header, kid, salt, check, chunk = _read_preamble(f)
+        candidates = [k for k in keys if key_id(k) == kid] or []
+        master = None
+        fkey = None
+        for k in candidates:
+            fk = _file_key(k, salt)
+            if hmac.compare_digest(_keycheck(fk, header), check):
+                master, fkey = k, fk
+                break
+        if master is None:
+            if candidates:
+                # معرّف المفتاح يطابق لكن البصمة لا تطابق: الرأس نفسه معدَّل.
+                raise TamperedFileError("رأس الملف المشفر معدَّل أو تالف — لن يُستعاد.")
+            raise WrongKeyError(
+                "مفتاح النسخ الاحتياطي الحالي لا يطابق مفتاح هذا الملف — "
+                "استخدم المفتاح الذي شُفّرت به النسخة (BACKUP_ENCRYPTION_KEY_PREVIOUS للمفاتيح القديمة)."
+            )
+        aead = AESGCM(fkey)
+        frame = chunk + TAG_SIZE
+        index = 0
+        current = f.read(frame)
+        if len(current) < TAG_SIZE:
+            raise TamperedFileError("الملف المشفر مقطوع — لن يُستعاد.")
+        while True:
+            nxt = f.read(frame) if len(current) == frame else b""
+            final = not nxt
+            try:
+                yield aead.decrypt(_nonce(index, final), current, header)
+            except InvalidTag:
+                raise TamperedFileError("الملف المشفر معدَّل أو مقطوع أو تالف (فشل التحقق من السلامة) — لن يُستعاد.")
+            if final:
+                return
+            current = nxt
+            index += 1
+
+
+def verify_encrypted_file(src, keys=None):
+    """يتحقق من سلامة الملف كله ومطابقته للمفتاح دون كتابة أي نص صريح."""
+    if keys is None:
+        keys = load_keys()[1]
+    for _ in _stream(src, keys):
+        pass
+
+
+def decrypt_file(src, dst, keys=None):
+    """يفك src إلى dst بعد التحقق من كل قطعة؛ عند الفشل يُحذف dst."""
+    if keys is None:
+        keys = load_keys()[1]
+    dst = Path(dst)
+    try:
+        fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as out:
+            for block in _stream(src, keys):
+                out.write(block)
+    except BaseException:
+        try:
+            dst.unlink()
+        except OSError:
+            pass
+        raise
+    return dst

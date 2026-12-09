@@ -203,6 +203,24 @@ MEDIA_ROOT = BASE_DIR / "media"
 # والافتراضي backend/backups/. في Docker يُفضَّل ربطه بمجلد دائم
 # (انظر docker-compose.yml: مجلد backups).
 BACKUP_DIR = os.environ.get("BACKUP_DIR", "") or (BASE_DIR / "backups")
+
+# تشفير النسخ الاحتياطية (backup/crypto.py): مفتاح مستقل عن مفتاح قاعدة
+# البيانات وعن SECRET_KEY. لا بديل مشتق: غيابه يمنع أخذ أي نسخة (لا نسخة
+# غير مشفرة تُكتب أبدًا). BACKUP_ENCRYPTION_KEY_FILE بديل للمفتاح كملف
+# (Docker secret). *_PREVIOUS: مفاتيح قديمة (فاصلة) للاستعادة فقط.
+BACKUP_ENCRYPTION_KEY = os.environ.get("BACKUP_ENCRYPTION_KEY", "")
+BACKUP_ENCRYPTION_KEY_FILE = os.environ.get("BACKUP_ENCRYPTION_KEY_FILE", "")
+BACKUP_ENCRYPTION_KEY_PREVIOUS = os.environ.get("BACKUP_ENCRYPTION_KEY_PREVIOUS", "")
+if _TESTING and not BACKUP_ENCRYPTION_KEY and not BACKUP_ENCRYPTION_KEY_FILE:
+    # مفتاح ثابت لتشغيل الاختبارات فقط (manage.py test) — لا يُستخدم خارجها.
+    BACKUP_ENCRYPTION_KEY = "ZXJwLXYzLXRlc3Qtb25seS1iYWNrdXAta2V5LTMyYiE="
+# مسموح استعادة نسخ قديمة غير مشفرة (.dump قبل التشفير)؟ الافتراضي نعم
+# حتى لا تُقفل النسخ القديمة؛ اضبطه false بعد ترحيلها لرفض أي ملف بلا تشفير.
+BACKUP_ALLOW_UNENCRYPTED_RESTORE = os.environ.get("BACKUP_ALLOW_UNENCRYPTED_RESTORE", "true").lower() in (
+    "1",
+    "true",
+    "yes",
+)
 STORAGES = {
     "default": {
         "BACKEND": "django.core.files.storage.FileSystemStorage",

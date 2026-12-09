@@ -71,6 +71,40 @@ def _money(value) -> Decimal:
 
 
 # ---------------------------------------------------------------------------
+# حدود الفرع
+# ---------------------------------------------------------------------------
+
+
+def assert_branch_in_scope(record, branch, label):
+    """سجل تابع لفرع آخر خارج نطاق المستخدم المحدود بفرع — يُرفض.
+
+    branch=None تعني «كل الفروع» (مدير الشركة/branch:all) فتمر، كما في
+    write_branch_from_request. السجل بلا فرع (قديم غير منسوب) يمر كما
+    يظهر في قوائم كل الفروع.
+    """
+    if branch is None or record is None:
+        return
+    record_branch_id = getattr(record, "branch_id", None)
+    if record_branch_id is not None and record_branch_id != branch.pk:
+        raise ValueError(f"{label} تابع لفرع آخر خارج نطاقك.")
+
+
+def assert_visit_branch_scope(*, branch, doctor=None, scope=None):
+    """حدود الفرع لزيارة: الفرع داخل نطاق المستخدم، والطبيب من الفرع نفسه.
+
+    طبيب من فرع آخر كان يُقبل ما دام في الشركة نفسها، فتُكتب زيارة
+    فرع على طبيب فرع آخر وتظهر في تقارير غير فرعها. ملف المريض نفسه
+    للشركة كلها، والزيارة في فرع هي ما يجعل الملف ظاهرًا له.
+    """
+    if branch is None:
+        raise ValueError("اختر الفرع.")
+    if scope is not None and branch.pk != scope.pk:
+        raise ValueError("لا يمكن تسجيل زيارة في فرع آخر خارج نطاقك.")
+    if doctor is not None and doctor.branch_id is not None and doctor.branch_id != branch.pk:
+        raise ValueError("الطبيب تابع لفرع آخر غير فرع الزيارة.")
+
+
+# ---------------------------------------------------------------------------
 # المواعيد
 # ---------------------------------------------------------------------------
 
@@ -168,6 +202,7 @@ def create_visit(
     weight_kg=None,
     notes="",
     user=None,
+    branch_scope=None,
 ) -> Visit:
     """إنشاء زيارة — موعد واحد له زيارة واحدة فقط؛ الزيارة بلا موعد دخول مباشر."""
     # حدود الشركة: لا زيارة لمريض/طبيب/فرع/موعد من شركة أخرى.
@@ -179,6 +214,9 @@ def create_visit(
     ):
         if obj is not None and getattr(obj, "company_id", None) != company.pk:
             raise ValueError(f"{label} تابع لشركة أخرى.")
+    # حدود الفرع: فرع المستخدم، وفرع الطبيب والمريض نفسه — تُفحص في
+    # الخدمة لا في الواجهة وحدها فلا يدخلها مسار آخر.
+    assert_visit_branch_scope(branch=branch, doctor=doctor, scope=branch_scope)
     if appointment is not None:
         locked = Appointment.objects.select_for_update().get(pk=appointment.pk)
         if locked.status not in APPOINTMENT_ACTIVE:
@@ -510,7 +548,7 @@ def apply_visit_invoice_adjustments(invoice, adjustments=None):
 
 @transaction.atomic
 def create_visit_invoice(
-    *, company, branch, visit, invoice_date, examination_fee, notes="", user=None, adjustments=None
+    *, company, branch, visit, invoice_date, examination_fee, notes="", user=None, adjustments=None, branch_scope=None
 ) -> VisitInvoice:
     """إنشاء مسودة فاتورة زيارة — فاتورة واحدة لكل زيارة.
 
@@ -518,6 +556,14 @@ def create_visit_invoice(
     + كل سطر روشتة مصروف (بسعر البيع). سطور الروشتة غير المصروفة
     والأصناف الخارجية لا تُفوتر."""
     visit = Visit.objects.select_for_update().get(pk=visit.pk)
+    if visit.company_id != company.pk:
+        raise ValueError("الزيارة تتبع شركة أخرى.")
+    # فرع الفاتورة هو فرع الزيارة نفسه، وفي نطاق المستخدم: فاتورة على
+    # فرع آخر كانت تُرحّل قيدًا في فرع لا يخص الزيارة.
+    if branch is None or branch.pk != visit.branch_id:
+        raise ValueError("فرع الفاتورة يجب أن يطابق فرع الزيارة.")
+    if branch_scope is not None and branch.pk != branch_scope.pk:
+        raise ValueError("لا يمكن فوترة زيارة فرع آخر خارج نطاقك.")
     if visit.status == Visit.Status.CANCELLED:
         raise ValueError("لا يمكن فوترة زيارة ملغاة.")
     existing = getattr(visit, "invoice", None)

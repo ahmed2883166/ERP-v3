@@ -14,7 +14,7 @@ from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.permissions import BranchScopedMixin, CompanyScopedMixin
+from core.permissions import BranchScopedMixin, CompanyScopedMixin, branch_from_request, write_branch_from_request
 
 from .models import (
     Appointment,
@@ -29,6 +29,7 @@ from .models import (
     VisitInvoice,
     VisitPayment,
 )
+from .scoping import scope_patients
 from .serializers import (
     AppointmentSerializer,
     InsuranceClaimSerializer,
@@ -91,14 +92,30 @@ def _service_error(func):
 
 
 class PatientViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """ملفات المرضى — ملف واحد للشركة، ظهوره لفرع بحسب علاقته به.
+
+    لا يُقسَّم الملف بين الفروع (تاريخ طبي واحد)، ولا يُعرض لفرع بلا
+    علاقة به: فرع يرى ملف أُنشئ فيه، أو له زيارة فيه، أو موعد مع طبيب
+    منه. انظر medical/scoping.py.
+    """
+
     queryset = Patient.objects.all()
     serializer_class = PatientSerializer
     filter_backends = [SearchFilter]
     search_fields = ["name", "phone", "national_id", "insurance_company", "emergency_contact_phone"]
     permission_map = EDIT
 
+    def get_queryset(self):
+        return scope_patients(super().get_queryset(), self.request)
+
     def perform_create(self, serializer):
-        serializer.save(company=self.get_company(), created_by=self.request.user)
+        # الفرع الذي فُتح فيه الملف يُسجَّل من الفرع النشط/فرع المستخدم،
+        # ولا يُطلب من العميل ولا يقيّد ظهور الملف.
+        serializer.save(
+            company=self.get_company(),
+            created_by=self.request.user,
+            created_in_branch=branch_from_request(self.request),
+        )
 
     def perform_destroy(self, instance):
         if instance.visits.exists() or instance.appointments.exists():
@@ -214,6 +231,7 @@ class VisitViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
                 weight_kg=serializer.validated_data.get("weight_kg"),
                 notes=serializer.validated_data.get("notes", ""),
                 user=request.user,
+                branch_scope=write_branch_from_request(request),
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -254,6 +272,7 @@ class VisitViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
             notes=request.data.get("notes", ""),
             user=request.user,
             adjustments=request.data.get("adjustments"),
+            branch_scope=write_branch_from_request(request),
         )
         return Response(VisitInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
 
@@ -374,12 +393,14 @@ class LabOrderViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
 
 
 class MedicalInvoiceAdjustmentItemViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """بنود الإضافة/الخصم — تتبع ظهور ملف مريضها (البند يخص مريضًا واحدًا)."""
+
     queryset = MedicalInvoiceAdjustmentItem.objects.select_related("patient", "account").all()
     serializer_class = MedicalInvoiceAdjustmentItemSerializer
     permission_map = EDIT
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = scope_patients(super().get_queryset(), self.request, prefix="patient__")
         patient = self.request.query_params.get("patient")
         return qs.filter(patient_id=patient) if patient else qs
 
@@ -392,14 +413,21 @@ class MedicalInvoiceAdjustmentItemViewSet(CompanyScopedMixin, viewsets.ModelView
         instance.delete()
 
 
-class MedicalInvoiceAdjustmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class MedicalInvoiceAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """بنود فاتورة الزيارة — تُعزل بفرع الفاتورة نفسها لا بشركتها وحدها.
+
+    تعديل أو حذف بند فاتورة مسودة في فرع آخر كان يمر بفحص الشركة
+    فقط، فيتغيّر إجمالي فاتورة فرع آخر من خارجه.
+    """
+
+    branch_field = "invoice__branch"
     queryset = MedicalInvoiceAdjustment.objects.select_related("invoice", "item", "account").all()
     serializer_class = MedicalInvoiceAdjustmentSerializer
     permission_map = EDIT
     company_field = "invoice__company"
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = self.apply_branch_filter(super().get_queryset())
         invoice = self.request.query_params.get("invoice")
         return qs.filter(invoice_id=invoice) if invoice else qs
 

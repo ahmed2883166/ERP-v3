@@ -3,7 +3,7 @@ from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
-from core.permissions import company_from_request
+from core.permissions import company_from_request, write_branch_from_request
 
 from .models import (
     Appointment,
@@ -19,7 +19,25 @@ from .models import (
     VisitInvoiceLine,
     VisitPayment,
 )
-from .services import check_doctor_free, ensure_visit_accepts_prescription
+from .scoping import scope_patients
+from .services import (
+    assert_branch_in_scope,
+    assert_visit_branch_scope,
+    check_doctor_free,
+    ensure_visit_accepts_prescription,
+)
+
+
+def _write_branch(serializer):
+    """نطاق فرع الكتابة لطلب المسلسل — None تعني كل الفروع أو بلا طلب."""
+    request = serializer.context.get("request")
+    if request is None:
+        return None
+    return write_branch_from_request(request)
+
+
+def _refuse_field(field, exc):
+    raise serializers.ValidationError({field: str(exc)}) from exc
 
 
 class PatientSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -28,6 +46,7 @@ class PatientSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         fields = [
             "id",
             "company",
+            "created_in_branch",
             "name",
             "phone",
             "age",
@@ -45,7 +64,7 @@ class PatientSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "emergency_contact_phone",
             "created_at",
         ]
-        read_only_fields = ["company", "created_at"]
+        read_only_fields = ["company", "created_in_branch", "created_at"]
 
     def validate_insurance_coverage_pct(self, value):
         if value is None:
@@ -84,6 +103,18 @@ class AppointmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
         company = getattr(self.instance, "company", None)
         if company is None and self.context.get("request") is not None:
             company = company_from_request(self.context["request"])
+        # الموعد يقع في فرع طبيبه: لا حجز لطبيب فرع آخر ولا لعيادة فرع
+        # آخر خارج نطاق المستخدم. ملف المريض نفسه للشركة كلها، والموعد
+        # في فرع هو ما يجعل الملف ظاهرًا لهذا الفرع.
+        scope = _write_branch(self)
+        for record, label, field in (
+            (doctor, "الطبيب", "doctor"),
+            (attrs.get("department") or getattr(self.instance, "department", None), "العيادة", "department"),
+        ):
+            try:
+                assert_branch_in_scope(record, scope, label)
+            except ValueError as exc:
+                _refuse_field(field, exc)
         if doctor and start and company:
             try:
                 check_doctor_free(
@@ -132,6 +163,25 @@ class VisitSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
     def get_has_invoice(self, obj):
         return hasattr(obj, "invoice")
 
+    def validate(self, attrs):
+        """الزيارة في فرع داخل نطاق المستخدم، وطبيبها من الفرع نفسه.
+
+        لا زيارة فرع بطبيب فرع آخر، ولا زيارة في فرع خارج نطاق
+        المستخدم. ملف المريض للشركة كلها (medical/scoping.py).
+        """
+        branch = attrs.get("branch", getattr(self.instance, "branch", None))
+        if branch is None:
+            return attrs
+        try:
+            assert_visit_branch_scope(
+                branch=branch,
+                doctor=attrs.get("doctor") or getattr(self.instance, "doctor", None),
+                scope=_write_branch(self),
+            )
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
+        return attrs
+
 
 class PrescriptionLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
@@ -164,6 +214,13 @@ class PrescriptionLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
         external = attrs.get("external", getattr(self.instance, "external", False))
         if product is not None and external:
             raise serializers.ValidationError("الدواء الخارجي لا يرتبط بمنتج من المخزون — ألغِ «خارجي» أو احذف المنتج.")
+        # السطر يتبع روشتته: لا إضافة سطر لروشتة زيارة فرع آخر.
+        prescription = attrs.get("prescription") or getattr(self.instance, "prescription", None)
+        if prescription is not None:
+            try:
+                assert_branch_in_scope(prescription.visit, _write_branch(self), "الروشتة")
+            except ValueError as exc:
+                _refuse_field("prescription", exc)
         return attrs
 
 
@@ -203,6 +260,15 @@ class PrescriptionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "created_at",
         ]
         read_only_fields = ["company", "status", "created_at"]
+
+    def validate(self, attrs):
+        """الروشتة تخص زيارة داخل نطاق فرع المستخدم."""
+        visit = attrs.get("visit") or getattr(self.instance, "visit", None)
+        try:
+            assert_branch_in_scope(visit, _write_branch(self), "الزيارة")
+        except ValueError as exc:
+            _refuse_field("visit", exc)
+        return attrs
 
     def _locked_visit(self, visit_id):
         visit = Visit.objects.select_for_update().get(pk=visit_id)
@@ -313,6 +379,12 @@ class LabOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
         return value
 
     def validate(self, attrs):
+        # طلب الفحص يخص زيارة داخل نطاق فرع المستخدم.
+        visit = attrs.get("visit") or getattr(self.instance, "visit", None)
+        try:
+            assert_branch_in_scope(visit, _write_branch(self), "الزيارة")
+        except ValueError as exc:
+            _refuse_field("visit", exc)
         instance = self.instance
         if instance is None:
             visit = attrs.get("visit")
@@ -391,6 +463,11 @@ class MedicalInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin, se
     def validate(self, attrs):
         patient = attrs.get("patient", getattr(self.instance, "patient", None))
         account = attrs.get("account", getattr(self.instance, "account", None))
+        # البند يخص مريضًا ظاهرًا لفرع المستخدم — لا بند على ملف لا يراه.
+        request = self.context.get("request")
+        if request is not None and patient is not None:
+            if not scope_patients(Patient.objects.filter(pk=patient.pk), request).exists():
+                raise serializers.ValidationError({"patient": "ملف المريض خارج نطاق فرعك."})
         if patient is not None and account is not None and patient.company_id != account.company_id:
             raise serializers.ValidationError({"account": "الحساب تابع لشركة أخرى."})
         if account is not None and not account.is_active:

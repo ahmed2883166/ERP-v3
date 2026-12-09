@@ -42,6 +42,10 @@ export default function StockCountsPage() {
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [countInputs, setCountInputs] = useState<Record<number, string>>({});
   const [actionError, setActionError] = useState<string | null>(null);
+  // نافذة الاعتماد: سبب اختياري يوضّح للتدقيق لماذا اعتُمد فرق الجرد.
+  const [approveFor, setApproveFor] = useState<StockCountSession | null>(null);
+  const [approveReason, setApproveReason] = useState("");
+  const [approving, setApproving] = useState(false);
 
   const listUrl = () => {
     const q = new URLSearchParams({ company: String(companyId ?? "") });
@@ -121,13 +125,21 @@ export default function StockCountsPage() {
     }
   };
 
-  const approve = async (session: StockCountSession) => {
-    if (!window.confirm("اعتماد الجرد؟ سيُرحَّل فرق الجرد كتسوية مخزون.")) return;
+  const approve = async () => {
+    if (!approveFor) return;
+    setActionError(null);
+    setApproving(true);
     try {
-      await apiPost(`/retail/stock-counts/${session.id}/approve/`, {});
+      // السبب اختياري: الباك اند يسجّله في التدقيق ويضعه ملاحظات على التسوية.
+      const reason = approveReason.trim();
+      await apiPost(`/retail/stock-counts/${approveFor.id}/approve/`, reason ? { reason } : {});
+      setApproveFor(null);
+      setApproveReason("");
       await reload();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "تعذّر الاعتماد");
+    } finally {
+      setApproving(false);
     }
   };
 
@@ -278,7 +290,14 @@ export default function StockCountsPage() {
                           </button>
                         )}{" "}
                         {s.status === "REVIEW" && canApprove && (
-                          <button className="btn btn-sm btn-primary" onClick={() => approve(s)}>
+                          <button
+                            className="btn btn-sm btn-primary"
+                            onClick={() => {
+                              setApproveFor(s);
+                              setApproveReason("");
+                              setActionError(null);
+                            }}
+                          >
                             اعتماد وترحيل الفروق
                           </button>
                         )}{" "}
@@ -365,6 +384,59 @@ export default function StockCountsPage() {
       <p className="muted small">
         أثناء العدّ تُقفل منتجات الجلسة في الفرع عن التسويات اليدوية الأخرى حتى الاعتماد أو الإلغاء.
       </p>
+
+      {approveFor && (
+        <div className="erp-modal-backdrop" onClick={() => !approving && setApproveFor(null)}>
+          <div
+            className="erp-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="approve-count-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="erp-modal-head">
+              <div>
+                <h2 id="approve-count-title">اعتماد الجرد وترحيل الفروق</h2>
+                <p className="muted small">
+                  جلسة {approveFor.number} — سيُرحَّل فرق الجرد كتسوية مخزون.
+                </p>
+              </div>
+            </div>
+            <form
+              className="form-col"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void approve();
+              }}
+            >
+              <label className="field">
+                <span>سبب الاعتماد (اختياري)</span>
+                <textarea
+                  value={approveReason}
+                  onChange={(e) => setApproveReason(e.target.value)}
+                  rows={3}
+                  maxLength={500}
+                  placeholder="مثال: فروق ناتجة عن جرد فعلي بعد إعادة ترتيب المخزن"
+                />
+              </label>
+              <ErrorBox message={actionError} />
+              <div className="erp-modal-actions">
+                <button className="btn btn-primary" type="submit" disabled={approving}>
+                  {approving ? "جارٍ الاعتماد…" : "اعتماد وترحيل"}
+                </button>
+                <button
+                  className="btn"
+                  type="button"
+                  disabled={approving}
+                  onClick={() => setApproveFor(null)}
+                >
+                  إلغاء
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

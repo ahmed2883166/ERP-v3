@@ -37,6 +37,7 @@ RESOURCE_LABELS = {
     "prepayment": "مصروف مقدم",
     "amortization": "استهلاك مقدم",
     "asset": "أصل ثابت",
+    "asset_category": "فئة أصل",
     "treasury_transaction": "حركة خزينة",
     "treasury_transfer": "تحويل خزينة",
     "employee": "موظف",

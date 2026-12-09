@@ -120,6 +120,19 @@ _ASSET_MASTER_AUDIT_FIELDS = (
     "status",
 )
 
+# حقول فئة الأصل التي يُتتبَّع تعديلها: الفئة تحدد الحسابات الافتراضية
+# للأصل، فتغييرها تغيير إداري يجب أن يُعرف فاعله.
+_ASSET_CATEGORY_AUDIT_FIELDS = (
+    "code",
+    "name_ar",
+    "asset_account",
+    "accumulated_depreciation_account",
+    "depreciation_expense_account",
+    "disposal_gain_account",
+    "disposal_loss_account",
+    "is_active",
+)
+
 
 def _assert_treasury_branch(view, treasury_id):
     """حساب الخزينة المرسل يجب أن يكون داخل الفرع النشط للطلب.
@@ -175,6 +188,48 @@ class AssetCategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         if company is not None:
             seed_asset_categories(company)
         return qs
+
+    def perform_create(self, serializer):
+        """إنشاء فئة يُسجَّل بلقطة كاملة وفاعل — كبيانات الأصل نفسها."""
+        super().perform_create(serializer)
+        category = serializer.instance
+        log_model_change(
+            instance=category,
+            fields=_ASSET_CATEGORY_AUDIT_FIELDS,
+            action="create",
+            resource_type="asset_category",
+            user=self.request.user,
+            label=f"{category.code} — {category.name_ar}",
+        )
+
+    def perform_update(self, serializer):
+        """تعديل الفئة يُسجَّل بالقيم القديمة والجديدة، ولا حدث إن لم يتغيّر شيء."""
+        before = audit_values(serializer.instance, _ASSET_CATEGORY_AUDIT_FIELDS)
+        category = serializer.save()
+        log_model_change(
+            instance=category,
+            fields=_ASSET_CATEGORY_AUDIT_FIELDS,
+            action="update",
+            resource_type="asset_category",
+            user=self.request.user,
+            label=f"{category.code} — {category.name_ar}",
+            before=before,
+        )
+
+    def perform_destroy(self, instance):
+        # المعرّف والوسم يُحفظان قبل الحذف لأن الصف يختفي بعده.
+        category_id, company, label = instance.pk, instance.company, f"{instance.code} — {instance.name_ar}"
+        super().perform_destroy(instance)
+        log_model_change(
+            instance=instance,
+            fields=_ASSET_CATEGORY_AUDIT_FIELDS,
+            action="delete",
+            resource_type="asset_category",
+            user=self.request.user,
+            company=company,
+            object_id=category_id,
+            label=label,
+        )
 
 
 class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):

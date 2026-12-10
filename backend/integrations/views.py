@@ -1,5 +1,6 @@
 """واجهات جاهزية الربط — كلها اختيارية ولا تمس مسار الفوترة/الحضور."""
 
+from django.db.models import Q
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -36,6 +37,7 @@ from .services import (
     preview_punches,
     process_submission,
     queue_submission,
+    unmatched_punch_codes,
     zakat_components_from_books,
 )
 
@@ -286,7 +288,6 @@ class RawPunchViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyMo
 
     queryset = RawPunch.objects.select_related("employee", "branch").all()
     serializer_class = RawPunchSerializer
-    branch_field = "branch"
     permission_map = {
         "list": HR_READ,
         "retrieve": HR_READ,
@@ -297,7 +298,12 @@ class RawPunchViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyMo
     }
 
     def get_queryset(self):
-        return self.apply_branch_filter(super().get_queryset())
+        qs = super().get_queryset()
+        branch = self.get_active_branch()
+        if branch is None:
+            return qs
+        # البصمات بلا فرع غير مرئية، وكذلك بيانات موظف نُقل إلى فرع آخر.
+        return qs.filter(branch=branch).filter(Q(employee__isnull=True) | Q(employee__branch=branch))
 
     def _rows(self, request):
         return parse_punch_rows(
@@ -345,9 +351,4 @@ class RawPunchViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyMo
         company, error = _company_or_400(request)
         if error:
             return error
-        unmatched = RawPunch.objects.filter(company=company, employee__isnull=True)
-        branch = branch_from_request(request)
-        if branch is not None:
-            unmatched = unmatched.filter(branch=branch)
-        codes = sorted(set(unmatched.values_list("device_code", flat=True)))
-        return Response({"unmatched_codes": codes})
+        return Response({"unmatched_codes": unmatched_punch_codes(self.get_queryset())})

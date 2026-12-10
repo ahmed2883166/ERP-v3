@@ -3,9 +3,11 @@
 import functools
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from django.db.models import Q
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
@@ -777,6 +779,12 @@ class AssetCountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "mark_line": ("assets", "post"),
     }
 
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if self.action == "complete":
+            return qs.prefetch_related(None).select_for_update()
+        return qs
+
     def get_serializer_context(self):
         # نطاق فرع الطلب يُمرَّر للمسلسل فيُصفّي أسطر الجرد وإحصاء المفقود
         # (كانت القائمة تُرجع أسطر كل الفروع). نفس نطاق الملخص والإنشاء.
@@ -796,10 +804,30 @@ class AssetCountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         serializer = AssetCountSerializer(count, context=self.get_serializer_context())
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
+    def _assert_count_write_scope(self, count):
+        branch = write_branch_from_request(self.request)
+        if branch is None:
+            return
+        assets = Asset.objects.filter(count_lines__count=count)
+        if self.action == "complete":
+            # Keep branch ownership stable until the service builds its summary.
+            asset_branches = list(assets.order_by("pk").select_for_update().values_list("branch_id", flat=True))
+            in_scope = set(asset_branches) == {branch.pk}
+        else:
+            in_scope = assets.filter(branch=branch).exists() and not assets.exclude(branch=branch).exists()
+        if not in_scope:
+            raise PermissionDenied("لا يمكنك تعديل جرد يضم أصولاً خارج فرعك أو لا يضم أصولاً من فرعك.")
+
+    def perform_update(self, serializer):
+        self._assert_count_write_scope(serializer.instance)
+        super().perform_update(serializer)
+
     @_service_error
     @action(detail=True, methods=["post"])
+    @transaction.atomic
     def complete(self, request, pk=None):
         count = self.get_object()
+        self._assert_count_write_scope(count)
         return Response(complete_asset_count(count, user=request.user))
 
     @action(detail=True, methods=["get"])

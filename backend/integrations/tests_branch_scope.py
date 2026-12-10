@@ -335,3 +335,21 @@ class PunchBranchScopeTests(BranchScopeBase):
         resp = self.client.get(f"{PUNCHES_URL}unmatched/")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["unmatched_codes"], ["X2"])
+
+    def test_unassigned_punches_are_visible_only_in_all_branches(self):
+        punch = RawPunch.objects.create(company=self.company, device_code="LEGACY", punched_at=self.punched_at)
+        self.as_user(self.branch_user)
+        self.assertNotIn(punch.pk, _ids(self.client.get(PUNCHES_URL)))
+        self.assertEqual(self.client.get(f"{PUNCHES_URL}{punch.pk}/").status_code, 404)
+        self.as_user(self.admin)
+        self.assertIn(punch.pk, _ids(self.client.get(PUNCHES_URL, HTTP_X_BRANCH="all")))
+
+    def test_import_results_return_only_unmatched_codes_in_active_branch(self):
+        for branch, code in ((self.branch, "OTHER"), (self.other_branch, "OWN"), (None, "LEGACY")):
+            RawPunch.objects.create(company=self.company, branch=branch, device_code=code, punched_at=self.punched_at)
+        self.as_user(self.branch_user)
+        for action in ("commit", "device-push"):
+            with self.subTest(action=action):
+                resp = self.client.post(f"{PUNCHES_URL}{action}/", {"rows": []}, format="json")
+                self.assertEqual(resp.status_code, 200, resp.content)
+                self.assertEqual(resp.data["pairing"]["unmatched_codes"], ["OWN"])

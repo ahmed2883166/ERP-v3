@@ -204,11 +204,17 @@ class OpeningEntryView(APIView):
         company = company_from_request(request)
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
-        # نطاق الحالة: ?branch=<id> لفرع محدد، وأي قيمة أخرى (أو الغياب)
-        # تعني قيد الشركة بلا فرع. لكل نطاق قيد افتتاحي واحد.
-        branch = None
+        # نطاق الحالة: ?branch=<id> لفرع محدد، و?branch=all/company لقيد
+        # الشركة بلا فرع، والغياب يعني فرع المستخدم النشط (نفس نطاق بقية
+        # الشاشات) — وإلا رأى مستخدم الفرع «لا قيد» بعد ما رحّل افتتاحي
+        # فرعه، ولا يظهر فرع القيد في رد الحالة.
+        from core.permissions import branch_from_request
+
+        branch = branch_from_request(request)
         raw_branch = request.query_params.get("branch")
-        if raw_branch not in (None, "", "all", "company"):
+        if raw_branch in ("", "all", "company"):
+            branch = None
+        elif raw_branch is not None:
             try:
                 branch = company.branches.filter(pk=int(raw_branch)).first()
             except (TypeError, ValueError):

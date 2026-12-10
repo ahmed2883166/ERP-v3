@@ -395,10 +395,10 @@ class ImportAtomicityTests(ImportExportTestBase):
 
         from import_export.services import _create_row as real_create_row
 
-        def flaky(entity_key, company, values):
+        def flaky(entity_key, company, values, **kwargs):
             if values["name"] == "ثانٍ":
                 raise DataError("value too long for type character varying(10)")
-            return real_create_row(entity_key, company, values)
+            return real_create_row(entity_key, company, values, **kwargs)
 
         with patch("import_export.services._create_row", side_effect=flaky):
             res = self.upload(

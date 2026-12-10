@@ -5,13 +5,16 @@ from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
 from accounting.models import JournalLine
-from core.permissions import CompanyScopedMixin
+from core.permissions import CompanyScopedMixin, CompanyWideWriteMixin
 
 from .models import CostCenter
 from .serializers import CostCenterSerializer
 
 
-class CostCenterViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class CostCenterViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """مراكز التكلفة بُعد تحليلي للشركة كلها (بلا حقل فرع) — الكتابة بصلاحية كل الفروع."""
+
+    settings_action = "تعديل مراكز التكلفة"
     queryset = CostCenter.objects.select_related("company")
     serializer_class = CostCenterSerializer
     filter_backends = [SearchFilter]
@@ -42,6 +45,7 @@ class CostCenterViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         ويُبقي التاريخ كما هو.
         """
         instance = self.get_object()
+        self.assert_company_wide_write("حذف مراكز التكلفة")
         if JournalLine.objects.filter(cost_center=instance).exists():
             return Response(
                 {

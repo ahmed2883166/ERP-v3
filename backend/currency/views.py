@@ -2,13 +2,20 @@
 
 import datetime
 
+from django.db.models import Q
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.models import Currency
-from core.permissions import CompanyScopedMixin, company_from_request
+from core.permissions import (
+    CompanyScopedMixin,
+    assert_company_wide_admin,
+    branch_from_request,
+    can_view_all_branches,
+    company_from_request,
+)
 
 from .models import ExchangeRate
 from .serializers import CurrencySerializer, ExchangeRateSerializer
@@ -126,7 +133,7 @@ class RevaluationView(APIView):
         if err is not None:
             return err
         try:
-            return Response(revaluation_preview(company, currency, as_of))
+            return Response(revaluation_preview(company, currency, as_of, branch=self._branch(request)))
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -136,8 +143,14 @@ class RevaluationView(APIView):
             return err
         if not self._can_manage(request, company):
             return Response({"detail": "الصلاحية غير كافية."}, status=status.HTTP_403_FORBIDDEN)
+        # إعادة التقييم إجراء على مستوى الشركة كلها (كأكواد الضرائب
+        # والإعدادات المحاسبية): لا تكفيها currency:manage وحدها —
+        # تُشترط صلاحية كل الفروع، ويوجّه صاحبها التشغيل لفرع واحد
+        # بالفرع النشط (ترويسة X-Branch/?branch=).
+        assert_company_wide_admin(request.user, company, action="إعادة تقييم العملات")
+        branch = self._branch(request)
         try:
-            entry, preview = revalue_currency(company, currency, as_of, user=request.user)
+            entry, preview = revalue_currency(company, currency, as_of, user=request.user, branch=branch)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(
@@ -149,6 +162,10 @@ class RevaluationView(APIView):
             },
             status=status.HTTP_201_CREATED if entry else status.HTTP_200_OK,
         )
+
+    def _branch(self, request):
+        """نطاق الفرع للطلب — يُقرأ بعد نجاح _params (company موجودة)."""
+        return branch_from_request(request)
 
     def _can_manage(self, request, company):
         from permissions.services import user_has_permission
@@ -170,7 +187,7 @@ class InvoiceRevaluationView(RevaluationView):
         if err is not None:
             return err
         try:
-            return Response(invoice_revaluation_preview(company, currency, as_of))
+            return Response(invoice_revaluation_preview(company, currency, as_of, branch=self._branch(request)))
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -183,8 +200,10 @@ class InvoiceRevaluationView(RevaluationView):
             return err
         if not self._can_manage(request, company):
             return Response({"detail": "الصلاحية غير كافية."}, status=status.HTTP_403_FORBIDDEN)
+        assert_company_wide_admin(request.user, company, action="إعادة تقييم العملات")
+        branch = self._branch(request)
         try:
-            rows, preview = revalue_open_invoices(company, currency, as_of, user=request.user)
+            rows, preview = revalue_open_invoices(company, currency, as_of, user=request.user, branch=branch)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(
@@ -212,6 +231,20 @@ class InvoiceRevaluationViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSe
         "retrieve": READ,
         "reverse": MANAGE,
     }
+
+    def get_queryset(self):
+        """سجل إعادة التقييم بنطاق الفرع — الفرع من فاتورة الصف نفسه.
+
+        الصف يخص فاتورة بيع أو شراء (أحدهما فقط)، فلا يكفي مرشّح حقل
+        واحد: النطاق اتحاد الفرعين. صاحب «كل الفروع» يرى الشركة كلها.
+        """
+        qs = super().get_queryset()
+        branch = branch_from_request(self.request)
+        if branch is None:
+            if can_view_all_branches(getattr(self.request, "user", None), self.get_company()):
+                return qs
+            return qs.none()
+        return qs.filter(Q(sales_invoice__branch=branch) | Q(purchase_invoice__branch=branch))
 
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):

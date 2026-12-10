@@ -359,6 +359,41 @@ def default_branch_for_create(serializer, attrs):
     return attrs
 
 
+class CompanyWideWriteMixin:
+    """كتابة في كيان على مستوى الشركة كلها: تُشترط صلاحية كل الفروع.
+
+    الموازنات وقوائم الأسعار ومراكز التكلفة (وكذلك أكواد الضرائب ونسب
+    الخصم في تطبيق tax) بلا حقل فرع: السطر الواحد يعمل به كل فرع،
+    فتعديله من فرع واحد يغيّر عمل بقية الفروع. لذلك لا تكفيها صلاحية
+    الموديول (budgets:manage مثلًا) وحدها — تُشترط نفس علامة النطاق
+    المستخدمة في الفروع والسنوات المالية والإعدادات المحاسبية وتفعيل
+    الموديولات (كل الفروع/مدير الشركة). القراءة تبقى كما هي: المحاسب
+    الفرعي يحتاج أن يرى الموازنة وقوائم الأسعار.
+
+    الحارس في perform_* يغطي الإنشاء والتعديل والحذف القياسية، وأي
+    إجراء مخصص (شبكة موازنة، تعيين الافتراضية، بند قائمة) يستدعي
+    assert_company_wide_write بنفسه.
+    """
+
+    settings_action = "تعديل إعدادات الشركة"
+
+    def assert_company_wide_write(self, action=None):
+        company = self.get_company() if hasattr(self, "get_company") else None
+        assert_company_wide_admin(self.request.user, company, action=action or self.settings_action)
+
+    def perform_create(self, serializer):
+        self.assert_company_wide_write("إنشاء سجل يخص الشركة كلها")
+        super().perform_create(serializer)
+
+    def perform_update(self, serializer):
+        self.assert_company_wide_write("تعديل سجل يخص الشركة كلها")
+        super().perform_update(serializer)
+
+    def perform_destroy(self, instance):
+        self.assert_company_wide_write("حذف سجل يخص الشركة كلها")
+        super().perform_destroy(instance)
+
+
 class CompanyScopedMixin:
     """ViewSet يقتصر على شركة المستخدم (أو ?company= للمشرف)."""
 

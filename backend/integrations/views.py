@@ -6,6 +6,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.permissions import (
+    BranchScopedMixin,
     CompanyScopedMixin,
     assert_company_wide_admin,
     assert_treasury_in_branch,
@@ -74,9 +75,17 @@ class IntegrationSettingsView(APIView):
         return Response(serializer.data)
 
 
-class EInvoiceRecordViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
-    queryset = EInvoiceRecord.objects.select_related("sales_invoice").all()
+class EInvoiceRecordViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
+    """سجلات الفاتورة الإلكترونية — نطاق الشركة والفرع معًا.
+
+    السجل تابع لفاتورة بيع، والفرع فرع تلك الفاتورة (سجل واحد لكل
+    فاتورة): محاسب فرع لا يقرأ سجل فاتورة فرع آخر ولا يعاينها ولا
+    يرسلها. صاحب «كل الفروع» يرى الشركة كلها كما كان.
+    """
+
+    queryset = EInvoiceRecord.objects.select_related("sales_invoice", "sales_invoice__branch").all()
     serializer_class = EInvoiceRecordSerializer
+    branch_field = "sales_invoice__branch"
     permission_map = {
         "list": TAX_READ,
         "retrieve": TAX_READ,
@@ -85,7 +94,16 @@ class EInvoiceRecordViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         "submissions": TAX_READ,
     }
 
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
+
     def _invoice(self, request):
+        """الفاتورة المطلوبة داخل نطاق الفرع — فرع آخر 404 كسجل غير موجود.
+
+        المعاينة والإرسال يأخذان رقم الفاتورة في جسم الطلب، فلا يمرّان
+        بمرشّح القائمة؛ الفحص هنا هو نقطة المرور الوحيدة لهذين
+        الإجراءين، وهو نفسه نطاق القائمة (فرع الفاتورة).
+        """
         from retail.models import SalesInvoice
 
         company, error = _company_or_400(request)
@@ -93,6 +111,9 @@ class EInvoiceRecordViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
             return None, error
         invoice = SalesInvoice.objects.filter(company=company, pk=request.data.get("sales_invoice")).first()
         if invoice is None:
+            return None, Response({"detail": "الفاتورة غير موجودة."}, status=status.HTTP_404_NOT_FOUND)
+        branch = branch_from_request(request)
+        if branch is not None and invoice.branch_id != branch.pk:
             return None, Response({"detail": "الفاتورة غير موجودة."}, status=status.HTTP_404_NOT_FOUND)
         return invoice, None
 
@@ -128,11 +149,15 @@ class EInvoiceRecordViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         return Response(EInvoiceSubmissionSerializer(record.submissions.all(), many=True).data)
 
 
-class EInvoiceSubmissionViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
-    queryset = EInvoiceSubmission.objects.select_related("record").all()
+class EInvoiceSubmissionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
+    queryset = EInvoiceSubmission.objects.select_related("record", "record__sales_invoice").all()
     serializer_class = EInvoiceSubmissionSerializer
     company_field = "record__company"
+    branch_field = "record__sales_invoice__branch"
     permission_map = {"list": TAX_READ, "retrieve": TAX_READ, "process": TAX_MANAGE}
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
 
     @action(detail=True, methods=["post"])
     def process(self, request, pk=None):
@@ -256,9 +281,12 @@ class AttendanceSettingsView(APIView):
         return Response(serializer.data)
 
 
-class RawPunchViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
-    queryset = RawPunch.objects.select_related("employee").all()
+class RawPunchViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
+    """البصمات الخام بنطاق الفرع: فرع الموظف المطابَق أو فرع الاستيراد."""
+
+    queryset = RawPunch.objects.select_related("employee", "branch").all()
     serializer_class = RawPunchSerializer
+    branch_field = "branch"
     permission_map = {
         "list": HR_READ,
         "retrieve": HR_READ,
@@ -267,6 +295,9 @@ class RawPunchViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         "device_push": HR_EDIT,
         "unmatched": HR_READ,
     }
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
 
     def _rows(self, request):
         return parse_punch_rows(
@@ -280,7 +311,7 @@ class RawPunchViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         company, error = _company_or_400(request)
         if error:
             return error
-        result = preview_punches(company, self._rows(request))
+        result = preview_punches(company, self._rows(request), branch=branch_from_request(request))
         result.pop("_parsed", None)
         return Response(result)
 
@@ -289,7 +320,9 @@ class RawPunchViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         company, error = _company_or_400(request)
         if error:
             return error
-        return Response(commit_punches(company, self._rows(request), user=request.user))
+        return Response(
+            commit_punches(company, self._rows(request), user=request.user, branch=branch_from_request(request))
+        )
 
     @action(detail=False, methods=["post"], url_path="device-push")
     def device_push(self, request):
@@ -297,14 +330,24 @@ class RawPunchViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         company, error = _company_or_400(request)
         if error:
             return error
-        return Response(commit_punches(company, self._rows(request), source=RawPunch.Source.DEVICE, user=request.user))
+        return Response(
+            commit_punches(
+                company,
+                self._rows(request),
+                source=RawPunch.Source.DEVICE,
+                user=request.user,
+                branch=branch_from_request(request),
+            )
+        )
 
     @action(detail=False, methods=["get"])
     def unmatched(self, request):
         company, error = _company_or_400(request)
         if error:
             return error
-        codes = sorted(
-            set(RawPunch.objects.filter(company=company, employee__isnull=True).values_list("device_code", flat=True))
-        )
+        unmatched = RawPunch.objects.filter(company=company, employee__isnull=True)
+        branch = branch_from_request(request)
+        if branch is not None:
+            unmatched = unmatched.filter(branch=branch)
+        codes = sorted(set(unmatched.values_list("device_code", flat=True)))
         return Response({"unmatched_codes": codes})

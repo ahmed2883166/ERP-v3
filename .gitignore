@@ -24,3 +24,8 @@ frontend/.vite/
 .DS_Store
 .idea/
 .vscode/
+
+# Database backups — never commit (they carry the whole database)
+backend/backups/
+*.dump
+*.pgdump

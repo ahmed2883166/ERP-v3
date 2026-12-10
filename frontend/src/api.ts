@@ -863,6 +863,12 @@ export interface BackupStatus {
   host: string;
   size_bytes: number | null;
   pg_tools: { pg_dump: boolean; pg_restore: boolean };
+  /**
+   * هل يملك الطالب صلاحية إدارية على مستوى الشركة كلها؟ (تنزيل نسخة كاملة /
+   * استعادة / تصفير / جداول النسخ). false لدور مقيّد بفرع، والواجهة تخفي به
+   * الأزرار التي يرفضها الخادم.
+   */
+  system_admin: boolean;
   auto_backups: AutoBackupInfo[];
   secondary?: SecondaryBackupInfo | null;
   scheduler?: BackupSchedulerStatus | null;

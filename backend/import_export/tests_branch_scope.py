@@ -20,7 +20,7 @@ from rest_framework.test import APIClient
 from accounting.services import seed_default_chart
 from core.models import Branch, User
 from core.services import create_company_with_setup
-from hr.models import Department, Employee
+from hr.models import Department, Employee, JobPosition
 from hr.services import seed_company_hr_defaults
 from modules.services import activate_activity, activate_core_modules
 from permissions.services import assign_role, seed_default_roles
@@ -177,3 +177,40 @@ class ImportExportBranchScopeTests(TestCase):
         self.assertEqual(resp.data["created"], 1, resp.data)
         employee = Employee.objects.get(company=self.company, code="NEW-4")
         self.assertEqual(employee.branch_id, self.branch.pk)
+
+    def test_all_branches_preview_resolves_main_branch_before_validation(self):
+        rows = [
+            ["NEW-MAIN", "موظف جديد", self.dept_main.name_ar, "2025-02-01"],
+            ["NEW-OTHER", "موظف جديد", self.dept_other.name_ar, "2025-02-01"],
+        ]
+        preview = self._upload(self.admin, "/api/import_export/preview/", rows, branch_header="all")
+        self.assertEqual(preview.status_code, 200, preview.content)
+        self.assertEqual(preview.data["branch"], self.branch.name)
+        self.assertEqual(preview.data["valid_rows"], 1)
+        self.assertEqual(preview.data["errors"][0]["field"], "department")
+        run = self._upload(self.admin, "/api/import_export/import/", rows, branch_header="all")
+        self.assertEqual(run.status_code, 200, run.content)
+        self.assertEqual(run.data["created"], 1)
+        self.assertEqual(run.data["errors"], preview.data["errors"])
+        self.assertEqual(Employee.objects.get(code="NEW-MAIN").branch_id, self.branch.pk)
+        self.assertFalse(Employee.objects.filter(code="NEW-OTHER").exists())
+
+    def test_department_linked_positions_respect_employee_import_destination(self):
+        position = JobPosition.objects.create(
+            company=self.company, code="BRANCH-POS", name_ar="مسمى فرعي", department=self.dept_other
+        )
+        self.client.force_authenticate(user=self.admin)
+        path = "/api/import_export/import/"
+        headers = ["الكود", "الاسم", "التعيين", "المسمى"]
+        rows = [["NEW-POS", "موظف جديد", "2025-02-01", position.name_ar]]
+        mapping = {"code": 0, "full_name_ar": 1, "hire_date": 2, "position": 3}
+        for branch, created in (("all", 0), (self.other_branch.pk, 1)):
+            result = self.client.post(
+                path,
+                {"entity": "employees", "file": xlsx_file(headers, rows), "mapping": json.dumps(mapping)},
+                format="multipart",
+                HTTP_X_BRANCH=str(branch),
+            )
+            self.assertEqual(result.status_code, 200, result.content)
+            self.assertEqual(result.data["created"], created)
+        self.assertEqual(Employee.objects.get(code="NEW-POS").position, position)

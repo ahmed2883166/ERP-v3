@@ -677,6 +677,10 @@ def commit_punches(company, raw_rows, source=RawPunch.Source.IMPORT, user=None, 
     return result
 
 
+def unmatched_punch_codes(queryset):
+    return sorted(set(queryset.filter(employee__isnull=True).values_list("device_code", flat=True)))
+
+
 def pair_punches(company, user=None, branch=None):
     """تجميع بصمات كل موظف/يوم في سجل حضور مع تأخير وانصراف مبكر.
 
@@ -686,9 +690,12 @@ def pair_punches(company, user=None, branch=None):
     from hr.models import AttendanceRecord
 
     settings_obj = get_attendance_settings(company)
-    punches = RawPunch.objects.filter(company=company, employee__isnull=False)
+    scoped = RawPunch.objects.filter(company=company)
     if branch is not None:
-        punches = punches.filter(branch=branch)
+        scoped = scoped.filter(branch=branch)
+    punches = scoped.filter(employee__company=company)
+    if branch is not None:
+        punches = punches.filter(employee__branch=branch)
     punches = punches.select_related("employee").order_by("punched_at")
     groups = defaultdict(list)
     for punch in punches:
@@ -745,7 +752,4 @@ def pair_punches(company, user=None, branch=None):
                 "early_minutes": early,
             }
         )
-    unmatched = sorted(
-        set(RawPunch.objects.filter(company=company, employee__isnull=True).values_list("device_code", flat=True))
-    )
-    return {"attendance_days": updated, "details": details, "unmatched_codes": unmatched}
+    return {"attendance_days": updated, "details": details, "unmatched_codes": unmatched_punch_codes(scoped)}

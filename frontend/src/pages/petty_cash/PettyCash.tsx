@@ -90,8 +90,25 @@ export default function PettyCashPage() {
     funds.setData(await apiGet<PettyCashFund[]>(fundsQuery()));
   };
 
+  // مبلغ موجب من حقل نصي: الفراغ أو غير الرقم لا يُرسل ليُرفض برسالة صيغة بعيدة.
+  const positive = (label: string, raw: string): string | null => {
+    const text = String(raw ?? "").trim();
+    const value = text === "" ? NaN : Number(text);
+    if (!Number.isFinite(value) || value <= 0) return `${label}: أدخل مبلغًا أكبر من صفر.`;
+    return null;
+  };
+  // المبلغ المجرود/المسلَّم: الصفر صحيح (درج فارغ) لكن الفراغ ليس صفرًا.
+  const nonNegative = (label: string, raw: string): string | null => {
+    const text = String(raw ?? "").trim();
+    if (text === "") return `${label}: أدخل المبلغ المجرود.`;
+    const value = Number(text);
+    if (!Number.isFinite(value) || value < 0) return `${label}: المبلغ غير صحيح.`;
+    return null;
+  };
   const submitCreate = async (e: FormEvent) => {
     e.preventDefault();
+    const amountError = positive("المبلغ المعتمد", approvedAmount) ?? positive("التمويل الافتتاحي", fundingAmount);
+    if (amountError) return setFormError(amountError);
     setFormError(null);
     setSuccess(null);
     setSaving(true);
@@ -121,6 +138,8 @@ export default function PettyCashPage() {
   const submitExpense = async (e: FormEvent) => {
     e.preventDefault();
     if (selectedId === null) return;
+    const amountError = positive("مبلغ المصروف", expenseAmount);
+    if (amountError) return setFormError(amountError);
     setFormError(null);
     setSuccess(null);
     setSaving(true);
@@ -147,6 +166,9 @@ export default function PettyCashPage() {
   const submitSettle = async (e: FormEvent) => {
     e.preventDefault();
     if (selectedId === null) return;
+    if (String(settleAmount ?? "").trim() !== "" && Number(settleAmount) <= 0) {
+      return setFormError("مبلغ إعادة التعبئة يجب أن يكون أكبر من صفر، أو اتركه فارغًا.");
+    }
     setFormError(null);
     setSuccess(null);
     setSaving(true);
@@ -171,6 +193,8 @@ export default function PettyCashPage() {
   const submitCount = async (e: FormEvent) => {
     e.preventDefault();
     if (selectedId === null) return;
+    const countError = nonNegative("الجرد", countedAmount);
+    if (countError) return setFormError(countError);
     setFormError(null);
     setSuccess(null);
     setSaving(true);
@@ -196,6 +220,8 @@ export default function PettyCashPage() {
   const submitHandover = async (e: FormEvent) => {
     e.preventDefault();
     if (selectedId === null) return;
+    const handoverError = nonNegative("التسليم", handoverCounted);
+    if (handoverError) return setFormError(handoverError);
     setFormError(null);
     setSuccess(null);
     setSaving(true);

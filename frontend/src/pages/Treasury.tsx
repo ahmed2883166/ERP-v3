@@ -122,6 +122,10 @@ export default function TreasuryPage() {
   const submitTransfer = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
+    // الحقل الفارغ كان يُرسل صفرًا؛ التحقق هنا يعطي رسالة مفهومة قبل الحفظ.
+    if (!(Number(trAmount) > 0)) return setTrError("أدخل مبلغ تحويل أكبر من صفر.");
+    if (!trFrom || !trTo) return setTrError("اختر حسابي التحويل.");
+    if (trFrom === trTo) return setTrError("لا يمكن التحويل إلى نفس الحساب.");
     setTrError(null);
     setSavingTr(true);
     try {
@@ -181,6 +185,8 @@ export default function TreasuryPage() {
   const submitTx = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
+    if (!(Number(txAmount) > 0)) return setTxError("أدخل مبلغًا أكبر من صفر.");
+    if (!txAccount) return setTxError("اختر حساب الخزينة.");
     setTxError(null);
     setSavingTx(true);
     try {

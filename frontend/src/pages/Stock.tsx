@@ -63,6 +63,15 @@ export default function StockPage() {
   const [opError, setOpError] = useState<string | null>(null);
   const submitOpening = async () => {
     setOpError(null);
+    // الفراغ كان يُرسل صفرًا/سلسلة فارغة فيرفضه الخادم برسالة بعيدة.
+    const qty = Number(opForm.quantity);
+    const cost = Number(opForm.unit_cost);
+    if (!opForm.branch || !opForm.product) return setOpError("اختر الفرع والمنتج.");
+    if (!Number.isFinite(qty) || qty <= 0) return setOpError("الكمية يجب أن تكون أكبر من صفر.");
+    if (opForm.unit_cost.trim() === "" || !Number.isFinite(cost) || cost < 0) {
+      return setOpError("تكلفة الوحدة مطلوبة ولا تكون سالبة.");
+    }
+    if (!window.confirm(`فتح رصيد افتتاحي: ${qty} × ${cost}؟ سيُرحَّل قيد مقابل 3100.`)) return;
     try {
       await apiPost("/retail/opening-stock/", { branch: Number(opForm.branch), warehouse: opForm.warehouse ? Number(opForm.warehouse) : null, product: Number(opForm.product), quantity: opForm.quantity, unit_cost: opForm.unit_cost, opening_date: opForm.opening_date, notes: opForm.notes });
       openings.setData(await apiGet<OpeningStockRow[]>(`/retail/opening-stock/?company=${companyId}`));

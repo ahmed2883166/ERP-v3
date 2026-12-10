@@ -168,6 +168,19 @@ export function BudgetsPage() {
           if (v !== "") payload.push({ account: g.account.account, month: m, amount: v });
         }
       }
+      if (payload.length === 0) {
+        setFormError("لا توجد مبالغ للحفظ.");
+        setSaving(false);
+        return;
+      }
+      if (
+        !window.confirm(
+          `حفظ ${payload.length} خلية موازنة؟ الحفظ يستبدل الأرقام المحفوظة لهذه الخلايا، والمبلغ صفر يحذف سطر الشهر.`,
+        )
+      ) {
+        setSaving(false);
+        return;
+      }
       await apiPost<{ saved: number }>("/budgets/lines/save-grid/", {
         company: companyId,
         fiscal_year: Number(fyId),

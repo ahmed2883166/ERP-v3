@@ -12,11 +12,21 @@ from .models import Company
 
 
 def company_from_request(request):
-    """الشركة النشطة للطلب: ?company= للمشرف العام، وإلا شركة المستخدم."""
-    user = request.user
+    """الشركة النشطة للطلب: ?company= للمشرف العام، وإلا شركة المستخدم.
+
+    تُستدعى أحيانًا من مسلسل سياقه WSGIRequest خام (لا DRF Request)، فتُقرأ
+    البارامترات من query_params أو GET، والحمولة من data أو POST.
+    """
+    user = getattr(request, "user", None)
     if not user or not user.is_authenticated:
         return None
-    company_id = request.query_params.get("company") or request.data.get("company")
+    params = getattr(request, "query_params", None)
+    if params is None:
+        params = getattr(request, "GET", {})
+    payload = getattr(request, "data", None)
+    if payload is None:
+        payload = getattr(request, "POST", {})
+    company_id = params.get("company") or (payload.get("company") if hasattr(payload, "get") else None)
     if user.is_superuser and company_id:
         try:
             return Company.objects.get(pk=company_id)

@@ -106,6 +106,28 @@ def _salary_for_date_from_history(history, employee, target_date):
     return first.previous_salary if first else employee.basic_salary
 
 
+def _salary_segments_for_period(history, employee, start, end):
+    """فترات سريان الراتب داخل فترة الخدمة: [(من، إلى، الراتب الساري)].
+
+    سجل الراتب قد يتغيّر أكثر من مرة في الشهر نفسه؛ كل فترة تأخذ
+    راتبها الساري في أول يوم منها، فيُحتسب الشهر بأكثر من راتب بدل
+    تطبيق راتب نهاية الدورة على الشهر كله.
+    """
+    if end < start:
+        return []
+    boundaries = sorted({row.effective_date for row in history if start < row.effective_date <= end})
+    segments = []
+    cursor = start
+    for boundary in boundaries:
+        seg_end = boundary - timedelta(days=1)
+        if seg_end >= cursor:
+            segments.append((cursor, seg_end))
+        cursor = boundary
+    if cursor <= end:
+        segments.append((cursor, end))
+    return [(seg_start, seg_end, _salary_for_date_from_history(history, employee, seg_start)) for seg_start, seg_end in segments]
+
+
 def salary_for_date(employee, target_date):
     """استخراج الراتب الأساسي الساري للموظف في التاريخ المحدد."""
     history = employee.salary_history.filter(effective_date__lte=target_date).order_by("-effective_date", "-id").first()
@@ -550,11 +572,40 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         unpaid_leave_employee = static_unpaid_leave or (
             calendar_days > 0 and Decimal(len(unpaid_leave_dates)) >= calendar_days
         )
-        basic_amount = (
-            Decimal("0.00")
-            if unpaid_leave_employee
-            else min(money(effective_basic_salary * payable_days / daily_divisor), money(effective_basic_salary))
-        )
+        if unpaid_leave_employee:
+            basic_amount = Decimal("0.00")
+        else:
+            # توزيع أيام الاستحقاق على فترات سريان الراتب بنسبة أيام كل
+            # فترة من أيام الخدمة داخل الدورة: الشهر الذي يزيد راتبه في
+            # منتصفه يُحتسب نصفه بالقديم ونصفه بالجديد، ومجموع الفترات
+            # يظل مساويًا لراتب الشهر كاملًا عند غياب التغيير أو الغياب.
+            segments = _salary_segments_for_period(
+                salary_history_by_employee.get(employee.pk, []), employee, employment_start, employment_end
+            )
+            basic_amount = Decimal("0")
+            weighted_salary = Decimal("0")
+            remaining_units = payable_days
+            for index, (seg_start, seg_end, seg_salary) in enumerate(segments):
+                seg_days = Decimal(max(0, (seg_end - seg_start).days + 1))
+                if index == len(segments) - 1:
+                    units = remaining_units
+                elif calendar_days > 0:
+                    units = min(
+                        (payable_days * seg_days / calendar_days).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP),
+                        remaining_units,
+                    )
+                else:
+                    units = Decimal("0")
+                remaining_units -= units
+                weighted_salary += seg_salary * seg_days
+                if units > 0:
+                    basic_amount += seg_salary * units / daily_divisor
+            # سقف الشهر = متوسط الراتب المرجّح بأيام الفترات (يساوي راتب
+            # الشهر عند غياب التغيير)، فلا يتجاوز الأساسي راتب الموظف.
+            month_cap = (
+                weighted_salary / Decimal(calendar_days) if calendar_days > 0 else effective_basic_salary
+            )
+            basic_amount = min(money(basic_amount), money(month_cap))
         earnings = basic_amount
         # الإضافي وبدل الجمعة مقابل حضور فعلي فقط: لا غياب ولا إجازة
         # (ولو معتمدة مدفوعة) ولا عطلة، و«عمل الجمعة» لا يُحتسب إلا

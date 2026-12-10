@@ -298,17 +298,18 @@ class SubcontractorContractLineViewSet(
             raise DRFValidationError("لا يمكن تعديل بنود عقد غير مسودة.")
 
     def perform_create(self, serializer):
-        self._check_draft(serializer.validated_data["contract"])
+        # نطاق الفرع أولًا: عقد فرع آخر يُرفض بنطاقه لا بحالة مسودته.
         self.assert_scope_branch(serializer.validated_data)
+        self._check_draft(serializer.validated_data["contract"])
         serializer.save()
         self.log_audit("create", serializer.instance)
 
     def perform_update(self, serializer):
+        self.assert_scope_branch(serializer.validated_data)
         self._check_draft(serializer.instance.contract)
         # فحص العقد الهدف أيضًا: نقل البند لعقد غير مسودة يغيّر
         # مجموع بنوده بلا قيد/اعتماد.
         self._check_draft(serializer.validated_data.get("contract", serializer.instance.contract))
-        self.assert_scope_branch(serializer.validated_data)
         before = audit_values(serializer.instance, self.audit_fields)
         serializer.save()
         self.log_audit("update", serializer.instance, before=before)
@@ -375,7 +376,12 @@ class SubcontractorPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewset
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
-        payment = reverse_subcontractor_payment(self.get_object().pk, company=self.get_company(), actor=request.user)
+        payment = reverse_subcontractor_payment(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
         return Response(self.get_serializer(payment).data)
 
 
@@ -426,7 +432,10 @@ class SubcontractorCertificateViewSet(_ProjectDocumentBranchMixin, CompanyScoped
     @action(detail=True, methods=["post"])
     def approve(self, request, pk=None):
         certificate = approve_subcontractor_certificate(
-            self.get_object().pk, company=self.get_company(), actor=request.user
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
         )
         return Response(self.get_serializer(certificate).data)
 
@@ -471,19 +480,34 @@ class ProgressBillingViewSet(AuditLogMixin, _ProjectDocumentBranchMixin, Company
     @_service_error
     @action(detail=True, methods=["post"])
     def submit(self, request, pk=None):
-        billing = submit_billing(self.get_object().pk, company=self.get_company(), actor=request.user)
+        billing = submit_billing(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
         return Response(self.get_serializer(billing).data)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def approve(self, request, pk=None):
-        billing = approve_billing(self.get_object().pk, company=self.get_company(), actor=request.user)
+        billing = approve_billing(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
         return Response(self.get_serializer(billing).data)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
-        billing = reverse_billing(self.get_object().pk, company=self.get_company(), actor=request.user)
+        billing = reverse_billing(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
         return Response(self.get_serializer(billing).data)
 
     @_service_error
@@ -501,6 +525,7 @@ class ProgressBillingViewSet(AuditLogMixin, _ProjectDocumentBranchMixin, Company
             amount=serializer.validated_data["amount"],
             notes=serializer.validated_data.get("notes", ""),
             user=request.user,
+            branch_scope=write_branch_from_request(request),
         )
         return Response(
             BillingCollectionSerializer(collection).data,
@@ -519,6 +544,7 @@ class ProgressBillingViewSet(AuditLogMixin, _ProjectDocumentBranchMixin, Company
             company=self.get_company(),
             release_date=serializer.validated_data["release_date"],
             actor=request.user,
+            branch_scope=write_branch_from_request(request),
         )
         return Response(
             RetentionReleaseSerializer(release).data,
@@ -543,17 +569,18 @@ class BillingLineViewSet(AuditLogMixin, _ProjectDocumentBranchMixin, CompanyScop
             raise DRFValidationError("لا يمكن تعديل سطور مستخلص غير مسودة.")
 
     def perform_create(self, serializer):
-        self._check_draft(serializer.validated_data["billing"])
+        # نطاق الفرع أولًا: مستخلص فرع آخر يُرفض بنطاقه لا بحالة مسودته.
         self.assert_scope_branch(serializer.validated_data)
+        self._check_draft(serializer.validated_data["billing"])
         serializer.save()
         self.log_audit("create", serializer.instance)
 
     def perform_update(self, serializer):
+        self.assert_scope_branch(serializer.validated_data)
         self._check_draft(serializer.instance.billing)
         # فحص المستخلص الهدف أيضًا: نقل سطر لمستخلص معتمَد كان
         # يغيّر إجماليه (50,000 ← 51,000) من غير قيد.
         self._check_draft(serializer.validated_data.get("billing", serializer.instance.billing))
-        self.assert_scope_branch(serializer.validated_data)
         before = audit_values(serializer.instance, self.audit_fields)
         serializer.save()
         self.log_audit("update", serializer.instance, before=before)
@@ -611,7 +638,12 @@ class BillingCollectionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.M
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
-        collection = reverse_collection(self.get_object().pk, company=self.get_company(), actor=request.user)
+        collection = reverse_collection(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
         return Response(self.get_serializer(collection).data)
 
 
@@ -644,7 +676,12 @@ class RetentionReleaseViewSet(_ProjectDocumentBranchMixin, CompanyScopedMixin, v
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
-        release = reverse_retention_release(self.get_object().pk, company=self.get_company(), actor=request.user)
+        release = reverse_retention_release(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
         return Response(self.get_serializer(release).data)
 
 
@@ -707,13 +744,23 @@ class MaterialIssueViewSet(AuditLogMixin, BranchScopedMixin, CompanyScopedMixin,
     @_service_error
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
-        issue = post_material_issue(self.get_object().pk, company=self.get_company(), actor=request.user)
+        issue = post_material_issue(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
         return Response(self.get_serializer(issue).data)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
-        issue = reverse_material_issue(self.get_object().pk, company=self.get_company(), actor=request.user)
+        issue = reverse_material_issue(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
         return Response(self.get_serializer(issue).data)
 
 
@@ -772,7 +819,12 @@ class DirectExpenseViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Model
     @_service_error
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
-        expense = reverse_direct_expense(self.get_object().pk, company=self.get_company(), actor=request.user)
+        expense = reverse_direct_expense(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            branch_scope=write_branch_from_request(request),
+        )
         return Response(self.get_serializer(expense).data)
 
 

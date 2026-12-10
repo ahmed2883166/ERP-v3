@@ -101,6 +101,44 @@ def _require_company(company, document, label: str) -> None:
         raise ValueError(f"{label} لا يتبع هذه الشركة.")
 
 
+def _require_branch_scope(branch, branch_scope, label: str) -> None:
+    """مستند على فرع خارج نطاق المستخدم المحدود بفرع — يُرفض في الخدمة.
+
+    branch_scope = فرع الكتابة للمستخدم (write_branch_from_request):
+    None لصاحب «كل الفروع»، وفرع المستخدم لغيره. الواجهة تفحص الكائن
+    قبل الخدمة، لكن الاعتماد/الترحيل/العكس/الإفراج مسارات خدمة قد
+    تُنادى بمعرّف مباشر، فلا يكفي فحص العرض وحده.
+    """
+    if branch_scope is None or branch is None:
+        return
+    if branch.pk != branch_scope.pk:
+        raise ValueError(f"{label} على فرع آخر خارج نطاقك.")
+
+
+def _require_project_branch(branch, project, label: str) -> None:
+    """فرع المستند يجب أن يكون فرع مشروعه — وإلا اختلف الكتابان.
+
+    مستند على فرع أ لمشروع فرع ب يجعل التكلفة/الحركة في دفتر فرع
+    والإيراد أو المخزون في دفتر آخر. المشروع بلا فرع (صف قديم على
+    مستوى الشركة) لا يفرض فرعًا.
+    """
+    if branch is None or project is None or project.branch_id is None:
+        return
+    if branch.pk != project.branch_id:
+        raise ValueError(f"{label} لا يطابق فرع المشروع — استخدم فرع المشروع نفسه.")
+
+
+def _require_treasury_branch(treasury_account, branch, label: str) -> None:
+    """حساب الخزينة يجب أن يكون من فرع الحركة — وإلا صُرف من فرع آخر.
+
+    حساب خزينة بلا فرع (قديم على مستوى الشركة) يمر كما في بقية الشاشات.
+    """
+    if treasury_account is None or branch is None or treasury_account.branch_id is None:
+        return
+    if treasury_account.branch_id != branch.pk:
+        raise ValueError(f"{label} لا يطابق فرع الحركة — اختر خزينة من نفس الفرع.")
+
+
 def _assert_billing_documents(billing: ProgressBilling, company) -> None:
     """مشروع المستخلص وعقده من شركة المستخلص نفسها."""
     _require_company(company, billing.project, "مشروع المستخلص")
@@ -209,9 +247,7 @@ def create_subcontractor_certificate(
     amount = _money(amount)
     if contract.company_id != company.pk:
         raise ValueError("العقد لا ينتمي إلى هذه الشركة.")
-    project_branch = contract.project.branch
-    if branch_scope is not None and project_branch is not None and project_branch.pk != branch_scope.pk:
-        raise ValueError("مشروع الشهادة تابع لفرع آخر خارج نطاقك.")
+    _require_branch_scope(contract.project.branch, branch_scope, "شهادة الأعمال")
     if contract.status != SubcontractorContract.Status.ACTIVE:
         raise ValueError("لا يمكن إصدار شهادة على عقد مقاول باطن غير ساري.")
     if amount <= 0:
@@ -238,7 +274,9 @@ def create_subcontractor_certificate(
     label_field="number",
     details=certificate_approved,
 )
-def approve_subcontractor_certificate(certificate_id, *, company, actor=None) -> SubcontractorCertificate:
+def approve_subcontractor_certificate(
+    certificate_id, *, company, actor=None, branch_scope=None
+) -> SubcontractorCertificate:
     """اعتماد شهادة أعمال: مدين 6300 / دائن 2000 بالصافي + دائن 2300 بالمحجوز.
 
     التكلفة تُعترف بها هنا (أساس الاستحقاق) لا عند الدفع؛ والدفعة
@@ -259,6 +297,7 @@ def approve_subcontractor_certificate(certificate_id, *, company, actor=None) ->
         .get(pk=certificate_id, company=company)
     )
     _assert_certificate_documents(certificate, company)
+    _require_branch_scope(certificate.contract.project.branch, branch_scope, "شهادة الأعمال")
     if certificate.status != SubcontractorCertificate.Status.DRAFT:
         raise ValueError("الشهادة ليست مسودة.")
     assert_not_self_approval(certificate.company_id, certificate.created_by_id, actor)
@@ -337,10 +376,13 @@ def create_subcontractor_payment(
         raise ValueError("العقد لا ينتمي إلى هذه الشركة.")
     _require_company(company, branch, "فرع الدفعة")
     _require_company(company, treasury_account, "حساب خزينة الدفعة")
+    # خزينة الدفعة من فرع الدفعة، والدفعة من فرع مشروع العقد: خزينة فرع
+    # آخر كانت تصرف من فرع وتقيّد التكلفة على مشروع فرع آخر.
+    _require_treasury_branch(treasury_account, branch, "حساب خزينة الدفعة")
+    _require_project_branch(branch, contract.project, "فرع الدفعة")
     # branch_scope: فرع المستخدم المحدود بفرع — دفعة على فرع آخر خارج
     # نطاقه تُرفض حتى لو عرف رقم الفرع وأرسله.
-    if branch_scope is not None and branch.pk != branch_scope.pk:
-        raise ValueError("الدفعة على فرع آخر خارج نطاقك.")
+    _require_branch_scope(branch, branch_scope, "دفعة مقاول الباطن")
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
     if retention_held < 0:
@@ -425,7 +467,7 @@ def create_subcontractor_payment(
     label_field="number",
     details=subcontractor_payment_reversed,
 )
-def reverse_subcontractor_payment(payment_id, *, company, actor=None) -> SubcontractorPayment:
+def reverse_subcontractor_payment(payment_id, *, company, actor=None, branch_scope=None) -> SubcontractorPayment:
     """عكس دفعة مقاول باطن: حركة خزينة عكسية (قبض) + عكس قيد المحجوز
     إن وُجد — بلا حذف."""
     payment = (
@@ -438,6 +480,7 @@ def reverse_subcontractor_payment(payment_id, *, company, actor=None) -> Subcont
         .get(pk=payment_id, company=company)
     )
     _assert_payment_documents(payment, company)
+    _require_branch_scope(payment.branch, branch_scope, "دفعة مقاول الباطن")
     if payment.status != SubcontractorPayment.Status.POSTED:
         raise ValueError("لا يوجد دفعة مرحّلة لعكسها.")
     txn = payment.treasury_transaction
@@ -631,7 +674,7 @@ def apply_billing_adjustments(billing, adjustments=None):
     fields=BILLING_AUDIT_FIELDS,
     label_field="number",
 )
-def submit_billing(billing_id, *, company, actor=None) -> ProgressBilling:
+def submit_billing(billing_id, *, company, actor=None, branch_scope=None) -> ProgressBilling:
     """تقديم مستخلص: الشركة إلزامية والمستند يُجلب بها مع معرّفه.
 
     بلا شرط الشركة كان معرّف مستخلص شركة «ب» يُقدَّم من «أ» بلا فحص.
@@ -642,6 +685,7 @@ def submit_billing(billing_id, *, company, actor=None) -> ProgressBilling:
         .get(pk=billing_id, company=company)
     )
     _assert_billing_documents(billing, company)
+    _require_branch_scope(billing.project.branch, branch_scope, "المستخلص")
     if billing.status != ProgressBilling.Status.DRAFT:
         raise ValueError("لا يمكن تقديم مستخلص ليس مسودة.")
     if not billing.lines.exists():
@@ -661,7 +705,7 @@ def submit_billing(billing_id, *, company, actor=None) -> ProgressBilling:
     label_field="number",
     details=billing_approved,
 )
-def approve_billing(billing_id, *, company, actor=None) -> ProgressBilling:
+def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> ProgressBilling:
     """اعتماد مستخلص وترحيل قيده: مدين 1100 بالصافي + مدين 1310 بالمحجوز /
     دائن 4300 بالإجمالي. يرفض تجاوز كمية المقايسة في أي بند.
 
@@ -678,6 +722,7 @@ def approve_billing(billing_id, *, company, actor=None) -> ProgressBilling:
         .get(pk=billing_id, company=company)
     )
     _assert_billing_documents(billing, company)
+    _require_branch_scope(billing.project.branch, branch_scope, "المستخلص")
     if billing.status not in (
         ProgressBilling.Status.DRAFT,
         ProgressBilling.Status.SUBMITTED,
@@ -819,7 +864,7 @@ def approve_billing(billing_id, *, company, actor=None) -> ProgressBilling:
     label_field="number",
     details=billing_reversed,
 )
-def reverse_billing(billing_id, *, company, actor=None) -> ProgressBilling:
+def reverse_billing(billing_id, *, company, actor=None, branch_scope=None) -> ProgressBilling:
     """عكس مستخلص معتمَد — مرفوض إن وُجد تحصيل أو إفراج محجوز مرحّل."""
     billing = (
         ProgressBilling.objects.select_for_update(of=("self",))
@@ -827,6 +872,7 @@ def reverse_billing(billing_id, *, company, actor=None) -> ProgressBilling:
         .get(pk=billing_id, company=company)
     )
     _assert_billing_documents(billing, company)
+    _require_branch_scope(billing.project.branch, branch_scope, "المستخلص")
     if billing.status != ProgressBilling.Status.APPROVED:
         raise ValueError("لا يوجد مستخلص معتمَد لعكسه (اعكس التحصيلات أولًا).")
     if billing_collected(billing) > 0:
@@ -877,8 +923,7 @@ def collect_billing(
         raise ValueError("فرع التحصيل لا يطابق فرع المشروع — حصّل من فرع المشروع.")
     # branch_scope: فرع المستخدم المحدود بفرع — تحصيل على فرع آخر خارج
     # نطاقه يُرفض ولو أرسل رقم الفرع في الطلب.
-    if branch_scope is not None and branch.pk != branch_scope.pk:
-        raise ValueError("التحصيل على فرع آخر خارج نطاقك.")
+    _require_branch_scope(branch, branch_scope, "تحصيل المستخلص")
     if treasury_account.company_id != company.pk:
         raise ValueError("حساب الخزينة لا ينتمي إلى هذه الشركة.")
     if treasury_account.branch_id is not None and treasury_account.branch_id != branch.pk:
@@ -931,7 +976,7 @@ def collect_billing(
     label_field="number",
     details=billing_collection_reversed,
 )
-def reverse_collection(collection_id, *, company, actor=None) -> BillingCollection:
+def reverse_collection(collection_id, *, company, actor=None, branch_scope=None) -> BillingCollection:
     """عكس تحصيل مستخلص: حركة خزينة عكسية (صرف) — مرفوضة عند عدم كفاية
     رصيد الخزينة."""
     collection = (
@@ -944,6 +989,7 @@ def reverse_collection(collection_id, *, company, actor=None) -> BillingCollecti
         .get(pk=collection_id, company=company)
     )
     _assert_collection_documents(collection, company)
+    _require_branch_scope(collection.branch, branch_scope, "تحصيل المستخلص")
     if collection.status != BillingCollection.Status.POSTED:
         raise ValueError("لا يوجد تحصيل مرحّل لعكسه.")
     txn = collection.treasury_transaction
@@ -981,7 +1027,9 @@ def reverse_collection(collection_id, *, company, actor=None) -> BillingCollecti
     label=retention_release_label,
     details=retention_release_created,
 )
-def release_retention(billing_id, amount, *, company, release_date=None, actor=None) -> RetentionRelease:
+def release_retention(
+    billing_id, amount, *, company, release_date=None, actor=None, branch_scope=None
+) -> RetentionRelease:
     """إفراج عن محجوز ضمان مستخلص عند التسليم: مدين 1100 / دائن 1310."""
     amount = _money(amount)
     billing = (
@@ -993,6 +1041,7 @@ def release_retention(billing_id, amount, *, company, release_date=None, actor=N
         .get(pk=billing_id, company=company)
     )
     _assert_billing_documents(billing, company)
+    _require_branch_scope(billing.project.branch, branch_scope, "الإفراج عن المحجوز")
     if billing.status not in (
         ProgressBilling.Status.APPROVED,
         ProgressBilling.Status.PAID,
@@ -1041,17 +1090,19 @@ def release_retention(billing_id, amount, *, company, release_date=None, actor=N
     label=retention_release_doc_label,
     details=retention_release_reversed,
 )
-def reverse_retention_release(release_id, *, company, actor=None) -> RetentionRelease:
+def reverse_retention_release(release_id, *, company, actor=None, branch_scope=None) -> RetentionRelease:
     """عكس إفراج محجوز — مرفوض إن كان المبلغ المُفرَج عنه قد حُصِّل بالفعل."""
     release = (
         RetentionRelease.objects.select_for_update()
         .select_related(
             "company",
             "billing",
+            "billing__project",
         )
         .get(pk=release_id, company=company)
     )
     _assert_retention_release_documents(release, company)
+    _require_branch_scope(release.billing.project.branch, branch_scope, "الإفراج عن المحجوز")
     if release.status != RetentionRelease.Status.POSTED:
         raise ValueError("لا يوجد إفراج مرحّل لعكسه.")
     billing = release.billing
@@ -1081,7 +1132,7 @@ def reverse_retention_release(release_id, *, company, actor=None) -> RetentionRe
     label_field="number",
     details=material_issue_posted,
 )
-def post_material_issue(issue_id, *, company, actor=None) -> MaterialIssue:
+def post_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> MaterialIssue:
     """ترحيل صرفية مواد: صرف من المخزون بتكلفة محرك الجرد + قيد
     مدين 6300 / دائن 1200."""
     issue = (
@@ -1095,6 +1146,10 @@ def post_material_issue(issue_id, *, company, actor=None) -> MaterialIssue:
         .get(pk=issue_id, company=company)
     )
     _assert_material_issue_documents(issue, company)
+    _require_branch_scope(issue.branch, branch_scope, "صرفية المواد")
+    # إعادة فحص فرع المشروع عند الترحيل: مسودة محفوظة عبر ثغرة قديمة
+    # (فرع لا يطابق فرع المشروع) تبقى قابلة للترحيل ما لم يُفحص هنا.
+    _require_project_branch(issue.branch, issue.project, "فرع الصرفية")
     if issue.status != MaterialIssue.Status.DRAFT:
         raise ValueError("لا يمكن ترحيل صرفية ليست مسودة.")
     if issue.quantity <= 0:
@@ -1143,7 +1198,7 @@ def post_material_issue(issue_id, *, company, actor=None) -> MaterialIssue:
     label_field="number",
     details=material_issue_reversed,
 )
-def reverse_material_issue(issue_id, *, company, actor=None) -> MaterialIssue:
+def reverse_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> MaterialIssue:
     """عكس صرفية مواد: إعادة شرائح الطبقات المستهلَكة بعينها
     (لا متوسط مخلوط يغيّر FIFO اللاحق) + عكس القيد. صرفية قديمة
     بلا تفصيل محفوظ تعود بالمتوسط كما كان."""
@@ -1158,6 +1213,7 @@ def reverse_material_issue(issue_id, *, company, actor=None) -> MaterialIssue:
         .get(pk=issue_id, company=company)
     )
     _assert_material_issue_documents(issue, company)
+    _require_branch_scope(issue.branch, branch_scope, "صرفية المواد")
     if issue.status != MaterialIssue.Status.POSTED:
         raise ValueError("لا يوجد صرفية مرحّلة لعكسها.")
     if issue.journal_entry is None:
@@ -1222,10 +1278,13 @@ def create_direct_expense(
     _require_company(company, project, "مشروع المصروف")
     _require_company(company, branch, "فرع المصروف")
     _require_company(company, treasury_account, "حساب خزينة المصروف")
+    # خزينة المصروف من فرع المصروف، والمصروف من فرع مشروعه: خزينة فرع
+    # آخر كانت تصرف من فرع وتقيّد التكلفة على مشروع فرع آخر.
+    _require_treasury_branch(treasury_account, branch, "حساب خزينة المصروف")
+    _require_project_branch(branch, project, "فرع المصروف")
     # branch_scope: فرع المستخدم المحدود بفرع — مصروف على فرع آخر خارج
     # نطاقه يُرفض ولو أرسل رقم الفرع في الطلب.
-    if branch_scope is not None and branch.pk != branch_scope.pk:
-        raise ValueError("المصروف على فرع آخر خارج نطاقك.")
+    _require_branch_scope(branch, branch_scope, "المصروف المباشر")
     txn = post_treasury_transaction(
         company=company,
         treasury_account=treasury_account,
@@ -1262,7 +1321,7 @@ def create_direct_expense(
     label_field="number",
     details=direct_expense_reversed,
 )
-def reverse_direct_expense(expense_id, *, company, actor=None) -> DirectExpense:
+def reverse_direct_expense(expense_id, *, company, actor=None, branch_scope=None) -> DirectExpense:
     """عكس مصروف مباشر: حركة خزينة عكسية (قبض) مقابل 6300."""
     expense = (
         DirectExpense.objects.select_for_update()
@@ -1275,6 +1334,7 @@ def reverse_direct_expense(expense_id, *, company, actor=None) -> DirectExpense:
         .get(pk=expense_id, company=company)
     )
     _assert_direct_expense_documents(expense, company)
+    _require_branch_scope(expense.branch, branch_scope, "المصروف المباشر")
     if expense.status != DirectExpense.Status.POSTED:
         raise ValueError("لا يوجد مصروف مرحّل لعكسه.")
     txn = expense.treasury_transaction

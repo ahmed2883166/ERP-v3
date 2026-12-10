@@ -94,7 +94,9 @@ class SalaryAuditTests(HrTestBase):
         )
         approve_salary_increase(decision.pk, actor=self.approver)
         rows = [e for e in events(self.company, "salary_increase_decision", decision.pk) if e.action == "approve"]
-        self.assertEqual(len(rows), 1, [e.details for e in events(self.company, "salary_increase_decision", decision.pk)])
+        self.assertEqual(
+            len(rows), 1, [e.details for e in events(self.company, "salary_increase_decision", decision.pk)]
+        )
         self.assertEqual(rows[0].user, self.approver)
         self.assertEqual(rows[0].label, "زيادة 2027")
         self.assertEqual(Decimal(rows[0].details["value"]), Decimal("10"))
@@ -209,7 +211,9 @@ class RecruitmentAuditTests(HrTestBase):
 
         evaluate_interview(interview.pk, evaluation="جيد", score=8, result="passed", actor=self.user)
         evaluated = marked(self.company, "recruitment_candidate", "interview_evaluated", candidate.pk)
-        self.assertEqual(len(evaluated), 1, [e.details for e in events(self.company, "recruitment_candidate", candidate.pk)])
+        self.assertEqual(
+            len(evaluated), 1, [e.details for e in events(self.company, "recruitment_candidate", candidate.pk)]
+        )
         self.assertEqual(Decimal(evaluated[0].details["score"]), Decimal("8"))
 
         offer = create_recruitment_offer(
@@ -226,5 +230,7 @@ class RecruitmentAuditTests(HrTestBase):
 
         reject_candidate(candidate.pk, actor=self.user)
         rejected = [e for e in events(self.company, "recruitment_candidate", candidate.pk) if e.action == "reject"]
-        self.assertEqual(len(rejected), 1, [e.details for e in events(self.company, "recruitment_candidate", candidate.pk)])
+        self.assertEqual(
+            len(rejected), 1, [e.details for e in events(self.company, "recruitment_candidate", candidate.pk)]
+        )
         self.assertEqual(rejected[0].user, self.user)

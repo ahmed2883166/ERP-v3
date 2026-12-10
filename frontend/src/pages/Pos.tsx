@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   apiGet,
   apiPost,
@@ -13,14 +13,31 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { statusAr, today, useLookups } from "./commercial";
-import { computePosTotals } from "./posTotals";
+import {
+  buildPosItems,
+  buildPriceOverrides,
+  normalizeInvoiceDiscount,
+  normalizeLineDiscount,
+  normalizeQuantity,
+  type PosCartLine,
+} from "./posCart";
 
-interface CartLine {
-  product: Product;
-  quantity: number;
-  unit_price: number;
-  tax_rate: number;
-  discount_amount: number;
+type CartLine = PosCartLine & { product: Product };
+
+interface PosPreview {
+  lines: {
+    product: number;
+    name: string;
+    quantity: string;
+    unit_price: string;
+    tax_rate: string;
+    discount_amount: string;
+    line_total: string;
+  }[];
+  subtotal: string;
+  discount_total: string;
+  tax_total: string;
+  total: string;
 }
 
 export default function PosPage() {
@@ -84,8 +101,48 @@ export default function PosPage() {
       .slice(0, 8);
   }, [search, products]);
 
-  const { subtotal, lineDiscounts, taxTotal, total, lineTotals } =
-    computePosTotals(cart, invoiceDiscount || 0);
+  // الإجماليات من السيرفر (FE-04): نفس معادلة الترحيل، لا نسخة محلية منها.
+  const [preview, setPreview] = useState<PosPreview | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const canOverridePrice = hasPerm("retail:approve");
+
+  useEffect(() => {
+    if (!companyId || cart.length === 0) {
+      setPreview(null);
+      setPreviewError(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      apiPost<PosPreview>("/retail/pos-preview/", {
+        company: companyId,
+        customer: customer ? Number(customer) : null,
+        items: buildPosItems(cart),
+        price_overrides: buildPriceOverrides(cart),
+        invoice_discount: invoiceDiscount || 0,
+      })
+        .then((data) => {
+          if (cancelled) return;
+          setPreview(data);
+          setPreviewError(null);
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return;
+          setPreview(null);
+          setPreviewError(err instanceof Error ? err.message : "تعذّر حساب الإجماليات");
+        });
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [cart, customer, invoiceDiscount, companyId]);
+
+  const subtotal = preview ? Number(preview.subtotal) : 0;
+  const discountTotal = preview ? Number(preview.discount_total) : 0;
+  const taxTotal = preview ? Number(preview.tax_total) : 0;
+  const total = preview ? Number(preview.total) : 0;
+  const lineTotals = (preview?.lines ?? []).map((line) => Number(line.line_total));
 
   const addProduct = (p: Product, qty = 1) => {
     setCart((prev) => {
@@ -99,9 +156,7 @@ export default function PosPage() {
         ...prev,
         {
           product: p,
-          quantity: qty,
-          unit_price: Number(p.sale_price),
-          tax_rate: Number(p.tax_rate ?? 0),
+          quantity: normalizeQuantity(qty),
           discount_amount: 0,
         },
       ];
@@ -219,6 +274,7 @@ export default function PosPage() {
     if (!companyId) return;
     if (!openSession) return setError("افتح جلسة نقطة بيع أولًا.");
     if (cart.length === 0) return setError("أضف منتجًا واحدًا على الأقل.");
+    if (!preview) return setError("انتظر حساب الإجماليات من الخادم قبل إتمام البيع.");
     if (total <= 0) return setError("الإجمالي يجب أن يكون أكبر من صفر.");
 
     const sessionTreasury = openSession.treasury_account;
@@ -257,13 +313,8 @@ export default function PosPage() {
         customer: customer ? Number(customer) : null,
         payment_method: paymentMethod,
         treasury_account: treasuryAccount,
-        items: cart.map((l) => ({
-          product: l.product.id,
-          quantity: l.quantity,
-          unit_price: l.unit_price,
-          tax_rate: l.tax_rate,
-          discount_amount: l.discount_amount || 0,
-        })),
+        items: buildPosItems(cart),
+        price_overrides: buildPriceOverrides(cart),
         payments,
         invoice_discount: invoiceDiscount || 0,
       });
@@ -486,18 +537,39 @@ export default function PosPage() {
                           <tr key={l.product.id}>
                             <td>{l.product.name}</td>
                             <td>
-                              <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setCartLine(l.product.id, { quantity: Math.max(1, l.quantity - 1) })}>−</button>{" "}
+                              <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setCartLine(l.product.id, { quantity: normalizeQuantity(l.quantity - 1) })}>−</button>{" "}
                               <input
                                 className="qty-input"
                                 type="number"
                                 min="1"
                                 step="1"
                                 value={l.quantity}
-                                onChange={(e) => setCartLine(l.product.id, { quantity: Math.max(1, Number(e.target.value) || 1) })}
+                                onChange={(e) => setCartLine(l.product.id, { quantity: normalizeQuantity(Number(e.target.value)) })}
                               />{" "}
-                              <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setCartLine(l.product.id, { quantity: l.quantity + 1 })}>+</button>
+                              <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setCartLine(l.product.id, { quantity: normalizeQuantity(l.quantity + 1) })}>+</button>
                             </td>
-                            <td>{fmtMoney(l.unit_price)}</td>
+                            <td>
+                              {canOverridePrice ? (
+                                <input
+                                  className="qty-input"
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  aria-label={`سعر ${l.product.name}`}
+                                  value={l.override_price ?? Number(l.product.sale_price)}
+                                  onChange={(e) => {
+                                    const next = Number(e.target.value);
+                                    const catalog = Number(l.product.sale_price);
+                                    setCartLine(l.product.id, {
+                                      override_price:
+                                        !Number.isFinite(next) || next < 0 || next === catalog ? undefined : next,
+                                    });
+                                  }}
+                                />
+                              ) : (
+                                fmtMoney(l.override_price ?? l.product.sale_price)
+                              )}
+                            </td>
                             <td>
                               <input
                                 className="qty-input"
@@ -505,7 +577,12 @@ export default function PosPage() {
                                 min="0"
                                 step="0.01"
                                 value={l.discount_amount}
-                                onChange={(e) => setCartLine(l.product.id, { discount_amount: Number(e.target.value) || 0 })}
+                                onChange={(e) => {
+                                  const gross = l.quantity * Number(l.override_price ?? l.product.sale_price);
+                                  setCartLine(l.product.id, {
+                                    discount_amount: normalizeLineDiscount(Number(e.target.value), gross),
+                                  });
+                                }}
                               />
                             </td>
                             <td>{fmtMoney(lineTotal)}</td>
@@ -529,7 +606,11 @@ export default function PosPage() {
                     min="0"
                     step="0.01"
                     value={invoiceDiscount}
-                    onChange={(e) => setInvoiceDiscount(Number(e.target.value) || 0)}
+                    onChange={(e) => {
+                      // صافي البنود بعد خصوماتها كما رجّعه الخادم — أساس سقف الخصم
+                      const netSubtotal = preview ? Number(preview.subtotal) : 0;
+                      setInvoiceDiscount(normalizeInvoiceDiscount(Number(e.target.value), netSubtotal));
+                    }}
                   />
                 </label>
                 <label className="field">
@@ -576,8 +657,11 @@ export default function PosPage() {
                 )}
               </div>
               <div className="total-bar">
-                المجموع الفرعي: {fmtMoney(subtotal)} — الخصم: {fmtMoney(lineDiscounts + (invoiceDiscount || 0))} — الضريبة: {fmtMoney(taxTotal)} — <strong>الإجمالي: {fmtMoney(total)}</strong>
+                المجموع الفرعي: {fmtMoney(subtotal)} — الخصم: {fmtMoney(discountTotal)} — الضريبة: {fmtMoney(taxTotal)} —{" "}
+                <strong>الإجمالي: {fmtMoney(total)}</strong>
+                {preview ? "" : " — بانتظار حساب الخادم"}
               </div>
+              <ErrorBox message={previewError} />
               {!openSession && <ErrorBox message="لا توجد جلسة مفتوحة — افتح جلسة من البطاقة أعلاه قبل البيع." />}
               <ErrorBox message={error} />
               <button className="btn btn-primary w-100" type="submit" disabled={busy || cart.length === 0 || !openSession || !canSell}>

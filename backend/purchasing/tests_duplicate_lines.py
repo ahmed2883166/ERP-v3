@@ -16,9 +16,7 @@ class DuplicateInvoiceLinesTests(TestCase):
         self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.supplier = create_supplier_with_opening(
-            company=self.company, name="مورّد التكرار", opening_balance=0
-        )
+        self.supplier = create_supplier_with_opening(company=self.company, name="مورّد التكرار", opening_balance=0)
         self.batched = Product.objects.create(
             company=self.company,
             name="صنف متتبع",

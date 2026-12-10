@@ -125,7 +125,10 @@ def _salary_segments_for_period(history, employee, start, end):
         cursor = boundary
     if cursor <= end:
         segments.append((cursor, end))
-    return [(seg_start, seg_end, _salary_for_date_from_history(history, employee, seg_start)) for seg_start, seg_end in segments]
+    return [
+        (seg_start, seg_end, _salary_for_date_from_history(history, employee, seg_start))
+        for seg_start, seg_end in segments
+    ]
 
 
 def salary_for_date(employee, target_date):
@@ -602,9 +605,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                     basic_amount += seg_salary * units / daily_divisor
             # سقف الشهر = متوسط الراتب المرجّح بأيام الفترات (يساوي راتب
             # الشهر عند غياب التغيير)، فلا يتجاوز الأساسي راتب الموظف.
-            month_cap = (
-                weighted_salary / Decimal(calendar_days) if calendar_days > 0 else effective_basic_salary
-            )
+            month_cap = weighted_salary / Decimal(calendar_days) if calendar_days > 0 else effective_basic_salary
             basic_amount = min(money(basic_amount), money(month_cap))
         earnings = basic_amount
         # الإضافي وبدل الجمعة مقابل حضور فعلي فقط: لا غياب ولا إجازة

@@ -1746,6 +1746,20 @@ def assign_default_components(employee):
         )
         if created:
             assigned.append(obj)
+    if assigned:
+        # إسناد العناصر القانونية عند التعيين: من أُسندت له وبأي عناصر.
+        log_action(
+            user=None,
+            company=employee.company,
+            action="update",
+            resource_type="employee",
+            object_id=employee.pk,
+            label=employee.full_name_ar,
+            details={
+                "event": "default_components_assigned",
+                "components": [obj.component.code for obj in assigned],
+            },
+        )
     return assigned
 
 
@@ -1809,6 +1823,24 @@ def change_employee_salary(employee, new_salary, effective_date, change_type, re
     employee._salary_history_update = True
     employee.basic_salary = history.new_salary
     employee.save(update_fields=["basic_salary", "updated_at"])
+    # تغيير الراتب قرار مالي على الموظف: قديم ← جديد وتاريخ السريان والسبب.
+    log_action(
+        user=actor,
+        company=employee.company,
+        action="update",
+        resource_type="employee",
+        object_id=employee.pk,
+        label=employee.full_name_ar,
+        details={
+            "event": "salary_change",
+            "history": history.pk,
+            "previous_salary": str(history.previous_salary),
+            "new_salary": str(history.new_salary),
+            "effective_date": str(effective_date),
+            "change_type": str(change_type),
+            "reason": history.reason,
+        },
+    )
     return history
 
 
@@ -1898,6 +1930,23 @@ def disburse_loan(
                 amount=last_installment if index == loan.installment_count - 1 else installment_amount,
             )
         )
+    log_action(
+        user=actor,
+        company=loan.company,
+        action="update",
+        resource_type="employee_loan",
+        object_id=loan.pk,
+        label=f"{loan.reference} — {loan.employee.full_name_ar}",
+        details={
+            "event": "loan_disbursed",
+            "principal": str(loan.principal),
+            "installments": len(created),
+            "installment_amount": str(installment_amount),
+            "disbursement_date": str(disbursement_date),
+            "treasury_account": treasury_account.pk,
+            "treasury_transaction": txn.pk,
+        },
+    )
     return txn, created
 
 
@@ -2211,6 +2260,20 @@ def schedule_interview(candidate_id, *, scheduled_at, interviewer_name="", locat
     if candidate.status == RecruitmentCandidate.Status.APPLIED:
         candidate.status = RecruitmentCandidate.Status.INTERVIEW
         candidate.save(update_fields=("status", "updated_at"))
+    log_action(
+        user=actor,
+        company=candidate.request.company,
+        action="update",
+        resource_type="recruitment_candidate",
+        object_id=candidate.pk,
+        label=candidate.full_name,
+        details={
+            "event": "interview_scheduled",
+            "interview": interview.pk,
+            "scheduled_at": str(scheduled_at),
+            "interviewer_name": interviewer_name,
+        },
+    )
     return interview
 
 
@@ -2228,6 +2291,20 @@ def evaluate_interview(interview_id, *, evaluation, score=None, result=None, act
         interview.result = result
     interview.full_clean()
     interview.save(update_fields=("evaluation", "score", "result"))
+    log_action(
+        user=actor,
+        company=interview.candidate.request.company,
+        action="update",
+        resource_type="recruitment_candidate",
+        object_id=interview.candidate_id,
+        label=interview.candidate.full_name,
+        details={
+            "event": "interview_evaluated",
+            "interview": interview.pk,
+            "score": str(interview.score) if interview.score is not None else None,
+            "result": interview.result,
+        },
+    )
     return interview
 
 
@@ -2261,6 +2338,21 @@ def create_recruitment_offer(
     offer.save()
     candidate.status = RecruitmentCandidate.Status.OFFER
     candidate.save(update_fields=("status", "updated_at"))
+    log_action(
+        user=actor,
+        company=candidate.request.company,
+        action="create",
+        resource_type="recruitment_offer",
+        object_id=offer.pk,
+        label=candidate.full_name,
+        details={
+            "candidate": candidate.pk,
+            "salary": str(offer.salary),
+            "start_date": str(offer.start_date),
+            "branch": offer.branch_id,
+            "expires_on": str(offer.expires_on) if offer.expires_on else None,
+        },
+    )
     return offer
 
 
@@ -2337,6 +2429,15 @@ def reject_candidate(candidate_id, actor=None):
         raise ValidationError("المرشح تم تعيينه بالفعل؛ لا يمكن رفضه.")
     candidate.status = RecruitmentCandidate.Status.REJECTED
     candidate.save(update_fields=("status", "updated_at"))
+    log_action(
+        user=actor,
+        company=candidate.request.company,
+        action="reject",
+        resource_type="recruitment_candidate",
+        object_id=candidate.pk,
+        label=candidate.full_name,
+        details={"event": "candidate_rejected"},
+    )
     return candidate
 
 
@@ -2375,6 +2476,15 @@ def approve_salary_increase(decision_id, actor=None, branch=None):
     decision.approved_by = actor
     decision.approved_at = timezone.now()
     decision.save(update_fields=("status", "approved_by", "approved_at"))
+    log_action(
+        user=actor,
+        company=decision.company,
+        action="approve",
+        resource_type="salary_increase_decision",
+        object_id=decision.pk,
+        label=decision.title,
+        details={"value": str(decision.value), "scope": decision.scope},
+    )
     return decision
 
 
@@ -2576,10 +2686,25 @@ def recalculate_eos_settlement(
     settlement.employee = employee
     settlement.termination_date = termination_date
     settlement.reason = reason
+    previous_net = settlement.net_amount
     for field, value in snapshot.items():
         setattr(settlement, field, value)
     settlement.full_clean()
     settlement.save()
+    log_action(
+        user=None,
+        company=settlement.company,
+        action="update",
+        resource_type="eos_settlement",
+        object_id=settlement.pk,
+        label=settlement.employee.full_name_ar,
+        details={
+            "event": "eos_recalculated",
+            "net_before": str(previous_net),
+            "net_after": str(settlement.net_amount),
+            "termination_date": str(settlement.termination_date),
+        },
+    )
     return settlement
 
 
@@ -2622,6 +2747,20 @@ def create_eos_settlement(
     )
     settlement.full_clean()
     settlement.save()
+    log_action(
+        user=actor,
+        company=settlement.company,
+        action="create",
+        resource_type="eos_settlement",
+        object_id=settlement.pk,
+        label=settlement.employee.full_name_ar,
+        details={
+            "termination_date": str(termination_date),
+            "reason": settlement.reason,
+            "net_amount": str(settlement.net_amount),
+            "eos_amount": str(settlement.eos_amount),
+        },
+    )
     return settlement
 
 
@@ -2843,6 +2982,20 @@ def pay_eos_settlement(settlement_id, treasury_account=None, actor=None, branch=
     settlement.status = EndOfServiceSettlement.Status.PAID
     settlement.paid_at = timezone.now()
     settlement.save(update_fields=("payment_transaction", "payment_reversal_transaction", "status", "paid_at"))
+    log_action(
+        user=actor,
+        company=settlement.company,
+        action="update",
+        resource_type="eos_settlement",
+        object_id=settlement.pk,
+        label=settlement.employee.full_name_ar,
+        details={
+            "event": "eos_paid",
+            "amount": str(settlement.net_amount),
+            "treasury_account": treasury_account.pk if treasury_account is not None else None,
+            "treasury_transaction": settlement.payment_transaction_id,
+        },
+    )
     return settlement
 
 
@@ -2967,6 +3120,21 @@ def approve_bonus_run(run_id, actor=None, branch=None):
     run.approved_by = actor
     run.approved_at = timezone.now()
     run.save(update_fields=("status", "approved_by", "approved_at"))
+    total = run.lines.aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    log_action(
+        user=actor,
+        company=run.company,
+        action="approve",
+        resource_type="bonus_run",
+        object_id=run.pk,
+        label=run.title,
+        details={
+            "value": str(run.value),
+            "scope": run.scope,
+            "lines": run.lines.count(),
+            "total_amount": str(total),
+        },
+    )
     return run
 
 
@@ -3026,6 +3194,20 @@ def pay_trip_advance(trip_id, treasury_account, actor=None, branch=None):
     trip.advance_transaction = txn
     trip.status = BusinessTrip.Status.ADVANCE_PAID
     trip.save(update_fields=("advance_transaction", "status"))
+    log_action(
+        user=actor,
+        company=trip.company,
+        action="update",
+        resource_type="business_trip",
+        object_id=trip.pk,
+        label=f"{trip.destination} — {trip.employee.full_name_ar}",
+        details={
+            "event": "advance_paid",
+            "amount": str(trip.advance_amount),
+            "treasury_account": treasury_account.pk,
+            "treasury_transaction": txn.pk,
+        },
+    )
     return trip
 
 
@@ -3181,6 +3363,22 @@ def settle_trip_difference(trip_id, treasury_account, actor=None, branch=None):
     trip.difference_transaction = txn
     trip.status = BusinessTrip.Status.CLOSED
     trip.save(update_fields=("difference_transaction", "status"))
+    log_action(
+        user=actor,
+        company=trip.company,
+        action="update",
+        resource_type="business_trip",
+        object_id=trip.pk,
+        label=f"{trip.destination} — {trip.employee.full_name_ar}",
+        details={
+            "event": "difference_settled",
+            "difference": str(trip.difference_amount),
+            "actual_amount": str(trip.actual_amount),
+            "direction": "payout" if trip.difference_amount > 0 else "refund",
+            "treasury_account": treasury_account.pk,
+            "treasury_transaction": txn.pk,
+        },
+    )
     return trip
 
 
@@ -3218,6 +3416,7 @@ def reverse_business_trip(trip_id, actor=None, branch=None):
                 "status",
             )
         )
+        _log_trip_reversal(trip, actor, "settlement_reversed")
         return trip
     if trip.status == BusinessTrip.Status.ADVANCE_PAID and trip.advance_transaction_id:
         custody = get_or_create_account(trip.company, "1160")
@@ -3233,6 +3432,7 @@ def reverse_business_trip(trip_id, actor=None, branch=None):
         )
         trip.status = BusinessTrip.Status.DRAFT
         trip.save(update_fields=("status",))
+        _log_trip_reversal(trip, actor, "advance_reversed")
         return trip
     if (
         trip.status == BusinessTrip.Status.CLOSED
@@ -3256,8 +3456,27 @@ def reverse_business_trip(trip_id, actor=None, branch=None):
                 "status",
             )
         )
+        _log_trip_reversal(trip, actor, "zero_settlement_undone")
         return trip
     raise ValidationError("لا مرحلة قابلة للعكس في هذه المهمة (المقفلة بعد رد/صرف الفرق لا تُعكس).")
+
+
+def _log_trip_reversal(trip, actor, event):
+    """عكس مرحلة مهمة: من عكسها وأي مرحلة عادت."""
+    log_action(
+        user=actor,
+        company=trip.company,
+        action="reverse",
+        resource_type="business_trip",
+        object_id=trip.pk,
+        label=f"{trip.destination} — {trip.employee.full_name_ar}",
+        details={
+            "event": event,
+            "status_after": trip.status,
+            "advance_amount": str(trip.advance_amount),
+            "difference": str(trip.difference_amount) if trip.difference_amount is not None else None,
+        },
+    )
 
 
 # --- 10) أحداث التأمين (أثرها على ملف الموظف صريح) ----------------------------
@@ -3288,6 +3507,8 @@ def record_insurance_event(employee, *, action, event_date, insurance_wage=None,
     event.save()
     has_later_event = employee.insurance_events.filter(event_date__gt=event_date).exists()
     if has_later_event:
+        # حدث متأخر بتاريخه: يُحفظ في السجل ولا يغيّر الحالة الحالية.
+        _log_insurance_event(employee, event, actor, applied=False)
         return event
     if action in (
         EmployeeInsuranceEvent.Action.ENROLL,
@@ -3299,7 +3520,29 @@ def record_insurance_event(employee, *, action, event_date, insurance_wage=None,
     elif action in (EmployeeInsuranceEvent.Action.SUSPEND, EmployeeInsuranceEvent.Action.TERMINATE):
         employee.is_insured = False
     employee.save(update_fields=("is_insured", "insurance_wage", "updated_at"))
+    _log_insurance_event(employee, event, actor, applied=True)
     return event
+
+
+def _log_insurance_event(employee, event, actor, applied):
+    """حدث تأميني: الإجراء وتاريخه وأجره، وهل غيّر الحالة الحالية."""
+    log_action(
+        user=actor,
+        company=employee.company,
+        action="update",
+        resource_type="employee",
+        object_id=employee.pk,
+        label=employee.full_name_ar,
+        details={
+            "event": "insurance_event",
+            "insurance_event": event.pk,
+            "action": event.action,
+            "event_date": str(event.event_date),
+            "insurance_wage": str(event.insurance_wage_snapshot),
+            "applied": applied,
+            "is_insured": employee.is_insured,
+        },
+    )
 
 
 # --- 11) الكشف السنوي المجمّع للموظف ------------------------------------------

@@ -21,6 +21,7 @@ AUDITED_MODULES = (
     "purchasing.services",
     "retail.services",
     "assets.services",
+    "hr.services",
     "logistics.services",
     "medical.services",
     "partners.services",
@@ -57,6 +58,7 @@ EXEMPT = {
             "مسودة عكس اضمحلال بلا قيد؛ post_impairment_reversal هو من يسجّل الحدث عند الترحيل."
         ),
     },
+    "hr.services": {},
     "medical.services": {
         "check_doctor_free": "فحص تعارض مواعيد للقراءة فقط داخل معاملة — لا يغيّر شيئًا.",
     },
@@ -107,6 +109,11 @@ class AuditCoverageTests(SimpleTestCase):
                 flagged = {name for name, _ in audit_gaps(module)}
                 stale = sorted(set(EXEMPT[module]) - flagged)
                 self.assertEqual(stale, [], f"إعفاءات لا تقابل دوال تعديل في {module}: {stale}")
+
+    def test_every_exempt_module_is_audited(self):
+        """إعفاء لموديول خارج القائمة يعني تغطية وهمية: القائمة هي ما يُفحص."""
+        extra = sorted(set(EXEMPT) - set(AUDITED_MODULES))
+        self.assertEqual(extra, [], f"إعفاءات لموديولات غير مفحوصة: {extra}")
 
     def test_registry_is_populated(self):
         registered = audited_functions()

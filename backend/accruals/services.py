@@ -160,7 +160,9 @@ def _reversal_entry_date(entry, reversal_date=None, entry_date=None):
 
 # ------------------------------------------------------------------ مستحق
 @transaction.atomic
-def record_accrual(*, company, expense_account, amount, description, due_date, record_date, created_by=None) -> Accrual:
+def record_accrual(
+    *, company, expense_account, amount, description, due_date, record_date, created_by=None, branch=None
+) -> Accrual:
     """تسجيل مصروف مستحق: مدين المصروف / دائن 2120.
 
     تاريخ التسجيل يخضع لقاعدة الفترات نفسها التي يحكم بها العكس:
@@ -193,9 +195,11 @@ def record_accrual(*, company, expense_account, amount, description, due_date, r
         ],
         source_type="accrual",
         created_by=created_by,
+        branch=branch,
     )
     accrual = Accrual.objects.create(
         company=company,
+        branch=branch,
         description=str(description).strip(),
         expense_account=expense_account,
         amount=amount,
@@ -410,8 +414,14 @@ def record_prepayment(
         counterpart_account=get_or_create_account(company, "1300"),
         created_by=created_by,
     )
+    # فرع المقدمة: الفرع المُمرَّر، وإلا فرع حساب الخزينة الذي خرجت
+    # منه — مقدمة بلا فرع كانت تظهر في كل الفروع (قاعدة الصفوف بلا
+    # فرع) فيرى مستخدم فرع مقدمة فرع آخر في القائمة والتفاصيل.
+    if branch is None:
+        branch = getattr(treasury_account, "branch", None)
     prep = Prepayment.objects.create(
         company=company,
+        branch=branch,
         description=str(description).strip(),
         expense_account=expense_account,
         total_amount=total,
@@ -506,6 +516,7 @@ def amortize_prepayment(prepayment, year, month, *, created_by=None, branch=None
         source_type="prepayment_amortization",
         source_id=str(locked.pk),
         created_by=created_by,
+        branch=locked.branch,
     )
     row = Amortization.objects.create(
         prepayment=locked,

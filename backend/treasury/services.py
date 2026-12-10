@@ -62,7 +62,7 @@ def _root_codes(account):
     return codes
 
 
-def validate_treasury_account_links(*, company, kind, account, branch):
+def validate_treasury_account_links(*, company, kind, account, branch, instance=None):
     """التحقق من ترابط حساب الخزينة قبل الإنشاء أو التعديل.
 
     حساب الدليل والفرع يجب أن ينتميا إلى شركة الخزينة نفسها، وحساب
@@ -83,6 +83,19 @@ def validate_treasury_account_links(*, company, kind, account, branch):
         raise TreasuryLinkError("account", "صندوق النقدية لا يُربط بحساب البنك في الدليل.")
     if kind == TreasuryAccount.Kind.BANK and "1000" in codes:
         raise TreasuryLinkError("account", "الحساب البنكي لا يُربط بحساب النقدية في الدليل.")
+    # حساب دليل واحد لا يُربط بأكثر من خزينة: كل خزينة تُرحّل رصيدها
+    # الافتتاحي وحركاتها على الحساب نفسه، فرصيده يتضاعف مرتين.
+    duplicate = TreasuryAccount.objects.filter(company=company, account=account)
+    if instance is not None:
+        duplicate = duplicate.exclude(pk=instance.pk)
+    other = duplicate.first()
+    if other is not None:
+        raise TreasuryLinkError(
+            "account",
+            f"حساب الدليل {account.code} ({account.name_ar}) مرتبط بخزينة «{other.name}» بالفعل — "
+            "حساب دليل واحد لا يُربط بأكثر من خزينة، وإلا تكرر رصيده الافتتاحي وحركاته. "
+            "أنشئ حساب دليل فرعيًا لهذه الخزينة أو اربطها بحساب آخر.",
+        )
 
 
 def validate_treasury_account_relink(*, instance, account):

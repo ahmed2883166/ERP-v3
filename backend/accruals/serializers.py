@@ -22,7 +22,13 @@ class AccrualPaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             "status",
             "created_at",
         ]
-        read_only_fields = ["company", "transaction", "reversal_transaction", "status", "created_at"]
+        read_only_fields = [
+            "company",
+            "transaction",
+            "reversal_transaction",
+            "status",
+            "created_at",
+        ]
 
 
 class AccrualInstallmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -60,6 +66,7 @@ class AccrualSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         fields = [
             "id",
             "company",
+            "branch",
             "description",
             "expense_account",
             "expense_account_code",
@@ -75,7 +82,7 @@ class AccrualSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "installments",
             "created_at",
         ]
-        read_only_fields = ["company", "status", "record_journal", "created_at"]
+        read_only_fields = ["company", "branch", "status", "record_journal", "created_at"]
 
 
 class AmortizationSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -110,6 +117,7 @@ class PrepaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         fields = [
             "id",
             "company",
+            "branch",
             "description",
             "expense_account",
             "expense_account_code",
@@ -128,4 +136,4 @@ class PrepaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             "amortizations",
             "created_at",
         ]
-        read_only_fields = ["company", "status", "record_transaction", "created_at"]
+        read_only_fields = ["company", "branch", "status", "record_transaction", "created_at"]

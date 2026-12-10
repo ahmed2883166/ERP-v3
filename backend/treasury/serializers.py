@@ -49,7 +49,9 @@ class TreasuryAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             account = attrs.get("account", instance.account if instance else None)
             branch = attrs.get("branch", instance.branch if instance else None)
             try:
-                validate_treasury_account_links(company=company, kind=kind, account=account, branch=branch)
+                validate_treasury_account_links(
+                    company=company, kind=kind, account=account, branch=branch, instance=instance
+                )
                 if instance is not None and "account" in attrs:
                     validate_treasury_account_relink(instance=instance, account=attrs["account"])
             except TreasuryLinkError as exc:

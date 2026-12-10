@@ -57,6 +57,19 @@ def _service_error(func):
     return wrapper
 
 
+def _require_branch(request):
+    """فرع الحركة إلزامي: لا قيد مالي بلا فرع إلا قيد الشركة الواحد.
+
+    مصدر الفرع هو المستخدم (الفرع النشط في الترويسة/الاستعلام أو فرعه)،
+    ولا يُقبل None — وإلا خرج القيد بلا فرع فسقط من ميزان كل فرع ولم
+    يظهر إلا في ميزان الشركة.
+    """
+    branch = branch_from_request(request)
+    if branch is None:
+        raise DRFValidationError({"branch": "اختر الفرع — كل حركة مالية تُسجَّل على فرع."})
+    return branch
+
+
 def _expense_account(request, company):
     try:
         return ChartOfAccount.objects.get(pk=request.data.get("expense_account"), company=company)
@@ -71,7 +84,7 @@ def _treasury_account(request, company, key="treasury_account"):
         return None
 
 
-class AccrualViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class AccrualViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = Accrual.objects.select_related("expense_account", "company").prefetch_related(
         "payments", "installments__payment_allocations__payment"
     )
@@ -89,7 +102,9 @@ class AccrualViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     }
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        # عزل الفرع في القائمة والتفاصيل: استحقاق فرع آخر لا يظهر
+        # لمستخدم محدود بفرع (ولا يُدفع/يُعكس بالمعرّف).
+        qs = self.apply_branch_filter(super().get_queryset())
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "record_date")
         return qs
@@ -109,6 +124,7 @@ class AccrualViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             due_date=request.data.get("due_date"),
             record_date=request.data.get("record_date"),
             created_by=request.user,
+            branch=_require_branch(request),
         )
         return Response(self.get_serializer(accrual).data, status=status.HTTP_201_CREATED)
 
@@ -204,8 +220,6 @@ class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
     search_fields = ["description", "expense_account__name_ar", "expense_account__code"]
     http_method_names = ["get", "post", "head", "options"]
     # المقدم فرعُه فرعُ الخزينة التي صُرف منها: قراءةً وعكسًا واستهلاكًا.
-    branch_field = "treasury_account__branch"
-    branch_field = "treasury_account__branch"
     permission_map = {
         "list": READ,
         "retrieve": READ,
@@ -233,7 +247,8 @@ class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
             return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
         # نطاق الفرع: صرف المصروف المقدم من خزينة فرع آخر مرفوض لمستخدم
         # محدود بفرع.
-        assert_treasury_in_branch(treasury_account, branch_from_request(request))
+        branch = _require_branch(request)
+        assert_treasury_in_branch(treasury_account, branch)
         raw_start = request.data.get("start_month")
         if not raw_start:
             return Response(
@@ -256,7 +271,7 @@ class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
             treasury_account=treasury_account,
             record_date=request.data.get("record_date"),
             created_by=request.user,
-            branch=branch_from_request(request),
+            branch=branch,
         )
         return Response(self.get_serializer(prep).data, status=status.HTTP_201_CREATED)
 
@@ -313,7 +328,7 @@ class AmortizationViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOn
     queryset = Amortization.objects.select_related("prepayment", "company", "journal_entry")
     serializer_class = AmortizationSerializer
     # القسط فرعُه فرعُ خزينة مقدمه (عبر المصروف المقدم).
-    branch_field = "prepayment__treasury_account__branch"
+    branch_field = "prepayment__branch"
     permission_map = {
         "list": READ,
         "retrieve": READ,

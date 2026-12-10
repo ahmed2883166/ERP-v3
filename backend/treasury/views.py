@@ -123,6 +123,15 @@ class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
                     account=serializer.validated_data.get("account"),
                     branch=branch,
                 )
+                # التعديل: استثنِ الخزينة نفسها من فحص تكرار الحساب.
+                if serializer.instance is not None:
+                    validate_treasury_account_links(
+                        company=company,
+                        kind=serializer.validated_data.get("kind", serializer.instance.kind),
+                        account=serializer.validated_data.get("account", serializer.instance.account),
+                        branch=branch,
+                        instance=serializer.instance,
+                    )
             except TreasuryLinkError as exc:
                 raise ValidationError({exc.field: str(exc)}) from exc
         from django.db import transaction

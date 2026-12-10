@@ -37,6 +37,14 @@ class Accrual(models.Model):
         related_name="accruals",
     )
     description = models.CharField("البيان", max_length=500)
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="accruals",
+    )
     expense_account = models.ForeignKey(
         "accounting.ChartOfAccount",
         on_delete=models.PROTECT,
@@ -166,6 +174,14 @@ class Prepayment(models.Model):
         related_name="prepayments",
     )
     description = models.CharField("البيان", max_length=500)
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="prepayments",
+    )
     expense_account = models.ForeignKey(
         "accounting.ChartOfAccount",
         on_delete=models.PROTECT,

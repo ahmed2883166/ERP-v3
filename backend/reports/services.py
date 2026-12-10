@@ -1732,7 +1732,9 @@ def cash_flow(company, date_from, date_to, branch=None):
     - ما عداهما → تشغيلية (تحصيل عملاء، سداد موردين، رواتب...).
     قيد مختلط (نقدية مقابل أصل ثابت + إيراد مثلًا) يُقسَّم بين القسمين
     بنسبة المقابلات لا يُصنَّف كتدفق واحد. قيد تحويل بين حسابي نقدية
-    بلا مقابل آخر يُستبعد (لا تدفق صافي).
+    بلا مقابل آخر (تحويل بين خزينتين) لا يُسقط: يدخل قسم «تحويل بين
+    الفروع» بصافي صفر على مستوى الشركة، وبحركة داخلة/خارجة حقيقية على
+    مستوى الفرع — وإلا اختلف افتتاحي + صافي عن ختامي في تقرير الفرع.
     التحقق: رصيد أول الفترة + صافي التدفق = رصيد آخر الفترة دائمًا.
     branch: قصر التدفقات وأرصدة أول/آخر الفترة على قيود الفرع
     (نفس نطاق ميزان مراجعة الفرع)؛ القيود بلا فرع تظهر في
@@ -1767,10 +1769,22 @@ def cash_flow(company, date_from, date_to, branch=None):
         cp_by_entry[cp["entry_id"]].append(cp)
 
     sections = {key: {"inflows": ZERO, "outflows": ZERO} for key in ("operating", "investing", "financing")}
+    # تحويل نقدية ↔ نقدية: لا تدفق خارجي على مستوى الشركة، لكن على
+    # مستوى الفرع حركة نقد حقيقية (خروج من خزينة الفرع المُرسِل ودخول
+    # إلى خزينة المستقبِل). استبعادها كان يجعل افتتاحي + صافي ≠ ختامي
+    # في تقرير كل فرع بفرق يساوي مبلغ التحويل، فيُحسب هنا في قسم
+    # مستقل «تحويل بين الفروع» بدل إسقاطها.
+    transfers = {"inflows": ZERO, "outflows": ZERO}
     for entry_id, lines in by_entry.items():
         cps = cp_by_entry.get(entry_id, [])
         if not cps:
-            continue  # تحويل نقدية ↔ نقدية
+            for line in lines:
+                net = Decimal(line.debit) - Decimal(line.credit)
+                if net > 0:
+                    transfers["inflows"] += net
+                elif net < 0:
+                    transfers["outflows"] += -net
+            continue
         weights = {key: Decimal("0") for key in sections}
         if lines[0].entry.source_type == "asset_disposal":
             # متحصلات بيع أصل: النقدية الفعلية كلها استثمارية، لا
@@ -1814,8 +1828,9 @@ def cash_flow(company, date_from, date_to, branch=None):
                 elif share < 0:
                     sections[key]["outflows"] += -share
 
+    transfers_net = (transfers["inflows"] - transfers["outflows"]).quantize(CENT, rounding=ROUND_HALF_UP)
     out = {}
-    total_net = ZERO
+    total_net = transfers_net
     for key, vals in sections.items():
         net = (vals["inflows"] - vals["outflows"]).quantize(CENT, rounding=ROUND_HALF_UP)
         total_net += net
@@ -1835,6 +1850,11 @@ def cash_flow(company, date_from, date_to, branch=None):
         "operating": out["operating"],
         "investing": out["investing"],
         "financing": out["financing"],
+        "transfers": {
+            "inflows": _money(transfers["inflows"]),
+            "outflows": _money(transfers["outflows"]),
+            "net": _money(transfers_net),
+        },
         "net_cash_flow": _money(total_net),
         "opening_cash": _money(opening),
         "closing_cash": _money(closing),

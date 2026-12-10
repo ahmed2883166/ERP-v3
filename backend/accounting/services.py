@@ -1448,11 +1448,175 @@ def recompute_balances_for_entry(entry, *, fiscal_years=None):
     )
     last = max(filter(None, [latest, stored_latest]), default=(entry_date.year, entry_date.month))
     year, month = entry_date.year, entry_date.month
+    # شهر القيد نفسه يُعاد حسابه كاملًا: حركة الشهر (مدين/دائن) تغيّرت.
+    recompute_period_balances(company, year, month, use_stored_opening=True, fiscal_years=fiscal_years)
+    # الشهور التالية لا تتغيّر حركتها، بل افتتاحها وختامها فقط — بنفس
+    # فرق القيد لكل حساب — فتُحدَّث في خطوة واحدة بدل إعادة حساب كل شهر
+    # من سطور القيود (قيد يونيو كان يعيد حساب سبعة شهور).
+    _propagate_period_delta(entry, company, (year, month), last, fiscal_years=fiscal_years)
+
+
+def _months_after(first, last):
+    """أزواج (سنة، شهر) بعد first حتى last شاملة."""
+    year, month = first
+    month += 1
+    if month == 13:
+        year, month = year + 1, 1
+    months = []
     while (year, month) <= last:
-        recompute_period_balances(company, year, month, use_stored_opening=True, fiscal_years=fiscal_years)
+        months.append((year, month))
         month += 1
         if month == 13:
             year, month = year + 1, 1
+    return months
+
+
+def _between_months_q(first, last):
+    """Q لصفوف الشهور بعد first حتى last شاملة (نطاق متصل)."""
+    return (Q(year__gt=first[0]) | Q(year=first[0], month__gt=first[1])) & (
+        Q(year__lt=last[0]) | Q(year=last[0], month__lte=last[1])
+    )
+
+
+def _from_months_q(first, last):
+    """Q لصفوف الشهور من first حتى last شاملة (نطاق متصل)."""
+    return (Q(year__gt=first[0]) | Q(year=first[0], month__gte=first[1])) & (
+        Q(year__lt=last[0]) | Q(year=last[0], month__lte=last[1])
+    )
+
+
+def _propagate_period_delta(entry, company, entry_month, last_month, *, fiscal_years=None):
+    """توزيع فرق قيد رجعي على أرصدة الشهور التالية في خطوة واحدة.
+
+    افتتاح أي شهر = صافي كل ما قبله (مدين − دائن)، فالقيد المؤرَّخ في
+    شهر سابق يغيّر افتتاح كل شهر بعده — وختامه معه — بنفس صافي القيد
+    لكل حساب، بينما لا يمسّ حركة الشهر (مدين/دائن). لذلك يكفي تحديث واحد
+    على كل الشهور التالية بدل إعادة حساب كل شهر من سطور القيود: نفس
+    النتيجة، وتكلفة لا تزيد مع بُعد تاريخ القيد.
+
+    ما ينتجه هذا المسار مطابق لما تنتجه إعادة حساب كل شهر بالترتيب
+    (انظر tests_backdated_balance_propagation):
+
+    - الصفوف الموجودة يزيد افتتاحها وختامها بالفرق.
+    - حساب ظهر أول مرة في القيد الرجعي (ورصيده كان صفرًا) يحصل على صف في
+      كل شهر بعده، افتتاحه = ختامه = الفرق.
+    - شهر فارغ لم يُحسب قط (لا صفوف له) يرث رصيد ما قبله كما كانت إعادة
+      حسابه ستفعل — وإلا اختفى رصيد قائم من ميزان ذلك الشهر.
+    - صف صار كله أصفارًا بعد الفرق يُحذف كما كان يُحذف في إعادة الحساب.
+
+    يعيد عدد الصفوف المنشأة.
+    """
+    from django.db import connection
+    from django.db.models import Case, F, Sum, Value, When
+    from django.db.models.fields import DecimalField
+
+    from .models import AccountPeriodBalance
+
+    if entry_month >= last_month:
+        return 0
+    # صافي القيد لكل حساب: هو نفسه التغيّر في افتتاح كل شهر بعده.
+    deltas = {
+        row["account_id"]: (row["debit"] or ZERO) - (row["credit"] or ZERO)
+        for row in JournalLine.objects.filter(entry=entry)
+        .values("account_id")
+        .annotate(debit=Sum("debit"), credit=Sum("credit"))
+    }
+    deltas = {account_id: delta for account_id, delta in deltas.items() if delta != ZERO}
+    if not deltas:
+        return 0
+
+    months = _months_after(entry_month, last_month)
+    # نفس قفل (الشركة، الشهر) الذي تأخذه إعادة حساب شهر: ترحيل متزامن في
+    # أي شهر من النطاق ينتظرنا بدل أن يكتب تجميعًا لا يرى فرقنا. تُؤخذ
+    # الأقفال مرة واحدة وبترتيب تصاعدي ثابت، فلا دورة انتظار بين ترحيلين.
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(%s, key) FROM unnest(%s::int[]) AS key ORDER BY key",
+            [company.pk, [year * 100 + month for year, month in months]],
+        )
+
+    in_range = _between_months_q(entry_month, last_month)
+    # صفوف النطاق (مع شهر القيد) في قراءة واحدة: منها نعرف الشهور التي
+    # فيها صفوف والشهور الفارغة، وأرصدة ما قبل كل شهر.
+    stored = {}
+    for row in (
+        AccountPeriodBalance.objects.filter(company=company)
+        .filter(_from_months_q(entry_month, last_month))
+        .values("year", "month", "account_id", "closing")
+    ):
+        stored.setdefault((row["year"], row["month"]), {})[row["account_id"]] = row["closing"]
+
+    # 1) الصفوف الموجودة: الافتتاح والختام يزيدان بالفرق، وحركة الشهر كما هي.
+    delta_case = Case(
+        *[When(account_id=account_id, then=Value(delta)) for account_id, delta in deltas.items()],
+        output_field=DecimalField(max_digits=15, decimal_places=2),
+        default=Value(ZERO),
+    )
+    AccountPeriodBalance.objects.filter(company=company).filter(in_range).filter(account_id__in=list(deltas)).update(
+        opening=F("opening") + delta_case,
+        closing=F("closing") + delta_case,
+        computed_at=timezone.now(),
+    )
+
+    # 2) الصفوف الناقصة: شهر فارغ يرث رصيد ما قبله؛ وحساب غائب عن شهر
+    #    محسوب كان رصيده صفرًا فصفه الجديد يبدأ بالفرق وحده.
+    years = list(fiscal_years) if fiscal_years is not None else list(company.fiscal_years.all())
+    carry = dict(stored.get(entry_month, {}))
+    new_rows = []
+    for year, month in months:
+        month_start = date(year, month, 1)
+        fiscal_year = next((fy for fy in years if fy.start_date <= month_start <= fy.end_date), None)
+        month_rows = stored.get((year, month))
+        if month_rows is None:
+            for account_id, balance in carry.items():
+                if balance == ZERO:
+                    continue
+                new_rows.append(
+                    AccountPeriodBalance(
+                        company=company,
+                        account_id=account_id,
+                        year=year,
+                        month=month,
+                        fiscal_year=fiscal_year,
+                        opening=balance,
+                        debit=ZERO,
+                        credit=ZERO,
+                        closing=balance,
+                    )
+                )
+            continue
+        next_carry = {account_id: closing + deltas.get(account_id, ZERO) for account_id, closing in month_rows.items()}
+        for account_id, delta in deltas.items():
+            if account_id in month_rows:
+                continue
+            new_rows.append(
+                AccountPeriodBalance(
+                    company=company,
+                    account_id=account_id,
+                    year=year,
+                    month=month,
+                    fiscal_year=fiscal_year,
+                    opening=delta,
+                    debit=ZERO,
+                    credit=ZERO,
+                    closing=delta,
+                )
+            )
+            next_carry[account_id] = delta
+        carry = next_carry
+    if new_rows:
+        AccountPeriodBalance.objects.bulk_create(
+            new_rows,
+            update_conflicts=True,
+            unique_fields=["company", "account", "year", "month"],
+            update_fields=["fiscal_year"],
+        )
+    # 3) صف صار كله أصفارًا بعد الفرق (لا حركة ولا رصيد): إعادة الحساب
+    #    كانت ستحذفه، فيُحذف هنا حتى تبقى النتيجة مطابقة بالحرف.
+    AccountPeriodBalance.objects.filter(company=company).filter(in_range).filter(
+        opening=ZERO, debit=ZERO, credit=ZERO, closing=ZERO
+    ).delete()
+    return len(new_rows)
 
 
 def recompute_all_balances(company):

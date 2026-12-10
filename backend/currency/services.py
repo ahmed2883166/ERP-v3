@@ -233,10 +233,10 @@ def revaluation_preview(company: Company, currency: Currency, as_of_date, branch
     }
 
 
-def _lock_revaluation(company: Company, currency: Currency, branch=None):
+def _lock_revaluation(company: Company, currency: Currency):
     """قفل استشاري (شركة، عملة) داخل المعاملة الحالية.
 
-    تشغيلان متزامنان لإعادة تقييم العملة نفسها يتسلسلان: الثاني
+    قفل واحد لنطاق الفرع ونطاق الشركة لأنهما يتداخلان. الثاني
     ينتظر التزام الأول ثم يعيد المعاينة رائيًا قيده، فلا يُرحَّل
     الفرق نفسه مرتين. بلا القفل كان الطرفان يقرآن القيمة الدفترية
     قبل قيد الآخر فيرحّلان الفرق كاملًا مرتين.
@@ -246,7 +246,7 @@ def _lock_revaluation(company: Company, currency: Currency, branch=None):
     with connection.cursor() as cursor:
         cursor.execute(
             "SELECT pg_advisory_xact_lock(hashtext(%s))",
-            [f"fx_revaluation:{company.pk}:{currency.pk}:{getattr(branch, 'pk', 0)}"],
+            [f"fx_revaluation:{company.pk}:{currency.pk}"],
         )
 
 
@@ -261,7 +261,7 @@ def revalue_currency(company: Company, currency: Currency, as_of_date, user=None
     from django.db import transaction
 
     with transaction.atomic():
-        _lock_revaluation(company, currency, branch)
+        _lock_revaluation(company, currency)
         return _revalue_currency_locked(company, currency, as_of_date, user=user, branch=branch)
 
 
@@ -529,12 +529,11 @@ def revalue_open_invoices(company: Company, currency: Currency, as_of_date, user
 
     from .models import FxInvoiceRevaluation
 
-    preview = invoice_revaluation_preview(company, currency, as_of_date, branch=branch)
     rows = []
     with transaction.atomic():
         # قفل (شركة، عملة) ثم إعادة المعاينة: تشغيل متزامن ينتظر
         # التزام الأول ويرى فروقه، فلا تُرحَّل فروق الفواتير مرتين.
-        _lock_revaluation(company, currency, branch)
+        _lock_revaluation(company, currency)
         preview = invoice_revaluation_preview(company, currency, as_of_date, branch=branch)
         for d in preview["details"]:
             diff = Decimal(d["difference"])

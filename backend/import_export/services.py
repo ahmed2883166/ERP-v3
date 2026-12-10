@@ -267,7 +267,17 @@ def _parse_date(value, label):
     raise ValidationError(f"تاريخ غير صالح في «{label}» — استخدم YYYY-MM-DD.")
 
 
-def _resolve_department(company, name, errors, row_no, branch=None):
+def _import_destination(entity_key, company, branch):
+    if entity_key != "employees":
+        return branch
+    if branch is None:
+        branch = company.branches.filter(is_main=True).first()
+    if branch is None or branch.company_id != company.pk:
+        raise ValidationError("اختر فرعًا صالحًا لاستيراد الموظفين.")
+    return branch
+
+
+def _resolve_department(company, name, errors, row_no, branch):
     if not name:
         return None
     dept = Department.objects.filter(company=company, name_ar=name)
@@ -281,10 +291,14 @@ def _resolve_department(company, name, errors, row_no, branch=None):
     return dept
 
 
-def _resolve_position(company, name, errors, row_no):
+def _resolve_position(company, name, errors, row_no, branch):
     if not name:
         return None
-    pos = JobPosition.objects.filter(company=company, name_ar=name).first()
+    pos = (
+        JobPosition.objects.filter(company=company, name_ar=name)
+        .filter(Q(department__branch=branch) | Q(department__branch__isnull=True))
+        .first()
+    )
     if pos is None:
         errors.append(
             {"row": row_no, "field": "position", "message": f"المسمى الوظيفي «{name}» غير موجود — أضفه أولًا."}
@@ -292,7 +306,7 @@ def _resolve_position(company, name, errors, row_no):
     return pos
 
 
-def validate_rows(entity_key, company, mapping, rows, branch=None):
+def _validate_rows(entity_key, company, mapping, rows, *, branch):
     """يتحقق من كل صف حسب المطابقة.
 
     يعيد (clean_rows, errors): clean_rows قائمة {row_no, values} جاهزة
@@ -357,7 +371,7 @@ def validate_rows(entity_key, company, mapping, rows, branch=None):
         # حلّ الروابط بالاسم
         if entity_key == "employees":
             dept = _resolve_department(company, parsed.get("department"), errors, row_no, branch=branch)
-            pos = _resolve_position(company, parsed.get("position"), errors, row_no)
+            pos = _resolve_position(company, parsed.get("position"), errors, row_no, branch)
             if any(e["row"] == row_no for e in errors):
                 continue
             parsed["department_obj"] = dept
@@ -415,10 +429,6 @@ def _create_row(entity_key, company, values, branch=None):
             tax_number=values.get("tax_number") or "",
         )
     if entity_key == "employees":
-        # فرع الطلب لا الفرع الرئيسي دائمًا: مستخدم فرع يستورد موظفيه
-        # في فرعه، وصاحب «كل الفروع» يوجّه بالفرع النشط (ترويسة/معامل)
-        # وإلا فالفرع الرئيسي كما كان.
-        branch = branch or company.branches.filter(is_main=True).first()
         return Employee.objects.create(
             company=company,
             code=values["code"],
@@ -446,7 +456,8 @@ def run_import(entity_key, company, mapping, rows, branch=None):
     كتابة، فلا تشارك في هذه المعاملة.
     """
     entity_def(entity_key)
-    clean_rows, errors = validate_rows(entity_key, company, mapping, rows, branch=branch)
+    branch = _import_destination(entity_key, company, branch)
+    clean_rows, errors = _validate_rows(entity_key, company, mapping, rows, branch=branch)
     created = 0
     with transaction.atomic():
         for row in clean_rows:
@@ -461,7 +472,8 @@ def preview_import(entity_key, company, mapping, rows, branch=None):
     يعيد {total_rows, valid_rows, invalid_rows, preview, errors}:
     preview أول 10 صفوف صالحة بقيمها المطابَقة، وerrors أول 50 خطأ.
     """
-    clean_rows, errors = validate_rows(entity_key, company, mapping, rows, branch=branch)
+    branch = _import_destination(entity_key, company, branch)
+    clean_rows, errors = _validate_rows(entity_key, company, mapping, rows, branch=branch)
     defn = entity_def(entity_key)
     labels = {f["key"]: f["label_ar"] for f in defn["fields"]}
     preview = []

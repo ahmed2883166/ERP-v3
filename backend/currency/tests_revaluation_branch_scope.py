@@ -10,6 +10,7 @@
 
 import datetime
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.test import TestCase
 from rest_framework.test import APIClient
@@ -151,3 +152,24 @@ class RevaluationBranchScopeTests(TestCase):
         self.assertEqual(resp.data["preview"]["total_difference"], "150.00")
         entries = JournalEntry.objects.filter(source_type="fx_revaluation")
         self.assertEqual(sorted(e.branch_id for e in entries), sorted([self.branch.pk, self.other_branch.pk]))
+
+    def test_revaluation_modes_take_same_transaction_lock(self):
+        from django.db import connection
+
+        from .services import revalue_currency, revalue_open_invoices
+
+        def capture(execute, sql, params, many, context):
+            if "pg_advisory_xact_lock" in sql and params[0].startswith("fx_revaluation:"):
+                keys.append(params[0])
+            return execute(sql, params, many, context)
+
+        keys = []
+        with (
+            connection.execute_wrapper(capture),
+            patch("currency.services._revalue_currency_locked", return_value=(None, {})),
+            patch("currency.services.invoice_revaluation_preview", return_value={"details": []}),
+        ):
+            for branch in (self.branch, None):
+                revalue_currency(self.company, self.usd, self.day_2, branch=branch)
+                revalue_open_invoices(self.company, self.usd, self.day_2, branch=branch)
+        self.assertEqual(keys, [f"fx_revaluation:{self.company.pk}:{self.usd.pk}"] * 4)

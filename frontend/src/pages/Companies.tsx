@@ -68,21 +68,32 @@ export default function CompaniesPage() {
           </Card>
           {current ? (
             <Card title="إعدادات الاعتماد">
-              <label>
-                <input
-                  type="checkbox"
-                  checked={current.prevent_self_approval ?? true}
-                  disabled={saving}
-                  onChange={(e) => void toggleSelfApproval(e.target.checked)}
-                />{" "}
-                منع اعتماد المنشئ لمستنده (فصل الأدوار)
-              </label>
-              <p className="muted">
-                {current.prevent_self_approval ?? true
-                  ? "مفعّل: لا يعتمد منشئ المستند مستنده بنفسه، فيلزم مستخدم ثانٍ بصلاحية الاعتماد قبل أول اعتماد."
-                  : "موقوف: يستطيع منشئ المستند اعتماده بنفسه — مناسب إن كان المحاسب واحدًا."}
-              </p>
-              {saveError ? <ErrorBox message={saveError} /> : null}
+              {user?.is_superuser ? (
+                <>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={current.prevent_self_approval ?? true}
+                      disabled={saving}
+                      onChange={(e) => void toggleSelfApproval(e.target.checked)}
+                    />{" "}
+                    منع اعتماد المنشئ لمستنده (فصل الأدوار)
+                  </label>
+                  <p className="muted">
+                    {current.prevent_self_approval ?? true
+                      ? "مفعّل: لا يعتمد منشئ المستند مستنده بنفسه، فيلزم مستخدم ثانٍ بصلاحية الاعتماد قبل أول اعتماد."
+                      : "موقوف: يستطيع منشئ المستند اعتماده بنفسه — مناسب إن كان المحاسب واحدًا."}
+                  </p>
+                  {saveError ? <ErrorBox message={saveError} /> : null}
+                </>
+              ) : (
+                <p className="muted">
+                  منع اعتماد المنشئ لمستنده:{" "}
+                  <strong>{current.prevent_self_approval ?? true ? "مفعّل" : "موقوف"}</strong>
+                  {" — "}
+                  يغيّره المشرف العام للنظام وحده، ولو غيّره غيره يرفضه الخادم.
+                </p>
+              )}
             </Card>
           ) : null}
           <Card title={`الفروع (${(branches.data ?? []).length})`}>

@@ -284,6 +284,7 @@ export interface User {
   email_verified?: boolean;
   pending_email?: string;
   role?: string;
+  is_superuser?: boolean;
   theme?: "light" | "dark" | "emerald" | "emerald-dark" | "ocean";
   branch?: number | null;
   company?: number | { id: number; name?: string } | null;

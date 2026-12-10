@@ -144,7 +144,8 @@ class TrimAccountantMigrationTests(TestCase):
         self.migration.trim_accountant_roles(django_apps, None)
         self.assertIn(("hr", "post"), _role_codes(custom))
 
-    def test_migration_is_reversible(self):
+    def test_reverse_does_not_broaden_permissions(self):
+        """عكس الهجرة لا يمنح ما أزاله التثبيت قبل الترقية."""
         role = self.roles["accountant"]
         for module_code, action in TRIMMED:
             _grant(role, module_code, action)
@@ -153,4 +154,6 @@ class TrimAccountantMigrationTests(TestCase):
         granted = _role_codes(role)
         for module_code, action in TRIMMED:
             with self.subTest(module=module_code, action=action):
-                self.assertIn((module_code, action), granted)
+                self.assertNotIn((module_code, action), granted)
+        # ولم تُمسّ الصلاحيات التي يحتاجها المحاسب.
+        self.assertIn(("accounting", "post"), granted)

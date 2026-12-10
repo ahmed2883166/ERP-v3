@@ -33,3 +33,12 @@ class RoleAdmin(admin.ModelAdmin):
 class UserRoleAdmin(admin.ModelAdmin):
     list_display = ["user", "role", "company", "branch"]
     list_filter = ["company", "role"]
+
+    def get_actions(self, request):
+        """بلا حذف جماعي: delete_selected يمر بـqueryset.delete() فيتجاوز
+        حارس UserRole.delete() (آخر إسناد دور)، فيعود المستخدم إلى صلاحيات
+        حقل User.role القديمة — أوسع في حالات كثيرة. الحذف المفرد يمر
+        بـUserRole.delete() المحروس."""
+        actions = super().get_actions(request)
+        actions.pop("delete_selected", None)
+        return actions

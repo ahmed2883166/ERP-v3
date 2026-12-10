@@ -8,7 +8,10 @@
 # نطاق الهجرة: الأدوار الافتراضية فقط (code="accountant" وis_default=True)،
 # وللأزواج المحذوفة وحدها. دور مخصص بناه العميل لا تُمسّ صلاحياته، ودور
 # محاسب افتراضي عدّله العميل ليمنح نفسه إحدى هذه الصلاحيات صراحةً تُزال
-# أيضًا — وهي المقصودة بالتقليم. العكس يعيد منح الأزواج نفسها.
+# أيضًا — وهي المقصودة بالتقليم.
+#
+# العكس لا يمنح شيئًا (انظر restore_accountant_roles): إعادة الصلاحية قرار
+# صريح من شاشة الصلاحيات، لا أثر جانبي لتراجع هجرة.
 from django.db import migrations
 
 # (موديول، إجراء) — الأزواج التي أُزيلت من دور المحاسب الافتراضي.
@@ -58,13 +61,14 @@ def trim_accountant_roles(apps, schema_editor):
 
 
 def restore_accountant_roles(apps, schema_editor):
-    Permission = apps.get_model("permissions", "Permission")
-    RolePermission = apps.get_model("permissions", "RolePermission")
-    for role in _default_accountant_roles(apps):
-        for module_code, action in TRIMMED_PAIRS:
-            permission = Permission.objects.filter(module__code=module_code, action=action).first()
-            if permission is not None:
-                RolePermission.objects.get_or_create(role=role, permission=permission)
+    """عكس الهجرة لا يمنح شيئًا: البذر الآمن لا يوسّع صلاحيات.
+
+    لا يوجد سجل بما كانت عليه الأدوار قبل التطبيق، فإعادة منح الأزواج المقلّمة
+    لكل دور محاسب افتراضي تمنح تثبيتًا سبق أن أزال إحداها صلاحية لم يطلبها،
+    وقد تُعيد صلاحية تشغيلية أُزيلت عمدًا. العكس هنا لا يفعل شيئًا: إعادة
+    الصلاحية قرار صريح يُتخذ من شاشة الصلاحيات، لا أثر جانبي لتراجع هجرة.
+    """
+    return None
 
 
 class Migration(migrations.Migration):

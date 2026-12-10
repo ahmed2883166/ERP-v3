@@ -7,8 +7,10 @@
 
 from decimal import Decimal
 from accounting.models import JournalLine
+from accounting.services import get_account
 from core.models import Branch
 from partners.models import Supplier
+from treasury.models import TreasuryAccount
 
 from .models import Driver, DriverCustody, InsuranceRelease, OwnerAdvance, OwnerClaim, OwnerSettlement, Waybill
 from .services import issue_driver_custody
@@ -165,6 +167,15 @@ class CustodyReversalTests(LogisticsReversalBase):
         other = Branch.objects.create(company=self.company, name="فرع آخر")
         driver = Driver.objects.get(pk=self.driver["id"])
         owner = Supplier.objects.get(pk=self.owner.pk)
+        # الصرف لفرع آخر يحتاج حساب خزينة من الفرع نفسه (حارس نطاق الخزينة).
+        other_cash = TreasuryAccount.objects.create(
+            company=self.company,
+            name="صندوق الفرع الآخر",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.company, "1000"),
+            branch=other,
+            current_balance=Decimal("10000"),
+        )
         foreign = issue_driver_custody(
             company=self.company,
             branch=other,
@@ -173,7 +184,7 @@ class CustodyReversalTests(LogisticsReversalBase):
             owner=owner,
             amount="200",
             custody_date=self.today,
-            treasury_account=self.treasury,
+            treasury_account=other_cash,
             actor=self.admin,
         )
         self.client.force_authenticate(user=self.accountant)

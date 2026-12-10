@@ -475,7 +475,9 @@ def _negative_treasury_warnings(company, entry_date, prepared):
     سالبًا أصلًا (قبض) لا يُحذَّر. استعلام تجميع واحد على الحسابات
     المتأثرة فقط، وفهرس (account, entry) موجود أصلًا.
     """
-    from django.db.models import Q, Sum
+    from django.db.models import Sum
+
+    from treasury.models import TreasuryAccount
 
     if isinstance(entry_date, str):
         entry_date = date.fromisoformat(entry_date)
@@ -487,13 +489,15 @@ def _negative_treasury_warnings(company, entry_date, prepared):
     candidate_ids = [pk for pk, delta in deltas.items() if delta < 0]
     if not candidate_ids:
         return []
-    treasury_ids = set(
-        ChartOfAccount.objects.filter(company=company, pk__in=candidate_ids)
-        .filter(Q(code__in=TREASURY_ACCOUNT_CODES) | Q(treasury_accounts__company=company))
-        .order_by()
-        .values_list("pk", flat=True)
-        .distinct()
+    # حسابات الخزينة المتأثرة: أكواد النقدية والبنك في الدليل، وأي
+    # حساب مربوط بحساب خزينة فعلي. صفوف الخزينة تُقرأ مرة واحدة مقفولة،
+    # ثم تُستخدم لتحديد الحسابات ولقراءة الأرصدة الافتتاحية معًا (كانت
+    # تُقرأ باستعلامين: واحد للحسابات وآخر للافتتاحيات).
+    treasury_rows = list(
+        TreasuryAccount.objects.select_for_update().filter(company=company, account_id__in=candidate_ids).order_by("pk")
     )
+    treasury_ids = {pk for pk in candidate_ids if accounts[pk].code in TREASURY_ACCOUNT_CODES}
+    treasury_ids |= {row.account_id for row in treasury_rows}
     if not treasury_ids:
         return []
     # قفل صفوف حسابات الخزينة المتأثرة قبل حساب الرصيد، ويبقى
@@ -504,14 +508,6 @@ def _negative_treasury_warnings(company, entry_date, prepared):
     # الرصيد بعد ترحيل الأول فيُطلب التأكيد. الترتيب بالمعرّف
     # يمنع جمود قيدين يمسّان حسابين بترتيب معكوس، وقفل حساب
     # الدليل نفسه يغطي نقدية/بنكًا بلا حساب خزينة مربوط.
-    from treasury.models import TreasuryAccount
-
-    list(
-        TreasuryAccount.objects.select_for_update()
-        .filter(company=company, account_id__in=treasury_ids)
-        .order_by("pk")
-        .values_list("pk", flat=True)
-    )
     list(
         ChartOfAccount.objects.select_for_update()
         .filter(company=company, pk__in=treasury_ids)
@@ -530,7 +526,7 @@ def _negative_treasury_warnings(company, entry_date, prepared):
     booked = set(
         JournalEntry.objects.filter(company=company, source_type="treasury_opening").values_list("source_id", flat=True)
     )
-    for treasury_account in TreasuryAccount.objects.filter(company=company, account_id__in=treasury_ids):
+    for treasury_account in treasury_rows:
         if str(treasury_account.pk) not in booked:
             balances[treasury_account.account_id] = (
                 balances.get(treasury_account.account_id, ZERO) + treasury_account.opening_balance
@@ -552,7 +548,7 @@ def _negative_treasury_warnings(company, entry_date, prepared):
     return warnings
 
 
-def _budget_overrun_warnings(company, entry_date, prepared):
+def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None):
     """حسابات مصروف سيتجاوز بها هذا القيد سطر موازنة شهره المعتمد.
 
     الفعلي محسوب داخل شهر القيد فقط (سطر الموازنة شهري) من السطور
@@ -576,11 +572,16 @@ def _budget_overrun_warnings(company, entry_date, prepared):
     deltas = {pk: d for pk, d in deltas.items() if d > 0}
     if not deltas:
         return []
-    fiscal_year = (
-        FiscalYear.objects.filter(company=company, start_date__lte=entry_date, end_date__gte=entry_date)
-        .order_by("start_date")
-        .first()
-    )
+    if fiscal_years is None:
+        fiscal_year = (
+            FiscalYear.objects.filter(company=company, start_date__lte=entry_date, end_date__gte=entry_date)
+            .order_by("start_date")
+            .first()
+        )
+    else:
+        # نفس اختيار الاستعلام أعلاه (الأقدم بدايةً بين السنوات المغطية)
+        # لكن من قائمة قُرئت مرة واحدة في الترحيل الواحد.
+        fiscal_year = next((fy for fy in fiscal_years if fy.start_date <= entry_date <= fy.end_date), None)
     if fiscal_year is None:
         return []
     month = (entry_date.year - fiscal_year.start_date.year) * 12 + entry_date.month - fiscal_year.start_date.month + 1
@@ -725,6 +726,9 @@ def post_journal(
 
         assert_period_not_filed(company, entry_date)
     _check_period_open(company, entry_date)
+    # السنوات المالية تُقرأ مرة واحدة وتُمرَّر لما يحتاجها: فحص الموازنة
+    # وإعادة حساب الأرصدة الشهرية كانا يقرآنها لكل شهر يمر عليه الترحيل.
+    fiscal_years = list(company.fiscal_years.all())
     # الفرع صاحب القيد (اختياري): كائن أو معرّف، ويجب أن ينتمي
     # إلى الشركة نفسها — به تُصفّى ميزان المراجعة والتقارير عند
     # اختيار فرع واحد، فيتفق مؤشر الداش بورد مع ميزان الفرع.
@@ -765,6 +769,36 @@ def post_journal(
         if rate <= 0:
             raise ValueError("سعر الصرف يجب أن يكون أكبر من صفر.")
 
+    # قراءة واحدة لكل ما يحتاجه القيد: الحسابات بالكود، ومراكز التكلفة
+    # والفروع الممرَّرة كمعرّفات. القيد قد يحمل عشرات السطور، وقراءة
+    # حساب لكل سطر تجعل كلفة الترحيل تنمو مع السطور بلا حاجة. الخطأ
+    # نفسه يُرفع عند سطره كما كان (لا قبل سطر سابق له)، فيبقى ترتيب
+    # الرسائل والتحقق على حاله.
+    accounts_by_code = {}
+    codes = sorted({raw["account"] for raw in lines if isinstance(raw.get("account"), str)})
+    if codes:
+        accounts_by_code = {acc.code: acc for acc in ChartOfAccount.objects.filter(company=company, code__in=codes)}
+    cost_centers_by_pk = {}
+    cost_center_ids = sorted(
+        {
+            raw["cost_center"]
+            for raw in lines
+            if isinstance(raw.get("cost_center"), int) and not isinstance(raw.get("cost_center"), bool)
+        }
+    )
+    if cost_center_ids:
+        cost_centers_by_pk = {cc.pk: cc for cc in CostCenter.objects.filter(company=company, pk__in=cost_center_ids)}
+    branches_by_pk = {}
+    line_branch_ids = sorted(
+        {
+            raw["branch"]
+            for raw in lines
+            if isinstance(raw.get("branch"), int) and not isinstance(raw.get("branch"), bool)
+        }
+    )
+    if line_branch_ids:
+        branches_by_pk = {b.pk: b for b in Branch.objects.filter(company=company, pk__in=line_branch_ids)}
+
     total_debit = Decimal("0")
     total_credit = Decimal("0")
     total_debit_fc = Decimal("0")
@@ -774,7 +808,9 @@ def post_journal(
     for raw in lines:
         account = raw["account"]
         if isinstance(account, str):
-            account = get_account(company, account)
+            account = accounts_by_code.get(account)
+            if account is None:
+                raise ValueError(f"الحساب {raw['account']} غير موجود في دليل حسابات الشركة.")
         # الحساب الممرَّر ككائن يجب أن ينتمي إلى الشركة نفسها: الكود
         # النصي يبحث داخل الشركة عبر get_account، أما الكائن فيتجاوز
         # ذلك، وbulk_create لسطور القيد يتجاوز التحقق في save() — فقيد
@@ -815,10 +851,15 @@ def post_journal(
         # إلى الشركة نفسها.
         cost_center = raw.get("cost_center")
         if cost_center is not None and not isinstance(cost_center, CostCenter):
-            try:
-                cost_center = CostCenter.objects.get(pk=cost_center, company=company)
-            except CostCenter.DoesNotExist:
-                raise ValueError("مركز التكلفة غير موجود.") from None
+            if isinstance(cost_center, int) and not isinstance(cost_center, bool):
+                cost_center = cost_centers_by_pk.get(cost_center)
+                if cost_center is None:
+                    raise ValueError("مركز التكلفة غير موجود.")
+            else:
+                try:
+                    cost_center = CostCenter.objects.get(pk=cost_center, company=company)
+                except CostCenter.DoesNotExist:
+                    raise ValueError("مركز التكلفة غير موجود.") from None
         elif isinstance(cost_center, CostCenter) and cost_center.company_id != company.pk:
             raise ValueError("مركز التكلفة لا ينتمي إلى هذه الشركة.")
         if cost_center is not None and check_cost_center:
@@ -834,10 +875,15 @@ def post_journal(
                 raise ValueError(f"مركز التكلفة {cost_center.code} معطّل — لا يُرحَّل عليه قيد جديد.")
         line_branch = raw.get("branch", branch)
         if line_branch is not None and not isinstance(line_branch, Branch):
-            try:
-                line_branch = Branch.objects.get(pk=line_branch, company=company)
-            except Branch.DoesNotExist:
-                raise ValueError("فرع سطر القيد غير موجود في هذه الشركة.") from None
+            if isinstance(line_branch, int) and not isinstance(line_branch, bool):
+                line_branch = branches_by_pk.get(line_branch)
+                if line_branch is None:
+                    raise ValueError("فرع سطر القيد غير موجود في هذه الشركة.")
+            else:
+                try:
+                    line_branch = Branch.objects.get(pk=line_branch, company=company)
+                except Branch.DoesNotExist:
+                    raise ValueError("فرع سطر القيد غير موجود في هذه الشركة.") from None
         elif isinstance(line_branch, Branch) and line_branch.company_id != company.pk:
             raise ValueError("فرع سطر القيد لا ينتمي إلى هذه الشركة.")
         total_debit += debit
@@ -876,7 +922,7 @@ def post_journal(
 
     budget_warnings = []
     if check_budget_overrun:
-        budget_warnings = _budget_overrun_warnings(company, entry_date, prepared)
+        budget_warnings = _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=fiscal_years)
         budget_confirmed = (
             budget_overrun_confirmed() if confirm_budget_overrun is None else bool(confirm_budget_overrun)
         )
@@ -961,7 +1007,7 @@ def post_journal(
     # يغيّر الأرصدة فورًا فلا يصح أن يبقى الميزان القديم دقيقة كاملة.
     bump_company_cache_version(company.pk)
     # تحديث رصيد شهر القيد المخزّن (حزمة C — البند 10).
-    recompute_balances_for_entry(entry)
+    recompute_balances_for_entry(entry, fiscal_years=fiscal_years)
     return entry
 
 
@@ -1256,7 +1302,7 @@ def reverse_journal(
 
 
 @transaction.atomic
-def recompute_period_balances(company, year, month, *, use_stored_opening=False):
+def recompute_period_balances(company, year, month, *, use_stored_opening=False, fiscal_years=None):
     """إعادة حساب الأرصدة الشهرية المخزّنة لحسابات الشركة في شهر معيّن.
 
     من سطور القيود الفعّالة (نفس اتفاق count both): opening = صافي
@@ -1283,7 +1329,11 @@ def recompute_period_balances(company, year, month, *, use_stored_opening=False)
 
     month_start = date(year, month, 1)
     month_end = date(year, month, calendar.monthrange(year, month)[1])
-    fiscal_year = company.fiscal_years.filter(start_date__lte=month_start, end_date__gte=month_start).first()
+    fiscal_year = (
+        company.fiscal_years.filter(start_date__lte=month_start, end_date__gte=month_start).first()
+        if fiscal_years is None
+        else next((fy for fy in fiscal_years if fy.start_date <= month_start <= fy.end_date), None)
+    )
 
     lines = effective_journal_lines(company)
     opening_by_account = None
@@ -1327,24 +1377,36 @@ def recompute_period_balances(company, year, month, *, use_stored_opening=False)
     active_ids = set(month_totals) | {
         account_id for account_id, opening_value in opening_by_account.items() if opening_value != 0
     }
-    saved = 0
+    rows = []
     for account_id in sorted(active_ids):
         debit, credit = month_totals.get(account_id, (Decimal("0"), Decimal("0")))
         opening_value = opening_by_account.get(account_id, Decimal("0"))
-        AccountPeriodBalance.objects.update_or_create(
-            company=company,
-            account_id=account_id,
-            year=year,
-            month=month,
-            defaults={
-                "fiscal_year": fiscal_year,
-                "opening": opening_value,
-                "debit": debit,
-                "credit": credit,
-                "closing": opening_value + debit - credit,
-            },
+        rows.append(
+            AccountPeriodBalance(
+                company=company,
+                account_id=account_id,
+                year=year,
+                month=month,
+                fiscal_year=fiscal_year,
+                opening=opening_value,
+                debit=debit,
+                credit=credit,
+                closing=opening_value + debit - credit,
+            )
         )
-        saved += 1
+    saved = len(rows)
+    if rows:
+        # كتابة واحدة لصفوف الشهر كلها (INSERT ... ON CONFLICT DO UPDATE) بدل
+        # قراءة وكتابة لكل حساب: الحساب الواحد كان يكلّف أربعة استعلامات
+        # (قراءة + حفظ + نقطة استرجاع وإطلاقها) والترحيل يمر على عشرات
+        # الحسابات. نفس الصفوف ونفس القيم، وقفل الشهر الاستشاري أعلاه
+        # يبقى هو ما يتسلسل عليه ترحيلان متزامنان.
+        AccountPeriodBalance.objects.bulk_create(
+            rows,
+            update_conflicts=True,
+            unique_fields=["company", "account", "year", "month"],
+            update_fields=["fiscal_year", "opening", "debit", "credit", "closing", "computed_at"],
+        )
     # حسابات كانت في الشهر ولم يعد لها نشاط — احذف صفها حتى لا يبقى رصيد قديم.
     AccountPeriodBalance.objects.filter(company=company, year=year, month=month).exclude(
         account_id__in=active_ids
@@ -1352,7 +1414,7 @@ def recompute_period_balances(company, year, month, *, use_stored_opening=False)
     return saved
 
 
-def recompute_balances_for_entry(entry):
+def recompute_balances_for_entry(entry, *, fiscal_years=None):
     """تحديث رصيد شهر القيد بعد ترحيله (أو عكسه — قيد العكس يمر من
     post_journal فيُحدَّث شهره هو؛ أما القيد الأصلي فيبقى REVERSED
     داخلًا في الأرصدة فلا يتغيّر شهره).
@@ -1387,7 +1449,7 @@ def recompute_balances_for_entry(entry):
     last = max(filter(None, [latest, stored_latest]), default=(entry_date.year, entry_date.month))
     year, month = entry_date.year, entry_date.month
     while (year, month) <= last:
-        recompute_period_balances(company, year, month, use_stored_opening=True)
+        recompute_period_balances(company, year, month, use_stored_opening=True, fiscal_years=fiscal_years)
         month += 1
         if month == 13:
             year, month = year + 1, 1

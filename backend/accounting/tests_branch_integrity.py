@@ -26,6 +26,7 @@ from permissions.services import assign_role, seed_default_roles
 from treasury.models import TreasuryAccount
 from treasury.services import post_treasury_opening
 
+
 def _flat(data):
     """تجميع كل رسائل الخطأ من رد الـAPI في نص واحد."""
     if isinstance(data, dict):
@@ -171,7 +172,9 @@ class AccrualBranchTests(TestCase):
             branch=self.second,
         )
         data = trial_balance(
-            self.company, date_from=datetime.date(YEAR, 1, 1), date_to=datetime.date(YEAR, 12, 31),
+            self.company,
+            date_from=datetime.date(YEAR, 1, 1),
+            date_to=datetime.date(YEAR, 12, 31),
             branch=self.second,
         )
         rows = {r["code"]: Decimal(r["closing_balance"]) for r in data["rows"]}
@@ -184,7 +187,9 @@ class CompanyTotalEqualsBranchesTests(TestCase):
 
     def _balances(self, branch):
         data = trial_balance(
-            self.company, date_from=datetime.date(YEAR, 1, 1), date_to=datetime.date(YEAR, 12, 31),
+            self.company,
+            date_from=datetime.date(YEAR, 1, 1),
+            date_to=datetime.date(YEAR, 12, 31),
             branch=branch,
         )
         return {r["code"]: Decimal(r["closing_balance"]) for r in data["rows"]}
@@ -218,9 +223,12 @@ class CompanyTotalEqualsBranchesTests(TestCase):
             branch=None,
         )
 
-        company_rows = {r["code"]: Decimal(r["closing_balance"]) for r in trial_balance(
-            self.company, date_from=datetime.date(YEAR, 1, 1), date_to=datetime.date(YEAR, 12, 31)
-        )["rows"]}
+        company_rows = {
+            r["code"]: Decimal(r["closing_balance"])
+            for r in trial_balance(
+                self.company, date_from=datetime.date(YEAR, 1, 1), date_to=datetime.date(YEAR, 12, 31)
+            )["rows"]
+        }
         main_rows = self._balances(self.main)
         second_rows = self._balances(self.second)
         # نطاق الشركة = فرع + فرع + قيد بلا فرع، لكل حساب، بالقرش.
@@ -301,8 +309,13 @@ class TreasuryLinkAndCurrencyGuardTests(TestCase):
             company=self.company, code="1025", name_ar="بنك مخصص", kind=ChartOfAccount.Kind.ASSET
         )
         first = TreasuryAccount.objects.create(
-            company=self.company, branch=self.main, name="بنك أ", kind=TreasuryAccount.Kind.BANK,
-            account=custom, opening_balance=Decimal("50000"), current_balance=Decimal("50000"),
+            company=self.company,
+            branch=self.main,
+            name="بنك أ",
+            kind=TreasuryAccount.Kind.BANK,
+            account=custom,
+            opening_balance=Decimal("50000"),
+            current_balance=Decimal("50000"),
         )
         post_treasury_opening(first, entry_date=datetime.date(YEAR, 1, 1))
         resp = self.client.post(
@@ -318,9 +331,7 @@ class TreasuryLinkAndCurrencyGuardTests(TestCase):
         )
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("مرتبط بخزينة", _flat(resp.json()))
-        self.assertEqual(
-            TreasuryAccount.objects.filter(company=self.company, account=custom).count(), 1
-        )
+        self.assertEqual(TreasuryAccount.objects.filter(company=self.company, account=custom).count(), 1)
 
     def test_contracting_rejects_foreign_currency(self):
         resp = self.client.post(

@@ -5,21 +5,34 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accruals', '0002_accrualinstallment_accrualpaymentallocation_and_more'),
-        ('core', '0018_auth_hardening'),
+        ("accruals", "0002_accrualinstallment_accrualpaymentallocation_and_more"),
+        ("core", "0018_auth_hardening"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='accrual',
-            name='branch',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='accruals', to='core.branch', verbose_name='الفرع'),
+            model_name="accrual",
+            name="branch",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="accruals",
+                to="core.branch",
+                verbose_name="الفرع",
+            ),
         ),
         migrations.AddField(
-            model_name='prepayment',
-            name='branch',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='prepayments', to='core.branch', verbose_name='الفرع'),
+            model_name="prepayment",
+            name="branch",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="prepayments",
+                to="core.branch",
+                verbose_name="الفرع",
+            ),
         ),
     ]

@@ -17,6 +17,7 @@ from .services import (
     ROLE_ASSIGN_PERMISSION,
     PermissionEscalation,
     assert_can_delete_role,
+    assert_not_last_assignment,
     assert_not_own_assignment,
     assert_role_within_actor,
     permissions_for_request,
@@ -198,10 +199,12 @@ class UserRoleViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
     def perform_destroy(self, instance):
         # الحذف لا يمر بمسلسل: الحارس هنا وحده. منع حذف المرء إسناد دوره
         # بنفسه يُسد باب الرجوع إلى حقل الدور القديم (احتياطي
-        # get_user_permissions) فيمنح ما مُنع.
+        # get_user_permissions) فيمنح ما مُنع — وكذلك منع حذف آخر إسناد
+        # للمستخدم، فهو يُرجع إلى نفس الحقل القديم.
         try:
             assert_not_own_assignment(self.request.user, instance.user)
             assert_role_within_actor(self.request.user, instance.company, instance.role, verb="سحب")
+            assert_not_last_assignment(instance)
         except PermissionEscalation as exc:
             raise PermissionDenied(str(exc)) from None
         _log_permission_change(

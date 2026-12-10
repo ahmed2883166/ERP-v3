@@ -70,6 +70,8 @@ class RoleDeleteAssignedTests(TestCase):
     def test_deleting_role_after_removing_assignment_works(self):
         role = _make_role(self.company, "cashier2", "أمين خزينة ٢", [("retail", "view")])
         assignment = assign_role(self.clerk, role, self.company, self.branch)
+        # حارس آخر إسناد: يُسند للعميل دور آخر أولًا ثم يُحذف الإسناد.
+        assign_role(self.clerk, self.roles["viewer"], self.company, self.branch)
         assignment.delete()
         resp = self.client.delete(f"/api/permissions/roles/{role.pk}/")
         self.assertEqual(resp.status_code, 204, resp.content)

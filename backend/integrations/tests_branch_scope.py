@@ -21,6 +21,7 @@ from core.services import create_company_with_setup
 from hr.models import AttendanceRecord, Employee
 from modules.services import activate_activity, activate_core_modules
 from partners.services import create_customer_with_opening
+from permissions.models import Permission, RolePermission
 from permissions.services import assign_role, seed_default_roles
 from retail.models import Product, SalesInvoice, Stock
 
@@ -53,7 +54,21 @@ class BranchScopeBase(TestCase):
         # محاسب مسند للفرع الثاني وحده: عنده tax:manage وhr:edit بلا
         # صلاحية كل الفروع — وهو مصدر الثغرة.
         self.branch_user = self._user("acc2", self.other_branch, self.roles["accountant"], User.Role.ACCOUNTANT)
+        # ما يحتاجه هذا الاختبار: إدارة الضرائب (الفاتورة الإلكترونية)
+        # وتحرير الموارد البشرية (البصمة) داخل الفرع بلا صلاحية كل الفروع.
+        self._grant(self.roles["accountant"], [("hr", "edit"), ("hr", "view"), ("tax", "view"), ("tax", "manage")])
         self.client = APIClient()
+
+    def _grant(self, role, pairs):
+        """منح صلاحيات إضافية للدور داخل الاختبار.
+
+        أدوار الشركة الافتراضية تتغيّر (حُذف currency:manage وbudgets:manage
+        من دور المحاسب في تشديد لاحق)، فالاختبار يمنح ما يحتاجه صراحةً
+        بدل الاعتماد على محتوى الدور المزروع.
+        """
+        for module_code, action in pairs:
+            permission = Permission.objects.get(module__code=module_code, action=action)
+            RolePermission.objects.get_or_create(role=role, permission=permission)
 
     def _user(self, username, branch, role, role_field):
         user = User.objects.create_user(

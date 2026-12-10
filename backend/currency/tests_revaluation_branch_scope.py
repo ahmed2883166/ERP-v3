@@ -20,6 +20,7 @@ from core.models import Branch, User
 from core.services import create_company_with_setup, get_or_create_currency
 from currency.models import ExchangeRate
 from modules.services import activate_activity, activate_core_modules
+from permissions.models import Permission, RolePermission
 from permissions.services import assign_role, get_user_permissions, seed_default_roles
 
 REVALUATION_URL = "/api/currency/revaluation/"
@@ -37,6 +38,8 @@ class RevaluationBranchScopeTests(TestCase):
         self.admin = self._user("admin", self.branch, self.roles["admin"], User.Role.ADMIN)
         # محاسب الفرع الثاني: عنده currency:manage بلا صلاحية كل الفروع.
         self.accountant = self._user("acc2", self.other_branch, self.roles["accountant"], User.Role.ACCOUNTANT)
+        # إدارة العملات وحدها (بلا كل الفروع) — وهي الثغرة نفسها.
+        self._grant(self.roles["accountant"], [("currency", "view"), ("currency", "manage")])
         self.client = APIClient()
 
         self.usd = get_or_create_currency("USD")
@@ -60,6 +63,17 @@ class RevaluationBranchScopeTests(TestCase):
                     {"account": self.revenue, "debit_fc": Decimal("0"), "credit_fc": Decimal("100")},
                 ],
             )
+
+    def _grant(self, role, pairs):
+        """منح صلاحيات إضافية للدور داخل الاختبار.
+
+        أدوار الشركة الافتراضية تتغيّر (حُذف currency:manage وbudgets:manage
+        من دور المحاسب في تشديد لاحق)، فالاختبار يمنح ما يحتاجه صراحةً
+        بدل الاعتماد على محتوى الدور المزروع.
+        """
+        for module_code, action in pairs:
+            permission = Permission.objects.get(module__code=module_code, action=action)
+            RolePermission.objects.get_or_create(role=role, permission=permission)
 
     def _user(self, username, branch, role, role_field):
         user = User.objects.create_user(

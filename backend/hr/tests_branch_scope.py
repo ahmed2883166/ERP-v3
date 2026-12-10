@@ -850,9 +850,7 @@ class SalaryIncreaseBranchScopeTests(TestCase):
 
     def test_branch_user_reads_only_decisions_of_own_branch(self):
         """القائمة والسجل: قرار فرع آخر أو قرار شركة كامل لا يُقرأ من فرع."""
-        own = self.client.post(
-            "/api/hr/salary-increase-decisions/", self._body(employees=[self.emp.pk]), format="json"
-        )
+        own = self.client.post("/api/hr/salary-increase-decisions/", self._body(employees=[self.emp.pk]), format="json")
         self.assertEqual(own.status_code, 201, own.content)
         other = self.admin_client.post(
             "/api/hr/salary-increase-decisions/",

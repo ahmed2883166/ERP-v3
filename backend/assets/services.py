@@ -334,13 +334,28 @@ def acquire_asset_via_invoice(asset: Asset, *, supplier, invoice_number=None, in
     return invoice
 
 
-def mark_asset_acquired_by_invoice(asset: Asset, entry):
+def mark_asset_acquired_by_invoice(asset: Asset, entry, user=None):
     """تثبيت الاقتناء عند ترحيل أول فاتورة مورّد للأصل (الفواتير اللاحقة
     للأصل نفسه لا تعيد كتابة قيد الاقتناء — الأصل مُقتنى مرة واحدة)."""
     if asset.acquisition_journal_id is None:
         asset.acquisition_source = Asset.AcquisitionSource.SUPPLIER_INVOICE
         asset.acquisition_journal = entry
         asset.save(update_fields=["acquisition_source", "acquisition_journal"])
+        # الاقتناء قرار محاسبي: الأصل دخل السجل بقيد هذه الفاتورة.
+        log_action(
+            user=user,
+            company=asset.company,
+            action="update",
+            resource_type="asset",
+            object_id=asset.pk,
+            label=f"{asset.code} — {asset.name_ar} (اقتناء)",
+            details={
+                "event": "acquired_by_supplier_invoice",
+                "journal_entry": entry.number,
+                "source": Asset.AcquisitionSource.SUPPLIER_INVOICE,
+                "cost": str(asset.original_cost),
+            },
+        )
 
 
 def unmark_asset_acquired_by_invoice(asset: Asset, entry):
@@ -1148,6 +1163,24 @@ def run_monthly_depreciation(company, year, month, user=None, branch=None):
                 total_amount += amount
         except ValueError as exc:
             errors.append({"asset": asset.code, "error": str(exc)})
+    # حدث واحد للتشغيل: من شغّل إهلاك الشهر وبأي إجمالي، مع أثر كل أصل
+    # في حدثه المستقل داخل _post_depreciation.
+    log_action(
+        user=user,
+        company=company,
+        action="post",
+        resource_type="depreciation_run",
+        object_id=None,
+        label=f"إهلاك {year}-{month:02d}",
+        details={
+            "year": year,
+            "month": month,
+            "assets_posted": len(posted),
+            "assets_skipped": len(skipped),
+            "total_amount": str(total_amount),
+            "errors": errors,
+        },
+    )
     return {
         "year": year,
         "month": month,
@@ -1694,6 +1727,25 @@ def dispose_component(
     component.save(update_fields=["status", "disposed_at"])
     sync_asset_cost(asset)
     maybe_retire_empty_asset(asset)
+    log_action(
+        user=user,
+        company=asset.company,
+        action="create",
+        resource_type="asset_disposal",
+        object_id=disposal.pk,
+        label=f"{asset.code} — {component.name_ar} (استبعاد مكوّن)",
+        details={
+            "asset": asset.pk,
+            "component": component.pk,
+            "disposal_date": str(disposal_date),
+            "proceeds": str(proceeds),
+            "accumulated_depreciation": str(accumulated),
+            "net_book_value": str(nbv),
+            "gain": str(gain),
+            "loss": str(loss),
+            "journal_entry": entry.number if entry is not None else None,
+        },
+    )
     return disposal
 
 
@@ -1916,6 +1968,25 @@ def replace_component(
         purchase_journal=purchase_journal,
         retirement_journal=retirement_journal,
         created_by=user,
+    )
+    log_action(
+        user=user,
+        company=asset.company,
+        action="create",
+        resource_type="asset_replacement",
+        object_id=replacement.pk,
+        label=f"{asset.code} — استبدال {old.code}",
+        details={
+            "asset": asset.pk,
+            "old_component": old.pk,
+            "new_component": new_component.pk,
+            "new_cost": str(new_cost),
+            "valuation_amount": str(valuation_amount) if valuation_amount is not None else None,
+            "is_warranty": warranty,
+            "purchase_source": str(purchase_source),
+            "purchase_journal": purchase_journal.number if purchase_journal is not None else None,
+            "retirement_journal": retirement_journal.number if retirement_journal is not None else None,
+        },
     )
     return replacement
 
@@ -2399,7 +2470,7 @@ def record_production(asset: Asset, units, production_date, user=None, component
         ).exists()
     ):
         raise ValueError("لا يمكن تسجيل إنتاج بتاريخ داخل فترة إهلاك مرحّلة — سجّله بتاريخ لاحق لآخر فترة مرحّلة.")
-    return AssetProduction.objects.create(
+    production = AssetProduction.objects.create(
         asset=asset,
         component=component,
         production_date=production_date,
@@ -2407,6 +2478,23 @@ def record_production(asset: Asset, units, production_date, user=None, component
         notes=notes or "",
         created_by=user,
     )
+    # الإنتاج يستهلك عمر الأصل بالوحدات — يُسجَّل من أدخله وبأي كمية.
+    log_action(
+        user=user,
+        company=asset.company,
+        action="update",
+        resource_type="asset",
+        object_id=asset.pk,
+        label=f"{asset.code} — {asset.name_ar} (إنتاج)",
+        details={
+            "event": "record_production",
+            "production": production.pk,
+            "units": str(units),
+            "production_date": str(production_date),
+            "component": component.pk if component is not None else None,
+        },
+    )
+    return production
 
 
 # ------------------------------------------------------- انخفاض قيمة وإعادة تقييم
@@ -3178,7 +3266,18 @@ def create_asset_count(company, count_date, user=None, notes="", branch=None):
     if branch is not None:
         # جرد مستخدم الفرع يغطي أصول فرعه وحده.
         assets = assets.filter(branch=branch)
-    AssetCountLine.objects.bulk_create([AssetCountLine(count=count, asset=asset, found=True) for asset in assets])
+    lines = AssetCountLine.objects.bulk_create(
+        [AssetCountLine(count=count, asset=asset, found=True) for asset in assets]
+    )
+    log_action(
+        user=user,
+        company=company,
+        action="create",
+        resource_type="asset_count",
+        object_id=count.pk,
+        label=f"جرد أصول {count_date}",
+        details={"count_date": str(count_date), "lines": len(lines), "branch": branch.pk if branch else None},
+    )
     return count
 
 
@@ -3415,7 +3514,7 @@ def create_physical_inventory(company, count_date, branch=None, user=None, notes
     assets = Asset.objects.filter(company=company, status=Asset.Status.ACTIVE, acquisition_journal__isnull=False)
     if branch is not None:
         assets = assets.filter(branch=branch)
-    AssetPhysicalInventoryLine.objects.bulk_create(
+    created_lines = AssetPhysicalInventoryLine.objects.bulk_create(
         [
             AssetPhysicalInventoryLine(
                 inventory=inventory,
@@ -3431,6 +3530,19 @@ def create_physical_inventory(company, count_date, branch=None, user=None, notes
             )
             for asset in assets
         ]
+    )
+    log_action(
+        user=user,
+        company=company,
+        action="create",
+        resource_type="asset_physical_inventory",
+        object_id=inventory.pk,
+        label=f"جرد أصول فعلي {inventory.document_number} ({count_date})",
+        details={
+            "count_date": str(count_date),
+            "lines": len(created_lines),
+            "branch": branch.pk if branch is not None else None,
+        },
     )
     return inventory
 
@@ -3457,6 +3569,25 @@ def update_physical_line(
         line.notes = notes
     line.result = _evaluate_line_result(line)
     line.save(update_fields=["counted_branch", "counted_location", "counted_custodian", "found", "result", "notes"])
+    # من عدّل سطر الجرد وبأي نتيجة: أثر العدّ الفعلي على أصل بعينه.
+    log_action(
+        user=user,
+        company=line.inventory.company,
+        action="update",
+        resource_type="asset_physical_inventory",
+        object_id=line.inventory_id,
+        label=f"{line.asset.code} — عدّ فعلي",
+        details={
+            "event": "count_line_updated",
+            "line": line.pk,
+            "asset": line.asset_id,
+            "found": line.found,
+            "result": line.result,
+            "counted_branch": line.counted_branch_id,
+            "counted_location": line.counted_location,
+            "counted_custodian": line.counted_custodian,
+        },
+    )
     return line
 
 
@@ -3586,6 +3717,23 @@ def resolve_physical_line(line, resolution, note="", user=None):
             "resolved_by",
             "resolved_at",
         ]
+    )
+    log_action(
+        user=user,
+        company=line.inventory.company,
+        action="update",
+        resource_type="asset_physical_inventory",
+        object_id=line.inventory_id,
+        label=f"{line.asset.code} — تسوية سطر جرد",
+        details={
+            "event": "count_line_resolved",
+            "line": line.pk,
+            "asset": line.asset_id,
+            "resolution": resolution,
+            "result": line.result,
+            "note": line.resolution_note,
+            "movement": line.movement_id,
+        },
     )
     return line
 
@@ -3752,6 +3900,15 @@ def reject_insurance_claim(claim, user=None, branch=None) -> AssetInsuranceClaim
         raise ValueError("لا تُرفض إلا مطالبة مقدمة لم تُعتمد.")
     claim.status = AssetInsuranceClaim.Status.REJECTED
     claim.save(update_fields=["status", "updated_at"])
+    log_action(
+        user=user,
+        company=claim.asset.company,
+        action="reject",
+        resource_type="asset_insurance_claim",
+        object_id=claim.pk,
+        label=f"مطالبة تأمين — {claim.asset.code}",
+        details={"asset": claim.asset_id, "claimed_amount": str(claim.claimed_amount)},
+    )
     return claim
 
 

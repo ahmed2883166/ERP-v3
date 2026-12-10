@@ -382,7 +382,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         invoice.status = PurchaseInvoice.Status.POSTED
         invoice.save(update_fields=["journal_entry", "status", "total", "subtotal", "total_fc", "subtotal_fc"])
         if not is_replacement:
-            mark_asset_acquired_by_invoice(asset, entry)
+            mark_asset_acquired_by_invoice(asset, entry, user=user)
             recalculate_depreciation_after_capitalization(asset, invoice.invoice_date, user=user)
         consume_supplier_advances(invoice, user=user)
         return invoice

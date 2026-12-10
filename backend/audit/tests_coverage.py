@@ -20,6 +20,7 @@ AUDITED_MODULES = (
     "contracting.services",
     "purchasing.services",
     "retail.services",
+    "assets.services",
     "logistics.services",
     "medical.services",
     "partners.services",
@@ -43,6 +44,17 @@ EXEMPT = {
         ),
         "reverse_sales_invoice_and_returns": (
             "مسار مركّب: كل عكس داخلي (reverse_sales_return ثم reverse_sales_invoice) يسجّل حدثه بنفسه، فحدث ثالث كان سيكرر الأثر."
+        ),
+    },
+    "assets.services": {
+        "post_partial_depreciation": (
+            "التسجيل داخل _post_depreciation: حدث asset/post لكل أصل مرحّل بقسطه — تكراره هنا يعطي حدثين لنفس القيد."
+        ),
+        "reverse_disposal": (
+            "العكس يمرّ بـ_sync_disposal_journal_reversal الذي يسجّل asset/reverse، وpost عند إعادة تطبيق الاستبعاد."
+        ),
+        "create_impairment_reversal": (
+            "مسودة عكس اضمحلال بلا قيد؛ post_impairment_reversal هو من يسجّل الحدث عند الترحيل."
         ),
     },
     "medical.services": {

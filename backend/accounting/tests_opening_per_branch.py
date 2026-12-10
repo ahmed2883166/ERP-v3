@@ -67,9 +67,7 @@ class OpeningPerBranchTests(TestCase):
         self.assertEqual(self._branch_balance(self.b2, "1200"), Decimal("4000.00"))
 
         # ميزان كل الفروع = مجموع الاثنين (لا تضاعف).
-        data = trial_balance(
-            self.company, date_from=TODAY, date_to=datetime.date(2025, 12, 31)
-        )
+        data = trial_balance(self.company, date_from=TODAY, date_to=datetime.date(2025, 12, 31))
         rows = {r["code"]: Decimal(r["closing_balance"]) for r in data["rows"]}
         self.assertEqual(rows["1200"], Decimal("14000.00"))
 
@@ -82,9 +80,7 @@ class OpeningPerBranchTests(TestCase):
 
     def test_company_level_entry_coexists_with_branch_entries(self):
         post_opening_entry(self.company, _lines("1200", "3100", "1000"), TODAY, branch=self.b1)
-        shared = post_opening_entry(
-            self.company, _lines("1300", "3100", "7000"), TODAY, branch=None
-        )
+        shared = post_opening_entry(self.company, _lines("1300", "3100", "7000"), TODAY, branch=None)
         self.assertIsNone(shared.branch_id)
         # القيد المشترك لا يظهر في ميزان فرع واحد، لكنه في ميزان الشركة.
         self.assertEqual(self._branch_balance(self.b1, "1300"), Decimal("0"))

@@ -128,8 +128,7 @@ def opening_entry_status(company, branch=None) -> dict:
         "branch_id": entry.branch_id if entry else (branch.pk if branch is not None else None),
         "scope": "branch" if branch is not None else "company",
         "entries": opening_entry_entries(company),
-        "branch_note_ar": "لكل فرع قيد افتتاحي مستقل، وقيود مشتركة "
-        "واحدة بلا فرع (المقر) تظهر في ميزان كل الفروع فقط.",
+        "branch_note_ar": "لكل فرع قيد افتتاحي مستقل، وقيود مشتركة واحدة بلا فرع (المقر) تظهر في ميزان كل الفروع فقط.",
         "excluded_codes": sorted(EXCLUDED_OPENING_CODES | linked_codes),
         "covered": {
             "customers_opening": str(customers_total),

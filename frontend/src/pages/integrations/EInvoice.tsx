@@ -40,6 +40,9 @@ export function EInvoicePage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canManage = hasPerm("tax:manage");
+  // إعدادات الربط للشركة كلها (الخادم يرفض تعديلها بلا نطاق كل الفروع)،
+  // أما إدخال الفاتورة لصندوق الصادر فبصلاحية tax:manage وحدها.
+  const canEditSettings = canManage && hasPerm("core:branch_all");
   const companyId = companyIdOf(user);
   const [form, setForm] = useState<Partial<Settings> & { client_secret?: string; certificate?: string }>({});
   const [invoiceId, setInvoiceId] = useState("");
@@ -101,7 +104,7 @@ export function EInvoicePage() {
             <div className="row g-3">
               <div className="col-md-4">
                 <label className="form-label">جهة الربط</label>
-                <select className="form-select" value={current.authority} disabled={!canManage}
+                <select className="form-select" value={current.authority} disabled={!canEditSettings}
                   onChange={(e) => setForm({ ...form, authority: e.target.value })}>
                   <option value="none">بدون ربط</option>
                   <option value="eta">مصر — ETA</option>
@@ -110,44 +113,44 @@ export function EInvoicePage() {
               </div>
               <div className="col-md-4">
                 <label className="form-label">البيئة</label>
-                <select className="form-select" value={current.environment} disabled={!canManage}
+                <select className="form-select" value={current.environment} disabled={!canEditSettings}
                   onChange={(e) => setForm({ ...form, environment: e.target.value })}>
                   <option value="sandbox">بيئة اختبار</option>
                   <option value="production">بيئة حقيقية</option>
                 </select>
               </div>
               <div className="col-md-4 form-check align-self-end">
-                <input className="form-check-input" type="checkbox" checked={current.enabled} disabled={!canManage}
+                <input className="form-check-input" type="checkbox" checked={current.enabled} disabled={!canEditSettings}
                   onChange={(e) => setForm({ ...form, enabled: e.target.checked })} id="einvoice-enabled" />
                 <label className="form-check-label" htmlFor="einvoice-enabled">الربط مفعّل</label>
               </div>
               <div className="col-md-4">
                 <label className="form-label">رقم التسجيل الضريبي</label>
-                <input className="form-control" value={current.tax_registration_number} disabled={!canManage}
+                <input className="form-control" value={current.tax_registration_number} disabled={!canEditSettings}
                   onChange={(e) => setForm({ ...form, tax_registration_number: e.target.value })} />
               </div>
               <div className="col-md-4">
                 <label className="form-label">معرّف العميل (Client ID)</label>
-                <input className="form-control" value={current.client_id} disabled={!canManage}
+                <input className="form-control" value={current.client_id} disabled={!canEditSettings}
                   onChange={(e) => setForm({ ...form, client_id: e.target.value })} />
               </div>
               <div className="col-md-4">
                 <label className="form-label">سر العميل {current.has_client_secret ? "(محفوظ — اتركه فارغًا للإبقاء)" : ""}</label>
-                <input className="form-control" type="password" value={form.client_secret ?? ""} disabled={!canManage}
+                <input className="form-control" type="password" value={form.client_secret ?? ""} disabled={!canEditSettings}
                   onChange={(e) => setForm({ ...form, client_secret: e.target.value })} />
               </div>
               <div className="col-md-6">
                 <label className="form-label">الشهادة الرقمية {current.has_certificate ? "(محفوظة — اتركها فارغة للإبقاء)" : ""}</label>
-                <textarea className="form-control" rows={2} value={form.certificate ?? ""} disabled={!canManage}
+                <textarea className="form-control" rows={2} value={form.certificate ?? ""} disabled={!canEditSettings}
                   onChange={(e) => setForm({ ...form, certificate: e.target.value })} />
               </div>
               <div className="col-md-6">
                 <label className="form-label">معرّف الجهاز (ZATCA)</label>
-                <input className="form-control" value={current.device_id} disabled={!canManage}
+                <input className="form-control" value={current.device_id} disabled={!canEditSettings}
                   onChange={(e) => setForm({ ...form, device_id: e.target.value })} />
               </div>
             </div>
-            {canManage && <button className="btn btn-primary mt-3" type="submit">حفظ الإعدادات</button>}
+            {canEditSettings && <button className="btn btn-primary mt-3" type="submit">حفظ الإعدادات</button>}
             <p className="muted mt-2">
               {current.ready_to_submit
                 ? "الربط مهيأ للإرسال عند توفر شهادة التوقيع من الجهة."

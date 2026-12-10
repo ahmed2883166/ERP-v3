@@ -38,7 +38,11 @@ const CATEGORY_LABELS: Record<string, string> = {
 export function TaxCodesPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
-  const canManage = hasPerm("tax:manage");
+  // أكواد الضرائب إعداد للشركة كلها: tax:manage وحدها لا تكفي للكتابة
+  // (الخادم يرفضها بلا نطاق كل الفروع) — نُطفئ الأزرار ونشرح السبب.
+  const canEditCompany = hasPerm("core:branch_all");
+  const canManage = hasPerm("tax:manage") && canEditCompany;
+  const canManageBlocked = hasPerm("tax:manage") && !canEditCompany;
   const companyId = companyIdOf(user);
 
   const [code, setCode] = useState("");
@@ -123,6 +127,11 @@ export function TaxCodesPage() {
         subtitle="كود = معدل + سريان + فئة + قابلية استرداد. بند الفاتورة يختار الكود فيملأ نسبته المخزنة؛ تغيير سعر ضريبة = تعديل الكود لا تدوير على السطور"
       />
       <Card title="إضافة كود ضريبي">
+        {canManageBlocked && (
+          <p className="muted">
+            تعديل الأكواد الضريبية يخص الشركة كلها — يحتاج صلاحية كل الفروع (branch:all) أو حساب مدير الشركة. العرض متاح لك.
+          </p>
+        )}
         <form onSubmit={submit}>
           <div className="form-grid">
             <label className="field">

@@ -49,7 +49,10 @@ interface WhtReport {
 export function WithholdingPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
-  const canManage = hasPerm("tax:manage");
+  // نسب الخصم إعداد للشركة كلها: الكتابة تحتاج نطاق كل الفروع أيضًا.
+  const canEditCompany = hasPerm("core:branch_all");
+  const canManage = hasPerm("tax:manage") && canEditCompany;
+  const canManageBlocked = hasPerm("tax:manage") && !canEditCompany;
   const companyId = companyIdOf(user);
 
   const [name, setName] = useState("");
@@ -119,6 +122,11 @@ export function WithholdingPage() {
           <ErrorBox message={rates.error} />
         ) : (
           <>
+            {canManageBlocked && (
+              <p className="muted">
+                تعديل نسب الخصم يخص الشركة كلها — يحتاج صلاحية كل الفروع (branch:all) أو حساب مدير الشركة. العرض متاح لك.
+              </p>
+            )}
             <form onSubmit={submit}>
               <div className="form-grid">
                 <label className="field">

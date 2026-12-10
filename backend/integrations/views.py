@@ -7,6 +7,7 @@ from rest_framework.views import APIView
 
 from core.permissions import (
     CompanyScopedMixin,
+    assert_company_wide_admin,
     assert_treasury_in_branch,
     branch_from_request,
     company_from_request,
@@ -63,6 +64,10 @@ class IntegrationSettingsView(APIView):
         company, error = _company_or_400(request)
         if error:
             return error
+        # إعدادات الربط (هيئة الفاتورة الإلكترونية/المفتاح/السر) للشركة كلها:
+        # تغييرها من فرع واحد يغيّر إرسال فواتير كل الفروع، فلا تكفيها
+        # صلاحية tax:manage وحدها — نفس حارس الإعدادات المحاسبية.
+        assert_company_wide_admin(request.user, company, action="تعديل إعدادات الربط")
         serializer = IntegrationSettingsSerializer(get_settings(company), data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()

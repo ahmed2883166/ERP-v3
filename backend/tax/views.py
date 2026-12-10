@@ -11,6 +11,7 @@ from rest_framework.views import APIView
 
 from core.permissions import (
     CompanyScopedMixin,
+    assert_company_wide_admin,
     assert_treasury_in_branch,
     branch_from_request,
     company_from_request,
@@ -38,7 +39,37 @@ READ = ("tax", "view")
 MANAGE = ("tax", "manage")
 
 
-class TaxCodeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class _CompanyWideSettingsMixin:
+    """أكواد الضرائب ونسب الخصم إعداد للشركة كلها لا للفرع.
+
+    القراءة تبقى بصلاحية tax:view وحدها (المحاسب الفرعي يحتاجها)، أما
+    الكتابة فتغيّر ضريبة كل الفروع، فلا تكفيها tax:manage: تُشترط نفس
+    علامة النطاق المستخدمة في الإعدادات المحاسبية (كل الفروع/مدير الشركة).
+    """
+
+    settings_action = "تعديل إعدادات الضرائب"
+
+    def _assert_company_wide_settings(self, action=None):
+        assert_company_wide_admin(
+            self.request.user,
+            self.get_company(),
+            action=action or self.settings_action,
+        )
+
+    def perform_create(self, serializer):
+        self._assert_company_wide_settings()
+        serializer.save(company=self.get_company())
+
+    def perform_update(self, serializer):
+        self._assert_company_wide_settings()
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        self._assert_company_wide_settings("حذف إعدادات الضرائب")
+        instance.delete()
+
+
+class TaxCodeViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     queryset = TaxCode.objects.all()
     serializer_class = TaxCodeSerializer
@@ -74,11 +105,8 @@ class TaxCodeViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             qs = qs.filter(category=category)
         return qs
 
-    def perform_create(self, serializer):
-        serializer.save(company=self.get_company())
 
-
-class WithholdingTaxRateViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class WithholdingTaxRateViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     pagination_class = None  # قائمة مرجعية صغيرة — بلا تصفح
     queryset = WithholdingTaxRate.objects.all()
     serializer_class = WithholdingTaxRateSerializer
@@ -97,9 +125,6 @@ class WithholdingTaxRateViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             # بذر النسب القياسية عند أول استخدام للشركة.
             seed_wht_rates(company)
         return super().list(request, *args, **kwargs)
-
-    def perform_create(self, serializer):
-        serializer.save(company=self.get_company())
 
 
 class VatReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):

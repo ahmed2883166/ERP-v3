@@ -14,11 +14,12 @@
 		try_files {path} /index.html
 		file_server
 		# سياسة محتوى للواجهة (FE-01) في وضع Report-Only: لا تحجب شيئًا،
-		# وتكشف الموارد المخالفة في وحدة تحكم المتصفح أسبوعًا قبل التفعيل
-		# المُلزم (قرار 2026-12-10). الأنماط تحتاج unsafe-inline لأن React
+		# وتُرسل الموارد المخالفة إلى /api/core/csp-report/ (تُسجَّل في قاعدة
+		# البيانات لمراجعتها) أسبوعًا قبل التفعيل المُلزم (قرار 2026-12-10). الأنماط تحتاج unsafe-inline لأن React
 		# يكتب style على العناصر، وVite يحقن أنماطًا في وضع التطوير.
 		header {
-			Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+			Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; report-uri /api/core/csp-report/; report-to csp"
+			Reporting-Endpoints `csp="/api/core/csp-report/"`
 			X-Content-Type-Options "nosniff"
 			Referrer-Policy "strict-origin-when-cross-origin"
 		}

@@ -3,6 +3,7 @@ from rest_framework.routers import DefaultRouter
 
 from .views import (
     BranchViewSet,
+    csp_report,
     CompanyViewSet,
     CurrencyViewSet,
     FiscalYearViewSet,
@@ -18,4 +19,8 @@ router.register("currencies", CurrencyViewSet, basename="currency")
 router.register("fiscal-years", FiscalYearViewSet, basename="fiscal-year")
 router.register("periods", PeriodViewSet, basename="period")
 
-urlpatterns = [path("", include(router.urls))]
+urlpatterns = [
+    # تقارير CSP: يستقبلها المتصفح بلا مصادقة (Report-Only: تسجيل فقط).
+    path("csp-report/", csp_report, name="csp-report"),
+    path("", include(router.urls)),
+]

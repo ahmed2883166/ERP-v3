@@ -47,8 +47,16 @@ CSP_REPORT_ONLY_POLICY = (
     "img-src 'self' data: blob:; "
     "font-src 'self' data:; "
     "connect-src 'self'; "
-    "media-src 'self' blob:"
+    "media-src 'self' blob:; "
+    # التقارير تروح لنقطة الاستقبال في نفس الأصل: report-uri للمتصفحات
+    # القديمة، report-to (مع ترويسة Reporting-Endpoints) للحديثة.
+    "report-uri /api/core/csp-report/; "
+    "report-to csp"
 )
+
+# ترويسة Reporting-Endpoints تُعرّف اسم مجموعة التقارير الذي تشير إليه
+# report-to؛ بدونها المتصفحات الحديثة تتجاهل report-to.
+REPORTING_ENDPOINTS = 'csp="/api/core/csp-report/"'
 
 
 class ContentSecurityPolicyReportOnlyMiddleware:
@@ -65,4 +73,5 @@ class ContentSecurityPolicyReportOnlyMiddleware:
         response = self.get_response(request)
         if getattr(settings, "CSP_REPORT_ONLY_ENABLED", True):
             response["Content-Security-Policy-Report-Only"] = CSP_REPORT_ONLY_POLICY
+            response["Reporting-Endpoints"] = REPORTING_ENDPOINTS
         return response

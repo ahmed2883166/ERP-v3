@@ -411,3 +411,26 @@ class LoginThrottle(models.Model):
 
     def __str__(self):
         return f"{self.scope}:{self.key[:8]}"
+
+
+class CspReport(models.Model):
+    """تقرير مخالفة CSP يرسله المتصفح — الوضع Report-Only: تسجيل بلا حجب."""
+
+    created_at = models.DateTimeField("وقت الاستلام", auto_now_add=True)
+    document_uri = models.CharField("الصفحة", max_length=512, blank=True)
+    blocked_uri = models.CharField("المورد المخالف", max_length=512, blank=True)
+    violated_directive = models.CharField("التوجيه المخالف", max_length=255, blank=True)
+    effective_directive = models.CharField("التوجيه الفعّال", max_length=255, blank=True)
+    disposition = models.CharField("الوضع", max_length=32, blank=True)
+    source_file = models.CharField("الملف المصدر", max_length=512, blank=True)
+    line_number = models.IntegerField("السطر", null=True, blank=True)
+    user_agent = models.CharField("المتصفح", max_length=255, blank=True)
+    raw = models.JSONField("التقرير الخام", default=dict, blank=True)
+
+    class Meta:
+        verbose_name = "تقرير مخالفة CSP"
+        verbose_name_plural = "تقارير مخالفات CSP"
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.effective_directive or self.violated_directive} @ {self.document_uri}"

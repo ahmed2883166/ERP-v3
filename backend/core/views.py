@@ -1,20 +1,36 @@
 """واجهات النواة: المصادقة، الإعداد الأولي، وCRUD الشركات والفروع."""
 
 import ipaddress
+import json
 import logging
 
 from django.conf import settings
 from django.db import connection, transaction
+from django.views.decorators.csrf import csrf_exempt
 from django.db.models import ProtectedError
 from rest_framework import status, viewsets
 from rest_framework.authtoken.models import Token
-from rest_framework.decorators import action, api_view, permission_classes
+from rest_framework.decorators import (
+    action,
+    api_view,
+    authentication_classes,
+    permission_classes,
+)
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import Branch, Company, Currency, FiscalYear, PasswordResetToken, Period, User
+from .models import (
+    Branch,
+    Company,
+    CspReport,
+    Currency,
+    FiscalYear,
+    PasswordResetToken,
+    Period,
+    User,
+)
 from .password_policy import password_refusal
 from .permissions import (
     BranchScopedMixin,
@@ -881,3 +897,66 @@ class PeriodViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         return qs
 
     serializer_class = PeriodSerializer
+
+
+CSP_REPORT_MAX_BYTES = 16384
+
+
+def _csp_report_fields(body):
+    """توحيد تنسيقين: report-uri القديم (شرطات) وreport-to الحديث (camelCase)."""
+    if not isinstance(body, dict):
+        return None
+    line = body.get("line-number", body.get("lineNumber"))
+    try:
+        line_number = int(line) if line is not None else None
+    except (TypeError, ValueError):
+        line_number = None
+    return {
+        "document_uri": str(body.get("document-uri") or body.get("documentURL") or "")[:512],
+        "blocked_uri": str(body.get("blocked-uri") or body.get("blockedURL") or "")[:512],
+        "violated_directive": str(body.get("violated-directive") or "")[:255],
+        "effective_directive": str(body.get("effective-directive") or body.get("effectiveDirective") or "")[:255],
+        "disposition": str(body.get("disposition") or "")[:32],
+        "source_file": str(body.get("source-file") or body.get("sourceFile") or "")[:512],
+        "line_number": line_number,
+    }
+
+
+@csrf_exempt
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def csp_report(request):
+    """يستقبل تقارير CSP من المتصفح ويسجّلها في قاعدة البيانات.
+
+    المتصفح يرسل بلا مصادقة ولا رمز CSRF، والرد دائمًا 204: لا نريد أن
+    يعيد المتصفح المحاولة ولا أن يتحول تقرير تالف إلى خطأ في السجلات.
+    """
+    payload = None
+    try:
+        payload = json.loads(request.body[:CSP_REPORT_MAX_BYTES] or b"{}")
+    except (ValueError, UnicodeDecodeError):
+        payload = None
+    bodies = []
+    if isinstance(payload, dict) and isinstance(payload.get("csp-report"), dict):
+        bodies.append(payload["csp-report"])
+    elif isinstance(payload, list):
+        for item in payload:
+            if isinstance(item, dict) and isinstance(item.get("body"), dict):
+                bodies.append(item["body"])
+    user_agent = (request.META.get("HTTP_USER_AGENT") or "")[:255]
+    rows = []
+    for body in bodies:
+        fields = _csp_report_fields(body)
+        if fields is None:
+            continue
+        rows.append(CspReport(user_agent=user_agent, raw=body, **fields))
+    if rows:
+        try:
+            CspReport.objects.bulk_create(rows)
+            logging.getLogger("erp.csp").warning(
+                "CSP violation report received: %s", rows[0].effective_directive or rows[0].violated_directive
+            )
+        except Exception:  # pragma: no cover - السجل لا يجوز أن يسقط الطلب
+            logging.getLogger("erp.csp").exception("تعذّر تخزين تقرير CSP")
+    return Response(status=status.HTTP_204_NO_CONTENT)

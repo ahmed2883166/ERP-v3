@@ -777,6 +777,13 @@ class AssetCountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "mark_line": ("assets", "post"),
     }
 
+    def get_serializer_context(self):
+        # نطاق فرع الطلب يُمرَّر للمسلسل فيُصفّي أسطر الجرد وإحصاء المفقود
+        # (كانت القائمة تُرجع أسطر كل الفروع). نفس نطاق الملخص والإنشاء.
+        context = super().get_serializer_context()
+        context["branch"] = branch_read_scope(self.request)
+        return context
+
     @_service_error
     def create(self, request, *args, **kwargs):
         count = create_asset_count(
@@ -786,7 +793,8 @@ class AssetCountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             notes=request.data.get("notes") or "",
             branch=write_branch_from_request(request),
         )
-        return Response(AssetCountSerializer(count).data, status=status.HTTP_201_CREATED)
+        serializer = AssetCountSerializer(count, context=self.get_serializer_context())
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
 
     @_service_error
     @action(detail=True, methods=["post"])

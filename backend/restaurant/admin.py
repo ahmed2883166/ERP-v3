@@ -11,5 +11,5 @@ class MenuItemAdmin(admin.ModelAdmin):
 
 @admin.register(RestaurantOrder)
 class RestaurantOrderAdmin(admin.ModelAdmin):
-    list_display = ["table_number", "company", "status", "total_amount"]
-    list_filter = ["company", "status"]
+    list_display = ["table_number", "company", "branch", "status", "total_amount"]
+    list_filter = ["company", "branch", "status"]

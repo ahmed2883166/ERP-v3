@@ -222,6 +222,7 @@ class StorageLocationViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             action=action,
             resource_type="storage_location",
             object_id=location.pk,
+            branch=getattr(location, "branch", None),
             label=f"{location.warehouse.name} — {location.code}",
             details=payload,
         )
@@ -432,6 +433,7 @@ class WarehouseTransferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.M
                 action="update",
                 resource_type="warehouse_transfer",
                 object_id=transfer.pk,
+                branch=getattr(transfer, "branch", None),
                 label=transfer.number,
                 details={"changes": changes},
             )

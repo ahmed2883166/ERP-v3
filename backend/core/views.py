@@ -232,6 +232,7 @@ def change_password(request):
             action="update",
             resource_type="user",
             object_id=user.pk,
+            branch=getattr(user, "branch", None),
             label=user.username,
             details={"event": "password_changed"},
         )
@@ -412,6 +413,7 @@ class SetupView(APIView):
                 action="create",
                 resource_type="branch",
                 object_id=branch.pk,
+                branch=getattr(branch, "branch", None),
                 label=branch.name,
                 details={"snapshot": audit_snapshot(branch, _BRANCH_AUDIT_FIELDS), "event": "setup_main_branch"},
             )
@@ -421,6 +423,7 @@ class SetupView(APIView):
             action="update" if existing_admin is not None else "create",
             resource_type="user",
             object_id=user.pk,
+            branch=getattr(user, "branch", None),
             label=user.username,
             details={
                 "event": "setup_admin_linked" if existing_admin is not None else "setup_admin_created",
@@ -435,6 +438,7 @@ class SetupView(APIView):
             action="create",
             resource_type="user_role",
             object_id=assignment.pk,
+            branch=getattr(assignment, "branch", None),
             label=f"{user.username} — {roles['admin'].name_ar}",
             details={
                 "snapshot": {

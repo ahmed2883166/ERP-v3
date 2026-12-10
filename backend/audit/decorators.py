@@ -151,6 +151,11 @@ def audited(
             if company is None and watched is not None:
                 company = getattr(watched, "company", None)
 
+            # فرع المستند المُدوَّن (أو المستند المراقَب) قبل فرع الفاعل.
+            branch = getattr(target, "branch", None)
+            if branch is None and watched is not None:
+                branch = getattr(watched, "branch", None)
+
             log_action(
                 user=user,
                 company=company,
@@ -159,6 +164,7 @@ def audited(
                 object_id=getattr(target, "pk", None),
                 label=_label_for(label, label_field, target, before, after, result),
                 details=payload,
+                branch=branch,
             )
             return result
 

@@ -522,7 +522,8 @@ function Build-ToolkitWindow {
     $script:PrereqText.Multiline = $true
     $script:PrereqText.ReadOnly = $true
     $script:PrereqText.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
-    $script:PrereqText.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+    $script:PrereqText.WordWrap = $true
+    $script:PrereqText.Font = New-Object System.Drawing.Font("Segoe UI", 11)
     $tabSetup.Controls.Add($script:PrereqText)
     $tabSetup.Controls.Add((New-UiButton -Text "فحص المتطلبات" -X 20 -Y 386 -W 180 -H 36 -OnClick { Invoke-Ui { Update-PrereqText } }))
     $tabSetup.Controls.Add((New-UiButton -Text "تثبيت متطلبات بايثون" -X 210 -Y 386 -W 200 -H 36 -OnClick { Invoke-Ui { Install-ErpPythonRequirements -OnLine { param($line) Write-Ui $line } } }))
@@ -595,7 +596,8 @@ function Build-ToolkitWindow {
     $script:PgStatusText.Multiline = $true
     $script:PgStatusText.ReadOnly = $true
     $script:PgStatusText.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
-    $script:PgStatusText.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+    $script:PgStatusText.WordWrap = $true
+    $script:PgStatusText.Font = New-Object System.Drawing.Font("Segoe UI", 11)
     $tabInstall.Controls.Add($script:PgStatusText)
 
     $tabInstall.Controls.Add((New-UiLabel -Text "قاعدة البيانات على خادم آخر في الشبكة:" -X 20 -Y 230 -W 560 -H 24 -Bold))
@@ -662,7 +664,8 @@ function Build-ToolkitWindow {
     $script:InstallStatusText.Multiline = $true
     $script:InstallStatusText.ReadOnly = $true
     $script:InstallStatusText.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
-    $script:InstallStatusText.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+    $script:InstallStatusText.WordWrap = $true
+    $script:InstallStatusText.Font = New-Object System.Drawing.Font("Segoe UI", 11)
     $tabInstall.Controls.Add($script:InstallStatusText)
 
     # ---------------- تبويب 4: قاعدة البيانات ----------------
@@ -867,7 +870,9 @@ function Build-ToolkitWindow {
     $script:LogBox.ReadOnly = $true
     $script:LogBox.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
     $script:LogBox.Dock = [System.Windows.Forms.DockStyle]::Fill
-    $script:LogBox.Font = New-Object System.Drawing.Font("Consolas", 9)
+    # سجل الأداة من اليسار لليمين: السطور بتبدأ بوقت ومسارات لاتينية
+    $script:LogBox.RightToLeft = [System.Windows.Forms.RightToLeft]::No
+    $script:LogBox.Font = New-Object System.Drawing.Font("Segoe UI", 11)
     $script:LogBox.BackColor = [System.Drawing.Color]::White
     $logGroup.Controls.Add($script:LogBox)
 

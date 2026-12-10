@@ -55,7 +55,9 @@ class AuditLogMixin:
             object_id=instance.pk,
             label=label,
             details=payload,
-            branch=getattr(instance, "branch", None),
+            # الفرع من المستند نفسه: حقله المباشر أو مساره المعلن
+            # (audit_branch_field) — وإلا فرع الفاعل.
+            document=instance,
         )
 
     def perform_create(self, serializer):

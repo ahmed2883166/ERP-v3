@@ -108,6 +108,10 @@ class Contract(models.Model):
     end_date = models.DateField("تاريخ النهاية", null=True, blank=True)
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
 
+    # فرع المستند للتدقيق: بلا حقل فرع مباشر، وفرعه فرع مشروعه
+    # (يقرأه audit.services.document_branch).
+    audit_branch_field = "project__branch"
+
     class Meta:
         verbose_name = "عقد مقاولات"
         verbose_name_plural = "عقود المقاولات"
@@ -138,6 +142,10 @@ class BOQItem(models.Model):
     unit = models.CharField("الوحدة", max_length=32, default="م")
     quantity = models.DecimalField("الكمية", max_digits=12, decimal_places=3, default=Decimal("0"))
     unit_price = models.DecimalField("سعر الوحدة", max_digits=15, decimal_places=2, default=Decimal("0"))
+
+    # فرع المستند للتدقيق: بلا حقل فرع مباشر، وفرعه فرع مشروعه
+    # (يقرأه audit.services.document_branch).
+    audit_branch_field = "project__branch"
 
     class Meta:
         verbose_name = "بند مقايسة"
@@ -233,6 +241,10 @@ class SubcontractorContract(models.Model):
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
+    # فرع المستند للتدقيق: بلا حقل فرع مباشر، وفرعه فرع مشروعه
+    # (يقرأه audit.services.document_branch).
+    audit_branch_field = "project__branch"
+
     class Meta:
         verbose_name = "عقد مقاول باطن"
         verbose_name_plural = "عقود مقاولي الباطن"
@@ -264,6 +276,10 @@ class SubcontractorContractLine(models.Model):
     unit = models.CharField("الوحدة", max_length=32, default="م")
     quantity = models.DecimalField("الكمية", **QTY, default=Decimal("0"))
     unit_price = models.DecimalField("سعر الوحدة", **MONEY, default=Decimal("0"))
+
+    # فرع المستند للتدقيق: بلا حقل فرع مباشر، وفرعه فرع مشروعه
+    # (يقرأه audit.services.document_branch).
+    audit_branch_field = "contract__project__branch"
 
     class Meta:
         verbose_name = "بند عقد مقاول باطن"
@@ -326,6 +342,10 @@ class SubcontractorCertificate(models.Model):
         verbose_name="أنشأها",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    # فرع المستند للتدقيق: بلا حقل فرع مباشر، وفرعه فرع مشروعه
+    # (يقرأه audit.services.document_branch).
+    audit_branch_field = "contract__project__branch"
 
     class Meta:
         verbose_name = "شهادة أعمال مقاول باطن"
@@ -495,6 +515,10 @@ class ProgressBilling(models.Model):
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
+    # فرع المستند للتدقيق: بلا حقل فرع مباشر، وفرعه فرع مشروعه
+    # (يقرأه audit.services.document_branch).
+    audit_branch_field = "project__branch"
+
     class Meta:
         verbose_name = "مستخلص"
         verbose_name_plural = "المستخلصات"
@@ -522,6 +546,10 @@ class BillingLine(models.Model):
     )
     executed_quantity = models.DecimalField("الكمية المنفَّذة", **QTY)
     unit_price = models.DecimalField("سعر الوحدة", **MONEY)
+
+    # فرع المستند للتدقيق: بلا حقل فرع مباشر، وفرعه فرع مشروعه
+    # (يقرأه audit.services.document_branch).
+    audit_branch_field = "billing__project__branch"
 
     class Meta:
         verbose_name = "سطر مستخلص"
@@ -645,6 +673,10 @@ class RetentionRelease(models.Model):
         verbose_name="أنشأها",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    # فرع المستند للتدقيق: بلا حقل فرع مباشر، وفرعه فرع مشروعه
+    # (يقرأه audit.services.document_branch).
+    audit_branch_field = "billing__project__branch"
 
     class Meta:
         verbose_name = "إفراج عن محجوز ضمان"
@@ -857,6 +889,10 @@ class ContractingInvoiceAdjustment(models.Model):
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=7, decimal_places=4, default=Decimal("0"))
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    # فرع المستند للتدقيق: بلا حقل فرع مباشر، وفرعه فرع مشروعه
+    # (يقرأه audit.services.document_branch).
+    audit_branch_field = "billing__project__branch"
 
     class Meta:
         verbose_name = "إضافة/خصم مطبق على مستخلص"

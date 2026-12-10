@@ -151,10 +151,11 @@ def audited(
             if company is None and watched is not None:
                 company = getattr(watched, "company", None)
 
-            # فرع المستند المُدوَّن (أو المستند المراقَب) قبل فرع الفاعل.
-            branch = getattr(target, "branch", None)
-            if branch is None and watched is not None:
-                branch = getattr(watched, "branch", None)
+            # فرع المستند المُدوَّن (أو المستند المراقَب) قبل فرع الفاعل:
+            # audit.services.document_branch يقرأ الحقل المباشر أو المسار
+            # المعلن على الموديل (project__branch) — فحدث مستند مشروع لا
+            # يسقط على فرع الفاعل.
+            branch_document = target if target is not None else watched
 
             log_action(
                 user=user,
@@ -164,7 +165,7 @@ def audited(
                 object_id=getattr(target, "pk", None),
                 label=_label_for(label, label_field, target, before, after, result),
                 details=payload,
-                branch=branch,
+                document=branch_document,
             )
             return result
 

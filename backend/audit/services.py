@@ -68,21 +68,54 @@ def resource_label(resource_type: str) -> str:
     return RESOURCE_LABELS.get(resource_type, resource_type)
 
 
-def audit_branch(*, user=None, company=None, branch=None):
+def document_branch(document):
+    """فرع المستند: حقل الفرع المباشر، وإلا المسار المعلن على موديله.
+
+    مستندات مثل عقد المقاولات ومستخلصه وشهادته ومحجوزه بلا حقل فرع:
+    فرعها فرع مشروعها. كل موديل كهذا يعلن مسار فرعه في
+    `audit_branch_field` (مثل "project__branch" أو
+    "billing__project__branch") فيُقرأ هنا — بدل أن يسقط حدثه على فرع
+    الفاعل فيظهر في فرع لا يملك المستند، ويغيب عن الفرع الذي يملكه.
+
+    مستند بلا حقل فرع وبلا مسار معلن يُرجع None (يُترك الحكم لفرع
+    الفاعل كما كان).
+    """
+    if document is None:
+        return None
+    branch = getattr(document, "branch", None)
+    if branch is not None:
+        return branch
+    path = getattr(document, "audit_branch_field", "") or ""
+    if not path:
+        return None
+    value = document
+    for part in path.split("__"):
+        if not part:
+            return None
+        value = getattr(value, part, None)
+        if value is None:
+            return None
+    return value
+
+
+def audit_branch(*, user=None, company=None, branch=None, document=None):
     """فرع حدث التدقيق — فرع المستند إن عُرف، وإلا فرع الفاعل.
 
-    الفرع الممرَّر صريحًا (من المستند المُدوَّن) أولى دائمًا: مدير الشركة
-    يعمل على مستند فرع فيُكتب حدثه على فرع المستند، لا على «بلا فرع».
-    وبلا مستند معروف يُستعمل فرع الفاعل — نفس قاعدة ملء الصفوف القديمة
-    في هجرة 0010: يُنسب الحدث لفرع صاحبه حين يكون الانتساب واضحًا
-    (الفاعل من الشركة نفسها وله فرع)، وإلا يبقى بلا فرع.
+    الفرع الممرَّر صريحًا (من المستند المُدوَّن) أولى دائمًا، ثم فرع
+    المستند نفسه (حقله أو مساره المعلن)، وأخيرًا فرع الفاعل: مدير
+    الشركة يعمل على مستند فرع فيُكتب حدثه على فرع المستند، لا على
+    «بلا فرع». وبلا مستند معروف يُستعمل فرع الفاعل — نفس قاعدة ملء
+    الصفوف القديمة في هجرة 0010: يُنسب الحدث لفرع صاحبه حين يكون
+    الانتساب واضحًا (الفاعل من الشركة نفسها وله فرع)، وإلا يبقى بلا فرع.
 
     فرع من شركة أخرى لا يُوضع على الحدث (يبقى None) بدل صف مختلط الشركة.
     """
     company_id = getattr(company, "pk", None)
-    if branch is not None:
-        if company_id is None or getattr(branch, "company_id", None) == company_id:
-            return branch
+    for candidate in (branch, document_branch(document)):
+        if candidate is None:
+            continue
+        if company_id is None or getattr(candidate, "company_id", None) == company_id:
+            return candidate
         return None
     if user is None or company_id is None:
         return None
@@ -92,13 +125,29 @@ def audit_branch(*, user=None, company=None, branch=None):
     return own
 
 
-def log_action(*, user=None, company=None, action, resource_type, object_id=None, label="", details=None, branch=None):
+def log_action(
+    *,
+    user=None,
+    company=None,
+    action,
+    resource_type,
+    object_id=None,
+    label="",
+    details=None,
+    branch=None,
+    document=None,
+):
     """تسجيل حدث تدقيق واحد، أو رفع الخطأ لإفشال العملية الأصلية.
 
     الشركة الفارغة لا تعني تجاهل الحدث: يُحفظ بلا شركة (كما تبقى
     أحداث الشركة بعد تصفيرها)، حتى لا تختفي عملية إدارية على مستوى
     النظام. والمستخدم الممرَّر بلا مفتاح محفوظ خطأ صريح بدل تحويله
     صامتًا إلى فاعل مجهول.
+
+    الفرع: `branch` الصريح أولًا، ثم `document` (حقل فرعه أو مساره
+    المعلن في `audit_branch_field`)، وإلا فرع الفاعل — انظر
+    `audit_branch`. مرِّر `document` من غلاف الخدمة أو مزيج الواجهة
+    كلما كان المستند معروفًا.
     """
     if user is not None and not getattr(user, "pk", None):
         raise ValueError("لا يمكن تسجيل حدث تدقيق لمستخدم غير محفوظ.")
@@ -107,7 +156,7 @@ def log_action(*, user=None, company=None, action, resource_type, object_id=None
     return AuditLog.objects.create(
         company=company,
         user=user,
-        branch=audit_branch(user=user, company=company, branch=branch),
+        branch=audit_branch(user=user, company=company, branch=branch, document=document),
         action=action,
         resource_type=resource_type,
         object_id=object_id,

@@ -7,8 +7,12 @@ from django.db import transaction
 from django.utils import timezone
 
 from accounting.services import get_account, get_or_create_account, post_journal
+from audit.decorators import audited
 from audit.services import log_action
 from core.models import Company
+
+from .audit_trail import CUSTOMER_AUDIT_FIELDS, SUPPLIER_AUDIT_FIELDS, opening_balance_created
+from .models import Customer, Supplier
 
 # شروط السداد الافتراضية لأي شركة جديدة: نقدي + آجل 7/15/30/60 يومًا.
 DEFAULT_PAYMENT_TERMS = [
@@ -83,6 +87,15 @@ def _validate_payment_term_company(company, fields):
 
 
 @transaction.atomic
+@audited(
+    action="create",
+    resource_type="customer",
+    document=Customer,
+    fields=CUSTOMER_AUDIT_FIELDS,
+    log_document="result",
+    label_field="name",
+    details=opening_balance_created,
+)
 def create_customer_with_opening(*, company: Company, name, opening_balance=Decimal("0"), **fields):
     """عميل + قيد افتتاحي: مدين العملاء (1100) / دائن رصيد افتتاحي (3100)."""
     from .models import Customer
@@ -117,6 +130,15 @@ def create_customer_with_opening(*, company: Company, name, opening_balance=Deci
 
 
 @transaction.atomic
+@audited(
+    action="create",
+    resource_type="supplier",
+    document=Supplier,
+    fields=SUPPLIER_AUDIT_FIELDS,
+    log_document="result",
+    label_field="name",
+    details=opening_balance_created,
+)
 def create_supplier_with_opening(*, company: Company, name, opening_balance=Decimal("0"), **fields):
     """مورّد + قيد افتتاحي: مدين رصيد افتتاحي (3100) / دائن الموردون (2000)."""
     from .models import Supplier

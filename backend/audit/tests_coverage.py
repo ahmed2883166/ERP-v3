@@ -1,0 +1,88 @@
+"""حارس التغطية: لا دالة تعديل في الموديولات المالية بلا حدث تدقيق.
+
+الاختبار يمسح كود كل موديول (شجرة AST لا قائمة يدوية)، ويعتبر كل دالة
+`@transaction.atomic` أو تبدأ بفعل تعديل «دالة تعديل». تمرّ الدالة إذا
+كانت مغلّفة بـ`audited` أو كانت تكتب حدثها بنفسها عبر
+log_action / log_model_change / _log. أي دالة تعديل جديدة تُضاف بلا
+أحد الأمرين تُفشل هذا الاختبار — فلا يعود مسار مالي يمرّ صامتًا.
+
+الإعفاءات مكتوبة هنا صراحةً مع سببها، ومُتحقَّق منها: إعفاء لا يقابل
+دالة مُعلَّمة فعلًا (دالة حُذفت أو أُعيدت تسميتها) يُفشل الاختبار أيضًا،
+فلا تتراكم إعفاءات ميتة تُخفي فجوات جديدة.
+"""
+
+from django.test import SimpleTestCase
+
+from audit.registry import audit_gaps, audited_functions
+
+# الموديولات التي تحرّك أموالًا أو مستندات مالية.
+AUDITED_MODULES = (
+    "contracting.services",
+    "logistics.services",
+    "medical.services",
+    "partners.services",
+    "services.services",
+    "treasury.services",
+)
+
+# استثناءات مكتوبة بسبتها — كل سبب يشرح أين يُسجَّل الحدث فعلًا.
+EXEMPT = {
+    "contracting.services": {},
+    "medical.services": {
+        "check_doctor_free": "فحص تعارض مواعيد للقراءة فقط داخل معاملة — لا يغيّر شيئًا.",
+    },
+    "partners.services": {
+        "adjust_customer_opening_balance": "مغلّف رفيع يستدعي _adjust_opening_balance الذي يسجّل قديم ← جديد والسبب.",
+        "adjust_supplier_opening_balance": "مغلّف رفيع يستدعي _adjust_opening_balance الذي يسجّل قديم ← جديد والسبب.",
+    },
+    "services.services": {
+        "generate_due_invoices": "مغلّف دفعة: كل دورة يولّدها generate_billing_cycle تسجّل حدثها بنفسها.",
+        "release_services_for_invoice": "مغلّف: release_invoiced_order و release_billing_cycle يسجّلان كل مستند.",
+    },
+    "logistics.services": {
+        "recognize_waybill_costs_for_invoice": "أثر محاسبي بحت: كل قيد يسجّله post_journal (journal_entry/post).",
+        "reverse_waybill_costs_for_invoice": "عكس قيد: reverse_journal يسجّل journal_entry/reverse.",
+        "reverse_waybill_unbilled_revenue_for_invoice": "عكس قيد إيراد غير مفوتر — يسجّله reverse_journal.",
+        "restore_waybill_unbilled_revenue_for_invoice": "إعادة إثبات قيد — يسجّله post_journal.",
+    },
+    "treasury.services": {
+        "post_treasury_transaction": (
+            "الواجهة تسجّل treasury_transaction/post وقيدها يسجّله post_journal؛ "
+            "التسجيل هنا يعطي حدثين لنفس الحركة (يثبّته treasury/tests_audit_draft.py)."
+        ),
+        "post_treasury_movement": "ترحيل حركة قائمة: القيد يسجّله post_journal، والواجهة تسجّل الحدث.",
+        "post_treasury_transfer": "الواجهة تسجّل treasury_transfer/post؛ والقيد يسجّله post_journal.",
+        "create_treasury_transfer_draft": "الواجهة تسجّل create للمسودة بلقطة كاملة (treasury/views.py).",
+        "post_existing_treasury_transfer": "الواجهة تسجّل treasury_transfer/post لترحيل المسودة.",
+        "reverse_treasury_transfer": "الواجهة تسجّل treasury_transfer/reverse، وreverse_journal يسجّل عكس القيد.",
+    },
+}
+
+
+class AuditCoverageTests(SimpleTestCase):
+    def test_every_mutating_service_function_is_audited(self):
+        for module in AUDITED_MODULES:
+            with self.subTest(module=module):
+                gaps = audit_gaps(module, exempt=EXEMPT[module])
+                self.assertEqual(
+                    gaps,
+                    [],
+                    f"دوال تعديل بلا حدث تدقيق في {module}: "
+                    + ", ".join(f"{name} (سطر {line})" for name, line in gaps),
+                )
+
+    def test_exemptions_match_real_functions(self):
+        """إعفاء ميت (دالة اختفت) يُفشل الاختبار بدل أن يخفي فجوة جديدة."""
+        for module in AUDITED_MODULES:
+            with self.subTest(module=module):
+                flagged = {name for name, _ in audit_gaps(module)}
+                stale = sorted(set(EXEMPT[module]) - flagged)
+                self.assertEqual(stale, [], f"إعفاءات لا تقابل دوال تعديل في {module}: {stale}")
+
+    def test_registry_is_populated(self):
+        registered = audited_functions()
+        self.assertTrue(registered, "سجل التدقيق المركزي فارغ — لا دالة مغلّفة بـaudited.")
+        for key, info in registered.items():
+            with self.subTest(function=key):
+                self.assertTrue(callable(info["function"]))
+                self.assertTrue(info["resource_type"])

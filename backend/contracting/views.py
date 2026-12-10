@@ -11,8 +11,23 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.response import Response
 
+from audit.mixins import AuditLogMixin
+from audit.services import audit_values
 from core.permissions import BranchScopedMixin, CompanyScopedMixin
 
+from .audit_trail import (
+    ADJUSTMENT_AUDIT_FIELDS,
+    ADJUSTMENT_ITEM_AUDIT_FIELDS,
+    BILLING_AUDIT_FIELDS,
+    BILLING_LINE_AUDIT_FIELDS,
+    BOQ_ITEM_AUDIT_FIELDS,
+    CONTRACT_AUDIT_FIELDS,
+    MATERIAL_ISSUE_AUDIT_FIELDS,
+    PROJECT_AUDIT_FIELDS,
+    SUBCONTRACTOR_AUDIT_FIELDS,
+    SUBCONTRACTOR_CONTRACT_AUDIT_FIELDS,
+    SUBCONTRACTOR_CONTRACT_LINE_AUDIT_FIELDS,
+)
 from .models import (
     BillingCollection,
     BillingLine,
@@ -95,7 +110,10 @@ def _service_error(func):
     return wrapper
 
 
-class ProjectViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class ProjectViewSet(AuditLogMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "project"
+    audit_fields = PROJECT_AUDIT_FIELDS
+    audit_label_field = "name"
     queryset = Project.objects.select_related("client", "company")
     serializer_class = ProjectSerializer
     permission_map = {
@@ -108,6 +126,7 @@ class ProjectViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSe
 
     def perform_update(self, serializer):
         old_client_id = serializer.instance.client_id
+        before = audit_values(serializer.instance, self.audit_fields)
         project = serializer.save()
         if project.client_id != old_client_id:
             # بنود المسودات تخص العميل السابق — تُحذف لقطاتها حتى لا
@@ -116,6 +135,7 @@ class ProjectViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSe
                 billing__project=project,
                 billing__status=ProgressBilling.Status.DRAFT,
             ).delete()
+        self.log_audit("update", project, before=before)
 
     @action(detail=True, methods=["get"])
     def cost_report(self, request, pk=None):
@@ -123,25 +143,37 @@ class ProjectViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSe
         return Response(project_cost_report(project))
 
 
-class ContractViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class ContractViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "contract"
+    audit_fields = CONTRACT_AUDIT_FIELDS
+    audit_label_field = "number"
     queryset = Contract.objects.select_related("project", "company")
     serializer_class = ContractSerializer
     permission_map = C_EDIT
 
 
-class BOQItemViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class BOQItemViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "boq_item"
+    audit_fields = BOQ_ITEM_AUDIT_FIELDS
+    audit_label_field = "code"
     queryset = BOQItem.objects.select_related("project", "company")
     serializer_class = BOQItemSerializer
     permission_map = C_EDIT
 
 
-class SubcontractorViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class SubcontractorViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "subcontractor"
+    audit_fields = SUBCONTRACTOR_AUDIT_FIELDS
+    audit_label_field = "name"
     queryset = Subcontractor.objects.select_related("company", "supplier")
     serializer_class = SubcontractorSerializer
     permission_map = C_EDIT
 
 
-class SubcontractorContractViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class SubcontractorContractViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "subcontractor_contract"
+    audit_fields = SUBCONTRACTOR_CONTRACT_AUDIT_FIELDS
+    audit_label_field = "number"
     queryset = SubcontractorContract.objects.select_related("subcontractor", "project", "company").prefetch_related(
         "lines"
     )
@@ -153,14 +185,19 @@ class SubcontractorContractViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             self.get_company(), "subcontractor_contract_counter", "SC"
         )
         serializer.save(company=self.get_company(), number=number, created_by=self.request.user)
+        self.log_audit("create", serializer.instance)
 
     def perform_destroy(self, instance):
         if instance.status != SubcontractorContract.Status.DRAFT:
             raise DRFValidationError("لا يمكن حذف عقد مقاول باطن غير مسودة.")
+        self.log_audit("delete", instance)
         instance.delete()
 
 
-class SubcontractorContractLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class SubcontractorContractLineViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "subcontractor_contract_line"
+    audit_fields = SUBCONTRACTOR_CONTRACT_LINE_AUDIT_FIELDS
+    audit_label_field = "description"
     queryset = SubcontractorContractLine.objects.select_related("contract", "boq_item")
     serializer_class = SubcontractorContractLineSerializer
     permission_map = C_EDIT
@@ -173,16 +210,20 @@ class SubcontractorContractLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet
     def perform_create(self, serializer):
         self._check_draft(serializer.validated_data["contract"])
         serializer.save()
+        self.log_audit("create", serializer.instance)
 
     def perform_update(self, serializer):
         self._check_draft(serializer.instance.contract)
         # فحص العقد الهدف أيضًا: نقل البند لعقد غير مسودة يغيّر
         # مجموع بنوده بلا قيد/اعتماد.
         self._check_draft(serializer.validated_data.get("contract", serializer.instance.contract))
+        before = audit_values(serializer.instance, self.audit_fields)
         serializer.save()
+        self.log_audit("update", serializer.instance, before=before)
 
     def perform_destroy(self, instance):
         self._check_draft(instance.contract)
+        self.log_audit("delete", instance)
         instance.delete()
 
 
@@ -285,7 +326,10 @@ class SubcontractorCertificateViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
         return Response(self.get_serializer(certificate).data)
 
 
-class ProgressBillingViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class ProgressBillingViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "progress_billing"
+    audit_fields = BILLING_AUDIT_FIELDS
+    audit_label_field = "number"
     queryset = ProgressBilling.objects.select_related(
         "project", "contract", "company", "journal_entry"
     ).prefetch_related("lines")
@@ -307,10 +351,12 @@ class ProgressBillingViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def perform_create(self, serializer):
         number = serializer.validated_data.get("number") or _next_number(self.get_company(), "billing_counter", "BILL")
         serializer.save(company=self.get_company(), number=number)
+        self.log_audit("create", serializer.instance)
 
     def perform_destroy(self, instance):
         if instance.status != ProgressBilling.Status.DRAFT:
             raise DRFValidationError("لا يمكن حذف مستخلص غير مسودة — اعكسه بقيد عكسي.")
+        self.log_audit("delete", instance)
         instance.delete()
 
     @_service_error
@@ -371,7 +417,10 @@ class ProgressBillingViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         )
 
 
-class BillingLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class BillingLineViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "billing_line"
+    audit_fields = BILLING_LINE_AUDIT_FIELDS
+    audit_label_field = "description"
     queryset = BillingLine.objects.select_related("billing", "boq_item")
     serializer_class = BillingLineSerializer
     permission_map = C_EDIT
@@ -384,16 +433,20 @@ class BillingLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def perform_create(self, serializer):
         self._check_draft(serializer.validated_data["billing"])
         serializer.save()
+        self.log_audit("create", serializer.instance)
 
     def perform_update(self, serializer):
         self._check_draft(serializer.instance.billing)
         # فحص المستخلص الهدف أيضًا: نقل سطر لمستخلص معتمَد كان
         # يغيّر إجماليه (50,000 ← 51,000) من غير قيد.
         self._check_draft(serializer.validated_data.get("billing", serializer.instance.billing))
+        before = audit_values(serializer.instance, self.audit_fields)
         serializer.save()
+        self.log_audit("update", serializer.instance, before=before)
 
     def perform_destroy(self, instance):
         self._check_draft(instance.billing)
+        self.log_audit("delete", instance)
         instance.delete()
 
 
@@ -477,7 +530,10 @@ class RetentionReleaseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(self.get_serializer(release).data)
 
 
-class MaterialIssueViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class MaterialIssueViewSet(AuditLogMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "material_issue"
+    audit_fields = MATERIAL_ISSUE_AUDIT_FIELDS
+    audit_label_field = "number"
     queryset = MaterialIssue.objects.select_related("project", "branch", "product", "company", "journal_entry").all()
     serializer_class = MaterialIssueSerializer
     permission_map = {
@@ -499,10 +555,12 @@ class MaterialIssueViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Model
             self.get_company(), "material_issue_counter", "MI"
         )
         serializer.save(company=self.get_company(), number=number)
+        self.log_audit("create", serializer.instance)
 
     def perform_destroy(self, instance):
         if instance.status != MaterialIssue.Status.DRAFT:
             raise DRFValidationError("لا يمكن حذف صرفية غير مسودة — اعكسها بقيد عكسي.")
+        self.log_audit("delete", instance)
         instance.delete()
 
     @_service_error
@@ -569,7 +627,10 @@ class DirectExpenseViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Model
         return Response(self.get_serializer(expense).data)
 
 
-class ContractingInvoiceAdjustmentItemViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class ContractingInvoiceAdjustmentItemViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "contracting_adjustment_item"
+    audit_fields = ADJUSTMENT_ITEM_AUDIT_FIELDS
+    audit_label_field = "name"
     queryset = ContractingInvoiceAdjustmentItem.objects.select_related("customer", "account").all()
     serializer_class = ContractingInvoiceAdjustmentItemSerializer
     permission_map = C_EDIT
@@ -581,14 +642,19 @@ class ContractingInvoiceAdjustmentItemViewSet(CompanyScopedMixin, viewsets.Model
 
     def perform_create(self, serializer):
         serializer.save(company=self.get_company())
+        self.log_audit("create", serializer.instance)
 
     def perform_destroy(self, instance):
         if instance.applied_adjustments.exists():
             raise DRFValidationError("البند مستخدم على مستخلصات — لا يُحذف، أوقفه بدلًا من حذفه.")
+        self.log_audit("delete", instance)
         instance.delete()
 
 
-class ContractingInvoiceAdjustmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class ContractingInvoiceAdjustmentViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    audit_resource_type = "contracting_adjustment"
+    audit_fields = ADJUSTMENT_AUDIT_FIELDS
+    audit_label_field = "name"
     queryset = ContractingInvoiceAdjustment.objects.select_related("billing", "item", "account").all()
     serializer_class = ContractingInvoiceAdjustmentSerializer
     permission_map = C_EDIT
@@ -602,4 +668,5 @@ class ContractingInvoiceAdjustmentViewSet(CompanyScopedMixin, viewsets.ModelView
     def perform_destroy(self, instance):
         if instance.billing.status != ProgressBilling.Status.DRAFT:
             raise DRFValidationError("لا يمكن حذف بند مستخلص غير مسودة.")
+        self.log_audit("delete", instance)
         instance.delete()

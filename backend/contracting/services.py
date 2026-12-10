@@ -12,11 +12,38 @@ from django.db.models import Sum
 from django.utils import timezone
 
 from accounting.services import get_or_create_account, post_journal, reverse_journal
+from audit.decorators import audited
 from core.services import assert_not_self_approval, next_number
 from retail.costing import consume_stock_detail, restore_stock, restore_stock_layers
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
+from .audit_trail import (
+    BILLING_AUDIT_FIELDS,
+    CERTIFICATE_AUDIT_FIELDS,
+    COLLECTION_AUDIT_FIELDS,
+    DIRECT_EXPENSE_AUDIT_FIELDS,
+    MATERIAL_ISSUE_AUDIT_FIELDS,
+    RETENTION_RELEASE_AUDIT_FIELDS,
+    SUBCONTRACTOR_PAYMENT_AUDIT_FIELDS,
+    adjustments_applied,
+    billing_approved,
+    billing_was_collected,
+    billing_collection_reversed,
+    billing_reversed,
+    certificate_approved,
+    certificate_created,
+    direct_expense_created,
+    direct_expense_reversed,
+    material_issue_posted,
+    material_issue_reversed,
+    retention_release_doc_label,
+    retention_release_label,
+    retention_release_created,
+    retention_release_reversed,
+    subcontractor_payment_created,
+    subcontractor_payment_reversed,
+)
 from .models import (
     BillingCollection,
     BillingLine,
@@ -162,6 +189,15 @@ def subcontractor_outstanding(company, contract: SubcontractorContract) -> Decim
 
 
 @transaction.atomic
+@audited(
+    action="create",
+    resource_type="subcontractor_certificate",
+    document=SubcontractorCertificate,
+    fields=CERTIFICATE_AUDIT_FIELDS,
+    log_document="result",
+    label_field="number",
+    details=certificate_created,
+)
 def create_subcontractor_certificate(
     *, company, contract, certificate_date, amount, notes="", user=None
 ) -> SubcontractorCertificate:
@@ -186,6 +222,15 @@ def create_subcontractor_certificate(
 
 
 @transaction.atomic
+@audited(
+    action="approve",
+    resource_type="subcontractor_certificate",
+    document=SubcontractorCertificate,
+    source="certificate_id",
+    fields=CERTIFICATE_AUDIT_FIELDS,
+    label_field="number",
+    details=certificate_approved,
+)
 def approve_subcontractor_certificate(certificate_id, *, company, actor=None) -> SubcontractorCertificate:
     """اعتماد شهادة أعمال: مدين 6300 / دائن 2000 بالصافي + دائن 2300 بالمحجوز.
 
@@ -249,6 +294,15 @@ def approve_subcontractor_certificate(certificate_id, *, company, actor=None) ->
 
 
 @transaction.atomic
+@audited(
+    action="create",
+    resource_type="subcontractor_payment",
+    document=SubcontractorPayment,
+    fields=SUBCONTRACTOR_PAYMENT_AUDIT_FIELDS,
+    log_document="result",
+    label_field="number",
+    details=subcontractor_payment_created,
+)
 def create_subcontractor_payment(
     *,
     company,
@@ -350,6 +404,15 @@ def create_subcontractor_payment(
 
 
 @transaction.atomic
+@audited(
+    action="reverse",
+    resource_type="subcontractor_payment",
+    document=SubcontractorPayment,
+    source="payment_id",
+    fields=SUBCONTRACTOR_PAYMENT_AUDIT_FIELDS,
+    label_field="number",
+    details=subcontractor_payment_reversed,
+)
 def reverse_subcontractor_payment(payment_id, *, company, actor=None) -> SubcontractorPayment:
     """عكس دفعة مقاول باطن: حركة خزينة عكسية (قبض) + عكس قيد المحجوز
     إن وُجد — بلا حذف."""
@@ -457,6 +520,15 @@ def _executed_qty_other(billing: ProgressBilling, boq_item) -> Decimal:
     return total
 
 
+@audited(
+    action="update",
+    resource_type="progress_billing",
+    document=ProgressBilling,
+    source="billing",
+    fields=BILLING_AUDIT_FIELDS,
+    label_field="number",
+    details=adjustments_applied,
+)
 def apply_billing_adjustments(billing, adjustments=None):
     """تطبيق بنود العميل على مستخلص مسودة كلقطات.
 
@@ -539,6 +611,14 @@ def apply_billing_adjustments(billing, adjustments=None):
 
 
 @transaction.atomic
+@audited(
+    action="submit",
+    resource_type="progress_billing",
+    document=ProgressBilling,
+    source="billing_id",
+    fields=BILLING_AUDIT_FIELDS,
+    label_field="number",
+)
 def submit_billing(billing_id, *, company, actor=None) -> ProgressBilling:
     """تقديم مستخلص: الشركة إلزامية والمستند يُجلب بها مع معرّفه.
 
@@ -560,6 +640,15 @@ def submit_billing(billing_id, *, company, actor=None) -> ProgressBilling:
 
 
 @transaction.atomic
+@audited(
+    action="approve",
+    resource_type="progress_billing",
+    document=ProgressBilling,
+    source="billing_id",
+    fields=BILLING_AUDIT_FIELDS,
+    label_field="number",
+    details=billing_approved,
+)
 def approve_billing(billing_id, *, company, actor=None) -> ProgressBilling:
     """اعتماد مستخلص وترحيل قيده: مدين 1100 بالصافي + مدين 1310 بالمحجوز /
     دائن 4300 بالإجمالي. يرفض تجاوز كمية المقايسة في أي بند.
@@ -709,6 +798,15 @@ def approve_billing(billing_id, *, company, actor=None) -> ProgressBilling:
 
 
 @transaction.atomic
+@audited(
+    action="reverse",
+    resource_type="progress_billing",
+    document=ProgressBilling,
+    source="billing_id",
+    fields=BILLING_AUDIT_FIELDS,
+    label_field="number",
+    details=billing_reversed,
+)
 def reverse_billing(billing_id, *, company, actor=None) -> ProgressBilling:
     """عكس مستخلص معتمَد — مرفوض إن وُجد تحصيل أو إفراج محجوز مرحّل."""
     billing = (
@@ -732,6 +830,17 @@ def reverse_billing(billing_id, *, company, actor=None) -> ProgressBilling:
 
 
 @transaction.atomic
+@audited(
+    action="create",
+    resource_type="billing_collection",
+    document=ProgressBilling,
+    source="billing",
+    fields=BILLING_AUDIT_FIELDS,
+    log_document="result",
+    result_fields=COLLECTION_AUDIT_FIELDS,
+    label_field="number",
+    details=billing_was_collected,
+)
 def collect_billing(
     *, company, branch, billing, treasury_account, collection_date, amount, notes="", user=None
 ) -> BillingCollection:
@@ -797,6 +906,15 @@ def collect_billing(
 
 
 @transaction.atomic
+@audited(
+    action="reverse",
+    resource_type="billing_collection",
+    document=BillingCollection,
+    source="collection_id",
+    fields=COLLECTION_AUDIT_FIELDS,
+    label_field="number",
+    details=billing_collection_reversed,
+)
 def reverse_collection(collection_id, *, company, actor=None) -> BillingCollection:
     """عكس تحصيل مستخلص: حركة خزينة عكسية (صرف) — مرفوضة عند عدم كفاية
     رصيد الخزينة."""
@@ -836,6 +954,17 @@ def reverse_collection(collection_id, *, company, actor=None) -> BillingCollecti
 
 
 @transaction.atomic
+@audited(
+    action="create",
+    resource_type="retention_release",
+    document=ProgressBilling,
+    source="billing_id",
+    fields=BILLING_AUDIT_FIELDS,
+    log_document="result",
+    result_fields=RETENTION_RELEASE_AUDIT_FIELDS,
+    label=retention_release_label,
+    details=retention_release_created,
+)
 def release_retention(billing_id, amount, *, company, release_date=None, actor=None) -> RetentionRelease:
     """إفراج عن محجوز ضمان مستخلص عند التسليم: مدين 1100 / دائن 1310."""
     amount = _money(amount)
@@ -887,6 +1016,15 @@ def release_retention(billing_id, amount, *, company, release_date=None, actor=N
 
 
 @transaction.atomic
+@audited(
+    action="reverse",
+    resource_type="retention_release",
+    document=RetentionRelease,
+    source="release_id",
+    fields=RETENTION_RELEASE_AUDIT_FIELDS,
+    label=retention_release_doc_label,
+    details=retention_release_reversed,
+)
 def reverse_retention_release(release_id, *, company, actor=None) -> RetentionRelease:
     """عكس إفراج محجوز — مرفوض إن كان المبلغ المُفرَج عنه قد حُصِّل بالفعل."""
     release = (
@@ -918,6 +1056,15 @@ def reverse_retention_release(release_id, *, company, actor=None) -> RetentionRe
 
 
 @transaction.atomic
+@audited(
+    action="post",
+    resource_type="material_issue",
+    document=MaterialIssue,
+    source="issue_id",
+    fields=MATERIAL_ISSUE_AUDIT_FIELDS,
+    label_field="number",
+    details=material_issue_posted,
+)
 def post_material_issue(issue_id, *, company, actor=None) -> MaterialIssue:
     """ترحيل صرفية مواد: صرف من المخزون بتكلفة محرك الجرد + قيد
     مدين 6300 / دائن 1200."""
@@ -971,6 +1118,15 @@ def post_material_issue(issue_id, *, company, actor=None) -> MaterialIssue:
 
 
 @transaction.atomic
+@audited(
+    action="reverse",
+    resource_type="material_issue",
+    document=MaterialIssue,
+    source="issue_id",
+    fields=MATERIAL_ISSUE_AUDIT_FIELDS,
+    label_field="number",
+    details=material_issue_reversed,
+)
 def reverse_material_issue(issue_id, *, company, actor=None) -> MaterialIssue:
     """عكس صرفية مواد: إعادة شرائح الطبقات المستهلَكة بعينها
     (لا متوسط مخلوط يغيّر FIFO اللاحق) + عكس القيد. صرفية قديمة
@@ -1020,6 +1176,15 @@ def reverse_material_issue(issue_id, *, company, actor=None) -> MaterialIssue:
 
 
 @transaction.atomic
+@audited(
+    action="create",
+    resource_type="direct_expense",
+    document=DirectExpense,
+    fields=DIRECT_EXPENSE_AUDIT_FIELDS,
+    log_document="result",
+    label_field="number",
+    details=direct_expense_created,
+)
 def create_direct_expense(
     *, company, branch, project, treasury_account, description, amount, expense_date, notes="", user=None
 ) -> DirectExpense:
@@ -1058,6 +1223,15 @@ def create_direct_expense(
 
 
 @transaction.atomic
+@audited(
+    action="reverse",
+    resource_type="direct_expense",
+    document=DirectExpense,
+    source="expense_id",
+    fields=DIRECT_EXPENSE_AUDIT_FIELDS,
+    label_field="number",
+    details=direct_expense_reversed,
+)
 def reverse_direct_expense(expense_id, *, company, actor=None) -> DirectExpense:
     """عكس مصروف مباشر: حركة خزينة عكسية (قبض) مقابل 6300."""
     expense = (

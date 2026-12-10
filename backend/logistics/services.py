@@ -774,6 +774,7 @@ def reject_claim(claim_id, *, company, actor=None):
         raise ValueError("لا يمكن رفض مطالبة ليست مسودة.")
     claim.status = OwnerClaim.Status.REJECTED
     claim.save(update_fields=["status", "updated_at"])
+    _log(actor, claim.company, "reject", "owner_claim", claim, str(claim.amount), {"owner": claim.owner_id})
     return claim
 
 
@@ -1331,6 +1332,15 @@ def reverse_insurance_release(release_id, *, company, actor=None):
         reverse_journal(release.treasury_transaction.journal_entry, created_by=actor, entry_date=release.release_date)
     release.status = InsuranceRelease.Status.REVERSED
     release.save(update_fields=["status", "updated_at"])
+    _log(
+        actor,
+        company,
+        "reverse",
+        "insurance_release",
+        release,
+        str(release.amount),
+        {"owner": release.owner_id},
+    )
     return release
 
 
@@ -1733,6 +1743,15 @@ def release_waybills_of_deleted_invoice(invoice):
         waybill.invoiced_at = None
         waybill.status = Waybill.Status.SETTLED if waybill.settlement_id else Waybill.Status.DELIVERED
         waybill.save(update_fields=["sales_invoice", "invoiced_at", "status", "updated_at"])
+        _log(
+            None,
+            waybill.company,
+            "update",
+            "waybill",
+            waybill,
+            waybill.number,
+            {"event": "release_after_invoice_delete", "invoice": invoice.number, "status": waybill.status},
+        )
     return waybills
 
 

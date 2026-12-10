@@ -1,0 +1,151 @@
+import { describe, expect, it, vi, beforeEach } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+
+vi.mock("../../api", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../api")>();
+  return {
+    ...original,
+    apiGet: vi.fn(),
+    apiPost: vi.fn(),
+  };
+});
+vi.mock("../../auth", () => ({
+  useAuth: () => ({
+    user: { id: 1, username: "admin", role: "admin", company: 1 },
+    token: "t",
+    loading: false,
+    login: vi.fn(),
+    loginWithToken: vi.fn(),
+    logout: vi.fn(),
+    refreshMe: vi.fn(),
+  }),
+}));
+vi.mock("../../permissions", () => ({
+  usePermissions: () => ({ roles: [], permissions: [], loading: false, hasPerm: () => true }),
+}));
+
+import { apiGet, apiPost } from "../../api";
+import PurchaseInvoicesPage from "../PurchaseInvoices";
+
+// منتج حقيقي: له وحدة (شيكارة) وسعر شراء 120 وضريبة 14%.
+const cement = {
+  id: 11,
+  name: "أسمنت بورتلاندي",
+  unit: "شيكارة",
+  purchase_price: "120",
+  cost_price: "120",
+  sale_price: "150",
+  tax_rate: "14",
+  tracking_mode: null,
+};
+
+const steel = {
+  id: 12,
+  name: "حديد تسليح",
+  unit: "طن",
+  purchase_price: "48000",
+  cost_price: "48000",
+  sale_price: "52000",
+  tax_rate: "14",
+  tracking_mode: null,
+};
+
+const mockedGet = vi.mocked(apiGet);
+const mockedPost = vi.mocked(apiPost);
+
+beforeEach(() => {
+  mockedGet.mockReset();
+  mockedPost.mockReset();
+  mockedPost.mockResolvedValue({} as never);
+  mockedGet.mockImplementation((path: string) => {
+    if (path.startsWith("/retail/products")) return Promise.resolve([cement, steel] as never);
+    if (path.startsWith("/core/branches")) return Promise.resolve([{ id: 1, name: "الفرع الرئيسي" }] as never);
+    if (path.startsWith("/partners/suppliers")) return Promise.resolve([{ id: 5, name: "مورد الأسمنت" }] as never);
+    if (path.startsWith("/currency/list")) {
+      return Promise.resolve({
+        base_currency: { id: 1, code: "EGP", name_ar: "جنيه" },
+        currencies: [],
+      } as never);
+    }
+    return Promise.resolve([] as never);
+  });
+});
+
+function setup() {
+  const view = render(
+    <MemoryRouter>
+      <PurchaseInvoicesPage />
+    </MemoryRouter>,
+  );
+  const rows = () => Array.from(view.container.querySelectorAll(".line-row")) as HTMLElement[];
+  return { ...view, rows };
+}
+
+async function pickProduct(row: HTMLElement, productId: string) {
+  const select = within(row).getAllByRole("combobox")[0] as HTMLSelectElement;
+  fireEvent.change(select, { target: { value: productId } });
+}
+
+async function fillHeader() {
+  await waitFor(() => expect(screen.getByLabelText(/المورد/)).toBeTruthy());
+  fireEvent.change(screen.getByLabelText(/المورد/), { target: { value: "5" } });
+  fireEvent.change(screen.getByLabelText(/الفرع/), { target: { value: "1" } });
+}
+
+const save = () => fireEvent.click(screen.getByRole("button", { name: /حفظ فاتورة الشراء/ }));
+
+describe("فاتورة شراء: تحقق البنود قبل الحفظ", () => {
+  it("يرفض كمية صفر ويسمّي السطر الأول ويمنع الحفظ", async () => {
+    const { rows } = setup();
+    await waitFor(() => expect(rows().length).toBe(1));
+    await pickProduct(rows()[0], "11");
+    await fillHeader();
+    fireEvent.change(within(rows()[0]).getByPlaceholderText("الكمية"), { target: { value: "0" } });
+    save();
+    await waitFor(() => expect(screen.getByText(/السطر 1: أدخل كمية أكبر من صفر/)).toBeTruthy());
+    expect(mockedPost).not.toHaveBeenCalled();
+  });
+
+  it("يرفض سعرًا فاضيًا ويسمّي السطر الأول ويمنع الحفظ", async () => {
+    const { rows } = setup();
+    await waitFor(() => expect(rows().length).toBe(1));
+    await pickProduct(rows()[0], "11");
+    await fillHeader();
+    fireEvent.change(within(rows()[0]).getByPlaceholderText("الكمية"), { target: { value: "2" } });
+    fireEvent.change(within(rows()[0]).getByPlaceholderText("تكلفة الوحدة"), { target: { value: "" } });
+    save();
+    await waitFor(() => expect(screen.getByText(/السطر 1: أدخل سعرًا صحيحًا/)).toBeTruthy());
+    expect(mockedPost).not.toHaveBeenCalled();
+  });
+
+  it("يسمّي السطر الخطأ لا الأول لما يكون العيب في السطر الثاني", async () => {
+    const { rows } = setup();
+    await waitFor(() => expect(rows().length).toBe(1));
+    await pickProduct(rows()[0], "11");
+    await fillHeader();
+    fireEvent.change(within(rows()[0]).getByPlaceholderText("الكمية"), { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: /إضافة سطر/ }));
+    await waitFor(() => expect(rows().length).toBe(2));
+    await pickProduct(rows()[1], "12");
+    fireEvent.change(within(rows()[1]).getByPlaceholderText("الكمية"), { target: { value: "0" } });
+    save();
+    await waitFor(() => expect(screen.getByText(/السطر 2: أدخل كمية أكبر من صفر/)).toBeTruthy());
+    expect(screen.queryByText(/السطر 1:/)).toBeNull();
+    expect(mockedPost).not.toHaveBeenCalled();
+  });
+
+  it("يحفظ بندًا صحيحًا بمنتج له وحدة وسعر ويرسل الكمية والتكلفة", async () => {
+    const { rows } = setup();
+    await waitFor(() => expect(rows().length).toBe(1));
+    await pickProduct(rows()[0], "11");
+    await fillHeader();
+    fireEvent.change(within(rows()[0]).getByPlaceholderText("الكمية"), { target: { value: "3" } });
+    save();
+    await waitFor(() => expect(mockedPost).toHaveBeenCalledTimes(1));
+    const [path, body] = mockedPost.mock.calls[0] as [string, { lines: Record<string, unknown>[] }];
+    expect(path).toBe("/purchasing/invoices/");
+    expect(body.lines).toHaveLength(1);
+    expect(body.lines[0]).toMatchObject({ product: 11, quantity: 3, unit_cost: 120, tax_rate: 14 });
+  });
+});

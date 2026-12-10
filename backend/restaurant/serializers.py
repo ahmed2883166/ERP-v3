@@ -17,12 +17,15 @@ class RestaurantOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     # قيدًا محاسبيًا (الحالة PAID حالة طلب فقط، لا ترحيل لدفتر الأستاذ).
     is_demo = serializers.SerializerMethodField()
     accounting_note = serializers.SerializerMethodField()
+    branch_name = serializers.CharField(source="branch.name", read_only=True, default=None)
 
     class Meta:
         model = RestaurantOrder
         fields = [
             "id",
             "company",
+            "branch",
+            "branch_name",
             "table_number",
             "status",
             "total_amount",

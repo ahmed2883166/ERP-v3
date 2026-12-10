@@ -74,6 +74,19 @@ class AuditLog(models.Model):
         verbose_name="المستخدم",
         related_name="audit_logs",
     )
+    # فرع الحدث: فرع المستند المُدوَّن، وإلا فرع الفاعل. يقبل الفراغ
+    # كبقية السجل: حدث نظامي (بلا فاعل ولا مستند) أو حدث أُنشئ قبل
+    # إضافة العمود ولم يكن انتسابه لفرع واضحًا. والصف بلا فرع يبقى
+    # ظاهرًا في كل الفروع حتى يُنسب — قاعدة المشروع نفسها
+    # (core.permissions.branch_scope_q).
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="audit_logs",
+    )
     action = models.CharField(
         "الإجراء",
         max_length=32,
@@ -108,6 +121,7 @@ class AuditLog(models.Model):
             models.Index(fields=("company", "created_at"), name="audit_company_created_idx"),
             models.Index(fields=("user", "created_at"), name="audit_user_created_idx"),
             models.Index(fields=("resource_type", "created_at"), name="audit_resource_created_idx"),
+            models.Index(fields=("branch", "created_at"), name="audit_branch_created_idx"),
         ]
 
     def save(self, *args, **kwargs):

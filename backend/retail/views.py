@@ -594,6 +594,7 @@ class SalesInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
             action="create",
             resource_type="sales_invoice",
             object_id=invoice.pk,
+            branch=getattr(invoice, "branch", None),
             label=invoice.number,
             details={"total": str(invoice.total)},
         )
@@ -619,6 +620,7 @@ class SalesInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
                 action="update",
                 resource_type="sales_invoice",
                 object_id=invoice.pk,
+                branch=getattr(invoice, "branch", None),
                 label=invoice.number,
                 details={"changes": changes},
             )
@@ -675,6 +677,7 @@ class SalesInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
                 company=invoice.company,
                 resource_type="sales_invoice",
                 object_id=invoice.pk,
+                branch=getattr(invoice, "branch", None),
             )
             .select_related("user")
             .order_by("created_at", "pk")
@@ -1170,6 +1173,7 @@ class CustomerReceiptViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
             action="create",
             resource_type="customer_receipt",
             object_id=receipt.pk,
+            branch=getattr(receipt, "branch", None),
             label=receipt.number,
             details={"amount": str(receipt.amount), "customer": receipt.customer.name if receipt.customer_id else ""},
         )
@@ -1414,6 +1418,7 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
                 action="update",
                 resource_type="stock_transfer",
                 object_id=transfer.pk,
+                branch=getattr(transfer, "branch", None),
                 label=transfer.number,
                 details={"changes": changes},
             )
@@ -1591,6 +1596,7 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
                 action="update",
                 resource_type="stock_adjustment",
                 object_id=adjustment.pk,
+                branch=getattr(adjustment, "branch", None),
                 label=adjustment.number,
                 details={"changes": changes},
             )
@@ -1877,6 +1883,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
                 action="update",
                 resource_type="stock_count_session",
                 object_id=session.pk,
+                branch=getattr(session, "branch", None),
                 label=session.number,
                 details={"changes": changes},
             )
@@ -1939,6 +1946,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
             action="update",
             resource_type="stock_count_session",
             object_id=session.pk,
+            branch=getattr(session, "branch", None),
             label=session.number,
             details={
                 "changes": [
@@ -2099,6 +2107,7 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
             action="create",
             resource_type="customer_advance",
             object_id=advance.pk,
+            branch=getattr(advance, "branch", None),
             label=advance.number,
             details={"amount": str(advance.amount), "customer": advance.customer.name},
         )

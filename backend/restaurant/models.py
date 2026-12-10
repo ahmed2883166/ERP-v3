@@ -51,6 +51,18 @@ class RestaurantOrder(models.Model):
         verbose_name="الشركة",
         related_name="restaurant_orders",
     )
+    # فرع الطلب: مثله مثل بقية مستندات التشغيل، يقرأه مستخدم الفرع
+    # ويُنشأ فيه وحده. يقبل الفراغ لأن طلبات أُنشئت قبل إضافة العمود لا
+    # تحمل فرعًا في أي مكان منها، فلا يُخترع لها فرع — والصف بلا فرع
+    # يبقى ظاهرًا في كل الفروع حتى يُنسب (قاعدة المشروع).
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="restaurant_orders",
+    )
     table_number = models.CharField("رقم الطاولة", max_length=16)
     status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.PENDING)
     total_amount = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))

@@ -1754,6 +1754,7 @@ def assign_default_components(employee):
             action="update",
             resource_type="employee",
             object_id=employee.pk,
+            branch=employee.branch,
             label=employee.full_name_ar,
             details={
                 "event": "default_components_assigned",
@@ -1830,6 +1831,7 @@ def change_employee_salary(employee, new_salary, effective_date, change_type, re
         action="update",
         resource_type="employee",
         object_id=employee.pk,
+        branch=employee.branch,
         label=employee.full_name_ar,
         details={
             "event": "salary_change",
@@ -2344,6 +2346,7 @@ def create_recruitment_offer(
         action="create",
         resource_type="recruitment_offer",
         object_id=offer.pk,
+        branch=offer.branch,
         label=candidate.full_name,
         details={
             "candidate": candidate.pk,
@@ -2417,6 +2420,7 @@ def decide_recruitment_offer(offer_id, *, accept, employee_code=None, actor=None
         action="create",
         resource_type="employee",
         object_id=employee.pk,
+        branch=employee.branch,
         label=f"تعيين {employee.full_name_ar} من التوظيف",
     )
     return offer
@@ -3532,6 +3536,7 @@ def _log_insurance_event(employee, event, actor, applied):
         action="update",
         resource_type="employee",
         object_id=employee.pk,
+        branch=employee.branch,
         label=employee.full_name_ar,
         details={
             "event": "insurance_event",

@@ -1348,14 +1348,17 @@ class SalaryIncreaseDecisionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
         القرار مستند على مستوى الشركة وليس له حقل فرع، وكانت القائمة
         تُصفّى بالشركة وحدها فيقرأ مستخدم محدود بفرع قرارات زيادة فروع
-        أخرى (وموظفيها ومبالغها)، ويقدر أن يجلب قرارًا فرع آخر برقمه.
+        أخرى (وموظفيها ومبالغها)، ويقدر أن يجلب قرار فرع آخر برقمه.
         النطاق هنا هو نفسه الذي تفرضه الكتابة في `_document_branch`:
-        فرع المستخدم المحدود، و`branch:all` يرى الشركة كلها.
+        فرع المستخدم المحدود، و`branch:all` يرى الشركة كلها، ومن لا فرع
+        له ولا الصلاحية لا نطاق له فقائمته فارغة كما في `apply_branch_filter`.
         """
         qs = super().get_queryset()
-        branch = _document_branch(self.request, self.get_company())
-        if branch is None:
+        if can_view_all_branches(self.request.user, self.get_company()):
             return qs
+        branch = getattr(self.request.user, "branch", None)
+        if branch is None:
+            return qs.none()
         return qs.filter(
             Q(department__branch=branch) | Q(employees__branch=branch) | Q(lines__employee__branch=branch)
         ).distinct()

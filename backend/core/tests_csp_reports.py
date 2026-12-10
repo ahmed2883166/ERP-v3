@@ -14,9 +14,7 @@ class CspReportCollectionTests(TestCase):
         self.client = APIClient()
 
     def _post(self, payload, content_type="application/csp-report"):
-        return self.client.post(
-            "/api/core/csp-report/", data=payload, content_type=content_type
-        )
+        return self.client.post("/api/core/csp-report/", data=payload, content_type=content_type)
 
     def test_legacy_report_is_stored_without_authentication(self):
         payload = {

@@ -4,31 +4,30 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('core', '0018_auth_hardening'),
+        ("core", "0018_auth_hardening"),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='CspReport',
+            name="CspReport",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='وقت الاستلام')),
-                ('document_uri', models.CharField(blank=True, max_length=512, verbose_name='الصفحة')),
-                ('blocked_uri', models.CharField(blank=True, max_length=512, verbose_name='المورد المخالف')),
-                ('violated_directive', models.CharField(blank=True, max_length=255, verbose_name='التوجيه المخالف')),
-                ('effective_directive', models.CharField(blank=True, max_length=255, verbose_name='التوجيه الفعّال')),
-                ('disposition', models.CharField(blank=True, max_length=32, verbose_name='الوضع')),
-                ('source_file', models.CharField(blank=True, max_length=512, verbose_name='الملف المصدر')),
-                ('line_number', models.IntegerField(blank=True, null=True, verbose_name='السطر')),
-                ('user_agent', models.CharField(blank=True, max_length=255, verbose_name='المتصفح')),
-                ('raw', models.JSONField(blank=True, default=dict, verbose_name='التقرير الخام')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="وقت الاستلام")),
+                ("document_uri", models.CharField(blank=True, max_length=512, verbose_name="الصفحة")),
+                ("blocked_uri", models.CharField(blank=True, max_length=512, verbose_name="المورد المخالف")),
+                ("violated_directive", models.CharField(blank=True, max_length=255, verbose_name="التوجيه المخالف")),
+                ("effective_directive", models.CharField(blank=True, max_length=255, verbose_name="التوجيه الفعّال")),
+                ("disposition", models.CharField(blank=True, max_length=32, verbose_name="الوضع")),
+                ("source_file", models.CharField(blank=True, max_length=512, verbose_name="الملف المصدر")),
+                ("line_number", models.IntegerField(blank=True, null=True, verbose_name="السطر")),
+                ("user_agent", models.CharField(blank=True, max_length=255, verbose_name="المتصفح")),
+                ("raw", models.JSONField(blank=True, default=dict, verbose_name="التقرير الخام")),
             ],
             options={
-                'verbose_name': 'تقرير مخالفة CSP',
-                'verbose_name_plural': 'تقارير مخالفات CSP',
-                'ordering': ['-created_at'],
+                "verbose_name": "تقرير مخالفة CSP",
+                "verbose_name_plural": "تقارير مخالفات CSP",
+                "ordering": ["-created_at"],
             },
         ),
     ]

@@ -192,6 +192,7 @@ def refresh_order_receipt_status(order: PurchaseOrder, user=None) -> None:
             action="update",
             resource_type="purchase_order",
             object_id=order.pk,
+            branch=getattr(order, "branch", None),
             label=order.number,
             details={
                 "event": "receipt_status_refresh",
@@ -225,6 +226,7 @@ def approve_purchase_order(order: PurchaseOrder, user=None) -> PurchaseOrder:
         action="approve",
         resource_type="purchase_order",
         object_id=order.pk,
+        branch=getattr(order, "branch", None),
         label=order.number,
         details={"total": str(order.total)},
     )
@@ -253,6 +255,7 @@ def cancel_purchase_order(order: PurchaseOrder, user=None) -> PurchaseOrder:
         action="cancel",
         resource_type="purchase_order",
         object_id=order.pk,
+        branch=getattr(order, "branch", None),
         label=order.number,
         details={"total": str(order.total), "previous_status": previous_status},
     )
@@ -813,6 +816,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         action="post",
         resource_type="purchase_invoice",
         object_id=invoice.pk,
+        branch=getattr(invoice, "branch", None),
         label=invoice.number,
         details={"total": str(invoice.total)},
     )
@@ -924,6 +928,7 @@ def reverse_purchase_invoice(
             action="reverse",
             resource_type="purchase_invoice",
             object_id=invoice.pk,
+            branch=getattr(invoice, "branch", None),
             label=invoice.number,
             details={"total": str(invoice.total)},
         )
@@ -987,6 +992,7 @@ def reverse_purchase_invoice(
         action="reverse",
         resource_type="purchase_invoice",
         object_id=invoice.pk,
+        branch=getattr(invoice, "branch", None),
         label=invoice.number,
         details={"total": str(invoice.total)},
     )
@@ -1526,6 +1532,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         action="post",
         resource_type="purchase_return",
         object_id=pr.pk,
+        branch=getattr(pr, "branch", None),
         label=pr.number,
         details={"total": str(pr.total)},
     )
@@ -1599,6 +1606,7 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         action="reverse",
         resource_type="purchase_return",
         object_id=pr.pk,
+        branch=getattr(pr, "branch", None),
         label=pr.number,
         details={"total": str(pr.total)},
     )
@@ -2254,6 +2262,7 @@ def create_supplier_payment(
         action="create",
         resource_type="supplier_payment",
         object_id=payment.pk,
+        branch=getattr(payment, "branch", None),
         label=payment.number,
         details={"amount": str(amount), "supplier": supplier.name, "draft": bool(draft)},
     )
@@ -2351,6 +2360,7 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
         action="post",
         resource_type="supplier_payment",
         object_id=payment.pk,
+        branch=getattr(payment, "branch", None),
         label=payment.number,
         details={"amount": str(payment.amount), "supplier": supplier.name},
     )
@@ -2410,6 +2420,7 @@ def reverse_supplier_payment(payment: SupplierPayment, user=None) -> SupplierPay
         action="reverse",
         resource_type="supplier_payment",
         object_id=payment.pk,
+        branch=getattr(payment, "branch", None),
         label=payment.number,
         details={"amount": str(payment.amount), "reversal_entry": reversal.number},
     )
@@ -2606,6 +2617,7 @@ def award_rfq(rfq: SupplierRFQ, *, quote_id, user=None) -> PurchaseOrder:
         action="approve",
         resource_type="supplier_rfq",
         object_id=rfq.pk,
+        branch=getattr(rfq, "branch", None),
         label=rfq.number,
         details={"quote": quote.pk, "supplier": quote.supplier.name, "order": order.number, "total": str(order.total)},
     )
@@ -2780,6 +2792,7 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
         action="post",
         resource_type="goods_receipt",
         object_id=grn.pk,
+        branch=getattr(grn, "branch", None),
         label=grn.number,
         details={"value": str(grni_value), "purchase_order": order.number},
     )
@@ -2855,6 +2868,7 @@ def reverse_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
         action="reverse",
         resource_type="goods_receipt",
         object_id=grn.pk,
+        branch=getattr(grn, "branch", None),
         label=grn.number,
         details={"purchase_order": order.number},
     )
@@ -2933,6 +2947,7 @@ def create_supplier_advance(
         action="create",
         resource_type="supplier_advance",
         object_id=advance.pk,
+        branch=getattr(advance, "branch", None),
         label=advance.number,
         details={"amount": str(amount), "supplier": supplier.name},
     )
@@ -3006,6 +3021,7 @@ def consume_supplier_advances(invoice, user=None):
             action="update",
             resource_type="supplier_advance",
             object_id=advance.pk,
+            branch=getattr(advance, "branch", None),
             label=advance.number,
             details={
                 "event": "consume_on_invoice",
@@ -3055,6 +3071,7 @@ def _log_advance_consumption_reversed(consumption, advance, user, journal_number
         action="reverse",
         resource_type="supplier_advance",
         object_id=advance.pk,
+        branch=getattr(advance, "branch", None),
         label=advance.number,
         details={
             "event": "reverse_consumption",
@@ -3092,6 +3109,7 @@ def reverse_supplier_advance(advance, user=None, confirm_negative_treasury=None)
         action="reverse",
         resource_type="supplier_advance",
         object_id=advance.pk,
+        branch=getattr(advance, "branch", None),
         label=advance.number,
         details={"amount": str(advance.amount)},
     )

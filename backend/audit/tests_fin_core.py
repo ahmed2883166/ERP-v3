@@ -127,8 +127,10 @@ class TreasuryTransferAuditTests(TreasuryEventsTestsMixin, TestCase):
         reverse_treasury_transfer(posted, created_by=self.user)
         rows = events(self.company, "treasury_transfer", draft.pk)
         self.assertEqual([e.action for e in rows], ["create", "post", "reverse"], [e.details for e in rows])
-        self.assertEqual(TreasuryTransfer.objects.get(pk=draft.pk).status, TreasuryTransfer.Status.REVERSED
-                         if hasattr(TreasuryTransfer.Status, "REVERSED") else "POSTED")
+        self.assertEqual(
+            TreasuryTransfer.objects.get(pk=draft.pk).status,
+            TreasuryTransfer.Status.REVERSED if hasattr(TreasuryTransfer.Status, "REVERSED") else "POSTED",
+        )
 
 
 class ReconciliationAuditTests(TestCase):
@@ -164,8 +166,11 @@ class ReconciliationAuditTests(TestCase):
             amount=Decimal("500"),
             user=self.user,
         )
-        added = [e for e in events(self.company, "bank_reconciliation", self.recon.pk)
-                 if e.details.get("event") == "statement_line_added"]
+        added = [
+            e
+            for e in events(self.company, "bank_reconciliation", self.recon.pk)
+            if e.details.get("event") == "statement_line_added"
+        ]
         self.assertEqual(len(added), 1, [e.details for e in events(self.company, "bank_reconciliation", self.recon.pk)])
         self.assertEqual(Decimal(added[0].details["amount"]), Decimal("500"))
 
@@ -180,8 +185,11 @@ class ReconciliationAuditTests(TestCase):
             created_by=self.user,
         ).journal_entry
         match_statement_line(recon=self.recon, line=line, journal_entry=entry, user=self.user)
-        matched = [e for e in events(self.company, "bank_reconciliation", self.recon.pk)
-                   if e.details.get("event") == "statement_line_matched"]
+        matched = [
+            e
+            for e in events(self.company, "bank_reconciliation", self.recon.pk)
+            if e.details.get("event") == "statement_line_matched"
+        ]
         self.assertEqual(len(matched), 1)
         self.assertEqual(matched[0].details["journal_entry"], entry.pk)
 
@@ -221,9 +229,7 @@ class StorageLocationAuditTests(TestCase):
         )
 
     def test_location_creation_is_logged(self):
-        location = create_location(
-            company=self.company, warehouse=self.warehouse, code="A1", name="رف", user=self.user
-        )
+        location = create_location(company=self.company, warehouse=self.warehouse, code="A1", name="رف", user=self.user)
         rows = events(self.company, "storage_location", location.pk)
         self.assertEqual(len(rows), 1, [e.details for e in rows])
         self.assertEqual(rows[0].action, "create")

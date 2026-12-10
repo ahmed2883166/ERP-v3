@@ -203,9 +203,7 @@ class ContractingAuditTests(TestCase):
         self.assertEqual(created[0].user, self.user)
         self.assertEqual(created[0].details["snapshot"]["budget"], "500000.00")
 
-        resp = self.client.patch(
-            f"/api/contracting/projects/{self.project_id}/", {"budget": "650000"}, format="json"
-        )
+        resp = self.client.patch(f"/api/contracting/projects/{self.project_id}/", {"budget": "650000"}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         rows = events(self.company, "project", self.project_id)
         self.assertEqual([row.action for row in rows], ["create", "update"])

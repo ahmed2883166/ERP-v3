@@ -132,6 +132,7 @@ ADJUSTMENT_ITEM_AUDIT_FIELDS = (
 
 ADJUSTMENT_AUDIT_FIELDS = ("billing", "item", "name", "kind", "amount", "account", "tax_rate")
 
+
 def _money(value):
     return str(value) if value is not None else None
 
@@ -236,9 +237,12 @@ def retention_release_created(before, after, result):
 def _released_total(billing):
     from django.db.models import Sum
 
-    return RetentionRelease.objects.filter(billing=billing, status=RetentionRelease.Status.POSTED).aggregate(
-        total=Sum("amount")
-    )["total"] or 0
+    return (
+        RetentionRelease.objects.filter(billing=billing, status=RetentionRelease.Status.POSTED).aggregate(
+            total=Sum("amount")
+        )["total"]
+        or 0
+    )
 
 
 def retention_release_reversed(before, after, result):

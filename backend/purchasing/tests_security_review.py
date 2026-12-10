@@ -243,7 +243,7 @@ class SupplierOutstandingCompanyScopeTests(TestCase):
 
     def setUp(self):
         from core.models import User
-        from permissions.services import assign_role, seed_default_roles
+        from permissions.services import seed_default_roles
 
         self.company, self.branch, self.user = make_company()
         self.other = create_company_with_setup(name="شركة أخرى")

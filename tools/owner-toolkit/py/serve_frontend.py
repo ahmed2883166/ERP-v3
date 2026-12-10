@@ -19,10 +19,8 @@ from __future__ import annotations
 import argparse
 import http.client
 import mimetypes
-import os
 import socket
 import sys
-import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -102,9 +100,7 @@ class Handler(BaseHTTPRequestHandler):
         headers["Host"] = f"{self.server.backend_host}:{self.server.backend_port}"
         headers["X-Forwarded-For"] = self.client_address[0]
         headers["X-Forwarded-Proto"] = "http"
-        connection = http.client.HTTPConnection(
-            self.server.backend_host, self.server.backend_port, timeout=120
-        )
+        connection = http.client.HTTPConnection(self.server.backend_host, self.server.backend_port, timeout=120)
         try:
             connection.request(self.command, self.path, body=body or None, headers=headers)
             response = connection.getresponse()
@@ -166,8 +162,7 @@ class Handler(BaseHTTPRequestHandler):
             if not target.is_file():
                 self._send_text(
                     500,
-                    "الواجهة غير مبنية: frontend/dist/index.html غير موجود — "
-                    "شغّل «بناء الواجهة» من الأداة.",
+                    "الواجهة غير مبنية: frontend/dist/index.html غير موجود — شغّل «بناء الواجهة» من الأداة.",
                 )
                 return
         try:

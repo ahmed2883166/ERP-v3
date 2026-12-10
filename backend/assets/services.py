@@ -2733,11 +2733,21 @@ def record_revaluation(
     if delta == 0:
         raise ValueError("القيمة الجديدة تساوي القيمة الدفترية في تاريخ الحدث.")
     surplus_account = get_or_create_account(asset.company, ACCT_REVALUATION_SURPLUS)
+    to_expense = ZERO
+    to_surplus = ZERO
     if delta > 0:
-        lines = [
-            {"account": asset.asset_account, "debit": delta, "credit": ZERO},
-            {"account": surplus_account, "debit": ZERO, "credit": delta},
-        ]
+        # الزيادة ترد أولًا الانخفاضات السابقة المحمّلة على قائمة الدخل
+        # (في حدود ما اتحمّل فعلًا ولم يُردّ بعد)، والباقي إلى احتياطي
+        # إعادة التقييم. تحميل الزيادة كلها على الاحتياطي كان يترك
+        # خسارة الانخفاض في قائمة الدخل ومعها فائض احتياطي بلا أصل.
+        refundable = _impairment_refundable(asset, component, as_of=event_date)
+        to_expense = min(delta, refundable)
+        to_surplus = delta - to_expense
+        lines = [{"account": asset.asset_account, "debit": delta, "credit": ZERO}]
+        if to_expense > 0:
+            lines.append({"account": asset.depreciation_expense_account, "debit": ZERO, "credit": to_expense})
+        if to_surplus > 0:
+            lines.append({"account": surplus_account, "debit": ZERO, "credit": to_surplus})
     else:
         decrease = -delta
         # رصيد الاحتياطي = صافي زيادات إعادة التقييم السابقة للوحدة.
@@ -2771,6 +2781,8 @@ def record_revaluation(
         event_date=event_date,
         amount=abs(delta),
         new_book_value=new_book_value,
+        to_expense=to_expense,
+        to_surplus=to_surplus,
         notes=notes or "",
         journal_entry=entry,
         created_by=user,
@@ -2803,8 +2815,35 @@ def _revaluation_surplus(asset: Asset, component, as_of=None) -> Decimal:
 
 
 def _is_revaluation_up(adjustment: AssetAdjustment) -> bool:
-    """هل كان تعديل إعادة التقييم زيادة؟ (يُستدل من القيد: دائن 3210)."""
-    return adjustment.journal_entry.lines.filter(account__code=ACCT_REVALUATION_SURPLUS, credit__gt=0).exists()
+    """هل كان تعديل إعادة التقييم زيادة؟
+
+    يُستدل من القيد: الزيادة تُدين حساب الأصل، والنقص يُدائنه. كان
+    الاستدلال على دائن 3210، وهو لا يصلح لزيادة ردّت انخفاضًا سابقًا
+    بالكامل فلم يبقَ لها قيد على الاحتياطي.
+    """
+    return adjustment.journal_entry.lines.filter(
+        account_id=adjustment.asset.asset_account_id, debit__gt=0
+    ).exists()
+
+
+def _impairment_refundable(asset: Asset, component, as_of=None) -> Decimal:
+    """رصيد الانخفاضات المحمّلة على قائمة الدخل ولم تُردّ بعد للوحدة.
+
+    = مجموع تعديلات الاضمحلال حتى تاريخ الحدث − ما رُدّ منها في
+    زيادات إعادة تقييم سابقة (to_expense). لا يقل عن صفر.
+    """
+    impairments = AssetAdjustment.objects.filter(
+        asset=asset, component=component, kind=AssetAdjustment.Kind.IMPAIRMENT
+    )
+    refunds = AssetAdjustment.objects.filter(
+        asset=asset, component=component, kind=AssetAdjustment.Kind.REVALUATION
+    )
+    if as_of is not None:
+        impairments = impairments.filter(event_date__lte=as_of)
+        refunds = refunds.filter(event_date__lte=as_of)
+    charged = sum((_q(row.amount) for row in impairments), ZERO)
+    refunded = sum((_q(row.to_expense) for row in refunds), ZERO)
+    return max(charged - refunded, ZERO)
 
 
 # ------------------------------------------------------- عكس الاضمحلال

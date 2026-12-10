@@ -902,6 +902,11 @@ class AssetAdjustment(models.Model):
     amount = models.DecimalField("المبلغ", **MONEY)
     # لإعادة التقييم: القيمة الدفترية الجديدة بعد التعديل.
     new_book_value = models.DecimalField("القيمة الدفترية الجديدة", **MONEY, null=True, blank=True)
+    # توزيع زيادة إعادة التقييم: الجزء الذي ردّ انخفاضًا سابقًا محمّلًا
+    # على قائمة الدخل (يُقيَّد دائنًا على حساب مصروف الإهلاك) والجزء
+    # الذي ذهب إلى احتياطي إعادة التقييم (3210).
+    to_expense = models.DecimalField("الجزء المردود على قائمة الدخل", **MONEY, default=Decimal("0"))
+    to_surplus = models.DecimalField("الجزء المحمّل على الاحتياطي", **MONEY, default=Decimal("0"))
     notes = models.TextField("ملاحظات", blank=True)
     journal_entry = models.ForeignKey(
         "accounting.JournalEntry",

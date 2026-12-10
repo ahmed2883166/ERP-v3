@@ -128,4 +128,6 @@ class BackdatedAdjustmentTests(TestCase):
         )
         asset.refresh_from_db()
         self.assertEqual(asset.net_book_value, Decimal("120000"))
-        self.assertEqual(gl_balance(self.company, "3210"), Decimal("-12000"))
+        # الزيادة 12,000 ترد أولًا انخفاض 10,000 المحمّل على قائمة
+        # الدخل، والباقي 2,000 إلى الاحتياطي.
+        self.assertEqual(gl_balance(self.company, "3210"), Decimal("-2000"))

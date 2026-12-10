@@ -990,6 +990,34 @@ def _post_depreciation(asset: Asset, items, entry_date, description, user, *, is
     return entry, total
 
 
+def _reverse_installments_after(asset, up_to_date, user=None):
+    """عكس أقساط مرحّلة تغطي أيامًا بعد تاريخ حدث (استبعاد/استبدال).
+
+    قسط شهري رُحّل للشهر نفسه يغطي أيامًا بعد تاريخ الاستبعاد، فيمنع
+    فحص «لا إهلاك بتاريخ لاحق» احتساب المستحق حتى تاريخ الحدث —
+    فيتعطّل الاستبعاد بتاريخ حدوثه. هنا يُعكس قيد القسط كاملًا (وأي
+    قسط لشهر لاحق)، ثم يعيد ``post_partial_depreciation`` احتساب
+    المستحق حتى التاريخ من آخر قسط فعّال قبله، فلا يبقى في السجل
+    إلا الأيام المستحقة فعلًا.
+    """
+    later = (
+        AssetDepreciation.objects.filter(
+            asset=asset, period_date__gt=up_to_date, journal_entry__isnull=False
+        )
+        .select_related("journal_entry")
+        .order_by("period_date")
+    )
+    entries = {}
+    for dep in later:
+        entry = dep.journal_entry
+        if entry is None or entry.status != "POSTED":
+            continue
+        entries[entry.pk] = entry
+    for entry in entries.values():
+        reverse_journal(entry, created_by=user)
+    return len(entries)
+
+
 def _check_no_later_depreciation(asset: Asset, component, up_to):
     if _effective_depreciations().filter(asset=asset, component=component, period_date__gt=up_to).exists():
         raise ValueError("توجد أقساط إهلاك بتاريخ لاحق؛ لا يمكن احتساب إهلاك بتاريخ أسبق.")
@@ -1499,6 +1527,9 @@ def dispose_asset(asset: Asset, disposal_date, proceeds, treasury_account_id=Non
     earliest_start = min((start for *_rest, start in asset.units()), default=asset.depreciation_start_date)
     if disposal_date < earliest_start:
         raise ValueError("تاريخ الاستبعاد يسبق بداية الإهلاك.")
+    # قسط الشهر نفسه (أو شهر لاحق) رُحّل كاملًا: يُعكس أولًا حتى يُحتسب
+    # المستحق حتى تاريخ الاستبعاد بدقة.
+    _reverse_installments_after(asset, disposal_date, user=user)
     for component, *_ in asset.units():
         _check_no_later_depreciation(asset, component, disposal_date)
     treasury_account = None
@@ -1603,6 +1634,7 @@ def dispose_component(
     start = component.depreciation_start_date or asset.depreciation_start_date
     if disposal_date < start:
         raise ValueError("تاريخ الاستبعاد يسبق بداية إهلاك المكوّن.")
+    _reverse_installments_after(asset, disposal_date, user=user)
     _check_no_later_depreciation(asset, component, disposal_date)
     treasury_account = None
     if proceeds > 0:

@@ -2,13 +2,22 @@ import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { apiPost } from "../api";
 import { useAuth } from "../auth";
+import MfaEnrollment, { type MfaEnableResult } from "../components/MfaEnrollment";
 import { Card, ErrorBox, PageHeader } from "../components/ui";
 
+type Step =
+  | { kind: "credentials" }
+  | { kind: "mfa"; challengeToken: string }
+  | { kind: "enroll"; enrollmentToken: string };
+
 export default function LoginPage() {
-  const { login } = useAuth();
+  const { login, completeMfa, loginWithToken } = useAuth();
   const navigate = useNavigate();
+  const [step, setStep] = useState<Step>({ kind: "credentials" });
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [useRecovery, setUseRecovery] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [forgot, setForgot] = useState(false);
@@ -35,7 +44,16 @@ export default function LoginPage() {
     setError(null);
     setBusy(true);
     try {
-      await login(username, password);
+      const outcome = await login(username, password);
+      if (outcome.kind === "mfa") {
+        setStep({ kind: "mfa", challengeToken: outcome.challengeToken });
+        setCode("");
+        return;
+      }
+      if (outcome.kind === "enroll") {
+        setStep({ kind: "enroll", enrollmentToken: outcome.enrollmentToken });
+        return;
+      }
       navigate("/", { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّر تسجيل الدخول");
@@ -44,14 +62,92 @@ export default function LoginPage() {
     }
   };
 
+  const submitCode = async (e: FormEvent) => {
+    e.preventDefault();
+    if (step.kind !== "mfa") return;
+    setError(null);
+    setBusy(true);
+    try {
+      await completeMfa(step.challengeToken, code.trim(), useRecovery ? "recovery" : "totp");
+      navigate("/", { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر التحقق من الكود");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const finishEnrollment = (result: MfaEnableResult) => {
+    // التسجيل عبر صفحة الدخول يرجع رمز جلسة جاهزًا؛ الجلسة القائمة تبقى كما هي.
+    if (result.token && result.user) loginWithToken(result.token, result.user);
+    navigate("/", { replace: true });
+  };
+
+  const header = () => {
+    if (step.kind === "mfa") return "التحقق بخطوتين";
+    if (step.kind === "enroll") return "تسجيل جهاز المصادقة الثنائية";
+    return forgot ? "إعادة تعيين كلمة المرور" : "تسجيل الدخول إلى النظام";
+  };
+
   return (
     <div className="auth-wrap">
       <Card>
-        <PageHeader
-          title="ERP-v3"
-          subtitle={forgot ? "إعادة تعيين كلمة المرور" : "تسجيل الدخول إلى النظام"}
-        />
-        {forgot ? (
+        <PageHeader title="ERP-v3" subtitle={header()} />
+        {step.kind === "enroll" ? (
+          <MfaEnrollment enrollmentToken={step.enrollmentToken} onDone={finishEnrollment} />
+        ) : step.kind === "mfa" ? (
+          <form className="form-col" onSubmit={submitCode}>
+            <p className="muted">
+              {useRecovery
+                ? "أدخل أحد رموز الاسترجاع التي حفظتها عند تسجيل الجهاز."
+                : "أدخل الكود الحالي من تطبيق المصادقة على تليفونك."}
+            </p>
+            <label className="field">
+              <span>{useRecovery ? "رمز الاسترجاع" : "كود المصادقة (٦ أرقام)"}</span>
+              <input
+                type="text"
+                dir="ltr"
+                inputMode={useRecovery ? "text" : "numeric"}
+                autoComplete="one-time-code"
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                required
+                autoFocus
+              />
+            </label>
+            <ErrorBox message={error} />
+            <button className="btn btn-primary w-100" type="submit" disabled={busy || !code.trim()}>
+              {busy ? "جارٍ التحقق…" : "تحقق ودخول"}
+            </button>
+            <p className="muted center">
+              <a
+                href="/login"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setUseRecovery((v) => !v);
+                  setCode("");
+                  setError(null);
+                }}
+              >
+                {useRecovery ? "استخدام كود التطبيق بدلًا من ذلك" : "فقدت الجهاز؟ استخدم رمز استرجاع"}
+              </a>
+            </p>
+            <p className="muted center">
+              <a
+                href="/login"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setStep({ kind: "credentials" });
+                  setCode("");
+                  setError(null);
+                  setUseRecovery(false);
+                }}
+              >
+                العودة لتسجيل الدخول من جديد
+              </a>
+            </p>
+          </form>
+        ) : forgot ? (
           <form className="form-col" onSubmit={submitForgot}>
             <label className="field">
               <span>اسم المستخدم أو البريد الإلكتروني</span>
@@ -83,49 +179,50 @@ export default function LoginPage() {
             </p>
           </form>
         ) : (
-        <form className="form-col" onSubmit={submit}>
-          <label className="field">
-            <span>اسم المستخدم</span>
-            <input
-              type="text"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              required
-              autoComplete="username"
-            />
-          </label>
-          <label className="field">
-            <span>كلمة المرور</span>
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              autoComplete="current-password"
-            />
-          </label>
-          <ErrorBox message={error} />
-          <button className="btn btn-primary w-100" type="submit" disabled={busy}>
-            {busy ? "جارٍ تسجيل الدخول…" : "دخول"}
-          </button>
-          <p className="muted center">
-            <a
-              href="/login"
-              onClick={(e) => {
-                e.preventDefault();
-                setForgot(true);
-                setError(null);
-              }}
-            >
-              نسيت كلمة المرور؟
-            </a>
-          </p>
-        </form>
+          <form className="form-col" onSubmit={submit}>
+            <label className="field">
+              <span>اسم المستخدم</span>
+              <input
+                type="text"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                required
+                autoComplete="username"
+              />
+            </label>
+            <label className="field">
+              <span>كلمة المرور</span>
+              <input
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+                autoComplete="current-password"
+              />
+            </label>
+            <ErrorBox message={error} />
+            <button className="btn btn-primary w-100" type="submit" disabled={busy}>
+              {busy ? "جارٍ تسجيل الدخول…" : "دخول"}
+            </button>
+            <p className="muted center">
+              <a
+                href="/login"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setForgot(true);
+                  setError(null);
+                }}
+              >
+                نسيت كلمة المرور؟
+              </a>
+            </p>
+          </form>
         )}
-        <p className="muted center">
-          ليس لديك شركة بعد؟{" "}
-          <a href="/setup">ابدأ إعداد شركة جديدة</a>
-        </p>
+        {step.kind === "credentials" && !forgot && (
+          <p className="muted center">
+            ليس لديك شركة بعد؟ <a href="/setup">ابدأ إعداد شركة جديدة</a>
+          </p>
+        )}
       </Card>
     </div>
   );

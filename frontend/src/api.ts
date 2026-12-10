@@ -289,6 +289,8 @@ export interface User {
   branch?: number | null;
   company?: number | { id: number; name?: string } | null;
   must_change_password?: boolean;
+  mfa_enrolled?: boolean;
+  mfa_enrollment_required?: boolean;
 }
 
 export interface Company {

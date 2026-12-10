@@ -169,6 +169,7 @@ const OpeningEntryPage = lazy(() => import("./pages/accounting/OpeningEntry").th
 const UserPanelPage = lazy(() => import("./pages/UserPanel"));
 import { Loading } from "./components/ui";
 import ForcePasswordChange from "./pages/ForcePasswordChange";
+import ForceMfaEnrollment from "./pages/ForceMfaEnrollment";
 
 const NAV_OPEN_KEY = "erp_nav_open";
 
@@ -179,6 +180,8 @@ function RequireAuth({ children }: { children: ReactNode }) {
   if (!token || !user) return <Navigate to="/login" replace state={{ from: location }} />;
   if (companyIdOf(user) == null) return <Navigate to="/setup" replace />;
   if (user.must_change_password) return <ForcePasswordChange />;
+  // إلزام المصادقة الثنائية للمشرف العام: لا يُفتح النظام قبل تسجيل جهازه.
+  if (user.mfa_enrollment_required) return <ForceMfaEnrollment />;
   return <>{children}</>;
 }
 

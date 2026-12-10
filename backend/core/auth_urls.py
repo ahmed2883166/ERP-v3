@@ -6,8 +6,17 @@ from rest_framework.authtoken.views import ObtainAuthToken
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
-from . import login_security
+from . import login_security, mfa
 from .email_change_views import change_email, confirm_email_change_view
+from .mfa_views import (
+    mfa_disable,
+    mfa_enable,
+    mfa_recovery,
+    mfa_recovery_codes,
+    mfa_setup,
+    mfa_status,
+    mfa_verify,
+)
 from .password_reset import exchange_reset_token, forgot_password, reset_password
 from .serializers import UserSerializer
 from .tokens import issue_token
@@ -62,6 +71,28 @@ class LoginWithUserView(ObtainAuthToken):
                 return _throttle_unavailable("record")
             return Response(exc.detail, status=status.HTTP_400_BAD_REQUEST)
         user = serializer.validated_data["user"]
+        # المصادقة الثانية (TOTP) تسبق إصدار رمز الجلسة: من فعّل جهازًا لا
+        # يدخل بكلمة المرور وحدها، ومن كان مشرفًا عامًا بلا جهاز لا يُصدر له
+        # رمز جلسة أصلًا — رمز تسجيل مؤقت يفتح مساري setup/enable فقط.
+        if mfa.is_enrolled(user):
+            _challenge, challenge_token = mfa.create_challenge(user, ip)
+            return Response(
+                {
+                    "mfa_required": True,
+                    "challenge_token": challenge_token,
+                    "expires_in": mfa.CHALLENGE_TTL_SECONDS,
+                    "user": {"username": user.username},
+                }
+            )
+        if mfa.enrollment_required(user):
+            return Response(
+                {
+                    "mfa_enrollment_required": True,
+                    "enrollment_token": mfa.enrollment_token(user),
+                    "expires_in": mfa.ENROLLMENT_TOKEN_MAX_AGE,
+                    "user": UserSerializer(user).data,
+                }
+            )
         try:
             login_security.record_success(user, username, ip)
         except Exception:
@@ -84,4 +115,12 @@ urlpatterns = [
     # تغيير البريد: طلب من صاحب الحساب، وتأكيد من رابط الرسالة.
     path("change-email/", change_email, name="change-email"),
     path("confirm-email-change/", confirm_email_change_view, name="confirm-email-change"),
+    # المصادقة الثنائية (TOTP): التسجيل، التحقق عند الدخول، الاسترجاع، والتعطيل.
+    path("mfa/setup/", mfa_setup, name="mfa-setup"),
+    path("mfa/enable/", mfa_enable, name="mfa-enable"),
+    path("mfa/verify/", mfa_verify, name="mfa-verify"),
+    path("mfa/recovery/", mfa_recovery, name="mfa-recovery"),
+    path("mfa/status/", mfa_status, name="mfa-status"),
+    path("mfa/disable/", mfa_disable, name="mfa-disable"),
+    path("mfa/recovery-codes/", mfa_recovery_codes, name="mfa-recovery-codes"),
 ]

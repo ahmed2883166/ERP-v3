@@ -10,11 +10,27 @@ import {
 import { apiGet, apiPost, apiPostNoBody, type User } from "./api";
 import { applyTheme, cachedTheme, isThemeName } from "./theme";
 
+/**
+ * نتيجة الخطوة الأولى من الدخول:
+ * - ok: دخل مباشرة (بلا مصادقة ثانية).
+ * - mfa: كلمة المرور صحيحة، والخطوة التالية كود الجهاز.
+ * - enroll: مشرف عام بلا جهاز — لا رمز جلسة قبل تسجيل الجهاز.
+ */
+export type LoginOutcome =
+  | { kind: "ok" }
+  | { kind: "mfa"; challengeToken: string }
+  | { kind: "enroll"; enrollmentToken: string; user: User };
+
 interface AuthState {
   user: User | null;
   token: string | null;
   loading: boolean;
-  login: (username: string, password: string) => Promise<void>;
+  login: (username: string, password: string) => Promise<LoginOutcome>;
+  completeMfa: (
+    challengeToken: string,
+    code: string,
+    mode?: "totp" | "recovery",
+  ) => Promise<void>;
   loginWithToken: (token: string, user: User) => void;
   updateSession: (token: string, user: User) => void;
   updateUser: (user: User) => void;
@@ -64,18 +80,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     else setLoading(false);
   }, [token, refreshMe]);
 
-  const login = useCallback(async (username: string, password: string) => {
-    const res = await apiPost<{ token: string; user: User }>("/auth/login/", {
-      username,
-      password,
-    });
-    if (isThemeName(res.user.theme)) applyTheme(res.user.theme);
-    localStorage.setItem("erp_token", res.token);
-    localStorage.setItem("erp_user", JSON.stringify(res.user));
-    setToken(res.token);
-    setUser(res.user);
-  }, []);
-
   const loginWithToken = useCallback((t: string, u: User) => {
     if (isThemeName(u.theme)) applyTheme(u.theme);
     localStorage.setItem("erp_token", t);
@@ -83,6 +87,52 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(t);
     setUser(u);
   }, []);
+
+  const login = useCallback(
+    async (username: string, password: string): Promise<LoginOutcome> => {
+      const res = await apiPost<{
+        token?: string;
+        user: User;
+        mfa_required?: boolean;
+        challenge_token?: string;
+        mfa_enrollment_required?: boolean;
+        enrollment_token?: string;
+      }>("/auth/login/", { username, password });
+      // الخادم لا يصدر رمز جلسة قبل إتمام المصادقة الثانية (أو تسجيل
+      // جهاز المشرف العام الملزَم) — لا نخزّن جلسة ناقصة.
+      if (res.mfa_required && res.challenge_token) {
+        return { kind: "mfa", challengeToken: res.challenge_token };
+      }
+      if (res.mfa_enrollment_required && res.enrollment_token) {
+        return {
+          kind: "enroll",
+          enrollmentToken: res.enrollment_token,
+          user: res.user,
+        };
+      }
+      if (!res.token) throw new Error("لم يرجع الخادم رمز جلسة.");
+      loginWithToken(res.token, res.user);
+      return { kind: "ok" };
+    },
+    [loginWithToken],
+  );
+
+  const completeMfa = useCallback(
+    async (
+      challengeToken: string,
+      code: string,
+      mode: "totp" | "recovery" = "totp",
+    ) => {
+      const path =
+        mode === "recovery" ? "/auth/mfa/recovery/" : "/auth/mfa/verify/";
+      const res = await apiPost<{ token: string; user: User }>(path, {
+        challenge_token: challengeToken,
+        code,
+      });
+      loginWithToken(res.token, res.user);
+    },
+    [loginWithToken],
+  );
 
   const updateUser = useCallback((u: User) => {
     if (isThemeName(u.theme)) applyTheme(u.theme);
@@ -105,13 +155,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       token,
       loading,
       login,
+      completeMfa,
       loginWithToken,
       updateSession: loginWithToken,
       updateUser,
       logout,
       refreshMe,
     }),
-    [user, token, loading, login, loginWithToken, updateUser, logout, refreshMe],
+    [user, token, loading, login, completeMfa, loginWithToken, updateUser, logout, refreshMe],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

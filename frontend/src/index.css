@@ -1530,3 +1530,34 @@ textarea:focus {
     margin: 12mm;
   }
 }
+
+/* المصادقة الثنائية: رمز QR عند التسجيل وقائمة رموز الاسترجاع */
+.mfa-qr {
+  display: flex;
+  justify-content: center;
+  margin: 0.5rem 0 1rem;
+}
+.mfa-qr svg {
+  width: 200px;
+  height: 200px;
+  background: #ffffff;
+  padding: 8px;
+  border-radius: 8px;
+}
+.mfa-codes {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 0.5rem;
+  padding: 0;
+  margin: 0.5rem 0;
+}
+.mfa-codes code {
+  display: block;
+  padding: 0.4rem 0.6rem;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  text-align: center;
+  letter-spacing: 1px;
+}

@@ -207,6 +207,20 @@ class UserLookupSerializer(serializers.ModelSerializer):
 
 class UserSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     company_name = serializers.CharField(source="company.name", read_only=True)
+    mfa_enrolled = serializers.SerializerMethodField()
+    mfa_enrollment_required = serializers.SerializerMethodField()
+
+    def get_mfa_enrolled(self, obj) -> bool:
+        """هل فعّل صاحب البطاقة المصادقة الثنائية؟ (حالة فقط، لا سر ولا رموز)"""
+        from .mfa import is_enrolled
+
+        return is_enrolled(obj)
+
+    def get_mfa_enrollment_required(self, obj) -> bool:
+        """هل هو مشرف عام لم يسجل جهازه بعد؟ (تعرض الواجهة شاشة التسجيل)"""
+        from .mfa import enrollment_required
+
+        return enrollment_required(obj)
 
     class Meta:
         model = User
@@ -228,6 +242,8 @@ class UserSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
             "is_active",
             "is_superuser",
             "must_change_password",
+            "mfa_enrolled",
+            "mfa_enrollment_required",
         ]
         # role للقراءة فقط: تغيير دور مستخدم يمر بإسناد الأدوار
         # (permissions.UserRole) المحمي، لا بتعديل بطاقة المستخدم.

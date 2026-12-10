@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   apiGet,
@@ -15,6 +15,7 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { groupMenus, isMenuVisible, MODULE_LABELS } from "../nav";
 import { Card, ErrorBox, Loading, PageHeader } from "../components/ui";
+import MfaEnrollment from "../components/MfaEnrollment";
 
 /** الترجمة العربية لأفعال الصلاحيات كما تأتي من الخادم "module:action". */
 const ACTION_LABELS: Record<string, string> = {
@@ -28,13 +29,21 @@ const ACTION_LABELS: Record<string, string> = {
   manage: "إدارة",
 };
 
+interface MfaStatus {
+  enrolled: boolean;
+  required: boolean;
+  device: string;
+  last_used_at: string | null;
+  recovery_codes_left: number;
+}
+
 /**
  * لوحة المستخدم — "لوحتي": بيانات الحساب والدور والشركة والفروع،
  * واختصارات سريعة حسب الدور (نفس قوائم القائمة الجانبية بعد تصفية
  * الصلاحيات)، وملخص الصلاحيات مجمّعة حسب الموديول.
  */
 export default function UserPanelPage() {
-  const { user, updateSession, updateUser } = useAuth();
+  const { user, updateSession, updateUser, refreshMe } = useAuth();
   const { roles, permissions, hasPerm } = usePermissions();
   const companyId = companyIdOf(user);
   const [companyName, setCompanyName] = useState("");
@@ -56,6 +65,51 @@ export default function UserPanelPage() {
   const [emailError, setEmailError] = useState<string | null>(null);
   const [emailBusy, setEmailBusy] = useState(false);
   const [pendingEmail, setPendingEmail] = useState<string>(user?.pending_email ?? "");
+  const [mfa, setMfa] = useState<MfaStatus | null>(null);
+  const [mfaError, setMfaError] = useState<string | null>(null);
+  const [mfaMsg, setMfaMsg] = useState<string | null>(null);
+  const [mfaCodes, setMfaCodes] = useState<string[] | null>(null);
+  const [mfaPassword, setMfaPassword] = useState("");
+  const [mfaCode, setMfaCode] = useState("");
+  const [mfaBusy, setMfaBusy] = useState(false);
+
+  const loadMfa = useCallback(async () => {
+    try {
+      const status = await apiGet<MfaStatus>("/auth/mfa/status/");
+      setMfa(status);
+      setMfaError(null);
+    } catch (e) {
+      setMfaError(e instanceof Error ? e.message : "تعذّر تحميل حالة المصادقة الثنائية");
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadMfa();
+  }, [loadMfa]);
+
+  const mfaAction = async (path: string) => {
+    setMfaError(null);
+    setMfaMsg(null);
+    setMfaCodes(null);
+    setMfaBusy(true);
+    try {
+      const res = await apiPost<{ detail?: string; recovery_codes?: string[] }>(path, {
+        password: mfaPassword,
+        code: mfaCode.trim(),
+      });
+      setMfaMsg(res.detail ?? "تم.");
+      if (res.recovery_codes) setMfaCodes(res.recovery_codes);
+      setMfaPassword("");
+      setMfaCode("");
+      await loadMfa();
+      // تحديث بطاقة المستخدم (mfa_enrolled) حتى تعكس الشاشات الحالة الجديدة.
+      await refreshMe();
+    } catch (e) {
+      setMfaError(e instanceof Error ? e.message : "تعذّر تنفيذ الطلب");
+    } finally {
+      setMfaBusy(false);
+    }
+  };
 
   const changePassword = async () => {
     setPasswordMsg(null);
@@ -325,6 +379,94 @@ export default function UserPanelPage() {
             </div>
             {emailMsg && <div className="success-box">{emailMsg}</div>}
             <ErrorBox message={emailError} />
+          </Card>
+
+          <Card title="المصادقة الثنائية (TOTP)">
+            {!mfa ? (
+              <Loading label="جارٍ تحميل حالة المصادقة الثنائية…" />
+            ) : mfa.enrolled ? (
+              <>
+                <p className="muted">
+                  مفعّلة على: <strong>{mfa.device || "جهاز"}</strong>
+                  {" — "}رموز استرجاع متاحة: <strong>{mfa.recovery_codes_left}</strong>
+                  {mfa.last_used_at ? ` — آخر استخدام: ${mfa.last_used_at}` : ""}
+                </p>
+                <div className="form-grid">
+                  <label className="field">
+                    <span>كلمة المرور الحالية</span>
+                    <input
+                      type="password"
+                      value={mfaPassword}
+                      onChange={(e) => setMfaPassword(e.target.value)}
+                      autoComplete="current-password"
+                    />
+                  </label>
+                  <label className="field">
+                    <span>الكود الحالي من التطبيق</span>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      inputMode="numeric"
+                      value={mfaCode}
+                      onChange={(e) => setMfaCode(e.target.value)}
+                      autoComplete="one-time-code"
+                    />
+                  </label>
+                  <div className="form-actions">
+                    <button
+                      type="button"
+                      className="btn btn-outline-primary"
+                      disabled={mfaBusy || !mfaPassword || mfaCode.trim().length < 6}
+                      onClick={() => void mfaAction("/auth/mfa/recovery-codes/")}
+                    >
+                      رموز استرجاع جديدة
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-outline-danger"
+                      disabled={mfaBusy || !mfaPassword || mfaCode.trim().length < 6}
+                      onClick={() => void mfaAction("/auth/mfa/disable/")}
+                    >
+                      تعطيل المصادقة الثنائية
+                    </button>
+                  </div>
+                </div>
+                {mfa.required && (
+                  <p className="muted small">
+                    المصادقة الثنائية إلزامية للمشرف العام: بعد التعطيل يعيدك النظام إلى
+                    شاشة تسجيل جهاز مباشرة.
+                  </p>
+                )}
+              </>
+            ) : (
+              <>
+                <p className="muted">
+                  فعّلها لتصبح كلمة المرور وحدها غير كافية للدخول: يُطلب كود من تطبيق
+                  المصادقة على تليفونك في كل دخول، ولك رموز استرجاع لمرة واحدة عند فقدان
+                  الجهاز.
+                </p>
+                <MfaEnrollment
+                  onDone={() => {
+                    void loadMfa();
+                    void refreshMe();
+                  }}
+                />
+              </>
+            )}
+            {mfaCodes && (
+              <div className="alert alert-success">
+                <p>رموز الاسترجاع الجديدة — احفظها الآن، لن تُعرض مرة أخرى:</p>
+                <ul className="mfa-codes" dir="ltr">
+                  {mfaCodes.map((c) => (
+                    <li key={c}>
+                      <code>{c}</code>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {mfaMsg && <div className="success-box">{mfaMsg}</div>}
+            <ErrorBox message={mfaError} />
           </Card>
 
           <Card title="اختصارات سريعة حسب دوري">

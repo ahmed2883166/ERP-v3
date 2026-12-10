@@ -1,8 +1,11 @@
 """نماذج النواة: الشركة والفرع والمستخدم والسنة المالية والفترات."""
 
+from django.conf import settings
 from django.contrib.auth.models import AbstractUser
 from django.core.exceptions import ValidationError
 from django.db import models
+
+from .fields import EncryptedCharField
 
 
 class Currency(models.Model):
@@ -434,3 +437,101 @@ class CspReport(models.Model):
 
     def __str__(self):
         return f"{self.effective_directive or self.violated_directive} @ {self.document_uri}"
+
+
+class MfaDevice(models.Model):
+    """جهاز مصادقة ثنائية (TOTP) لمستخدم — سر واحد مشفَّر عند التخزين.
+
+    السر مشفَّر (Fernet عبر EncryptedCharField) لا مخزَّنًا كنص: من قرأ
+    قاعدة البيانات لا يستطيع توليد أكواد صالحة. الجهاز «مؤكد» فقط بعد أن
+    يدخل صاحبه كودًا صحيحًا من تطبيقه؛ الجهاز المعلَّق لا يفرض مصادقة ثانية،
+    فمن بدأ التسجيل ثم أغلق الصفحة لا يُقفل حسابه.
+
+    last_counter يحفظ آخر عدّاد زمني استُهلك: الكود نفسه لا يُقبل مرتين،
+    فلا يصلح كود شاهده أحد على الشاشة لاحقًا.
+    """
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        verbose_name="المستخدم",
+        related_name="mfa_devices",
+    )
+    name = models.CharField("اسم الجهاز", max_length=64, blank=True, default="")
+    secret = EncryptedCharField("سر TOTP (مشفَّر)", max_length=64)
+    confirmed_at = models.DateTimeField("تاريخ التأكيد", null=True, blank=True)
+    last_counter = models.BigIntegerField("آخر عدّاد مستهلك", null=True, blank=True)
+    last_used_at = models.DateTimeField("آخر استخدام", null=True, blank=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "جهاز مصادقة ثنائية"
+        verbose_name_plural = "أجهزة المصادقة الثنائية"
+        ordering = ["user", "-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user"],
+                condition=models.Q(confirmed_at__isnull=False),
+                name="uniq_confirmed_mfa_device_per_user",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.user.username} — {self.name or 'جهاز'}"
+
+
+class MfaRecoveryCode(models.Model):
+    """رمز استرجاع لمرة واحدة — يُخزَّن كبصمة HMAC لا كنص.
+
+    الرموز تُعرض للمستخدم مرة واحدة عند التسجيل (أو عند إعادة توليدها).
+    البصمة بمفتاح مشتق من SECRET_KEY، فلا تكفي نسخة من قاعدة البيانات
+    لتوليد رموز صالحة، ولا يمكن استعادة الرموز من الجدول.
+    """
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        verbose_name="المستخدم",
+        related_name="mfa_recovery_codes",
+    )
+    code_hash = models.CharField("بصمة الرمز (HMAC-SHA256)", max_length=64, unique=True)
+    created_at = models.DateTimeField("تاريخ الإصدار", auto_now_add=True)
+    used_at = models.DateTimeField("تاريخ الاستخدام", null=True, blank=True)
+
+    class Meta:
+        verbose_name = "رمز استرجاع"
+        verbose_name_plural = "رموز الاسترجاع"
+        ordering = ["user", "created_at"]
+
+    def __str__(self):
+        return f"{self.user.username} — {'مستخدم' if self.used_at else 'متاح'}"
+
+
+class MfaChallenge(models.Model):
+    """تحدّي الدخول الثاني: بعد صحة كلمة المرور، قبل إدخال الكود.
+
+    يُخزَّن كبصمة SHA-256 لرمز عشوائي، ويُحرق بعد الاستخدام أو بعد
+    MFA_CHALLENGE_MAX_ATTEMPTS محاولة فاشلة أو بانتهاء مدته — فلا يبقى
+    تحدٍّ صالحًا بعد أن يغلقه المستخدم أو تنتهي مهلته.
+    """
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        verbose_name="المستخدم",
+        related_name="mfa_challenges",
+    )
+    token_hash = models.CharField("بصمة التحدي (SHA-256)", max_length=64, unique=True)
+    attempts = models.PositiveSmallIntegerField("محاولات فاشلة", default=0)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+    expires_at = models.DateTimeField("ينتهي في")
+    consumed_at = models.DateTimeField("تاريخ الإغلاق", null=True, blank=True)
+    ip = models.CharField("عنوان IP", max_length=64, blank=True, default="")
+
+    class Meta:
+        verbose_name = "تحدّي مصادقة ثنائية"
+        verbose_name_plural = "تحدّيات المصادقة الثنائية"
+        ordering = ["user", "-created_at"]
+
+    def __str__(self):
+        return f"{self.user.username} — {'مغلق' if self.consumed_at else 'مفتوح'}"

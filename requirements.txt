@@ -10,6 +10,9 @@ psycopg[binary]==3.3.9
 openpyxl==3.1.5
 # Field encryption at rest (HR national ID / bank account) — Fernet.
 cryptography==51.0.1
+# QR لصفحة تسجيل جهاز المصادقة الثنائية (SVG بلا Pillow). التحقق نفسه
+# بالـstdlib (hmac/hashlib) — هذه المكتبة لا تدخل مسار الدخول.
+qrcode==8.2
 # Production server (cloud compose) + static files (admin) behind Caddy
 gunicorn==27.0.1
 whitenoise==6.12.0

@@ -10,6 +10,7 @@ class AuditLogSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
     user_name = serializers.SerializerMethodField()
     action_label = serializers.CharField(source="get_action_display", read_only=True)
     resource_label = serializers.SerializerMethodField()
+    branch_name = serializers.CharField(source="branch.name", read_only=True, default=None)
 
     class Meta:
         model = AuditLog
@@ -17,6 +18,8 @@ class AuditLogSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
             "id",
             "user",
             "user_name",
+            "branch",
+            "branch_name",
             "action",
             "action_label",
             "resource_type",

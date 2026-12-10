@@ -265,6 +265,24 @@ def assert_company_wide_admin(user, company, *, action="هذا الإجراء"):
     raise PermissionDenied(f"{action} يخص الشركة كلها — يحتاج صلاحية كل الفروع (branch:all) أو حساب مدير الشركة.")
 
 
+def branch_scope_q(branch, field="branch"):
+    """شرط نطاق الفرع الواحد: صفوف الفرع + الصفوف القديمة بلا فرع.
+
+    قاعدة المشروع للصف الذي أُنشئ قبل ميزة الفروع (فرعه NULL): يبقى
+    ظاهرًا في كل الفروع حتى تُنسَب له فرع، ولا يُنسب صامتًا إلى فرع ولا
+    يُخفى من فرع (نفس ما تقرره apply_branch_filter أدناه، و
+    assert_document_branch، وtreasury_branch_mismatch). تُجمع القاعدة هنا
+    في مكان واحد حتى لا تنحرف عنها قائمة جديدة تكتب تصفيتها بنفسها.
+
+    الاستثناء الوحيد المقصود في المشروع هو المرفقات (attachments): المرفق
+    الذي تعذّر تحديد مستنده لا يُعرض لمستخدم محدود بفرع، لأن نسبته لأي
+    فرع ستكون تخمينًا على ملف — انظر attachments/migrations/0002.
+
+    field: مسار حقل الفرع على النموذج (مثل "asset__branch").
+    """
+    return Q(**{field: branch}) | Q(**{f"{field}__isnull": True})
+
+
 class BranchScopedMixin:
     """ViewSet تُصفّى قوائمه بالفرع النشط (إن وُجد).
 
@@ -287,7 +305,7 @@ class BranchScopedMixin:
             if can_view_all_branches(user, company_from_request(self.request)):
                 return qs
             return qs.none()
-        return qs.filter(Q(**{self.branch_field: branch}) | Q(**{f"{self.branch_field}__isnull": True}))
+        return qs.filter(branch_scope_q(branch, self.branch_field))
 
     def perform_create(self, serializer):
         """الإنشاء: فرع المستخدم المحدود يُملأ ولا يُقبل فرع آخر.

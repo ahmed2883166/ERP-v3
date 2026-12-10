@@ -100,6 +100,7 @@ class PurchaseOrderViewSet(PurchaseAuditMixin, BranchScopedMixin, CompanyScopedM
             action="create",
             resource_type="purchase_order",
             object_id=order.pk,
+            branch=getattr(order, "branch", None),
             label=order.number,
             details={"total": str(order.total)},
         )
@@ -163,6 +164,7 @@ class PurchaseInvoiceViewSet(PurchaseAuditMixin, CompanyScopedMixin, BranchScope
             action="create",
             resource_type="purchase_invoice",
             object_id=invoice.pk,
+            branch=getattr(invoice, "branch", None),
             label=invoice.number,
             details={"total": str(invoice.total)},
         )
@@ -380,6 +382,7 @@ class SupplierRFQViewSet(PurchaseAuditMixin, BranchScopedMixin, CompanyScopedMix
             action="create",
             resource_type="supplier_rfq",
             object_id=rfq.pk,
+            branch=getattr(rfq, "branch", None),
             label=rfq.number,
             details={},
         )
@@ -546,6 +549,7 @@ class GoodsReceiptNoteViewSet(PurchaseAuditMixin, CompanyScopedMixin, BranchScop
             action="create",
             resource_type="goods_receipt",
             object_id=grn.pk,
+            branch=getattr(grn, "branch", None),
             label=grn.number,
             details={"purchase_order": grn.purchase_order.number},
         )
@@ -634,6 +638,7 @@ class SupplierAdvanceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             action="create",
             resource_type="supplier_advance",
             object_id=advance.pk,
+            branch=getattr(advance, "branch", None),
             label=advance.number,
             details={"amount": str(advance.amount), "supplier": advance.supplier.name},
         )

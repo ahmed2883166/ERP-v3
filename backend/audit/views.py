@@ -2,14 +2,14 @@
 
 from rest_framework import viewsets
 
-from core.permissions import CompanyScopedMixin
+from core.permissions import CompanyScopedMixin, branch_read_scope, branch_scope_q
 
 from .models import AuditLog
 from .serializers import AuditLogSerializer
 
 
 class AuditLogViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
-    queryset = AuditLog.objects.select_related("user", "company")
+    queryset = AuditLog.objects.select_related("user", "company", "branch")
     serializer_class = AuditLogSerializer
     permission_map = {
         "list": ("audit", "view"),
@@ -18,6 +18,13 @@ class AuditLogViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
 
     def get_queryset(self):
         qs = super().get_queryset()
+        # نطاق الفرع: ?branch= أو X-Branch يضيّق صراحة، وإلا فرع المستخدم
+        # المحدود بفرع؛ وصاحب كل الفروع يبقى على الشركة كلها بلا اختيار.
+        # والأحداث بلا فرع (قديمة أو نظامية) تبقى ظاهرة في كل الفروع —
+        # قاعدة المشروع نفسها (core.permissions.branch_scope_q).
+        branch = branch_read_scope(self.request)
+        if branch is not None:
+            qs = qs.filter(branch_scope_q(branch))
         params = self.request.query_params
         user_id = params.get("user")
         if user_id:

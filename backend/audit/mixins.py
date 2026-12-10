@@ -55,6 +55,7 @@ class AuditLogMixin:
             object_id=instance.pk,
             label=label,
             details=payload,
+            branch=getattr(instance, "branch", None),
         )
 
     def perform_create(self, serializer):

@@ -23,6 +23,7 @@ from django.utils import timezone
 
 from accounting.models import JournalEntry
 from accounting.services import get_or_create_account, period_open_for, post_journal, reverse_journal
+from audit.decorators import audited
 from audit.services import log_action
 from core.services import next_number
 from retail.costing import consume_stock
@@ -30,6 +31,24 @@ from retail.models import Stock
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
+from .audit_trail import (
+    APPOINTMENT_AUDIT_FIELDS,
+    INSURANCE_CLAIM_AUDIT_FIELDS,
+    LAB_ORDER_AUDIT_FIELDS,
+    PRESCRIPTION_AUDIT_FIELDS,
+    VISIT_AUDIT_FIELDS,
+    VISIT_INVOICE_AUDIT_FIELDS,
+    VISIT_PAYMENT_AUDIT_FIELDS,
+    appointment_label,
+    claim_created,
+    claim_decided,
+    claim_decision_action,
+    claim_settled,
+    invoice_posted,
+    payment_created,
+    payment_label,
+    prescription_label,
+)
 from .models import (
     Appointment,
     InsuranceClaim,
@@ -155,6 +174,7 @@ def check_doctor_free(*, company, doctor, start, duration_minutes, exclude_id=No
 
 
 @transaction.atomic
+@audited(action="confirm", resource_type="appointment", document=Appointment, source="appointment_id", fields=APPOINTMENT_AUDIT_FIELDS, label=appointment_label)
 def confirm_appointment(appointment_id, *, company, actor=None) -> Appointment:
     appt = Appointment.objects.select_for_update().get(pk=appointment_id, company=company)
     if appt.status != Appointment.Status.BOOKED:
@@ -165,6 +185,7 @@ def confirm_appointment(appointment_id, *, company, actor=None) -> Appointment:
 
 
 @transaction.atomic
+@audited(action="cancel", resource_type="appointment", document=Appointment, source="appointment_id", fields=APPOINTMENT_AUDIT_FIELDS, label=appointment_label)
 def cancel_appointment(appointment_id, *, company, actor=None) -> Appointment:
     """إلغاء موعد — مرفوض إن اكتمل (له زيارة) أو أُلغي من قبل."""
     appt = Appointment.objects.select_for_update().get(pk=appointment_id, company=company)
@@ -178,6 +199,7 @@ def cancel_appointment(appointment_id, *, company, actor=None) -> Appointment:
 
 
 @transaction.atomic
+@audited(action="update", resource_type="appointment", document=Appointment, source="appointment_id", fields=APPOINTMENT_AUDIT_FIELDS, label=appointment_label, details=lambda before, after, result: {"event": "no_show"})
 def mark_no_show(appointment_id, *, company, actor=None) -> Appointment:
     appt = Appointment.objects.select_for_update().get(pk=appointment_id, company=company)
     if appt.status not in APPOINTMENT_ACTIVE:
@@ -193,6 +215,7 @@ def mark_no_show(appointment_id, *, company, actor=None) -> Appointment:
 
 
 @transaction.atomic
+@audited(action="create", resource_type="visit", document=Visit, fields=VISIT_AUDIT_FIELDS, log_document="result", label_field="number")
 def create_visit(
     *,
     company,
@@ -258,6 +281,7 @@ def create_visit(
 
 
 @transaction.atomic
+@audited(action="cancel", resource_type="visit", document=Visit, source="visit_id", fields=VISIT_AUDIT_FIELDS, label_field="number")
 def cancel_visit(visit_id, *, company, actor=None) -> Visit:
     """إلغاء زيارة — مرفوضة بعد الفوترة أو تنفيذ خدمة عليها.
 
@@ -306,6 +330,7 @@ def ensure_visit_accepts_prescription(visit) -> None:
 
 
 @transaction.atomic
+@audited(action="post", resource_type="prescription", document=Prescription, source="prescription_id", fields=PRESCRIPTION_AUDIT_FIELDS, label=prescription_label)
 def dispense_prescription(prescription_id, *, company, actor=None) -> Prescription:
     """صرف روشتة: استهلاك الأصناف المخزّنة من المخزون بتكلفة محرك الجرد
     + قيد مدين 5000 / دائن 1200 بإجمالي التكلفة.
@@ -446,6 +471,7 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
 
 
 @transaction.atomic
+@audited(action="update", resource_type="lab_order", document=LabOrder, source="order_id", fields=LAB_ORDER_AUDIT_FIELDS, label_field="test_name")
 def record_lab_result(order_id, result_text, attachment_ref="", *, company, actor=None) -> LabOrder:
     order = LabOrder.objects.select_for_update().get(pk=order_id, company=company)
     if order.status != LabOrder.Status.ORDERED:
@@ -462,6 +488,7 @@ def record_lab_result(order_id, result_text, attachment_ref="", *, company, acto
 
 
 @transaction.atomic
+@audited(action="cancel", resource_type="lab_order", document=LabOrder, source="order_id", fields=LAB_ORDER_AUDIT_FIELDS, label_field="test_name")
 def cancel_lab_order(order_id, *, company, actor=None) -> LabOrder:
     """إلغاء طلب فحص — مرفوض إن كانت الزيارة مفوترة (الفحص على الفاتورة)."""
     order = LabOrder.objects.select_for_update().select_related("visit").get(pk=order_id, company=company)
@@ -495,6 +522,7 @@ def refresh_visit_invoice_totals(invoice):
     return invoice
 
 
+@audited(action="update", resource_type="visit_invoice", document=VisitInvoice, source="invoice", fields=VISIT_INVOICE_AUDIT_FIELDS, label_field="number")
 def apply_visit_invoice_adjustments(invoice, adjustments=None):
     """بنود المريض المرنة كلقطات: None افتراضية، قائمة محددة، فارغة بلا بنود."""
     if invoice.status != VisitInvoice.Status.DRAFT:
@@ -570,6 +598,7 @@ def apply_visit_invoice_adjustments(invoice, adjustments=None):
 
 
 @transaction.atomic
+@audited(action="create", resource_type="visit_invoice", document=VisitInvoice, fields=VISIT_INVOICE_AUDIT_FIELDS, log_document="result", label_field="number")
 def create_visit_invoice(
     *, company, branch, visit, invoice_date, examination_fee, notes="", user=None, adjustments=None, branch_scope=None
 ) -> VisitInvoice:
@@ -669,6 +698,7 @@ def create_visit_invoice(
 
 
 @transaction.atomic
+@audited(action="post", resource_type="visit_invoice", document=VisitInvoice, source="invoice_id", fields=VISIT_INVOICE_AUDIT_FIELDS, label_field="number", details=invoice_posted)
 def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     """ترحيل فاتورة زيارة: مدين 1100 بحصة المريض + مدين 1120 بحصة التأمين
     / دائن 4310 بالإجمالي. نسبة التغطية من ملف المريض وقت الترحيل."""
@@ -895,6 +925,7 @@ def insurance_outstanding(invoice: VisitInvoice) -> Decimal:
 
 
 @transaction.atomic
+@audited(action="create", resource_type="visit_payment", document=VisitInvoice, source="invoice", fields=VISIT_INVOICE_AUDIT_FIELDS, log_document="result", result_fields=VISIT_PAYMENT_AUDIT_FIELDS, label=payment_label, details=payment_created)
 def collect_visit_payment(
     *, company, branch, invoice, treasury_account, payment_date, amount, kind, notes="", user=None
 ) -> VisitPayment:
@@ -1047,6 +1078,7 @@ def reverse_visit_payment(payment_id, *, company, actor=None) -> VisitPayment:
 
 
 @transaction.atomic
+@audited(action="submit", resource_type="insurance_claim", document=VisitInvoice, source="invoice_id", fields=VISIT_INVOICE_AUDIT_FIELDS, log_document="result", result_fields=INSURANCE_CLAIM_AUDIT_FIELDS, label_field="number", details=claim_created)
 def submit_insurance_claim(invoice_id, *, company, actor=None) -> InsuranceClaim:
     """تقديم مطالبة تأمين على فاتورة مرحّلة لها حصة تأمين."""
     invoice = (
@@ -1083,6 +1115,7 @@ def submit_insurance_claim(invoice_id, *, company, actor=None) -> InsuranceClaim
 
 
 @transaction.atomic
+@audited(action=claim_decision_action, resource_type="insurance_claim", document=InsuranceClaim, source="claim_id", fields=INSURANCE_CLAIM_AUDIT_FIELDS, label_field="number", details=claim_decided)
 def decide_insurance_claim(
     claim_id, decision, approved_amount=None, notes="", *, company, actor=None
 ) -> InsuranceClaim:
@@ -1181,6 +1214,7 @@ def decide_insurance_claim(
 
 
 @transaction.atomic
+@audited(action="update", resource_type="insurance_claim", document=InsuranceClaim, source="claim_id", fields=INSURANCE_CLAIM_AUDIT_FIELDS, label_field="number", details=lambda before, after, result: {"event": "dispute", "decision_notes": result.decision_notes})
 def dispute_insurance_claim(claim_id, notes="", *, company, actor=None) -> InsuranceClaim:
     """الاعتراض على قرار المطالبة (اعتماد جزئي/رفض/تعديل قرار التأمين)
     — ينقلها إلى حالة مستقلة DISPUTED بدل بقائها على القرار القديم."""
@@ -1199,6 +1233,7 @@ def dispute_insurance_claim(claim_id, notes="", *, company, actor=None) -> Insur
 
 
 @transaction.atomic
+@audited(action="submit", resource_type="insurance_claim", document=InsuranceClaim, source="claim_id", fields=INSURANCE_CLAIM_AUDIT_FIELDS, label_field="number", details=lambda before, after, result: {"event": "resubmit", "resubmission_count": result.resubmission_count})
 def resubmit_insurance_claim(claim_id, *, company, actor=None) -> InsuranceClaim:
     """إعادة تقديم مطالبة مرفوضة أو معترَض عليها — تعود SUBMITTED
     ليُبت فيها من جديد. المطالبة كان جزءها المرفوض قد أُعيد تصنيفه
@@ -1276,6 +1311,7 @@ def resubmit_insurance_claim(claim_id, *, company, actor=None) -> InsuranceClaim
 
 
 @transaction.atomic
+@audited(action="update", resource_type="insurance_claim", document=InsuranceClaim, source="claim_id", fields=INSURANCE_CLAIM_AUDIT_FIELDS, label_field="number", details=claim_settled)
 def settle_insurance_claim(claim_id, *, company, actor=None) -> InsuranceClaim:
     """تسوية مطالبة معتمَدة بعد اكتمال تحصيل المستحق التأميني —
     حالة مستقلة SETTLED تغلق دورة المتابعة."""

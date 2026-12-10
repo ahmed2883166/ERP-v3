@@ -131,7 +131,7 @@ def post_treasury_opening(account, *, user=None, entry_date=None):
         "debit": amount if opening < 0 else Decimal("0"),
         "credit": amount if opening > 0 else Decimal("0"),
     }
-    return post_journal(
+    entry = post_journal(
         company=account.company,
         entry_date=entry_date or timezone.localdate(),
         description=f"رصيد افتتاحي — {account.name}",
@@ -142,6 +142,21 @@ def post_treasury_opening(account, *, user=None, entry_date=None):
         branch=account.branch,
         confirm_negative_treasury=True,
     )
+    log_action(
+        user=user,
+        company=account.company,
+        action="post",
+        resource_type="treasury_account",
+        object_id=account.pk,
+        label=account.name,
+        details={
+            "event": "opening_balance",
+            "opening_balance": str(account.opening_balance or 0),
+            "journal_entry": entry.number,
+            "branch": account.branch_id,
+        },
+    )
+    return entry
 
 
 @transaction.atomic

@@ -30,6 +30,17 @@ AUDITED_MODULES = (
     "tax.services",
     "treasury.services",
     "warehouses.services",
+    # موديولات كانت خارج الفحص رغم أنها تسجّل: إضافتها تمنع أي دالة
+    # جديدة فيها من المرور بلا حدث.
+    "accruals.services",
+    "budgets.services",
+    "cash_commitments.services",
+    "cheques.services",
+    "currency.services",
+    "custody.services",
+    "petty_cash.services",
+    "price_lists.services",
+    "procurement.services",
 )
 
 # استثناءات مكتوبة بسبتها — كل سبب يشرح أين يُسجَّل الحدث فعلًا.
@@ -85,6 +96,18 @@ EXEMPT = {
             "اقتراحات مطابقة للعرض فقط (persisted=False) — لا تكتب شيئًا؛ الاسم يبدأ بـmatch_ فيلتقطه الحارس."
         ),
     },
+    "accruals.services": {},
+    "budgets.services": {},
+    "cash_commitments.services": {},
+    "cheques.services": {},
+    "currency.services": {
+        "convert_to_base": "تحويل حسابي بحت (ضرب وتقريب للقرش) — لا يكتب صفًا ولا يمسّ مستندًا.",
+        "convert_from_base": "تحويل حسابي بحت (قسمة وتقريب للقرش) — لا يكتب صفًا ولا يمسّ مستندًا.",
+    },
+    "custody.services": {},
+    "petty_cash.services": {},
+    "price_lists.services": {},
+    "procurement.services": {},
     "tax.services": {},
     "warehouses.services": {},
 }

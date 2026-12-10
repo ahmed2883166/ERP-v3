@@ -205,13 +205,50 @@ class StorageLocationViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         if branch is not None and warehouse.branch_id != branch.pk:
             raise ValidationError({"warehouse": "المخزن لا يتبع الفرع النشط."})
 
+    def _log_location(self, location, action, details=None):
+        """موقع تخزين: من أنشأه أو عدّله أو حذفه — المسار لا يمرّ بالخدمة."""
+        payload = {
+            "warehouse": location.warehouse_id,
+            "code": location.code,
+            "name": location.name,
+            "kind": location.kind,
+            "parent": location.parent_id,
+        }
+        if details:
+            payload.update(details)
+        log_action(
+            user=self.request.user,
+            company=location.company,
+            action=action,
+            resource_type="storage_location",
+            object_id=location.pk,
+            label=f"{location.warehouse.name} — {location.code}",
+            details=payload,
+        )
+
     def perform_create(self, serializer):
         self._assert_warehouse_in_branch(serializer.validated_data.get("warehouse"))
         super().perform_create(serializer)
+        self._log_location(serializer.instance, "create")
 
     def perform_update(self, serializer):
         self._assert_warehouse_in_branch(serializer.validated_data.get("warehouse", serializer.instance.warehouse))
+        before = {
+            field: getattr(serializer.instance, field)
+            for field in ("code", "name", "kind", "parent_id", "warehouse_id")
+        }
         serializer.save()
+        changes = {
+            field: {"old": before[field], "new": getattr(serializer.instance, field)}
+            for field in before
+            if before[field] != getattr(serializer.instance, field)
+        }
+        if changes:
+            self._log_location(serializer.instance, "update", {"changes": changes})
+
+    def perform_destroy(self, instance):
+        self._log_location(instance, "delete")
+        instance.delete()
 
     @action(detail=True, methods=["get"], url_path="balances")
     def balances(self, request, pk=None):

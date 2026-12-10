@@ -20,6 +20,7 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
+from accounting.models import JournalEntry
 from accounting.services import get_account, post_journal
 from core.models import Branch, User
 from partners.services import create_customer_with_opening, create_supplier_with_opening
@@ -44,7 +45,22 @@ from .models import (
     SubcontractorContract,
     SubcontractorPayment,
 )
-from .services import collect_billing, create_direct_expense, create_subcontractor_payment
+from .services import (
+    approve_billing,
+    approve_subcontractor_certificate,
+    collect_billing,
+    create_direct_expense,
+    create_subcontractor_payment,
+    post_material_issue,
+    release_retention,
+    reverse_billing,
+    reverse_collection,
+    reverse_direct_expense,
+    reverse_material_issue,
+    reverse_retention_release,
+    reverse_subcontractor_payment,
+    submit_billing,
+)
 from .tests import make_company
 
 TODAY = datetime.date.today()
@@ -568,3 +584,372 @@ class ContractingBranchDocumentTests(TestCase):
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content[:300])
+
+    def test_foreign_branch_treasury_account_is_refused(self):
+        """خزينة فرع آخر في المصروف/الدفعة: مرفوضة في الخدمة والواجهة.
+
+        كان الفحص على شركة حساب الخزينة وحده: مستخدم محدود بفرع يمرّر
+        فرعه مع خزينة فرع آخر فيصرف من رصيد فرع آخر بلا أن يلمسه.
+        """
+        own, other = self.docs["own"], self.docs["other"]
+        payloads = [
+            (
+                "direct-expenses",
+                {
+                    "project": own["project"].pk,
+                    "branch": self.branch.pk,
+                    "treasury_account": other["cash"].pk,
+                    "description": "نقل",
+                    "amount": "100",
+                    "expense_date": str(TODAY),
+                },
+            ),
+            (
+                "subcontractor-payments",
+                {
+                    "contract": own["subcontract"].pk,
+                    "branch": self.branch.pk,
+                    "treasury_account": other["cash"].pk,
+                    "payment_date": str(TODAY),
+                    "amount": "100",
+                },
+            ),
+        ]
+        for path, payload in payloads:
+            resp = self.client.post(f"/api/contracting/{path}/", payload, format="json")
+            self.assertEqual(resp.status_code, 400, f"{path}: {resp.status_code} {resp.content[:200]}")
+            self.assertIn("لا يطابق فرع الحركة", resp.content.decode())
+
+        with self.assertRaisesMessage(ValueError, "لا يطابق فرع الحركة"):
+            create_direct_expense(
+                company=self.company,
+                branch=self.branch,
+                project=own["project"],
+                treasury_account=other["cash"],
+                description="نقل",
+                amount=Decimal("100"),
+                expense_date=TODAY,
+                user=self.user,
+            )
+        with self.assertRaisesMessage(ValueError, "لا يطابق فرع الحركة"):
+            create_subcontractor_payment(
+                company=self.company,
+                branch=self.branch,
+                contract=own["subcontract"],
+                treasury_account=other["cash"],
+                payment_date=TODAY,
+                amount=Decimal("100"),
+                user=self.user,
+            )
+        self.assertEqual(DirectExpense.objects.count(), 2)
+        self.assertEqual(SubcontractorPayment.objects.count(), 2)
+
+    def test_document_branch_must_match_project_branch(self):
+        """فرع المستند = فرع مشروعه — حتى لصاحب «كل الفروع».
+
+        بلا هذا كان صاحب branch:all يصرف من فرع أ على مشروع فرع ب،
+        فيظهر المصروف في كتاب فرع والتكلفة على مشروع فرع آخر.
+        """
+        own, other = self.docs["own"], self.docs["other"]
+        admin_client = APIClient()
+        admin_client.force_authenticate(user=self.admin)
+
+        resp = admin_client.post(
+            "/api/contracting/direct-expenses/",
+            {
+                "project": other["project"].pk,
+                "branch": self.branch.pk,
+                "treasury_account": own["cash"].pk,
+                "description": "نقل",
+                "amount": "100",
+                "expense_date": str(TODAY),
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content[:300])
+        self.assertIn("لا يطابق فرع المشروع", resp.content.decode())
+
+        resp = admin_client.post(
+            "/api/contracting/subcontractor-payments/",
+            {
+                "contract": other["subcontract"].pk,
+                "branch": self.branch.pk,
+                "treasury_account": own["cash"].pk,
+                "payment_date": str(TODAY),
+                "amount": "100",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content[:300])
+        self.assertIn("لا يطابق فرع المشروع", resp.content.decode())
+
+        with self.assertRaisesMessage(ValueError, "لا يطابق فرع المشروع"):
+            create_direct_expense(
+                company=self.company,
+                branch=self.branch,
+                project=other["project"],
+                treasury_account=own["cash"],
+                description="نقل",
+                amount=Decimal("100"),
+                expense_date=TODAY,
+                user=self.admin,
+            )
+        with self.assertRaisesMessage(ValueError, "لا يطابق فرع المشروع"):
+            create_subcontractor_payment(
+                company=self.company,
+                branch=self.branch,
+                contract=other["subcontract"],
+                treasury_account=own["cash"],
+                payment_date=TODAY,
+                amount=Decimal("100"),
+                user=self.admin,
+            )
+
+        # الزوج الصحيح (فرع المشروع وخزينته) يمر كما كان.
+        resp = admin_client.post(
+            "/api/contracting/direct-expenses/",
+            {
+                "project": other["project"].pk,
+                "branch": self.branch_b.pk,
+                "treasury_account": other["cash"].pk,
+                "description": "نقل",
+                "amount": "100",
+                "expense_date": str(TODAY),
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content[:300])
+
+    def test_service_paths_refuse_foreign_branch_documents(self):
+        """الاعتماد/الترحيل/العكس/الإفراج ترفض مستند فرع آخر في الخدمة نفسها.
+
+        كانت الحماية في العرض وحده (get_object)؛ مسار خدمة يُنادى
+        بمعرّف مباشر كان يعتمد أو يعكس مستند فرع آخر.
+        """
+        other = self.docs["other"]
+        before = JournalEntry.objects.count()
+        calls = [
+            (submit_billing, {"billing_id": other["billing"].pk}),
+            (approve_billing, {"billing_id": other["billing"].pk}),
+            (reverse_billing, {"billing_id": other["billing"].pk}),
+            (release_retention, {"billing_id": other["billing"].pk, "amount": Decimal("100")}),
+            (approve_subcontractor_certificate, {"certificate_id": other["certificate"].pk}),
+            (reverse_retention_release, {"release_id": other["release"].pk}),
+            (reverse_collection, {"collection_id": other["collection"].pk}),
+            (reverse_subcontractor_payment, {"payment_id": other["payment"].pk}),
+            (post_material_issue, {"issue_id": other["issue"].pk}),
+            (reverse_material_issue, {"issue_id": other["issue"].pk}),
+            (reverse_direct_expense, {"expense_id": other["expense"].pk}),
+        ]
+        for func, kwargs in calls:
+            with self.assertRaisesMessage(ValueError, "خارج نطاقك", msg=func.__name__):
+                func(company=self.company, actor=self.user, branch_scope=self.branch, **kwargs)
+        self.assertEqual(JournalEntry.objects.count(), before)
+
+        # والواجهة ترفض المستند نفسه بالمعرّف (404 قبل الخدمة).
+        actions = [
+            ("billings", other["billing"].pk, "approve"),
+            ("billings", other["billing"].pk, "reverse"),
+            ("subcontractor-certificates", other["certificate"].pk, "approve"),
+            ("retention-releases", other["release"].pk, "reverse"),
+            ("billing-collections", other["collection"].pk, "reverse"),
+            ("subcontractor-payments", other["payment"].pk, "reverse"),
+            ("material-issues", other["issue"].pk, "post"),
+            ("direct-expenses", other["expense"].pk, "reverse"),
+        ]
+        for path, pk, action in actions:
+            resp = self.client.post(f"/api/contracting/{path}/{pk}/{action}/", {}, format="json")
+            self.assertEqual(resp.status_code, 404, f"{path}/{action}: {resp.status_code} {resp.content[:200]}")
+        self.assertEqual(JournalEntry.objects.count(), before)
+
+    def test_post_material_issue_rechecks_project_branch(self):
+        """مسودة صرفية محفوظة بفرع لا يطابق مشروعها لا تُرحَّل.
+
+        الثغرة القديمة كانت تسمح بحفظ الصرفية على فرع آخر؛ الترحيل
+        كان يمضي على فرع الصرفية بلا إعادة فحص، فيستهلك مخزون فرع
+        ويكتب التكلفة على مشروع فرع آخر.
+        """
+        own = self.docs["own"]
+        draft = MaterialIssue.objects.create(
+            company=self.company,
+            branch=self.branch_b,
+            project=own["project"],
+            product=self.product,
+            quantity=Decimal("1"),
+            issue_date=TODAY,
+            number="MI-LEGACY",
+        )
+        admin_client = APIClient()
+        admin_client.force_authenticate(user=self.admin)
+        resp = admin_client.post(f"/api/contracting/material-issues/{draft.pk}/post/?branch=all", {}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content[:300])
+        self.assertIn("لا يطابق فرع المشروع", resp.content.decode())
+
+        with self.assertRaisesMessage(ValueError, "لا يطابق فرع المشروع"):
+            post_material_issue(draft.pk, company=self.company, actor=self.admin)
+        draft.refresh_from_db()
+        self.assertEqual(draft.status, MaterialIssue.Status.DRAFT)
+
+    def test_release_adjustments_and_subcontract_line_posts(self):
+        """مسارات POST للإفراج عن المحجوز وبنود الإضافة وبنود مقاول الباطن."""
+        own, other = self.docs["own"], self.docs["other"]
+
+        # إفراج محجوز على مستخلص فرع آخر: 404 قبل الخدمة.
+        resp = self.client.post(
+            f"/api/contracting/billings/{other['billing'].pk}/release/",
+            {"amount": "100", "release_date": str(TODAY)},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 404, resp.content[:300])
+
+        # مستخلص جديد بمسودة: بند إضافة ثم اعتماد ثم إفراج عن محجوزه.
+        resp = self.client.post(
+            "/api/contracting/billings/",
+            {
+                "project": own["project"].pk,
+                "contract": own["contract"].pk,
+                "billing_date": str(TODAY),
+                "retention_rate": "10",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content[:300])
+        billing_id = resp.data["id"]
+        resp = self.client.post(
+            "/api/contracting/billing-lines/",
+            {"billing": billing_id, "boq_item": own["boq"].pk, "executed_quantity": "5", "unit_price": "1000"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content[:300])
+
+        resp = self.client.patch(
+            f"/api/contracting/billings/{billing_id}/",
+            {"adjustments": [{"item": self.item.pk, "amount": "50"}]},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content[:300])
+        self.assertEqual(ContractingInvoiceAdjustment.objects.filter(billing_id=billing_id).count(), 1)
+
+        # بنود مستخلص فرع آخر لا تُطبَّق بالمعرّف (404).
+        resp = self.client.patch(
+            f"/api/contracting/billings/{other['billing'].pk}/",
+            {"adjustments": [{"item": self.item.pk, "amount": "50"}]},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 404, resp.content[:300])
+
+        resp = self.client.post(f"/api/contracting/billings/{billing_id}/approve/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content[:300])
+        resp = self.client.post(
+            f"/api/contracting/billings/{billing_id}/release/",
+            {"amount": "100", "release_date": str(TODAY)},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content[:300])
+        self.assertTrue(RetentionRelease.objects.filter(billing_id=billing_id, amount=Decimal("100")).exists())
+
+        # بنود عقد مقاول باطن: عقد مسودة في فرع المستخدم يمر، وعقد فرع آخر يُرفض.
+        resp = self.client.post(
+            "/api/contracting/subcontractor-contracts/",
+            {
+                "subcontractor": own["subcontract"].subcontractor_id,
+                "project": own["project"].pk,
+                "number": "SC-DRAFT",
+                "title": "أعمال إضافية",
+                "amount": "1000",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content[:300])
+        draft_contract = resp.data["id"]
+        line = {
+            "contract": draft_contract,
+            "boq_item": own["boq"].pk,
+            "description": "بند",
+            "unit": "م3",
+            "quantity": "1",
+            "unit_price": "1000",
+        }
+        resp = self.client.post("/api/contracting/subcontractor-contract-lines/", line, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content[:300])
+        resp = self.client.post(
+            "/api/contracting/subcontractor-contract-lines/",
+            {**line, "contract": other["subcontract"].pk, "boq_item": other["boq"].pk},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content[:300])
+        self.assertIn("خارج نطاقك", resp.content.decode())
+
+    def test_secondary_relations_must_match_parent_project(self):
+        """العلاقات الثانوية تتبع مشروع المستند الأب لا أي مشروع.
+
+        بند مقايسة أو عقد أو شهادة من مشروع/عقد آخر كان يمر بالمعرّف،
+        فيُحسب بند مشروع ضمن مستخلص مشروع آخر أو تُسدَّد شهادة عقد من
+        مستحق عقد لا يخصها.
+        """
+        own, other = self.docs["own"], self.docs["other"]
+
+        resp = self.client.post(
+            "/api/contracting/billing-lines/",
+            {
+                "billing": own["billing"].pk,
+                "boq_item": other["boq"].pk,
+                "executed_quantity": "1",
+                "unit_price": "1000",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content[:300])
+        self.assertIn("boq_item", resp.data)
+
+        resp = self.client.post(
+            "/api/contracting/billings/",
+            {
+                "project": own["project"].pk,
+                "contract": other["contract"].pk,
+                "billing_date": str(TODAY),
+                "retention_rate": "10",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content[:300])
+        self.assertIn("contract", resp.data)
+
+        resp = self.client.post(
+            "/api/contracting/subcontractor-contracts/",
+            {
+                "subcontractor": own["subcontract"].subcontractor_id,
+                "project": own["project"].pk,
+                "number": "SC-MIX",
+                "title": "أعمال",
+                "amount": "1000",
+                "lines": [
+                    {
+                        "boq_item": other["boq"].pk,
+                        "description": "بند",
+                        "unit": "م3",
+                        "quantity": "1",
+                        "unit_price": "1000",
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content[:300])
+        self.assertIn("lines", resp.data)
+
+        resp = self.client.post(
+            "/api/contracting/subcontractor-payments/",
+            {
+                "contract": own["subcontract"].pk,
+                "certificate": other["certificate"].pk,
+                "branch": self.branch.pk,
+                "treasury_account": own["cash"].pk,
+                "payment_date": str(TODAY),
+                "amount": "100",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content[:300])
+        self.assertIn("certificate", resp.data)
+        self.assertFalse(SubcontractorPayment.objects.filter(certificate=other["certificate"]).exists())

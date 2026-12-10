@@ -222,6 +222,15 @@ class SubcontractorContractLineSerializer(CompanyScopedRelatedFieldsMixin, seria
         ]
         extra_kwargs = {"contract": {"required": False}}
 
+    def validate(self, attrs):
+        # بند المقايسة تابع للمشروع نفسه: بند من مشروع آخر كان يمرّ
+        # بالمعرّف ويُحسب ضمن عقد مشروع لا يخصه (والفرع يتبع المشروع).
+        contract = attrs.get("contract", getattr(self.instance, "contract", None))
+        boq_item = attrs.get("boq_item", getattr(self.instance, "boq_item", None))
+        if contract is not None and boq_item is not None and boq_item.project_id != contract.project_id:
+            raise serializers.ValidationError({"boq_item": "بند المقايسة يخص مشروعًا آخر غير مشروع العقد."})
+        return attrs
+
 
 class SubcontractorContractSerializer(
     CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
@@ -267,6 +276,14 @@ class SubcontractorContractSerializer(
             )
             if amount is not None and total != amount:
                 raise serializers.ValidationError(f"مجموع بنود العقد ({total}) لا يطابق قيمة العقد ({amount}).")
+            # بند المقايسة تابع لمشروع العقد نفسه — والفرع يتبع المشروع،
+            # فبند من مشروع آخر يخلط بنود مشروعين في عقد واحد.
+            project = attrs.get("project", getattr(self.instance, "project", None))
+            if project is not None:
+                for line in lines:
+                    boq_item = line.get("boq_item") if isinstance(line, dict) else None
+                    if boq_item is not None and boq_item.project_id != project.pk:
+                        raise serializers.ValidationError({"lines": "بند مقايسة يخص مشروعًا آخر غير مشروع العقد."})
         elif self.instance is not None and self.instance.lines.exists():
             if "amount" in attrs or status != SubcontractorContract.Status.DRAFT:
                 total = sum((line.total for line in self.instance.lines.all()), Decimal("0"))
@@ -333,6 +350,15 @@ class SubcontractorPaymentSerializer(
             "number",
             "status",
         ]
+
+    def validate(self, attrs):
+        # الشهادة من عقد الدفعة نفسه — شهادة عقد آخر كانت تُسدَّد من
+        # مستحق عقد لا يخصها (والخدمة ترفضها، والرفض هنا أبكر وأوضح).
+        contract = attrs.get("contract", getattr(self.instance, "contract", None))
+        certificate = attrs.get("certificate", getattr(self.instance, "certificate", None))
+        if contract is not None and certificate is not None and certificate.contract_id != contract.pk:
+            raise serializers.ValidationError({"certificate": "الشهادة تخص عقدًا آخر غير عقد الدفعة."})
+        return attrs
 
 
 class SubcontractorCertificateSerializer(

@@ -8,6 +8,7 @@ from .views import (
     DeliveryNoteViewSet,
     InventoryValuationAssessmentViewSet,
     OpeningStockViewSet,
+    PosPreviewView,
     PosSaleView,
     PosSessionViewSet,
     ProductBatchViewSet,
@@ -55,5 +56,6 @@ router.register("nrv-assessments", InventoryValuationAssessmentViewSet)
 urlpatterns = [
     path("", include(router.urls)),
     path("pos-sale/", PosSaleView.as_view(), name="pos-sale"),
+    path("pos-preview/", PosPreviewView.as_view(), name="pos-preview"),
     path("z-report/", ZReportView.as_view(), name="z-report"),
 ]

@@ -1544,6 +1544,166 @@ def reverse_sales_invoice_and_returns(invoice: SalesInvoice, *, created_by=None)
 
 @transaction.atomic
 @transaction.atomic
+class _TotalsLine:
+    """بند وهمي لـ compute_doc_totals: الإجمالي والنسبة فقط.
+
+    compute_doc_totals لا يقرأ من البند غير line_total وtax_rate، فبند
+    غير محفوظ بهذين الحقلين يحسب به نفس معادلة الترحيل بالحرف — لا نسخة
+    ثانية من المعادلة في الواجهة ولا في مسار المعاينة.
+    """
+
+    __slots__ = ("line_total", "tax_rate")
+
+    def __init__(self, line_total, tax_rate):
+        self.line_total = line_total
+        self.tax_rate = tax_rate
+
+
+_POS_PRICE_FIELDS = ("unit_price", "tax_rate")
+
+
+def _pos_overrides_by_product(price_overrides):
+    """خريطة تعديلات السعر المعتمدة: {معرّف الصنف: (السعر, النسبة أو None)}."""
+    overrides = {}
+    for row in price_overrides or []:
+        if not isinstance(row, dict) or row.get("product") in (None, ""):
+            raise ValueError("تعديل السعر يحتاج الصنف وسعر الوحدة.")
+        try:
+            product_id = int(row["product"])
+        except (TypeError, ValueError):
+            raise ValueError("صنف تعديل السعر غير صحيح.") from None
+        if row.get("unit_price") in (None, ""):
+            raise ValueError("تعديل السعر يحتاج سعر وحدة.")
+        overrides[product_id] = (row["unit_price"], row.get("tax_rate"))
+    return overrides
+
+
+def _resolve_pos_lines(*, company, items, customer, price_overrides=None, can_override_price=False):
+    """بنود نقطة البيع بعد استبدال سعر وضريبة العميل بكتالوج الأصناف.
+
+    السعر والنسبة يأتيان من قائمة الأسعار أو سعر بيع الصنف ونسبته
+    المخزنة دائمًا؛ وأي unit_price أو tax_rate داخل بند الطلب يُرفض —
+    المتصفح لا يُملي على الدفتر سعرًا ولا ضريبة. تعديل السعر مسار
+    صريح منفصل (price_overrides) محمي بصلاحية retail:approve، ويُسجَّل
+    في التدقيق مع بقية التفاصيل.
+
+    يعيد (بنود محسوبة، خريطة التعديلات المستخدمة).
+    """
+    from decimal import InvalidOperation
+
+    from price_lists.services import resolve_price
+
+    def _decimal(value, label):
+        try:
+            result = Decimal(str(value))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValueError(f"{label} غير صحيح.") from None
+        if not result.is_finite():
+            raise ValueError(f"{label} غير صحيح.")
+        return result
+
+    overrides = _pos_overrides_by_product(price_overrides)
+    if overrides and not can_override_price:
+        raise ValueError("تعديل سعر الوحدة في نقطة البيع يحتاج صلاحية الاعتماد (retail:approve).")
+    resolved = []
+    used_overrides = {}
+    seen = set()
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("بند البيع غير صحيح.")
+        for field in _POS_PRICE_FIELDS:
+            if field in item:
+                raise ValueError(
+                    "سعر الوحدة ونسبة الضريبة يأتيان من كتالوج الأصناف ولا يُرسلان من العميل؛ "
+                    "لتعديل سعر استخدم مسار تعديل السعر المعتمد."
+                )
+        product = item.get("product")
+        if product in (None, ""):
+            raise ValueError("كل بند يحتاج صنفًا.")
+        if isinstance(product, (int, str)):
+            product = Product.objects.get(pk=product, company=company)
+        elif product.company_id != company.pk:
+            raise ValueError("المنتج لا ينتمي إلى شركة البيع.")
+        quantity = _decimal(item.get("quantity"), "الكمية")
+        if quantity <= 0:
+            raise ValueError("الكمية يجب أن تكون أكبر من صفر.")
+        list_price = resolve_price(company=company, kind="SALE", product=product, partner=customer, quantity=quantity)
+        unit_price = list_price if list_price is not None else product.sale_price
+        tax_rate = product.tax_rate
+        if product.pk in overrides:
+            raw_price, raw_tax = overrides[product.pk]
+            unit_price = _decimal(raw_price, "سعر الوحدة المعتمد")
+            if raw_tax not in (None, ""):
+                tax_rate = _decimal(raw_tax, "نسبة الضريبة المعتمدة")
+            used_overrides[product.pk] = {"unit_price": unit_price, "tax_rate": tax_rate}
+        discount_amount = _decimal(item.get("discount_amount") or "0", "خصم البند")
+        if unit_price < 0 or tax_rate < 0 or discount_amount < 0:
+            raise ValueError("السعر والضريبة والخصم لا يمكن أن تكون سالبة.")
+        gross = (quantity * unit_price).quantize(CENT, rounding=ROUND_HALF_UP)
+        if discount_amount > gross:
+            raise ValueError("خصم البند أكبر من قيمته.")
+        resolved.append((product, quantity, unit_price, tax_rate, discount_amount))
+        seen.add(product.pk)
+    if set(overrides) - seen:
+        raise ValueError("تعديل سعر لصنف ليس في السلة.")
+    return resolved, used_overrides
+
+
+def preview_pos_sale(
+    *, company, items, customer=None, invoice_discount=Decimal("0"), price_overrides=None, can_override_price=False
+):
+    """إجماليات سلة نقطة البيع على السيرفر قبل البيع.
+
+    نفس تحليل البنود ونفس compute_doc_totals المستخدمين عند الترحيل،
+    فلا تُحسب الإجماليات في المتصفح ولا تختلف عمّا سيُسجَّل في الدفتر.
+    """
+    from decimal import InvalidOperation
+
+    def _decimal(value, label):
+        try:
+            result = Decimal(str(value))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValueError(f"{label} غير صحيح.") from None
+        if not result.is_finite():
+            raise ValueError(f"{label} غير صحيح.")
+        return result
+
+    invoice_discount = _decimal(invoice_discount or "0", "خصم الفاتورة")
+    if invoice_discount < 0:
+        raise ValueError("خصم الفاتورة لا يمكن أن يكون سالبًا.")
+    resolved, _used = _resolve_pos_lines(
+        company=company,
+        items=items,
+        customer=customer,
+        price_overrides=price_overrides,
+        can_override_price=can_override_price,
+    )
+    totals_lines = []
+    rows = []
+    for product, quantity, unit_price, tax_rate, discount_amount in resolved:
+        line_total = (quantity * unit_price - discount_amount).quantize(CENT, rounding=ROUND_HALF_UP)
+        totals_lines.append(_TotalsLine(line_total, tax_rate))
+        rows.append(
+            {
+                "product": product.pk,
+                "name": product.name,
+                "quantity": str(quantity),
+                "unit_price": str(unit_price),
+                "tax_rate": str(tax_rate),
+                "discount_amount": str(discount_amount),
+                "line_total": str(line_total),
+            }
+        )
+    subtotal, discount_total, tax_total, total = compute_doc_totals(totals_lines, invoice_discount)
+    return {
+        "lines": rows,
+        "subtotal": str(subtotal),
+        "discount_total": str(discount_total),
+        "tax_total": str(tax_total),
+        "total": str(total),
+    }
+
+
 def pos_sale(
     *,
     company,
@@ -1558,10 +1718,13 @@ def pos_sale(
     warehouse=None,
     location=None,
     can_override_price=False,
+    price_overrides=None,
 ) -> SalesInvoice:
     """بيع سريع (نقطة بيع): إنشاء فاتورة من items وترحيلها فورًا.
 
     items: قائمة {product (كائن أو id), quantity, discount_amount?}.
+    السعر والنسبة من الكتالوج: أي unit_price أو tax_rate داخل بند يُرفض،
+    وتعديل السعر مسار صريح عبر price_overrides (يحتاج can_override_price).
     payments: للدفع المختلط قائمة {method, treasury_account, amount}.
     warehouse/location (اختياريان): مخزن/موقع الصرف — المفقود يُحلّ
     إلى المخزن الافتراضي للفرع.
@@ -1608,8 +1771,6 @@ def pos_sale(
         treasury_account = session.treasury_account
     from decimal import InvalidOperation
 
-    from price_lists.services import resolve_price
-
     def _decimal(value, label):
         try:
             result = Decimal(str(value))
@@ -1622,29 +1783,18 @@ def pos_sale(
     invoice_discount = _decimal(invoice_discount or "0", "خصم الفاتورة")
     if invoice_discount < 0:
         raise ValueError("خصم الفاتورة لا يمكن أن يكون سالبًا.")
-    resolved_items = []
-    overriding = invoice_discount != 0
-    for item in items:
-        product = item["product"]
-        if isinstance(product, (int, str)):
-            product = Product.objects.get(pk=product, company=company)
-        elif product.company_id != company.pk:
-            raise ValueError("المنتج لا ينتمي إلى شركة البيع.")
-        quantity = _decimal(item["quantity"], "الكمية")
-        if quantity <= 0:
-            raise ValueError("الكمية يجب أن تكون أكبر من صفر.")
-        list_price = resolve_price(company=company, kind="SALE", product=product, partner=customer, quantity=quantity)
-        server_price = list_price if list_price is not None else product.sale_price
-        supplied_price = item.get("unit_price")
-        unit_price = server_price if supplied_price in (None, "") else _decimal(supplied_price, "سعر الوحدة")
-        supplied_tax = item.get("tax_rate")
-        tax_rate = product.tax_rate if supplied_tax in (None, "") else _decimal(supplied_tax, "نسبة الضريبة")
-        discount_amount = _decimal(item.get("discount_amount") or "0", "خصم البند")
-        if unit_price < 0 or tax_rate < 0 or discount_amount < 0:
-            raise ValueError("السعر والضريبة والخصم لا يمكن أن تكون سالبة.")
-        if unit_price != server_price or tax_rate != product.tax_rate or discount_amount != 0:
-            overriding = True
-        resolved_items.append((product, quantity, unit_price, tax_rate, discount_amount))
+    # IS-01: السعر والضريبة من الكتالوج، ولا قيمة من العميل إلا عبر
+    # مسار التعديل المعتمد (price_overrides) بصلاحية retail:approve.
+    resolved_items, used_overrides = _resolve_pos_lines(
+        company=company,
+        items=items,
+        customer=customer,
+        price_overrides=price_overrides,
+        can_override_price=can_override_price,
+    )
+    overriding = invoice_discount != 0 or bool(used_overrides)
+    if any(discount_amount != 0 for _product, _qty, _price, _tax, discount_amount in resolved_items):
+        overriding = True
     if overriding and not can_override_price:
         raise ValueError("تعديل سعر الوحدة أو الضريبة أو الخصم في نقطة البيع يحتاج صلاحية الاعتماد.")
     number = next_number(company, "invoice_counter", "INV")
@@ -1693,7 +1843,14 @@ def pos_sale(
         resource_type="sales_invoice",
         object_id=invoice.pk,
         label=invoice.number,
-        details={"total": str(invoice.total), "source": "pos"},
+        details={
+            "total": str(invoice.total),
+            "source": "pos",
+            "price_overrides": [
+                {"product": product_id, "unit_price": str(values["unit_price"]), "tax_rate": str(values["tax_rate"])}
+                for product_id, values in sorted(used_overrides.items())
+            ],
+        },
     )
     return post_sales_invoice(invoice, created_by=created_by, pos=True, warehouse=warehouse, location=location)
 

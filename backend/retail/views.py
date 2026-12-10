@@ -95,6 +95,7 @@ from .services import (
     reverse_nrv_assessment,
     ship_stock_transfer,
     pos_sale,
+    preview_pos_sale,
     reject_sales_invoice,
     reverse_sales_invoice,
     reverse_sales_return,
@@ -776,10 +777,49 @@ class PosSaleView(APIView):
                 invoice_discount=request.data.get("invoice_discount") or "0",
                 created_by=request.user,
                 can_override_price=user_has_permission(request.user, company, "retail", "approve"),
+                price_overrides=request.data.get("price_overrides"),
             )
         except (ValueError, Product.DoesNotExist) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
+
+
+class PosPreviewView(APIView):
+    """إجماليات سلة نقطة البيع قبل البيع: {branch?, items, invoice_discount?, customer?,
+    price_overrides?}.
+
+    الشاشة تعرض ما سيُسجَّل في الدفتر لا نسخة محلية من المعادلة (FE-04):
+    التحليل هنا هو نفسه الذي يجريه الترحيل، والسعر والنسبة من الكتالوج.
+    لا يكتب شيئًا ولا يفتح جلسة.
+    """
+
+    required_permission = ("retail", "post")
+
+    def post(self, request):
+        from core.permissions import company_from_request
+        from partners.models import Customer
+
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        items = request.data.get("items") or []
+        if not items:
+            return Response({"detail": "لا توجد أصناف."}, status=status.HTTP_400_BAD_REQUEST)
+        customer = None
+        if request.data.get("customer"):
+            customer = Customer.objects.filter(pk=request.data["customer"], company=company).first()
+        try:
+            totals = preview_pos_sale(
+                company=company,
+                items=items,
+                customer=customer,
+                invoice_discount=request.data.get("invoice_discount") or "0",
+                price_overrides=request.data.get("price_overrides"),
+                can_override_price=user_has_permission(request.user, company, "retail", "approve"),
+            )
+        except (ValueError, Product.DoesNotExist) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(totals)
 
 
 # ---------------------------------------------------------------------------

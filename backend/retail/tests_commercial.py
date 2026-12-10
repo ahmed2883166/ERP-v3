@@ -246,7 +246,7 @@ class CommercialFlowTests(TestCase):
             "branch": self.branch.pk,
             "customer": self.customer.pk,
             "payment_method": "MIXED",
-            "items": [{"product": self.product.pk, "quantity": "2", "unit_price": "100", "tax_rate": "0"}],
+            "items": [{"product": self.product.pk, "quantity": "2"}],
             "payments": [
                 {"treasury_account": self.cash.pk, "method": "CASH", "amount": "120"},
             ],
@@ -310,7 +310,7 @@ class CommercialFlowTests(TestCase):
                 "branch": self.branch.pk,
                 "payment_method": "CASH",
                 "treasury_account": self.cash.pk,
-                "items": [{"product": self.product.pk, "quantity": "10", "unit_price": "100", "tax_rate": "0"}],
+                "items": [{"product": self.product.pk, "quantity": "10"}],
             },
             format="json",
         )
@@ -322,7 +322,7 @@ class CommercialFlowTests(TestCase):
                 "branch": self.branch.pk,
                 "payment_method": "CASH",
                 "treasury_account": other_cash.pk,
-                "items": [{"product": self.product.pk, "quantity": "7", "unit_price": "100", "tax_rate": "0"}],
+                "items": [{"product": self.product.pk, "quantity": "7"}],
             },
             format="json",
         )
@@ -345,7 +345,7 @@ class CommercialFlowTests(TestCase):
                 "branch": self.branch.pk,
                 "payment_method": "CASH",
                 "treasury_account": self.cash.pk,
-                "items": [{"product": self.product.pk, "quantity": "1", "unit_price": "100", "tax_rate": "0"}],
+                "items": [{"product": self.product.pk, "quantity": "1"}],
             },
             format="json",
         )
@@ -355,6 +355,9 @@ class CommercialFlowTests(TestCase):
 
     def test_pos_invoice_discount_applied_before_tax(self):
         PosSession.objects.create(company=self.company, branch=self.branch, treasury_account=self.cash)
+        # النسبة من كتالوج الصنف لا من الطلب (IS-01)
+        self.product.tax_rate = Decimal("14")
+        self.product.save(update_fields=["tax_rate"])
         resp = self.client.post(
             "/api/retail/pos-sale/",
             {
@@ -362,7 +365,7 @@ class CommercialFlowTests(TestCase):
                 "payment_method": "CASH",
                 "treasury_account": self.cash.pk,
                 "invoice_discount": "10",
-                "items": [{"product": self.product.pk, "quantity": "1", "unit_price": "100", "tax_rate": "14"}],
+                "items": [{"product": self.product.pk, "quantity": "1"}],
             },
             format="json",
         )

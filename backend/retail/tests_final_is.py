@@ -66,7 +66,7 @@ class FinalIsTests(TestCase):
             "branch": (branch or self.branch).pk,
             "payment_method": "CASH",
             "treasury_account": (treasury or self.cash).pk,
-            "items": [{"product": self.product.pk, "quantity": "1", "unit_price": "100", "tax_rate": "14"}],
+            "items": [{"product": self.product.pk, "quantity": "1"}],
         }
         body.update(extra)
         return self.client.post("/api/retail/pos-sale/", body, format="json")

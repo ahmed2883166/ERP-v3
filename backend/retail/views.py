@@ -1969,7 +1969,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
         session = self.get_object()
         counts = request.data.get("counts") or []
         try:
-            save_counted_quantities(session, counts=counts)
+            save_counted_quantities(session, counts=counts, user=request.user)
             submit_count_session(session, created_by=request.user, branch=self.get_active_branch())
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

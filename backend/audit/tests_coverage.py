@@ -19,6 +19,7 @@ from audit.registry import audit_gaps, audited_functions
 AUDITED_MODULES = (
     "contracting.services",
     "purchasing.services",
+    "retail.services",
     "logistics.services",
     "medical.services",
     "partners.services",
@@ -31,6 +32,18 @@ EXEMPT = {
     "contracting.services": {},
     "purchasing.services": {
         "apply_invoice_currency_totals": "حساب إجماليات على كائن غير محفوظ — لا يكتب صفًا؛ الحفظ والتسجيل في create/post فاتورة الشراء.",
+    },
+    "retail.services": {
+        "apply_sales_invoice_adjustments": (
+            "إعادة حساب بنود مسودة على كائن قيد التعديل — لا تكتب مستندًا مرحّلًا؛ حدث create/update للفاتورة نفسه يسجّل الحفظ."
+        ),
+        "convert_quotation_to_order": (
+            "الواجهة تسجّل التحويل بـlog_model_change مع لقطة العرض والمستند الهدف "
+            "(retail/tests_audit_state_events.py يثبّت الحدث)؛ تسجيله هنا يعطي حدثين لنفس القرار."
+        ),
+        "reverse_sales_invoice_and_returns": (
+            "مسار مركّب: كل عكس داخلي (reverse_sales_return ثم reverse_sales_invoice) يسجّل حدثه بنفسه، فحدث ثالث كان سيكرر الأثر."
+        ),
     },
     "medical.services": {
         "check_doctor_free": "فحص تعارض مواعيد للقراءة فقط داخل معاملة — لا يغيّر شيئًا.",

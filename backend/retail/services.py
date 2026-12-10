@@ -2854,6 +2854,27 @@ def create_customer_receipt(
             settled_base=fx["settled_original_base"] if fx else None,
             carrying_settled=fx["carrying_settled"] if fx else None,
         )
+    # التحصيل حركة نقدية على ذمة العميل: من قبض، وبأي مبلغ، وعلى أي فواتير.
+    log_action(
+        user=created_by,
+        company=company,
+        action="create",
+        resource_type="customer_receipt",
+        object_id=receipt.pk,
+        label=receipt.number,
+        details={
+            "amount": str(receipt.amount),
+            "customer": customer.pk,
+            "customer_name": customer.name,
+            "branch": branch.pk if branch is not None else None,
+            "treasury_account": treasury_account.pk,
+            "treasury_transaction": txn.pk,
+            "allocations": [
+                {"invoice": inv.pk, "invoice_number": inv.number, "amount": str(alloc)}
+                for inv, alloc, _fx in checked_allocations
+            ],
+        },
+    )
     return receipt
 
 
@@ -3134,6 +3155,25 @@ def create_opening_stock(
             branch=branch,
         )
     entry.save(update_fields=["warehouse", "value", "journal_entry"])
+    # رصيد افتتاحي يمسّ المخزون وحساب 3100: يُسجَّل بمن أدخله وقيمته.
+    log_action(
+        user=created_by,
+        company=company,
+        action="create",
+        resource_type="opening_stock",
+        object_id=entry.pk,
+        label=f"{product.name} — {quantity}"[:120],
+        details={
+            "product": product.pk,
+            "product_name": product.name,
+            "branch": branch.pk,
+            "warehouse": entry.warehouse_id,
+            "quantity": str(quantity),
+            "unit_cost": str(unit_cost),
+            "value": str(entry.value),
+            "journal_entry": entry.journal_entry.number if entry.journal_entry_id else None,
+        },
+    )
     return entry
 
 
@@ -3169,6 +3209,22 @@ def reverse_opening_stock(entry, *, reason, created_by=None, branch=None):
     locked.reversed_by = created_by
     locked.reversed_at = timezone.now()
     locked.save(update_fields=["status", "reversal_journal_entry", "reversal_reason", "reversed_by", "reversed_at"])
+    log_action(
+        user=created_by,
+        company=locked.company,
+        action="reverse",
+        resource_type="opening_stock",
+        object_id=locked.pk,
+        label=f"{locked.product.name} — {locked.quantity}"[:120],
+        details={
+            "reason": locked.reversal_reason,
+            "quantity": str(locked.quantity),
+            "value": str(locked.value),
+            "reversal_journal_entry": (
+                locked.reversal_journal_entry.number if locked.reversal_journal_entry_id else None
+            ),
+        },
+    )
     return locked
 
 
@@ -3587,6 +3643,23 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
             "closed_by",
         ]
     )
+    # إغلاق الوردية ومطابقة الدرج: الفرق بين المتوقع والمعدود هو بيت القصيد.
+    log_action(
+        user=closed_by,
+        company=session.company,
+        action="close",
+        resource_type="pos_session",
+        object_id=session.pk,
+        label=f"{session.branch.name} — {session.pk}"[:120],
+        details={
+            "expected_cash": str(session.expected_cash),
+            "counted_cash": str(session.counted_cash),
+            "cash_difference": str(session.cash_difference),
+            "opening_balance": str(session.opening_balance),
+            "treasury_account": session.treasury_account_id,
+            "branch": session.branch_id,
+        },
+    )
     return session
 
 
@@ -3917,7 +3990,7 @@ def start_count_session(session: StockCountSession, *, created_by=None, branch=N
 
 
 @transaction.atomic
-def save_counted_quantities(session: StockCountSession, *, counts) -> StockCountSession:
+def save_counted_quantities(session: StockCountSession, *, counts, user=None) -> StockCountSession:
     """حفظ الكميات المعدودة (العدّ الأعمى) — أثناء COUNTING فقط.
 
     counts: [{line_id, counted_quantity}]. الكمية الدفترية لا تُعاد
@@ -3941,6 +4014,22 @@ def save_counted_quantities(session: StockCountSession, *, counts) -> StockCount
             raise ValueError("الكمية المعدودة لا تكون سالبة.")
         line.counted_quantity = qty
         line.save(update_fields=["counted_quantity"])
+    # العدّ الأعمى: يُسجَّل من أدخله وكم بندًا وبأي كميات، فالجرد يبقى قابلًا للمراجعة.
+    log_action(
+        user=user,
+        company=session.company,
+        action="update",
+        resource_type="stock_count_session",
+        object_id=session.pk,
+        label=session.number,
+        details={
+            "event": "blind_count_entered",
+            "lines": len(counts),
+            "counts": [
+                {"line": item.get("line_id"), "counted": str(item.get("counted_quantity"))} for item in counts
+            ],
+        },
+    )
     return session
 
 

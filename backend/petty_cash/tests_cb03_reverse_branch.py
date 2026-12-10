@@ -55,6 +55,15 @@ class ReverseBranchScopeTests(TestCase):
                 description=f"تمويل صندوق الفرع {label}",
                 created_by=self.admin,
             )
+        self.other_employee = Employee.objects.create(
+            company=self.company,
+            code="E-CB3-PC-B",
+            full_name_ar="أمين الفرع ب",
+            branch=self.other_branch,
+            hire_date=self.today,
+            basic_salary=Decimal("1000"),
+            currency=self.company.currency,
+        )
         self.employee = Employee.objects.create(
             company=self.company,
             code="E-CB3-PC",
@@ -78,12 +87,12 @@ class ReverseBranchScopeTests(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.branch_user)
 
-    def _settlement(self, treasury_account, code):
+    def _settlement(self, treasury_account, code, custodian=None):
         fund = create_fund(
             company=self.company,
             name=f"صندوق {code}",
             code=code,
-            custodian=self.employee,
+            custodian=custodian or self.employee,
             approved_amount=Decimal("1000"),
             initial_funding_amount=Decimal("500"),
             funding_treasury_account=treasury_account,
@@ -108,13 +117,15 @@ class ReverseBranchScopeTests(TestCase):
         )
 
     def test_branch_user_cannot_reverse_other_branch_settlement(self):
-        settlement = self._settlement(self.other_cash, "PC-CB3-B")
+        # التسوية فرعُها فرع حساب تمويل الصندوق (branch_field)،
+        # فمستخدم الفرع أ لا يراها أصلًا: الرفض 404 من نطاق الفرع،
+        # وحارس العكس يبقى ظهيرًا لو صار الحساب مرئيًا.
+        settlement = self._settlement(self.other_cash, "PC-CB3-B", custodian=self.other_employee)
         before = TreasuryAccount.objects.get(pk=self.other_cash.pk).current_balance
 
         res = self.client.post(f"/api/petty_cash/settlements/{settlement.pk}/reverse/", {}, format="json")
 
-        self.assertEqual(res.status_code, 400)
-        self.assertIn("فرع آخر", str(res.data))
+        self.assertEqual(res.status_code, 404)
         self.assertEqual(TreasuryAccount.objects.get(pk=self.other_cash.pk).current_balance, before)
 
     def test_branch_user_can_reverse_own_branch_settlement(self):

@@ -9,7 +9,9 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.services import get_account
-from core.models import User
+from audit.models import AuditLog
+from core.models import Branch, User
+from core.services import create_company_with_setup
 from partners.services import create_customer_with_opening
 from permissions.services import assign_role, seed_default_roles
 from retail.models import PosSession, Product, SalesInvoice, Stock
@@ -196,6 +198,40 @@ class InvoiceApprovalTests(TestCase):
         self.assertEqual(price_change[0]["old"], "100.00")
         self.assertEqual(price_change[0]["new"], "120.00")
         self.assertEqual(update_row["user_name"], "admin")
+
+    def test_invoice_history_includes_legacy_events_for_the_accessible_invoice_only(self):
+        invoice_id = self._create_invoice()
+        another_invoice_id = self._create_invoice()
+        another_branch = Branch.objects.create(company=self.company, name="فرع ثانٍ")
+        another_company = create_company_with_setup(name="شركة أخرى")
+        legacy_events = [
+            AuditLog.objects.create(
+                company=self.company,
+                resource_type="sales_invoice",
+                object_id=invoice_id,
+                action="update",
+                branch=branch,
+            )
+            for branch in (None, another_branch)
+        ]
+        for company, kind, document_id in (
+            (self.company, "sales_invoice", another_invoice_id),
+            (self.company, "purchase_invoice", invoice_id),
+            (another_company, "sales_invoice", invoice_id),
+        ):
+            AuditLog.objects.create(company=company, resource_type=kind, object_id=document_id, action="update")
+
+        self.client.force_authenticate(user=self.sales_user)
+        url = f"/api/retail/invoices/{invoice_id}/history/"
+        resp = self.client.get(url)
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual([row["action"] for row in resp.data], ["create", "update", "update"])
+        self.assertEqual([row["id"] for row in resp.data[1:]], [entry.pk for entry in legacy_events])
+
+        self.sales_user.branch = another_branch
+        self.sales_user.save(update_fields=["branch"])
+        assign_role(self.sales_user, seed_default_roles(self.company)["viewer"], self.company, another_branch)
+        self.assertEqual(self.client.get(url).status_code, 404)
 
     def test_approve_emails_creator(self):
         self.user.email = "creator@example.com"

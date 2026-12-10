@@ -672,14 +672,15 @@ class SalesInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
     def history(self, request, pk=None):
         """سجل حياة الفاتورة: أحداث التدقيق الخاصة بها بالترتيب الزمني."""
         invoice = self.get_object()
+        # صلاحية القراءة من الفاتورة نفسها؛ فرع التدقيق القديم قد يكون
+        # فارغًا أو منسوبًا إلى فرع الفاعل بدل فرع الفاتورة.
         entries = (
             AuditLog.objects.filter(
                 company=invoice.company,
                 resource_type="sales_invoice",
                 object_id=invoice.pk,
-                branch=getattr(invoice, "branch", None),
             )
-            .select_related("user")
+            .select_related("user", "branch")
             .order_by("created_at", "pk")
         )
         return Response(AuditLogSerializer(entries, many=True).data)

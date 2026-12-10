@@ -157,6 +157,11 @@ class ContractSerializer(CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMi
         read_only_fields = ["company"]
 
     def validate(self, attrs):
+        """لا عقد ينتهي قبل أن يبدأ — الحقول اختيارية ولا خدمة تتحقق من الترتيب."""
+        start = attrs.get("start_date") or getattr(self.instance, "start_date", None)
+        end = attrs.get("end_date") or getattr(self.instance, "end_date", None)
+        if start and end and end < start:
+            raise serializers.ValidationError({"end_date": "تاريخ النهاية لا يسبق تاريخ البداية."})
         return attrs
 
 
@@ -329,9 +334,6 @@ class SubcontractorPaymentSerializer(
             "status",
         ]
 
-    def validate(self, attrs):
-        return attrs
-
 
 class SubcontractorCertificateSerializer(
     CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
@@ -354,9 +356,6 @@ class SubcontractorCertificateSerializer(
             "journal_entry",
         ]
         read_only_fields = ["company", "number", "status", "journal_entry", "retention_amount"]
-
-    def validate(self, attrs):
-        return attrs
 
 
 class BillingLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -628,9 +627,6 @@ class RetentionReleaseSerializer(
         read_only_fields = ["company", "journal_entry", "status"]
         extra_kwargs = {"release_date": {"required": False}}
 
-    def validate(self, attrs):
-        return attrs
-
 
 class MaterialIssueSerializer(CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     project_name = serializers.CharField(source="project.name", read_only=True)
@@ -714,9 +710,6 @@ class DirectExpenseSerializer(CompanyCurrencyGuardMixin, CompanyScopedRelatedFie
             "number",
             "status",
         ]
-
-    def validate(self, attrs):
-        return attrs
 
 
 class ContractingInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

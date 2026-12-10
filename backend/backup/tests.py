@@ -437,9 +437,9 @@ class ScheduledBackupTests(TestCase):
         self.assertEqual(BackupRun.objects.filter(schedule=not_due).count(), 0)
 
     def test_weekly_schedule_only_on_its_weekday(self):
-        # وقت ثابت بالتوقيت المحلي: timezone.now() بتوقيت UTC قد يكون
-        # في يوم أسبوع مختلف قرب منتصف الليل بتوقيت القاهرة.
-        now = timezone.make_aware(datetime.datetime(2026, 12, 9, 12, 0))
+        # مرجع الاستحقاق الآن الحقيقي: الجدول يُنشأ بـcreated_at الحالي،
+        # فتاريخ ثابت في الماضي يجعل أقرب موعد سابقًا للإنشاء فلا يُحتسب.
+        now = timezone.localtime()
         schedule = self._due_schedule(
             frequency=BackupSchedule.FREQUENCY_WEEKLY,
             weekday=now.weekday(),

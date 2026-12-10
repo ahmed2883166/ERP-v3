@@ -10,7 +10,7 @@ from decimal import Decimal
 
 from django.test import TestCase
 from rest_framework.request import Request
-from rest_framework.test import APIRequestFactory
+from rest_framework.test import APIClient, APIRequestFactory
 
 from core.services import create_company_with_setup
 from partners.models import Supplier
@@ -231,3 +231,45 @@ class PurchaseDocumentLineScopeTests(TestCase):
         )
         self.assertFalse(serializer.is_valid())
         self.assertIn("rfq_line", serializer.errors)
+
+
+class SupplierOutstandingCompanyScopeTests(TestCase):
+    """مستحق مورّد واحد (FE-02): شركة الطلب وحدها.
+
+    قبل الإصلاح كان الإجراء يقرأ ``company`` من الـquery string ويستعلم
+    به بعد أن جرى فحص الصلاحية على شركة المستخدم، فأي حامل
+    purchasing:view يقرأ رصيد مورّد شركة أخرى بتمرير رقمها.
+    """
+
+    def setUp(self):
+        from core.models import User
+        from permissions.services import assign_role, seed_default_roles
+
+        self.company, self.branch, self.user = make_company()
+        self.other = create_company_with_setup(name="شركة أخرى")
+        self.own_supplier = Supplier.objects.create(company=self.company, name="مورّد")
+        self.other_supplier = Supplier.objects.create(company=self.other, name="مورد آخر")
+        roles = seed_default_roles(self.company)
+        self.superuser = User.objects.create_superuser(username="root-scope", password="x")
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.roles = roles
+
+    def test_other_company_supplier_is_unreachable_through_company_param(self):
+        resp = self.client.get(
+            f"/api/purchasing/payments/outstanding/?supplier={self.other_supplier.pk}&company={self.other.pk}"
+        )
+        self.assertEqual(resp.status_code, 404, resp.content)
+
+    def test_own_supplier_returns_outstanding(self):
+        resp = self.client.get(f"/api/purchasing/payments/outstanding/?supplier={self.own_supplier.pk}")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(Decimal(resp.data["outstanding"]), Decimal("0"))
+
+    def test_superuser_may_still_pick_the_company(self):
+        self.client.force_authenticate(user=self.superuser)
+        resp = self.client.get(
+            f"/api/purchasing/payments/outstanding/?supplier={self.other_supplier.pk}&company={self.other.pk}"
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(Decimal(resp.data["outstanding"]), Decimal("0"))

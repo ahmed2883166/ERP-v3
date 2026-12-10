@@ -314,17 +314,23 @@ class SupplierPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
 
     @action(detail=False, methods=["get"])
     def outstanding(self, request):
+        """مستحق مورّد واحد (رصيد 2000) — داخل شركة الطلب فقط.
+
+        الشركة تأتي من الطلب نفسه (company_from_request: شركة المستخدم،
+        أو شركة يختارها المشرف العام) ولا تُقرأ من الـquery string: قراءة
+        ``company`` من الرابط كانت تجعل أي حامل purchasing:view يقرأ رصيد
+        مورّد شركة أخرى بتمرير رقمها، لأن فحص الصلاحية يجري على شركة
+        المستخدم بينما الاستعلام يقرأ شركة أخرى.
+        """
         supplier_id = request.query_params.get("supplier")
-        company_id = request.query_params.get("company")
-        if not supplier_id or not company_id:
+        company = self.get_company()
+        if not supplier_id or company is None:
             return Response({"detail": "حدد المورّد والشركة."}, status=status.HTTP_400_BAD_REQUEST)
-        from core.models import Company
         from partners.models import Supplier
 
         try:
-            company = Company.objects.get(pk=company_id)
             supplier = Supplier.objects.get(pk=supplier_id, company=company)
-        except (Company.DoesNotExist, Supplier.DoesNotExist):
+        except (Supplier.DoesNotExist, TypeError, ValueError):
             return Response({"detail": "المورّد غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         return Response(
             {

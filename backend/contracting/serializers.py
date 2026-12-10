@@ -37,7 +37,7 @@ def assert_company_currency(serializer, data=None):
         if data is None:
             data = getattr(serializer, "initial_data", None)
     if not isinstance(data, dict):
-        return
+        return data
     raw_currency = data.get("currency")
     raw_rate = data.get("exchange_rate")
     request = serializer.context.get("request")
@@ -47,7 +47,7 @@ def assert_company_currency(serializer, data=None):
 
         company = company_from_request(request)
     if company is None:
-        return
+        return data
     company_currency = company.currency_id
     if raw_currency not in (None, ""):
         try:
@@ -61,17 +61,42 @@ def assert_company_currency(serializer, data=None):
                     "حوّل المبلغ إلى عملة الشركة قبل الإدخال."
                 }
             )
-    if raw_rate not in (None, "", 1, "1", "1.0", 1.0):
-        raise serializers.ValidationError(
-            {"exchange_rate": "سعر الصرف غير مدعوم في المقاولات — المبالغ بعملة الشركة فقط."}
-        )
+    if raw_rate not in (None, ""):
+        # مقارنة رقمية لا نصية: "1" و"1.0" و"1.00" و"1.000" كلها سعر صرف 1.
+        try:
+            rate = Decimal(str(raw_rate).strip())
+        except (InvalidOperation, ValueError):
+            raise serializers.ValidationError({"exchange_rate": "سعر الصرف غير صالح."})
+        if not rate.is_finite() or rate != 1:
+            raise serializers.ValidationError(
+                {"exchange_rate": "سعر الصرف غير مدعوم في المقاولات — المبالغ بعملة الشركة فقط."}
+            )
+    # الحقلان مقبولان بالقيمة المسموحة لكن المسلسل قد لا يعرّفهما، فيرفضهما
+    # فحص «حقل غير معروف». نشيلهما من نسخة الحمولة بعد التحقق منهما.
+    accepted = [key for key, value in (("currency", raw_currency), ("exchange_rate", raw_rate)) if value not in (None, "")]
+    return _without_passthrough_keys(serializer, data, accepted)
+
+
+def _without_passthrough_keys(serializer, data, keys):
+    """نسخة من الحمولة بلا المفاتيح المقبولة غير المعرَّفة في المسلسل."""
+    fields = getattr(serializer, "fields", None) or {}
+    removable = [key for key in keys if key in data and key not in fields]
+    if not removable:
+        return data
+    if hasattr(data, "copy"):
+        data = data.copy()
+    else:
+        data = dict(data)
+    for key in removable:
+        data.pop(key, None)
+    return data
 
 
 class CompanyCurrencyGuardMixin:
     """فحص العملة على الطلب الخام قبل أن يرفض DRF الحقل كغير معروف."""
 
     def to_internal_value(self, data):
-        assert_company_currency(self, data)
+        data = assert_company_currency(self, data)
         return super().to_internal_value(data)
 
 

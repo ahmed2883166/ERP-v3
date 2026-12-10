@@ -471,6 +471,15 @@ def add_statement_line(*, recon, line_date, description, amount, user=None, refe
         line_date = parse_date(line_date)
     if line_date is None:
         raise ValueError("تاريخ بند الكشف مطلوب بصيغة صحيحة.")
+    # بند خارج شهر المطابقة كان يُقبل ويُحسب ضمن الشهر، فتصير نتيجة
+    # المطابقة واعتمادها غير معبّرين عن الفترة. الحدود (أول يوم وآخر
+    # يوم) مقبولة، وما قبلها أو بعدها مرفوض برسالة تذكر الفترة.
+    if not (recon.period_start <= line_date <= recon.period_end):
+        raise ValueError(
+            f"تاريخ بند الكشف {line_date} خارج فترة المطابقة "
+            f"({recon.period_start} — {recon.period_end}). "
+            "أدخل البند بتاريخ داخل الشهر أو أنشئ مطابقة للشهر الذي يخصه."
+        )
     line = StatementLine.objects.create(
         reconciliation=recon,
         line_date=line_date,

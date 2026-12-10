@@ -1,0 +1,473 @@
+﻿#requires -Version 5.1
+# ============================================================================
+# Admrail ERP v3 - Owner Toolkit : الوظائف المشتركة
+# مسارات، سجلات، قراءة وكتابة .env، أسرار، فحص منافذ، تشغيل أوامر.
+# لا تلمس أي كود من التطبيق: كل ما هنا يعمل من خارج backend/ و frontend/.
+# ============================================================================
+
+$script:ToolkitRoot = Split-Path -Parent $PSScriptRoot
+$script:AppRootCache = $null
+$script:ToolkitConfigCache = $null
+
+function Get-AppRoot {
+    <# جذر البرنامج: أول مجلد أعلى الأداة يحتوي backend\manage.py #>
+    param([string]$StartPath)
+    if ($script:AppRootCache) { return $script:AppRootCache }
+    $current = if ($StartPath) { Get-Item -LiteralPath $StartPath } else { Get-Item -LiteralPath $script:ToolkitRoot }
+    while ($current) {
+        if (Test-Path -LiteralPath (Join-Path $current.FullName "backend\manage.py") -PathType Leaf) {
+            $script:AppRootCache = $current.FullName
+            return $script:AppRootCache
+        }
+        $current = $current.Parent
+    }
+    throw "لم يُعثر على مجلد البرنامج: ضع مجلد tools\owner-toolkit داخل مجلد ERP-v3 نفسه (بجوار backend)."
+}
+
+function Get-EnvFilePath {
+    param([string]$AppRoot)
+    if (-not $AppRoot) { $AppRoot = Get-AppRoot }
+    return (Join-Path $AppRoot ".env")
+}
+
+function Get-ToolkitStateRoot {
+    $base = $env:LOCALAPPDATA
+    if ([string]::IsNullOrWhiteSpace($base)) { $base = $env:APPDATA }
+    if ([string]::IsNullOrWhiteSpace($base)) { $base = [System.IO.Path]::GetTempPath() }
+    $root = Join-Path $base "Admrail ERP v3\OwnerToolkit"
+    $logs = Join-Path $root "logs"
+    foreach ($p in @($root, $logs)) {
+        if (-not (Test-Path -LiteralPath $p -PathType Container)) {
+            New-Item -ItemType Directory -Force -Path $p | Out-Null
+        }
+    }
+    return $root
+}
+
+function Get-ToolkitLogPath {
+    $root = Get-ToolkitStateRoot
+    return (Join-Path (Join-Path $root "logs") ("owner-toolkit-" + (Get-Date -Format "yyyyMMdd") + ".log"))
+}
+
+function Write-ToolkitLog {
+    param([string]$Message, [string]$Level = "INFO")
+    try {
+        $line = "[{0}] {1} {2}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $Level, $Message
+        Add-Content -LiteralPath (Get-ToolkitLogPath) -Value $line -Encoding UTF8
+    } catch {
+        # السجل ليس حرجًا: فشل الكتابة لا يوقف الأداة
+    }
+}
+
+function Get-ToolkitConfig {
+    <# إعدادات الأداة (منافذ، مجلد النسخ) - ملف JSON في مجلد حالة المستخدم #>
+    if ($script:ToolkitConfigCache) { return $script:ToolkitConfigCache }
+    $defaults = [ordered]@{
+        BackendPort   = 8000
+        FrontendPort  = 80
+        BindAddress   = "0.0.0.0"
+        BackupDir     = ""
+        FrontendBuilt = $false
+    }
+    $path = Join-Path (Get-ToolkitStateRoot) "toolkit-config.json"
+    if (Test-Path -LiteralPath $path -PathType Leaf) {
+        try {
+            $stored = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($name in @($defaults.Keys)) {
+                if ($null -ne $stored.$name -and "$($stored.$name)" -ne "") { $defaults[$name] = $stored.$name }
+            }
+        } catch {
+            Write-ToolkitLog "تعذّرت قراءة إعدادات الأداة، سيتم استخدام القيم الافتراضية: $($_.Exception.Message)" "WARN"
+        }
+    }
+    $script:ToolkitConfigCache = [pscustomobject]$defaults
+    return $script:ToolkitConfigCache
+}
+
+function Save-ToolkitConfig {
+    param($Config)
+    $script:ToolkitConfigCache = $null
+    $path = Join-Path (Get-ToolkitStateRoot) "toolkit-config.json"
+    ($Config | ConvertTo-Json) | Set-Content -LiteralPath $path -Encoding UTF8
+    $script:ToolkitConfigCache = $Config
+}
+
+# ----------------------------------------------------------------------------
+# ملف البيئة .env  (جذر البرنامج - نفس الملف الذي يقرأه docker compose)
+# ----------------------------------------------------------------------------
+
+function Read-EnvFile {
+    param([string]$Path)
+    $map = [ordered]@{}
+    if (-not $Path) { $Path = Get-EnvFilePath }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $map }
+    foreach ($line in (Get-Content -LiteralPath $Path -Encoding UTF8)) {
+        if ($line -match '^\s*#') { continue }
+        if ($line -match '^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$') {
+            $value = $Matches[2]
+            if ($value.Length -ge 2) {
+                $first = $value.Substring(0, 1)
+                if (($first -eq '"' -or $first -eq "'") -and $value.EndsWith($first)) {
+                    $value = $value.Substring(1, $value.Length - 2)
+                }
+            }
+            $map[$Matches[1]] = $value
+        }
+    }
+    return $map
+}
+
+function Set-EnvValues {
+    <# يحدّث مفاتيح داخل .env ويحافظ على التعليقات والترتيب وبقية المفاتيح #>
+    param(
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$Values,
+        [string]$Path
+    )
+    if (-not $Path) { $Path = Get-EnvFilePath }
+    $lines = @()
+    if (Test-Path -LiteralPath $Path -PathType Leaf) { $lines = @(Get-Content -LiteralPath $Path -Encoding UTF8) }
+    $pending = [ordered]@{}
+    foreach ($key in $Values.Keys) { $pending[$key] = $Values[$key] }
+    $out = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($line in $lines) {
+        $replaced = $false
+        foreach ($key in @($pending.Keys)) {
+            if ($line -match ('^\s*' + [regex]::Escape($key) + '\s*=')) {
+                $out.Add(("{0}={1}" -f $key, $pending[$key]))
+                $pending.Remove($key)
+                $replaced = $true
+                break
+            }
+        }
+        if (-not $replaced) { $out.Add($line) }
+    }
+    foreach ($key in @($pending.Keys)) { $out.Add(("{0}={1}" -f $key, $pending[$key])) }
+
+    $tmp = "$Path.tmp-$([guid]::NewGuid().ToString('N'))"
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    try {
+        [System.IO.File]::WriteAllLines($tmp, $out, $utf8)
+        Move-Item -LiteralPath $tmp -Destination $Path -Force
+    } finally {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    }
+    Protect-SecretFile -Path $Path
+}
+
+function Protect-SecretFile {
+    <# يقصر صلاحيات ملف الأسرار على مستخدم ويندوز الحالي وSYSTEM #>
+    param([string]$Path)
+    if ($env:OS -ne "Windows_NT") { return }
+    try {
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+        $icacls = Join-Path $env:SystemRoot "System32\icacls.exe"
+        & $icacls $Path /inheritance:r /grant:r "$($identity):(R,W)" "SYSTEM:(R,W)" | Out-Null
+        if ($LASTEXITCODE -ne 0) { Write-ToolkitLog "تعذّر تقييد صلاحيات الملف: $Path" "WARN" }
+    } catch {
+        Write-ToolkitLog "تعذّر تقييد صلاحيات الملف: $Path - $($_.Exception.Message)" "WARN"
+    }
+}
+
+function Get-EnvValue {
+    param([string]$Key, [string]$Default = "", [string]$Path)
+    $map = Read-EnvFile -Path $Path
+    if ($map.Contains($Key) -and -not [string]::IsNullOrWhiteSpace($map[$Key])) { return $map[$Key] }
+    return $Default
+}
+
+function Get-DatabaseUrlParts {
+    <# يفك DATABASE_URL إلى مكوّناته: postgres://user:pass@host:port/db #>
+    param([string]$Url)
+    if ([string]::IsNullOrWhiteSpace($Url)) { throw "DATABASE_URL غير مضبوط في .env" }
+    $m = [regex]::Match($Url, '^postgres(?:ql)?://(?<user>[^:@/]+):(?<pass>[^@]*)@(?<host>[^:/]+)(?::(?<port>\d+))?/(?<db>[^?]+)')
+    if (-not $m.Success) { throw "صيغة DATABASE_URL غير مفهومة: $Url" }
+    return [pscustomobject]@{
+        User     = [System.Uri]::UnescapeDataString($m.Groups['user'].Value)
+        Password = [System.Uri]::UnescapeDataString($m.Groups['pass'].Value)
+        Host     = $m.Groups['host'].Value
+        Port     = if ($m.Groups['port'].Success) { [int]$m.Groups['port'].Value } else { 5432 }
+        Database = $m.Groups['db'].Value
+    }
+}
+
+function New-DatabaseUrl {
+    param([string]$User, [string]$Password, [string]$HostName = "127.0.0.1", [int]$Port = 5432, [string]$Database)
+    $u = [System.Uri]::EscapeDataString($User)
+    $p = [System.Uri]::EscapeDataString($Password)
+    return "postgres://${u}:${p}@${HostName}:${Port}/${Database}"
+}
+
+# ----------------------------------------------------------------------------
+# أسرار
+# ----------------------------------------------------------------------------
+
+function New-RandomBytes {
+    param([int]$Count)
+    $bytes = New-Object byte[] $Count
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+    return $bytes
+}
+
+function New-UrlSafeSecret {
+    <# مفتاح عشوائي لـSECRET_KEY (بلا حشو) #>
+    param([int]$Bytes = 50)
+    $b64 = [Convert]::ToBase64String((New-RandomBytes -Count $Bytes))
+    return $b64.Replace('+', '-').Replace('/', '_').TrimEnd('=')
+}
+
+function New-FernetKey {
+    <# مفتاح 32 بايت بصيغة Fernet/base64url بالحشو — يقبله crypto.py و Fernet #>
+    $b64 = [Convert]::ToBase64String((New-RandomBytes -Count 32))
+    return $b64.Replace('+', '-').Replace('/', '_')
+}
+
+function New-StrongPassword {
+    <# كلمة سر دور PostgreSQL: حروف وأرقام فقط حتى لا تحتاج ترميزًا في DATABASE_URL #>
+    param([int]$Length = 28)
+    $alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
+    $bytes = New-RandomBytes -Count $Length
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($b in $bytes) { [void]$sb.Append($alphabet[$b % $alphabet.Length]) }
+    return $sb.ToString()
+}
+
+# ----------------------------------------------------------------------------
+# تشغيل أوامر خارجية
+# ----------------------------------------------------------------------------
+
+function ConvertTo-CommandLine {
+    <# بناء سطر وسائط صحيح: كل وسيط فيه مسافة أو علامة تنصيص يُغلَّف #>
+    param([string[]]$Arguments)
+    $parts = @()
+    foreach ($argument in $Arguments) {
+        $text = [string]$argument
+        if ($text -eq "") { $parts += '""'; continue }
+        if ($text -match '[\s"]') {
+            $escaped = $text.Replace('"', '\"')
+            $parts += '"' + $escaped + '"'
+        } else {
+            $parts += $text
+        }
+    }
+    return ($parts -join ' ')
+}
+
+function New-ProcessStartInfo {
+    param(
+        [string]$FilePath,
+        [string[]]$Arguments,
+        [string]$WorkingDirectory,
+        [System.Collections.IDictionary]$Environment
+    )
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FilePath
+    if ($Arguments -and $Arguments.Count -gt 0) { $psi.Arguments = (ConvertTo-CommandLine -Arguments $Arguments) }
+    if ($WorkingDirectory) { $psi.WorkingDirectory = $WorkingDirectory }
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    if ($Environment) {
+        foreach ($key in $Environment.Keys) { $psi.EnvironmentVariables[$key] = [string]$Environment[$key] }
+    }
+    return $psi
+}
+
+function Invoke-Process {
+    <# يشغّل عملية ويعيد {ExitCode, Output, Error} كاملين بعد انتهائها #>
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string[]]$Arguments = @(),
+        [string]$WorkingDirectory,
+        [System.Collections.IDictionary]$Environment,
+        [string]$StandardInput,
+        [int]$TimeoutSec = 0
+    )
+    $psi = New-ProcessStartInfo -FilePath $FilePath -Arguments $Arguments -WorkingDirectory $WorkingDirectory -Environment $Environment
+    if ($PSBoundParameters.ContainsKey('StandardInput')) { $psi.RedirectStandardInput = $true }
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $psi
+    try {
+        [void]$process.Start()
+    } catch {
+        return [pscustomobject]@{ ExitCode = -1; Output = ""; Error = $_.Exception.Message }
+    }
+    if ($psi.RedirectStandardInput) {
+        try { $process.StandardInput.Write($StandardInput); $process.StandardInput.Close() } catch { }
+    }
+    $outTask = $process.StandardOutput.ReadToEndAsync()
+    $errTask = $process.StandardError.ReadToEndAsync()
+    if ($TimeoutSec -gt 0) {
+        if (-not $process.WaitForExit($TimeoutSec * 1000)) {
+            try { $process.Kill() } catch { }
+            return [pscustomobject]@{ ExitCode = -2; Output = ""; Error = "انتهت المهلة ($TimeoutSec ثانية) قبل انتهاء الأمر." }
+        }
+    } else {
+        $process.WaitForExit()
+    }
+    $output = ""
+    $errorText = ""
+    try { $output = $outTask.GetAwaiter().GetResult() } catch { }
+    try { $errorText = $errTask.GetAwaiter().GetResult() } catch { }
+    return [pscustomobject]@{ ExitCode = $process.ExitCode; Output = $output; Error = $errorText }
+}
+
+function Invoke-ProcessLive {
+    <# يشغّل عملية ويبثّ سطورها أولًا بأول إلى الواجهة (لبناء الواجهة والترحيلات) #>
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string[]]$Arguments = @(),
+        [string]$WorkingDirectory,
+        [System.Collections.IDictionary]$Environment,
+        [scriptblock]$OnLine,
+        [string]$StandardInput,
+        [int]$TimeoutSec = 0
+    )
+    $psi = New-ProcessStartInfo -FilePath $FilePath -Arguments $Arguments -WorkingDirectory $WorkingDirectory -Environment $Environment
+    if ($PSBoundParameters.ContainsKey('StandardInput')) { $psi.RedirectStandardInput = $true }
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $psi
+    try {
+        [void]$process.Start()
+        if ($psi.RedirectStandardInput) {
+            try { $process.StandardInput.Write($StandardInput); $process.StandardInput.Close() } catch { }
+        }
+        # قراءة سطرية غير متزامنة من الخرج والخطأ معًا: لا تعتمد على أحداث .NET
+        $outTask = $process.StandardOutput.ReadLineAsync()
+        $errTask = $process.StandardError.ReadLineAsync()
+        $deadline = $null
+        if ($TimeoutSec -gt 0) { $deadline = (Get-Date).AddSeconds($TimeoutSec) }
+        while ($true) {
+            $progress = $false
+            if ($null -ne $outTask -and $outTask.IsCompleted) {
+                $line = $null
+                try { $line = $outTask.Result } catch { $line = $null }
+                if ($null -eq $line) { $outTask = $null }
+                else {
+                    if ($OnLine -and -not [string]::IsNullOrWhiteSpace($line)) { & $OnLine $line }
+                    $outTask = $process.StandardOutput.ReadLineAsync()
+                }
+                $progress = $true
+            }
+            if ($null -ne $errTask -and $errTask.IsCompleted) {
+                $line = $null
+                try { $line = $errTask.Result } catch { $line = $null }
+                if ($null -eq $line) { $errTask = $null }
+                else {
+                    if ($OnLine -and -not [string]::IsNullOrWhiteSpace($line)) { & $OnLine $line }
+                    $errTask = $process.StandardError.ReadLineAsync()
+                }
+                $progress = $true
+            }
+            if ($null -eq $outTask -and $null -eq $errTask) { break }
+            if ($deadline -and (Get-Date) -gt $deadline) {
+                try { $process.Kill() } catch { }
+                return [pscustomobject]@{ ExitCode = -2; Error = "انتهت المهلة ($TimeoutSec ثانية)." }
+            }
+            if (-not $progress) { Start-Sleep -Milliseconds 40 }
+        }
+        $process.WaitForExit()
+        return [pscustomobject]@{ ExitCode = $process.ExitCode; Error = "" }
+    } finally {
+        if (-not $process.HasExited) { try { $process.Kill() } catch { } }
+        $process.Dispose()
+    }
+}
+
+function Get-PythonExe {
+    <# بايثون البرنامج: venv ثم backend\.venv ثم python في PATH #>
+    param([string]$AppRoot)
+    if (-not $AppRoot) { $AppRoot = Get-AppRoot }
+    $candidates = @(
+        (Join-Path $AppRoot ".venv\Scripts\python.exe"),
+        (Join-Path $AppRoot "backend\.venv\Scripts\python.exe"),
+        (Join-Path $AppRoot "runtime\python.exe")
+    )
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+    foreach ($name in @("python.exe", "python", "python3")) {
+        $command = Get-Command $name -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($command -and $command.Source) { return $command.Source }
+    }
+    return $null
+}
+
+function Test-PortFree {
+    param([int]$Port, [string]$BindAddress = "0.0.0.0")
+    $listener = $null
+    try {
+        $address = [System.Net.IPAddress]::Any
+        if ($BindAddress -and $BindAddress -ne "0.0.0.0") {
+            $parsed = $null
+            if ([System.Net.IPAddress]::TryParse($BindAddress, [ref]$parsed)) { $address = $parsed }
+        }
+        $listener = New-Object System.Net.Sockets.TcpListener($address, $Port)
+        $listener.Start()
+        return $true
+    } catch {
+        return $false
+    } finally {
+        if ($listener) { try { $listener.Stop() } catch { } }
+    }
+}
+
+function Invoke-HttpProbe {
+    param([string]$Url, [int]$TimeoutSec = 3)
+    try {
+        $response = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec $TimeoutSec -ErrorAction Stop
+        return [pscustomobject]@{ Ok = $true; Status = [int]$response.StatusCode; Error = "" }
+    } catch {
+        return [pscustomobject]@{ Ok = $false; Status = 0; Error = $_.Exception.Message }
+    }
+}
+
+function Wait-HttpReady {
+    <# ينتظر حتى يرد العنوان بنجاح (أو ينتهي الوقت) #>
+    param([string]$Url, [int]$TimeoutSec = 90)
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $deadline) {
+        $probe = Invoke-HttpProbe -Url $Url -TimeoutSec 3
+        if ($probe.Ok -and $probe.Status -ge 200 -and $probe.Status -lt 500) { return $true }
+        Start-Sleep -Seconds 2
+    }
+    return $false
+}
+
+function Get-LocalIPv4 {
+    <# عناوين الجهاز على الشبكة المحلية لعرض روابط الاستخدام #>
+    $addresses = @()
+    try {
+        $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" } |
+            Select-Object -ExpandProperty IPAddress -Unique)
+    } catch {
+        try {
+            $addresses = @([System.Net.Dns]::GetHostAddresses([System.Net.Dns]::GetHostName()) |
+                Where-Object { $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork } |
+                ForEach-Object { $_.ToString() })
+        } catch { }
+    }
+    return $addresses
+}
+
+function Format-FileSize {
+    param([double]$Bytes)
+    if ($Bytes -ge 1GB) { return ("{0:N1} جيجابايت" -f ($Bytes / 1GB)) }
+    if ($Bytes -ge 1MB) { return ("{0:N1} ميجابايت" -f ($Bytes / 1MB)) }
+    if ($Bytes -ge 1KB) { return ("{0:N0} كيلوبايت" -f ($Bytes / 1KB)) }
+    return ("{0:N0} بايت" -f $Bytes)
+}
+
+function Test-IsAdministrator {
+    try {
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+        return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch {
+        return $false
+    }
+}

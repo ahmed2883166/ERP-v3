@@ -1,0 +1,244 @@
+﻿#requires -Version 5.1
+# ============================================================================
+# أداة المالك — نسخة الطرفية (خطة بديلة للواجهة الرسومية)
+# نفس القدرات بقائمة أرقام عربية، بلا WinForms. تُستدعى من
+# Owner-Toolkit-Console.cmd بنقرة مزدوجة، ولا تحتاج كتابة أي أمر.
+# ============================================================================
+
+$ErrorActionPreference = "Stop"
+$ToolkitRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+. (Join-Path $ToolkitRoot "lib\Admrail-Common.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-Postgres.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-Backup.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-Server.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-Setup.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-Doctor.ps1")
+
+$script:PgAdminPassword = $null
+$script:PgAppRole = ""
+
+function Write-Line {
+    param([string]$Text = "", [string]$Color = "Gray")
+    Write-Host $Text -ForegroundColor $Color
+}
+
+function Read-PasswordFromConsole {
+    param([string]$Prompt)
+    $secure = Read-Host $Prompt -AsSecureString
+    $ptr = [IntPtr]::Zero
+    try {
+        $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+        return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)
+    } finally {
+        if ($ptr -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
+    }
+}
+
+function Connect-AdminConsole {
+    if (-not [string]::IsNullOrEmpty($script:PgAdminPassword)) {
+        Set-PgAdminCredential -Password $script:PgAdminPassword
+        if (Test-PgAdminCredential) { return $true }
+    }
+    $password = Read-PasswordFromConsole "كلمة سر مدير PostgreSQL (postgres)"
+    if ([string]::IsNullOrEmpty($password)) { return $false }
+    Set-PgAdminCredential -Password $password
+    if (-not (Test-PgAdminCredential)) {
+        Clear-PgAdminCredential
+        Write-Line "كلمة السر غير صحيحة." "Red"
+        return $false
+    }
+    $script:PgAdminPassword = $password
+    return $true
+}
+
+function Update-ConsoleRole {
+    try {
+        $values = Read-EnvFile -Path (Get-EnvFilePath)
+        if ($values.Contains("POSTGRES_PORT") -and $values["POSTGRES_PORT"]) { Set-PgEndpoint -Port ([int]$values["POSTGRES_PORT"]) }
+        if ($values.Contains("DATABASE_URL") -and $values["DATABASE_URL"]) {
+            $script:PgAppRole = (Get-DatabaseUrlParts -Url $values["DATABASE_URL"]).User
+        }
+    } catch { }
+}
+
+function Show-Status {
+    Update-ConsoleRole
+    $status = Get-ErpStatus
+    Write-Line ""
+    Write-Line "=== حالة البرنامج ===" "Cyan"
+    Write-Line ("مجلد البرنامج: " + $status.AppRoot)
+    Write-Line ("ملف الإعداد: " + $(if ($status.EnvFile) { "موجود" } else { "غير موجود (لم يُنفّذ الإعداد الأول)" }))
+    Write-Line ("بايثون: " + $(if ($status.Python) { $status.Python } else { "غير مثبت" }))
+    Write-Line ("الواجهة المبنية: " + $(if ($status.FrontendBuilt) { "جاهزة" } else { "غير مبنية" }))
+    Write-Line ("قاعدة البيانات: " + $(if ($status.DatabaseOk) { $status.DatabaseName + " (PostgreSQL " + $status.ServerVersion + ")" } else { "غير متصلة — " + $status.DatabaseError }))
+    Write-Line ("الخلفية: " + $(if ($status.BackendRunning) { "تعمل" } else { "متوقفة" }))
+    Write-Line ("الواجهة: " + $(if ($status.FrontendRunning) { "تعمل" } else { "متوقفة" }))
+    Write-Line ("الرابط: " + $status.Url)
+}
+
+function Start-Server {
+    Update-ConsoleRole
+    $status = Get-ErpStatus
+    if (-not $status.EnvFile) { throw "لم يُنفّذ الإعداد الأول بعد — اختر 5." }
+    if (-not $status.DatabaseOk) { throw ("قاعدة البيانات غير متصلة: " + $status.DatabaseError) }
+    if (-not $status.FrontendBuilt) { throw "الواجهة غير مبنية — اختر 8 لبنائها." }
+    Start-ErpBackend -OnLine { param($l) Write-Line $l }
+    Start-ErpFrontend -OnLine { param($l) Write-Line $l }
+    $url = Open-ErpBrowser
+    Write-Line ("البرنامج يعمل: " + $url) "Green"
+    foreach ($ip in (Get-LocalIPv4)) { Write-Line ("من أي جهاز على الشبكة: http://" + $ip + ":" + (Get-ToolkitConfig).FrontendPort + "/") }
+}
+
+function Show-Doctor {
+    $report = Get-ErpDoctorReport
+    Write-Line ""
+    Write-Line "=== الفحص الشامل ===" "Cyan"
+    foreach ($row in $report) {
+        $color = switch ($row.Status) { "OK" { "Green" } "WARN" { "Yellow" } default { "Red" } }
+        Write-Line ("[" + $row.Status + "] " + $row.Check + ": " + $row.Detail) $color
+        if ($row.Hint) { Write-Line ("        → " + $row.Hint) "Gray" }
+    }
+}
+
+function Invoke-SetupWizard {
+    Write-Line ""
+    Write-Line "=== الإعداد الأول ===" "Cyan"
+    Write-Line "سيُنشأ مستخدم قاعدة بيانات وقاعدة جديدة ومفاتيح، ثم تُجهَّز الجداول."
+    $dbName = Read-Host "اسم قاعدة البيانات [erp_v3]"
+    if ([string]::IsNullOrWhiteSpace($dbName)) { $dbName = "erp_v3" }
+    $roleName = Read-Host "اسم مستخدم قاعدة البيانات [erp]"
+    if ([string]::IsNullOrWhiteSpace($roleName)) { $roleName = "erp" }
+    $adminPassword = Read-PasswordFromConsole "كلمة سر مدير PostgreSQL (postgres)"
+    if ([string]::IsNullOrEmpty($adminPassword)) { Write-Line "أُلغي." "Yellow"; return }
+    $createSuper = (Read-Host "إنشاء حساب مدير للنظام؟ (ن/ي) [ي]")
+    $wantSuper = ($createSuper -ne "ن" -and $createSuper -ne "n" -and $createSuper -ne "no")
+    $superName = "owner"; $superMail = "owner@localhost"; $superPass = ""
+    if ($wantSuper) {
+        $entered = Read-Host "اسم حساب المدير [owner]"
+        if (-not [string]::IsNullOrWhiteSpace($entered)) { $superName = $entered.Trim() }
+        $entered = Read-Host "بريد حساب المدير [owner@localhost]"
+        if (-not [string]::IsNullOrWhiteSpace($entered)) { $superMail = $entered.Trim() }
+        $superPass = Read-PasswordFromConsole "كلمة سر حساب المدير"
+    }
+    $build = Read-Host "بناء الواجهة بعد الإعداد؟ (ن/ي) [ي]"
+    $wantBuild = ($build -ne "ن" -and $build -ne "n" -and $build -ne "no")
+    $confirm = Read-Host "اكتب موافق للمتابعة"
+    if ($confirm -ne "موافق" -and $confirm -ne "yes" -and $confirm -ne "y") { Write-Line "أُلغي." "Yellow"; return }
+    $result = Initialize-ErpInstallation -AdminPassword $adminPassword -DatabaseName $dbName -RoleName $roleName `
+        -CreateSuperuser:$wantSuper -SuperuserName $superName -SuperuserEmail $superMail -SuperuserPassword $superPass `
+        -BuildFrontend:$wantBuild -OnLine { param($l) Write-Line $l }
+    $script:PgAdminPassword = $adminPassword
+    Write-Line ""
+    Write-Line ("تم الإعداد الأول. قاعدة البيانات: " + $result.Database) "Green"
+    Write-Line ("ملف الإعداد: " + $result.EnvPath)
+    Write-Line "احفظ مفتاح النسخ الاحتياطي التالي في مكان آمن خارج الجهاز:" "Yellow"
+    Write-Line $result.BackupKey "Yellow"
+}
+
+function Show-Databases {
+    if (-not (Connect-AdminConsole)) { return }
+    Update-ConsoleRole
+    $active = ""
+    try { $active = (Get-DatabaseUrlParts -Url (Get-EnvValue -Key "DATABASE_URL")).Database } catch { }
+    $list = Get-PgDatabaseList -ActiveDatabase $active
+    Write-Line ""
+    Write-Line "=== قواعد البيانات ===" "Cyan"
+    foreach ($db in $list) {
+        $mark = @()
+        if ($db.Active) { $mark += "الحالية" }
+        if ($db.IsErp) { $mark += "جداول البرنامج" }
+        Write-Line ("  " + $db.Name + "  |  المالك: " + $db.Owner + "  |  " + $db.Size + "  |  " + ($mark -join " — "))
+    }
+}
+
+function Backup-Now {
+    if (-not (Connect-AdminConsole)) { return }
+    $active = ""
+    try { $active = (Get-DatabaseUrlParts -Url (Get-EnvValue -Key "DATABASE_URL")).Database } catch { }
+    if (-not $active) { Write-Line "لا توجد قاعدة مضبوطة في .env" "Red"; return }
+    $path = New-ErpBackup -Database $active -OnLine { param($l) Write-Line $l }
+    Write-Line ("نسخة مشفرة: " + $path) "Green"
+}
+
+function Show-Backups {
+    $list = Get-BackupFileList
+    Write-Line ""
+    Write-Line ("=== النسخ في " + (Get-BackupDirectory) + " ===") "Cyan"
+    if ($list.Count -eq 0) { Write-Line "لا توجد نسخ بعد."; return }
+    foreach ($file in $list) { Write-Line ("  " + $file.Date + "  " + $file.Size + "  " + $file.Name) }
+}
+
+function Restore-Backup {
+    if (-not (Connect-AdminConsole)) { return }
+    $file = Read-Host "مسار ملف النسخة"
+    if (-not (Test-Path -LiteralPath $file)) { Write-Line "الملف غير موجود." "Red"; return }
+    $target = Read-Host "اسم قاعدة جديدة للاستعادة"
+    if ([string]::IsNullOrWhiteSpace($target)) { return }
+    $active = ""
+    try { $active = (Get-DatabaseUrlParts -Url (Get-EnvValue -Key "DATABASE_URL")).Database } catch { }
+    $restored = Restore-ErpBackup -File $file -TargetDatabase $target.Trim() -ActiveDatabase $active -OnLine { param($l) Write-Line $l }
+    Write-Line ("تمت الاستعادة إلى: " + $restored) "Green"
+}
+
+function Build-FrontendMenu {
+    Build-ErpFrontend -OnLine { param($l) Write-Line $l }
+    Write-Line "الواجهة جاهزة." "Green"
+}
+
+function Show-Requirements {
+    $report = Get-PrerequisiteReport
+    Write-Line ""
+    Write-Line "=== المتطلبات ===" "Cyan"
+    foreach ($item in $report) {
+        $color = switch ($item.Status) { "OK" { "Green" } "WARN" { "Yellow" } default { "Red" } }
+        Write-Line ("[" + $item.Status + "] " + $item.Name + ": " + $item.Detail) $color
+        if ($item.Hint) { Write-Line ("        → " + $item.Hint) }
+        if ($item.Link) { Write-Line ("        رابط التنزيل: " + $item.Link) "Cyan" }
+    }
+}
+
+Write-Line "==============================================" "Cyan"
+Write-Line "  أداة المالك — Admrail ERP v3 (نسخة الطرفية)" "Cyan"
+Write-Line "==============================================" "Cyan"
+try { Write-Line ("مجلد البرنامج: " + (Get-AppRoot)) } catch { Write-Line $_.Exception.Message "Red" }
+
+$running = $true
+while ($running) {
+    Write-Line ""
+    Write-Line "1) حالة البرنامج" "White"
+    Write-Line "2) تشغيل البرنامج وفتح المتصفح"
+    Write-Line "3) إيقاف البرنامج"
+    Write-Line "4) فحص شامل"
+    Write-Line "5) الإعداد الأول"
+    Write-Line "6) قائمة قواعد البيانات"
+    Write-Line "7) نسخة احتياطية الآن"
+    Write-Line "8) بناء الواجهة"
+    Write-Line "9) قائمة النسخ الاحتياطية"
+    Write-Line "10) استعادة نسخة إلى قاعدة جديدة"
+    Write-Line "11) فحص المتطلبات"
+    Write-Line "12) فتح مجلد السجلات"
+    Write-Line "0) خروج" "White"
+    $choice = Read-Host "اختر رقمًا"
+    try {
+        switch ($choice) {
+            "1" { Show-Status }
+            "2" { Start-Server }
+            "3" { Stop-ErpServer -OnLine { param($l) Write-Line $l }; Write-Line "تم الإيقاف." "Green" }
+            "4" { Show-Doctor }
+            "5" { Invoke-SetupWizard }
+            "6" { Show-Databases }
+            "7" { Backup-Now }
+            "8" { Build-FrontendMenu }
+            "9" { Show-Backups }
+            "10" { Restore-Backup }
+            "11" { Show-Requirements }
+            "12" { Start-Process (Join-Path (Get-ToolkitStateRoot) "logs") | Out-Null }
+            "0" { $running = $false }
+            default { Write-Line "اختيار غير معروف." "Yellow" }
+        }
+    } catch {
+        Write-Line ("خطأ: " + $_.Exception.Message) "Red"
+        Write-ToolkitLog ("خطأ في نسخة الطرفية: " + $_.Exception.Message) "ERROR"
+    }
+    if ($running -and $choice -ne "0") { [void](Read-Host "اضغط Enter للمتابعة") }
+}

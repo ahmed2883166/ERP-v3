@@ -75,12 +75,11 @@ class TreasuryTransferDraftAuditTests(TestCase):
         self.assertIn("صندوق", event.label)
         self.assertIn("بنك", event.label)
 
-        snapshot = event.details["snapshot"]
-        self.assertEqual(snapshot["status"], "DRAFT")
-        self.assertEqual(Decimal(snapshot["amount"]), Decimal("1500"))
-        self.assertEqual(snapshot["from_account"], self.cash.pk)
-        self.assertEqual(snapshot["to_account"], self.bank.pk)
-        self.assertEqual(snapshot["transfer_date"], self.today)
+        # الحدث يسجّله create_treasury_transfer_draft نفسه (لا الواجهة).
+        self.assertEqual(Decimal(event.details["amount"]), Decimal("1500"))
+        self.assertEqual(event.details["from_account"], self.cash.pk)
+        self.assertEqual(event.details["to_account"], self.bank.pk)
+        self.assertEqual(event.details["transfer_date"], self.today)
 
     def test_direct_post_keeps_only_the_post_event(self):
         transfer_id = self._create(draft=False)

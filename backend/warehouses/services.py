@@ -15,7 +15,7 @@ from django.db.models import Sum
 
 from retail.costing import transfer_stock
 
-from audit.services import log_model_change
+from audit.services import log_action, log_model_change
 
 from .models import StorageLocation, Warehouse, WarehouseTransfer
 
@@ -173,7 +173,7 @@ def set_default_warehouse(warehouse: Warehouse) -> Warehouse:
     return warehouse
 
 
-def create_location(*, company, warehouse, code, name, kind="SHELF", parent=None):
+def create_location(*, company, warehouse, code, name, kind="SHELF", parent=None, user=None):
     """إنشاء موقع تخزين — شركة الموقع = شركة المخزن، والأب في نفس المخزن."""
     if warehouse.company_id != company.pk:
         raise ValueError("المخزن ينتمي إلى شركة أخرى.")
@@ -181,7 +181,7 @@ def create_location(*, company, warehouse, code, name, kind="SHELF", parent=None
         raise ValueError("الموقع الأب ينتمي إلى شركة أخرى.")
     if parent is not None and parent.warehouse_id != warehouse.pk:
         raise ValueError("الموقع الأب ينتمي إلى مخزن آخر.")
-    return StorageLocation.objects.create(
+    location = StorageLocation.objects.create(
         company=company,
         warehouse=warehouse,
         parent=parent,
@@ -189,6 +189,22 @@ def create_location(*, company, warehouse, code, name, kind="SHELF", parent=None
         name=name,
         kind=kind,
     )
+    log_action(
+        user=user,
+        company=company,
+        action="create",
+        resource_type="storage_location",
+        object_id=location.pk,
+        label=f"{warehouse.name} — {location.code}",
+        details={
+            "warehouse": warehouse.pk,
+            "code": location.code,
+            "name": location.name,
+            "kind": location.kind,
+            "parent": location.parent_id,
+        },
+    )
+    return location
 
 
 def location_balance(*, company, warehouse, location, product) -> Decimal:

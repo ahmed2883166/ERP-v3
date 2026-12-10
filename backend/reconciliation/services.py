@@ -487,14 +487,41 @@ def add_statement_line(*, recon, line_date, description, amount, user=None, refe
         amount=amount,
         reference=(reference or "").strip(),
     )
+    # بند كشف يدوي: من أضافه وبأي مبلغ وتاريخ.
+    log_action(
+        user=user,
+        company=recon.company,
+        action="update",
+        resource_type="bank_reconciliation",
+        object_id=recon.pk,
+        label=f"مطابقة {recon.treasury_account.name} — {recon.year}-{recon.month:02d}",
+        details={
+            "event": "statement_line_added",
+            "line": line.pk,
+            "line_date": str(line.line_date),
+            "amount": str(line.amount),
+            "reference": line.reference,
+        },
+    )
     return line
 
 
 @transaction.atomic
-def delete_statement_line(*, recon, line):
+def delete_statement_line(*, recon, line, user=None):
     """حذف بند كشف (مطابقة مسودة فقط)."""
     _recon, line = _lock_recon_and_line(recon, line)
+    snapshot = {"line": line.pk, "line_date": str(line.line_date), "amount": str(line.amount)}
     line.delete()
+    # حذف بند كشف يغيّر ما يُطابَق: يُسجَّل بالمبلغ والتاريخ قبل الحذف.
+    log_action(
+        user=user,
+        company=_recon.company,
+        action="update",
+        resource_type="bank_reconciliation",
+        object_id=_recon.pk,
+        label=f"مطابقة {_recon.treasury_account.name} — {_recon.year}-{_recon.month:02d}",
+        details={"event": "statement_line_deleted", **snapshot},
+    )
 
 
 @transaction.atomic
@@ -544,17 +571,48 @@ def match_statement_line(*, recon, line, journal_entry, user=None):
         raise ValueError("هذا القيد مطابَق ببند كشف آخر بالفعل.")
     line.matched_entry = journal_entry
     line.save(update_fields=["matched_entry"])
+    # قرار المطابقة: أي بند كشف قُوبل بأي قيد دفتري.
+    log_action(
+        user=user,
+        company=recon.company,
+        action="update",
+        resource_type="bank_reconciliation",
+        object_id=recon.pk,
+        label=f"مطابقة {recon.treasury_account.name} — {recon.year}-{recon.month:02d}",
+        details={
+            "event": "statement_line_matched",
+            "line": line.pk,
+            "amount": str(line.amount),
+            "journal_entry": journal_entry.pk,
+            "entry_number": journal_entry.number,
+        },
+    )
     return line
 
 
 @transaction.atomic
-def unmatch_statement_line(*, recon, line):
+def unmatch_statement_line(*, recon, line, user=None):
     """فك مطابقة بند كشف (مطابقة مسودة فقط)."""
     _recon, line = _lock_recon_and_line(recon, line)
     list(line.match_allocations.select_for_update().order_by("pk"))
+    previous_entry = line.matched_entry_id
     line.match_allocations.all().delete()
     line.matched_entry = None
     line.save(update_fields=["matched_entry"])
+    log_action(
+        user=user,
+        company=_recon.company,
+        action="update",
+        resource_type="bank_reconciliation",
+        object_id=_recon.pk,
+        label=f"مطابقة {_recon.treasury_account.name} — {_recon.year}-{_recon.month:02d}",
+        details={
+            "event": "statement_line_unmatched",
+            "line": line.pk,
+            "amount": str(line.amount),
+            "journal_entry": previous_entry,
+        },
+    )
     return line
 
 

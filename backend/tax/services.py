@@ -472,6 +472,21 @@ def create_vat_return(company: Company, period_start, period_end, user=None) -> 
             f"يوجد إقرار بالفعل عن {preview['period_key']} (حالته: {obj.get_status_display()}). "
             "عدّله من شاشة الإقرارات (تحديث المسودة) أو قدّمه إن كان مسودة — لا يُنشأ إقرار ثانٍ لنفس الفترة."
         )
+    log_action(
+        user=user,
+        company=company,
+        action="create",
+        resource_type="vat_return",
+        object_id=obj.pk,
+        label=obj.period_key,
+        details={
+            "period_start": str(obj.period_start),
+            "period_end": str(obj.period_end),
+            "output_tax": str(obj.output_tax),
+            "input_tax": str(obj.input_tax),
+            "net_payable": str(obj.net_payable),
+        },
+    )
     return obj
 
 
@@ -526,9 +541,25 @@ def refresh_vat_return(vat_return: VatReturn) -> VatReturn:
     locked = _lock_vat_return(vat_return)
     if locked.status != VatReturn.Status.DRAFT:
         raise ValueError("لا يمكن تحديث إقرار مقدَّم.")
+    net_before = locked.net_payable
     _recompute_vat_figures(locked)
     locked.save(update_fields=["output_tax", "input_tax", "net_payable"])
     _sync_vat_return(vat_return, locked)
+    log_action(
+        user=None,
+        company=locked.company,
+        action="update",
+        resource_type="vat_return",
+        object_id=locked.pk,
+        label=locked.period_key,
+        details={
+            "event": "vat_return_refreshed",
+            "net_before": str(net_before),
+            "net_after": str(locked.net_payable),
+            "output_tax": str(locked.output_tax),
+            "input_tax": str(locked.input_tax),
+        },
+    )
     return vat_return
 
 

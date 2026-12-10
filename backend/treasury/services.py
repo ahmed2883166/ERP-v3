@@ -251,7 +251,7 @@ def post_treasury_transaction(
         counterpart_account=counterpart,
         created_by=created_by,
     )
-    return _execute_treasury_posting(
+    posted = _execute_treasury_posting(
         txn,
         locked,
         counterpart_lines=counterpart_lines,
@@ -261,6 +261,8 @@ def post_treasury_transaction(
         journal_source_type=journal_source_type,
         journal_source_id=journal_source_id,
     )
+    _log_treasury_posting(posted, created_by)
+    return posted
 
 
 @transaction.atomic
@@ -292,7 +294,7 @@ def post_treasury_movement(movement, *, counterpart_lines=None, confirm_negative
     )
     if not locked.is_active:
         raise ValueError(f"حساب الخزينة «{locked.name}» غير نشط.")
-    return _execute_treasury_posting(
+    posted = _execute_treasury_posting(
         txn,
         locked,
         counterpart_lines=counterpart_lines,
@@ -300,6 +302,8 @@ def post_treasury_movement(movement, *, counterpart_lines=None, confirm_negative
         created_by=created_by,
         gate_checked=True,
     )
+    _log_treasury_posting(posted, created_by)
+    return posted
 
 
 def _execute_treasury_posting(
@@ -489,14 +493,17 @@ def post_treasury_transfer(
         transfer_date=transfer_date,
         description=description,
         created_by=created_by,
+        audit=False,
     )
-    return _execute_treasury_transfer(
+    posted = _execute_treasury_transfer(
         transfer, confirm_negative_treasury=confirm_negative_treasury, created_by=created_by
     )
+    _log_treasury_transfer(posted, created_by, "post")
+    return posted
 
 
 def create_treasury_transfer_draft(
-    *, company, from_account, to_account, amount, transfer_date, description="", created_by=None
+    *, company, from_account, to_account, amount, transfer_date, description="", created_by=None, audit=True
 ) -> TreasuryTransfer:
     """مسودة تحويل بلا قيد ولا تحريك رصيد — عليها يُنشأ طلب
     الاعتماد المالي (TREASURY_TRANSFER) قبل الترحيل."""
@@ -513,7 +520,7 @@ def create_treasury_transfer_draft(
     to_currency = to_account.currency_id or company.currency_id
     if from_currency != to_currency:
         raise ValueError("التحويل بين حسابين بعملتين مختلفتين غير مدعوم؛ سجّله قبضًا وصرفًا بسعر الصرف.")
-    return TreasuryTransfer.objects.create(
+    draft = TreasuryTransfer.objects.create(
         company=company,
         from_account=from_account,
         to_account=to_account,
@@ -523,6 +530,10 @@ def create_treasury_transfer_draft(
         status=TreasuryTransfer.Status.DRAFT,
         created_by=created_by,
     )
+    if audit:
+        # مسودة تُحفظ للاعتماد: حدث إنشاء بذاته. الترحيل الفوري يسجّل post وحده.
+        _log_treasury_transfer(draft, created_by, "create")
+    return draft
 
 
 @transaction.atomic
@@ -531,9 +542,11 @@ def post_existing_treasury_transfer(transfer, *, created_by=None, confirm_negati
     locked_transfer = TreasuryTransfer.objects.select_for_update().get(pk=transfer.pk)
     if locked_transfer.status != TreasuryTransfer.Status.DRAFT:
         raise ValueError("التحويل مرحّل بالفعل.")
-    return _execute_treasury_transfer(
+    posted = _execute_treasury_transfer(
         locked_transfer, confirm_negative_treasury=confirm_negative_treasury, created_by=created_by
     )
+    _log_treasury_transfer(posted, created_by, "post")
+    return posted
 
 
 def _execute_treasury_transfer(transfer, *, confirm_negative_treasury=None, created_by=None) -> TreasuryTransfer:
@@ -639,7 +652,43 @@ def reverse_treasury_transfer(transfer, *, created_by=None, confirm_negative_tre
     if locked.reversal_entry_id is None:
         locked.reversal_entry = reversal
         locked.save(update_fields=["reversal_entry"])
+    _log_treasury_transfer(locked, created_by, "reverse")
     return locked
+
+
+def _log_treasury_posting(txn, user):
+    """ترحيل حركة خزينة: من رحّلها وبأي مبلغ ونوع وعلى أي حساب."""
+    log_action(
+        user=user,
+        company=txn.company,
+        action="post",
+        resource_type="treasury_transaction",
+        object_id=txn.pk,
+        label=f"{txn.treasury_account.name} — {txn.get_kind_display()}",
+        details={
+            "amount": str(txn.amount),
+            "kind": txn.kind,
+            "transaction_date": str(txn.transaction_date),
+        },
+    )
+
+
+def _log_treasury_transfer(transfer, user, action):
+    """تحويل خزينة: إنشاء مسودة أو ترحيل أو عكس — بالحسابين والمبلغ."""
+    log_action(
+        user=user,
+        company=transfer.company,
+        action=action,
+        resource_type="treasury_transfer",
+        object_id=transfer.pk,
+        label=f"{transfer.from_account.name} ← {transfer.to_account.name}",
+        details={
+            "amount": str(transfer.amount),
+            "from_account": transfer.from_account_id,
+            "to_account": transfer.to_account_id,
+            "transfer_date": str(transfer.transfer_date),
+        },
+    )
 
 
 def _negative_log_branch_ids(log, warning):

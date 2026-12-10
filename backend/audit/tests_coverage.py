@@ -25,8 +25,11 @@ AUDITED_MODULES = (
     "logistics.services",
     "medical.services",
     "partners.services",
+    "reconciliation.services",
     "services.services",
+    "tax.services",
     "treasury.services",
+    "warehouses.services",
 )
 
 # استثناءات مكتوبة بسبتها — كل سبب يشرح أين يُسجَّل الحدث فعلًا.
@@ -76,17 +79,14 @@ EXEMPT = {
         "reverse_waybill_unbilled_revenue_for_invoice": "عكس قيد إيراد غير مفوتر — يسجّله reverse_journal.",
         "restore_waybill_unbilled_revenue_for_invoice": "إعادة إثبات قيد — يسجّله post_journal.",
     },
-    "treasury.services": {
-        "post_treasury_transaction": (
-            "الواجهة تسجّل treasury_transaction/post وقيدها يسجّله post_journal؛ "
-            "التسجيل هنا يعطي حدثين لنفس الحركة (يثبّته treasury/tests_audit_draft.py)."
+    "treasury.services": {},
+    "reconciliation.services": {
+        "match_proposals": (
+            "اقتراحات مطابقة للعرض فقط (persisted=False) — لا تكتب شيئًا؛ الاسم يبدأ بـmatch_ فيلتقطه الحارس."
         ),
-        "post_treasury_movement": "ترحيل حركة قائمة: القيد يسجّله post_journal، والواجهة تسجّل الحدث.",
-        "post_treasury_transfer": "الواجهة تسجّل treasury_transfer/post؛ والقيد يسجّله post_journal.",
-        "create_treasury_transfer_draft": "الواجهة تسجّل create للمسودة بلقطة كاملة (treasury/views.py).",
-        "post_existing_treasury_transfer": "الواجهة تسجّل treasury_transfer/post لترحيل المسودة.",
-        "reverse_treasury_transfer": "الواجهة تسجّل treasury_transfer/reverse، وreverse_journal يسجّل عكس القيد.",
     },
+    "tax.services": {},
+    "warehouses.services": {},
 }
 
 

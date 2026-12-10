@@ -6,8 +6,9 @@
 """
 
 from rest_framework import viewsets
+from rest_framework.exceptions import PermissionDenied
 
-from core.permissions import BranchScopedMixin, CompanyScopedMixin, fill_branch
+from core.permissions import BranchScopedMixin, CompanyScopedMixin, fill_branch, write_branch_from_request
 
 from .models import MenuItem, RestaurantOrder
 from .serializers import MenuItemSerializer, RestaurantOrderSerializer
@@ -50,3 +51,14 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
     def perform_create(self, serializer):
         fill_branch(serializer, self)
         serializer.save(company=self.get_company())
+
+    def perform_update(self, serializer):
+        branch = write_branch_from_request(self.request)
+        requested = serializer.validated_data
+        if branch is not None and "branch" in requested:
+            destination_id = getattr(requested["branch"], "pk", None)
+            old_branch_id = serializer.instance.branch_id
+            # Preserve existing legacy branchless orders, but do not create more by editing.
+            if destination_id != branch.pk and destination_id != old_branch_id:
+                raise PermissionDenied("لا يمكن نقل الطلب خارج فرعك أو إزالة فرعه.")
+        super().perform_update(serializer)

@@ -90,6 +90,56 @@ class RestaurantOrderBranchTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertIn("L1", {row["table_number"] for row in rows(resp)})
 
+    def test_branch_user_can_update_local_order_without_changing_branch(self):
+        resp = self._create(self.client, "U1")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        order = RestaurantOrder.objects.get(pk=resp.data["id"])
+        path = f"/api/restaurant/orders/{order.pk}/"
+        resp = self.client.patch(path, {"notes": "updated"}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["branch"], self.branch.pk)
+        self.assertEqual(resp.data["notes"], "updated")
+
+    def test_branch_user_cannot_assign_order_outside_own_branch(self):
+        resp = self._create(self.client, "U2")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        order = RestaurantOrder.objects.get(pk=resp.data["id"])
+        path = f"/api/restaurant/orders/{order.pk}/"
+        for method in (self.client.patch, self.client.put):
+            for branch in (self.branch2.pk, None):
+                with self.subTest(method=method.__name__, branch=branch):
+                    body = {
+                        "branch": branch,
+                        "notes": "unauthorized transfer",
+                        "table_number": order.table_number,
+                        "total_amount": "100.00",
+                    }
+                    resp = method(path, body, format="json")
+                    self.assertEqual(resp.status_code, 403, resp.content)
+                    order.refresh_from_db()
+                    self.assertEqual(order.branch_id, self.branch.pk)
+                    self.assertEqual(order.notes, "")
+
+    def test_company_admin_can_move_order_to_another_branch(self):
+        resp = self._create(self.client, "U3")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        order = RestaurantOrder.objects.get(pk=resp.data["id"])
+        path = f"/api/restaurant/orders/{order.pk}/"
+        resp = self.admin_client.patch(path, {"branch": self.branch2.pk}, format="json", HTTP_X_BRANCH="all")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        order.refresh_from_db()
+        self.assertEqual(order.branch_id, self.branch2.pk)
+        self.assertEqual(self.client.get(path).status_code, 404)
+
+    def test_updating_legacy_order_without_reassignment_preserves_legacy_visibility(self):
+        order = RestaurantOrder.objects.create(company=self.company, table_number="L2", total_amount=Decimal("50"))
+        path = f"/api/restaurant/orders/{order.pk}/"
+        resp = self.client.patch(path, {"branch": None, "notes": "historical order"}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        order.refresh_from_db()
+        self.assertIsNone(order.branch_id)
+        self.assertEqual(self.admin_client.get(path, HTTP_X_BRANCH=str(self.branch2.pk)).status_code, 200)
+
     def test_branchless_user_denied(self):
         branchless = User.objects.create_user(
             username="rest-nobranch", password="x", role=User.Role.SALES, company=self.company, branch=None

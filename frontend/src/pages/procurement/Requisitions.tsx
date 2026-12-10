@@ -19,6 +19,7 @@ import {
   requisitionAction,
   type PurchaseRequisition,
 } from "./api";
+import { readInput } from "../commercial";
 
 interface ReqLineDraft {
   product: string;
@@ -76,6 +77,16 @@ export default function RequisitionsPage() {
     if (!companyId) return;
     if (!branch) return setFormError("اختر الفرع.");
     if (!department.trim()) return setFormError("أدخل القسم.");
+    for (let i = 0; i < lines.length; i += 1) {
+      const l = lines[i];
+      if (!l.product) continue;
+      if (!Number.isFinite(l.quantity) || l.quantity <= 0) {
+        return setFormError(`السطر ${i + 1}: أدخل كمية أكبر من صفر.`);
+      }
+      if (!Number.isFinite(l.estimated_unit_cost) || l.estimated_unit_cost < 0) {
+        return setFormError(`السطر ${i + 1}: أدخل تكلفة تقديرية صحيحة.`);
+      }
+    }
     const valid = lines.filter(
       (l) => l.product && l.quantity > 0 && l.estimated_unit_cost > 0,
     );
@@ -189,7 +200,7 @@ export default function RequisitionsPage() {
                   min="0"
                   placeholder="الكمية"
                   value={l.quantity || ""}
-                  onChange={(e) => setLine(i, { quantity: Number(e.target.value) })}
+                  onChange={(e) => setLine(i, { quantity: readInput(e.target.value) })}
                 />
                 <input
                   type="number"
@@ -197,7 +208,7 @@ export default function RequisitionsPage() {
                   min="0"
                   placeholder="التكلفة التقديرية"
                   value={l.estimated_unit_cost || ""}
-                  onChange={(e) => setLine(i, { estimated_unit_cost: Number(e.target.value) })}
+                  onChange={(e) => setLine(i, { estimated_unit_cost: readInput(e.target.value) })}
                 />
                 <button
                   type="button"

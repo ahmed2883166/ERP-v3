@@ -13,6 +13,7 @@ import { usePermissions } from "../permissions";
 import { Card, DocumentStatusBadge, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import {
+  draftLineError,
   emptyPricedLine,
   linesSummary,
   PriceListSelect,
@@ -79,7 +80,9 @@ export default function SalesOrdersPage() {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
-    const valid = lines.filter((l) => l.product && l.quantity > 0);
+    const lineError = draftLineError(lines, { price: true, tax: true });
+    if (lineError) return setFormError(lineError);
+    const valid = lines.filter((l) => l.product);
     if (!customer) return setFormError("اختر العميل.");
     if (!branch) return setFormError("اختر الفرع.");
     if (valid.length === 0) return setFormError("أضف سطرًا واحدًا على الأقل بمنتج وكمية صحيحة.");

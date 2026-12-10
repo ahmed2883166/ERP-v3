@@ -76,9 +76,48 @@ export function emptyPricedLine(): PricedLineDraft {
   return { product: "", quantity: 1, unit_price: 0, tax_rate: 0, discount_amount: 0 };
 }
 
+/** قيمة رقمية آمنة للعرض: الحقل الفارغ (NaN) يظهر فراغًا لا صفرًا. */
+export function inputValue(value: number | undefined | null): number | "" {
+  return typeof value === "number" && Number.isFinite(value) ? value : "";
+}
+
+/** قراءة حقل رقمي نصي: الفراغ أو غير الرقم يعطي NaN (لا صفر). */
+export function readInput(raw: string): number {
+  const text = raw.trim();
+  return text === "" ? NaN : Number(text);
+}
+
 export function pricedLineTotal(l: PricedLineDraft): number {
-  const net = l.quantity * l.unit_price - (l.discount_amount || 0);
-  return net + (net * (l.tax_rate || 0)) / 100;
+  const qty = Number.isFinite(l.quantity) ? l.quantity : 0;
+  const price = Number.isFinite(l.unit_price) ? l.unit_price : 0;
+  const discount = Number.isFinite(l.discount_amount) ? l.discount_amount : 0;
+  const tax = Number.isFinite(l.tax_rate) ? l.tax_rate : 0;
+  const net = qty * price - discount;
+  return net + (net * tax) / 100;
+}
+
+/**
+ * رسالة خطأ لبند ناقص: سطر بمنتج بلا كمية أو سعر صحيح لا يُسقَط صامتًا.
+ * الحقل الفارغ يصل هنا NaN فتُسمّى المشكلة بدل أن يصبح صفرًا.
+ */
+export function draftLineError(
+  lines: { product: string; quantity: number; unit_price?: number; tax_rate?: number }[],
+  opts: { price?: boolean; tax?: boolean } = {},
+): string | null {
+  for (let i = 0; i < lines.length; i += 1) {
+    const l = lines[i];
+    if (!l.product) continue;
+    if (!Number.isFinite(l.quantity) || l.quantity <= 0) {
+      return `السطر ${i + 1}: أدخل كمية أكبر من صفر.`;
+    }
+    if (opts.price && (!Number.isFinite(l.unit_price as number) || (l.unit_price as number) < 0)) {
+      return `السطر ${i + 1}: أدخل سعرًا صحيحًا.`;
+    }
+    if (opts.tax && (!Number.isFinite(l.tax_rate as number) || (l.tax_rate as number) < 0)) {
+      return `السطر ${i + 1}: أدخل نسبة ضريبة صحيحة.`;
+    }
+  }
+  return null;
 }
 
 export function pricedLinesTotal(lines: PricedLineDraft[]): number {
@@ -135,24 +174,24 @@ export function PricedLinesEditor({
             min="0"
             step="1"
             placeholder="الكمية"
-            value={l.quantity}
-            onChange={(e) => setLine(i, { quantity: Number(e.target.value) })}
+            value={inputValue(l.quantity)}
+            onChange={(e) => setLine(i, { quantity: readInput(e.target.value) })}
           />
           <input
             type="number"
             min="0"
             step="0.01"
             placeholder={priceLabel}
-            value={l.unit_price}
-            onChange={(e) => setLine(i, { unit_price: Number(e.target.value) })}
+            value={inputValue(l.unit_price)}
+            onChange={(e) => setLine(i, { unit_price: readInput(e.target.value) })}
           />
           <input
             type="number"
             min="0"
             step="0.01"
             placeholder="ضريبة %"
-            value={l.tax_rate}
-            onChange={(e) => setLine(i, { tax_rate: Number(e.target.value) })}
+            value={inputValue(l.tax_rate)}
+            onChange={(e) => setLine(i, { tax_rate: readInput(e.target.value) })}
           />
           {showDiscount && (
             <input
@@ -160,8 +199,8 @@ export function PricedLinesEditor({
               min="0"
               step="0.01"
               placeholder="خصم"
-              value={l.discount_amount}
-              onChange={(e) => setLine(i, { discount_amount: Number(e.target.value) })}
+              value={inputValue(l.discount_amount)}
+              onChange={(e) => setLine(i, { discount_amount: readInput(e.target.value) })}
             />
           )}
           {tracking && (() => {
@@ -253,8 +292,8 @@ export function QtyLinesEditor({
             min="0"
             step="1"
             placeholder="الكمية"
-            value={l.quantity}
-            onChange={(e) => setLine(i, { quantity: Number(e.target.value) })}
+            value={inputValue(l.quantity)}
+            onChange={(e) => setLine(i, { quantity: readInput(e.target.value) })}
           />
           <button
             type="button"

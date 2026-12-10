@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { inputValue, readInput } from "../commercial";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type PurchaseOrder } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
@@ -106,6 +107,12 @@ export default function GoodsReceiptsPage() {
     if (!companyId) return;
     const order = (orders.data ?? []).find((o) => String(o.id) === orderId);
     if (!order) return setFormError("اختر أمر الشراء.");
+    for (let i = 0; i < draftLines.length; i += 1) {
+      const l = draftLines[i];
+      if (!Number.isFinite(l.quantity) || l.quantity < 0) {
+        return setFormError(`السطر ${i + 1}: أدخل كمية استلام صحيحة.`);
+      }
+    }
     const valid = draftLines.filter((l) => l.quantity > 0);
     if (valid.length === 0)
       return setFormError("أدخل كمية مستلمة أكبر من صفر في بند واحد على الأقل.");
@@ -211,10 +218,10 @@ export default function GoodsReceiptsPage() {
                               type="number"
                               min="0"
                               step="0.001"
-                              value={l.quantity}
+                              value={inputValue(l.quantity)}
                               onChange={(e) => {
                                 const next = [...draftLines];
-                                next[i] = { ...l, quantity: Number(e.target.value) };
+                                next[i] = { ...l, quantity: readInput(e.target.value) };
                                 setDraftLines(next);
                               }}
                             />

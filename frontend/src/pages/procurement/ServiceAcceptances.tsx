@@ -19,6 +19,7 @@ import {
   serviceAcceptanceAction,
   type PurchaseServiceAcceptance,
 } from "./api";
+import { readInput } from "../commercial";
 
 interface AccLineDraft {
   purchase_order_line: string;
@@ -88,6 +89,13 @@ export default function ServiceAcceptancesPage() {
     if (!branch) return setFormError("اختر الفرع.");
     if (!supplier) return setFormError("اختر المورّد.");
     if (!orderId) return setFormError("اختر أمر الشراء المعتمد.");
+    for (let i = 0; i < lines.length; i += 1) {
+      const l = lines[i];
+      if (!l.purchase_order_line) continue;
+      if (!Number.isFinite(l.quantity_accepted) || l.quantity_accepted <= 0) {
+        return setFormError(`السطر ${i + 1}: أدخل كمية مستلَمة أكبر من صفر.`);
+      }
+    }
     const valid = lines.filter(
       (l) => l.purchase_order_line && l.quantity_accepted > 0,
     );
@@ -218,7 +226,7 @@ export default function ServiceAcceptancesPage() {
                   min="0"
                   placeholder="الكمية المستلَمة"
                   value={l.quantity_accepted || ""}
-                  onChange={(e) => setLine(i, { quantity_accepted: Number(e.target.value) })}
+                  onChange={(e) => setLine(i, { quantity_accepted: readInput(e.target.value) })}
                 />
                 <button
                   type="button"

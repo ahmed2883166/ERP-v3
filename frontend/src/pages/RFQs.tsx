@@ -14,7 +14,15 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
-import { linesSummary, statusAr, today, useDocAction, useLookups } from "./commercial";
+import {
+  inputValue,
+  linesSummary,
+  readInput,
+  statusAr,
+  today,
+  useDocAction,
+  useLookups,
+} from "./commercial";
 
 interface RfqLineDraft {
   product: string;
@@ -115,6 +123,12 @@ export default function RFQsPage() {
     e.preventDefault();
     if (!companyId) return;
     if (!branch) return setFormError("اختر الفرع.");
+    for (let i = 0; i < lines.length; i += 1) {
+      const l = lines[i];
+      if (l.product && (!Number.isFinite(l.quantity) || l.quantity <= 0)) {
+        return setFormError(`السطر ${i + 1}: أدخل كمية أكبر من صفر.`);
+      }
+    }
     const valid = lines.filter((l) => l.product && l.quantity > 0);
     if (valid.length === 0) return setFormError("أضف بندًا واحدًا على الأقل.");
     setFormError(null);
@@ -242,8 +256,8 @@ export default function RFQsPage() {
                   step="0.001"
                   min="0"
                   placeholder="الكمية"
-                  value={l.quantity || ""}
-                  onChange={(e) => setLine(i, { quantity: Number(e.target.value) })}
+                  value={inputValue(l.quantity)}
+                  onChange={(e) => setLine(i, { quantity: readInput(e.target.value) })}
                 />
                 <button
                   type="button"
@@ -413,11 +427,11 @@ export default function RFQsPage() {
                                     step="0.01"
                                     min="0"
                                     placeholder="سعر الوحدة"
-                                    value={quoteLines[i]?.unit_price || ""}
+                                    value={inputValue(quoteLines[i]?.unit_price)}
                                     onChange={(e) =>
                                       setQuoteLines((prev) =>
                                         prev.map((x, idx) =>
-                                          idx === i ? { ...x, unit_price: Number(e.target.value) } : x,
+                                          idx === i ? { ...x, unit_price: readInput(e.target.value) } : x,
                                         ),
                                       )
                                     }

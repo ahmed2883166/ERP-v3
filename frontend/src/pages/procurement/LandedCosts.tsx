@@ -21,6 +21,7 @@ import {
   procStatusAr,
   type LandedCostDocument,
 } from "./api";
+import { readInput } from "../commercial";
 
 interface CostLineDraft {
   kind: string;
@@ -88,6 +89,12 @@ export default function LandedCostsPage() {
     if (!companyId) return;
     if (!branch) return setFormError("اختر الفرع.");
     if (!invoiceId) return setFormError("اختر فاتورة الشراء المرحّلة.");
+    for (let i = 0; i < costLines.length; i += 1) {
+      const l = costLines[i];
+      if (!Number.isFinite(l.amount) || l.amount < 0) {
+        return setFormError(`السطر ${i + 1}: أدخل مبلغ تكلفة صحيحًا.`);
+      }
+    }
     const valid = costLines.filter((l) => l.amount > 0);
     if (valid.length === 0)
       return setFormError("أضف بند تكلفة واحدًا على الأقل بمبلغ أكبر من صفر.");
@@ -203,7 +210,7 @@ export default function LandedCostsPage() {
                   min="0"
                   placeholder="المبلغ"
                   value={l.amount || ""}
-                  onChange={(e) => setCostLine(i, { amount: Number(e.target.value) })}
+                  onChange={(e) => setCostLine(i, { amount: readInput(e.target.value) })}
                 />
                 <button
                   type="button"

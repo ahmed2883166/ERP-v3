@@ -9,12 +9,14 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import {
+  draftLineError,
   QtyLinesEditor,
   today,
   useDocAction,
   useLookups,
   type QtyLineDraft,
 } from "./commercial";
+import { inputValue, readInput } from "./commercial";
 
 // تحويل مخزون: خطوة واحدة (ترحيل مباشر) أو خطوتان — شحن إلى مخزن
 // عابر «في الطريق» ثم تأكيد استلام الوجهة كليًا أو جزئيًا؛ النقص
@@ -82,7 +84,9 @@ export default function TransfersPage() {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
-    const valid = lines.filter((l) => l.product && l.quantity > 0);
+    const lineError = draftLineError(lines, {  });
+    if (lineError) return setFormError(lineError);
+    const valid = lines.filter((l) => l.product);
     if (!fromBranch || !toBranch) return setFormError("اختر فرع المصدر وفرع الوجهة.");
     if (fromBranch === toBranch) return setFormError("فرع المصدر والوجهة هما نفس الفرع.");
     if (valid.length === 0) return setFormError("أضف سطرًا واحدًا على الأقل بمنتج وكمية صحيحة.");
@@ -117,6 +121,19 @@ export default function TransfersPage() {
   };
 
   const submitReceive = async (t: TransferExt) => {
+    for (let i = 0; i < (t.lines ?? []).length; i += 1) {
+      const l = t.lines![i];
+      if (l.id == null) continue;
+      const qty = receiveQty[l.id] ?? 0;
+      if (!Number.isFinite(qty) || qty < 0) {
+        return setReceiveError(`السطر ${i + 1}: أدخل كمية مستلمة صحيحة.`);
+      }
+      if (qty > Number(l.in_transit_quantity ?? 0)) {
+        return setReceiveError(
+          `السطر ${i + 1}: الكمية المستلمة أكبر من الكمية في الطريق (${l.in_transit_quantity ?? 0}).`,
+        );
+      }
+    }
     const payloadLines = (t.lines ?? [])
       .filter((l) => l.id != null && (receiveQty[l.id] ?? 0) > 0)
       .map((l) => ({
@@ -280,10 +297,10 @@ export default function TransfersPage() {
                                   type="number"
                                   min="0"
                                   step="0.001"
-                                  value={l.id != null ? (receiveQty[l.id] ?? 0) : 0}
+                                  value={l.id != null ? inputValue(receiveQty[l.id] ?? 0) : 0}
                                   onChange={(e) => {
                                     if (l.id == null) return;
-                                    setReceiveQty({ ...receiveQty, [l.id]: Number(e.target.value) });
+                                    setReceiveQty({ ...receiveQty, [l.id]: readInput(e.target.value) });
                                   }}
                                 />
                               </label>

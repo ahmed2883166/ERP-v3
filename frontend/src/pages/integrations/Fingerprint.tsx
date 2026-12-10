@@ -1,4 +1,5 @@
 // بصمة الحضور — مرحلة ما قبل الربط: استيراد ملف مع معاينة قبل الحفظ،
+import { inputValue, readInput } from "../commercial";
 // تجميع دخول/خروج، وتقرير أكواد غير مطابقة. بلا جهاز يبقى الحضور يدويًا.
 import { useState } from "react";
 import { apiGet, apiPatch, apiPost, companyIdOf } from "../../api";
@@ -86,8 +87,8 @@ export function FingerprintPage() {
             </div>
             <div className="col-md-3">
               <label className="form-label">سماح التأخير (دقائق)</label>
-              <input className="form-control" inputMode="numeric" value={current.grace_minutes} disabled={!canEdit}
-                onChange={(e) => setSettingsForm({ ...settingsForm, grace_minutes: Number(e.target.value) })} />
+              <input className="form-control" inputMode="numeric" value={inputValue(settingsForm.grace_minutes)} disabled={!canEdit}
+                onChange={(e) => setSettingsForm({ ...settingsForm, grace_minutes: readInput(e.target.value) })} />
             </div>
             {canEdit && (
               <div className="col-md-3">

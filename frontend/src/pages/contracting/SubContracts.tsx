@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { inputValue, readInput } from "../commercial";
 import {
   contractingApi,
   fmtMoney,
@@ -155,6 +156,20 @@ export default function SubContractsPage() {
     setFormError(null);
     setSaving(true);
     try {
+      for (let i = 0; i < lines.length; i += 1) {
+        const l = lines[i];
+        if (!l.description.trim()) continue;
+        if (!Number.isFinite(l.quantity) || l.quantity <= 0) {
+          setFormError(`السطر ${i + 1}: أدخل كمية أكبر من صفر.`);
+          setSaving(false);
+          return;
+        }
+        if (!Number.isFinite(l.unit_price) || l.unit_price < 0) {
+          setFormError(`السطر ${i + 1}: أدخل سعرًا صحيحًا.`);
+          setSaving(false);
+          return;
+        }
+      }
       const payloadLines = lines
         .filter((l) => l.description.trim() !== "")
         .map((l) => ({
@@ -295,16 +310,16 @@ export default function SubContractsPage() {
                   min="0"
                   step="0.001"
                   placeholder="الكمية"
-                  value={l.quantity}
-                  onChange={(e) => setLine(i, { quantity: Number(e.target.value) })}
+                  value={inputValue(l.quantity)}
+                  onChange={(e) => setLine(i, { quantity: readInput(e.target.value) })}
                 />
                 <input
                   type="number"
                   min="0"
                   step="0.01"
                   placeholder="سعر الوحدة"
-                  value={l.unit_price}
-                  onChange={(e) => setLine(i, { unit_price: Number(e.target.value) })}
+                  value={inputValue(l.unit_price)}
+                  onChange={(e) => setLine(i, { unit_price: readInput(e.target.value) })}
                 />
                 <span className="line-total">{fmtMoney(lineTotal(l))}</span>
                 <button

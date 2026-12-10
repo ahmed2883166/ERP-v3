@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { inputValue, readInput } from "../commercial";
 import {
   apiDelete,
   apiGet,
@@ -153,6 +154,20 @@ export default function BillingsPage() {
     setFormError(null);
     setSaving(true);
     try {
+      for (let i = 0; i < lines.length; i += 1) {
+        const l = lines[i];
+        if (!l.boq_item) continue;
+        if (!Number.isFinite(l.executed_quantity) || l.executed_quantity <= 0) {
+          setFormError(`السطر ${i + 1}: أدخل كمية منفَّذة أكبر من صفر.`);
+          setSaving(false);
+          return;
+        }
+        if (!Number.isFinite(l.unit_price) || l.unit_price < 0) {
+          setFormError(`السطر ${i + 1}: أدخل سعرًا صحيحًا.`);
+          setSaving(false);
+          return;
+        }
+      }
       const payloadLines = lines
         .filter((l) => l.boq_item)
         .map((l) => ({
@@ -361,16 +376,16 @@ export default function BillingsPage() {
                     min="0"
                     step="0.001"
                     placeholder="الكمية المنفَّذة"
-                    value={l.executed_quantity}
-                    onChange={(e) => setLine(i, { executed_quantity: Number(e.target.value) })}
+                    value={inputValue(l.executed_quantity)}
+                    onChange={(e) => setLine(i, { executed_quantity: readInput(e.target.value) })}
                   />
                   <input
                     type="number"
                     min="0"
                     step="0.01"
                     placeholder="سعر الوحدة"
-                    value={l.unit_price}
-                    onChange={(e) => setLine(i, { unit_price: Number(e.target.value) })}
+                    value={inputValue(l.unit_price)}
+                    onChange={(e) => setLine(i, { unit_price: readInput(e.target.value) })}
                   />
                   <span className="line-total">
                     {fmtMoney(Number(l.executed_quantity || 0) * Number(l.unit_price || 0))}

@@ -10,6 +10,7 @@ import {
   type ProductBatch,
   type SalesOrder,
 } from "../api";
+import { readInput } from "./commercial";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
@@ -88,6 +89,12 @@ export default function DeliveryNotesPage() {
     if (!companyId) return;
     if (!orderId) return setFormError("اختر أمر البيع.");
     if (!branch) return setFormError("اختر الفرع.");
+    for (let i = 0; i < lines.length; i += 1) {
+      const l = lines[i];
+      if (l.order_line && (!Number.isFinite(l.quantity) || l.quantity <= 0)) {
+        return setFormError(`السطر ${i + 1}: أدخل كمية أكبر من صفر.`);
+      }
+    }
     const valid = lines.filter((l) => l.order_line && l.quantity > 0);
     if (valid.length === 0) return setFormError("أضف بندًا واحدًا على الأقل بكمية.");
     setFormError(null);
@@ -200,7 +207,7 @@ export default function DeliveryNotesPage() {
                         max={remaining || undefined}
                         placeholder={`الكمية (متبقٍ ${remaining})`}
                         value={l.quantity || ""}
-                        onChange={(e) => setLine(i, { quantity: Number(e.target.value) })}
+                        onChange={(e) => setLine(i, { quantity: readInput(e.target.value) })}
                       />
                       {product?.tracking_mode === "BATCH" && (
                         <select value={l.batch} onChange={(e) => setLine(i, { batch: e.target.value })}>

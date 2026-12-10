@@ -14,6 +14,7 @@ import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { AttachmentsCard } from "../components/Attachments";
 import { PrintPreview } from "../components/PrintPreview";
 import {
+  draftLineError,
   emptyPricedLine,
   PriceListSelect,
   linesSummary,
@@ -177,7 +178,9 @@ export default function PurchaseInvoicesPage() {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
-    const valid = lines.filter((l) => l.product && l.quantity > 0);
+    const lineError = draftLineError(lines, { price: true, tax: true });
+    if (lineError) return setFormError(lineError);
+    const valid = lines.filter((l) => l.product);
     if (!supplier) return setFormError("اختر المورد.");
     if (!branch) return setFormError("اختر الفرع.");
     if (valid.length === 0) return setFormError("أضف سطرًا واحدًا على الأقل بمنتج وكمية صحيحة.");

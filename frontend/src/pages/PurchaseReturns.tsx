@@ -12,6 +12,7 @@ import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import {
+  draftLineError,
   emptyPricedLine,
   linesSummary,
   PricedLinesEditor,
@@ -95,7 +96,9 @@ export default function PurchaseReturnsPage() {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
-    const valid = lines.filter((l) => l.product && l.quantity > 0);
+    const lineError = draftLineError(lines, { price: true, tax: true });
+    if (lineError) return setFormError(lineError);
+    const valid = lines.filter((l) => l.product);
     if (!supplier) return setFormError("اختر المورد.");
     if (!branch) return setFormError("اختر الفرع.");
     if (valid.length === 0) return setFormError("أضف سطرًا واحدًا على الأقل بمنتج وكمية صحيحة.");

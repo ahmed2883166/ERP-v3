@@ -5,7 +5,15 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
-import { statusAr, today, useLookups, type QtyLineDraft } from "../commercial";
+import {
+  draftLineError,
+  inputValue,
+  readInput,
+  statusAr,
+  today,
+  useLookups,
+  type QtyLineDraft,
+} from "../commercial";
 import {
   warehousesApi,
   type Warehouse,
@@ -90,7 +98,9 @@ export default function WarehouseTransfersPage() {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
-    const valid = lines.filter((l) => l.product && l.quantity > 0);
+    const lineError = draftLineError(lines, {  });
+    if (lineError) return setFormError(lineError);
+    const valid = lines.filter((l) => l.product);
     if (!fromWarehouse || !toWarehouse) {
       return setFormError("اختر مخزن المصدر ومخزن الوجهة.");
     }
@@ -224,8 +234,8 @@ export default function WarehouseTransfersPage() {
                     type="number"
                     min="0"
                     step="0.001"
-                    value={line.quantity}
-                    onChange={(e) => setLine(idx, { quantity: Number(e.target.value) })}
+                    value={inputValue(line.quantity)}
+                    onChange={(e) => setLine(idx, { quantity: readInput(e.target.value) })}
                   />
                 </label>
                 <button

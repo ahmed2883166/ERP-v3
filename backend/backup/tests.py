@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import psycopg
 from django.core.management import call_command
-from django.test import TestCase, TransactionTestCase
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -375,7 +375,9 @@ class BackupRestoreDataTests(TransactionTestCase):
 # ---------------------------------------------------------------------------
 
 
+@override_settings(BACKUP_RETRY_DELAY_SECONDS=0)
 class ScheduledBackupTests(TestCase):
+    # بلا فاصل إعادة بين محاولات pg_dump في الاختبار (الافتراضي 60 ثانية).
     def setUp(self):
         self.company, self.branch, self.user = make_company()
         self.client = APIClient()

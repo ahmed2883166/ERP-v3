@@ -282,3 +282,146 @@ class AdminAccountGuardTests(TestCase):
             format="json",
         )
         self.assertEqual(response.status_code, 200, response.content)
+
+
+class EffectiveAdminGuardTests(TestCase):
+    """المدير القديم (حقل User.role=admin بلا إسناد) مدير فعلي.
+
+    حساب الصلاحيات يمنح هذا الصنف كل صلاحيات كل الموديولات عبر
+    _legacy_permissions، فحارس الحساب الذي يفحص الإسناد الصريح وحده كان
+    يتركه مكشوفًا لإعادة تعيين كلمة المرور أو الإيقاف أو الحذف بصلاحية
+    core:manage وحدها، ولا يعرفه عدّاد «آخر مدير نشط» أصلًا.
+    """
+
+    def setUp(self):
+        self.company, self.branch, self.admin, self.roles = make_company()
+        manager_role = make_role(
+            self.company,
+            "user_manager",
+            "مدير مستخدمين",
+            [("core", "view"), ("core", "manage")],
+        )
+        self.manager = User.objects.create_user(
+            username="manager",
+            password=PASSWORD,
+            role=User.Role.VIEWER,
+            company=self.company,
+            branch=self.branch,
+        )
+        assign_role(self.manager, manager_role, self.company, self.branch)
+        # مدير قديم: حقل الدور admin بلا أي إسناد داخل الشركة.
+        self.legacy_admin = User.objects.create_user(
+            username="legacy_admin",
+            password=PASSWORD,
+            role=User.Role.ADMIN,
+            company=self.company,
+            branch=self.branch,
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.manager)
+
+    def _legacy_client(self):
+        client = APIClient()
+        client.force_authenticate(user=self.legacy_admin)
+        return client
+
+    def test_legacy_admin_holds_every_permission_without_assignment(self):
+        """الأساس الذي يقوم عليه الحارس: الحقل القديم admin يمنح كل شيء."""
+        self.assertFalse(UserRole.objects.filter(user=self.legacy_admin).exists())
+        permissions = get_user_permissions(self.legacy_admin, self.company, self.branch)
+        self.assertIn("core:manage", permissions)
+        self.assertIn("accounting:post", permissions)
+
+    def test_manager_cannot_reset_legacy_admin_password(self):
+        response = self.client.post(
+            f"/api/core/users/{self.legacy_admin.pk}/reset-password/",
+            {"password": "Other-123-x"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403, response.content)
+        self.legacy_admin.refresh_from_db()
+        self.assertFalse(self.legacy_admin.check_password("Other-123-x"))
+
+    def test_manager_cannot_deactivate_legacy_admin(self):
+        response = self.client.patch(f"/api/core/users/{self.legacy_admin.pk}/", {"is_active": False}, format="json")
+        self.assertEqual(response.status_code, 403, response.content)
+        self.legacy_admin.refresh_from_db()
+        self.assertTrue(self.legacy_admin.is_active)
+
+    def test_manager_cannot_delete_legacy_admin(self):
+        response = self.client.delete(f"/api/core/users/{self.legacy_admin.pk}/")
+        self.assertEqual(response.status_code, 403, response.content)
+        self.assertTrue(User.objects.filter(pk=self.legacy_admin.pk).exists())
+
+    def test_legacy_admin_actor_can_manage_admin_account(self):
+        """المدير القديم مدير فعلي فاعلًا أيضًا: يستعيد كلمة مرور مدير مسند."""
+        response = self._legacy_client().post(
+            f"/api/core/users/{self.admin.pk}/reset-password/",
+            {"password": "Other-123-x"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+
+    def test_legacy_admin_counts_as_last_active_admin(self):
+        """عدّاد «آخر مدير» يرى المدير القديم: لا يبقى مدير نشط غيره."""
+        legacy_client = self._legacy_client()
+        # إيقاف المدير المسند يمر لأن المدير القديم ما زال نشطًا.
+        response = legacy_client.patch(f"/api/core/users/{self.admin.pk}/", {"is_active": False}, format="json")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.admin.refresh_from_db()
+        self.assertFalse(self.admin.is_active)
+        # صار المدير القديم المدير النشط الوحيد: حذفه مرفوض.
+        response = legacy_client.delete(f"/api/core/users/{self.legacy_admin.pk}/")
+        self.assertEqual(response.status_code, 403, response.content)
+        self.assertTrue(User.objects.filter(pk=self.legacy_admin.pk).exists())
+
+    def test_legacy_field_with_assignment_is_not_admin(self):
+        """حقل admin مع إسناد فعلي لا يمنح شيئًا: الصلاحيات من الإسناد."""
+        demoted = User.objects.create_user(
+            username="demoted",
+            password=PASSWORD,
+            role=User.Role.ADMIN,
+            company=self.company,
+            branch=self.branch,
+        )
+        assign_role(demoted, self.roles["viewer"], self.company, self.branch)
+        self.assertNotIn("core:manage", get_user_permissions(demoted, self.company, self.branch))
+        response = self.client.post(
+            f"/api/core/users/{demoted.pk}/reset-password/",
+            {"password": "Other-123-x"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+
+
+class SoleAdminRecoveryTests(TestCase):
+    """استعادة المدير الوحيد: إعادة تعيين كلمة المرور لا تُغلق باب الإدارة."""
+
+    def setUp(self):
+        self.company, self.branch, self.admin, self.roles = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.admin)
+
+    def test_sole_active_admin_can_reset_own_password(self):
+        self.assertFalse(
+            User.objects.filter(company=self.company, is_active=True)
+            .exclude(pk=self.admin.pk)
+            .filter(is_superuser=True)
+            .exists()
+        )
+        response = self.client.post(
+            f"/api/core/users/{self.admin.pk}/reset-password/",
+            {"password": "Other-123-x"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.admin.refresh_from_db()
+        self.assertTrue(self.admin.check_password("Other-123-x"))
+
+    def test_sole_active_admin_still_cannot_be_deactivated(self):
+        """الاستعادة لا تفتح الباب: الإيقاف والحذف ما زالا محظورين على الأخير."""
+        response = self.client.patch(f"/api/core/users/{self.admin.pk}/", {"is_active": False}, format="json")
+        self.assertEqual(response.status_code, 403, response.content)
+        response = self.client.delete(f"/api/core/users/{self.admin.pk}/")
+        self.assertEqual(response.status_code, 403, response.content)
+        self.assertTrue(User.objects.filter(pk=self.admin.pk, is_active=True).exists())

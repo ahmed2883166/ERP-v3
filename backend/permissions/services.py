@@ -725,6 +725,39 @@ def _holds_admin_role(user, company):
     return _holds_role_code(user, company, "admin")
 
 
+def _legacy_fallback_applies(user, company):
+    """هل يسقط المستخدم فعلًا على احتياطي حقل الدور القديم في هذه الشركة؟
+
+    نفس شرط get_user_permissions: مستخدم الشركة نفسه بلا أي إسناد دور
+    داخلها. إسناد عابر لحدود الشركة يمنع السقوط أصلًا (فلا صلاحيات)، ومن
+    له إسناد داخلها يأخذ صلاحياته من الإسناد لا من الحقل القديم.
+    """
+    if user is None or getattr(user, "pk", None) is None or company is None:
+        return False
+    if getattr(user, "company_id", None) != company.pk:
+        return False
+    return not UserRole.objects.filter(user=user, company=company).exists()
+
+
+def is_effective_admin(user, company):
+    """هل يملك المستخدم سلطة الإدارة فعلًا في الشركة؟
+
+    ثلاثة مصادر، بنفس ترتيب حساب الصلاحيات في get_user_permissions:
+    المشرف العام، وحامل دور admin بإسناد صريح، ومن حقل دوره القديم admin
+    بلا إسنادات — هذا الأخير يأخذ من _legacy_permissions كل صلاحيات كل
+    الموديولات، فهو مدير فعلي وإن لم يحمل إسنادًا.
+    """
+    if user is None or getattr(user, "pk", None) is None:
+        return False
+    if getattr(user, "is_superuser", False):
+        return True
+    if company is None:
+        return False
+    if _holds_admin_role(user, company):
+        return True
+    return _legacy_fallback_applies(user, company) and (getattr(user, "role", "") or "").lower() == "admin"
+
+
 def assert_can_manage_admin_account(actor, target, company, *, verb="تعديل"):
     """حساب المشرف العام/المدير محمي من إدارة حساب عادية.
 
@@ -739,16 +772,22 @@ def assert_can_manage_admin_account(actor, target, company, *, verb="تعديل"
         return
     if getattr(target, "is_superuser", False):
         raise PermissionEscalation(f"حساب المشرف العام محمي — لا {verb} إلا مشرف عام آخر.")
-    if _holds_admin_role(target, company) and not _holds_admin_role(actor, company):
+    # «مدير فعلي» لا «حامل إسناد admin»: المدير القديم (حقل User.role=admin
+    # بلا إسناد) يأخذ كل الصلاحيات من الاحتياطي، فحمايته كالمدير المسند،
+    # ويُقبل فاعلًا في إدارة حساب مدير آخر (وإلا بقي بلا مسار استعادة).
+    if is_effective_admin(target, company) and not is_effective_admin(actor, company):
         raise PermissionEscalation(f"حساب المدير محمي — لا {verb} إلا مدير آخر في الشركة.")
 
 
 def assert_not_last_admin(target, company):
-    """لا يُحذف أو يُوقف آخر مدير نشط — وإلا أُغلق باب الإدارة في الشركة/النظام."""
+    """لا يُحذف أو يُوقف آخر مدير نشط — وإلا أُغلق باب الإدارة في الشركة/النظام.
+
+    يُطبَّق على إغلاق الحساب (الإيقاف والحذف) وحده: إعادة تعيين كلمة المرور
+    لا تُنقص عدد المديرين، وهي طريق استعادة المدير الوحيد المقفل حسابه.
+    """
     if target is None:
         return
-    is_admin = getattr(target, "is_superuser", False) or _holds_admin_role(target, company)
-    if not is_admin:
+    if not is_effective_admin(target, company):
         return
     if _active_admins(company).exclude(pk=target.pk).exists():
         return
@@ -756,20 +795,27 @@ def assert_not_last_admin(target, company):
 
 
 def _active_admins(company):
-    """المستخدمون النشطون الذين يديرون النظام: مشرف عام أو حامل دور admin."""
+    """المستخدمون النشطون الذين يديرون النظام فعلًا في نطاق الشركة.
+
+    نفس مصادر is_effective_admin: مشرف عام، أو حامل دور admin مسند داخل
+    الشركة، أو مدير قديم بلا إسنادات فيها (احتياطي User.role=admin). لو
+    غاب الصنف الثالث من العدّاد لمرّ إيقاف المدير الأخير الفعلي لأنه لا
+    يُرى هنا.
+    """
     from core.models import User
 
-    admins = User.objects.filter(is_active=True).filter(Q(is_superuser=True))
-    if company is not None:
-        admins = User.objects.filter(is_active=True).filter(
-            Q(is_superuser=True)
-            | Q(
-                user_roles__company=company,
-                user_roles__role__company=company,
-                user_roles__role__code="admin",
-            )
+    admins = User.objects.filter(is_active=True)
+    if company is None:
+        return admins.filter(is_superuser=True).distinct()
+    return admins.filter(
+        Q(is_superuser=True)
+        | Q(
+            user_roles__company=company,
+            user_roles__role__company=company,
+            user_roles__role__code="admin",
         )
-    return admins.distinct()
+        | (Q(company=company, role="admin") & ~Q(user_roles__company=company))
+    ).distinct()
 
 
 def assert_can_delete_role(actor, company, role):

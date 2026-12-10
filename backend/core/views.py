@@ -685,9 +685,14 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         )
         instance.delete()
 
-    def _assert_admin_account_guard(self, target, *, verb):
+    def _assert_admin_account_guard(self, target, *, verb, closing_account=True):
         """حارس حساب المشرف العام/المدير: لا يمسّه إلا مدير آخر، ولا يُحذف
-        أو يُوقف آخر مدير نشط."""
+        أو يُوقف آخر مدير نشط.
+
+        closing_account=False لإعادة تعيين كلمة المرور: إعادة التعيين لا
+        تُنقص عدد المديرين، وهي طريق استعادة المدير الوحيد المقفل حسابه،
+        فلا يمنعها حارس «آخر مدير» — الحارس الباقي هو حارس الهوية وحده.
+        """
         from permissions.services import (
             PermissionEscalation,
             assert_can_manage_admin_account,
@@ -697,7 +702,8 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         company = self.get_company()
         try:
             assert_can_manage_admin_account(self.request.user, target, company, verb=verb)
-            assert_not_last_admin(target, company)
+            if closing_account:
+                assert_not_last_admin(target, company)
         except PermissionEscalation as exc:
             raise PermissionDenied(str(exc)) from None
 
@@ -771,8 +777,9 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         مؤقتة يرسلها المدير للمستخدم خارج النظام."""
         user = self.get_object()
         # كلمة المرور مفتاح الحساب: إعادة تعيينها لحساب المشرف العام أو المدير
-        # بصلاحية core:manage وحدها استيلاء على الحساب، فتمر بالحارس نفسه.
-        self._assert_admin_account_guard(user, verb="إعادة تعيين كلمة مروره")
+        # بصلاحية core:manage وحدها استيلاء على الحساب، فتمر بحارس الهوية —
+        # بلا حارس «آخر مدير»، لأن الاستعادة لا تُغلق باب الإدارة.
+        self._assert_admin_account_guard(user, verb="إعادة تعيين كلمة مروره", closing_account=False)
         password = (request.data.get("password") or "").strip()
         refusal = password_refusal(password, user=user)
         if refusal:

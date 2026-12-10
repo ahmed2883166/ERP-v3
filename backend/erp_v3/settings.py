@@ -127,6 +127,8 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
+    # CSP في وضع Report-Only: يوثّق الموارد المخالفة بلا حجب (قرار 2026-12-10).
+    "core.privacy_headers.ContentSecurityPolicyReportOnlyMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -352,3 +354,7 @@ LOGGING = {
         "django.server": {"handlers": ["console"], "level": "INFO", "propagate": False},
     },
 }
+
+
+# CSP Report-Only — لا يحجب، ويُطفأ بـCSP_REPORT_ONLY=false بعد التفعيل الكامل.
+CSP_REPORT_ONLY_ENABLED = os.environ.get("CSP_REPORT_ONLY", "true").strip().lower() in ("1", "true", "yes")

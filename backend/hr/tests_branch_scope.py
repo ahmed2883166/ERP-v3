@@ -840,6 +840,39 @@ class SalaryIncreaseBranchScopeTests(TestCase):
         self.assertTrue(EmployeeSalaryHistory.objects.filter(employee=self.emp).exists())
         self.assertFalse(EmployeeSalaryHistory.objects.filter(employee=self.other_emp).exists())
 
+    def test_branch_user_reads_only_decisions_of_own_branch(self):
+        """القائمة والسجل: قرار فرع آخر أو قرار شركة كامل لا يُقرأ من فرع."""
+        own = self.client.post(
+            "/api/hr/salary-increase-decisions/", self._body(employees=[self.emp.pk]), format="json"
+        )
+        self.assertEqual(own.status_code, 201, own.content)
+        other = self.admin_client.post(
+            "/api/hr/salary-increase-decisions/",
+            self._body(employees=[self.other_emp.pk]),
+            format="json",
+            HTTP_X_BRANCH=str(self.other_branch.pk),
+        )
+        self.assertEqual(other.status_code, 201, other.content)
+        company_wide = self.admin_client.post(
+            "/api/hr/salary-increase-decisions/", self._body(scope="all"), format="json", HTTP_X_BRANCH="all"
+        )
+        self.assertEqual(company_wide.status_code, 201, company_wide.content)
+
+        resp = self.client.get("/api/hr/salary-increase-decisions/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        ids = {row["id"] for row in resp.data["results"]}
+        self.assertIn(own.data["id"], ids)
+        self.assertNotIn(other.data["id"], ids)
+        self.assertNotIn(company_wide.data["id"], ids)
+
+        resp = self.client.get(f"/api/hr/salary-increase-decisions/{other.data['id']}/")
+        self.assertEqual(resp.status_code, 404, resp.content)
+
+        resp = self.admin_client.get("/api/hr/salary-increase-decisions/", HTTP_X_BRANCH="all")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        ids = {row["id"] for row in resp.data["results"]}
+        self.assertTrue({own.data["id"], other.data["id"], company_wide.data["id"]} <= ids)
+
 
 class BranchAllWriteTests(TestCase):
     """ترويسة الفرع تُضيّق الرؤية لا السلطة: صاحب branch:all يكتب في أي فرع."""

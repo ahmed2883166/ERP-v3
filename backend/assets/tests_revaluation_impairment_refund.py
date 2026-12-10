@@ -68,14 +68,10 @@ class RevaluationImpairmentRefundTests(TestCase):
         self.asset = Asset.objects.get(pk=asset.pk)
 
     def _impair(self, amount, day):
-        return record_impairment(
-            self.asset, Decimal(amount), datetime.date(Y, 3, day), user=self.user
-        )
+        return record_impairment(self.asset, Decimal(amount), datetime.date(Y, 3, day), user=self.user)
 
     def _revalue(self, nbv, day):
-        return record_revaluation(
-            self.asset, Decimal(nbv), datetime.date(Y, 6, day), user=self.user
-        )
+        return record_revaluation(self.asset, Decimal(nbv), datetime.date(Y, 6, day), user=self.user)
 
     def test_increase_refunds_prior_impairment_then_surplus(self):
         self._impair("20000", 10)  # القيمة الدفترية 100,000
@@ -106,12 +102,15 @@ class RevaluationImpairmentRefundTests(TestCase):
         self._impair("20000", 10)
         self._revalue("120000", 10)  # رد الانخفاض بالكامل
         remaining = (
-            AssetAdjustment.objects.filter(
-                asset=self.asset, kind=AssetAdjustment.Kind.IMPAIRMENT
-            ).aggregate(total=__import__("django").db.models.Sum("amount"))["total"]
-        ) - AssetAdjustment.objects.filter(
-            asset=self.asset, kind=AssetAdjustment.Kind.REVALUATION
-        ).aggregate(total=__import__("django").db.models.Sum("to_expense"))["total"]
+            (
+                AssetAdjustment.objects.filter(asset=self.asset, kind=AssetAdjustment.Kind.IMPAIRMENT).aggregate(
+                    total=__import__("django").db.models.Sum("amount")
+                )["total"]
+            )
+            - AssetAdjustment.objects.filter(asset=self.asset, kind=AssetAdjustment.Kind.REVALUATION).aggregate(
+                total=__import__("django").db.models.Sum("to_expense")
+            )["total"]
+        )
         self.assertEqual(remaining, Decimal("0"))
         self.assertEqual(gl_balance(self.company, "6400"), Decimal("0"))
         # زيادة لاحقة كلها للاحتياطي

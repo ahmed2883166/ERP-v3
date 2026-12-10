@@ -28,9 +28,7 @@ class DisposalSameMonthTests(AssetsTestBase):
         self.assertGreater(asset.accumulated_depreciation, Decimal("0"))
         self.assertEqual(asset.status, Asset.Status.DISPOSED)
         self.assertEqual(disposal.journal_entry.branch_id, asset.branch_id)
-        effective = AssetDepreciation.objects.filter(
-            asset=asset, journal_entry__status="POSTED"
-        )
+        effective = AssetDepreciation.objects.filter(asset=asset, journal_entry__status="POSTED")
         total = sum((d.amount for d in effective), Decimal("0"))
         self.assertEqual(total, asset.accumulated_depreciation)
 

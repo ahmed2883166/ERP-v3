@@ -5,20 +5,23 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('assets', '0012_asset_estimate_change'),
+        ("assets", "0012_asset_estimate_change"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='assetadjustment',
-            name='to_expense',
-            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='الجزء المردود على قائمة الدخل'),
+            model_name="assetadjustment",
+            name="to_expense",
+            field=models.DecimalField(
+                decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="الجزء المردود على قائمة الدخل"
+            ),
         ),
         migrations.AddField(
-            model_name='assetadjustment',
-            name='to_surplus',
-            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=15, verbose_name='الجزء المحمّل على الاحتياطي'),
+            model_name="assetadjustment",
+            name="to_surplus",
+            field=models.DecimalField(
+                decimal_places=2, default=Decimal("0"), max_digits=15, verbose_name="الجزء المحمّل على الاحتياطي"
+            ),
         ),
     ]

@@ -1001,9 +1001,7 @@ def _reverse_installments_after(asset, up_to_date, user=None):
     إلا الأيام المستحقة فعلًا.
     """
     later = (
-        AssetDepreciation.objects.filter(
-            asset=asset, period_date__gt=up_to_date, journal_entry__isnull=False
-        )
+        AssetDepreciation.objects.filter(asset=asset, period_date__gt=up_to_date, journal_entry__isnull=False)
         .select_related("journal_entry")
         .order_by("period_date")
     )
@@ -2821,9 +2819,7 @@ def _is_revaluation_up(adjustment: AssetAdjustment) -> bool:
     الاستدلال على دائن 3210، وهو لا يصلح لزيادة ردّت انخفاضًا سابقًا
     بالكامل فلم يبقَ لها قيد على الاحتياطي.
     """
-    return adjustment.journal_entry.lines.filter(
-        account_id=adjustment.asset.asset_account_id, debit__gt=0
-    ).exists()
+    return adjustment.journal_entry.lines.filter(account_id=adjustment.asset.asset_account_id, debit__gt=0).exists()
 
 
 def _impairment_refundable(asset: Asset, component, as_of=None) -> Decimal:
@@ -2832,12 +2828,8 @@ def _impairment_refundable(asset: Asset, component, as_of=None) -> Decimal:
     = مجموع تعديلات الاضمحلال حتى تاريخ الحدث − ما رُدّ منها في
     زيادات إعادة تقييم سابقة (to_expense). لا يقل عن صفر.
     """
-    impairments = AssetAdjustment.objects.filter(
-        asset=asset, component=component, kind=AssetAdjustment.Kind.IMPAIRMENT
-    )
-    refunds = AssetAdjustment.objects.filter(
-        asset=asset, component=component, kind=AssetAdjustment.Kind.REVALUATION
-    )
+    impairments = AssetAdjustment.objects.filter(asset=asset, component=component, kind=AssetAdjustment.Kind.IMPAIRMENT)
+    refunds = AssetAdjustment.objects.filter(asset=asset, component=component, kind=AssetAdjustment.Kind.REVALUATION)
     if as_of is not None:
         impairments = impairments.filter(event_date__lte=as_of)
         refunds = refunds.filter(event_date__lte=as_of)

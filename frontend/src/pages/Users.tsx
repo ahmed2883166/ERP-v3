@@ -28,6 +28,7 @@ interface ManagedUser {
   pending_email?: string;
   phone?: string;
   role?: string;
+  assigned_roles?: { code: string; name_ar: string }[];
   company_name?: string;
   branch?: number | null;
   is_active?: boolean;
@@ -42,6 +43,12 @@ const ROLES: { code: string; label: string }[] = [
 ];
 
 const roleLabel = (code?: string) => ROLES.find((r) => r.code === code)?.label ?? code ?? "—";
+
+/** اسم الدور المعروض: الأدوار المسندة فعلًا (UserRole)، وإلا الحقل القديم. */
+const roleNames = (u: { role?: string; assigned_roles?: { code: string; name_ar: string }[] }) => {
+  const names = (u.assigned_roles ?? []).map((r) => r.name_ar).filter(Boolean);
+  return names.length > 0 ? names.join("، ") : roleLabel(u.role);
+};
 
 export default function UsersPage() {
   const { user } = useAuth();
@@ -336,7 +343,7 @@ export default function UsersPage() {
                     </div>
                   </td>
                   <td>
-                    <span className="chip-soft">{roleLabel(u.role)}</span>
+                    <span className="chip-soft">{roleNames(u)}</span>
                   </td>
                   <td>{branchName(u.branch)}</td>
                   <td>
@@ -523,7 +530,7 @@ export default function UsersPage() {
             ) : (
               <label className="field">
                 <span>الدور</span>
-                <input value={editing ? roleLabel(editing.role) : "بلا دور"} disabled readOnly />
+                <input value={editing ? roleNames(editing) : "بلا دور"} disabled readOnly />
                 <small>
                   {editing
                     ? "تغيير الدور يحتاج صلاحية إدارة الصلاحيات — يُسند من شاشة الصلاحيات."

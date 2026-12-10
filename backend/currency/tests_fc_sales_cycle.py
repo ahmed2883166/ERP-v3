@@ -14,6 +14,7 @@ from core.services import get_or_create_currency
 from currency.models import ExchangeRate
 from currency.services import revalue_open_invoices
 from partners.services import create_customer_with_opening
+from permissions.models import Permission, RolePermission
 from permissions.services import assign_role, seed_default_roles
 from reports.services import partner_statement
 from retail.costing import receive_stock
@@ -63,6 +64,12 @@ class FcSalesFullCycleTests(TestCase):
             branch=self.branch,
         )
         assign_role(self.approver, roles["accountant"], self.company, self.branch)
+        # دور المحاسب الافتراضي لم يعد يمنح currency:manage (تقليم 0013) — تُمنح
+        # لدور المعتمِد هنا مرة واحدة لإعداد الملف، لا في كل اختبار.
+        RolePermission.objects.get_or_create(
+            role=roles["accountant"],
+            permission=Permission.objects.get(module__code="currency", action="manage"),
+        )
         ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=self.day0, rate=Decimal("40"))
 
     def _rate(self, day, rate):

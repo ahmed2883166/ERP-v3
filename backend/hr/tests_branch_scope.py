@@ -41,6 +41,7 @@ from hr.models import (
 )
 from hr.services import assign_default_components
 from hr.tests import make_company, make_user
+from permissions.models import Permission, RolePermission
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
@@ -531,8 +532,15 @@ class PayrollLiabilitySettlementBranchScopeTests(TestCase):
         create_fiscal_year(self.company, 2027)
         self.other_branch = Branch.objects.create(company=self.company, name="فرع ثانٍ")
         self.hr = make_user(self.company, self.branch, "hr_liability_scope", "hr", self.roles)
-        # دور المحاسب يحمل hr:reverse (دور hr الافتراضي بلا عكس/حذف).
+        # دور المحاسب الافتراضي بلا عكس في الموارد البشرية — يُمنح له أدناه.
         self.accountant = make_user(self.company, self.branch, "acc_liability_scope", "accountant", self.roles)
+        # دور المحاسب الافتراضي لم يعد يمنح صلاحيات الموارد البشرية التشغيلية
+        # (تقليم 0013) — تُمنح هنا مرة واحدة لإعداد الملف، حتى يُختبر عزل الفرع
+        # لا غياب الصلاحية.
+        for permission in Permission.objects.filter(
+            module__code="hr", action__in=["create", "edit", "post", "reverse", "approve"]
+        ):
+            RolePermission.objects.get_or_create(role=self.roles["accountant"], permission=permission)
         self.client = APIClient()
         self.client.force_authenticate(user=self.hr)
         self.accountant_client = APIClient()

@@ -145,6 +145,18 @@ class UserRole(models.Model):
     def __str__(self):
         return f"{self.user.username} — {self.role.name_ar} ({self.company.name})"
 
+    def delete(self, *args, **kwargs):
+        """حارس المصدر: لا يُحذف آخر إسناد دور لمستخدم.
+
+        الحذف العادي يُمرَّر عبر الخدمة في الـAPI برسالة 403 واضحة؛
+        وهذا يغلق بقية المسارات (لوحة الإدارة، أي استدعاء مباشر)، فلا
+        يعود المستخدم إلى صلاحيات حقل User.role القديمة بصمت.
+        """
+        from .services import assert_not_last_assignment
+
+        assert_not_last_assignment(self)
+        return super().delete(*args, **kwargs)
+
     def clean(self):
         """حدود الشركة: الدور والمستخدم والفرع من شركة الإسناد نفسها."""
         super().clean()

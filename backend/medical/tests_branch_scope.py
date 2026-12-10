@@ -40,6 +40,7 @@ class MedicalBranchScopeBase(MedicalBase):
 
     def setUp(self):
         super().setUp()
+        self._grant_all_medical_actions()
         self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
         self.doctor2 = Employee.objects.create(
             company=self.company,
@@ -97,6 +98,15 @@ class MedicalBranchScopeBase(MedicalBase):
             account=account,
         )
         self.client.force_authenticate(user=self.user_a)
+
+    def _grant_all_medical_actions(self):
+        """دور المحاسب الافتراضي لم يعد يمنح صلاحيات القطاع الطبي (تقليم 0013).
+
+        تُمنح هنا مرة واحدة لإعداد الملف، حتى يُثبت الاختبار عزل الفرع (404)
+        لا غياب الصلاحية (403).
+        """
+        for permission in Permission.objects.filter(module__code="medical"):
+            RolePermission.objects.get_or_create(role=self.roles["accountant"], permission=permission)
 
     def _branch_user(self, username, branch):
         user = User.objects.create_user(

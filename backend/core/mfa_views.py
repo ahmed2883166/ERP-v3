@@ -22,8 +22,7 @@ from rest_framework.response import Response
 
 from . import login_security, mfa
 from .models import MfaDevice
-from .serializers import UserSerializer
-from .tokens import issue_token
+from .session_auth import MODE_SESSION, auth_mode_for, auth_payload, start_session
 from .views import _client_ip
 
 
@@ -52,13 +51,18 @@ def _target_user(request):
 
 
 def _finish_login(user, request):
-    """إتمام الدخول بعد المصادقة الثانية: تصفير العدّاد وإصدار رمز الجلسة."""
+    """إتمام الدخول بعد المصادقة الثانية: تصفير العدّاد ثم فتح جلسة/إصدار رمز.
+
+    المصادقة الثانية تمّت هنا، فمن حق هذه اللحظة وحدها أن تفتح جلسة للواجهة
+    أو تصدر رمزًا لأي عميل آخر — كما في مسار الدخول نفسه.
+    """
     try:
         login_security.record_success(user, user.username, _client_ip(request))
     except Exception:  # pragma: no cover - فشل العدّاد لا يمنع دخولًا تحقّق كاملًا
         pass
-    token = issue_token(user)
-    return Response({"token": token.key, "user": UserSerializer(user).data})
+    if auth_mode_for(request) == MODE_SESSION:
+        start_session(request, user)
+    return Response(auth_payload(request, user))
 
 
 @api_view(["POST"])
@@ -106,9 +110,9 @@ def mfa_enable(request):
             login_security.record_success(user, user.username, _client_ip(request))
         except Exception:  # pragma: no cover
             pass
-        token = issue_token(user)
-        payload["token"] = token.key
-        payload["user"] = UserSerializer(user).data
+        if auth_mode_for(request) == MODE_SESSION:
+            start_session(request, user)
+        payload.update(auth_payload(request, user))
     return Response(payload)
 
 

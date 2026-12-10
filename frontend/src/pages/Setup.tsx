@@ -5,14 +5,16 @@ import { useAuth } from "../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 
 interface SetupResponse {
-  token: string;
+  /** في وضع الجلسة لا يُرسل الخادم رمزًا إطلاقًا. */
+  token?: string;
+  auth_mode?: "session" | "token";
   company: { id: number; name: string; prevent_self_approval?: boolean };
   user: User;
   warnings?: string[];
 }
 
 export default function SetupPage() {
-  const { loginWithToken, user: currentUser } = useAuth();
+  const { applyAuth, user: currentUser } = useAuth();
   const navigate = useNavigate();
   const [step, setStep] = useState(1);
   const [error, setError] = useState<string | null>(null);
@@ -69,7 +71,7 @@ export default function SetupPage() {
             },
         activities: selected,
       });
-      loginWithToken(res.token, res.user);
+      applyAuth({ user: res.user, token: res.token, auth_mode: res.auth_mode });
       navigate("/", { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّر إنشاء الشركة");

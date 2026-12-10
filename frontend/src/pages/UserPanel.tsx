@@ -5,6 +5,7 @@ import {
   apiPatch,
   apiPost,
   companyIdOf,
+  type AuthResponse,
   type Branch,
   type Company,
   type MenuItem,
@@ -43,7 +44,7 @@ interface MfaStatus {
  * الصلاحيات)، وملخص الصلاحيات مجمّعة حسب الموديول.
  */
 export default function UserPanelPage() {
-  const { user, updateSession, updateUser, refreshMe } = useAuth();
+  const { user, applyAuth, updateUser, refreshMe } = useAuth();
   const { roles, permissions, hasPerm } = usePermissions();
   const companyId = companyIdOf(user);
   const [companyName, setCompanyName] = useState("");
@@ -124,12 +125,12 @@ export default function UserPanelPage() {
     }
     setPasswordBusy(true);
     try {
-      const res = await apiPost<{ token: string; user: User }>("/auth/change-password/", {
+      const res = await apiPost<AuthResponse>("/auth/change-password/", {
         current_password: currentPassword,
         new_password: newPassword,
         confirm_password: confirmPassword,
       });
-      updateSession(res.token, res.user);
+      applyAuth(res);
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");

@@ -2,8 +2,9 @@ import logging
 
 from django.urls import path
 from rest_framework import status
+from rest_framework.authentication import SessionAuthentication
 from rest_framework.authtoken.views import ObtainAuthToken
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 
 from . import login_security, mfa
@@ -19,7 +20,14 @@ from .mfa_views import (
 )
 from .password_reset import exchange_reset_token, forgot_password, reset_password
 from .serializers import UserSerializer
-from .tokens import issue_token
+from .session_auth import (
+    MODE_SESSION,
+    auth_mode_for,
+    auth_payload,
+    csrf_cookie,
+    exchange_session,
+    start_session,
+)
 from .views import _client_ip, change_password, logout, me, update_theme
 
 
@@ -40,6 +48,20 @@ class LoginWithUserView(ObtainAuthToken):
     """تسجيل الدخول: التوكن وبيانات المستخدم معًا كما تتوقع الواجهة."""
 
     def post(self, request, *args, **kwargs):
+        # الدخول نفسه طلب غير آمن: في وضع الجلسة نطلب شهادة CSRF قبل فحص
+        # كلمة المرور أصلًا، وإلا أمكن لصفحة أخرى أن تسجّل دخول الضحية
+        # بحساب المهاجم (login CSRF).
+        if auth_mode_for(request) == MODE_SESSION:
+            try:
+                SessionAuthentication().enforce_csrf(request)
+            except PermissionDenied:
+                return Response(
+                    {
+                        "detail": "شهادة الحماية (CSRF) مفقودة أو منتهية. أعد تحميل الصفحة وحاول مرة أخرى، "
+                        "وتأكد أن المتصفح يسمح بكوكيز هذا الموقع."
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
         ip = _client_ip(request)
         username = str(request.data.get("username") or "")
         # أثناء الحظر لا تُفحص كلمة المرور أصلًا (الصحيحة أيضًا تُرفض).
@@ -98,12 +120,18 @@ class LoginWithUserView(ObtainAuthToken):
         except Exception:
             # الفحص نجح قبل قليل وكلمة المرور صحيحة؛ فشل تصفير العدّاد لا يفتح ثغرة.
             logger.exception("تعذّر تحديث عدّاد الدخول بعد نجاح الدخول")
-        token = issue_token(user)
-        return Response({"token": token.key, "user": UserSerializer(user).data})
+        # الواجهة: جلسة بكوكي HttpOnly بلا رمز إطلاقًا.
+        # أي عميل آخر (POS/سكربت/تكامل): رمز كما كان تمامًا.
+        if auth_mode_for(request) == MODE_SESSION:
+            start_session(request, user)
+        return Response(auth_payload(request, user))
 
 
 urlpatterns = [
     path("login/", LoginWithUserView.as_view(), name="login"),
+    # كوكي CSRF قبل أول طلب غير آمن، وتبديل رمز قائم بجلسة كوكي.
+    path("csrf/", csrf_cookie, name="csrf-cookie"),
+    path("session/", exchange_session, name="session-exchange"),
     path("logout/", logout, name="logout"),
     path("me/", me, name="me"),
     path("change-password/", change_password, name="change-password"),

@@ -1,12 +1,46 @@
-// API client for ERP-v3 backend (DRF, Token auth).
+// API client for ERP-v3 backend (DRF).
+// المصادقة الافتراضية: جلسة بكوكي HttpOnly + ترويسة X-CSRFToken، فلا يقرأ
+// أي سكربت على الصفحة أي بيان اعتماد دائم. ويبقى مسار الرمز في
+// localStorage عاملًا حين يعمل الخادم بمفتاح التراجع WEB_SESSION_AUTH=false
+// — والواجهة تتعامل مع الوضعين من رد الدخول (auth_mode) بلا إعادة بناء.
 // الافتراضي مسار نسبي "/api" — نفس الأصل (same-origin) في كل الأوضاع:
 // تطوير (Vite proxy) + شبكة محلية (Caddy) + سحابة (Caddy + HTTPS).
-// إن كان الـ API على أصل آخر، اضبط VITE_API_URL (مثال: http://192.168.1.10:8000/api).
+// إن كان الـ API على أصل آخر، اضبط VITE_API_URL (مثال: http://192.168.1.10:8000/api)
+// — والكوكي يُرسل عبر CORS لأن الخادم يضبط CORS_ALLOW_CREDENTIALS مع أصل صريح.
 const BASE: string =
   (import.meta.env.VITE_API_URL as string | undefined) ?? "/api";
 
+const TOKEN_KEY = "erp_token";
+const CSRF_COOKIE = "csrftoken";
+const CSRF_HEADER = "X-CSRFToken";
+// تعلن للخادم أن الطلب من صفحة ويب: فيردّ جلسة كوكي ولا يرسل رمزًا إطلاقًا.
+const CLIENT_HEADER = "X-ERP-Client";
+
+/** الرمز القديم — يُقرأ فقط حين يعمل الخادم بمفتاح التراجع. */
 export function getToken(): string | null {
-  return localStorage.getItem("erp_token");
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+function readCookie(name: string): string | null {
+  if (!document.cookie) return null;
+  for (const part of document.cookie.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq < 0) continue;
+    if (part.slice(0, eq).trim() === name) {
+      return decodeURIComponent(part.slice(eq + 1).trim());
+    }
+  }
+  return null;
+}
+
+/** قيمة كوكي CSRF الحالية (الدوران يحدث عند الدخول والخروج). */
+export function getCsrfToken(): string | null {
+  return readCookie(CSRF_COOKIE);
+}
+
+/** يجلب كوكي CSRF قبل أول طلب غير آمن (الدخول) — الكوكي نفسه ليس سرًا. */
+export async function ensureCsrfCookie(): Promise<void> {
+  await fetch(`${base()}/auth/csrf/`, { credentials: "include" });
 }
 
 // الفرع النشط للجلسة: يُرسل كترويسة X-Branch مع كل طلب، فيصفّي
@@ -35,13 +69,27 @@ export function setActiveBranch(value: string | null): void {
   for (const listener of branchListeners) listener();
 }
 
-function headers(extra?: Record<string, string>): Record<string, string> {
-  const h: Record<string, string> = { "Content-Type": "application/json", ...extra };
-  const t = getToken();
+/** ترويسات الطلب: جلسة الكوكي تلقائية، وCSRF لازم لكل طلب غير آمن. */
+function authHeaders(
+  extra?: Record<string, string>,
+  withToken = true,
+): Record<string, string> {
+  const h: Record<string, string> = { [CLIENT_HEADER]: "web", ...extra };
+  // الرمز يُرسل فقط إن كان مخزَّنًا فعلًا (وضع التراجع أو متصفح لم يُرحَّل بعد).
+  const t = withToken ? getToken() : null;
   if (t) h["Authorization"] = `Token ${t}`;
+  const c = getCsrfToken();
+  if (c) h[CSRF_HEADER] = c;
   const b = getActiveBranch();
   if (b) h["X-Branch"] = b;
   return h;
+}
+
+function headers(
+  extra?: Record<string, string>,
+  withToken = true,
+): Record<string, string> {
+  return { "Content-Type": "application/json", ...authHeaders(extra, withToken) };
 }
 
 function base(): string {
@@ -94,8 +142,15 @@ function isPaginated(data: unknown): data is Paginated<unknown> {
   );
 }
 
-export async function apiGet<T>(path: string): Promise<T> {
-  const res = await fetch(`${base()}${path}`, { headers: headers() });
+export async function apiGet<T>(
+  path: string,
+  opts?: { auth?: boolean },
+): Promise<T> {
+  const withToken = opts?.auth !== false;
+  const res = await fetch(`${base()}${path}`, {
+    headers: headers(undefined, withToken),
+    credentials: "include",
+  });
   const data = await handle<unknown>(res);
   if (!isPaginated(data)) return data as T;
   // غلاف تصفح الخادم (100/صفحة): نفكّه لقائمة كما تتوقع الشاشات،
@@ -103,7 +158,10 @@ export async function apiGet<T>(path: string): Promise<T> {
   const rows = [...data.results];
   let next = data.next;
   for (let guard = 0; next && guard < 1000; guard += 1) {
-    const pageRes = await fetch(next, { headers: headers() });
+    const pageRes = await fetch(next, {
+      headers: headers(undefined, withToken),
+      credentials: "include",
+    });
     const page = await handle<unknown>(pageRes);
     if (!isPaginated(page)) break;
     rows.push(...page.results);
@@ -157,6 +215,7 @@ export async function apiPost<T>(path: string, body: unknown): Promise<T> {
     fetch(`${base()}${path}`, {
       method: "POST",
       headers: headers(extra),
+      credentials: "include",
       body: JSON.stringify(body),
     }),
   );
@@ -167,6 +226,7 @@ export async function apiPostNoBody<T>(path: string): Promise<T> {
     fetch(`${base()}${path}`, {
       method: "POST",
       headers: headers(extra),
+      credentials: "include",
     }),
   );
 }
@@ -176,6 +236,7 @@ export async function apiPut<T>(path: string, body: unknown): Promise<T> {
     fetch(`${base()}${path}`, {
       method: "PUT",
       headers: headers(extra),
+      credentials: "include",
       body: JSON.stringify(body),
     }),
   );
@@ -186,6 +247,7 @@ export async function apiPatch<T>(path: string, body: unknown): Promise<T> {
     fetch(`${base()}${path}`, {
       method: "PATCH",
       headers: headers(extra),
+      credentials: "include",
       body: JSON.stringify(body),
     }),
   );
@@ -196,6 +258,7 @@ export async function apiDelete<T>(path: string): Promise<T> {
     fetch(`${base()}${path}`, {
       method: "DELETE",
       headers: headers(extra),
+      credentials: "include",
     }),
   );
 }
@@ -203,12 +266,10 @@ export async function apiDelete<T>(path: string): Promise<T> {
 /** رفع ملف (FormData) — بلا Content-Type ليتولى المتصفح الحد الفاصل. */
 export async function apiUploadForm<T>(path: string, form: FormData): Promise<T> {
   return withNegativeTreasuryConfirm<T>((extra) => {
-    const h: Record<string, string> = { ...extra };
-    const t = getToken();
-    if (t) h["Authorization"] = `Token ${t}`;
     return fetch(`${base()}${path}`, {
       method: "POST",
-      headers: h,
+      headers: authHeaders(extra),
+      credentials: "include",
       body: form,
     });
   });
@@ -216,10 +277,10 @@ export async function apiUploadForm<T>(path: string, form: FormData): Promise<T>
 
 /** تنزيل ملف — يحفظه المتصفح بالاسم المعطى. */
 export async function apiDownload(path: string, filename: string): Promise<void> {
-  const h: Record<string, string> = {};
-  const t = getToken();
-  if (t) h["Authorization"] = `Token ${t}`;
-  const res = await fetch(`${base()}${path}`, { headers: h });
+  const res = await fetch(`${base()}${path}`, {
+    headers: authHeaders(),
+    credentials: "include",
+  });
   if (!res.ok) {
     let msg = `خطأ ${res.status}`;
     try {
@@ -246,10 +307,10 @@ export async function apiDownload(path: string, filename: string): Promise<void>
 export async function apiDownloadServerNamed(
   path: string,
 ): Promise<{ filename: string; size: number }> {
-  const h: Record<string, string> = {};
-  const t = getToken();
-  if (t) h["Authorization"] = `Token ${t}`;
-  const res = await fetch(`${base()}${path}`, { headers: h });
+  const res = await fetch(`${base()}${path}`, {
+    headers: authHeaders(),
+    credentials: "include",
+  });
   if (!res.ok) {
     let msg = `خطأ ${res.status}`;
     try {
@@ -273,6 +334,19 @@ export async function apiDownloadServerNamed(
   a.remove();
   URL.revokeObjectURL(url);
   return { filename, size };
+}
+
+/** رد مسارات الاعتماد: الوضع يحدد هل الواجهة تخزّن رمزًا أم تعتمد على الكوكي. */
+export interface AuthResponse {
+  user: User;
+  /** موجود فقط في وضع الرمز (WEB_SESSION_AUTH=false أو عميل غير متصفح). */
+  token?: string;
+  auth_mode?: "session" | "token";
+}
+
+/** يبدّل رمزًا قائمًا (من متصفح لم يُرحَّل بعد) بجلسة كوكي HttpOnly. */
+export async function apiExchangeSession(): Promise<AuthResponse> {
+  return apiPost<AuthResponse>("/auth/session/", {});
 }
 
 // ---------- Types ----------

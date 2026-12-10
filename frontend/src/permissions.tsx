@@ -35,7 +35,7 @@ const PermissionsContext = createContext<PermissionsState | null>(null);
  * so hasPerm is plain set membership — no client-side role shortcuts.
  */
 export function PermissionsProvider({ children }: { children: ReactNode }) {
-  const { token } = useAuth();
+  const { authed } = useAuth();
   const [roles, setRoles] = useState<string[]>([]);
   const [permissions, setPermissions] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
@@ -45,7 +45,7 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
   useEffect(() => subscribeActiveBranch(() => setBranch(getActiveBranch())), []);
 
   useEffect(() => {
-    if (!token) {
+    if (!authed) {
       setRoles([]);
       setPermissions([]);
       setLoading(false);
@@ -72,7 +72,7 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
     return () => {
       alive = false;
     };
-  }, [token, branch]);
+  }, [authed, branch]);
 
   const hasPerm = useCallback(
     (code: string) => permissions.includes(code),

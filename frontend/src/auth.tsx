@@ -7,23 +7,48 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { apiGet, apiPost, apiPostNoBody, type User } from "./api";
+import {
+  apiExchangeSession,
+  apiGet,
+  apiPost,
+  apiPostNoBody,
+  ensureCsrfCookie,
+  getToken,
+  type AuthResponse,
+  type User,
+} from "./api";
 import { applyTheme, cachedTheme, isThemeName } from "./theme";
+
+const USER_KEY = "erp_user";
+const TOKEN_KEY = "erp_token";
+// علامة غير سرية تعني «هذا المتصفح دخل بجلسة كوكي». لا تحمل أي بيان
+// اعتماد (الجلسة نفسها في كوكي HttpOnly لا يقرأه JavaScript)، لكنها تمنع
+// طلب /auth/me/ عند كل زيارة من زائر لم يسجّل الدخول.
+const SESSION_HINT = "erp_session";
 
 /**
  * نتيجة الخطوة الأولى من الدخول:
  * - ok: دخل مباشرة (بلا مصادقة ثانية).
  * - mfa: كلمة المرور صحيحة، والخطوة التالية كود الجهاز.
- * - enroll: مشرف عام بلا جهاز — لا رمز جلسة قبل تسجيل الجهاز.
+ * - enroll: مشرف عام بلا جهاز — لا جلسة قبل تسجيل الجهاز.
  */
 export type LoginOutcome =
   | { kind: "ok" }
   | { kind: "mfa"; challengeToken: string }
   | { kind: "enroll"; enrollmentToken: string; user: User };
 
+/** رد الدخول: قد يطلب خطوة ثانية، أو يحمل جلسة (بلا رمز) أو رمزًا. */
+interface LoginResponse extends AuthResponse {
+  mfa_required?: boolean;
+  challenge_token?: string;
+  mfa_enrollment_required?: boolean;
+  enrollment_token?: string;
+}
+
 interface AuthState {
   user: User | null;
-  token: string | null;
+  /** هل هناك اعتماد قائم (جلسة كوكي أو رمز في وضع التراجع)؟ */
+  authed: boolean;
   loading: boolean;
   login: (username: string, password: string) => Promise<LoginOutcome>;
   completeMfa: (
@@ -31,8 +56,14 @@ interface AuthState {
     code: string,
     mode?: "totp" | "recovery",
   ) => Promise<void>;
-  loginWithToken: (token: string, user: User) => void;
-  updateSession: (token: string, user: User) => void;
+  /**
+   * يعتمد ردًا يحمل رمزًا (مسار قديم) أو جلسة كوكي (حين لا يرد الخادم رمزًا).
+   * غياب الرمز = الوضع الآمن: الجلسة في كوكي HttpOnly.
+   */
+  loginWithToken: (token: string | undefined, user: User) => void;
+  updateSession: (token: string | undefined, user: User) => void;
+  /** يعتمد رد دخول/تحقق ثانٍ/تغيير كلمة مرور/إعداد شركة كما هو. */
+  applyAuth: (res: AuthResponse) => void;
   updateUser: (user: User) => void;
   logout: () => void;
   refreshMe: () => Promise<void>;
@@ -40,66 +71,132 @@ interface AuthState {
 
 const AuthContext = createContext<AuthState | null>(null);
 
+function sessionHint(): boolean {
+  return localStorage.getItem(SESSION_HINT) === "1";
+}
+
+function cachedUser(): User | null {
+  try {
+    const raw = localStorage.getItem(USER_KEY);
+    return raw ? (JSON.parse(raw) as User) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   useState(() => {
     applyTheme(cachedTheme());
     return null;
   });
-  const [user, setUser] = useState<User | null>(() => {
-    try {
-      const raw = localStorage.getItem("erp_user");
-      return raw ? (JSON.parse(raw) as User) : null;
-    } catch {
-      return null;
-    }
-  });
-  const [token, setToken] = useState<string | null>(() =>
-    localStorage.getItem("erp_token"),
+  const [user, setUser] = useState<User | null>(cachedUser);
+  // بلا رمز ولا علامة جلسة: زائر غير مسجّل — لا نطلب /auth/me/ أصلًا.
+  const [authed, setAuthed] = useState<boolean>(
+    () => !!getToken() || sessionHint(),
   );
-  const [loading, setLoading] = useState<boolean>(!!localStorage.getItem("erp_token"));
+  const [loading, setLoading] = useState<boolean>(
+    () => !!getToken() || sessionHint(),
+  );
+
+  const storeUser = useCallback((u: User) => {
+    if (isThemeName(u.theme)) applyTheme(u.theme);
+    localStorage.setItem(USER_KEY, JSON.stringify(u));
+    setUser(u);
+  }, []);
+
+  const clearLocal = useCallback(() => {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(USER_KEY);
+    localStorage.removeItem(SESSION_HINT);
+    setUser(null);
+    setAuthed(false);
+  }, []);
+
+  const applyAuth = useCallback(
+    (res: AuthResponse) => {
+      if (res.auth_mode === "session") {
+        // الجلسة في كوكي HttpOnly: لا رمز يُخزَّن في المتصفح إطلاقًا.
+        localStorage.removeItem(TOKEN_KEY);
+      } else if (res.token) {
+        localStorage.setItem(TOKEN_KEY, res.token);
+      }
+      localStorage.setItem(SESSION_HINT, "1");
+      storeUser(res.user);
+      setAuthed(true);
+      setLoading(false);
+    },
+    [storeUser],
+  );
 
   const refreshMe = useCallback(async () => {
     try {
       const me = await apiGet<User>("/auth/me/");
-      if (isThemeName(me.theme)) applyTheme(me.theme);
-      setUser(me);
-      localStorage.setItem("erp_user", JSON.stringify(me));
+      localStorage.setItem(SESSION_HINT, "1");
+      storeUser(me);
+      setAuthed(true);
     } catch {
-      // Token invalid/expired: clear session.
-      setUser(null);
-      setToken(null);
-      localStorage.removeItem("erp_token");
-      localStorage.removeItem("erp_user");
+      // الجلسة/الرمز غير صالح: نُنهي الجلسة محليًا ونعيد المستخدم للدخول.
+      clearLocal();
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [storeUser, clearLocal]);
 
   useEffect(() => {
-    if (token) void refreshMe();
-    else setLoading(false);
-  }, [token, refreshMe]);
-
-  const loginWithToken = useCallback((t: string, u: User) => {
-    if (isThemeName(u.theme)) applyTheme(u.theme);
-    localStorage.setItem("erp_token", t);
-    localStorage.setItem("erp_user", JSON.stringify(u));
-    setToken(t);
-    setUser(u);
+    let alive = true;
+    const boot = async () => {
+      // ترحيل صامت: من ما زال يحمل رمزًا في localStorage يُبدَّل له بجلسة
+      // كوكي، ولا يُمحى الرمز إلا بعد إثبات أن الكوكي يعمل فعلًا — فإن
+      // مُنعت الكوكيز بقي داخل النظام بالرمز كما كان.
+      if (getToken()) {
+        try {
+          const res = await apiExchangeSession();
+          if (res.auth_mode === "session") {
+            const me = await apiGet<User>("/auth/me/", { auth: false });
+            if (!alive) return;
+            localStorage.removeItem(TOKEN_KEY);
+            localStorage.setItem(SESSION_HINT, "1");
+            storeUser(me);
+            setAuthed(true);
+            setLoading(false);
+            return;
+          }
+        } catch {
+          // رمز منتهٍ أو المفتاح مغلق: نكمل بالمسار العادي أدناه.
+        }
+      }
+      if (!alive) return;
+      if (!getToken() && !sessionHint()) {
+        setLoading(false);
+        return;
+      }
+      await refreshMe();
+    };
+    void boot();
+    return () => {
+      alive = false;
+    };
+    // مرة واحدة عند التحميل: refreshMe/storeUser مستقرتان.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const loginWithToken = useCallback(
+    (t: string | undefined, u: User) => {
+      applyAuth({ user: u, token: t, auth_mode: t ? "token" : "session" });
+    },
+    [applyAuth],
+  );
 
   const login = useCallback(
     async (username: string, password: string): Promise<LoginOutcome> => {
-      const res = await apiPost<{
-        token?: string;
-        user: User;
-        mfa_required?: boolean;
-        challenge_token?: string;
-        mfa_enrollment_required?: boolean;
-        enrollment_token?: string;
-      }>("/auth/login/", { username, password });
-      // الخادم لا يصدر رمز جلسة قبل إتمام المصادقة الثانية (أو تسجيل
-      // جهاز المشرف العام الملزَم) — لا نخزّن جلسة ناقصة.
+      // كوكي CSRF أولًا: الدخول نفسه طلب غير آمن ولا يُقبل بلا شهادته.
+      await ensureCsrfCookie();
+      const res = await apiPost<LoginResponse>("/auth/login/", {
+        username,
+        password,
+      });
+      // الخادم لا يصدر اعتمادًا قبل إتمام المصادقة الثانية (أو تسجيل جهاز
+      // المشرف العام الملزَم) — لا نخزّن جلسة ناقصة.
       if (res.mfa_required && res.challenge_token) {
         return { kind: "mfa", challengeToken: res.challenge_token };
       }
@@ -110,11 +207,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           user: res.user,
         };
       }
-      if (!res.token) throw new Error("لم يرجع الخادم رمز جلسة.");
-      loginWithToken(res.token, res.user);
+      if (!res.user) throw new Error("لم يرجع الخادم بيانات الجلسة.");
+      applyAuth(res);
       return { kind: "ok" };
     },
-    [loginWithToken],
+    [applyAuth],
   );
 
   const completeMfa = useCallback(
@@ -125,44 +222,54 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     ) => {
       const path =
         mode === "recovery" ? "/auth/mfa/recovery/" : "/auth/mfa/verify/";
-      const res = await apiPost<{ token: string; user: User }>(path, {
+      const res = await apiPost<AuthResponse>(path, {
         challenge_token: challengeToken,
         code,
       });
-      loginWithToken(res.token, res.user);
+      applyAuth(res);
     },
-    [loginWithToken],
+    [applyAuth],
   );
 
-  const updateUser = useCallback((u: User) => {
-    if (isThemeName(u.theme)) applyTheme(u.theme);
-    localStorage.setItem("erp_user", JSON.stringify(u));
-    setUser(u);
-  }, []);
+  const updateUser = useCallback(
+    (u: User) => {
+      storeUser(u);
+    },
+    [storeUser],
+  );
 
   const logout = useCallback(() => {
-    // إبطال التوكن على السيرفر (best-effort): المسح المحلي يتم دائمًا.
+    // إنهاء الجلسة على السيرفر (best-effort): المسح المحلي يتم دائمًا.
     void apiPostNoBody("/auth/logout/").catch(() => undefined);
-    localStorage.removeItem("erp_token");
-    localStorage.removeItem("erp_user");
-    setToken(null);
-    setUser(null);
-  }, []);
+    clearLocal();
+  }, [clearLocal]);
 
   const value = useMemo<AuthState>(
     () => ({
       user,
-      token,
+      authed,
       loading,
       login,
       completeMfa,
       loginWithToken,
       updateSession: loginWithToken,
+      applyAuth,
       updateUser,
       logout,
       refreshMe,
     }),
-    [user, token, loading, login, completeMfa, loginWithToken, updateUser, logout, refreshMe],
+    [
+      user,
+      authed,
+      loading,
+      login,
+      completeMfa,
+      loginWithToken,
+      applyAuth,
+      updateUser,
+      logout,
+      refreshMe,
+    ],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

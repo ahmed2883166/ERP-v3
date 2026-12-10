@@ -174,10 +174,10 @@ import ForceMfaEnrollment from "./pages/ForceMfaEnrollment";
 const NAV_OPEN_KEY = "erp_nav_open";
 
 function RequireAuth({ children }: { children: ReactNode }) {
-  const { user, token, loading } = useAuth();
+  const { user, authed, loading } = useAuth();
   const location = useLocation();
   if (loading) return <Loading label="جارٍ التحقق من الجلسة…" />;
-  if (!token || !user) return <Navigate to="/login" replace state={{ from: location }} />;
+  if (!authed || !user) return <Navigate to="/login" replace state={{ from: location }} />;
   if (companyIdOf(user) == null) return <Navigate to="/setup" replace />;
   if (user.must_change_password) return <ForcePasswordChange />;
   // إلزام المصادقة الثنائية للمشرف العام: لا يُفتح النظام قبل تسجيل جهازه.

@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 import dj_database_url
+from corsheaders.defaults import default_headers
 from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -283,10 +284,44 @@ _cors_origins = [o.strip() for o in os.environ.get("CORS_ALLOWED_ORIGINS", "").s
 if _cors_origins and _cors_origins != ["*"]:
     CORS_ALLOWED_ORIGINS = _cors_origins
     CORS_ALLOW_ALL_ORIGINS = False
+    # ترويسات يرسلها العميل (فرع، إعلان عميل ويب، تأكيد خزينة سالبة/تجاوز
+    # موازنة) وترويسات يقرأها من الرد (اسم ملف النسخة) — بلا هذا يفشل أي
+    # نشر تكون فيه الواجهة على أصل آخر (VITE_API_URL).
+    CORS_ALLOW_HEADERS = (*default_headers, "x-branch", "x-erp-client", "x-confirm-negative-treasury")
+    CORS_EXPOSE_HEADERS = ["X-Backup-Filename", "X-Backup-Size", "Content-Disposition"]
 elif DEBUG or _TESTING:
     CORS_ALLOW_ALL_ORIGINS = True
 else:
     raise ImproperlyConfigured("CORS_ALLOWED_ORIGINS يجب ضبطها بأصول صريحة عند DEBUG=false — السماح للكل للتطوير فقط.")
+
+# --- مصادقة الويب: جلسة بكوكي HttpOnly + CSRF بدل رمز في localStorage ---
+# الرمز في localStorage يقرأه أي سكربت على الصفحة؛ كوكي الجلسة لا يقرأه
+# JavaScript، وCSRF يمنع موقعًا آخر من استخدامه. التفصيل في core/session_auth.py.
+#   WEB_SESSION_AUTH=false  مفتاح التراجع: سلوك الرمز القديم حرفيًا بلا أي
+#                           تعديل كود (الدخول يرد رمزًا ولا يُنشئ جلسة).
+#   SESSION_COOKIE_AGE      افتراضيًا = عمر الرمز نفسه (AUTH_TOKEN_TTL_DAYS)
+#                           حتى لا يُقصَّر بقاء المستخدم داخل النظام صامتًا.
+#   SESSION_COOKIE_SAMESITE "Lax" افتراضيًا؛ "None" إلزامي حين تكون الواجهة
+#                           على أصل آخر (CORS صريح)، وهو يتطلب HTTPS وكوكيز Secure.
+WEB_SESSION_AUTH = os.environ.get("WEB_SESSION_AUTH", "true").strip().lower() in ("1", "true", "yes")
+if WEB_SESSION_AUTH:
+    # AUTH_TOKEN_TTL_DAYS = 0 تعني «بلا انتهاء» في مسار الرمز؛ في الجلسة
+    # تُترجم إلى عمر طويل جدًا (10 سنوات) بدل التقصير إلى 14 يومًا الافتراضية.
+    _session_ttl_days = AUTH_TOKEN_TTL_DAYS
+    _session_default_age = _session_ttl_days * 86400 if _session_ttl_days > 0 else 10 * 365 * 86400
+    SESSION_COOKIE_AGE = int(os.environ.get("SESSION_COOKIE_AGE", str(_session_default_age)))
+    SESSION_COOKIE_HTTPONLY = True  # المقصد من التغيير: JavaScript لا يقرأ الكوكي
+    SESSION_COOKIE_SAMESITE = os.environ.get("SESSION_COOKIE_SAMESITE", "").strip() or (
+        "None" if _cors_origins and _cors_origins != ["*"] else "Lax"
+    )
+    # كوكي CSRF يجب أن يقرأه JavaScript ليرسله في X-CSRFToken (الكوكي نفسه
+    # ليس سرًا؛ السر في أن موقعًا آخر لا يستطيع قراءته ولا إرسال الترويسة).
+    CSRF_COOKIE_HTTPONLY = False
+    CSRF_COOKIE_SAMESITE = SESSION_COOKIE_SAMESITE
+    if _cors_origins and _cors_origins != ["*"]:
+        # بلا هذا لا يُرسل المتصفح كوكي الجلسة عبر CORS، و"*" غير مسموح مع
+        # credentials (وهو مرفوض أصلًا عند DEBUG=false).
+        CORS_ALLOW_CREDENTIALS = True
 
 # عملة النظام الافتراضية
 DEFAULT_CURRENCY_CODE = os.environ.get("DEFAULT_CURRENCY_CODE", "EGP")

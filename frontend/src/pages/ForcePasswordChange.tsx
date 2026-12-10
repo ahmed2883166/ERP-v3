@@ -1,11 +1,11 @@
 import { useState, type FormEvent } from "react";
-import { apiPost, type User } from "../api";
+import { apiPost, type AuthResponse } from "../api";
 import { useAuth } from "../auth";
 import { Card, ErrorBox, PageHeader } from "../components/ui";
 
 /** شاشة إلزامية: كلمة المرور مؤقتة (وضعها المدير) ولا يُفتح النظام قبل تغييرها. */
 export default function ForcePasswordChange() {
-  const { updateSession, logout } = useAuth();
+  const { applyAuth, logout } = useAuth();
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -25,12 +25,12 @@ export default function ForcePasswordChange() {
     }
     setBusy(true);
     try {
-      const res = await apiPost<{ token: string; user: User }>("/auth/change-password/", {
+      const res = await apiPost<AuthResponse>("/auth/change-password/", {
         current_password: currentPassword,
         new_password: newPassword,
         confirm_password: confirmPassword,
       });
-      updateSession(res.token, res.user);
+      applyAuth(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّر تغيير كلمة المرور");
     } finally {

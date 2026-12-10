@@ -51,7 +51,15 @@ from .serializers import (
 from audit.services import audit_changes, audit_snapshot, log_action
 
 from .services import build_periods, create_company_with_setup, fiscal_year_delete_blockers
-from .tokens import issue_token
+from .session_auth import (
+    MODE_SESSION,
+    auth_mode_for,
+    auth_payload,
+    end_session,
+    has_session,
+    keep_current_session,
+    start_session,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -174,12 +182,21 @@ def me(request):
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def logout(request):
-    """تسجيل الخروج: يبطل توكن المستخدم على السيرفر فعلًا (لا مسح محلي فقط).
+    """تسجيل الخروج: يُنهي الجلسة أو يُبطل الرمز — لا الاثنين معًا بلا داعٍ.
 
-    لكل مستخدم توكن واحد، فيُنهي الخروج كل جلساته؛ أي استخدام للتوكن
-    بعدها يرجع 401.
+    خروج المتصفح (جلسة كوكي) يُنهي جلسته وحدها: رموز الأجهزة الأخرى على
+    الحساب نفسه (نقاط البيع والتكاملات) تبقى صالحة، فخروج المدير من
+    المتصفح لم يكن يجب أن يُخرج كاشير POS. وخروج عميل الرمز يُبطل رمزه
+    كما كان (وهو اعتماده الوحيد).
     """
-    Token.objects.filter(user=request.user).delete()
+    user = request.user
+    # عميل الرمز: الخروج يُبطل رمزه (اعتماده الوحيد). مصادق بجلسة: يُنهي
+    # جلسته فقط — والرمز لا يُمسّ ولو وُجد على الحساب لأجهزة أخرى.
+    token_authenticated = isinstance(request.auth, Token)
+    had_session = has_session(request)
+    end_session(request)
+    if token_authenticated or not had_session:
+        Token.objects.filter(user=user).delete()
     return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -205,8 +222,10 @@ def change_password(request):
         user.must_change_password = False
         user.save(update_fields=["password", "must_change_password"])
         Token.objects.filter(user=user).delete()
-        # رمز جديد بعد تغيير كلمة المرور (تدوير الجلسة) مع عمره الجديد.
-        token = issue_token(user)
+        # تدوير الجلسة: جلسة هذا الجهاز تبقى، وجلسات الأجهزة الأخرى تُقطع
+        # تلقائيًا (بصمة كلمة المرور مخزّنة في الجلسة) — وهو مقابل إبطال
+        # الرمز القديم في المسار القديم.
+        keep_current_session(request, user)
         log_action(
             user=user,
             company=user.company,
@@ -216,7 +235,7 @@ def change_password(request):
             label=user.username,
             details={"event": "password_changed"},
         )
-    return Response({"token": token.key, "user": UserSerializer(user).data})
+    return Response(auth_payload(request, user))
 
 
 @api_view(["PATCH"])
@@ -433,7 +452,6 @@ class SetupView(APIView):
         from hr.services import seed_company_hr_defaults
 
         seed_company_hr_defaults(company)
-        token = issue_token(user)
         warnings = []
         if company.prevent_self_approval:
             warnings.append(
@@ -441,15 +459,16 @@ class SetupView(APIView):
                 "بصلاحية الاعتماد قبل أول اعتماد، أو أوقف «منع اعتماد المنشئ "
                 "لمستنده» من صفحة الشركات والفروع إن كان المحاسب واحدًا."
             )
-        return Response(
-            {
-                "token": token.key,
-                "company": CompanySerializer(company).data,
-                "user": UserSerializer(user).data,
-                "warnings": warnings,
-            },
-            status=status.HTTP_201_CREATED,
-        )
+        # الواجهة تخرج من الإعداد بجلسة كوكي؛ أي عميل آخر برمز كما كان.
+        if auth_mode_for(request) == MODE_SESSION:
+            start_session(request, user)
+        payload = {
+            "company": CompanySerializer(company).data,
+            "user": UserSerializer(user).data,
+            "warnings": warnings,
+        }
+        payload.update({k: v for k, v in auth_payload(request, user).items() if k != "user"})
+        return Response(payload, status=status.HTTP_201_CREATED)
 
 
 class CompanyViewSet(viewsets.ModelViewSet):

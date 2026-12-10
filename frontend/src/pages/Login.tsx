@@ -78,8 +78,9 @@ export default function LoginPage() {
   };
 
   const finishEnrollment = (result: MfaEnableResult) => {
-    // التسجيل عبر صفحة الدخول يرجع رمز جلسة جاهزًا؛ الجلسة القائمة تبقى كما هي.
-    if (result.token && result.user) loginWithToken(result.token, result.user);
+    // التسجيل عبر صفحة الدخول يرجع اعتمادًا جاهزًا: رمزًا في وضع الرمز،
+    // أو جلسة كوكي فقط (بلا رمز) في الوضع الافتراضي.
+    if (result.user) loginWithToken(result.token, result.user);
     navigate("/", { replace: true });
   };
 

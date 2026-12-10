@@ -52,7 +52,8 @@ class SetupFlowTests(TestCase):
         # + 1 حساب الإيرادات المقدمة من العملاء: 2140
         # + 2 حسابا الاعتراف بالإيراد عند التسليم: 1230 ذمم غير مفوترة،
         #   4010 إيراد نقل غير مفوتر)
-        self.assertEqual(ChartOfAccount.objects.filter(company=company).count(), 51)
+        # + 1 حساب شطب الأدوية المصروفة ثم أُلغيت فاتورتها: 5700
+        self.assertEqual(ChartOfAccount.objects.filter(company=company).count(), 52)
 
         # موديولات النواة مفعّلة
         core_codes = set(Module.objects.filter(is_core=True).values_list("code", flat=True))

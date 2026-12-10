@@ -50,7 +50,7 @@ class ResetTokenLockTests(TransactionTestCase):
         calls = []
         lock = threading.Lock()
 
-        def fake_wipe(company):
+        def fake_wipe(company, **kwargs):
             with lock:
                 calls.append(1)
             time.sleep(0.5)

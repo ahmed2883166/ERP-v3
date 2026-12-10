@@ -199,12 +199,19 @@ def subcontractor_outstanding(company, contract: SubcontractorContract) -> Decim
     details=certificate_created,
 )
 def create_subcontractor_certificate(
-    *, company, contract, certificate_date, amount, notes="", user=None
+    *, company, contract, certificate_date, amount, notes="", user=None, branch_scope=None
 ) -> SubcontractorCertificate:
-    """إنشاء مسودة شهادة أعمال — الاعتماد هو ما يرحّل قيد الاستحقاق."""
+    """إنشاء مسودة شهادة أعمال — الاعتماد هو ما يرحّل قيد الاستحقاق.
+
+    branch_scope: فرع المستخدم المحدود بفرع (write_branch_from_request)؛
+    شهادة على عقد مشروع فرع آخر تُرفض هنا ولو وصل المعرّف بلا عرض.
+    """
     amount = _money(amount)
     if contract.company_id != company.pk:
         raise ValueError("العقد لا ينتمي إلى هذه الشركة.")
+    project_branch = contract.project.branch
+    if branch_scope is not None and project_branch is not None and project_branch.pk != branch_scope.pk:
+        raise ValueError("مشروع الشهادة تابع لفرع آخر خارج نطاقك.")
     if contract.status != SubcontractorContract.Status.ACTIVE:
         raise ValueError("لا يمكن إصدار شهادة على عقد مقاول باطن غير ساري.")
     if amount <= 0:
@@ -315,6 +322,7 @@ def create_subcontractor_payment(
     notes="",
     user=None,
     certificate=None,
+    branch_scope=None,
 ) -> SubcontractorPayment:
     """دفعة لمقاول باطن عبر الخزينة — مرفوضة عند تجاوز المستحق أو عدم كفاية
     الرصيد. بلا شهادة: القيد مدين تكاليف المشاريع (6300) بالمعتمَد /
@@ -329,6 +337,10 @@ def create_subcontractor_payment(
         raise ValueError("العقد لا ينتمي إلى هذه الشركة.")
     _require_company(company, branch, "فرع الدفعة")
     _require_company(company, treasury_account, "حساب خزينة الدفعة")
+    # branch_scope: فرع المستخدم المحدود بفرع — دفعة على فرع آخر خارج
+    # نطاقه تُرفض حتى لو عرف رقم الفرع وأرسله.
+    if branch_scope is not None and branch.pk != branch_scope.pk:
+        raise ValueError("الدفعة على فرع آخر خارج نطاقك.")
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
     if retention_held < 0:
@@ -842,7 +854,7 @@ def reverse_billing(billing_id, *, company, actor=None) -> ProgressBilling:
     details=billing_was_collected,
 )
 def collect_billing(
-    *, company, branch, billing, treasury_account, collection_date, amount, notes="", user=None
+    *, company, branch, billing, treasury_account, collection_date, amount, notes="", user=None, branch_scope=None
 ) -> BillingCollection:
     """تحصيل من مستخلص عبر الخزينة — مرفوض عند تجاوز المستحق."""
     amount = _money(amount)
@@ -863,6 +875,10 @@ def collect_billing(
         raise ValueError("فرع التحصيل لا يتبع هذه الشركة.")
     if billing.project.branch_id is not None and branch.pk != billing.project.branch_id:
         raise ValueError("فرع التحصيل لا يطابق فرع المشروع — حصّل من فرع المشروع.")
+    # branch_scope: فرع المستخدم المحدود بفرع — تحصيل على فرع آخر خارج
+    # نطاقه يُرفض ولو أرسل رقم الفرع في الطلب.
+    if branch_scope is not None and branch.pk != branch_scope.pk:
+        raise ValueError("التحصيل على فرع آخر خارج نطاقك.")
     if treasury_account.company_id != company.pk:
         raise ValueError("حساب الخزينة لا ينتمي إلى هذه الشركة.")
     if treasury_account.branch_id is not None and treasury_account.branch_id != branch.pk:
@@ -1186,7 +1202,17 @@ def reverse_material_issue(issue_id, *, company, actor=None) -> MaterialIssue:
     details=direct_expense_created,
 )
 def create_direct_expense(
-    *, company, branch, project, treasury_account, description, amount, expense_date, notes="", user=None
+    *,
+    company,
+    branch,
+    project,
+    treasury_account,
+    description,
+    amount,
+    expense_date,
+    notes="",
+    user=None,
+    branch_scope=None,
 ) -> DirectExpense:
     """مصروف مباشر على مشروع: صرف خزينة مقابل تكاليف المشاريع (6300) —
     مرفوض عند عدم كفاية الرصيد."""
@@ -1196,6 +1222,10 @@ def create_direct_expense(
     _require_company(company, project, "مشروع المصروف")
     _require_company(company, branch, "فرع المصروف")
     _require_company(company, treasury_account, "حساب خزينة المصروف")
+    # branch_scope: فرع المستخدم المحدود بفرع — مصروف على فرع آخر خارج
+    # نطاقه يُرفض ولو أرسل رقم الفرع في الطلب.
+    if branch_scope is not None and branch.pk != branch_scope.pk:
+        raise ValueError("المصروف على فرع آخر خارج نطاقك.")
     txn = post_treasury_transaction(
         company=company,
         treasury_account=treasury_account,

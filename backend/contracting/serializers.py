@@ -659,7 +659,9 @@ class MaterialIssueSerializer(CompanyCurrencyGuardMixin, CompanyScopedRelatedFie
             "number",
             "status",
         ]
-        extra_kwargs = {"number": {"required": False}}
+        # الفرع غير مطلوب في الطلب: يُشتق من المشروع أو يُملأ من فرع
+        # المستخدم في العرض (fill_branch) — ورفض فرع آخر يقع هناك.
+        extra_kwargs = {"number": {"required": False}, "branch": {"required": False}}
 
     def validate(self, attrs):
         # الصرفية المرحّلة لها قيد وحركة مخزون: لا تعديل كمية/

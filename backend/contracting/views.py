@@ -13,7 +13,13 @@ from rest_framework.response import Response
 
 from audit.mixins import AuditLogMixin
 from audit.services import audit_values
-from core.permissions import BranchScopedMixin, CompanyScopedMixin
+from core.permissions import (
+    BranchScopedMixin,
+    CompanyScopedMixin,
+    can_view_all_branches,
+    fill_branch,
+    write_branch_from_request,
+)
 
 from .audit_trail import (
     ADJUSTMENT_AUDIT_FIELDS,
@@ -110,6 +116,73 @@ def _service_error(func):
     return wrapper
 
 
+def assert_branch_in_scope(viewset, branch, field, label):
+    """فرع الكائن المرتبط (مشروع/مستخلص) خارج نطاق المستخدم — يُرفض 400.
+
+    ترويسة الفرع تُضيّق ما يُرى لا ما يُملك: صاحب «كل الفروع»
+    (branch:all) يمر دائمًا. والكائن بلا فرع (مشروع قديم على مستوى
+    الشركة) يمر كما يظهر في كل الفروع.
+    """
+    if branch is None:
+        return
+    if can_view_all_branches(getattr(viewset.request, "user", None), viewset.get_company()):
+        return
+    active = viewset.get_active_branch()
+    if active is None:
+        return
+    if branch.pk != active.pk:
+        raise DRFValidationError({field: f"{label} تابع لفرع آخر خارج نطاقك."})
+
+
+class _ProjectDocumentBranchMixin(BranchScopedMixin):
+    """مستند مقاولات تابع لمشروع: فرعه فرع مشروعه.
+
+    العقد والمقايسة والمستخلص وشهادة مقاول الباطن والمحجوز والإضافات
+    بلا حقل فرع خاص بها، وقيودها تُرحَّل على فرع مشروعها
+    (post_journal(branch=...)). كانت قوائمها وكتابتها بنطاق الشركة
+    وحدها، فمستخدم محدود بفرع يقرأ مستندات كل الفروع ويكتب عليها
+    بمعرفة رقمها.
+
+    branch_field هو المسار الكامل إلى الفرع ("project__branch" أو
+    "billing__project__branch")، فيُصفّى به القائمة، ويُفحص به الطلب
+    قبل الحفظ. المستند الذي مشروعه بلا فرع (قديم، على مستوى الشركة)
+    يبقى ظاهرًا في كل الفروع كما في بقية الشاشات، ولا يُمنع من الكتابة.
+    """
+
+    # اسم الحقل في رسالة الرفض: أول جزء من المسار.
+    scope_field = "project"
+    scope_label = "المشروع"
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
+
+    def scope_branch(self, source):
+        """فرع المستند من الطلب (dict) أو من المستند القائم — أو None."""
+        value = source
+        for part in self.branch_field.split("__")[:-1]:
+            value = value.get(part) if isinstance(value, dict) else getattr(value, part, None)
+            if value is None:
+                return None
+        return getattr(value, "branch", None)
+
+    def assert_scope_branch(self, source):
+        """كتابة مستند على فرع آخر مرفوضة لمستخدم محدود بفرع.
+
+        ترويسة الفرع تُضيّق ما يُرى لا ما يُملك: صاحب branch:all يمر
+        دائمًا كما في fill_branch. والمستند بلا فرع (مشروع قديم على
+        مستوى الشركة) يمر كما يظهر في كل الفروع.
+        """
+        assert_branch_in_scope(self, self.scope_branch(source), self.scope_field, self.scope_label)
+
+    def perform_create(self, serializer):
+        self.assert_scope_branch(serializer.validated_data)
+        super().perform_create(serializer)
+
+    def perform_update(self, serializer):
+        self.assert_scope_branch(serializer.validated_data)
+        super().perform_update(serializer)
+
+
 class ProjectViewSet(AuditLogMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     audit_resource_type = "project"
     audit_fields = PROJECT_AUDIT_FIELDS
@@ -143,22 +216,28 @@ class ProjectViewSet(AuditLogMixin, BranchScopedMixin, CompanyScopedMixin, views
         return Response(project_cost_report(project))
 
 
-class ContractViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class ContractViewSet(AuditLogMixin, _ProjectDocumentBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     audit_resource_type = "contract"
     audit_fields = CONTRACT_AUDIT_FIELDS
     audit_label_field = "number"
     queryset = Contract.objects.select_related("project", "company")
     serializer_class = ContractSerializer
     permission_map = C_EDIT
+    branch_field = "project__branch"
+    scope_field = "project"
+    scope_label = "المشروع"
 
 
-class BOQItemViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class BOQItemViewSet(AuditLogMixin, _ProjectDocumentBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     audit_resource_type = "boq_item"
     audit_fields = BOQ_ITEM_AUDIT_FIELDS
     audit_label_field = "code"
     queryset = BOQItem.objects.select_related("project", "company")
     serializer_class = BOQItemSerializer
     permission_map = C_EDIT
+    branch_field = "project__branch"
+    scope_field = "project"
+    scope_label = "المشروع"
 
 
 class SubcontractorViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
@@ -170,7 +249,9 @@ class SubcontractorViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelView
     permission_map = C_EDIT
 
 
-class SubcontractorContractViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class SubcontractorContractViewSet(
+    AuditLogMixin, _ProjectDocumentBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet
+):
     audit_resource_type = "subcontractor_contract"
     audit_fields = SUBCONTRACTOR_CONTRACT_AUDIT_FIELDS
     audit_label_field = "number"
@@ -179,8 +260,12 @@ class SubcontractorContractViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.M
     )
     serializer_class = SubcontractorContractSerializer
     permission_map = C_EDIT
+    branch_field = "project__branch"
+    scope_field = "project"
+    scope_label = "المشروع"
 
     def perform_create(self, serializer):
+        self.assert_scope_branch(serializer.validated_data)
         number = serializer.validated_data.get("number") or _next_number(
             self.get_company(), "subcontractor_contract_counter", "SC"
         )
@@ -194,7 +279,9 @@ class SubcontractorContractViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.M
         instance.delete()
 
 
-class SubcontractorContractLineViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class SubcontractorContractLineViewSet(
+    AuditLogMixin, _ProjectDocumentBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet
+):
     audit_resource_type = "subcontractor_contract_line"
     audit_fields = SUBCONTRACTOR_CONTRACT_LINE_AUDIT_FIELDS
     audit_label_field = "description"
@@ -202,6 +289,9 @@ class SubcontractorContractLineViewSet(AuditLogMixin, CompanyScopedMixin, viewse
     serializer_class = SubcontractorContractLineSerializer
     permission_map = C_EDIT
     company_field = "contract__company"
+    branch_field = "contract__project__branch"
+    scope_field = "contract"
+    scope_label = "عقد مقاول الباطن"
 
     def _check_draft(self, contract):
         if contract.status != SubcontractorContract.Status.DRAFT:
@@ -209,6 +299,7 @@ class SubcontractorContractLineViewSet(AuditLogMixin, CompanyScopedMixin, viewse
 
     def perform_create(self, serializer):
         self._check_draft(serializer.validated_data["contract"])
+        self.assert_scope_branch(serializer.validated_data)
         serializer.save()
         self.log_audit("create", serializer.instance)
 
@@ -217,6 +308,7 @@ class SubcontractorContractLineViewSet(AuditLogMixin, CompanyScopedMixin, viewse
         # فحص العقد الهدف أيضًا: نقل البند لعقد غير مسودة يغيّر
         # مجموع بنوده بلا قيد/اعتماد.
         self._check_draft(serializer.validated_data.get("contract", serializer.instance.contract))
+        self.assert_scope_branch(serializer.validated_data)
         before = audit_values(serializer.instance, self.audit_fields)
         serializer.save()
         self.log_audit("update", serializer.instance, before=before)
@@ -255,6 +347,13 @@ class SubcontractorPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewset
         return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
 
     def perform_create(self, serializer):
+        # عقد مشروع فرع آخر لا يُدفع عليه بفرع المستخدم: يُرفض قبل الخدمة.
+        assert_branch_in_scope(
+            self,
+            serializer.validated_data["contract"].project.branch,
+            "contract",
+            "مشروع العقد",
+        )
         payment = create_subcontractor_payment(
             company=self.get_company(),
             branch=serializer.validated_data["branch"],
@@ -266,6 +365,7 @@ class SubcontractorPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewset
             notes=serializer.validated_data.get("notes", ""),
             user=self.request.user,
             certificate=serializer.validated_data.get("certificate"),
+            branch_scope=write_branch_from_request(self.request),
         )
         serializer.instance = payment
 
@@ -279,9 +379,12 @@ class SubcontractorPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewset
         return Response(self.get_serializer(payment).data)
 
 
-class SubcontractorCertificateViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class SubcontractorCertificateViewSet(_ProjectDocumentBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = SubcontractorCertificate.objects.select_related("contract").all()
     serializer_class = SubcontractorCertificateSerializer
+    branch_field = "contract__project__branch"
+    scope_field = "contract"
+    scope_label = "عقد الشهادة"
     permission_map = {
         "list": C_READ,
         "retrieve": C_READ,
@@ -304,6 +407,7 @@ class SubcontractorCertificateViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
         return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
 
     def perform_create(self, serializer):
+        self.assert_scope_branch(serializer.validated_data)
         certificate = create_subcontractor_certificate(
             company=self.get_company(),
             contract=serializer.validated_data["contract"],
@@ -311,6 +415,7 @@ class SubcontractorCertificateViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
             amount=serializer.validated_data["amount"],
             notes=serializer.validated_data.get("notes", ""),
             user=self.request.user,
+            branch_scope=write_branch_from_request(self.request),
         )
         serializer.instance = certificate
 
@@ -326,7 +431,7 @@ class SubcontractorCertificateViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
         return Response(self.get_serializer(certificate).data)
 
 
-class ProgressBillingViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class ProgressBillingViewSet(AuditLogMixin, _ProjectDocumentBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     audit_resource_type = "progress_billing"
     audit_fields = BILLING_AUDIT_FIELDS
     audit_label_field = "number"
@@ -334,6 +439,9 @@ class ProgressBillingViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelVi
         "project", "contract", "company", "journal_entry"
     ).prefetch_related("lines")
     serializer_class = ProgressBillingSerializer
+    branch_field = "project__branch"
+    scope_field = "project"
+    scope_label = "المشروع"
     permission_map = {
         "list": C_READ,
         "retrieve": C_READ,
@@ -349,6 +457,7 @@ class ProgressBillingViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelVi
     }
 
     def perform_create(self, serializer):
+        self.assert_scope_branch(serializer.validated_data)
         number = serializer.validated_data.get("number") or _next_number(self.get_company(), "billing_counter", "BILL")
         serializer.save(company=self.get_company(), number=number)
         self.log_audit("create", serializer.instance)
@@ -417,7 +526,7 @@ class ProgressBillingViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelVi
         )
 
 
-class BillingLineViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class BillingLineViewSet(AuditLogMixin, _ProjectDocumentBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     audit_resource_type = "billing_line"
     audit_fields = BILLING_LINE_AUDIT_FIELDS
     audit_label_field = "description"
@@ -425,6 +534,9 @@ class BillingLineViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSe
     serializer_class = BillingLineSerializer
     permission_map = C_EDIT
     company_field = "billing__company"
+    branch_field = "billing__project__branch"
+    scope_field = "billing"
+    scope_label = "المستخلص"
 
     def _check_draft(self, billing):
         if billing.status != ProgressBilling.Status.DRAFT:
@@ -432,6 +544,7 @@ class BillingLineViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSe
 
     def perform_create(self, serializer):
         self._check_draft(serializer.validated_data["billing"])
+        self.assert_scope_branch(serializer.validated_data)
         serializer.save()
         self.log_audit("create", serializer.instance)
 
@@ -440,6 +553,7 @@ class BillingLineViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSe
         # فحص المستخلص الهدف أيضًا: نقل سطر لمستخلص معتمَد كان
         # يغيّر إجماليه (50,000 ← 51,000) من غير قيد.
         self._check_draft(serializer.validated_data.get("billing", serializer.instance.billing))
+        self.assert_scope_branch(serializer.validated_data)
         before = audit_values(serializer.instance, self.audit_fields)
         serializer.save()
         self.log_audit("update", serializer.instance, before=before)
@@ -487,6 +601,7 @@ class BillingCollectionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.M
             amount=serializer.validated_data["amount"],
             notes=serializer.validated_data.get("notes", ""),
             user=self.request.user,
+            branch_scope=write_branch_from_request(self.request),
         )
         serializer.instance = collection
 
@@ -500,9 +615,12 @@ class BillingCollectionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.M
         return Response(self.get_serializer(collection).data)
 
 
-class RetentionReleaseViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class RetentionReleaseViewSet(_ProjectDocumentBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = RetentionRelease.objects.select_related("billing", "company", "journal_entry").all()
     serializer_class = RetentionReleaseSerializer
+    branch_field = "billing__project__branch"
+    scope_field = "billing"
+    scope_label = "المستخلص"
     permission_map = {
         "list": C_READ,
         "retrieve": C_READ,
@@ -551,11 +669,34 @@ class MaterialIssueViewSet(AuditLogMixin, BranchScopedMixin, CompanyScopedMixin,
         return self.apply_branch_filter(super().get_queryset())
 
     def perform_create(self, serializer):
+        # صرفية المواد كانت تُقبل بفرع أي فرع يرسله المستخدم ولو كان
+        # فرعًا آخر أو غير فرع المشروع. الآن: الفرع فرع مشروعها إن لم
+        # يُرسل، وإلا فيُملأ من فرع المستخدم ويُرفض فرع آخر (fill_branch)،
+        # ويجب أن يطابق فرع المشروع لأن الترحيل يستهلك مخزون الفرع
+        # ويكتب التكلفة على المشروع.
+        project = serializer.validated_data["project"]
+        if "branch" not in serializer.validated_data and project.branch_id is not None:
+            serializer.validated_data["branch"] = project.branch
+        fill_branch(serializer, self)
+        branch = serializer.validated_data["branch"]
+        if project.branch_id is not None and project.branch_id != branch.pk:
+            raise DRFValidationError({"project": "المشروع تابع لفرع آخر غير فرع الصرفية."})
         number = serializer.validated_data.get("number") or _next_number(
             self.get_company(), "material_issue_counter", "MI"
         )
         serializer.save(company=self.get_company(), number=number)
         self.log_audit("create", serializer.instance)
+
+    def perform_update(self, serializer):
+        # مسودة يمكن تعديل فرعها أو مشروعها: نفس ضوابط الإنشاء، وإلا
+        # صار تعديل الصرفية ناقلًا بين الفروع.
+        if "branch" in serializer.validated_data:
+            fill_branch(serializer, self)
+        project = serializer.validated_data.get("project", serializer.instance.project)
+        branch = serializer.validated_data.get("branch", serializer.instance.branch)
+        if project.branch_id is not None and project.branch_id != branch.pk:
+            raise DRFValidationError({"project": "المشروع تابع لفرع آخر غير فرع الصرفية."})
+        super().perform_update(serializer)
 
     def perform_destroy(self, instance):
         if instance.status != MaterialIssue.Status.DRAFT:
@@ -604,6 +745,13 @@ class DirectExpenseViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Model
         return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
 
     def perform_create(self, serializer):
+        # مشروع فرع آخر لا يُصرف عليه بفرع المستخدم: يُرفض قبل الخدمة.
+        assert_branch_in_scope(
+            self,
+            serializer.validated_data["project"].branch,
+            "project",
+            "المشروع",
+        )
         expense = create_direct_expense(
             company=self.get_company(),
             branch=serializer.validated_data["branch"],
@@ -614,6 +762,7 @@ class DirectExpenseViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Model
             expense_date=serializer.validated_data["expense_date"],
             notes=serializer.validated_data.get("notes", ""),
             user=self.request.user,
+            branch_scope=write_branch_from_request(self.request),
         )
         serializer.instance = expense
 
@@ -651,7 +800,9 @@ class ContractingInvoiceAdjustmentItemViewSet(AuditLogMixin, CompanyScopedMixin,
         instance.delete()
 
 
-class ContractingInvoiceAdjustmentViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class ContractingInvoiceAdjustmentViewSet(
+    AuditLogMixin, _ProjectDocumentBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet
+):
     audit_resource_type = "contracting_adjustment"
     audit_fields = ADJUSTMENT_AUDIT_FIELDS
     audit_label_field = "name"
@@ -659,11 +810,19 @@ class ContractingInvoiceAdjustmentViewSet(AuditLogMixin, CompanyScopedMixin, vie
     serializer_class = ContractingInvoiceAdjustmentSerializer
     permission_map = C_EDIT
     company_field = "billing__company"
+    branch_field = "billing__project__branch"
+    scope_field = "billing"
+    scope_label = "المستخلص"
 
     def get_queryset(self):
         qs = super().get_queryset()
         billing = self.request.query_params.get("billing")
         return qs.filter(billing_id=billing) if billing else qs
+
+    def perform_create(self, serializer):
+        self.assert_scope_branch(serializer.validated_data)
+        serializer.save(company=self.get_company())
+        self.log_audit("create", serializer.instance)
 
     def perform_destroy(self, instance):
         if instance.billing.status != ProgressBilling.Status.DRAFT:

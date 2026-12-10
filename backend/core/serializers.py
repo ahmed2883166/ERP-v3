@@ -226,6 +226,7 @@ class UserSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
             "branch",
             "theme",
             "is_active",
+            "is_superuser",
             "must_change_password",
         ]
         # role للقراءة فقط: تغيير دور مستخدم يمر بإسناد الأدوار
@@ -234,6 +235,7 @@ class UserSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
             "id",
             "company",
             "role",
+            "is_superuser",
             "email_verified",
             "pending_email",
             "pending_email_requested_at",

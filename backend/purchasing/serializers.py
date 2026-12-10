@@ -219,6 +219,26 @@ class PurchaseInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
         return super().to_internal_value(data)
 
 
+def _line_duplicate_signature(line):
+    """مفتاح تكرار بند فاتورة الشراء.
+
+    المقارنة على: المنتج، والتشغيلة (للمنتج المتتبع بالتشغيلة فقط)، وسعر
+    الوحدة، ونسبة الضريبة. الكمية مستبعدة عمدًا: سطران متطابقان بكميتين
+    مختلفتين تكرار يُرفض. الوحدة والخصم ليسا حقلين على بند الفاتورة
+    (الوحدة صفة على المنتج)، فلا مقارنة عليهما.
+    """
+    product = line.get("product")
+    batch = ""
+    if getattr(product, "tracking_mode", None) == "BATCH":
+        batch = (line.get("batch_number") or "").strip()
+    return (
+        getattr(product, "pk", product),
+        Decimal(str(line.get("unit_cost") or 0)),
+        Decimal(str(line.get("tax_rate") or 0)),
+        batch,
+    )
+
+
 class PurchaseInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     lines = PurchaseInvoiceLineSerializer(many=True)
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
@@ -340,6 +360,16 @@ class PurchaseInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
                     error = tax_code.effectiveness_error(invoice_date)
                     if error:
                         raise serializers.ValidationError(error)
+        seen_lines = {}
+        for index, line in enumerate(attrs.get("lines") or [], start=1):
+            signature = _line_duplicate_signature(line)
+            first = seen_lines.get(signature)
+            if first is not None:
+                raise serializers.ValidationError(
+                    f"السطر {index} يكرر السطر {first}: نفس المنتج والتشغيلة وسعر الوحدة "
+                    "ونسبة الضريبة. اجمع الكميتين في سطر واحد، أو غيّر التشغيلة أو السعر."
+                )
+            seen_lines[signature] = index
         return attrs
 
     def create(self, validated_data):

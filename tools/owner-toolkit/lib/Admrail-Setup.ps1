@@ -15,75 +15,109 @@ function Get-PrerequisiteReport {
     <# فحص كل ما يحتاجه البرنامج — برسائل عربية وروابط تنزيل #>
     $appRoot = $null
     try { $appRoot = Get-AppRoot } catch { }
+    foreach ($required in @("Get-PythonRuntimeStatus", "Get-NodeRuntimeStatus", "Get-PostgresLocalStatus")) {
+        if (-not (Get-Command $required -ErrorAction SilentlyContinue)) {
+            throw "وحدة التثبيت التلقائي غير محمّلة (lib\Admrail-Installers.ps1) — شغّل الأداة من Start-Owner-Toolkit.cmd أو Owner-Toolkit-Console.cmd."
+        }
+    }
     $items = @()
 
-    # بايثون
-    $python = Get-PythonExe
-    if ($python) {
-        $versionResult = Invoke-Process -FilePath $python -Arguments @("-c", "import sys;print('%d.%d.%d' % sys.version_info[:3])") -TimeoutSec 30
-        $version = ($versionResult.Output).Trim()
-        $djangoCheck = Invoke-Process -FilePath $python -Arguments @("-c", "import django;print(django.get_version())") -TimeoutSec 60
-        if ($djangoCheck.ExitCode -eq 0) {
+    # بايثون (يُثبَّت تلقائيًا إن كان ناقصًا)
+    $pythonStatus = Get-PythonRuntimeStatus -AppRoot $appRoot
+    $pythonMinimum = $script:MinimumPythonVersion
+    if ($pythonStatus.Found -and (Test-VersionAtLeast $pythonStatus.Version $pythonMinimum)) {
+        if ($pythonStatus.PipOk) {
             $items += [pscustomobject]@{
                 Name = "Python"; Status = "OK"
-                Detail = ("بايثون " + $version + " — Django " + ($djangoCheck.Output).Trim())
+                Detail = ("بايثون " + $pythonStatus.Version + " — pip يعمل — " + $pythonStatus.Path)
                 Hint = ""; Link = ""
             }
         } else {
             $items += [pscustomobject]@{
-                Name = "Python"; Status = "FAIL"
-                Detail = ("بايثون " + $version + " موجود لكن حزم البرنامج غير مثبتة (Django غير موجود).")
-                Hint = "نفّذ تثبيت المتطلبات من الأداة (زر «تثبيت متطلبات بايثون»)."
+                Name = "Python"; Status = "WARN"
+                Detail = ("بايثون " + $pythonStatus.Version + " موجود لكن pip لا يعمل.")
+                Hint = "اضغط «إصلاح pip» أو «تثبيت Python تلقائيًا» — تُصلَح أداة pip بلا إعادة تثبيت."
                 Link = ""
             }
+        }
+    } elseif ($pythonStatus.Found) {
+        $items += [pscustomobject]@{
+            Name = "Python"; Status = "FAIL"
+            Detail = ("الموجود بايثون " + $pythonStatus.Version + " وهو أقدم من " + $pythonMinimum + ".")
+            Hint = ("اضغط «تثبيت Python تلقائيًا»: ينزّل " + $script:PythonInstallerVersion + " ويثبّتها بصمت إلى جانب القديمة بلا صلاحيات مسؤول.")
+            Link = ""
         }
     } else {
         $items += [pscustomobject]@{
             Name = "Python"; Status = "FAIL"
             Detail = "بايثون غير مثبت على هذا الجهاز."
-            Hint = "ثبّت Python 3.12 أو أحدث (علّم على Add python.exe to PATH أثناء التثبيت)."
+            Hint = "اضغط «تثبيت Python تلقائيًا» — تنزيل وتثبيت صامت بلا أي خطوة يدوية."
             Link = $script:DownloadLinks.Python
         }
     }
 
-    # PostgreSQL
-    $installs = Get-PostgresInstalls
-    $tools = Get-PgTools
-    $services = Get-PgService
-    if ($installs.Count -eq 0 -and -not $tools) {
-        $items += [pscustomobject]@{
-            Name = "PostgreSQL"; Status = "FAIL"
-            Detail = "PostgreSQL غير مثبت (لا يوجد psql)."
-            Hint = "ثبّت PostgreSQL 19 مع Command Line Tools."
-            Link = $script:DownloadLinks.PostgreSQL
-        }
-    } else {
-        $names = ($installs | ForEach-Object { $_.Name }) -join ", "
-        if (-not $names) { $names = "من PATH" }
-        $running = @($services | Where-Object { $_.Status -eq "Running" })
-        $serviceText = if ($running.Count -gt 0) { "الخدمة تعمل: " + (($running | ForEach-Object { $_.Name }) -join ", ") } else { "لا توجد خدمة PostgreSQL تعمل." }
-        $items += [pscustomobject]@{
-            Name = "PostgreSQL"; Status = $(if ($running.Count -gt 0) { "OK" } else { "WARN" })
-            Detail = ("مثبّت: " + $names + " — " + $serviceText)
-            Hint = $(if ($running.Count -gt 0) { "" } else { "شغّل خدمة PostgreSQL من الأداة أو من services.msc." })
-            Link = ""
+    # حزم بايثون (Django) — لا معنى لفحصها بلا بايثون
+    if ($pythonStatus.Found) {
+        $djangoCheck = Invoke-Process -FilePath $pythonStatus.Path -Arguments @("-c", "import django;print(django.get_version())") -TimeoutSec 60
+        if ($djangoCheck.ExitCode -eq 0) {
+            $items += [pscustomobject]@{ Name = "حزم البرنامج"; Status = "OK"; Detail = ("Django " + ($djangoCheck.Output).Trim()); Hint = ""; Link = "" }
+        } else {
+            $items += [pscustomobject]@{
+                Name = "حزم البرنامج"; Status = "FAIL"
+                Detail = "حزم بايثون غير مثبتة (Django غير موجود)."
+                Hint = "اضغط «تثبيت متطلبات بايثون»."
+                Link = ""
+            }
         }
     }
 
-    # Node.js (لبناء الواجهة فقط)
-    $npm = Get-Command "npm.cmd" -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $npm) { $npm = Get-Command "npm" -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    # PostgreSQL — لا يُثبَّت تلقائيًا: يُستخدم الموجود أو يُضبط خادم آخر
+    $postgres = Get-PostgresLocalStatus -AppRoot $appRoot
+    if ($postgres.Decision.Action -eq "Remote") {
+        $items += [pscustomobject]@{
+            Name = "PostgreSQL"; Status = "OK"
+            Detail = ("خادم آخر: " + $postgres.Target.HostName + ":" + $postgres.Target.Port + "/" + $postgres.Target.Database + " — لا تثبيت على هذا الجهاز.")
+            Hint = ""
+            Link = ""
+        }
+    } elseif ($postgres.Decision.Action -eq "Use") {
+        $serviceText = "الخدمة متوقفة."
+        if ($postgres.ServiceRunning) { $serviceText = "الخدمة تعمل: " + $postgres.ServiceName }
+        $items += [pscustomobject]@{
+            Name = "PostgreSQL"; Status = $(if ($postgres.ServiceRunning) { "OK" } else { "WARN" })
+            Detail = ("PostgreSQL " + $postgres.Major + " — " + $serviceText + " — المنفذ " + $postgres.Port + " — " + $postgres.BinDir)
+            Hint = $(if ($postgres.ServiceRunning) { "" } else { "اضغط «تشغيل خدمة PostgreSQL» في تبويب الحالة." })
+            Link = ""
+        }
+    } else {
+        $items += [pscustomobject]@{
+            Name = "PostgreSQL"; Status = "FAIL"
+            Detail = $postgres.Decision.Reason
+            Hint = ("نزّل المباشر: " + $postgres.Download.DirectUrl + " — أو اضبط خادمًا آخر من تبويب «المتطلبات والتثبيت».")
+            Link = $postgres.Download.PageUrl
+        }
+    }
+
+    # Node.js (لبناء الواجهة فقط) — يُثبَّت تلقائيًا إن كان مطلوبًا وناقصًا
+    $nodeStatus = Get-NodeRuntimeStatus
     $frontendBuilt = $false
     if ($appRoot) { $frontendBuilt = Test-FrontendBuilt -AppRoot $appRoot }
-    if ($npm) {
-        $items += [pscustomobject]@{ Name = "Node.js"; Status = "OK"; Detail = "npm موجود — يمكن بناء الواجهة من الأداة."; Hint = ""; Link = "" }
+    if ($nodeStatus.Found -and (Test-VersionAtLeast $nodeStatus.Version $script:MinimumNodeVersion)) {
+        $items += [pscustomobject]@{ Name = "Node.js"; Status = "OK"; Detail = ("Node.js " + $nodeStatus.Version + " — npm: " + $nodeStatus.NpmPath); Hint = ""; Link = "" }
+    } elseif ($nodeStatus.Found) {
+        $items += [pscustomobject]@{
+            Name = "Node.js"; Status = "WARN"
+            Detail = ("الموجود Node.js " + $nodeStatus.Version + " وهو أقدم من " + $script:MinimumNodeVersion + ".")
+            Hint = "اضغط «تثبيت Node.js تلقائيًا» — نسخة أحدث داخل مجلد الأداة بلا صلاحيات مسؤول."
+            Link = ""
+        }
     } elseif ($frontendBuilt) {
-        $items += [pscustomobject]@{ Name = "Node.js"; Status = "OK"; Detail = "npm غير مثبت، لكن الواجهة مبنية وجاهزة — لا حاجة إليه."; Hint = ""; Link = "" }
+        $items += [pscustomobject]@{ Name = "Node.js"; Status = "OK"; Detail = "غير مثبت، لكن الواجهة مبنية وجاهزة — لا حاجة إليه."; Hint = ""; Link = "" }
     } else {
         $items += [pscustomobject]@{
             Name = "Node.js"; Status = "FAIL"
-            Detail = "npm غير مثبت والواجهة غير مبنية."
-            Hint = "ثبّت Node.js LTS ثم اضغط «بناء الواجهة»."
+            Detail = "غير مثبت والواجهة غير مبنية."
+            Hint = "اضغط «تثبيت Node.js تلقائيًا» ثم «بناء الواجهة»."
             Link = $script:DownloadLinks.Node
         }
     }
@@ -146,7 +180,12 @@ function Initialize-ErpInstallation {
         throw "كلمة سر مدير PostgreSQL غير صحيحة (المستخدم postgres). جرّب مرة أخرى."
     }
     $version = Assert-PgVersionSupported
-    Say ("PostgreSQL " + $version + " جاهز.")
+    # المنفذ من التثبيت الموجود فعليًا (قد لا يكون 5432) — لا نفترض الافتراضي
+    $localPostgres = Get-PostgresLocalStatus
+    $pgPort = 5432
+    if ($localPostgres.Port -gt 0) { $pgPort = $localPostgres.Port }
+    Set-PgEndpoint -Port $pgPort
+    Say ("PostgreSQL " + $version + " جاهز على المنفذ " + $pgPort + ".")
 
     # 1) الدور
     $rolePassword = New-StrongPassword -Length 28
@@ -179,14 +218,14 @@ function Initialize-ErpInstallation {
         POSTGRES_USER                  = $RoleName
         POSTGRES_PASSWORD              = $rolePassword
         POSTGRES_DB                    = $DatabaseName
-        POSTGRES_PORT                  = "5432"
+        POSTGRES_PORT                  = [string]$pgPort
         SECRET_KEY                     = $secretKey
         FIELD_ENCRYPTION_KEY           = $fieldKey
         BACKUP_ENCRYPTION_KEY          = $backupKey
         BACKUP_ENCRYPTION_KEY_PREVIOUS = ""
         BACKUP_SECONDARY_ROOT          = ""
         DEBUG                          = "true"
-        DATABASE_URL                   = (New-DatabaseUrl -User $RoleName -Password $rolePassword -Database $DatabaseName)
+        DATABASE_URL                   = (New-DatabaseUrl -User $RoleName -Password $rolePassword -Port $pgPort -Database $DatabaseName)
         ALLOWED_HOSTS                  = "*"
         CORS_ALLOWED_ORIGINS           = "http://localhost:5173"
         EMAIL_HOST                     = "smtp.gmail.com"

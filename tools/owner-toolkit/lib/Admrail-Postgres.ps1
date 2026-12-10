@@ -343,9 +343,28 @@ function Remove-PgRole {
 
 function Test-PgAppConnection {
     <# فحص اتصال التطبيق نفسه (دور التطبيق + قاعدة البرنامج) #>
-    param([string]$Database, [string]$User, [string]$Password)
+    param([string]$Database, [string]$User, [string]$Password, [string]$HostName = "", [int]$Port = 0)
+    if ([string]::IsNullOrWhiteSpace($HostName)) { $HostName = $script:PgHost }
+    if ($Port -le 0) { $Port = $script:PgPort }
     $tools = Get-PgTools
-    if (-not $tools -or -not $tools.psql) { return [pscustomobject]@{ Ok = $false; Error = "أدوات PostgreSQL غير مثبتة." } }
+    if (-not $tools -or -not $tools.psql) {
+        # بلا psql (خادم قاعدة بيانات في الشبكة بلا PostgreSQL محلي): فحص عبر بايثون/psycopg
+        if (Get-Command Test-ErpDatabaseConnection -ErrorAction SilentlyContinue) {
+            $probe = Test-ErpDatabaseConnection -HostName $HostName -Port $Port -User $User -Password $Password -Database $Database
+            if (-not $probe.Ok) { return [pscustomobject]@{ Ok = $false; Error = $probe.Detail } }
+            return [pscustomobject]@{
+                Ok            = $true
+                Database      = $probe.Database
+                Role          = $probe.Role
+                ServerVersion = $probe.ServerVersion
+                Size          = $probe.Size
+                Tables        = $probe.Tables
+                HasMigrations = $probe.HasMigrations
+                Error         = ""
+            }
+        }
+        return [pscustomobject]@{ Ok = $false; Error = "أدوات PostgreSQL غير مثبتة." }
+    }
     $sql = @"
 SELECT json_build_object(
   'database', current_database(),
@@ -357,7 +376,7 @@ SELECT json_build_object(
 )::text;
 "@
     $env = @{ PGPASSWORD = $Password; PGCLIENTENCODING = "UTF8" }
-    $arguments = @("-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", $script:PgHost, "-p", [string]$script:PgPort, "-U", $User, "-d", $Database, "-A", "-t", "-f", "-")
+    $arguments = @("-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", $HostName, "-p", [string]$Port, "-U", $User, "-d", $Database, "-A", "-t", "-f", "-")
     $result = Invoke-Process -FilePath $tools.psql -Arguments $arguments -Environment $env -StandardInput $sql -TimeoutSec 30
     if ($result.ExitCode -ne 0) {
         return [pscustomobject]@{ Ok = $false; Error = ($result.Error + " " + $result.Output).Trim() }

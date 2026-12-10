@@ -85,7 +85,7 @@ function Get-ErpDoctorReport {
         try {
             $parts = Get-DatabaseUrlParts -Url $envValues["DATABASE_URL"]
             $dbName = $parts.Database
-            $check = Test-PgAppConnection -Database $parts.Database -User $parts.User -Password $parts.Password
+            $check = Test-PgAppConnection -Database $parts.Database -User $parts.User -Password $parts.Password -HostName $parts.Host -Port $parts.Port
             if ($check.Ok) {
                 $dbOk = $true
                 Add-Check "اتصال قاعدة البيانات" "OK" ("قاعدة " + $check.Database + " — PostgreSQL " + $check.ServerVersion + " — " + $check.Size + " — " + $check.Tables + " جدولًا")

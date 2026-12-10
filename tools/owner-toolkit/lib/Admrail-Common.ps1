@@ -386,6 +386,18 @@ function Get-PythonExe {
         (Join-Path $AppRoot "backend\.venv\Scripts\python.exe"),
         (Join-Path $AppRoot "runtime\python.exe")
     )
+    # تثبيت بايثون التلقائي (للمستخدم الحالي) لا يضيفه إلى PATH دائمًا في هذه الجلسة
+    if ($env:LOCALAPPDATA) {
+        $programsPython = Join-Path $env:LOCALAPPDATA "Programs\Python"
+        if (Test-Path -LiteralPath $programsPython -PathType Container) {
+            $dirs = @(Get-ChildItem -LiteralPath $programsPython -Directory -Filter "Python3*" -ErrorAction SilentlyContinue | Sort-Object -Property Name -Descending)
+            foreach ($dir in $dirs) { $candidates += (Join-Path $dir.FullName "python.exe") }
+        }
+    }
+    if ($env:ProgramFiles) {
+        $machinePython = Join-Path $env:ProgramFiles "Python312"
+        $candidates += (Join-Path $machinePython "python.exe")
+    }
     foreach ($candidate in $candidates) {
         if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
     }

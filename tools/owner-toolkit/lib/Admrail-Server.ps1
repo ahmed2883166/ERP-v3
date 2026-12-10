@@ -305,7 +305,7 @@ function Get-ErpStatus {
         try {
             $parts = Get-DatabaseUrlParts -Url $envValues["DATABASE_URL"]
             $status.DatabaseName = $parts.Database
-            $check = Test-PgAppConnection -Database $parts.Database -User $parts.User -Password $parts.Password
+            $check = Test-PgAppConnection -Database $parts.Database -User $parts.User -Password $parts.Password -HostName $parts.Host -Port $parts.Port
             $status.DatabaseOk = [bool]$check.Ok
             if ($check.Ok) { $status.ServerVersion = [string]$check.ServerVersion } else { $status.DatabaseError = $check.Error }
         } catch {

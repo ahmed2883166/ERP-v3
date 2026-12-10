@@ -13,6 +13,7 @@ $ToolkitRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ToolkitRoot "lib\Admrail-Server.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Setup.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Doctor.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-Installers.ps1")
 
 $script:PgAdminPassword = $null
 $script:PgAppRole = ""
@@ -197,6 +198,73 @@ function Show-Requirements {
     }
 }
 
+function Install-PythonMenu {
+    Write-Line ""
+    Write-Line "=== تثبيت Python تلقائيًا ===" "Cyan"
+    $result = Install-PythonRuntime -OnLine { param($l) Write-Line $l }
+    $color = "Red"
+    if ($result.Ok) { $color = "Green" }
+    Write-Line (Format-InstallResultLine "Python" $result) $color
+}
+
+function Install-NodeMenu {
+    Write-Line ""
+    Write-Line "=== تثبيت Node.js تلقائيًا ===" "Cyan"
+    $result = Install-NodeRuntime -OnLine { param($l) Write-Line $l }
+    $color = "Red"
+    if ($result.Ok) { $color = "Green" }
+    Write-Line (Format-InstallResultLine "Node.js" $result) $color
+}
+
+function Install-AllMenu {
+    Write-Line ""
+    Write-Line "=== تثبيت كل المتطلبات ===" "Cyan"
+    $summary = Install-ErpPrerequisites -OnLine { param($l) Write-Line $l }
+    foreach ($item in $summary.Items) {
+        $color = "Red"
+        if ($item.Result.Ok) { $color = "Green" }
+        Write-Line (Format-InstallResultLine $item.Name $item.Result) $color
+    }
+    Write-Line ""
+    Write-Line (Get-PostgresGuidanceText -Status $summary.Postgres) "Cyan"
+}
+
+function Set-RemoteDatabaseMenu {
+    Write-Line ""
+    Write-Line "=== قاعدة البيانات على خادم آخر في الشبكة ===" "Cyan"
+    $hostName = Read-Host "اسم الخادم أو عنوان IP"
+    if ([string]::IsNullOrWhiteSpace($hostName)) { Write-Line "أُلغي." "Yellow"; return }
+    $portText = Read-Host "المنفذ [5432]"
+    $port = 5432
+    if (-not [string]::IsNullOrWhiteSpace($portText) -and -not [int]::TryParse($portText.Trim(), [ref]$port)) { Write-Line "منفذ غير صالح." "Red"; return }
+    $user = Read-Host "اسم المستخدم [erp]"
+    if ([string]::IsNullOrWhiteSpace($user)) { $user = "erp" }
+    $database = Read-Host "اسم القاعدة [erp_v3]"
+    if ([string]::IsNullOrWhiteSpace($database)) { $database = "erp_v3" }
+    $password = Read-PasswordFromConsole "كلمة سر المستخدم"
+    if ([string]::IsNullOrEmpty($password)) { Write-Line "أُلغي." "Yellow"; return }
+    Write-Line "اختبار الاتصال ..." "Cyan"
+    $check = Test-ErpDatabaseConnection -HostName $hostName.Trim() -Port $port -User $user.Trim() -Password $password -Database $database.Trim()
+    if (-not $check.Ok) { Write-Line ("فشل الاتصال — لم يُحفظ شيء: " + $check.Detail) "Red"; return }
+    Write-Line ($check.Detail) "Green"
+    $answer = Read-Host "أحفظ هذا الاتصال في .env؟ (ن/ي) [ي]"
+    if ($answer -eq "ن" -or $answer -eq "n" -or $answer -eq "no") { Write-Line "لم يُحفظ شيء." "Yellow"; return }
+    $saved = Set-ErpDatabaseTarget -HostName $hostName.Trim() -Port $port -User $user.Trim() -Password $password -Database $database.Trim()
+    Write-Line $saved.Message "Green"
+}
+
+function Use-LocalDatabaseMenu {
+    Write-Line ""
+    Write-Line "=== استخدام PostgreSQL المحلي ===" "Cyan"
+    $local = Get-PostgresLocalStatus
+    Write-Line (Get-PostgresGuidanceText -Status $local) "Cyan"
+    $values = Read-EnvFile -Path (Get-EnvFilePath)
+    if (-not $values.Contains("DATABASE_URL")) { Write-Line "لا يوجد DATABASE_URL في .env بعد — نفّذ الإعداد الأول (5)." "Yellow"; return }
+    $parts = Get-DatabaseUrlParts -Url $values["DATABASE_URL"]
+    $saved = Set-ErpDatabaseTarget -HostName "127.0.0.1" -Port $local.Port -User $parts.User -Password $parts.Password -Database $parts.Database
+    Write-Line $saved.Message "Green"
+}
+
 Write-Line "==============================================" "Cyan"
 Write-Line "  أداة المالك — Admrail ERP v3 (نسخة الطرفية)" "Cyan"
 Write-Line "==============================================" "Cyan"
@@ -217,6 +285,11 @@ while ($running) {
     Write-Line "10) استعادة نسخة إلى قاعدة جديدة"
     Write-Line "11) فحص المتطلبات"
     Write-Line "12) فتح مجلد السجلات"
+    Write-Line "13) تثبيت Python تلقائيًا" "White"
+    Write-Line "14) تثبيت Node.js تلقائيًا"
+    Write-Line "15) تثبيت كل المتطلبات (Python + Node)"
+    Write-Line "16) قاعدة البيانات على خادم آخر في الشبكة"
+    Write-Line "17) استخدام PostgreSQL المحلي"
     Write-Line "0) خروج" "White"
     $choice = Read-Host "اختر رقمًا"
     try {
@@ -233,6 +306,11 @@ while ($running) {
             "10" { Restore-Backup }
             "11" { Show-Requirements }
             "12" { Start-Process (Join-Path (Get-ToolkitStateRoot) "logs") | Out-Null }
+            "13" { Install-PythonMenu }
+            "14" { Install-NodeMenu }
+            "15" { Install-AllMenu }
+            "16" { Set-RemoteDatabaseMenu }
+            "17" { Use-LocalDatabaseMenu }
             "0" { $running = $false }
             default { Write-Line "اختيار غير معروف." "Yellow" }
         }

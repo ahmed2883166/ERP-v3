@@ -19,10 +19,38 @@ app itself.
 
 ## Requirements
 
-Windows 10/11, Python 3.12+ (with "Add python.exe to PATH"), PostgreSQL 19 with
-its command line tools, and Node.js LTS only if the React frontend still has to
-be built. The setup tab reports each requirement in Arabic with a download link,
-installs the Python packages, and builds the frontend on request.
+Windows 10/11 only. The toolkit now installs what it can itself:
+
+| Requirement | Who handles it |
+| --- | --- |
+| Python 3.12+ | **Automatic.** Downloads the official python.org installer, checks its Authenticode signature, installs it silently per user (`InstallAllUsers=0 PrependPath=1 Include_pip=1`), verifies `pip`, repairs it with `ensurepip` when needed. |
+| Node.js LTS | **Automatic.** Downloads the official Windows archive, verifies the published SHA256, unpacks it into the toolkit's own `runtime` folder and adds it to the user PATH. No admin rights, no Windows Installer, no reboot. |
+| PostgreSQL 19 | **Detected, never installed.** The toolkit finds the local service, version, port and `bin` folder and uses them as-is. A remote server can be configured instead, after a real connection test. |
+
+If an older Python is present, 3.12 is installed beside it and the old one is
+left untouched. If PostgreSQL is older than 19, the toolkit says so, gives a
+direct installer link and leaves the decision to the owner. It never runs
+`initdb` and never installs a second copy.
+
+## Automatic install
+
+**Requirements and install** tab (or console menu 13–17) offers:
+
+- *Install Python*, *Install Node.js*, *Install all requirements*, *Check/repair Python*.
+- A PostgreSQL panel: detected local service, version, port and `bin` folder.
+- Remote database fields (host, port, user, database, password) with
+  **Test connection** before anything is saved, then **Save and use this server**
+  which writes `DATABASE_URL` and `POSTGRES_*` into `.env` and restricts the file
+  permissions. **Use local PostgreSQL** switches back to `127.0.0.1` on the
+  detected port.
+
+Failure handling is explicit and Arabic, one message per case: no internet,
+interrupted download (three attempts, resumes when the server allows it),
+truncated or corrupt file, bad signature (never executed), installer exit codes
+1602/1603/1618/1625/5, reboot required (3010/1641), and an existing older
+version.
+
+Everything above also works from the console fallback (`Owner-Toolkit-Console.cmd`).
 
 ## First run
 
@@ -70,9 +98,15 @@ installer. PostgreSQL stays an external prerequisite either way.
 ## Tests
 
 ```
+powershell -ExecutionPolicy Bypass -File tests\Test-ToolkitInstallers.ps1
 powershell -ExecutionPolicy Bypass -File tests\Test-ToolkitCore.ps1
 powershell -ExecutionPolicy Bypass -File tests\Test-ToolkitPostgres.ps1 -HostName 127.0.0.1 -Port 5432 -AdminPassword "****"
 ```
+
+`Test-ToolkitInstallers.ps1` covers the install decisions, exit-code messages,
+download URLs, the `-WhatIf` preview (which touches nothing), a real download
+from a local HTTP server including the resume path, and saving a remote database
+into `.env`. It needs no internet and installs nothing.
 
 `Test-ToolkitCore.ps1` covers `.env` parsing/writing, key generation,
 `DATABASE_URL` handling, process execution and streaming, ports and settings on

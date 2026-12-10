@@ -24,6 +24,7 @@ $ToolkitRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ToolkitRoot "lib\Admrail-Server.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Setup.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Doctor.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-Installers.ps1")
 
 $script:Busy = $false
 $script:PgAdminPassword = $null
@@ -37,6 +38,8 @@ $script:RoleGrid = $null
 $script:BackupGrid = $null
 $script:DoctorGrid = $null
 $script:PrereqText = $null
+$script:InstallStatusText = $null
+$script:PgStatusText = $null
 
 function Write-Ui {
     param([string]$Text, [string]$Level = "INFO")
@@ -544,7 +547,125 @@ function Build-ToolkitWindow {
     $linkNode.Add_LinkClicked({ Start-Process $script:DownloadLinks.Node | Out-Null })
     $tabSetup.Controls.Add($linkNode)
 
-    # ---------------- تبويب 3: قاعدة البيانات ----------------
+    # ---------------- تبويب 3: المتطلبات والتثبيت التلقائي ----------------
+    $tabInstall = New-Object System.Windows.Forms.TabPage
+    $tabInstall.Text = "المتطلبات والتثبيت"
+    $tabs.Controls.Add($tabInstall)
+
+    $tabInstall.Controls.Add((New-UiLabel -Text "بايثون وNode.js يُنزَّلان ويُثبَّتان من هنا بلا أي خطوة يدوية. PostgreSQL لا يُثبَّت تلقائيًا: يُستخدم الموجود، أو يُضبط خادم آخر في الشبكة." -X 20 -Y 12 -W 1060 -H 30 -Size 9 -Color "#555555"))
+
+    $tabInstall.Controls.Add((New-UiButton -Text "تثبيت Python تلقائيًا" -X 880 -Y 50 -W 220 -H 40 -BackColor "#d8f0d8" -OnClick {
+        Invoke-Ui {
+            $result = Install-PythonRuntime -OnLine { param($line) Write-Ui $line }
+            Show-UiInfo (Format-InstallResultLine "Python" $result) "تثبيت Python"
+            Update-InstallTabText
+        }
+    }))
+    $tabInstall.Controls.Add((New-UiButton -Text "تثبيت Node.js تلقائيًا" -X 640 -Y 50 -W 220 -H 40 -BackColor "#d8f0d8" -OnClick {
+        Invoke-Ui {
+            $result = Install-NodeRuntime -OnLine { param($line) Write-Ui $line }
+            Show-UiInfo (Format-InstallResultLine "Node.js" $result) "تثبيت Node.js"
+            Update-InstallTabText
+        }
+    }))
+    $tabInstall.Controls.Add((New-UiButton -Text "تثبيت كل المتطلبات" -X 400 -Y 50 -W 220 -H 40 -BackColor "#cfe4ff" -OnClick {
+        Invoke-Ui {
+            $summary = Install-ErpPrerequisites -OnLine { param($line) Write-Ui $line }
+            $lines = @()
+            foreach ($item in $summary.Items) { $lines += (Format-InstallResultLine $item.Name $item.Result) }
+            $lines += ""
+            $lines += (Get-PostgresGuidanceText -Status $summary.Postgres)
+            Show-UiInfo ($lines -join [Environment]::NewLine) "تثبيت المتطلبات"
+            Update-InstallTabText
+        }
+    }))
+    $tabInstall.Controls.Add((New-UiButton -Text "فحص المتطلبات" -X 880 -Y 98 -W 220 -H 34 -OnClick { Invoke-Ui { Update-InstallTabText; Write-Ui "حُدّث فحص المتطلبات." } }))
+    $tabInstall.Controls.Add((New-UiButton -Text "فحص/إصلاح Python" -X 640 -Y 98 -W 220 -H 34 -OnClick {
+        Invoke-Ui {
+            $result = Install-PythonRuntime -OnLine { param($line) Write-Ui $line }
+            Show-UiInfo (Format-InstallResultLine "Python" $result) "فحص Python"
+            Update-InstallTabText
+        }
+    }))
+
+    $tabInstall.Controls.Add((New-UiLabel -Text "PostgreSQL (اكتشاف فقط — بلا تثبيت)" -X 20 -Y 142 -W 560 -H 24 -Bold))
+    $script:PgStatusText = New-Object System.Windows.Forms.TextBox
+    $script:PgStatusText.Location = New-Object System.Drawing.Point(20, 168)
+    $script:PgStatusText.Size = New-Object System.Drawing.Size(1060, 54)
+    $script:PgStatusText.Multiline = $true
+    $script:PgStatusText.ReadOnly = $true
+    $script:PgStatusText.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
+    $script:PgStatusText.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+    $tabInstall.Controls.Add($script:PgStatusText)
+
+    $tabInstall.Controls.Add((New-UiLabel -Text "قاعدة البيانات على خادم آخر في الشبكة:" -X 20 -Y 230 -W 560 -H 24 -Bold))
+    $tabInstall.Controls.Add((New-UiLabel -Text "الخادم (اسم أو IP):" -X 880 -Y 258 -W 200 -H 22 -Size 9))
+    $pgHostBox = New-UiTextBox -X 660 -Y 256 -W 210 -Text ""
+    $tabInstall.Controls.Add($pgHostBox)
+    $tabInstall.Controls.Add((New-UiLabel -Text "المنفذ:" -X 600 -Y 258 -W 60 -H 22 -Size 9))
+    $pgPortBox = New-UiTextBox -X 490 -Y 256 -W 100 -Text "5432"
+    $tabInstall.Controls.Add($pgPortBox)
+    $tabInstall.Controls.Add((New-UiLabel -Text "المستخدم:" -X 380 -Y 258 -W 100 -H 22 -Size 9))
+    $pgUserBox = New-UiTextBox -X 250 -Y 256 -W 120 -Text "erp"
+    $tabInstall.Controls.Add($pgUserBox)
+    $tabInstall.Controls.Add((New-UiLabel -Text "القاعدة:" -X 200 -Y 294 -W 60 -H 22 -Size 9))
+    $pgDbBox = New-UiTextBox -X 60 -Y 292 -W 130 -Text "erp_v3"
+    $tabInstall.Controls.Add($pgDbBox)
+    $tabInstall.Controls.Add((New-UiLabel -Text "كلمة السر:" -X 500 -Y 294 -W 90 -H 22 -Size 9))
+    $pgPassBox = New-UiTextBox -X 300 -Y 292 -W 190 -Password
+    $tabInstall.Controls.Add($pgPassBox)
+
+    $tabInstall.Controls.Add((New-UiButton -Text "اختبار الاتصال" -X 880 -Y 330 -W 220 -H 38 -OnClick {
+        Invoke-Ui {
+            $port = 0
+            if (-not [int]::TryParse($pgPortBox.Text.Trim(), [ref]$port)) { throw "منفذ غير صالح." }
+            $check = Test-ErpDatabaseConnection -HostName $pgHostBox.Text.Trim() -Port $port -User $pgUserBox.Text.Trim() -Password $pgPassBox.Text -Database $pgDbBox.Text.Trim()
+            if ($check.Ok) {
+                Show-UiInfo ("الاتصال ناجح.`nالخادم: " + $pgHostBox.Text.Trim() + ":" + $port + "`nقاعدة: " + $check.Database + "`nالمستخدم: " + $check.Role + "`nPostgreSQL " + $check.ServerVersion) "اختبار الاتصال"
+            } else {
+                Show-UiError ("تعذّر الاتصال.`n" + $check.Detail) "اختبار الاتصال"
+            }
+        }
+    }))
+    $tabInstall.Controls.Add((New-UiButton -Text "حفظ واستخدام هذا الخادم" -X 620 -Y 330 -W 250 -H 38 -BackColor "#cfe4ff" -OnClick {
+        Invoke-Ui {
+            $port = 0
+            if (-not [int]::TryParse($pgPortBox.Text.Trim(), [ref]$port)) { throw "منفذ غير صالح." }
+            $check = Test-ErpDatabaseConnection -HostName $pgHostBox.Text.Trim() -Port $port -User $pgUserBox.Text.Trim() -Password $pgPassBox.Text -Database $pgDbBox.Text.Trim()
+            if (-not $check.Ok) {
+                Show-UiError ("لم يُحفظ شيء: الاتصال فشل أولًا.`n" + $check.Detail) "حفظ خادم قاعدة البيانات"
+                return
+            }
+            $saved = Set-ErpDatabaseTarget -HostName $pgHostBox.Text.Trim() -Port $port -User $pgUserBox.Text.Trim() -Password $pgPassBox.Text -Database $pgDbBox.Text.Trim()
+            $pgPassBox.Text = ""
+            Show-UiInfo $saved.Message "خادم قاعدة البيانات"
+            Update-UiStatus
+            Update-InstallTabText
+        }
+    }))
+    $tabInstall.Controls.Add((New-UiButton -Text "استخدام PostgreSQL المحلي" -X 380 -Y 330 -W 230 -H 38 -OnClick {
+        Invoke-Ui {
+            $local = Get-PostgresLocalStatus
+            $values = Read-EnvFile -Path (Get-EnvFilePath)
+            if (-not $values.Contains("DATABASE_URL")) { throw "لا يوجد DATABASE_URL في .env بعد — نفّذ «الإعداد الأول» أولًا." }
+            $parts = Get-DatabaseUrlParts -Url $values["DATABASE_URL"]
+            $saved = Set-ErpDatabaseTarget -HostName "127.0.0.1" -Port $local.Port -User $parts.User -Password $parts.Password -Database $parts.Database
+            Show-UiInfo $saved.Message "قاعدة البيانات المحلية"
+            Update-UiStatus
+            Update-InstallTabText
+        }
+    }))
+
+    $script:InstallStatusText = New-Object System.Windows.Forms.TextBox
+    $script:InstallStatusText.Location = New-Object System.Drawing.Point(20, 376)
+    $script:InstallStatusText.Size = New-Object System.Drawing.Size(1060, 100)
+    $script:InstallStatusText.Multiline = $true
+    $script:InstallStatusText.ReadOnly = $true
+    $script:InstallStatusText.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
+    $script:InstallStatusText.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+    $tabInstall.Controls.Add($script:InstallStatusText)
+
+    # ---------------- تبويب 4: قاعدة البيانات ----------------
     $tabDb = New-Object System.Windows.Forms.TabPage
     $tabDb.Text = "قاعدة البيانات"
     $tabs.Controls.Add($tabDb)
@@ -754,6 +875,7 @@ function Build-ToolkitWindow {
         Write-Ui "أداة المالك جاهزة."
         Update-UiStatus
         try { Update-PrereqText } catch { }
+        try { Update-InstallTabText } catch { }
         try { Update-BackupGrid } catch { }
     })
     return $form
@@ -770,6 +892,28 @@ function Update-PrereqText {
     }
     $script:PrereqText.Text = ($lines -join [Environment]::NewLine)
     Write-Ui "حُدّثت حالة المتطلبات."
+}
+
+function Update-InstallTabText {
+    <# نص تبويب «المتطلبات والتثبيت»: حالة كل متطلب + إرشاد PostgreSQL #>
+    $lines = @()
+    try {
+        foreach ($item in (Get-PrerequisiteReport)) {
+            $mark = switch ($item.Status) { "OK" { "[✔]" } "WARN" { "[!]" } default { "[×]" } }
+            $lines += ($mark + " " + $item.Name + ": " + $item.Detail)
+            if ($item.Hint) { $lines += ("     → " + $item.Hint) }
+            if ($item.Link) { $lines += ("     رابط: " + $item.Link) }
+        }
+    } catch {
+        $lines += ("تعذّر فحص المتطلبات: " + $_.Exception.Message)
+    }
+    if ($script:InstallStatusText) { $script:InstallStatusText.Text = ($lines -join [Environment]::NewLine) }
+    try {
+        $postgres = Get-PostgresLocalStatus
+        if ($script:PgStatusText) { $script:PgStatusText.Text = (Get-PostgresGuidanceText -Status $postgres) }
+    } catch {
+        if ($script:PgStatusText) { $script:PgStatusText.Text = ("تعذّر فحص PostgreSQL: " + $_.Exception.Message) }
+    }
 }
 
 # ----------------------------------------------------------------------------

@@ -18,7 +18,8 @@ import {
 
 interface AdjLineDraft {
   product: string;
-  counted_quantity: number;
+  /** نص الحقل كما كتبه المستخدم: "" يعني «لم يُعدّ بعد» وليس صفرًا. */
+  counted_quantity: string;
 }
 
 export default function AdjustmentsPage() {
@@ -33,7 +34,7 @@ export default function AdjustmentsPage() {
   const [saving, setSaving] = useState(false);
   const [branch, setBranch] = useState("");
   const [adjustmentDate, setAdjustmentDate] = useState(today());
-  const [lines, setLines] = useState<AdjLineDraft[]>([{ product: "", counted_quantity: 0 }]);
+  const [lines, setLines] = useState<AdjLineDraft[]>([{ product: "", counted_quantity: "" }]);
 
   const adjustments = useLoad<StockAdjustment[]>(
     () => apiGet<StockAdjustment[]>(`/retail/adjustments/?company=${companyId}`),
@@ -64,8 +65,17 @@ export default function AdjustmentsPage() {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
-    const valid = lines.filter((l) => l.product && l.counted_quantity >= 0);
     if (!branch) return setFormError("اختر الفرع.");
+    // سطر بمنتج بلا كمية معدودة لا يُرسل صفرًا: الصفر شطب كامل للرصيد.
+    for (let i = 0; i < lines.length; i += 1) {
+      const l = lines[i];
+      if (!l.product) continue;
+      const raw = l.counted_quantity.trim();
+      if (raw === "") return setFormError(`السطر ${i + 1}: أدخل الكمية المعدودة.`);
+      const qty = Number(raw);
+      if (!Number.isFinite(qty) || qty < 0) return setFormError(`السطر ${i + 1}: الكمية المعدودة غير صحيحة.`);
+    }
+    const valid = lines.filter((l) => l.product);
     if (valid.length === 0) return setFormError("أضف سطرًا واحدًا على الأقل بمنتج.");
     setFormError(null);
     setSaving(true);
@@ -76,10 +86,10 @@ export default function AdjustmentsPage() {
         adjustment_date: adjustmentDate,
         lines: valid.map((l) => ({
           product: Number(l.product),
-          counted_quantity: l.counted_quantity,
+          counted_quantity: Number(l.counted_quantity),
         })),
       });
-      setLines([{ product: "", counted_quantity: 0 }]);
+      setLines([{ product: "", counted_quantity: "" }]);
       await reload();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ التسوية");
@@ -112,7 +122,8 @@ export default function AdjustmentsPage() {
             <h3 className="sub-title">البنود</h3>
             {lines.map((l, i) => {
               const sys = systemQty(l.product);
-              const diff = sys == null ? null : l.counted_quantity - sys;
+              const counted = l.counted_quantity.trim() === "" ? null : Number(l.counted_quantity);
+              const diff = sys == null || counted == null ? null : counted - sys;
               return (
                 <div key={i} className="line-row">
                   <select value={l.product} onChange={(e) => setLine(i, { product: e.target.value })}>
@@ -127,7 +138,7 @@ export default function AdjustmentsPage() {
                     step="1"
                     placeholder="الكمية المعدودة"
                     value={l.counted_quantity}
-                    onChange={(e) => setLine(i, { counted_quantity: Number(e.target.value) })}
+                    onChange={(e) => setLine(i, { counted_quantity: e.target.value })}
                   />
                   <span className="line-total">
                     {sys == null ? "رصيد النظام: —" : `رصيد النظام: ${sys}`}
@@ -149,7 +160,7 @@ export default function AdjustmentsPage() {
             <button
               type="button"
               className="btn btn-outline-secondary"
-              onClick={() => setLines((prev) => [...prev, { product: "", counted_quantity: 0 }])}
+              onClick={() => setLines((prev) => [...prev, { product: "", counted_quantity: "" }])}
             >
               + إضافة سطر
             </button>

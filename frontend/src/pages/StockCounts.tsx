@@ -106,12 +106,14 @@ export default function StockCountsPage() {
   };
 
   const submitCounts = async (session: StockCountSession) => {
+    // السطر الذي لم يُدخل له عدّ لا يُرسل: الفراغ كان يصبح صفرًا فيُحفظ
+    // عجزًا حقيقيًا في الجرد (FE-07). الصفر المدخل صراحةً يبقى صفرًا.
     const counts = (session.lines ?? [])
-      .map((l) => ({
-        line_id: l.id,
-        counted_quantity: Number(countInputs[l.id] ?? ""),
-      }))
-      .filter((c) => !Number.isNaN(c.counted_quantity) && c.counted_quantity >= 0);
+      .map((l) => {
+        const raw = String(countInputs[l.id] ?? "").trim();
+        return { line_id: l.id, counted_quantity: raw === "" ? NaN : Number(raw) };
+      })
+      .filter((c) => Number.isFinite(c.counted_quantity) && c.counted_quantity >= 0);
     if (counts.length === 0) {
       setActionError("أدخل كمية معدودة واحدة على الأقل.");
       return;

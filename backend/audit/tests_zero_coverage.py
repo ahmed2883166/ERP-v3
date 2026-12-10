@@ -6,7 +6,6 @@ custody, petty_cash, price_lists, procurement) كانت تسجّل دوالها 
 الأول يثبّت أنها الآن داخل الفحص.
 """
 
-
 from django.test import TestCase
 from rest_framework.test import APIClient
 
@@ -67,9 +66,7 @@ class StorageLocationViewAuditTests(TestCase):
         self.assertEqual(created[0].details["warehouse"], self.warehouse.pk)
         self.assertEqual(created[0].details["code"], "A1")
 
-        resp = self.client.patch(
-            f"/api/warehouses/locations/{location_id}/", {"name": "رف معدّل"}, format="json"
-        )
+        resp = self.client.patch(f"/api/warehouses/locations/{location_id}/", {"name": "رف معدّل"}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         rows = events(self.company, "storage_location", location_id)
         self.assertEqual([e.action for e in rows], ["create", "update"], [e.details for e in rows])
@@ -85,8 +82,6 @@ class StorageLocationViewAuditTests(TestCase):
     def test_unchanged_update_writes_no_event(self):
         location_id = self._create()
         before = len(events(self.company, "storage_location", location_id))
-        resp = self.client.patch(
-            f"/api/warehouses/locations/{location_id}/", {"name": "رف"}, format="json"
-        )
+        resp = self.client.patch(f"/api/warehouses/locations/{location_id}/", {"name": "رف"}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(len(events(self.company, "storage_location", location_id)), before)

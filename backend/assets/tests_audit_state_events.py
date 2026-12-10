@@ -229,11 +229,7 @@ class ProductionAuditTests(tests_methods.AssetMethodsTests):
         asset = self._asset(method="UNITS_OF_PRODUCTION", total_units=Decimal("100000"))
         record_production(asset, units=Decimal("1000"), production_date=datetime.date(2026, 1, 15), user=self.user)
 
-        rows = [
-            e
-            for e in events(self.company, "asset", asset.pk)
-            if e.details.get("event") == "record_production"
-        ]
+        rows = [e for e in events(self.company, "asset", asset.pk) if e.details.get("event") == "record_production"]
         self.assertEqual(len(rows), 1, [e.details for e in events(self.company, "asset", asset.pk)])
         row = rows[0]
         self.assertEqual(row.user, self.user)

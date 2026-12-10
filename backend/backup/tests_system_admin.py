@@ -217,6 +217,23 @@ class BackupSystemAdminTests(TestCase):
         deleted = self.client.delete(f"/api/backup/schedules/{created.data['id']}/")
         self.assertEqual(deleted.status_code, 204, deleted.content)
 
+    def test_schedule_create_without_company_is_a_clear_400(self):
+        """إضافة جدول بلا شركة نشطة (مشرف عام بلا شركة) ترد بـ400 لا 500.
+
+        الواجهة ترسل الطلب بلا company والشركة تُشتق من المستخدم؛ ومن لا
+        شركة له كان الطلب يصل إلى قاعدة البيانات فيرد بـ500 بدل رسالة واضحة.
+        """
+        owner = User.objects.create_superuser(username="owner", password="pass12345")
+        self._as(owner)
+        resp = self.client.post(
+            "/api/backup/schedules/",
+            {"frequency": "daily", "time_of_day": "03:00", "keep_n": 7},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(self._detail(resp), "لا توجد شركة نشطة.")
+        self.assertEqual(BackupSchedule.objects.count(), 0)
+
     def test_company_admin_can_still_download(self):
         """تنزيل حقيقي (pg_dump) كما كان — في اختبار مستقل: واجهة التنزيل
         خارج معاملة الطلب (non_atomic_requests) فلا يتبع ردَّها استعلام."""

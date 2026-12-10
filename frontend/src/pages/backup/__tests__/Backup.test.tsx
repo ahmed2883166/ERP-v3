@@ -1,0 +1,109 @@
+import { describe, expect, it, vi, beforeEach } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+
+vi.mock("../../../api", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../../api")>();
+  return {
+    ...original,
+    apiGet: vi.fn(),
+    apiPost: vi.fn(),
+  };
+});
+vi.mock("../../../auth", () => ({
+  useAuth: () => ({
+    user: { id: 1, username: "admin", role: "admin", company: 7 },
+    token: "test",
+    loading: false,
+    login: vi.fn(),
+    loginWithToken: vi.fn(),
+    logout: vi.fn(),
+    refreshMe: vi.fn(),
+  }),
+}));
+vi.mock("../../../permissions", () => ({
+  usePermissions: () => ({
+    roles: ["admin"],
+    permissions: ["backup:view", "backup:manage"],
+    loading: false,
+    hasPerm: () => true,
+  }),
+}));
+
+import { apiGet, apiPost } from "../../../api";
+import BackupPage from "../Backup";
+
+const statusPayload = (systemAdmin: boolean) => ({
+  database: "erp_v3",
+  host: "localhost",
+  size_bytes: 2048,
+  pg_tools: { pg_dump: true, pg_restore: true },
+  system_admin: systemAdmin,
+  auto_backups: systemAdmin
+    ? [
+        {
+          filename: "erp-v3-auto-backup-20261209_120000_000000-abcdef01.dump",
+          size: 1024,
+          created_at: "2026-12-09T12:00:00",
+          download_url: "/backup/auto/erp-v3-auto-backup-20261209_120000_000000-abcdef01.dump/",
+        },
+      ]
+    : [],
+  secondary: null,
+  scheduler: null,
+});
+
+function mockApi(systemAdmin: boolean) {
+  vi.mocked(apiGet).mockImplementation((path: string) => {
+    if (path.includes("/backup/status/")) return Promise.resolve(statusPayload(systemAdmin));
+    if (path.includes("/backup/schedules/")) return Promise.resolve([]);
+    if (path.includes("/backup/runs/")) return Promise.resolve([]);
+    return Promise.reject(new Error(`unexpected ${path}`));
+  });
+}
+
+function renderPage() {
+  return render(
+    <MemoryRouter>
+      <BackupPage />
+    </MemoryRouter>,
+  );
+}
+
+describe("BackupPage — أزرار تتجاوز الفرع", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("دور فرعي (system_admin = false): التنزيل والاستعادة والتصفير مخفية", async () => {
+    mockApi(false);
+    renderPage();
+    await screen.findByText("صلاحية محدودة");
+    expect(screen.queryByRole("button", { name: "تحميل نسخة احتياطية" })).toBeNull();
+    expect(screen.queryByText("استعادة نسخة احتياطية")).toBeNull();
+    expect(screen.queryByText("تصفير البرنامج — منطقة خطر")).toBeNull();
+    expect(screen.queryByRole("button", { name: "إضافة جدول" })).toBeNull();
+    // المعلومات غير المؤذية تبقى معروضة
+    expect(screen.getByText("erp_v3")).toBeInTheDocument();
+  });
+
+  it("إداري على مستوى الشركة (system_admin = true): الأزرار موجودة", async () => {
+    mockApi(true);
+    renderPage();
+    await screen.findByRole("button", { name: "تحميل نسخة احتياطية" });
+    expect(screen.getByText("استعادة نسخة احتياطية")).toBeInTheDocument();
+    expect(screen.getByText("تصفير البرنامج — منطقة خطر")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "إضافة جدول" })).toBeInTheDocument();
+  });
+
+  it("إضافة جدول ترسل company مع الطلب", async () => {
+    mockApi(true);
+    vi.mocked(apiPost).mockResolvedValue({});
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "إضافة جدول" }));
+    await waitFor(() => expect(apiPost).toHaveBeenCalled());
+    const [path, body] = vi.mocked(apiPost).mock.calls[0];
+    expect(path).toBe("/backup/schedules/");
+    expect(body).toMatchObject({ company: 7, frequency: "daily", time_of_day: "02:00" });
+  });
+});

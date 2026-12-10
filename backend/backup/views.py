@@ -463,6 +463,14 @@ class BackupScheduleViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             perms.append(SystemBackupAdmin())
         return perms
 
+    def create(self, request, *args, **kwargs):
+        # الشركة تُملأ من الطلب لا من الواجهة: الواجهة ترسل الطلب بلا company
+        # (الشركة تُشتق من المستخدم)، ولذلك كان طلب بلا شركة نشطة — مشرف عام
+        # بلا شركة مثلًا — يصل إلى قاعدة البيانات ويُرد بـ500 بدل رسالة واضحة.
+        if self.get_company() is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        return super().create(request, *args, **kwargs)
+
     def perform_update(self, serializer):
         # تثبيت الشركة عند التعديل (SEC-01): الحقل للقراءة فقط في المسلسل،
         # وهذا سطر ثانٍ يضمن ألا ينتقل الجدول بين الشركات حتى لو عاد الحقل

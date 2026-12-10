@@ -9,6 +9,7 @@ import {
   apiPost,
   apiPut,
   apiUploadForm,
+  companyIdOf,
   type AutoBackupInfo,
   type BackupRun,
   type BackupSchedule,
@@ -16,6 +17,7 @@ import {
   type ResetRequestData,
   type ResetSummary,
 } from "../../api";
+import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import {
   Card,
@@ -58,6 +60,8 @@ type RestoreTicket = {
 export default function BackupPage() {
   const { hasPerm } = usePermissions();
   const canManage = hasPerm("backup:manage");
+  const { user } = useAuth();
+  const companyId = companyIdOf(user);
   const navigate = useNavigate();
   const [reloadKey, setReloadKey] = useState(0);
 
@@ -88,6 +92,9 @@ export default function BackupPage() {
     setSchedBusy(true);
     try {
       await apiPost("/backup/schedules/", {
+        // الشركة تُرسل مع الطلب: الخادم يشتقها من المستخدم كاحتياط، لكن طلبًا
+        // بلا شركة لمستخدم بلا شركة نشطة كان يرد بـ500 بدل رسالة واضحة.
+        ...(companyId != null ? { company: companyId } : {}),
         frequency: schedFreq,
         weekday: schedFreq === "weekly" ? Number(schedWeekday) : null,
         time_of_day: schedTime,
@@ -290,6 +297,10 @@ export default function BackupPage() {
   if (status.loading) return <Loading label="جارٍ تحميل حالة النسخ…" />;
   if (status.error) return <ErrorBox message={status.error} />;
   const st = status.data;
+  // عمليات تتجاوز الفرع (تنزيل نسخة كاملة، استعادة، تصفير، جداول النسخ،
+  // وجهة النسخة الثانية): الخادم يرفضها لدور مقيّد بفرع، فتُخفى أزرارها هنا
+  // بدل أن يجربها المستخدم ويُرد برسالة رفض.
+  const isSystemAdmin = Boolean(st?.system_admin);
 
   return (
     <div>
@@ -297,6 +308,16 @@ export default function BackupPage() {
         title="النسخ الاحتياطي والتصفير"
         subtitle="نسخة كاملة من قاعدة البيانات (pg_dump)، واستعادتها، وتصفير البرنامج"
       />
+
+      {!isSystemAdmin ? (
+        <Card title="صلاحية محدودة">
+          <p className="muted">
+            التنزيل والاستعادة والتصفير وجداول النسخ ووجهة النسخة الثانية متاحة
+            لدور إداري على مستوى الشركة كلها فقط — دورك الحالي مقيّد بفرع،
+            فأزرار هذه العمليات مخفية. راجع مدير النظام لو كنت تحتاجها.
+          </p>
+        </Card>
+      ) : null}
 
       {resetDone ? (
         <Card title="تم التصفير بنجاح">
@@ -328,23 +349,25 @@ export default function BackupPage() {
             {!st?.pg_tools.pg_dump || !st?.pg_tools.pg_restore ? (
               <ErrorBox message="أدوات PostgreSQL (pg_dump/pg_restore) غير متوفرة في بيئة التشغيل — راجع Dockerfile." />
             ) : null}
-            <div className="row-between">
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={dlBusy || !st?.pg_tools.pg_dump}
-                onClick={downloadBackup}
-              >
-                {dlBusy ? "جارٍ إنشاء النسخة…" : "تحميل نسخة احتياطية"}
-              </button>
-              {dlInfo ? (
-                <span className="muted small">
-                  آخر نسخة: {dlInfo.filename} ({fmtSize(dlInfo.size)})
-                </span>
-              ) : null}
-            </div>
+            {isSystemAdmin ? (
+              <div className="row-between">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={dlBusy || !st?.pg_tools.pg_dump}
+                  onClick={downloadBackup}
+                >
+                  {dlBusy ? "جارٍ إنشاء النسخة…" : "تحميل نسخة احتياطية"}
+                </button>
+                {dlInfo ? (
+                  <span className="muted small">
+                    آخر نسخة: {dlInfo.filename} ({fmtSize(dlInfo.size)})
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
             <ErrorBox message={dlError} />
-            {st && st.auto_backups.length > 0 ? (
+            {isSystemAdmin && st && st.auto_backups.length > 0 ? (
               <>
                 <h4>النسخ التلقائية المحفوظة</h4>
                 <table className="table">
@@ -387,22 +410,24 @@ export default function BackupPage() {
               المجلد — الأفضل على درايف غير C: مثل{" "}
               <code dir="ltr">D:\ERP-v3-Backups</code>. اتركه فارغًا للإيقاف.
             </p>
-            <form onSubmit={saveSecondary} className="form-grid">
-              <label className="field field-wide">
-                <span>مجلد النسخة الثانية</span>
-                <input
-                  dir="ltr"
-                  value={secondaryDir ?? st?.secondary?.secondary_dir ?? ""}
-                  onChange={(e) => setSecondaryDir(e.target.value)}
-                  placeholder="D:\ERP-v3-Backups"
-                />
-              </label>
-              <div className="form-actions">
-                <button type="submit" className="btn btn-primary" disabled={secondaryBusy}>
-                  {secondaryBusy ? "جارٍ الحفظ…" : "حفظ الوجهة الثانية"}
-                </button>
-              </div>
-            </form>
+            {isSystemAdmin ? (
+              <form onSubmit={saveSecondary} className="form-grid">
+                <label className="field field-wide">
+                  <span>مجلد النسخة الثانية</span>
+                  <input
+                    dir="ltr"
+                    value={secondaryDir ?? st?.secondary?.secondary_dir ?? ""}
+                    onChange={(e) => setSecondaryDir(e.target.value)}
+                    placeholder="D:\ERP-v3-Backups"
+                  />
+                </label>
+                <div className="form-actions">
+                  <button type="submit" className="btn btn-primary" disabled={secondaryBusy}>
+                    {secondaryBusy ? "جارٍ الحفظ…" : "حفظ الوجهة الثانية"}
+                  </button>
+                </div>
+              </form>
+            ) : null}
             {secondaryMsg && <div className="success-box">{secondaryMsg}</div>}
             <ErrorBox message={secondaryError} />
             {st?.secondary?.warning ? (
@@ -448,48 +473,50 @@ export default function BackupPage() {
               )
             ) : null}
             <ErrorBox message={schedError} />
-            <form onSubmit={saveSchedule} className="form-grid">
-              <label>
-                التكرار
-                <select value={schedFreq} onChange={(e) => setSchedFreq(e.target.value)}>
-                  <option value="daily">يوميًا</option>
-                  <option value="weekly">أسبوعيًا</option>
-                </select>
-              </label>
-              {schedFreq === "weekly" && (
+            {isSystemAdmin ? (
+              <form onSubmit={saveSchedule} className="form-grid">
                 <label>
-                  اليوم
-                  <select value={schedWeekday} onChange={(e) => setSchedWeekday(e.target.value)}>
-                    <option value="0">الاثنين</option>
-                    <option value="1">الثلاثاء</option>
-                    <option value="2">الأربعاء</option>
-                    <option value="3">الخميس</option>
-                    <option value="4">الجمعة</option>
-                    <option value="5">السبت</option>
-                    <option value="6">الأحد</option>
+                  التكرار
+                  <select value={schedFreq} onChange={(e) => setSchedFreq(e.target.value)}>
+                    <option value="daily">يوميًا</option>
+                    <option value="weekly">أسبوعيًا</option>
                   </select>
                 </label>
-              )}
-              <label>
-                الوقت
-                <input type="time" value={schedTime} onChange={(e) => setSchedTime(e.target.value)} />
-              </label>
-              <label>
-                الاحتفاظ بآخر N نسخة
-                <input
-                  type="number"
-                  min={1}
-                  max={30}
-                  value={schedKeep}
-                  onChange={(e) => setSchedKeep(e.target.value)}
-                />
-              </label>
-              <div className="form-actions">
-                <button type="submit" className="btn btn-primary" disabled={schedBusy}>
-                  {schedBusy ? "جارٍ الحفظ…" : "إضافة جدول"}
-                </button>
-              </div>
-            </form>
+                {schedFreq === "weekly" && (
+                  <label>
+                    اليوم
+                    <select value={schedWeekday} onChange={(e) => setSchedWeekday(e.target.value)}>
+                      <option value="0">الاثنين</option>
+                      <option value="1">الثلاثاء</option>
+                      <option value="2">الأربعاء</option>
+                      <option value="3">الخميس</option>
+                      <option value="4">الجمعة</option>
+                      <option value="5">السبت</option>
+                      <option value="6">الأحد</option>
+                    </select>
+                  </label>
+                )}
+                <label>
+                  الوقت
+                  <input type="time" value={schedTime} onChange={(e) => setSchedTime(e.target.value)} />
+                </label>
+                <label>
+                  الاحتفاظ بآخر N نسخة
+                  <input
+                    type="number"
+                    min={1}
+                    max={30}
+                    value={schedKeep}
+                    onChange={(e) => setSchedKeep(e.target.value)}
+                  />
+                </label>
+                <div className="form-actions">
+                  <button type="submit" className="btn btn-primary" disabled={schedBusy}>
+                    {schedBusy ? "جارٍ الحفظ…" : "إضافة جدول"}
+                  </button>
+                </div>
+              </form>
+            ) : null}
             {(schedules.data ?? []).length > 0 && (
               <table className="table">
                 <thead>
@@ -501,7 +528,7 @@ export default function BackupPage() {
                     <th>آخر نجاح</th>
                     <th>التالي</th>
                     <th>الحالة</th>
-                    <th>إجراءات</th>
+                    {isSystemAdmin ? <th>إجراءات</th> : null}
                   </tr>
                 </thead>
                 <tbody>
@@ -526,18 +553,20 @@ export default function BackupPage() {
                       <td>{s.next_due_at ? fmtDate(s.next_due_at) : "—"}</td>
                       <td>{s.is_active ? "مفعّل" : "موقوف"}</td>
                       <td>
-                        <div className="row-actions">
-                          <button type="button" className="btn btn-sm" onClick={() => toggleSchedule(s)}>
-                            {s.is_active ? "إيقاف" : "تفعيل"}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-danger"
-                            onClick={() => deleteSchedule(s)}
-                          >
-                            حذف
-                          </button>
-                        </div>
+                        {isSystemAdmin ? (
+                          <div className="row-actions">
+                            <button type="button" className="btn btn-sm" onClick={() => toggleSchedule(s)}>
+                              {s.is_active ? "إيقاف" : "تفعيل"}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-danger"
+                              onClick={() => deleteSchedule(s)}
+                            >
+                              حذف
+                            </button>
+                          </div>
+                        ) : null}
                       </td>
                     </tr>
                   ))}
@@ -580,184 +609,188 @@ export default function BackupPage() {
             )}
           </Card>
 
-          <Card title="استعادة نسخة احتياطية">
-            <p className="muted">
-              الاستعادة تستبدل قاعدة البيانات كلها (كل الشركات) بالنسخة
-              المرفوعة، ولا تتم على خطوتين: رفع الملف وإصدار رمز تأكيد (بلا أي
-              تغيير)، ثم كلمة سر المشرف العام وكتابة اسم قاعدة البيانات. تُرفض
-              أي نسخة ليست من هذا البرنامج، وتُحفظ القاعدة الحالية باسم احتياطي
-              قبل التبديل. سيُقطع اتصال المستخدمين الآخرين أثناء الاستعادة.
-            </p>
-            {!restoreTicket ? (
-              <form className="form-col" onSubmit={uploadRestore}>
-                <label className="field">
-                  <span>ملف النسخة (.dump)</span>
-                  <input
-                    type="file"
-                    accept=".dump"
-                    onChange={(e) => setRestoreFile(e.target.files?.[0] ?? null)}
-                  />
-                </label>
-                <button
-                  type="submit"
-                  className="btn btn-warning"
-                  disabled={restoreBusy || !restoreFile}
-                >
-                  {restoreBusy ? "جارٍ رفع الملف والتحقق منه…" : "رفع الملف ومتابعة التأكيد"}
-                </button>
-              </form>
-            ) : (
-              <div className="form-col">
-                <p>
-                  <StatusBadge tone="green">تم التحقق من الملف</StatusBadge>{" "}
-                  {restoreTicket.filename} ({fmtSize(restoreTicket.size)}) — أكمل
-                  التأكيد خلال {restoreTicket.expires_in_minutes} دقائق.
-                </p>
-                <label className="field">
-                  <span>كلمة سر المشرف العام</span>
-                  <input
-                    type="password"
-                    autoComplete="current-password"
-                    value={restorePassword}
-                    onChange={(e) => setRestorePassword(e.target.value)}
-                  />
-                </label>
-                <label className="field">
-                  <span>
-                    اكتب اسم قاعدة البيانات «{restoreTicket.confirmation}» للتأكيد
-                  </span>
-                  <input
-                    value={restoreTyped}
-                    onChange={(e) => setRestoreTyped(e.target.value)}
-                    placeholder={restoreTicket.confirmation}
-                  />
-                </label>
-                <button
-                  type="button"
-                  className="btn btn-danger"
-                  disabled={
-                    restoreConfirmBusy ||
-                    !restorePassword ||
-                    restoreTyped.trim() !== restoreTicket.confirmation
-                  }
-                  onClick={confirmRestore}
-                >
-                  {restoreConfirmBusy ? "جارٍ الاستعادة…" : "تنفيذ الاستعادة"}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-outline-secondary"
-                  disabled={restoreConfirmBusy}
-                  onClick={() => {
-                    setRestoreTicket(null);
-                    setRestorePassword("");
-                    setRestoreTyped("");
-                  }}
-                >
-                  إلغاء
-                </button>
-              </div>
-            )}
-            <ErrorBox message={restoreError} />
-            {restoreResult ? (
-              <p>
-                <StatusBadge tone="green">تمت الاستعادة</StatusBadge> من{" "}
-                {restoreResult.restored_from} — القاعدة القديمة محفوظة باسم{" "}
-                <code>{restoreResult.previous_database}</code> (احذفها يدويًا
-                بعد التأكد من سلامة البيانات).
+          {isSystemAdmin ? (
+            <Card title="استعادة نسخة احتياطية">
+              <p className="muted">
+                الاستعادة تستبدل قاعدة البيانات كلها (كل الشركات) بالنسخة
+                المرفوعة، ولا تتم على خطوتين: رفع الملف وإصدار رمز تأكيد (بلا أي
+                تغيير)، ثم كلمة سر المشرف العام وكتابة اسم قاعدة البيانات. تُرفض
+                أي نسخة ليست من هذا البرنامج، وتُحفظ القاعدة الحالية باسم احتياطي
+                قبل التبديل. سيُقطع اتصال المستخدمين الآخرين أثناء الاستعادة.
               </p>
-            ) : null}
-          </Card>
-
-          <Card title="تصفير البرنامج — منطقة خطر">
-            <p className="muted">
-              يمسح <strong>كل</strong> بيانات العمل: كل الشركات ومعاملاتها
-              وملفاتها ومستنداتها. يُحتفظ فقط بحسابات المستخدمين (ومنها حسابك)
-              وإعدادات النظام اللازمة للدخول والبدء من جديد. قبل أي مسح،
-              يأخذ البرنامج <strong>نسخة احتياطية تلقائية</strong> ويعرضها لك
-              — والتصفير لا يتم إلا بكلمة سر مدير الشركة + كتابة اسم الشركة.
-            </p>
-            {!resetReq ? (
-              <>
-                <button
-                  type="button"
-                  className="btn btn-danger"
-                  disabled={reqBusy}
-                  onClick={requestReset}
-                >
-                  {reqBusy ? "جارٍ إنشاء النسخة الاحتياطية…" : "طلب التصفير"}
-                </button>
-                <ErrorBox message={reqError} />
-              </>
-            ) : (
-              <>
-                <p>
-                  <StatusBadge tone="green">تم إنشاء النسخة الاحتياطية</StatusBadge>{" "}
-                  {resetReq.backup.filename} ({fmtSize(resetReq.backup.size)}،{" "}
-                  {fmtDate(resetReq.backup.created_at)})
-                </p>
-                <button
-                  type="button"
-                  className="btn btn-outline-secondary"
-                  onClick={() =>
-                    apiDownload(
-                      resetReq.backup.download_url,
-                      resetReq.backup.filename,
-                    )
-                  }
-                >
-                  حمّل النسخة الاحتياطية قبل التصفير
-                </button>
-                <p className="muted">
-                  سيُمسح {resetReq.counts.total_rows} صفًا من الشركة «
-                  {resetReq.company_name}»
-                  {resetReq.active_sessions > 0
-                    ? ` — تنبيه: يوجد ${resetReq.active_sessions} جلسة دخول نشطة لمستخدمي الشركة.`
-                    : " — لا توجد جلسات نشطة لمستخدمين آخرين."}{" "}
-                  الرمز صالح {resetReq.expires_in_minutes} دقائق فقط.
-                </p>
-                <label className="field">
-                  <span>كلمة سر مدير الشركة *</span>
-                  <input
-                    type="password"
-                    value={managerPassword}
-                    onChange={(e) => setManagerPassword(e.target.value)}
-                    autoComplete="current-password"
-                  />
-                </label>
-                <label className="field">
-                  <span>اكتب اسم الشركة حرفيًا للتأكيد *</span>
-                  <input
-                    value={typedName}
-                    onChange={(e) => setTypedName(e.target.value)}
-                    placeholder={resetReq.company_name}
-                  />
-                </label>
-                <div className="row-between">
+              {!restoreTicket ? (
+                <form className="form-col" onSubmit={uploadRestore}>
+                  <label className="field">
+                    <span>ملف النسخة (.dump)</span>
+                    <input
+                      type="file"
+                      accept=".dump"
+                      onChange={(e) => setRestoreFile(e.target.files?.[0] ?? null)}
+                    />
+                  </label>
                   <button
-                    type="button"
-                    className="btn btn-outline-secondary"
-                    onClick={() => setResetReq(null)}
+                    type="submit"
+                    className="btn btn-warning"
+                    disabled={restoreBusy || !restoreFile}
                   >
-                    إلغاء
+                    {restoreBusy ? "جارٍ رفع الملف والتحقق منه…" : "رفع الملف ومتابعة التأكيد"}
                   </button>
+                </form>
+              ) : (
+                <div className="form-col">
+                  <p>
+                    <StatusBadge tone="green">تم التحقق من الملف</StatusBadge>{" "}
+                    {restoreTicket.filename} ({fmtSize(restoreTicket.size)}) — أكمل
+                    التأكيد خلال {restoreTicket.expires_in_minutes} دقائق.
+                  </p>
+                  <label className="field">
+                    <span>كلمة سر المشرف العام</span>
+                    <input
+                      type="password"
+                      autoComplete="current-password"
+                      value={restorePassword}
+                      onChange={(e) => setRestorePassword(e.target.value)}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>
+                      اكتب اسم قاعدة البيانات «{restoreTicket.confirmation}» للتأكيد
+                    </span>
+                    <input
+                      value={restoreTyped}
+                      onChange={(e) => setRestoreTyped(e.target.value)}
+                      placeholder={restoreTicket.confirmation}
+                    />
+                  </label>
                   <button
                     type="button"
                     className="btn btn-danger"
                     disabled={
-                      confirmBusy ||
-                      !managerPassword ||
-                      typedName.trim() !== resetReq.company_name
+                      restoreConfirmBusy ||
+                      !restorePassword ||
+                      restoreTyped.trim() !== restoreTicket.confirmation
                     }
-                    onClick={confirmReset}
+                    onClick={confirmRestore}
                   >
-                    {confirmBusy ? "جارٍ التصفير…" : "تأكيد التصفير نهائيًا"}
+                    {restoreConfirmBusy ? "جارٍ الاستعادة…" : "تنفيذ الاستعادة"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-outline-secondary"
+                    disabled={restoreConfirmBusy}
+                    onClick={() => {
+                      setRestoreTicket(null);
+                      setRestorePassword("");
+                      setRestoreTyped("");
+                    }}
+                  >
+                    إلغاء
                   </button>
                 </div>
-                <ErrorBox message={confirmError} />
-              </>
-            )}
-          </Card>
+              )}
+              <ErrorBox message={restoreError} />
+              {restoreResult ? (
+                <p>
+                  <StatusBadge tone="green">تمت الاستعادة</StatusBadge> من{" "}
+                  {restoreResult.restored_from} — القاعدة القديمة محفوظة باسم{" "}
+                  <code>{restoreResult.previous_database}</code> (احذفها يدويًا
+                  بعد التأكد من سلامة البيانات).
+                </p>
+              ) : null}
+            </Card>
+          ) : null}
+
+          {isSystemAdmin ? (
+            <Card title="تصفير البرنامج — منطقة خطر">
+              <p className="muted">
+                يمسح <strong>كل</strong> بيانات العمل: كل الشركات ومعاملاتها
+                وملفاتها ومستنداتها. يُحتفظ فقط بحسابات المستخدمين (ومنها حسابك)
+                وإعدادات النظام اللازمة للدخول والبدء من جديد. قبل أي مسح،
+                يأخذ البرنامج <strong>نسخة احتياطية تلقائية</strong> ويعرضها لك
+                — والتصفير لا يتم إلا بكلمة سر مدير الشركة + كتابة اسم الشركة.
+              </p>
+              {!resetReq ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={reqBusy}
+                    onClick={requestReset}
+                  >
+                    {reqBusy ? "جارٍ إنشاء النسخة الاحتياطية…" : "طلب التصفير"}
+                  </button>
+                  <ErrorBox message={reqError} />
+                </>
+              ) : (
+                <>
+                  <p>
+                    <StatusBadge tone="green">تم إنشاء النسخة الاحتياطية</StatusBadge>{" "}
+                    {resetReq.backup.filename} ({fmtSize(resetReq.backup.size)}،{" "}
+                    {fmtDate(resetReq.backup.created_at)})
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-outline-secondary"
+                    onClick={() =>
+                      apiDownload(
+                        resetReq.backup.download_url,
+                        resetReq.backup.filename,
+                      )
+                    }
+                  >
+                    حمّل النسخة الاحتياطية قبل التصفير
+                  </button>
+                  <p className="muted">
+                    سيُمسح {resetReq.counts.total_rows} صفًا من الشركة «
+                    {resetReq.company_name}»
+                    {resetReq.active_sessions > 0
+                      ? ` — تنبيه: يوجد ${resetReq.active_sessions} جلسة دخول نشطة لمستخدمي الشركة.`
+                      : " — لا توجد جلسات نشطة لمستخدمين آخرين."}{" "}
+                    الرمز صالح {resetReq.expires_in_minutes} دقائق فقط.
+                  </p>
+                  <label className="field">
+                    <span>كلمة سر مدير الشركة *</span>
+                    <input
+                      type="password"
+                      value={managerPassword}
+                      onChange={(e) => setManagerPassword(e.target.value)}
+                      autoComplete="current-password"
+                    />
+                  </label>
+                  <label className="field">
+                    <span>اكتب اسم الشركة حرفيًا للتأكيد *</span>
+                    <input
+                      value={typedName}
+                      onChange={(e) => setTypedName(e.target.value)}
+                      placeholder={resetReq.company_name}
+                    />
+                  </label>
+                  <div className="row-between">
+                    <button
+                      type="button"
+                      className="btn btn-outline-secondary"
+                      onClick={() => setResetReq(null)}
+                    >
+                      إلغاء
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger"
+                      disabled={
+                        confirmBusy ||
+                        !managerPassword ||
+                        typedName.trim() !== resetReq.company_name
+                      }
+                      onClick={confirmReset}
+                    >
+                      {confirmBusy ? "جارٍ التصفير…" : "تأكيد التصفير نهائيًا"}
+                    </button>
+                  </div>
+                  <ErrorBox message={confirmError} />
+                </>
+              )}
+            </Card>
+          ) : null}
         </>
       )}
     </div>

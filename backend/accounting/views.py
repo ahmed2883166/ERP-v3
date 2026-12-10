@@ -233,9 +233,7 @@ class OpeningEntryView(APIView):
             elif isinstance(account, int):
                 account = ChartOfAccount.objects.filter(pk=account, company=company).first()
                 if account is None:
-                    return Response(
-                        {"detail": f"السطر {index}: الحساب غير موجود."}, status=status.HTTP_400_BAD_REQUEST
-                    )
+                    return Response({"detail": f"السطر {index}: الحساب غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
             else:
                 # سطر بلا حساب صالح كان يُسقَط بصمت فيُرحَّل القيد ناقصًا.
                 return Response(

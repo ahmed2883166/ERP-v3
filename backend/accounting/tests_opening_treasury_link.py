@@ -21,9 +21,7 @@ from treasury.services import post_treasury_opening
 
 def _balance(company, code):
     account = ChartOfAccount.objects.get(company=company, code=code)
-    agg = JournalLine.objects.filter(account=account).aggregate(
-        debit=Sum("debit"), credit=Sum("credit")
-    )
+    agg = JournalLine.objects.filter(account=account).aggregate(debit=Sum("debit"), credit=Sum("credit"))
     return (agg["debit"] or Decimal("0")) - (agg["credit"] or Decimal("0"))
 
 

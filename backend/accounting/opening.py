@@ -14,13 +14,14 @@
   دائن)، والواجهة تحسب سطر 3100 «رصيد افتتاحي» كفرق موازِن
   وتُرسله ضمن السطور؛ الخادم يرفض القيد إن لم يكن متوازنًا
   (مدين = دائن) أو إن لم يتضمن 3100.
-- قيد افتتاحي واحد لكل شركة: إن وُجد قيد مرحّل بمصدر
-  `opening_entry` يُرفض قيد ثانٍ (يمكن عكس الأول بالقيد العادي
-  ثم إدخال قيد جديد).
-- الفرع اختياري: بلا فرع يكون الافتتاحي على مستوى الشركة ويظهر
-  في ميزان «كل الفروع» فقط (ميزان فرع منفرد يستبعد القيود بلا
-  فرع)؛ وبتمرير فرع يُنسب إليه فيظهر في ميزانه. الواجهة ترسل
-  الفرع النشط إن كان محددًا، و«كل الفروع» تعني بلا فرع.
+- قيد افتتاحي واحد لكل نطاق: نطاق الفرع (فرع محدد) ونطاق
+  الشركة (بلا فرع، للأصول/الالتزامات المشتركة مثل المقر) — لكل
+  نطاق قيد واحد مرحّل بمصدر `opening_entry`، وقيد ثانٍ في النطاق
+  نفسه يُرفض (يمكن عكس الأول بالقيد العادي ثم إدخال جديد).
+  مجموع افتتاحيات الفروع + قيد الشركة = افتتاحي الشركة الكلي.
+- القيد بلا فرع يظهر في ميزان «كل الفروع» فقط (ميزان فرع منفرد
+  يستبعد القيود بلا فرع)؛ وقيد الفرع يظهر في ميزان فرعه وفي
+  ميزان كل الفروع. الواجهة ترسل الفرع المختار في المنتقي.
 """
 
 from decimal import Decimal
@@ -51,7 +52,7 @@ def treasury_linked_accounts(company):
     }
 
 
-def _active_opening_entry(company):
+def _active_opening_entry(company, branch=None):
     """القيد الافتتاحي الفعّال حاليًا أو None.
 
     قيد العكس يرث source_type، فمجرد وجود POSTED بمصدر
@@ -62,7 +63,10 @@ def _active_opening_entry(company):
     الجذر (reversal_of فارغ): عمق زوجي = قائم، فردي = ملغًى.
     """
     roots = JournalEntry.objects.filter(
-        company=company, source_type="opening_entry", reversal_of__isnull=True
+        company=company,
+        source_type="opening_entry",
+        reversal_of__isnull=True,
+        branch=branch if branch is not None else None,
     ).order_by("id")
     for root in roots:
         entry, depth = root, 0
@@ -76,12 +80,34 @@ def _active_opening_entry(company):
     return None
 
 
-def opening_entry_status(company) -> dict:
-    """حالة القيد الافتتاحي + المجاميع المغطاة بتدفقات أخرى."""
+def opening_entry_entries(company) -> list:
+    """الافتتاحيات القائمة لكل نطاق: فرع أو بلا فرع (الشركة)."""
+    from core.models import Branch
+
+    names = {b.pk: b.name for b in Branch.objects.filter(company=company)}
+    rows = []
+    for branch_id in [None, *sorted(names)]:
+        branch = None if branch_id is None else company.branches.filter(pk=branch_id).first()
+        entry = _active_opening_entry(company, branch)
+        if entry is None:
+            continue
+        rows.append(
+            {
+                "branch_id": branch_id,
+                "branch_name": names.get(branch_id) if branch_id else None,
+                "journal_number": entry.number,
+                "journal_id": entry.pk,
+            }
+        )
+    return rows
+
+
+def opening_entry_status(company, branch=None) -> dict:
+    """حالة القيد الافتتاحي في نطاق (فرع أو الشركة) + المغطى بتدفقات أخرى."""
     from partners.models import Customer, Supplier
     from treasury.models import TreasuryAccount
 
-    entry = _active_opening_entry(company)
+    entry = _active_opening_entry(company, branch)
     customers_total = Customer.objects.filter(company=company).aggregate(total=dj_models.Sum("opening_balance"))[
         "total"
     ] or Decimal("0")
@@ -99,9 +125,11 @@ def opening_entry_status(company) -> dict:
         "already_posted": entry is not None,
         "journal_number": entry.number if entry else None,
         "journal_id": entry.pk if entry else None,
-        "branch_id": entry.branch_id if entry else None,
-        "branch_note_ar": "الافتتاحي بلا فرع على مستوى الشركة ويظهر في "
-        "ميزان كل الفروع فقط؛ أرسل branch لنسبته إلى فرع محدد.",
+        "branch_id": entry.branch_id if entry else (branch.pk if branch is not None else None),
+        "scope": "branch" if branch is not None else "company",
+        "entries": opening_entry_entries(company),
+        "branch_note_ar": "لكل فرع قيد افتتاحي مستقل، وقيود مشتركة "
+        "واحدة بلا فرع (المقر) تظهر في ميزان كل الفروع فقط.",
         "excluded_codes": sorted(EXCLUDED_OPENING_CODES | linked_codes),
         "covered": {
             "customers_opening": str(customers_total),
@@ -122,8 +150,12 @@ def post_opening_entry(company, lines, entry_date, user=None, branch=None) -> Jo
     سطور 3100 ضمنها (فرق الموازنة الذي حسبته الواجهة).
     branch: اختياري — None يعني على مستوى الشركة (كل الفروع فقط).
     """
-    if _active_opening_entry(company) is not None:
-        raise ValueError("يوجد قيد افتتاحي مرحّل بالفعل — اعكس القيد القديم أولًا إن أردت إدخال قيد افتتاحي جديد.")
+    scope_label = f"فرع «{branch.name}»" if branch is not None else "الشركة (بلا فرع)"
+    if _active_opening_entry(company, branch) is not None:
+        raise ValueError(
+            f"يوجد قيد افتتاحي مرحّل بالفعل لنطاق {scope_label} — اعكس القيد القديم أولًا "
+            "إن أردت إدخال قيد افتتاحي جديد في النطاق نفسه."
+        )
     if not lines:
         raise ValueError("القيد الافتتاحي يحتاج سطرًا واحدًا على الأقل.")
     total_debit = Decimal("0")

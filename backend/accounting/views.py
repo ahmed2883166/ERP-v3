@@ -204,7 +204,18 @@ class OpeningEntryView(APIView):
         company = company_from_request(request)
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(opening_entry_status(company))
+        # نطاق الحالة: ?branch=<id> لفرع محدد، وأي قيمة أخرى (أو الغياب)
+        # تعني قيد الشركة بلا فرع. لكل نطاق قيد افتتاحي واحد.
+        branch = None
+        raw_branch = request.query_params.get("branch")
+        if raw_branch not in (None, "", "all", "company"):
+            try:
+                branch = company.branches.filter(pk=int(raw_branch)).first()
+            except (TypeError, ValueError):
+                branch = None
+            if branch is None:
+                return Response({"detail": "الفرع غير موجود في هذه الشركة."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(opening_entry_status(company, branch))
 
     def post(self, request):
         from permissions.services import user_has_permission

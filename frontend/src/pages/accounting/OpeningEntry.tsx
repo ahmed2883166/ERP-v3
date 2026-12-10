@@ -4,7 +4,8 @@
 // فتُستبعد من هذه الشاشة حتى لا تُرحَّل مرتين — وتُعرض مجاميعها للقراءة.
 // الواجهة تحسب سطر 3100 «رصيد افتتاحي» كفرق موازِن وتُرسله ضمن السطور؛
 // الخادم يرفض القيد إن لم يكن متوازنًا (مدين = دائن) أو بلا 3100.
-// قيد افتتاحي واحد لكل شركة.
+// قيد افتتاحي واحد لكل نطاق: فرع مستقل لكل فرع، وواحد بلا فرع
+// للأصول/الالتزامات المشتركة (المقر) يظهر في ميزان كل الفروع فقط.
 import { useMemo, useState, type FormEvent } from "react";
 import {
   apiGet,
@@ -13,6 +14,7 @@ import {
   getActiveBranch,
   fmtMoney,
   type Account,
+  type Branch,
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
@@ -23,6 +25,9 @@ interface OpeningStatus {
   already_posted: boolean;
   journal_number: string | null;
   journal_id: number | null;
+  scope?: "branch" | "company";
+  branch_id?: number | null;
+  entries?: { branch_id: number | null; branch_name: string | null; journal_number: string }[];
   excluded_codes: string[];
   covered: {
     customers_opening: string;
@@ -49,6 +54,11 @@ export function OpeningEntryPage() {
   const canPost = hasPerm("accounting:post");
   const companyId = companyIdOf(user);
 
+  // نطاق القيد: "" = قيد الشركة بلا فرع (المقر)، أو معرّف فرع.
+  const activeBranch = getActiveBranch();
+  const [scope, setScope] = useState<string>(
+    activeBranch && activeBranch !== "all" ? String(activeBranch) : "",
+  );
   const [entryDate, setEntryDate] = useState(today());
   const [amounts, setAmounts] = useState<Record<string, { debit: string; credit: string }>>({});
   const [error, setError] = useState<string | null>(null);
@@ -56,9 +66,17 @@ export function OpeningEntryPage() {
   const [saving, setSaving] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
 
+  const branches = useLoad<Branch[]>(
+    async () => apiGet<Branch[]>(`/core/branches/?company=${companyId}`),
+    [companyId],
+  );
+
   const status = useLoad<OpeningStatus>(
-    async () => apiGet<OpeningStatus>(`/accounting/opening-entry/?company=${companyId}`),
-    [companyId, refreshKey],
+    async () =>
+      apiGet<OpeningStatus>(
+        `/accounting/opening-entry/?company=${companyId}&branch=${scope === "" ? "company" : scope}`,
+      ),
+    [companyId, refreshKey, scope],
   );
   const accounts = useLoad<Account[]>(
     async () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
@@ -121,13 +139,11 @@ export function OpeningEntryPage() {
     }
     setSaving(true);
     try {
-      const activeBranch = getActiveBranch();
       const created = await apiPost<JournalCreated>("/accounting/opening-entry/", {
         company: companyId,
         entry_date: entryDate,
-        // الفرع النشط إن كان محددًا؛ «كل الفروع» = افتتاحي على
-        // مستوى الشركة يظهر في ميزان كل الفروع فقط.
-        branch: activeBranch && activeBranch !== "all" ? Number(activeBranch) : null,
+        // نطاق القيد: فرع محدد أو قيد الشركة بلا فرع (المقر).
+        branch: scope === "" ? null : Number(scope),
         lines,
       });
       setNote(`تم ترحيل القيد الافتتاحي ${created.number}.`);
@@ -175,6 +191,14 @@ export function OpeningEntryPage() {
               </table>
             </div>
             <p className="muted">{covered.note_ar}</p>
+            {(status.data?.entries ?? []).length > 0 && (
+              <p className="muted">
+                الافتتاحيات القائمة:{" "}
+                {(status.data?.entries ?? [])
+                  .map((e) => `${e.branch_name ?? "قيد الشركة (بلا فرع)"} — ${e.journal_number}`)
+                  .join("، ")}
+              </p>
+            )}
           </>
         )}
       </Card>
@@ -194,6 +218,17 @@ export function OpeningEntryPage() {
           ) : (
             <form onSubmit={submit}>
               <div className="form-grid">
+                <label className="field">
+                  <span>نطاق القيد</span>
+                  <select value={scope} onChange={(e) => setScope(e.target.value)} disabled={!canPost}>
+                    <option value="">قيد الشركة (بلا فرع) — أصول والتزامات مشتركة</option>
+                    {(branches.data ?? []).map((b) => (
+                      <option key={b.id} value={String(b.id)}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 <label className="field">
                   <span>تاريخ القيد</span>
                   <input

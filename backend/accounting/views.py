@@ -221,20 +221,27 @@ class OpeningEntryView(APIView):
         except ValueError:
             return Response({"detail": "التاريخ غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
         lines = []
-        for raw in raw_lines:
+        for index, raw in enumerate(raw_lines, start=1):
             account = raw.get("account")
             if isinstance(account, str):
                 account = ChartOfAccount.objects.filter(company=company, code=account).first()
                 if account is None:
                     return Response(
-                        {"detail": f"الحساب {raw.get('account')} غير موجود."}, status=status.HTTP_400_BAD_REQUEST
+                        {"detail": f"السطر {index}: الحساب {raw.get('account')} غير موجود."},
+                        status=status.HTTP_400_BAD_REQUEST,
                     )
             elif isinstance(account, int):
                 account = ChartOfAccount.objects.filter(pk=account, company=company).first()
                 if account is None:
-                    return Response({"detail": "الحساب غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+                    return Response(
+                        {"detail": f"السطر {index}: الحساب غير موجود."}, status=status.HTTP_400_BAD_REQUEST
+                    )
             else:
-                continue
+                # سطر بلا حساب صالح كان يُسقَط بصمت فيُرحَّل القيد ناقصًا.
+                return Response(
+                    {"detail": f"السطر {index}: الحساب مطلوب (كود الحساب أو معرّفه)."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             lines.append(
                 {
                     "account": account,

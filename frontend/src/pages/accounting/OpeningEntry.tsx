@@ -38,6 +38,9 @@ interface JournalCreated {
   source_type: string;
 }
 
+// حسابات مغطاة بتدفق افتتاحي آخر: 1100/2000 (عملاء/موردون)، وكل حساب
+// مرتبط بخزينة (1000/1010 وأي حساب مخصص مثل 1025 — يأتي من الخادم في
+// excluded_codes)، و3100 سطر فرق الموازنة.
 const EXCLUDED = new Set(["1100", "2000", "1000", "1010", "3100"]);
 
 export function OpeningEntryPage() {
@@ -62,9 +65,14 @@ export function OpeningEntryPage() {
     [companyId],
   );
 
+  const excludedCodes = useMemo(
+    () => new Set([...EXCLUDED, ...(status.data?.excluded_codes ?? [])]),
+    [status.data],
+  );
+
   const rows = useMemo(
-    () => (accounts.data ?? []).filter((a) => !EXCLUDED.has(a.code)),
-    [accounts.data],
+    () => (accounts.data ?? []).filter((a) => !excludedCodes.has(a.code)),
+    [accounts.data, excludedCodes],
   );
 
   const totals = useMemo(() => {
@@ -160,7 +168,7 @@ export function OpeningEntryPage() {
                     <td>{fmtMoney(covered.suppliers_opening)}</td>
                   </tr>
                   <tr>
-                    <td>أرصدة افتتاحية — خزينة وبنوك (1000/1010)</td>
+                    <td>أرصدة افتتاحية — خزينة وبنوك (كل حساب مرتبط بخزينة)</td>
                     <td>{fmtMoney(covered.treasury_opening)}</td>
                   </tr>
                 </tbody>

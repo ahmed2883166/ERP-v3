@@ -5,9 +5,11 @@
   خاصة بها عند إنشاء العميل/المورّد (مدين 1100 / دائن 3100، ومدين
   3100 / دائن 2000) — لذلك تُستبعد من هذه الشاشة، وتُعرض
   مجاميعها كمعلومة للقراءة فقط.
-- أرصدة الخزينة الافتتاحية (1000 نقدية / 1010 بنك) لها قيد
-  treasury_opening خاص عند إنشاء حساب الخزينة — لذلك تُستبعد
-  من هذه الشاشة، وإلا تضاعف الرصيد.
+- أرصدة الخزينة الافتتاحية (1000 نقدية / 1010 بنك، وأي حساب دليل
+  مرتبط بحساب خزينة — مثل 1025 لبنك مخصص) لها قيد treasury_opening
+  خاص عند إنشاء حساب الخزينة — لذلك تُستبعد من هذه الشاشة، وإلا
+  تضاعف الرصيد. الاستبعاد بالكود الثابت للحسابات القياسية، وبالربط
+  الفعلي لأي حساب خزينة قائم في الشركة.
 - باقي الحسابات تُدخل في هذه الشاشة سطرًا لكل حساب (مدين أو
   دائن)، والواجهة تحسب سطر 3100 «رصيد افتتاحي» كفرق موازِن
   وتُرسله ضمن السطور؛ الخادم يرفض القيد إن لم يكن متوازنًا
@@ -33,6 +35,20 @@ from .services import post_journal
 EXCLUDED_OPENING_CODES = {"1100", "2000", "1000", "1010"}
 OPENING_EQUITY_CODE = "3100"
 CENT = Decimal("0.01")
+
+
+def treasury_linked_accounts(company):
+    """حسابات الدليل المرتبطة بخزائن الشركة: {account_id: اسم الخزينة}.
+
+    الافتتاحي العام لا يُدخل رصيد أي حساب منها — رصيدها يُرحَّل من
+    شاشة الخزينة بقيد treasury_opening، وإدخالها هنا يضاعف الرصيد.
+    """
+    from treasury.models import TreasuryAccount
+
+    return {
+        ta.account_id: ta.name
+        for ta in TreasuryAccount.objects.filter(company=company, account__isnull=False).select_related("account")
+    }
 
 
 def _active_opening_entry(company):
@@ -75,6 +91,10 @@ def opening_entry_status(company) -> dict:
     treasury_total = TreasuryAccount.objects.filter(company=company).aggregate(total=dj_models.Sum("opening_balance"))[
         "total"
     ] or Decimal("0")
+    linked_codes = {
+        ta.account.code
+        for ta in TreasuryAccount.objects.filter(company=company, account__isnull=False).select_related("account")
+    }
     return {
         "already_posted": entry is not None,
         "journal_number": entry.number if entry else None,
@@ -82,7 +102,7 @@ def opening_entry_status(company) -> dict:
         "branch_id": entry.branch_id if entry else None,
         "branch_note_ar": "الافتتاحي بلا فرع على مستوى الشركة ويظهر في "
         "ميزان كل الفروع فقط؛ أرسل branch لنسبته إلى فرع محدد.",
-        "excluded_codes": sorted(EXCLUDED_OPENING_CODES),
+        "excluded_codes": sorted(EXCLUDED_OPENING_CODES | linked_codes),
         "covered": {
             "customers_opening": str(customers_total),
             "suppliers_opening": str(suppliers_total),
@@ -110,14 +130,24 @@ def post_opening_entry(company, lines, entry_date, user=None, branch=None) -> Jo
     total_credit = Decimal("0")
     has_equity = False
     prepared = []
-    for raw in lines:
+    treasury_links = treasury_linked_accounts(company)
+    for index, raw in enumerate(lines, start=1):
         account = raw.get("account")
         if isinstance(account, str):
             account = ChartOfAccount.objects.filter(company=company, code=account).first()
             if account is None:
-                raise ValueError(f"الحساب {raw.get('account')} غير موجود.")
+                raise ValueError(f"السطر {index}: الحساب {raw.get('account')} غير موجود.")
+        if account is None:
+            raise ValueError(f"السطر {index}: الحساب مطلوب — سطر بلا حساب لا يُرحَّل.")
         if account.company_id != company.pk:
             raise ValueError("الحساب لا ينتمي إلى الشركة.")
+        treasury_name = treasury_links.get(account.pk)
+        if treasury_name:
+            raise ValueError(
+                f"الحساب {account.code} ({account.name_ar}) هو حساب خزينة «{treasury_name}» — "
+                "رصيده الافتتاحي يُدخل من شاشة الخزينة (رصيد افتتاحي لحساب الخزينة) لا من هنا، "
+                "وإلا رُحّل الرصيد مرتين."
+            )
         if account.code in EXCLUDED_OPENING_CODES:
             raise ValueError(
                 f"الحساب {account.code} ({account.name_ar}) مغطى بتدفق "

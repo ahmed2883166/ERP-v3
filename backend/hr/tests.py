@@ -396,7 +396,9 @@ class PayrollCycleTests(HrTestBase):
         # راتب 30000 × 28 يوم / 30 = 28000.
         cycle = PayrollCycle.objects.get(pk=cycle_id)
         result = cycle.results.get(employee=employee)
-        self.assertEqual(result.basic_salary_snapshot, Decimal("30000"))
+        # الأساسي وقت الاحتساب = المحتسب فعلًا (راتب 30000 × 28/30 = 28000)،
+        # والراتب التعاقدي مكانه سجل الموظف.
+        self.assertEqual(result.basic_salary_snapshot, Decimal("28000.0000"))
         basic_line = result.lines.get(code_snapshot="BASIC")
         self.assertEqual(basic_line.amount, Decimal("28000.00"))
 

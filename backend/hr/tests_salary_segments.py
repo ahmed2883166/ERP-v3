@@ -31,6 +31,11 @@ class SalarySegmentsTests(HrTestBase):
         self._run_cycle_to(cycle, "calculated")
         # 15 يومًا على 20,000 + 16 يومًا على 24,000، بأيام استحقاق 30 على 31 يومًا
         self.assertEqual(self._basic(cycle), D("22064.52"))
+        # كشف المرتب يوري نفس الرقم المحتسب في خانة الأساسي
+        self.assertEqual(
+            PayrollResult.objects.get(cycle_id=cycle, employee__code="E001").basic_salary_snapshot,
+            D("22064.5200"),
+        )
 
     def test_mid_month_cut_splits_the_cycle(self):
         employee = self._employee(basic="24000", insured=False)

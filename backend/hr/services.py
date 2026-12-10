@@ -900,7 +900,9 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         result = PayrollResult.objects.create(
             cycle=cycle,
             employee=employee,
-            basic_salary_snapshot=effective_basic_salary,
+            # الأساسي وقت الاحتساب = المحتسب فعلًا، عشان كشف المرتب
+            # يوري رقم واحد متسق مع بند BASIC بدل الراتب التعاقدي.
+            basic_salary_snapshot=money(basic_amount),
             earnings_total=money(earnings),
             employee_deductions_total=money(deductions),
             employer_share_total=money(employer_share),

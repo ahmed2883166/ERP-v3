@@ -268,6 +268,7 @@ def acquire_asset_cash(asset: Asset, treasury_account_id, user=None) -> Asset:
         action="post",
         resource_type="asset",
         object_id=asset.pk,
+        branch=asset.branch,
         label=f"{asset.code} — {asset.name_ar}",
         details={"amount": str(asset.original_cost), "source": "cash"},
     )
@@ -328,6 +329,7 @@ def acquire_asset_via_invoice(asset: Asset, *, supplier, invoice_number=None, in
         action="post",
         resource_type="asset",
         object_id=asset.pk,
+        branch=asset.branch,
         label=f"{asset.code} — {asset.name_ar}",
         details={"amount": str(amount), "source": "supplier_invoice", "invoice": number},
     )
@@ -348,6 +350,7 @@ def mark_asset_acquired_by_invoice(asset: Asset, entry, user=None):
             action="update",
             resource_type="asset",
             object_id=asset.pk,
+            branch=asset.branch,
             label=f"{asset.code} — {asset.name_ar} (اقتناء)",
             details={
                 "event": "acquired_by_supplier_invoice",
@@ -999,6 +1002,7 @@ def _post_depreciation(asset: Asset, items, entry_date, description, user, *, is
         action="post",
         resource_type="asset",
         object_id=asset.pk,
+        branch=asset.branch,
         label=f"{asset.code} — {asset.name_ar} (إهلاك)",
         details={"amount": str(total), "description": description},
     )
@@ -1638,6 +1642,7 @@ def dispose_asset(asset: Asset, disposal_date, proceeds, treasury_account_id=Non
         action="post",
         resource_type="asset",
         object_id=asset.pk,
+        branch=asset.branch,
         label=f"{asset.code} — {asset.name_ar} (استبعاد)",
         details={"proceeds": str(proceeds), "gain": str(gain), "loss": str(loss)},
     )
@@ -2485,6 +2490,7 @@ def record_production(asset: Asset, units, production_date, user=None, component
         action="update",
         resource_type="asset",
         object_id=asset.pk,
+        branch=asset.branch,
         label=f"{asset.code} — {asset.name_ar} (إنتاج)",
         details={
             "event": "record_production",
@@ -2785,6 +2791,7 @@ def record_impairment(asset: Asset, amount, event_date, user=None, component=Non
         action="post",
         resource_type="asset",
         object_id=asset.pk,
+        branch=asset.branch,
         label=f"{asset.code} — {asset.name_ar} (انخفاض قيمة)",
         details={"amount": str(amount)},
     )
@@ -2880,6 +2887,7 @@ def record_revaluation(
         action="post",
         resource_type="asset",
         object_id=asset.pk,
+        branch=asset.branch,
         label=f"{asset.code} — {asset.name_ar} (إعادة تقييم)",
         details={"new_book_value": str(new_book_value), "delta": str(delta)},
     )
@@ -3186,6 +3194,7 @@ def post_impairment_reversal(reversal: AssetImpairmentReversal, user=None, branc
         action="post",
         resource_type="asset",
         object_id=asset.pk,
+        branch=asset.branch,
         label=f"{asset.code} — {asset.name_ar} (عكس اضمحلال)",
         details={
             "impairment_reversal": reversal.pk,
@@ -3250,6 +3259,7 @@ def reverse_impairment_reversal(
         action="reverse",
         resource_type="asset",
         object_id=asset.pk,
+        branch=asset.branch,
         label=f"{asset.code} — {asset.name_ar} (إلغاء عكس اضمحلال)",
         details={"impairment_reversal": reversal.pk, "amount": str(reversal.reversal_amount)},
     )
@@ -3537,6 +3547,7 @@ def create_physical_inventory(company, count_date, branch=None, user=None, notes
         action="create",
         resource_type="asset_physical_inventory",
         object_id=inventory.pk,
+        branch=inventory.branch,
         label=f"جرد أصول فعلي {inventory.document_number} ({count_date})",
         details={
             "count_date": str(count_date),

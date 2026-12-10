@@ -144,6 +144,41 @@ class AssetCountBranchScopeTests(TestCase):
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual({line["asset"] for line in resp.data["lines"]}, {self.asset_second["id"]})
 
+    def test_branch_user_cannot_complete_company_count(self):
+        count_id = self._company_count()
+        count = AssetCount.objects.get(pk=count_id)
+        count.lines.filter(asset_id=self.asset_main["id"]).update(found=False)
+        resp = self.client.post(f"/api/assets/counts/{count_id}/complete/", {}, format="json")
+        self.assertEqual(resp.status_code, 403, resp.content)
+        count.refresh_from_db()
+        self.assertEqual(count.status, AssetCount.Status.DRAFT)
+
+        resp = self.admin_client.post(f"/api/assets/counts/{count_id}/complete/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["missing_codes"], [self.asset_main["code"]])
+        count.refresh_from_db()
+        self.assertEqual(count.status, AssetCount.Status.COMPLETED)
+
+    def test_branch_user_completes_only_own_count(self):
+        resp = self.client.post("/api/assets/counts/", {"count_date": "2027-02-01"}, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        count = AssetCount.objects.get(pk=resp.data["id"])
+        count.lines.update(found=False)
+        resp = self.client.post(f"/api/assets/counts/{count.pk}/complete/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["missing_codes"], [self.asset_second["code"]])
+        count.refresh_from_db()
+        self.assertEqual(count.status, AssetCount.Status.COMPLETED)
+
+    def test_branch_user_cannot_edit_company_count_metadata_or_set_status_directly(self):
+        count_id = self._company_count()
+        path = f"/api/assets/counts/{count_id}/"
+        resp = self.client.patch(path, {"notes": "local note"}, format="json")
+        self.assertEqual(resp.status_code, 403, resp.content)
+        resp = self.admin_client.patch(path, {"status": AssetCount.Status.COMPLETED}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(AssetCount.objects.get(pk=count_id).status, AssetCount.Status.DRAFT)
+
     def test_branchless_user_denied(self):
         branchless = User.objects.create_user(
             username="acc-count-nobranch", password="x", role=User.Role.ACCOUNTANT, company=self.company, branch=None

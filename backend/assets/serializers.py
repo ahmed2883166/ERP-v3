@@ -560,6 +560,7 @@ class AssetCountLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
 
 class AssetCountSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    status = serializers.ChoiceField(choices=AssetCount.Status.choices, read_only=True)
     lines = serializers.SerializerMethodField()
     missing_count = serializers.SerializerMethodField()
 

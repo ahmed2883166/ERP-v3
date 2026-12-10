@@ -8,7 +8,7 @@ from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
-from core.permissions import CompanyScopedMixin
+from core.permissions import CompanyScopedMixin, CompanyWideWriteMixin
 from partners.models import Customer, Supplier
 from retail.models import Product
 
@@ -23,7 +23,10 @@ from .services import resolve_price
 READ = ("price_lists", "view")
 
 
-class PriceListViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class PriceListViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """قوائم الأسعار تعمل لكل الفروع (بلا حقل فرع) — الكتابة بصلاحية كل الفروع."""
+
+    settings_action = "تعديل قوائم الأسعار"
     queryset = PriceList.objects.prefetch_related("lines__product").all()
     serializer_class = PriceListSerializer
     filter_backends = [SearchFilter]
@@ -53,6 +56,7 @@ class PriceListViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         """تعيين قائمة افتراضية (تلغي افتراضية الأخريات من نفس النوع)."""
         from django.db import transaction
 
+        self.assert_company_wide_write("تعديل قوائم الأسعار")
         price_list = self.get_object()
         with transaction.atomic():
             PriceList.objects.filter(
@@ -66,6 +70,7 @@ class PriceListViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="lines")
     def add_line(self, request, pk=None):
         """إضافة بند واحد لقائمة (منتج + سعر + حد أدنى + صلاحية)."""
+        self.assert_company_wide_write("تعديل قوائم الأسعار")
         price_list = self.get_object()
         serializer = PriceListLineSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -78,6 +83,7 @@ class PriceListViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=["delete"], url_path="lines/(?P<line_id>[^/.]+)")
     def delete_line(self, request, pk=None, line_id=None):
         """حذف بند واحد من قائمة."""
+        self.assert_company_wide_write("تعديل قوائم الأسعار")
         price_list = self.get_object()
         line = get_object_or_404(price_list.lines, pk=line_id)
         line.delete()

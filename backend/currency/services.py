@@ -142,11 +142,15 @@ def _natural_net(kind: str, debit: Decimal, credit: Decimal) -> Decimal:
     return _to_cents(net)
 
 
-def revaluation_preview(company: Company, currency: Currency, as_of_date):
+def revaluation_preview(company: Company, currency: Currency, as_of_date, branch=None):
     """معاينة إعادة التقييم بلا ترحيل: الفرق لكل حساب بعملة أجنبية.
 
     الفرق = (الرصيد الأجنبي × السعر الحالي) − الرصيد الأساسي المسجَّل
     من قيود تلك العملة — موجبًا يعني قيمة الحساب يجب أن تزيد.
+
+    branch: نطاق الفرع. None تعني الشركة كلها (مدير/branch:all)،
+    وفرع محدَّد يقرأ قيوده وحده ويرحّل قيده بفرعه — فلا يقرأ محاسب
+    فرع أرصدة فرع آخر ولا يمسّ دفتره.
     """
     rate = get_rate_for_date(company, currency, as_of_date)
     if rate is None:
@@ -165,6 +169,8 @@ def revaluation_preview(company: Company, currency: Currency, as_of_date):
         entry__entry_date__lte=as_of_date,
         account__code__in=REVALUABLE_ACCOUNTS,
     )
+    if branch is not None:
+        fc_lines = fc_lines.filter(entry__branch=branch)
     base_lines = effective_journal_lines(company).filter(
         Q(entry__currency=currency)
         | Q(
@@ -174,6 +180,8 @@ def revaluation_preview(company: Company, currency: Currency, as_of_date):
         entry__entry_date__lte=as_of_date,
         account__code__in=REVALUABLE_ACCOUNTS,
     )
+    if branch is not None:
+        base_lines = base_lines.filter(entry__branch=branch)
     fc_grouped = {
         row["account__code"]: row
         for row in (
@@ -225,7 +233,7 @@ def revaluation_preview(company: Company, currency: Currency, as_of_date):
     }
 
 
-def _lock_revaluation(company: Company, currency: Currency):
+def _lock_revaluation(company: Company, currency: Currency, branch=None):
     """قفل استشاري (شركة، عملة) داخل المعاملة الحالية.
 
     تشغيلان متزامنان لإعادة تقييم العملة نفسها يتسلسلان: الثاني
@@ -238,11 +246,11 @@ def _lock_revaluation(company: Company, currency: Currency):
     with connection.cursor() as cursor:
         cursor.execute(
             "SELECT pg_advisory_xact_lock(hashtext(%s))",
-            [f"fx_revaluation:{company.pk}:{currency.pk}"],
+            [f"fx_revaluation:{company.pk}:{currency.pk}:{getattr(branch, 'pk', 0)}"],
         )
 
 
-def revalue_currency(company: Company, currency: Currency, as_of_date, user=None):
+def revalue_currency(company: Company, currency: Currency, as_of_date, user=None, branch=None):
     """إعادة تقييم أرصدة عملة أجنبية: قيد واحد متوازن بفروق الصرف.
 
     الفرق الموجب: الأصل يزيد (مدين الحساب / دائن 4710 أرباح فروق عملة)،
@@ -253,12 +261,12 @@ def revalue_currency(company: Company, currency: Currency, as_of_date, user=None
     from django.db import transaction
 
     with transaction.atomic():
-        _lock_revaluation(company, currency)
-        return _revalue_currency_locked(company, currency, as_of_date, user=user)
+        _lock_revaluation(company, currency, branch)
+        return _revalue_currency_locked(company, currency, as_of_date, user=user, branch=branch)
 
 
-def _revalue_currency_locked(company: Company, currency: Currency, as_of_date, user=None):
-    preview = revaluation_preview(company, currency, as_of_date)
+def _revalue_currency_locked(company: Company, currency: Currency, as_of_date, user=None, branch=None):
+    preview = revaluation_preview(company, currency, as_of_date, branch=branch)
     if not preview["details"]:
         return None, preview
     entry_lines = []
@@ -297,6 +305,7 @@ def _revalue_currency_locked(company: Company, currency: Currency, as_of_date, u
         source_type="fx_revaluation",
         source_id=f"{currency.code}:{as_of_date}",
         created_by=user,
+        branch=branch,
     )
     log_action(
         user=user,
@@ -384,7 +393,7 @@ def _settled_revaluation_portion(kind, invoice_id, as_of_date=None):
     return _to_cents(total)
 
 
-def invoice_revaluation_preview(company: Company, currency: Currency, as_of_date):
+def invoice_revaluation_preview(company: Company, currency: Currency, as_of_date, branch=None):
     """معاينة إعادة تقييم كل فاتورة مفتوحة بعملة أجنبية — بلا ترحيل."""
     if currency.pk == company.currency_id:
         raise ValueError("عملة الشركة الأساسية لا تُعاد تقييمها.")
@@ -403,30 +412,29 @@ def invoice_revaluation_preview(company: Company, currency: Currency, as_of_date
         currency=currency,
         status=FxInvoiceRevaluation.Status.POSTED,
         as_of_date__gt=as_of_date,
-    ).exists()
-    if later:
+    )
+    if branch is not None:
+        later = later.filter(Q(sales_invoice__branch=branch) | Q(purchase_invoice__branch=branch))
+    if later.exists():
         raise ValueError("توجد إعادة تقييم فواتير مرحّلة بتاريخ أحدث — لا يمكن التشغيل بتاريخ أقدم منها.")
 
-    sales = list(
-        SalesInvoice.objects.filter(
-            company=company,
-            currency=currency,
-            status=SalesInvoice.Status.POSTED,
-            invoice_date__lte=as_of_date,
-        )
-        .select_related("customer")
-        .order_by("invoice_date", "id")
+    sales_qs = SalesInvoice.objects.filter(
+        company=company,
+        currency=currency,
+        status=SalesInvoice.Status.POSTED,
+        invoice_date__lte=as_of_date,
     )
-    purchases = list(
-        PurchaseInvoice.objects.filter(
-            company=company,
-            currency=currency,
-            status=PurchaseInvoice.Status.POSTED,
-            invoice_date__lte=as_of_date,
-        )
-        .select_related("supplier")
-        .order_by("invoice_date", "id")
+    purchases_qs = PurchaseInvoice.objects.filter(
+        company=company,
+        currency=currency,
+        status=PurchaseInvoice.Status.POSTED,
+        invoice_date__lte=as_of_date,
     )
+    if branch is not None:
+        sales_qs = sales_qs.filter(branch=branch)
+        purchases_qs = purchases_qs.filter(branch=branch)
+    sales = list(sales_qs.select_related("customer").order_by("invoice_date", "id"))
+    purchases = list(purchases_qs.select_related("supplier").order_by("invoice_date", "id"))
     sales_map = sales_invoice_payment_map(company, sales, as_of_date=as_of_date) if sales else {}
     purchase_map = purchase_invoice_payment_map(company, purchases, as_of_date=as_of_date) if purchases else {}
     # متبقي الفاتورة الأصلي (قبل فروق إعادة التقييم) من مساعد القيمة
@@ -510,7 +518,7 @@ def invoice_revaluation_preview(company: Company, currency: Currency, as_of_date
     }
 
 
-def revalue_open_invoices(company: Company, currency: Currency, as_of_date, user=None):
+def revalue_open_invoices(company: Company, currency: Currency, as_of_date, user=None, branch=None):
     """ترحيل فروق إعادة تقييم الفواتير المفتوحة: قيد لكل فاتورة.
 
     بيع (ذمة مدينة): فرق موجب مدين 1100/دائن 4710، وسالب مدين
@@ -521,13 +529,13 @@ def revalue_open_invoices(company: Company, currency: Currency, as_of_date, user
 
     from .models import FxInvoiceRevaluation
 
-    preview = invoice_revaluation_preview(company, currency, as_of_date)
+    preview = invoice_revaluation_preview(company, currency, as_of_date, branch=branch)
     rows = []
     with transaction.atomic():
         # قفل (شركة، عملة) ثم إعادة المعاينة: تشغيل متزامن ينتظر
         # التزام الأول ويرى فروقه، فلا تُرحَّل فروق الفواتير مرتين.
-        _lock_revaluation(company, currency)
-        preview = invoice_revaluation_preview(company, currency, as_of_date)
+        _lock_revaluation(company, currency, branch)
+        preview = invoice_revaluation_preview(company, currency, as_of_date, branch=branch)
         for d in preview["details"]:
             diff = Decimal(d["difference"])
             if diff == 0:

@@ -580,7 +580,7 @@ def _row_value(row, *names):
     return None
 
 
-def _parse_punch_row(company, row, index):
+def _parse_punch_row(company, row, index, branch=None):
     from hr.models import Employee
 
     device_code = _row_value(row, "device_code", "code", "employee_code", "كود الجهاز", "الكود")
@@ -604,7 +604,12 @@ def _parse_punch_row(company, row, index):
     punch_type = _TYPE_ALIASES.get(str(raw_type).strip().lower(), RawPunch.PunchType.UNKNOWN)
     employee = None
     if device_code not in (None, ""):
-        employee = Employee.objects.filter(company=company, device_code=str(device_code).strip()).first()
+        # المطابقة داخل نطاق الفرع: كود الجهاز قد يتكرر بين فرعين،
+        # ومحاسب فرع لا يجمّع حضور موظفي فرع آخر بكود أرسله في ملفه.
+        candidates = Employee.objects.filter(company=company, device_code=str(device_code).strip())
+        if branch is not None:
+            candidates = candidates.filter(branch=branch)
+        employee = candidates.first()
     return {
         "row": index,
         "device_code": str(device_code).strip() if device_code not in (None, "") else "",
@@ -615,8 +620,9 @@ def _parse_punch_row(company, row, index):
     }
 
 
-def preview_punches(company, raw_rows):
-    parsed = [_parse_punch_row(company, row, i + 1) for i, row in enumerate(raw_rows)]
+def preview_punches(company, raw_rows, branch=None):
+    """معاينة البصمات: مطابقة الكود بالموظف داخل نطاق الفرع (branch)."""
+    parsed = [_parse_punch_row(company, row, i + 1, branch=branch) for i, row in enumerate(raw_rows)]
     return {
         "total": len(parsed),
         "valid": sum(1 for p in parsed if not p["errors"]),
@@ -640,9 +646,14 @@ def preview_punches(company, raw_rows):
 
 
 @transaction.atomic
-def commit_punches(company, raw_rows, source=RawPunch.Source.IMPORT, user=None):
-    """حفظ البصمات الصالحة (غير المطابقة أيضًا) ثم تجميع الحضور."""
-    preview = preview_punches(company, raw_rows)
+def commit_punches(company, raw_rows, source=RawPunch.Source.IMPORT, user=None, branch=None):
+    """حفظ البصمات الصالحة (غير المطابقة أيضًا) ثم تجميع الحضور.
+
+    branch: نطاق الفرع — المطابقة والتجميع داخل الفرع وحده، والبصمة
+    تُحفظ بفرع موظفها (أو بفرع الاستيراد إن لم تُطابَق)، فلا يمسّ
+    تجميعُ فرعٍ حضورَ فرع آخر.
+    """
+    preview = preview_punches(company, raw_rows, branch=branch)
     created = duplicates = 0
     for p in preview["_parsed"]:
         if p["errors"]:
@@ -652,26 +663,33 @@ def commit_punches(company, raw_rows, source=RawPunch.Source.IMPORT, user=None):
             device_code=p["device_code"],
             punched_at=p["punched_at"],
             punch_type=p["punch_type"],
-            defaults={"employee": p["employee"], "source": source},
+            defaults={
+                "employee": p["employee"],
+                "source": source,
+                "branch": p["employee"].branch if p["employee"] is not None else branch,
+            },
         )
         created += int(was_created)
         duplicates += int(not was_created)
-    pairing = pair_punches(company, user=user)
+    pairing = pair_punches(company, user=user, branch=branch)
     result = {k: v for k, v in preview.items() if k != "_parsed"}
     result.update({"created": created, "duplicates": duplicates, "pairing": pairing})
     return result
 
 
-def pair_punches(company, user=None):
-    """تجميع بصمات كل موظف/يوم في سجل حضور مع تأخير وانصراف مبكر."""
+def pair_punches(company, user=None, branch=None):
+    """تجميع بصمات كل موظف/يوم في سجل حضور مع تأخير وانصراف مبكر.
+
+    branch: نطاق الفرع — التجميع يقرأ بصمات الفرع وحده ويكتب سجلات
+    حضور موظفيه، فلا يُعاد حساب حضور فرع آخر عند استيراد فرع.
+    """
     from hr.models import AttendanceRecord
 
     settings_obj = get_attendance_settings(company)
-    punches = (
-        RawPunch.objects.filter(company=company, employee__isnull=False)
-        .select_related("employee")
-        .order_by("punched_at")
-    )
+    punches = RawPunch.objects.filter(company=company, employee__isnull=False)
+    if branch is not None:
+        punches = punches.filter(branch=branch)
+    punches = punches.select_related("employee").order_by("punched_at")
     groups = defaultdict(list)
     for punch in punches:
         groups[(punch.employee_id, timezone.localtime(punch.punched_at).date())].append(punch)

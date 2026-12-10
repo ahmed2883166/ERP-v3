@@ -10,6 +10,8 @@
 - كل صف يُتحقق منه وحده: الصف الصالح يُستورَد، والصف الفاسد يُتخطَّى
   ويُدرَج في تقرير الأخطاء برقمه وسببه — ولا يفشل الملف كله بسبب صف واحد.
 - لا يُستورَد صف ناقص أو مخالف أبدًا؛ الإنشاء فقط للصفوف النظيفة.
+- نطاق الفرع: التصدير يقرأ نطاق الفرع المطلوب، واستيراد الموظفين
+  ينشئ في فرع الطلب لا في الفرع الرئيسي دائمًا (انظر branch أدناه).
 """
 
 import io
@@ -18,6 +20,7 @@ from decimal import Decimal, InvalidOperation
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Q
 from openpyxl import Workbook, load_workbook
 
 from hr.models import Department, Employee, JobPosition
@@ -264,10 +267,15 @@ def _parse_date(value, label):
     raise ValidationError(f"تاريخ غير صالح في «{label}» — استخدم YYYY-MM-DD.")
 
 
-def _resolve_department(company, name, errors, row_no):
+def _resolve_department(company, name, errors, row_no, branch=None):
     if not name:
         return None
-    dept = Department.objects.filter(company=company, name_ar=name).first()
+    dept = Department.objects.filter(company=company, name_ar=name)
+    if branch is not None:
+        # إدارة فرع آخر لا تُسند لموظف في هذا الفرع (والإدارة بلا فرع
+        # تبقى مشتركة كما تظهر في كل الفروع).
+        dept = dept.filter(Q(branch=branch) | Q(branch__isnull=True))
+    dept = dept.first()
     if dept is None:
         errors.append({"row": row_no, "field": "department", "message": f"الإدارة «{name}» غير موجودة — أضفها أولًا."})
     return dept
@@ -284,7 +292,7 @@ def _resolve_position(company, name, errors, row_no):
     return pos
 
 
-def validate_rows(entity_key, company, mapping, rows):
+def validate_rows(entity_key, company, mapping, rows, branch=None):
     """يتحقق من كل صف حسب المطابقة.
 
     يعيد (clean_rows, errors): clean_rows قائمة {row_no, values} جاهزة
@@ -348,7 +356,7 @@ def validate_rows(entity_key, company, mapping, rows):
                 continue
         # حلّ الروابط بالاسم
         if entity_key == "employees":
-            dept = _resolve_department(company, parsed.get("department"), errors, row_no)
+            dept = _resolve_department(company, parsed.get("department"), errors, row_no, branch=branch)
             pos = _resolve_position(company, parsed.get("position"), errors, row_no)
             if any(e["row"] == row_no for e in errors):
                 continue
@@ -361,7 +369,7 @@ def validate_rows(entity_key, company, mapping, rows):
 # ---------------------------------------------------------------------------
 # الإنشاء
 # ---------------------------------------------------------------------------
-def _create_row(entity_key, company, values):
+def _create_row(entity_key, company, values, branch=None):
     """ينشئ سجلًا واحدًا من صف نظيف — يُستدعى فقط بعد التحقق."""
     if entity_key == "products":
         category = None
@@ -407,7 +415,10 @@ def _create_row(entity_key, company, values):
             tax_number=values.get("tax_number") or "",
         )
     if entity_key == "employees":
-        branch = company.branches.filter(is_main=True).first()
+        # فرع الطلب لا الفرع الرئيسي دائمًا: مستخدم فرع يستورد موظفيه
+        # في فرعه، وصاحب «كل الفروع» يوجّه بالفرع النشط (ترويسة/معامل)
+        # وإلا فالفرع الرئيسي كما كان.
+        branch = branch or company.branches.filter(is_main=True).first()
         return Employee.objects.create(
             company=company,
             code=values["code"],
@@ -423,7 +434,7 @@ def _create_row(entity_key, company, values):
     raise ValidationError(f"الكيان «{entity_key}» غير معروف.")
 
 
-def run_import(entity_key, company, mapping, rows):
+def run_import(entity_key, company, mapping, rows, branch=None):
     """يستورد الصفوف النظيفة ويتخطى الفاسدة.
 
     يعيد {created, skipped, errors}: created عدد ما أُنشئ، وskipped عدد
@@ -435,22 +446,22 @@ def run_import(entity_key, company, mapping, rows):
     كتابة، فلا تشارك في هذه المعاملة.
     """
     entity_def(entity_key)
-    clean_rows, errors = validate_rows(entity_key, company, mapping, rows)
+    clean_rows, errors = validate_rows(entity_key, company, mapping, rows, branch=branch)
     created = 0
     with transaction.atomic():
         for row in clean_rows:
-            _create_row(entity_key, company, row["values"])
+            _create_row(entity_key, company, row["values"], branch=branch)
             created += 1
     return {"created": created, "skipped": len(rows) - created, "errors": errors}
 
 
-def preview_import(entity_key, company, mapping, rows):
+def preview_import(entity_key, company, mapping, rows, branch=None):
     """معاينة قبل الاستيراد — تحقق كامل بلا إنشاء أي سجل.
 
     يعيد {total_rows, valid_rows, invalid_rows, preview, errors}:
     preview أول 10 صفوف صالحة بقيمها المطابَقة، وerrors أول 50 خطأ.
     """
-    clean_rows, errors = validate_rows(entity_key, company, mapping, rows)
+    clean_rows, errors = validate_rows(entity_key, company, mapping, rows, branch=branch)
     defn = entity_def(entity_key)
     labels = {f["key"]: f["label_ar"] for f in defn["fields"]}
     preview = []
@@ -462,6 +473,9 @@ def preview_import(entity_key, company, mapping, rows):
             }
         )
     return {
+        # الفرع الذي ستُنشأ فيه الصفوف (الموظفون خاصة) — يظهر في المعاينة
+        # فلا يُفاجأ المستخدم بفرع غير الذي يعمل عليه.
+        "branch": branch.name if branch is not None else "",
         "total_rows": len(rows),
         "valid_rows": len(clean_rows),
         "invalid_rows": len(rows) - len(clean_rows),
@@ -483,7 +497,7 @@ def _display_value(value):
 # ---------------------------------------------------------------------------
 # التصدير والقوالب
 # ---------------------------------------------------------------------------
-def _export_rows(entity_key, company):
+def _export_rows(entity_key, company, branch=None):
     """صفوف التصدير: (العناوين، صفوف القيم) — نفس حقول الاستيراد."""
     defn = entity_def(entity_key)
     headers = [f["label_ar"] for f in defn["fields"]]
@@ -511,7 +525,12 @@ def _export_rows(entity_key, company):
         for s in Supplier.objects.filter(company=company):
             rows.append([s.name, s.phone, s.email, s.tax_number, s.opening_balance])
     elif entity_key == "employees":
-        qs = Employee.objects.filter(company=company).select_related("department", "position")
+        # فرع الموظف هو نطاق التصدير: مستخدم فرع لا يُنزل رواتب
+        # فروع أخرى في ملف Excel.
+        qs = Employee.objects.filter(company=company)
+        if branch is not None:
+            qs = qs.filter(branch=branch)
+        qs = qs.select_related("department", "position")
         for e in qs:
             rows.append(
                 [
@@ -547,9 +566,9 @@ def _workbook_cell(value):
     return value
 
 
-def export_workbook(entity_key, company):
-    """ملف Excel ببيانات الكيان الحالية."""
-    headers, rows = _export_rows(entity_key, company)
+def export_workbook(entity_key, company, branch=None):
+    """ملف Excel ببيانات الكيان الحالية — داخل نطاق الفرع المطلوب."""
+    headers, rows = _export_rows(entity_key, company, branch=branch)
     return build_workbook(headers, rows)
 
 

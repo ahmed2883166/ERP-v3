@@ -1,0 +1,139 @@
+"""نطاق الفرع وحارس «كل الفروع» في إعادة تقييم العملات.
+
+بندان في مراجعة ERP-v3:
+- إعادة التقييم كانت تعمل على الشركة كلها بصلاحية currency:manage وحدها
+  بلا نطاق فرع: محاسب فرع يرى فروق فروع أخرى ويُرحّلها في قيد واحد.
+- إعادة التقييم إجراء على مستوى الشركة كلها، فتحتاج صلاحية كل الفروع
+  (كأكواد الضرائب والإعدادات المحاسبية)، ويوجّه صاحبها التشغيل لفرع
+  واحد بالفرع النشط.
+"""
+
+import datetime
+from decimal import Decimal
+
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from accounting.models import JournalEntry
+from accounting.services import get_account, post_journal, seed_default_chart
+from core.models import Branch, User
+from core.services import create_company_with_setup, get_or_create_currency
+from currency.models import ExchangeRate
+from modules.services import activate_activity, activate_core_modules
+from permissions.services import assign_role, get_user_permissions, seed_default_roles
+
+REVALUATION_URL = "/api/currency/revaluation/"
+
+
+class RevaluationBranchScopeTests(TestCase):
+    def setUp(self):
+        self.company = create_company_with_setup(name="شركة إعادة التقييم", currency_code="EGP", country="EG")
+        seed_default_chart(self.company)
+        activate_core_modules(self.company)
+        activate_activity(self.company, "retail")
+        self.roles = seed_default_roles(self.company)
+        self.branch = self.company.branches.filter(is_main=True).first()
+        self.other_branch = Branch.objects.create(company=self.company, name="فرع ثانٍ")
+        self.admin = self._user("admin", self.branch, self.roles["admin"], User.Role.ADMIN)
+        # محاسب الفرع الثاني: عنده currency:manage بلا صلاحية كل الفروع.
+        self.accountant = self._user("acc2", self.other_branch, self.roles["accountant"], User.Role.ACCOUNTANT)
+        self.client = APIClient()
+
+        self.usd = get_or_create_currency("USD")
+        self.bank = get_account(self.company, "1010")
+        self.revenue = get_account(self.company, "4000")
+        self.day_1 = datetime.date(2026, 5, 4)
+        self.day_2 = datetime.date(2026, 5, 5)
+        ExchangeRate.objects.create(
+            company=self.company, currency=self.usd, rate_date=self.day_1, rate=Decimal("48.50")
+        )
+        ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=self.day_2, rate=Decimal("50"))
+        for branch in (self.branch, self.other_branch):
+            post_journal(
+                company=self.company,
+                entry_date=self.day_1,
+                description=f"إيداع دولاري — {branch.name}",
+                currency=self.usd,
+                branch=branch,
+                lines=[
+                    {"account": self.bank, "debit_fc": Decimal("100"), "credit_fc": Decimal("0")},
+                    {"account": self.revenue, "debit_fc": Decimal("0"), "credit_fc": Decimal("100")},
+                ],
+            )
+
+    def _user(self, username, branch, role, role_field):
+        user = User.objects.create_user(
+            username=username, password="x", role=role_field, company=self.company, branch=branch
+        )
+        assign_role(user, role, self.company, branch)
+        return user
+
+    def _preview(self, user, branch_header=None):
+        self.client.force_authenticate(user=user)
+        extra = {"HTTP_X_BRANCH": str(branch_header)} if branch_header is not None else {}
+        return self.client.get(REVALUATION_URL, {"currency": "USD", "date": str(self.day_2)}, format="json", **extra)
+
+    def _post(self, user, branch_header=None):
+        self.client.force_authenticate(user=user)
+        extra = {"HTTP_X_BRANCH": str(branch_header)} if branch_header is not None else {}
+        return self.client.post(REVALUATION_URL, {"currency": "USD", "date": str(self.day_2)}, format="json", **extra)
+
+    # ------------------------------------------------------------ المعاينة
+    def test_branch_accountant_preview_covers_own_branch_only(self):
+        resp = self._preview(self.accountant)
+        self.assertEqual(resp.status_code, 200, resp.content)
+        # 100$ × (50 − 48.50) لفرعه وحده — لا 300 للفرعين.
+        self.assertEqual(resp.data["total_difference"], "150.00")
+        self.assertEqual(len(resp.data["details"]), 1)
+
+    def test_admin_preview_with_all_branches_covers_every_branch(self):
+        resp = self._preview(self.admin, "all")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["total_difference"], "300.00")
+        self.assertEqual(len(resp.data["details"]), 1)
+
+    def test_admin_preview_narrowed_to_one_branch(self):
+        resp = self._preview(self.admin, self.other_branch.pk)
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["total_difference"], "150.00")
+
+    # ------------------------------------------------------------ الترحيل
+    def test_branch_accountant_cannot_post_revaluation(self):
+        """currency:manage وحدها لم تكن تكفي — الثغرة كانت هنا."""
+        perms = get_user_permissions(self.accountant, self.company, self.other_branch)
+        self.assertIn("currency:manage", perms)
+        self.assertNotIn("branch:all", perms)
+        resp = self._post(self.accountant)
+        self.assertEqual(resp.status_code, 403, resp.content)
+        self.assertIn("كل الفروع", str(resp.data["detail"]))
+        self.assertFalse(JournalEntry.objects.filter(source_type="fx_revaluation").exists())
+
+    def test_admin_posts_one_branch_only(self):
+        resp = self._post(self.admin, self.other_branch.pk)
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data["preview"]["total_difference"], "150.00")
+        entry = JournalEntry.objects.get(pk=resp.data["journal_id"])
+        self.assertEqual(entry.branch_id, self.other_branch.pk)
+        self.assertEqual(entry.source_type, "fx_revaluation")
+        lines = {line.account.code: (line.debit, line.credit) for line in entry.lines.all()}
+        self.assertEqual(lines["1010"], (Decimal("150.00"), Decimal("0")))
+        self.assertEqual(lines["4710"], (Decimal("0"), Decimal("150.00")))
+
+    def test_admin_posts_company_wide(self):
+        resp = self._post(self.admin, "all")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data["preview"]["total_difference"], "300.00")
+        entry = JournalEntry.objects.get(pk=resp.data["journal_id"])
+        self.assertIsNone(entry.branch_id)
+        lines = {line.account.code: (line.debit, line.credit) for line in entry.lines.all()}
+        self.assertEqual(lines["1010"], (Decimal("300.00"), Decimal("0")))
+
+    def test_branch_run_leaves_other_branch_untouched(self):
+        resp = self._post(self.admin, self.other_branch.pk)
+        self.assertEqual(resp.status_code, 201, resp.content)
+        # فرع آخر لم يُرحَّل فرقه بعد: إعادة التقييم له وحده ترحّل 150.
+        resp = self._post(self.admin, self.branch.pk)
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(resp.data["preview"]["total_difference"], "150.00")
+        entries = JournalEntry.objects.filter(source_type="fx_revaluation")
+        self.assertEqual(sorted(e.branch_id for e in entries), sorted([self.branch.pk, self.other_branch.pk]))

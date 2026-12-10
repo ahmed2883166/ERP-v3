@@ -239,6 +239,18 @@ class RawPunch(models.Model):
         verbose_name="الموظف",
         related_name="raw_punches",
     )
+    # فرع البصمة: فرع الموظف المطابَق، أو فرع الاستيراد للبصمة غير
+    # المطابقة (بلا موظف). بدونه لا نطاق فرع للبصمات: محاسب فرع كان
+    # يرى بصمات كل الفروع ويجمّع حضورها. يُملأ تلقائيًا عند الاستيراد،
+    # والصفوف القديمة تُملأ في الترحيل 0003 من فرع الموظف.
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="raw_punches",
+    )
     device_code = models.CharField("كود الموظف على الجهاز", max_length=64)
     punched_at = models.DateTimeField("وقت البصمة")
     punch_type = models.CharField("النوع", max_length=16, choices=PunchType.choices, default=PunchType.UNKNOWN)

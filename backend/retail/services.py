@@ -4025,9 +4025,7 @@ def save_counted_quantities(session: StockCountSession, *, counts, user=None) ->
         details={
             "event": "blind_count_entered",
             "lines": len(counts),
-            "counts": [
-                {"line": item.get("line_id"), "counted": str(item.get("counted_quantity"))} for item in counts
-            ],
+            "counts": [{"line": item.get("line_id"), "counted": str(item.get("counted_quantity"))} for item in counts],
         },
     )
     return session

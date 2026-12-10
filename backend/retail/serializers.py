@@ -8,6 +8,7 @@ from core.serializers import CompanyScopedRelatedFieldsMixin
 
 from core.permissions import default_branch_for_create
 from core.services import next_number
+from permissions.services import user_has_permission_in_request
 
 from .models import (
     Category,
@@ -636,6 +637,37 @@ class SalesInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
                     raise serializers.ValidationError({"adjustments": "مبلغ البند لا يكون سالبًا."})
         return attrs
 
+    def _assert_price_change_allowed(self, lines_data, *, company, customer, price_list, invoice_date):
+        """تعديل سعر البند في فاتورة البيع يحتاج retail:approve على الخادم.
+
+        الواجهة ترسل السعر مع كل بند، فما يُفحص هو الفرق: بند بسعر يخالف
+        سعر قائمة الأسعار (أو سعر بيع المنتج) لا يمر إلا لحامل صلاحية
+        الاعتماد. الخصم ليس تعديل سعر — له حقله discount_amount وخصم
+        الفاتورة، ويبقى بصلاحياته القائمة.
+        """
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if not user or not user.is_authenticated:
+            return
+        differs = False
+        for line in lines_data:
+            sent = line.get("unit_price")
+            if sent is None:
+                continue
+            catalog = _price_from_list(company, customer, price_list, line["product"], invoice_date)
+            if Decimal(str(sent)) != Decimal(str(catalog or 0)):
+                differs = True
+                break
+        if not differs:
+            return
+        if not user_has_permission_in_request(request, company, "retail", "approve"):
+            raise serializers.ValidationError(
+                {
+                    "lines": "تعديل سعر البند في فاتورة البيع يحتاج صلاحية الاعتماد (retail:approve) — "
+                    "للخصم استخدم حقل الخصم."
+                }
+            )
+
     def create(self, validated_data):
         lines_data = validated_data.pop("lines", [])
         payments_data = validated_data.pop("payments", [])
@@ -643,6 +675,13 @@ class SalesInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
         if not lines_data:
             raise serializers.ValidationError("الفاتورة تحتاج بندًا واحدًا على الأقل.")
         validated_data.setdefault("invoice_date", timezone.localdate())
+        self._assert_price_change_allowed(
+            lines_data,
+            company=validated_data["company"],
+            customer=validated_data.get("customer"),
+            price_list=validated_data.get("price_list"),
+            invoice_date=validated_data["invoice_date"],
+        )
         # تاريخ الاستحقاق من شرط سداد العميل إن لم يُرسل صراحةً.
         if "due_date" not in validated_data:
             from partners.services import due_date_for
@@ -740,6 +779,14 @@ class SalesInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
         lines_data = validated_data.pop("lines", None)
         payments_data = validated_data.pop("payments", None)
         adjustments_data = validated_data.pop("adjustments", None)
+        if lines_data is not None:
+            self._assert_price_change_allowed(
+                lines_data,
+                company=instance.company,
+                customer=validated_data.get("customer", instance.customer),
+                price_list=validated_data.get("price_list", instance.price_list),
+                invoice_date=validated_data.get("invoice_date", instance.invoice_date),
+            )
         customer_changed = "customer" in validated_data and validated_data["customer"] != instance.customer
         # الخصم المُدخل بعملة الفاتورة — يُحفظ في discount_total_fc.
         discount_input = validated_data.pop("discount_total", None)

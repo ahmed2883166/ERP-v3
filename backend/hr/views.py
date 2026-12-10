@@ -5,7 +5,7 @@ from datetime import date
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -39,6 +39,7 @@ from .models import (
     RecruitmentOffer,
     RecruitmentRequest,
     SalaryIncreaseDecision,
+    SalaryIncreaseLine,
     Employee,
     EmployeeBonus,
     EmployeeComponent,
@@ -1344,14 +1345,10 @@ class SalaryIncreaseDecisionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     permission_map = {**_HR_CRUD_PERMISSIONS, "approve": ("hr", "approve"), "apply": ("hr", "post")}
 
     def get_queryset(self):
-        """القرار يُقرأ من فرع من يخصّه: إدارته أو موظفوه أو سطور تطبيقه.
+        """Only decisions entirely in the user's branch are safe to serialize.
 
-        القرار مستند على مستوى الشركة وليس له حقل فرع، وكانت القائمة
-        تُصفّى بالشركة وحدها فيقرأ مستخدم محدود بفرع قرارات زيادة فروع
-        أخرى (وموظفيها ومبالغها)، ويقدر أن يجلب قرار فرع آخر برقمه.
-        النطاق هنا هو نفسه الذي تفرضه الكتابة في `_document_branch`:
-        فرع المستخدم المحدود، و`branch:all` يرى الشركة كلها، ومن لا فرع
-        له ولا الصلاحية لا نطاق له فقائمته فارغة كما في `apply_branch_filter`.
+        A decision joins employee IDs, exclusions and salary amounts. A single
+        matching employee does not make the rest of that decision branch-local.
         """
         qs = super().get_queryset()
         if can_view_all_branches(self.request.user, self.get_company()):
@@ -1359,9 +1356,20 @@ class SalaryIncreaseDecisionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         branch = getattr(self.request.user, "branch", None)
         if branch is None:
             return qs.none()
-        return qs.filter(
-            Q(department__branch=branch) | Q(employees__branch=branch) | Q(lines__employee__branch=branch)
-        ).distinct()
+        outside_employees = Employee.objects.filter(salary_increase_decisions=OuterRef("pk")).exclude(branch=branch)
+        outside_exclusions = Employee.objects.filter(salary_increase_exclusions=OuterRef("pk")).exclude(branch=branch)
+        outside_lines = SalaryIncreaseLine.objects.filter(decision_id=OuterRef("pk")).exclude(employee__branch=branch)
+        return (
+            qs.exclude(scope=SalaryIncreaseDecision.Scope.ALL)
+            .filter(Q(department__isnull=True) | Q(department__branch=branch))
+            .filter(
+                ~Exists(outside_employees),
+                ~Exists(outside_exclusions),
+                ~Exists(outside_lines),
+                Q(department__branch=branch) | Q(employees__branch=branch) | Q(lines__employee__branch=branch),
+            )
+            .distinct()
+        )
 
     def get_serializer_context(self):
         context = super().get_serializer_context()

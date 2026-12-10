@@ -825,14 +825,14 @@ class SalaryIncreaseBranchScopeTests(TestCase):
         self.assertEqual(resp.status_code, 201, resp.content)
         decision_id = resp.data["id"]
         resp = self.client.post(f"/api/hr/salary-increase-decisions/{decision_id}/approve/", {}, format="json")
-        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(resp.status_code, 404, resp.content)
         resp = self.approver_client.post(
             f"/api/hr/salary-increase-decisions/{decision_id}/approve/", {}, format="json", HTTP_X_BRANCH="all"
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         # قرار معتمد على الشركة كلها لا يطبّقه مستخدم فرع.
         resp = self.client.post(f"/api/hr/salary-increase-decisions/{decision_id}/apply/", {}, format="json")
-        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(resp.status_code, 404, resp.content)
         self.assertFalse(EmployeeSalaryHistory.objects.filter(employee=self.other_emp).exists())
 
     def test_branch_user_applies_own_branch_decision(self):
@@ -878,6 +878,46 @@ class SalaryIncreaseBranchScopeTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         ids = {row["id"] for row in resp.data["results"]}
         self.assertTrue({own.data["id"], other.data["id"], company_wide.data["id"]} <= ids)
+
+    def test_mixed_decisions_require_company_wide_access(self):
+        from hr.models import SalaryIncreaseDecision, SalaryIncreaseLine
+
+        decisions = []
+        for label in ("mixed targets", "foreign exclusion", "foreign applied line", "company-wide applied"):
+            decision = SalaryIncreaseDecision.objects.create(
+                company=self.company,
+                title=label,
+                increase_type=SalaryIncreaseDecision.IncreaseType.PERCENT,
+                value=10,
+                scope=SalaryIncreaseDecision.Scope.ALL if label == "company-wide applied" else "list",
+                effective_year=2027,
+                effective_month=1,
+            )
+            if label != "company-wide applied":
+                decision.employees.add(self.emp)
+            if label == "mixed targets":
+                decision.employees.add(self.other_emp)
+            elif label == "foreign exclusion":
+                decision.excluded_employees.add(self.other_emp)
+            else:
+                employees = (self.emp, self.other_emp) if label == "company-wide applied" else (self.other_emp,)
+                for employee in employees:
+                    SalaryIncreaseLine.objects.create(
+                        decision=decision, employee=employee, previous_salary=10000, new_salary=11000
+                    )
+            decisions.append(decision)
+
+        path = "/api/hr/salary-increase-decisions/"
+        response = self.client.get(path)
+        self.assertEqual(response.status_code, 200, response.content)
+        decisions_listed = {row["id"] for row in response.data["results"]}
+        for decision in decisions:
+            with self.subTest(decision=decision.title):
+                self.assertNotIn(decision.pk, decisions_listed)
+                self.assertEqual(self.client.get(f"{path}{decision.pk}/").status_code, 404)
+                response = self.admin_client.get(f"{path}{decision.pk}/", HTTP_X_BRANCH="all")
+                self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(len(response.data["lines"]), 2)
 
 
 class BranchAllWriteTests(TestCase):

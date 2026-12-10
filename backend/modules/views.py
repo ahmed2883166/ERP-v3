@@ -9,7 +9,6 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.models import Company
 from core.permissions import assert_company_wide_admin, company_from_request
 
 from .models import ActivityType, Module
@@ -23,12 +22,14 @@ from .services import (
 
 
 def _resolve_company(request):
-    company = company_from_request(request)
-    if company is None:
-        company_id = request.query_params.get("company") or request.data.get("company")
-        if company_id:
-            company = Company.objects.filter(pk=company_id).first()
-    return company
+    """الشركة النشطة للطلب.
+
+    كان هنا احتياطي يقرأ ?company=<id> من أي مستخدم مسجّل، فصار مستخدم
+    شركةٍ يقرأ تفعيل موديولات شركةٍ أخرى عبر /modules/available/. الاحتياطي
+    أُزيل: company_from_request تتعامل مع ?company= للمشرف العام وحده،
+    وغيره يبقى على شركته (وإن لم تكن له شركة فلا شركة).
+    """
+    return company_from_request(request)
 
 
 class ActivityListView(APIView):

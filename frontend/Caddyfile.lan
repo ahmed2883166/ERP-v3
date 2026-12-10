@@ -13,8 +13,16 @@
 		root * /srv
 		try_files {path} /index.html
 		file_server
+		# سياسة محتوى صارمة للواجهة (FE-01): لا سكربت من خارج الأصل،
+		# ولا حقن inline. الأنماط تحتاج unsafe-inline لأن React يكتب style
+		# على العناصر، وVite يحقن أنماطًا في وضع التطوير.
+		header {
+			Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+			X-Content-Type-Options "nosniff"
+			X-Frame-Options "SAMEORIGIN"
+			Referrer-Policy "strict-origin-when-cross-origin"
+		}
 	}
-}
 
 	# صفحات الحساب تحمل رمزًا في العنوان لحظة الفتح: لا تُخزَّن، ولا يُرسَل
 	# عنوانها إلى أي موقع خارجي عبر Referer.
@@ -23,3 +31,4 @@
 		Referrer-Policy "no-referrer"
 		Cache-Control "no-store"
 	}
+}

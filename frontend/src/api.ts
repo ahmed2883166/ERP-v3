@@ -3164,19 +3164,23 @@ export interface PriceList {
   created_at?: string;
 }
 
-/** حلّ سعر منتج من قائمة أسعار (مع شريك اختياري) — يعيد السعر
- *  المحلول أو null إن لم يوجد سعر في القائمة (فيبقى سعر المنتج). */
+/** حلّ سعر منتج من قوائم الأسعار (مع شريك اختياري) — يعيد السعر
+ *  المحلول أو null إن لم يوجد سعر في القائمة (فيبقى سعر المنتج).
+ *  بلا priceListId يحلّ الخادم من قائمة العميل ثم الافتراضية — نفس
+ *  ترتيب الترحيل، فلا تخمّن الواجهة السعر. */
 export async function resolvePrice(
   kind: "SALE" | "PURCHASE",
   productId: string | number,
-  priceListId: string | number,
+  priceListId?: string | number,
   partner?: { id: string | number; kind: "customer" | "supplier" },
 ): Promise<number | null> {
   const params = new URLSearchParams({
     kind,
     product: String(productId),
-    price_list: String(priceListId),
   });
+  if (priceListId !== undefined && priceListId !== null && String(priceListId) !== "") {
+    params.set("price_list", String(priceListId));
+  }
   if (partner) {
     params.set("partner", String(partner.id));
     params.set("partner_kind", partner.kind);

@@ -1,4 +1,4 @@
-import { useState, type FormEvent, Fragment } from "react";
+import { useEffect, useState, type FormEvent, Fragment } from "react";
 import {
   apiGet,
   apiPost,
@@ -30,6 +30,8 @@ interface DraftLine {
   price: number;
   batch: string;
   serial_numbers: string;
+  /** السعر عدّله المستخدم بيده — لا يُعاد حلّه من الكتالوج عند تغيير العميل. */
+  price_manual?: boolean;
 }
 
 const PAYMENT_METHODS = [
@@ -163,29 +165,93 @@ export default function InvoicesPage() {
   const setLine = (i: number, patch: Partial<DraftLine>) =>
     setLines((prev) => prev.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
 
-  const pickProduct = async (i: number, productId: string) => {
-    const p = (products.data ?? []).find((x) => String(x.id) === productId);
-    let price = p ? Number(p.sale_price) : 0;
-    if (productId && priceList) {
-      try {
-        const resolved = await resolvePrice(
-          "SALE",
-          productId,
-          priceList,
-          customer ? { id: customer, kind: "customer" } : undefined,
-        );
-        if (resolved != null) price = resolved;
-      } catch {
-        // يبقى سعر المنتج الافتراضي عند فشل الحلّ.
-      }
+  // سعر البند من الخادم بنفس قاعدة الترحيل (قائمة صريحة ← قائمة العميل ←
+  // الافتراضية ← سعر المنتج). الواجهة لا تخمّن السعر من سعر المنتج وحده،
+  // وإلا اختلف المعروض عن السعر الخاص بالعميل (INV-01).
+  const resolveLinePrice = async (productId: string): Promise<number | null> => {
+    try {
+      return await resolvePrice(
+        "SALE",
+        productId,
+        priceList,
+        customer ? { id: customer, kind: "customer" } : undefined,
+      );
+    } catch {
+      return null;
     }
-    setLine(i, { product: productId, price, batch: "", serial_numbers: "" });
   };
+
+  const catalogPrice = (productId: string): number => {
+    const p = (products.data ?? []).find((x) => String(x.id) === productId);
+    return p ? Number(p.sale_price) : 0;
+  };
+
+  const pickProduct = async (i: number, productId: string) => {
+    let price = catalogPrice(productId);
+    if (productId) {
+      const resolved = await resolveLinePrice(productId);
+      if (resolved != null) price = resolved;
+    }
+    setLine(i, { product: productId, price, batch: "", serial_numbers: "", price_manual: false });
+  };
+
+  // تغيير العميل أو قائمة الأسعار يغيّر السعر المحلول: تُحلّ البنود غير
+  // المعدّلة يدويًا من جديد، ويبقى ما كتبه المستخدم بيده كما هو.
+  useEffect(() => {
+    const ids = Array.from(
+      new Set(lines.filter((l) => l.product && !l.price_manual).map((l) => l.product)),
+    );
+    if (ids.length === 0) return;
+    let cancelled = false;
+    void (async () => {
+      const prices = new Map<string, number>();
+      await Promise.all(
+        ids.map(async (id) => {
+          const resolved = await resolveLinePrice(id);
+          prices.set(id, resolved ?? catalogPrice(id));
+        }),
+      );
+      if (cancelled) return;
+      setLines((prev) =>
+        prev.map((l) =>
+          !l.price_manual && l.product && prices.has(l.product)
+            ? { ...l, price: prices.get(l.product) as number }
+            : l,
+        ),
+      );
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // يُعاد الحلّ عند تغيير العميل/قائمة الأسعار فقط — لا عند كل تعديل سطر.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [customer, priceList]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
-    const validLines = lines.filter((l) => l.product && l.quantity > 0);
+    // السطر الناقص يُسمّى برقمه بدل إسقاطه صامتًا (FE-07): بند كتب فيه
+    // المستخدم منتجًا بكمية صفر أو سعر سالب لا يُحفظ ولا يختفي بلا سبب.
+    const validLines: DraftLine[] = [];
+    for (let i = 0; i < lines.length; i += 1) {
+      const l = lines[i];
+      if (!l.product) {
+        if (l.quantity !== 1 || l.price !== 0) {
+          setFormError(`السطر ${i + 1}: اختر المنتج أولًا.`);
+          return;
+        }
+        continue;
+      }
+      if (!Number.isFinite(l.quantity) || l.quantity < 1) {
+        setFormError(`السطر ${i + 1}: الكمية يجب أن تكون 1 أو أكثر.`);
+        return;
+      }
+      if (!Number.isFinite(l.price) || l.price < 0) {
+        setFormError(`السطر ${i + 1}: السعر غير صحيح.`);
+        return;
+      }
+      validLines.push(l);
+    }
     if (validLines.length === 0) {
       setFormError("أضف سطرًا واحدًا على الأقل بمنتج وكمية صحيحة.");
       return;
@@ -444,7 +510,19 @@ export default function InvoicesPage() {
                 step="0.01"
                 placeholder="السعر"
                 value={l.price}
-                onChange={(e) => setLine(i, { price: Number(e.target.value) })}
+                disabled={!canApprove}
+                title={
+                  canApprove
+                    ? undefined
+                    : "السعر يُحلّ من الكتالوج — تعديله يحتاج صلاحية اعتماد المبيعات (retail:approve)."
+                }
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setLine(i, {
+                    price: Number.isFinite(next) && next >= 0 ? next : 0,
+                    price_manual: true,
+                  });
+                }}
               />
               {product?.tracking_mode === "BATCH" && (
                 <select value={l.batch} onChange={(e) => setLine(i, { batch: e.target.value })}>
@@ -486,8 +564,12 @@ export default function InvoicesPage() {
           </button>
           <AdjustmentSelection items={adjustmentSelection.items} selected={adjustmentSelection.selected} setSelected={adjustmentSelection.setSelected} />
           <div className="total-bar">
-            الإجمالي: <strong>{fmtMoney(total)}</strong>
+            إجمالي البنود قبل الضريبة والخصم: <strong>{fmtMoney(total)}</strong>
           </div>
+          <p className="muted small">
+            الإجمالي المحفوظ في الفاتورة يضيف ضريبة البنود ويخصم خصم العميل وبنود
+            الإضافة/الخصم — وهو الإجمالي الظاهر في قائمة الفواتير.
+          </p>
           <ErrorBox message={formError} />
           <div className="form-actions">
             <button className="btn btn-primary" type="submit" disabled={saving}>

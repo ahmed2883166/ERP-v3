@@ -96,6 +96,7 @@ export function WithholdingPage() {
   };
 
   const remove = async (id: number) => {
+    if (!window.confirm("حذف نسبة خصم المنبع؟ لا يمكن التراجع عن الحذف.")) return;
     setFormError(null);
     try {
       await apiDelete(`/tax/wht-rates/${id}/`);

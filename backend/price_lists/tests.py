@@ -215,3 +215,65 @@ class PriceListApiTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertIsNone(resp.data["price"])
         self.assertEqual(resp.data["fallback_price"], "20.00")
+
+
+class ResolvePriceForInvoiceScreenTests(TestCase):
+    """INV-01: شاشة الفاتورة تسأل الخادم عن السعر بلا قائمة صريحة.
+
+    الشاشة كانت تعرض سعر المنتج وحده متى لم تُختر قائمة أسعار، بينما
+    الخادم يحلّ من قائمة العميل ثم الافتراضية — فيختلف المعروض عن
+    السعر المتفق عليه. الحلّ: الواجهة تستدعي هذا المسار بلا price_list
+    وبمعرّف العميل، فيرجع نفس السعر الذي يحسبه الترحيل.
+    """
+
+    def setUp(self):
+        from partners.models import Customer
+        from rest_framework.test import APIClient
+
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.product = Product.objects.create(
+            company=self.company,
+            name="صنف خاص",
+            sku="SP1",
+            purchase_price=Decimal("40"),
+            sale_price=Decimal("100"),
+            tax_rate=Decimal("0"),
+        )
+        self.default_list = PriceList.objects.create(
+            company=self.company,
+            name="بيع افتراضية",
+            kind=PriceList.Kind.SALE,
+            is_default=True,
+        )
+        PriceListLine.objects.create(price_list=self.default_list, product=self.product, price=Decimal("90"))
+        self.customer_list = PriceList.objects.create(
+            company=self.company,
+            name="قائمة العميل",
+            kind=PriceList.Kind.SALE,
+        )
+        PriceListLine.objects.create(price_list=self.customer_list, product=self.product, price=Decimal("75"))
+        self.customer = Customer.objects.create(
+            company=self.company,
+            name="عميل بسعر خاص",
+            price_list=self.customer_list,
+        )
+
+    def _resolve(self, query):
+        return self.client.get(f"/api/price_lists/price-lists/resolve/?kind=SALE&product={self.product.pk}&{query}")
+
+    def test_resolve_without_price_list_uses_the_customer_list(self):
+        resp = self._resolve(f"partner={self.customer.pk}&partner_kind=customer")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["price"], "75.00")
+
+    def test_resolve_without_price_list_or_partner_uses_the_default_list(self):
+        resp = self._resolve("")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["price"], "90.00")
+
+    def test_explicit_price_list_still_wins_over_the_customer_list(self):
+        resp = self._resolve(f"price_list={self.default_list.pk}&partner={self.customer.pk}&partner_kind=customer")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["price"], "90.00")

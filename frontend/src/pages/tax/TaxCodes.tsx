@@ -106,6 +106,7 @@ export function TaxCodesPage() {
   };
 
   const remove = async (id: number) => {
+    if (!window.confirm("حذف كود الضريبة؟ لا يمكن التراجع، والكودات المستخدمة في فواتير قديمة تبقى في سجلها.")) return;
     setFormError(null);
     try {
       await apiDelete(`/tax/tax-codes/${id}/`);

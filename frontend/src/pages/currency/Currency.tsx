@@ -116,6 +116,7 @@ export function CurrencyPage() {
   };
 
   const removeRate = async (id: number) => {
+    if (!window.confirm("حذف سعر الصرف؟ الأسعار المحذوفة تُغيّر تقييم أرصدة العملات في التقارير.")) return;
     setFormError(null);
     try {
       await apiDelete(`/currency/rates/${id}/`);

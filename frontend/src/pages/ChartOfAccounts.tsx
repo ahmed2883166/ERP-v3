@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { apiGet, apiPatch, companyIdOf, type Account } from "../api";
 import { useAuth } from "../auth";
+import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
 
 type AccountSettings = {
@@ -33,6 +34,7 @@ const KIND_LABELS: Record<string, string> = {
 export default function ChartOfAccountsPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
+  const { hasPerm } = usePermissions();
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("");
   const accounts = useLoad<Account[]>(
@@ -47,6 +49,9 @@ export default function ChartOfAccountsPage() {
   const [saved, setSaved] = useState("");
   const [saveError, setSaveError] = useState("");
   const linkValue = (key: string) => links[key] ?? String(settings.data?.[key as keyof AccountSettings] ?? "");
+  // ربط الحسابات إعداد على مستوى الشركة كلها: الخادم يطلبه بـaccounting:edit
+  // (+ مدير على مستوى الشركة)، فلا تعرض الشاشة حقولًا يرفضها.
+  const canEditSettings = hasPerm("accounting:edit");
   const saveLinks = async () => {
     setSaved("");
     setSaveError("");
@@ -111,6 +116,7 @@ export default function ChartOfAccountsPage() {
                   id={`link-${field.key}`}
                   className="form-select"
                   value={linkValue(field.key)}
+                  disabled={!canEditSettings}
                   onChange={(e) => setLinks({ ...links, [field.key]: e.target.value })}
                 >
                   <option value="">— غير مربوط —</option>
@@ -123,7 +129,7 @@ export default function ChartOfAccountsPage() {
               </div>
             ))}
             <div className="col-12">
-              <button type="button" className="btn btn-primary" onClick={() => void saveLinks()}>حفظ الربط</button>
+              <button type="button" className="btn btn-primary" disabled={!canEditSettings} onClick={() => void saveLinks()}>حفظ الربط</button>
               {saved ? <span className="ms-2">{saved}</span> : null}
               {saveError ? <span className="ms-2 text-danger">{saveError}</span> : null}
             </div>

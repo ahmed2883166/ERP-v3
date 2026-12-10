@@ -119,7 +119,7 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
               <tr key={m.id}>
                 <td>{m.full_name}</td><td>{RELATIONSHIPS[m.relationship] ?? m.relationship}</td>
                 <td>{m.birth_date ?? "—"}</td><td>{m.is_dependent ? "نعم" : "لا"}</td><td>{m.national_id || "—"}</td>
-                {canEdit && <td><button className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiDelete(`/hr/employee-family-members/${m.id}/`))}>حذف</button></td>}
+                {canEdit && <td><button className="btn btn-sm" disabled={busy} onClick={() => { if (window.confirm("حذف فرد الأسرة؟ لا يمكن التراجع.")) void run(() => apiDelete(`/hr/employee-family-members/${m.id}/`)); }}>حذف</button></td>}
               </tr>
             ))}
           </tbody>
@@ -171,7 +171,7 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
               <tr key={b.id}>
                 <td>{BENEFIT_TYPES[b.benefit_type] ?? b.benefit_type}</td><td>{b.provider || "—"}</td>
                 <td>{fmtMoney(b.monthly_cost)}</td><td>{fmtMoney(b.employee_share)}</td><td>{b.is_active ? "نعم" : "لا"}</td>
-                {canEdit && <td><button className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiDelete(`/hr/employee-benefits/${b.id}/`))}>حذف</button></td>}
+                {canEdit && <td><button className="btn btn-sm" disabled={busy} onClick={() => { if (window.confirm("حذف المزية؟ لا يمكن التراجع، والمزايا تدخل في حساب المرتب.")) void run(() => apiDelete(`/hr/employee-benefits/${b.id}/`)); }}>حذف</button></td>}
               </tr>
             ))}
           </tbody>

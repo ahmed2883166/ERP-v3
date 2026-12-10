@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { apiGet, apiPost, companyIdOf, type Branch, type Product, type StockRow } from "../api";
 import { useAuth } from "../auth";
+import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, StockStatusBadge, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { InventoryNrvPanel } from "./InventoryNrv";
@@ -18,7 +19,11 @@ type StockRowWithWarehouse = StockRow & {
 
 export default function StockPage() {
   const { user } = useAuth();
+  const { hasPerm } = usePermissions();
   const companyId = companyIdOf(user);
+  // نفس صلاحيات الخادم: إنشاء الرصيد retail:create، وعكسه retail:edit.
+  const canCreateOpening = hasPerm("retail:create");
+  const canReverseOpening = hasPerm("retail:edit");
   const [branch, setBranch] = useState("");
   const [warehouse, setWarehouse] = useState("");
   const [lowOnly, setLowOnly] = useState(false);
@@ -191,6 +196,7 @@ export default function StockPage() {
       <Card title="رصيد مخزون افتتاحي">
         <p className="muted">يُنشأ الرصيد والحركة وطبقة التكلفة والقيد مقابل حساب الأرصدة الافتتاحية 3100 في معاملة واحدة. لا تعديل أو حذف مباشر — الإلغاء بالعكس الموثق.</p>
         {opError ? <ErrorBox message={opError} /> : null}
+        {canCreateOpening && (<>
         <div className="form-grid">
           <label className="field"><span>الفرع</span><select value={opForm.branch} onChange={(e) => setOpForm({ ...opForm, branch: e.target.value, warehouse: "" })}><option value="">— اختر —</option>{(branches.data ?? []).map((b) => <option key={b.id} value={String(b.id)}>{b.name}</option>)}</select></label>
           <label className="field"><span>المخزن (اختياري)</span><select value={opForm.warehouse} onChange={(e) => setOpForm({ ...opForm, warehouse: e.target.value })}><option value="">— الافتراضي —</option>{(warehouses.data ?? []).filter((w) => !opForm.branch || String(w.branch) === opForm.branch).map((w) => <option key={w.id} value={String(w.id)}>{w.code} — {w.name}</option>)}</select></label>
@@ -201,9 +207,10 @@ export default function StockPage() {
           <label className="field"><span>ملاحظات</span><input value={opForm.notes} onChange={(e) => setOpForm({ ...opForm, notes: e.target.value })} /></label>
         </div>
         <button className="btn" onClick={submitOpening}>إنشاء الرصيد الافتتاحي</button>
+        </>)}
         {(openings.data ?? []).length ? (
           <div className="table-wrap"><table className="table"><thead><tr><th>المنتج</th><th>الفرع/المخزن</th><th>الكمية × التكلفة</th><th>القيمة</th><th>الحالة</th><th></th></tr></thead><tbody>
-            {(openings.data ?? []).map((o) => <tr key={o.id}><td>{o.product_name}</td><td>{o.branch_name ?? ""}{o.warehouse_name ? ` / ${o.warehouse_name}` : ""}</td><td>{o.quantity} × {o.unit_cost}</td><td>{o.value}</td><td>{o.status === "REVERSED" ? `معكوس: ${o.reversal_reason ?? ""}` : "مرحّل"}</td><td>{o.status !== "REVERSED" ? <button className="btn" onClick={() => reverseOpening(o.id)}>عكس</button> : null}</td></tr>)}
+            {(openings.data ?? []).map((o) => <tr key={o.id}><td>{o.product_name}</td><td>{o.branch_name ?? ""}{o.warehouse_name ? ` / ${o.warehouse_name}` : ""}</td><td>{o.quantity} × {o.unit_cost}</td><td>{o.value}</td><td>{o.status === "REVERSED" ? `معكوس: ${o.reversal_reason ?? ""}` : "مرحّل"}</td><td>{o.status !== "REVERSED" ? <button className="btn" onClick={() => reverseOpening(o.id)} disabled={!canReverseOpening}>عكس</button> : null}</td></tr>)}
           </tbody></table></div>
         ) : null}
       </Card>

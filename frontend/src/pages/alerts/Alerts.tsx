@@ -14,6 +14,7 @@ import {
   type TaxFilingSetting,
 } from "../../api";
 import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
 import {
   Card,
   ErrorBox,
@@ -44,6 +45,10 @@ const FREQUENCIES = [
 export function AlertsPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
+  // إعدادات الإقرارات الضريبية تُعدَّل بـalerts:manage في الخادم — لا تُعرض
+  // حقول تعديل لمن لا يملكها (زر «تم التقديم» نفسه إجراء إدارة).
+  const { hasPerm } = usePermissions();
+  const canManage = hasPerm("alerts:manage");
   const [reloadKey, setReloadKey] = useState(0);
 
   const alerts = useLoad<AlertsResponse>(
@@ -174,6 +179,8 @@ export function AlertsPage() {
         </p>
         {taxSettings.loading ? (
           <Loading />
+        ) : !canManage ? (
+          <p className="muted">إعدادات الإقرارات الضريبية تُعدَّل بصلاحية إدارة التنبيهات (alerts:manage).</p>
         ) : (
           <form className="form-grid" onSubmit={saveTaxSettings}>
             <label className="field">
@@ -238,7 +245,7 @@ export function AlertsPage() {
                         <button
                           type="button"
                           className="btn btn-sm btn-outline-secondary"
-                          disabled={marking === p.period_key}
+                          disabled={!canManage || marking === p.period_key}
                           onClick={() => void markFiled(p.period_key)}
                         >
                           {marking === p.period_key ? "جارٍ…" : "تم التقديم"}

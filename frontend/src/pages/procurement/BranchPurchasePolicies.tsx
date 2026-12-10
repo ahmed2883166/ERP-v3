@@ -86,6 +86,7 @@ export default function BranchPurchasePoliciesPage() {
   };
 
   const remove = async (policy: BranchPurchasePolicy) => {
+    if (!window.confirm("حذف سياسة الشراء لهذا الفرع؟ سيعود الفرع للسياسة الافتراضية.")) return;
     setFormError(null);
     try {
       await apiDelete(`/purchasing/branch-purchase-policies/${policy.id}/`);

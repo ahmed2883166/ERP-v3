@@ -131,6 +131,7 @@ export default function JournalsPage() {
   };
 
   const reverse = async (j: Journal) => {
+    if (!window.confirm(`عكس القيد ${j.number ?? j.id}؟ سيُنشأ قيد عكس ولا يمكن التراجع عن العملية.`)) return;
     setBusyId(j.id);
     setRowError(null);
     try {

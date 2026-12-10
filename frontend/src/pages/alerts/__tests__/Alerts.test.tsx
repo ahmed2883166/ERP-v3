@@ -10,6 +10,14 @@ vi.mock("../../../api", async (importOriginal) => {
     apiGet: vi.fn(),
   };
 });
+vi.mock("../../../permissions", () => ({
+  usePermissions: () => ({
+    roles: ["admin"],
+    permissions: ["alerts:view", "alerts:manage"],
+    loading: false,
+    hasPerm: (code: string) => code === "alerts:view" || code === "alerts:manage",
+  }),
+}));
 vi.mock("../../../auth", () => ({
   useAuth: () => ({
     user: { id: 1, username: "admin", role: "admin", company: 1 },

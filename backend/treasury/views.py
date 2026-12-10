@@ -238,8 +238,6 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
         return Response(TreasuryTransactionSerializer(txn).data, status=status.HTTP_201_CREATED)
 
 
-
-
 class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     """تحويلات بين حسابات الخزينة: إنشاء يرحّل قيدًا، وعكس صريح."""
 

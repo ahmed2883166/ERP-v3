@@ -73,7 +73,9 @@ def assert_company_currency(serializer, data=None):
             )
     # الحقلان مقبولان بالقيمة المسموحة لكن المسلسل قد لا يعرّفهما، فيرفضهما
     # فحص «حقل غير معروف». نشيلهما من نسخة الحمولة بعد التحقق منهما.
-    accepted = [key for key, value in (("currency", raw_currency), ("exchange_rate", raw_rate)) if value not in (None, "")]
+    accepted = [
+        key for key, value in (("currency", raw_currency), ("exchange_rate", raw_rate)) if value not in (None, "")
+    ]
     return _without_passthrough_keys(serializer, data, accepted)
 
 

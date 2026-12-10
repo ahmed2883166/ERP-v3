@@ -843,6 +843,7 @@ def submit_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
         action="submit",
         resource_type="sales_invoice",
         object_id=invoice.pk,
+        branch=getattr(invoice, "branch", None),
         label=invoice.number,
         details={"total": str(invoice.total)},
     )
@@ -866,6 +867,7 @@ def approve_sales_invoice(invoice: SalesInvoice, *, user=None) -> SalesInvoice:
         action="approve",
         resource_type="sales_invoice",
         object_id=invoice.pk,
+        branch=getattr(invoice, "branch", None),
         label=invoice.number,
         details={"total": str(invoice.total)},
     )
@@ -896,6 +898,7 @@ def reject_sales_invoice(invoice: SalesInvoice, *, user=None, reason="") -> Sale
         action="reject",
         resource_type="sales_invoice",
         object_id=invoice.pk,
+        branch=getattr(invoice, "branch", None),
         label=invoice.number,
         details={"reason": invoice.rejection_reason},
     )
@@ -963,6 +966,7 @@ def check_credit_limit(invoice: SalesInvoice, *, allow_over_limit=False, actor=N
                 action="approve",
                 resource_type="sales_invoice",
                 object_id=invoice.pk,
+                branch=getattr(invoice, "branch", None),
                 label=invoice.number,
                 details={
                     "credit_limit_override": True,
@@ -1275,6 +1279,7 @@ def post_sales_invoice(
         action="post",
         resource_type="sales_invoice",
         object_id=invoice.pk,
+        branch=getattr(invoice, "branch", None),
         label=invoice.number,
         details={"total": str(invoice.total)},
     )
@@ -1356,6 +1361,7 @@ def delete_sales_invoice_draft(invoice, *, created_by=None):
         action="delete",
         resource_type="sales_invoice",
         object_id=invoice.pk,
+        branch=getattr(invoice, "branch", None),
         label=invoice.number,
         details={
             "snapshot": {
@@ -1517,6 +1523,7 @@ def reverse_sales_invoice(invoice: SalesInvoice, *, created_by=None) -> SalesInv
         action="reverse",
         resource_type="sales_invoice",
         object_id=invoice.pk,
+        branch=getattr(invoice, "branch", None),
         label=invoice.number,
         details={"total": str(invoice.total)},
     )
@@ -1842,6 +1849,7 @@ def pos_sale(
         action="create",
         resource_type="sales_invoice",
         object_id=invoice.pk,
+        branch=getattr(invoice, "branch", None),
         label=invoice.number,
         details={
             "total": str(invoice.total),
@@ -2632,6 +2640,7 @@ def convert_order_to_invoice(order: SalesOrder, *, created_by=None, invoice_date
         action="create",
         resource_type="sales_invoice",
         object_id=invoice.pk,
+        branch=getattr(invoice, "branch", None),
         label=invoice.number,
         details={"total": str(invoice.total), "source": "sales_order", "order": order.number},
     )
@@ -2861,6 +2870,7 @@ def create_customer_receipt(
         action="create",
         resource_type="customer_receipt",
         object_id=receipt.pk,
+        branch=getattr(receipt, "branch", None),
         label=receipt.number,
         details={
             "amount": str(receipt.amount),
@@ -3037,6 +3047,7 @@ def post_stock_transfer(
         action="post",
         resource_type="stock_transfer",
         object_id=transfer.pk,
+        branch=getattr(transfer, "branch", None),
         label=transfer.number,
         details={"to_branch": transfer.to_branch.name, "status": transfer.status},
     )
@@ -3162,6 +3173,7 @@ def create_opening_stock(
         action="create",
         resource_type="opening_stock",
         object_id=entry.pk,
+        branch=getattr(entry, "branch", None),
         label=f"{product.name} — {quantity}"[:120],
         details={
             "product": product.pk,
@@ -3650,6 +3662,7 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
         action="close",
         resource_type="pos_session",
         object_id=session.pk,
+        branch=getattr(session, "branch", None),
         label=f"{session.branch.name} — {session.pk}"[:120],
         details={
             "expected_cash": str(session.expected_cash),
@@ -4021,6 +4034,7 @@ def save_counted_quantities(session: StockCountSession, *, counts, user=None) ->
         action="update",
         resource_type="stock_count_session",
         object_id=session.pk,
+        branch=getattr(session, "branch", None),
         label=session.number,
         details={
             "event": "blind_count_entered",
@@ -4460,6 +4474,7 @@ def ship_stock_transfer(transfer: StockTransfer, *, created_by=None, shipped_dat
         action="ship",
         resource_type="stock_transfer",
         object_id=transfer.pk,
+        branch=getattr(transfer, "branch", None),
         label=transfer.number,
         details={"to_branch": transfer.to_branch.name},
     )
@@ -4662,6 +4677,7 @@ def receive_stock_transfer(
         action="receive",
         resource_type="stock_transfer",
         object_id=transfer.pk,
+        branch=getattr(transfer, "branch", None),
         label=transfer.number,
         details={"receipt": receipt.number, "status": transfer.status},
     )
@@ -4872,6 +4888,7 @@ def create_customer_advance(
         action="create",
         resource_type="customer_advance",
         object_id=advance.pk,
+        branch=getattr(advance, "branch", None),
         label=advance.number,
         details={"amount": str(amount), "customer_id": customer.pk, "branch_id": branch.pk},
     )
@@ -4939,6 +4956,7 @@ def recognize_customer_advance(
         action="recognize",
         resource_type="customer_advance",
         object_id=advance.pk,
+        branch=getattr(advance, "branch", None),
         label=advance.number,
         details={
             "amount": str(amount),
@@ -4958,6 +4976,7 @@ def _log_advance_recognition_reversal(recognition, advance, created_by):
         action="reverse_recognition",
         resource_type="customer_advance",
         object_id=advance.pk,
+        branch=getattr(advance, "branch", None),
         label=advance.number,
         details={
             "amount": str(recognition.amount),
@@ -5047,6 +5066,7 @@ def reverse_customer_advance(advance, *, created_by=None, confirm_negative_treas
         action="reverse",
         resource_type="customer_advance",
         object_id=advance.pk,
+        branch=getattr(advance, "branch", None),
         label=advance.number,
         details={"amount": str(advance.amount), "customer_id": advance.customer_id, "branch_id": advance.branch_id},
     )
@@ -5102,6 +5122,7 @@ def reverse_customer_receipt(receipt: CustomerReceipt, *, created_by=None) -> Cu
         action="reverse",
         resource_type="customer_receipt",
         object_id=receipt.pk,
+        branch=getattr(receipt, "branch", None),
         label=receipt.number,
         details={"amount": str(receipt.amount), "reversal_entry": reversal.number},
     )

@@ -10,7 +10,7 @@ from rest_framework.views import APIView
 
 from accounting.services import get_account
 from core.models import FiscalYear
-from core.permissions import CompanyScopedMixin, company_from_request
+from core.permissions import CompanyScopedMixin, CompanyWideWriteMixin, company_from_request
 
 from .models import MAX_BUDGET_AMOUNT, BudgetLine
 from .serializers import BudgetLineSerializer
@@ -20,7 +20,10 @@ READ = ("budgets", "view")
 MANAGE = ("budgets", "manage")
 
 
-class BudgetLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class BudgetLineViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """سطور الموازنة إعداد للشركة كلها (بلا حقل فرع) — الكتابة بصلاحية كل الفروع."""
+
+    settings_action = "تعديل الموازنات"
     queryset = BudgetLine.objects.select_related("account", "fiscal_year").all()
     serializer_class = BudgetLineSerializer
     permission_map = {
@@ -34,6 +37,7 @@ class BudgetLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     }
 
     def perform_create(self, serializer):
+        self.assert_company_wide_write("تعديل الموازنات")
         serializer.save(company=self.get_company())
 
     @action(detail=False, methods=["post"], url_path="save-grid")
@@ -42,6 +46,9 @@ class BudgetLineViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         {fiscal_year, lines: [{account (كود أو معرّف), month, amount}]}.
         مبلغ صفر يحذف السطر إن وُجد.
         """
+        # حفظ شبكة الموازنة يكتب موازنة الشركة كلها (بلا حقل فرع) —
+        # نفس حارس تعديل الموازنات، لا تكفيه budgets:manage وحدها.
+        self.assert_company_wide_write("تعديل الموازنات")
         company = self.get_company()
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)

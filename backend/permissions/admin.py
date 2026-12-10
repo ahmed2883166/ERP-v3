@@ -20,6 +20,14 @@ class RoleAdmin(admin.ModelAdmin):
     list_filter = ["company", "is_default"]
     inlines = [RolePermissionInline]
 
+    def get_actions(self, request):
+        """بلا حذف جماعي: delete_selected يمر بـqueryset.delete() فيتجاوز
+        حارس Role.delete()، ويسقط الإسنادات ويعيد المستخدمين إلى حقل الدور
+        القديم بصمت. الحذف المفرد يمر بـRole.delete() المحروس."""
+        actions = super().get_actions(request)
+        actions.pop("delete_selected", None)
+        return actions
+
 
 @admin.register(UserRole)
 class UserRoleAdmin(admin.ModelAdmin):

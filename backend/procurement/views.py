@@ -94,6 +94,7 @@ class PurchaseRequisitionViewSet(_ProcurementViewSet):
             action="create",
             resource_type="purchase_requisition",
             object_id=req.pk,
+            branch=getattr(req, "branch", None),
             label=req.number,
             details={"department": req.department},
         )
@@ -175,6 +176,7 @@ class LandedCostViewSet(_ProcurementViewSet):
             action="create",
             resource_type="landed_cost",
             object_id=doc.pk,
+            branch=getattr(doc, "branch", None),
             label=doc.number,
             details={"total": str(doc.total_amount)},
         )
@@ -222,6 +224,7 @@ class CustomerRefundViewSet(_ProcurementViewSet):
             action="create",
             resource_type="customer_refund",
             object_id=ref.pk,
+            branch=getattr(ref, "branch", None),
             label=ref.number,
             details={"amount": str(ref.amount)},
         )
@@ -269,6 +272,7 @@ class SupplierRefundViewSet(_ProcurementViewSet):
             action="create",
             resource_type="supplier_refund",
             object_id=ref.pk,
+            branch=getattr(ref, "branch", None),
             label=ref.number,
             details={"amount": str(ref.amount)},
         )
@@ -319,6 +323,7 @@ class PurchaseServiceAcceptanceViewSet(_ProcurementViewSet):
             action="create",
             resource_type="service_acceptance",
             object_id=acc.pk,
+            branch=getattr(acc, "branch", None),
             label=acc.number,
             details={"order": acc.purchase_order.number},
         )

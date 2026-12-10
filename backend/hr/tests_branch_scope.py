@@ -41,6 +41,7 @@ from hr.models import (
 )
 from hr.services import assign_default_components
 from hr.tests import make_company, make_user
+from permissions.models import Permission, RolePermission
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
@@ -531,8 +532,15 @@ class PayrollLiabilitySettlementBranchScopeTests(TestCase):
         create_fiscal_year(self.company, 2027)
         self.other_branch = Branch.objects.create(company=self.company, name="فرع ثانٍ")
         self.hr = make_user(self.company, self.branch, "hr_liability_scope", "hr", self.roles)
-        # دور المحاسب يحمل hr:reverse (دور hr الافتراضي بلا عكس/حذف).
+        # دور المحاسب الافتراضي بلا عكس في الموارد البشرية — يُمنح له أدناه.
         self.accountant = make_user(self.company, self.branch, "acc_liability_scope", "accountant", self.roles)
+        # دور المحاسب الافتراضي لم يعد يمنح صلاحيات الموارد البشرية التشغيلية
+        # (تقليم 0013) — تُمنح هنا مرة واحدة لإعداد الملف، حتى يُختبر عزل الفرع
+        # لا غياب الصلاحية.
+        for permission in Permission.objects.filter(
+            module__code="hr", action__in=["create", "edit", "post", "reverse", "approve"]
+        ):
+            RolePermission.objects.get_or_create(role=self.roles["accountant"], permission=permission)
         self.client = APIClient()
         self.client.force_authenticate(user=self.hr)
         self.accountant_client = APIClient()
@@ -839,6 +847,37 @@ class SalaryIncreaseBranchScopeTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertTrue(EmployeeSalaryHistory.objects.filter(employee=self.emp).exists())
         self.assertFalse(EmployeeSalaryHistory.objects.filter(employee=self.other_emp).exists())
+
+    def test_branch_user_reads_only_decisions_of_own_branch(self):
+        """القائمة والسجل: قرار فرع آخر أو قرار شركة كامل لا يُقرأ من فرع."""
+        own = self.client.post("/api/hr/salary-increase-decisions/", self._body(employees=[self.emp.pk]), format="json")
+        self.assertEqual(own.status_code, 201, own.content)
+        other = self.admin_client.post(
+            "/api/hr/salary-increase-decisions/",
+            self._body(employees=[self.other_emp.pk]),
+            format="json",
+            HTTP_X_BRANCH=str(self.other_branch.pk),
+        )
+        self.assertEqual(other.status_code, 201, other.content)
+        company_wide = self.admin_client.post(
+            "/api/hr/salary-increase-decisions/", self._body(scope="all"), format="json", HTTP_X_BRANCH="all"
+        )
+        self.assertEqual(company_wide.status_code, 201, company_wide.content)
+
+        resp = self.client.get("/api/hr/salary-increase-decisions/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        ids = {row["id"] for row in resp.data["results"]}
+        self.assertIn(own.data["id"], ids)
+        self.assertNotIn(other.data["id"], ids)
+        self.assertNotIn(company_wide.data["id"], ids)
+
+        resp = self.client.get(f"/api/hr/salary-increase-decisions/{other.data['id']}/")
+        self.assertEqual(resp.status_code, 404, resp.content)
+
+        resp = self.admin_client.get("/api/hr/salary-increase-decisions/", HTTP_X_BRANCH="all")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        ids = {row["id"] for row in resp.data["results"]}
+        self.assertTrue({own.data["id"], other.data["id"], company_wide.data["id"]} <= ids)
 
 
 class BranchAllWriteTests(TestCase):

@@ -153,6 +153,7 @@ class RawPunchSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
         fields = [
             "id",
             "company",
+            "branch",
             "employee",
             "employee_name",
             "device_code",

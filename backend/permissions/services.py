@@ -67,7 +67,12 @@ ROLE_ASSIGN_PERMISSION = ("permissions", "manage")
 # الأدوار الافتراضية: "*" تعني كل الصلاحيات.
 DEFAULT_ROLES = [
     ("admin", "مدير النظام", "كل الصلاحيات في كل الموديولات."),
-    ("accountant", "محاسب", "المحاسبة والخزينة والشركاء — ترحيل وعكس واعتماد، بلا حذف ولا إدارة."),
+    (
+        "accountant",
+        "محاسب",
+        "المحاسبة والخزينة والشركاء — ترحيل وعكس واعتماد، بلا حذف ولا إدارة، وبلا صلاحيات تشغيلية "
+        "في الموارد البشرية أو الطبي أو النقل أو الخدمات.",
+    ),
     ("hr", "مسؤول موارد بشرية", "الموظفين والحضور والإجازات والمرتبات — إنشاء واحتساب واعتماد وترحيل."),
     ("sales", "مبيعات", "التجزئة والشركاء — إنشاء وترحيل فواتير، بلا عكس ولا حذف."),
     ("viewer", "مشاهدة فقط", "عرض فقط في كل الموديولات."),
@@ -99,11 +104,6 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("purchasing", "reverse"),
         ("purchasing", "approve"),
         ("hr", "view"),
-        ("hr", "create"),
-        ("hr", "edit"),
-        ("hr", "post"),
-        ("hr", "reverse"),
-        ("hr", "approve"),
         ("contracting", "view"),
         ("contracting", "create"),
         ("contracting", "edit"),
@@ -145,9 +145,7 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("alerts", "manage"),
         ("notifications", "view"),
         ("currency", "view"),
-        ("currency", "manage"),
         ("budgets", "view"),
-        ("budgets", "manage"),
         ("tax", "view"),
         ("tax", "manage"),
         ("price_lists", "view"),
@@ -181,22 +179,6 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("approvals", "approve"),
         ("import_export", "view"),
         ("import_export", "create"),
-        ("medical", "view"),
-        ("medical", "create"),
-        ("medical", "edit"),
-        ("medical", "post"),
-        ("medical", "reverse"),
-        ("medical", "approve"),
-        ("services", "view"),
-        ("services", "create"),
-        ("services", "edit"),
-        ("services", "post"),
-        ("logistics", "view"),
-        ("logistics", "create"),
-        ("logistics", "edit"),
-        ("logistics", "post"),
-        ("logistics", "reverse"),
-        ("logistics", "approve"),
         ("reports", "view"),
         ("permissions", "view"),
     ],
@@ -241,6 +223,10 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("reports", "view"),
     ],
 }
+
+# أكواد الأدوار القديمة التي تقابلها خريطة احتياطي في _legacy_permissions:
+# من يحمل أحدها في User.role بلا إسناد يأخذ صلاحيات منها فعلًا.
+_LEGACY_ROLE_CODES = frozenset(DEFAULT_ROLE_PERMISSIONS) | {"admin", "viewer"}
 
 
 def seed_permissions(**kwargs):
@@ -653,25 +639,137 @@ def assert_can_write_role_permissions(actor, company, role, codes):
 
 
 def assert_role_unassigned(role):
-    """لا يُحذف دور ما زال مسندًا لمستخدمين.
+    """لا يُحذف دور ما زال مصدرًا لصلاحيات أحد.
 
-    حذف الدور يُسقط إسناداته (UserRole.role = CASCADE)، وكل من كان عليه
-    يرجع إلى حقل User.role القديم — وهو احتياطي أوسع في حالات كثيرة
-    (admin قديم = كل الصلاحيات). فالحذف ممنوع حتى تُزال الإسنادات صراحةً،
-    فلا يتحوّل حذف دور إلى منح صلاحيات بالخطأ.
+    حالتان تُبقيان الدور مصدرًا للصلاحيات:
+
+    1. إسناد قائم (UserRole): حذفه يُسقط الإسناد (CASCADE) ويرجع المستخدم
+       إلى حقل User.role القديم — احتياطي أوسع في حالات كثيرة (admin قديم
+       = كل الصلاحيات).
+    2. مستخدمون داخل الشركة بلا أي إسناد وحقل دورهم القديم يحمل كود هذا
+       الدور: صلاحياتهم تأتي من خريطة الاحتياطي (DEFAULT_ROLE_PERMISSIONS)
+       بكوده، فحذف الدور يتركهم على صلاحيات قديمة لا يقابلها دور في النظام.
+
+    الحذف ممنوع في الحالتين حتى يُسند للمستخدمين دور صريح، فلا يتحوّل حذف
+    دور إلى منح صلاحيات أو إبقائها على حالة قديمة بصمت.
     """
     if role is None or role.pk is None:
         return
     assigned = UserRole.objects.filter(role=role)
     count = assigned.count()
-    if not count:
-        return
-    usernames = list(assigned.order_by("user__username").values_list("user__username", flat=True)[:3])
-    more = " وآخرون" if count > len(usernames) else ""
-    raise PermissionEscalation(
-        f"الدور مسند إلى {count} مستخدم ({'، '.join(usernames)}{more}) — أزل الإسناد أولًا ثم احذفه؛ "
-        "حذفه الآن يُسقط الإسناد ويعيد المستخدمين إلى حقل الدور القديم."
+    if count:
+        usernames = list(assigned.order_by("user__username").values_list("user__username", flat=True)[:3])
+        more = " وآخرون" if count > len(usernames) else ""
+        raise PermissionEscalation(
+            f"الدور مسند إلى {count} مستخدم ({'، '.join(usernames)}{more}) — أزل الإسناد أولًا ثم احذفه؛ "
+            "حذفه الآن يُسقط الإسناد ويعيد المستخدمين إلى حقل الدور القديم."
+        )
+    legacy = _legacy_users_of_role(role)
+    if legacy:
+        usernames = list(legacy.order_by("username").values_list("username", flat=True)[:3])
+        more = " وآخرون" if legacy.count() > len(usernames) else ""
+        raise PermissionEscalation(
+            f"الدور ما زال مصدر صلاحيات {legacy.count()} مستخدم بلا إسناد "
+            f"({'، '.join(usernames)}{more}) عبر حقل الدور القديم — حذفه يتركهم على صلاحيات قديمة "
+            "لا يقابلها دور في النظام. أسند لهم دورًا صريحًا أولًا ثم احذفه."
+        )
+
+
+def _legacy_users_of_role(role):
+    """مستخدمو الشركة الذين لا إسناد لهم وحقل دورهم القديم يحمل كود الدور.
+
+    هؤلاء وحدهم يسقطون على احتياطي User.role داخل الشركة (انظر
+    get_user_permissions)، فحذف الدور يتركهم على صلاحيات كود لم يبق له دور.
+    ولا معنى للحارس لكود لا تقابله خريطة احتياطية (دور مخصص): صلاحيات
+    صاحبه لا تتغيّر بحذف الدور أصلًا.
+    """
+    from core.models import User
+
+    if role.company_id is None:
+        return User.objects.none()
+    if role.code not in _LEGACY_ROLE_CODES:
+        return User.objects.none()
+    return (
+        User.objects.filter(company_id=role.company_id, role=role.code)
+        .exclude(user_roles__company_id=role.company_id)
+        .distinct()
     )
+
+
+def assert_not_last_assignment(assignment):
+    """لا يُحذف آخر إسناد دور لمستخدم داخل شركته.
+
+    حذف آخر إسناد لا يعني «بلا صلاحيات»: get_user_permissions يسقط عندها
+    إلى حقل User.role القديم (احتياطي DEFAULT_ROLE_PERMISSIONS) فيمنح
+    صلاحيات لم تُسند. فالحذف ممنوع حتى يُسند للمستخدم دور آخر صراحةً.
+    """
+    if assignment is None or assignment.pk is None:
+        return
+    if (
+        UserRole.objects.filter(user_id=assignment.user_id, company_id=assignment.company_id)
+        .exclude(pk=assignment.pk)
+        .exists()
+    ):
+        return
+    username = getattr(getattr(assignment, "user", None), "username", "") or str(assignment.user_id)
+    raise PermissionEscalation(
+        f"لا يمكن حذف آخر إسناد دور للمستخدم {username} — بلا إسنادات يرجع النظام إلى حقل الدور القديم "
+        "فيمنح صلاحيات غير مسندة. أسند له دورًا آخر أولًا ثم احذف هذا الإسناد."
+    )
+
+
+def _holds_admin_role(user, company):
+    """هل يحمل المستخدم دور admin داخل الشركة (إسناد صريح)؟"""
+    if user is None or company is None:
+        return False
+    return _holds_role_code(user, company, "admin")
+
+
+def assert_can_manage_admin_account(actor, target, company, *, verb="تعديل"):
+    """حساب المشرف العام/المدير محمي من إدارة حساب عادية.
+
+    إعادة تعيين كلمة المرور أو الإيقاف أو الحذف بصلاحية core:manage وحدها
+    تجعل أي مدير مستخدمين قادرًا على الاستيلاء على حساب المشرف العام أو
+    إغلاقه. الحارس: المشرف العام لا يمسّه إلا مشرف عام، وحساب دور admin
+    لا يمسّه إلا مدير آخر في الشركة (أو مشرف عام).
+    """
+    if target is None:
+        return
+    if actor is not None and getattr(actor, "is_superuser", False):
+        return
+    if getattr(target, "is_superuser", False):
+        raise PermissionEscalation(f"حساب المشرف العام محمي — لا {verb} إلا مشرف عام آخر.")
+    if _holds_admin_role(target, company) and not _holds_admin_role(actor, company):
+        raise PermissionEscalation(f"حساب المدير محمي — لا {verb} إلا مدير آخر في الشركة.")
+
+
+def assert_not_last_admin(target, company):
+    """لا يُحذف أو يُوقف آخر مدير نشط — وإلا أُغلق باب الإدارة في الشركة/النظام."""
+    if target is None:
+        return
+    is_admin = getattr(target, "is_superuser", False) or _holds_admin_role(target, company)
+    if not is_admin:
+        return
+    if _active_admins(company).exclude(pk=target.pk).exists():
+        return
+    raise PermissionEscalation("لا يمكن حذف أو إيقاف آخر مدير نشط — عيّن مديرًا آخر أولًا ثم أعد المحاولة.")
+
+
+def _active_admins(company):
+    """المستخدمون النشطون الذين يديرون النظام: مشرف عام أو حامل دور admin."""
+    from core.models import User
+
+    admins = User.objects.filter(is_active=True).filter(Q(is_superuser=True))
+    if company is not None:
+        admins = User.objects.filter(is_active=True).filter(
+            Q(is_superuser=True)
+            | Q(
+                user_roles__company=company,
+                user_roles__role__company=company,
+                user_roles__role__code="admin",
+            )
+        )
+    return admins.distinct()
 
 
 def assert_can_delete_role(actor, company, role):
@@ -684,6 +782,7 @@ def assert_can_delete_role(actor, company, role):
         raise PermissionEscalation(
             "لا يمكنك حذف دور تملكه أنت — حذفه يُسقط إسنادك ويعيدك لحقل الدور القديم. اطلب من مستخدم آخر."
         )
-    # إسنادات مستخدمين آخرين: الحذف يُسقطها ويرجعهم لحقل الدور القديم.
+    # إسنادات مستخدمين آخرين: الحذف يُسقطها ويرجعهم لحقل الدور القديم،
+    # ومستخدمو الحقل القديم بكود الدور يبقون على صلاحيات قديمة.
     assert_role_unassigned(role)
     assert_keeps_assign_permission(actor, company, role, [])

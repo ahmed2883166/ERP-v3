@@ -68,7 +68,31 @@ def resource_label(resource_type: str) -> str:
     return RESOURCE_LABELS.get(resource_type, resource_type)
 
 
-def log_action(*, user=None, company=None, action, resource_type, object_id=None, label="", details=None):
+def audit_branch(*, user=None, company=None, branch=None):
+    """فرع حدث التدقيق — فرع المستند إن عُرف، وإلا فرع الفاعل.
+
+    الفرع الممرَّر صريحًا (من المستند المُدوَّن) أولى دائمًا: مدير الشركة
+    يعمل على مستند فرع فيُكتب حدثه على فرع المستند، لا على «بلا فرع».
+    وبلا مستند معروف يُستعمل فرع الفاعل — نفس قاعدة ملء الصفوف القديمة
+    في هجرة 0010: يُنسب الحدث لفرع صاحبه حين يكون الانتساب واضحًا
+    (الفاعل من الشركة نفسها وله فرع)، وإلا يبقى بلا فرع.
+
+    فرع من شركة أخرى لا يُوضع على الحدث (يبقى None) بدل صف مختلط الشركة.
+    """
+    company_id = getattr(company, "pk", None)
+    if branch is not None:
+        if company_id is None or getattr(branch, "company_id", None) == company_id:
+            return branch
+        return None
+    if user is None or company_id is None:
+        return None
+    own = getattr(user, "branch", None)
+    if own is None or getattr(own, "company_id", None) != company_id:
+        return None
+    return own
+
+
+def log_action(*, user=None, company=None, action, resource_type, object_id=None, label="", details=None, branch=None):
     """تسجيل حدث تدقيق واحد، أو رفع الخطأ لإفشال العملية الأصلية.
 
     الشركة الفارغة لا تعني تجاهل الحدث: يُحفظ بلا شركة (كما تبقى
@@ -83,6 +107,7 @@ def log_action(*, user=None, company=None, action, resource_type, object_id=None
     return AuditLog.objects.create(
         company=company,
         user=user,
+        branch=audit_branch(user=user, company=company, branch=branch),
         action=action,
         resource_type=resource_type,
         object_id=object_id,
@@ -155,6 +180,7 @@ def log_model_change(
     label="",
     before=None,
     details=None,
+    branch=None,
 ):
     """الهوك الموحد لأثر تغيير على موديل — بدل نداءات مبعترة في الواجهات.
 
@@ -180,6 +206,9 @@ def log_model_change(
         payload.setdefault("snapshot", after)
     if company is None:
         company = getattr(instance, "company", None)
+    if branch is None:
+        # فرع المستند المُدوَّن (إن كان له فرع مباشر) قبل فرع الفاعل.
+        branch = getattr(instance, "branch", None)
     return log_action(
         user=user,
         company=company,
@@ -188,4 +217,5 @@ def log_model_change(
         object_id=object_id if object_id is not None else instance.pk,
         label=label,
         details=payload,
+        branch=branch,
     )

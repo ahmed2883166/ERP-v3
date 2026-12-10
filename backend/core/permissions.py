@@ -265,6 +265,24 @@ def assert_company_wide_admin(user, company, *, action="هذا الإجراء"):
     raise PermissionDenied(f"{action} يخص الشركة كلها — يحتاج صلاحية كل الفروع (branch:all) أو حساب مدير الشركة.")
 
 
+def branch_scope_q(branch, field="branch"):
+    """شرط نطاق الفرع الواحد: صفوف الفرع + الصفوف القديمة بلا فرع.
+
+    قاعدة المشروع للصف الذي أُنشئ قبل ميزة الفروع (فرعه NULL): يبقى
+    ظاهرًا في كل الفروع حتى تُنسَب له فرع، ولا يُنسب صامتًا إلى فرع ولا
+    يُخفى من فرع (نفس ما تقرره apply_branch_filter أدناه، و
+    assert_document_branch، وtreasury_branch_mismatch). تُجمع القاعدة هنا
+    في مكان واحد حتى لا تنحرف عنها قائمة جديدة تكتب تصفيتها بنفسها.
+
+    الاستثناء الوحيد المقصود في المشروع هو المرفقات (attachments): المرفق
+    الذي تعذّر تحديد مستنده لا يُعرض لمستخدم محدود بفرع، لأن نسبته لأي
+    فرع ستكون تخمينًا على ملف — انظر attachments/migrations/0002.
+
+    field: مسار حقل الفرع على النموذج (مثل "asset__branch").
+    """
+    return Q(**{field: branch}) | Q(**{f"{field}__isnull": True})
+
+
 class BranchScopedMixin:
     """ViewSet تُصفّى قوائمه بالفرع النشط (إن وُجد).
 
@@ -287,7 +305,7 @@ class BranchScopedMixin:
             if can_view_all_branches(user, company_from_request(self.request)):
                 return qs
             return qs.none()
-        return qs.filter(Q(**{self.branch_field: branch}) | Q(**{f"{self.branch_field}__isnull": True}))
+        return qs.filter(branch_scope_q(branch, self.branch_field))
 
     def perform_create(self, serializer):
         """الإنشاء: فرع المستخدم المحدود يُملأ ولا يُقبل فرع آخر.
@@ -357,6 +375,41 @@ def default_branch_for_create(serializer, attrs):
         raise drf_serializers.ValidationError({"branch": "اختر الفرع."})
     attrs["branch"] = branch
     return attrs
+
+
+class CompanyWideWriteMixin:
+    """كتابة في كيان على مستوى الشركة كلها: تُشترط صلاحية كل الفروع.
+
+    الموازنات وقوائم الأسعار ومراكز التكلفة (وكذلك أكواد الضرائب ونسب
+    الخصم في تطبيق tax) بلا حقل فرع: السطر الواحد يعمل به كل فرع،
+    فتعديله من فرع واحد يغيّر عمل بقية الفروع. لذلك لا تكفيها صلاحية
+    الموديول (budgets:manage مثلًا) وحدها — تُشترط نفس علامة النطاق
+    المستخدمة في الفروع والسنوات المالية والإعدادات المحاسبية وتفعيل
+    الموديولات (كل الفروع/مدير الشركة). القراءة تبقى كما هي: المحاسب
+    الفرعي يحتاج أن يرى الموازنة وقوائم الأسعار.
+
+    الحارس في perform_* يغطي الإنشاء والتعديل والحذف القياسية، وأي
+    إجراء مخصص (شبكة موازنة، تعيين الافتراضية، بند قائمة) يستدعي
+    assert_company_wide_write بنفسه.
+    """
+
+    settings_action = "تعديل إعدادات الشركة"
+
+    def assert_company_wide_write(self, action=None):
+        company = self.get_company() if hasattr(self, "get_company") else None
+        assert_company_wide_admin(self.request.user, company, action=action or self.settings_action)
+
+    def perform_create(self, serializer):
+        self.assert_company_wide_write("إنشاء سجل يخص الشركة كلها")
+        super().perform_create(serializer)
+
+    def perform_update(self, serializer):
+        self.assert_company_wide_write("تعديل سجل يخص الشركة كلها")
+        super().perform_update(serializer)
+
+    def perform_destroy(self, instance):
+        self.assert_company_wide_write("حذف سجل يخص الشركة كلها")
+        super().perform_destroy(instance)
 
 
 class CompanyScopedMixin:

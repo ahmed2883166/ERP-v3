@@ -209,6 +209,15 @@ class UserSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
     company_name = serializers.CharField(source="company.name", read_only=True)
     mfa_enrolled = serializers.SerializerMethodField()
     mfa_enrollment_required = serializers.SerializerMethodField()
+    assigned_roles = serializers.SerializerMethodField()
+
+    def get_assigned_roles(self, obj) -> list[dict]:
+        """الأدوار المسندة فعلًا (UserRole) — لا حقل User.role القديم.
+
+        حقل role تسمية قديمة؛ الشاشة تعرض الأدوار المسندة حتى يظهر الدور
+        المخصص باسمه لا ككود في حقل قديم.
+        """
+        return [{"code": ur.role.code, "name_ar": ur.role.name_ar} for ur in obj.user_roles.all()]
 
     def get_mfa_enrolled(self, obj) -> bool:
         """هل فعّل صاحب البطاقة المصادقة الثنائية؟ (حالة فقط، لا سر ولا رموز)"""
@@ -235,6 +244,7 @@ class UserSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
             "pending_email_requested_at",
             "phone",
             "role",
+            "assigned_roles",
             "company",
             "company_name",
             "branch",
@@ -251,6 +261,7 @@ class UserSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
             "id",
             "company",
             "role",
+            "assigned_roles",
             "is_superuser",
             "email_verified",
             "pending_email",
@@ -288,26 +299,13 @@ class UserSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
         return user
 
 
-def _permissions_for_role_code(role_code):
-    """صلاحيات دور بكوده كما يمنحها الاحتياطي القديم في permissions.services.
-
-    تُستخدم لفحص «هل صلاحيات الدور المطلوب مجموعة جزئية من صلاحيات
-    المُنشئ» قبل إنشاء مستخدم بهذا الدور.
-    """
-    from permissions.models import Permission
-    from permissions.services import DEFAULT_ROLE_PERMISSIONS
-
-    if role_code == "admin":
-        return {p.code for p in Permission.objects.select_related("module")}
-    if role_code == "viewer":
-        return {p.code for p in Permission.objects.filter(action="view").select_related("module")}
-    return {f"{module}:{action}" for module, action in DEFAULT_ROLE_PERMISSIONS.get(role_code, [])}
-
-
 class UserCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     # الطول والمدققات كلها في password_errors (سياسة واحدة لكل مسارات
     # تعيين كلمة المرور) — لا فحص طول منفصل هنا يفوت مدققات Django.
     password = serializers.CharField(write_only=True)
+    # كود الدور: دور الشركة (افتراضي أو مخصص) لا قائمة الأدوار القديمة
+    # المحصورة في حقل User.role، فالفحص على جدول الأدوار في validate.
+    role = serializers.CharField(required=False, allow_blank=True, max_length=32)
 
     class Meta:
         model = User
@@ -348,7 +346,8 @@ class UserCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             return attrs
         from rest_framework.exceptions import PermissionDenied
 
-        from permissions.services import get_user_permissions, user_has_permission
+        from permissions.models import Role
+        from permissions.services import get_user_permissions, role_permission_codes, user_has_permission
 
         request = self.context.get("request")
         creator = getattr(request, "user", None)
@@ -357,9 +356,16 @@ class UserCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             raise PermissionDenied("لا توجد شركة نشطة لإنشاء المستخدم فيها.")
         if not user_has_permission(creator, company, "permissions", "manage"):
             raise PermissionDenied("إنشاء مستخدم بدور يتطلب صلاحية إدارة الصلاحيات (permissions:manage).")
-        granted = _permissions_for_role_code(role_code)
-        if not granted <= get_user_permissions(creator, company):
-            raise PermissionDenied("لا يمكن إنشاء مستخدم بدور يملك صلاحيات لا تملكها.")
+        # الدور المطلوب دور حقيقي في الشركة (افتراضي أو مخصص)، لا مجرد كود
+        # يُحفظ في حقل User.role: الصلاحيات تأتي من الإسناد الذي يُنشأ في create.
+        role = Role.objects.filter(company=company, code=role_code).first()
+        if role is None:
+            raise serializers.ValidationError({"role": "الدور غير موجود في هذه الشركة — أنشئه من شاشة الصلاحيات أولًا."})
+        extra = sorted(role_permission_codes(role) - get_user_permissions(creator, company))
+        if extra:
+            raise PermissionDenied(f"لا يمكن إنشاء مستخدم بدور يملك صلاحيات لا تملكها: {'، '.join(extra)}.")
+        self._role_to_assign = role
+        self._creator = creator
         return attrs
 
     def create(self, validated_data):
@@ -368,7 +374,19 @@ class UserCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         user.set_password(password)
         # كلمة المرور وضعها المدير: يغيّرها الموظف بنفسه عند أول دخول.
         user.must_change_password = True
+        # حقل User.role القديم تسمية فقط: يحمل أكواد الأدوار الافتراضية،
+        # وأي كود مخصص يُترك على أضيق قيمة (viewer) لأن الصلاحيات من الإسناد
+        # لا من هذا الحقل (وإلا سقط المستخدم على احتياطي لا يمثّل دوره).
+        if user.role not in User.Role.values:
+            user.role = User.Role.VIEWER
         user.save()
+        role = getattr(self, "_role_to_assign", None)
+        if role is not None:
+            # الإسناد هو ما يمنح الصلاحيات فعلًا؛ بدونه كان الدور المخصص
+            # يُحفظ على المستخدم ولا يُسند له شيء (فلا صلاحيات).
+            from permissions.services import assign_role
+
+            assign_role(user, role, user.company, user.branch, actor=getattr(self, "_creator", None))
         return user
 
 

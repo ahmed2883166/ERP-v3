@@ -64,11 +64,11 @@ class BranchScopedPermissionTests(TestCase):
         in_main = get_user_permissions(user, self.company)
         self.assertIn("retail:create", in_main)
         self.assertNotIn("accounting:post", in_main)
-        self.assertNotIn("budgets:manage", in_main)
+        self.assertNotIn("tax:manage", in_main)
 
         in_second = get_user_permissions(user, self.company, self.second)
         self.assertIn("accounting:post", in_second)
-        self.assertIn("budgets:manage", in_second)
+        self.assertIn("tax:manage", in_second)
         self.assertNotIn("retail:create", in_second)
 
         # «كل الفروع» (مدير/‏branch:all) هو النطاق الوحيد الذي يجمع الاثنين.

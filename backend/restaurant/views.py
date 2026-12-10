@@ -7,7 +7,7 @@
 
 from rest_framework import viewsets
 
-from core.permissions import CompanyScopedMixin
+from core.permissions import BranchScopedMixin, CompanyScopedMixin, fill_branch
 
 from .models import MenuItem, RestaurantOrder
 from .serializers import MenuItemSerializer, RestaurantOrderSerializer
@@ -29,13 +29,24 @@ class MenuItemViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     permission_map = EDIT
 
 
-class RestaurantOrderViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     """طلبات الطاولات — بيانات تشغيلية فقط، بلا قيود محاسبية.
 
     تغيير الحالة إلى PAID لا يُنشئ قيد يومية ولا يمسّ دفتر الأستاذ أو
     الخزينة؛ الحقل is_demo في كل استجابة يعلن أن الموديول مثال.
+
+    نطاق الفرع كما في الرحلات: القائمة تُصفّى بالفرع النشط، والإنشاء
+    يُملأ بفرع المستخدم المحدود بفرع ولا يقبل فرعًا آخر. والطلب القديم
+    بلا فرع يبقى ظاهرًا في كل الفروع حتى يُنسب (قاعدة المشروع).
     """
 
-    queryset = RestaurantOrder.objects.all()
+    queryset = RestaurantOrder.objects.select_related("branch").all()
     serializer_class = RestaurantOrderSerializer
     permission_map = EDIT
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
+
+    def perform_create(self, serializer):
+        fill_branch(serializer, self)
+        serializer.save(company=self.get_company())

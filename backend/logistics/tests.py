@@ -13,6 +13,7 @@ from core.services import create_company_with_setup
 from hr.models import Employee
 from modules.services import activate_activity, activate_core_modules
 from partners.models import Customer, Supplier
+from permissions.models import Permission, RolePermission
 from permissions.services import assign_role, seed_default_roles
 from retail.models import SalesInvoice
 from treasury.models import TreasuryAccount
@@ -35,6 +36,10 @@ class LogisticsBase(TestCase):
         activate_core_modules(self.company)
         activate_activity(self.company, "logistics")
         self.roles = seed_default_roles(self.company)
+        # دور المحاسب الافتراضي لم يعد يمنح صلاحيات النقل (تقليم 0013) — تُمنح
+        # هنا مرة واحدة لإعداد الموديول، حتى يُختبر منطق النقل لا غياب الصلاحية.
+        for permission in Permission.objects.filter(module__code="logistics"):
+            RolePermission.objects.get_or_create(role=self.roles["accountant"], permission=permission)
         self.branch = self.company.branches.filter(is_main=True).first()
         self.admin = User.objects.create_user(
             username="admin", password="pass1234", role=User.Role.ADMIN, company=self.company, branch=self.branch

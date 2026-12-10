@@ -232,6 +232,7 @@ def change_password(request):
             action="update",
             resource_type="user",
             object_id=user.pk,
+            branch=getattr(user, "branch", None),
             label=user.username,
             details={"event": "password_changed"},
         )
@@ -412,6 +413,7 @@ class SetupView(APIView):
                 action="create",
                 resource_type="branch",
                 object_id=branch.pk,
+                branch=getattr(branch, "branch", None),
                 label=branch.name,
                 details={"snapshot": audit_snapshot(branch, _BRANCH_AUDIT_FIELDS), "event": "setup_main_branch"},
             )
@@ -421,6 +423,7 @@ class SetupView(APIView):
             action="update" if existing_admin is not None else "create",
             resource_type="user",
             object_id=user.pk,
+            branch=getattr(user, "branch", None),
             label=user.username,
             details={
                 "event": "setup_admin_linked" if existing_admin is not None else "setup_admin_created",
@@ -435,6 +438,7 @@ class SetupView(APIView):
             action="create",
             resource_type="user_role",
             object_id=assignment.pk,
+            branch=getattr(assignment, "branch", None),
             label=f"{user.username} — {roles['admin'].name_ar}",
             details={
                 "snapshot": {
@@ -628,7 +632,7 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     }
 
     def get_queryset(self):
-        return self.apply_branch_filter(super().get_queryset())
+        return self.apply_branch_filter(super().get_queryset().prefetch_related("user_roles__role"))
 
     def get_serializer_class(self):
         if self.action == "create":
@@ -652,7 +656,12 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         )
 
     def perform_update(self, serializer):
-        old = audit_snapshot(serializer.instance, _USER_AUDIT_FIELDS)
+        instance = serializer.instance
+        # الإيقاف مسار إغلاق حساب: يُحرس مثل الحذف تمامًا.
+        new_active = serializer.validated_data.get("is_active", instance.is_active)
+        if instance.is_active and not new_active:
+            self._assert_admin_account_guard(instance, verb="إيقافه")
+        old = audit_snapshot(instance, _USER_AUDIT_FIELDS)
         user = serializer.save()
         _log_admin_change(
             self.request,
@@ -664,6 +673,8 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         )
 
     def perform_destroy(self, instance):
+        # الحذف مسار إغلاق حساب: يُحرس مثل الإيقاف، ومعه منع حذف آخر مدير.
+        self._assert_admin_account_guard(instance, verb="حذفه")
         _log_admin_change(
             self.request,
             action="delete",
@@ -673,6 +684,22 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
             details={"snapshot": audit_snapshot(instance, _USER_AUDIT_FIELDS)},
         )
         instance.delete()
+
+    def _assert_admin_account_guard(self, target, *, verb):
+        """حارس حساب المشرف العام/المدير: لا يمسّه إلا مدير آخر، ولا يُحذف
+        أو يُوقف آخر مدير نشط."""
+        from permissions.services import (
+            PermissionEscalation,
+            assert_can_manage_admin_account,
+            assert_not_last_admin,
+        )
+
+        company = self.get_company()
+        try:
+            assert_can_manage_admin_account(self.request.user, target, company, verb=verb)
+            assert_not_last_admin(target, company)
+        except PermissionEscalation as exc:
+            raise PermissionDenied(str(exc)) from None
 
     @action(detail=False, methods=["post"], url_path="set-branch")
     def set_branch(self, request):
@@ -743,6 +770,9 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         """إعادة تعيين كلمة مرور مستخدم (المدير فقط): يضع كلمة مرور
         مؤقتة يرسلها المدير للمستخدم خارج النظام."""
         user = self.get_object()
+        # كلمة المرور مفتاح الحساب: إعادة تعيينها لحساب المشرف العام أو المدير
+        # بصلاحية core:manage وحدها استيلاء على الحساب، فتمر بالحارس نفسه.
+        self._assert_admin_account_guard(user, verb="إعادة تعيين كلمة مروره")
         password = (request.data.get("password") or "").strip()
         refusal = password_refusal(password, user=user)
         if refusal:

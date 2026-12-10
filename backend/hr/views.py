@@ -1343,6 +1343,26 @@ class SalaryIncreaseDecisionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     serializer_class = SalaryIncreaseDecisionSerializer
     permission_map = {**_HR_CRUD_PERMISSIONS, "approve": ("hr", "approve"), "apply": ("hr", "post")}
 
+    def get_queryset(self):
+        """القرار يُقرأ من فرع من يخصّه: إدارته أو موظفوه أو سطور تطبيقه.
+
+        القرار مستند على مستوى الشركة وليس له حقل فرع، وكانت القائمة
+        تُصفّى بالشركة وحدها فيقرأ مستخدم محدود بفرع قرارات زيادة فروع
+        أخرى (وموظفيها ومبالغها)، ويقدر أن يجلب قرار فرع آخر برقمه.
+        النطاق هنا هو نفسه الذي تفرضه الكتابة في `_document_branch`:
+        فرع المستخدم المحدود، و`branch:all` يرى الشركة كلها، ومن لا فرع
+        له ولا الصلاحية لا نطاق له فقائمته فارغة كما في `apply_branch_filter`.
+        """
+        qs = super().get_queryset()
+        if can_view_all_branches(self.request.user, self.get_company()):
+            return qs
+        branch = getattr(self.request.user, "branch", None)
+        if branch is None:
+            return qs.none()
+        return qs.filter(
+            Q(department__branch=branch) | Q(employees__branch=branch) | Q(lines__employee__branch=branch)
+        ).distinct()
+
     def get_serializer_context(self):
         context = super().get_serializer_context()
         context["company"] = self.get_company()

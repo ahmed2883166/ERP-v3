@@ -560,7 +560,7 @@ class AssetCountLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
 
 class AssetCountSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
-    lines = AssetCountLineSerializer(many=True, read_only=True)
+    lines = serializers.SerializerMethodField()
     missing_count = serializers.SerializerMethodField()
 
     class Meta:
@@ -568,8 +568,26 @@ class AssetCountSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         fields = ["id", "company", "count_date", "status", "notes", "lines", "missing_count", "created_at"]
         read_only_fields = ["company", "created_at"]
 
+    def _lines(self, obj):
+        """أسطر الجرد داخل نطاق فرع الطلب.
+
+        الجرد مستند على مستوى الشركة (لا حقل فرع عليه)، لكن أسطره أصول
+        فروع. كانت القائمة تُرجع أسطر كل الفروع لمستخدم محدود بفرع، بينما
+        الإنشاء والملخص يُصفّيان بالفرع — فيقرأ من القائمة ما مُنع من
+        الملخص. التصفية تُجرى على الأسطر المجلوبة مسبقًا (prefetch) فلا
+        استعلام لكل جرد. بلا نطاق فرع (مدير/كل الفروع) تبقى كما هي.
+        """
+        branch = self.context.get("branch")
+        lines = list(obj.lines.all())
+        if branch is None:
+            return lines
+        return [line for line in lines if line.asset.branch_id == branch.pk]
+
+    def get_lines(self, obj):
+        return AssetCountLineSerializer(self._lines(obj), many=True).data
+
     def get_missing_count(self, obj):
-        return obj.lines.filter(found=False).count()
+        return sum(1 for line in self._lines(obj) if not line.found)
 
 
 class AssetMovementSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

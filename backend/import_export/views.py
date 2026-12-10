@@ -18,7 +18,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.permissions import company_from_request
+from core.permissions import branch_from_request, company_from_request
 
 from .services import (
     entities_list,
@@ -182,7 +182,7 @@ class PreviewView(APIView):
         company, entity_key, uploaded = _parse_upload(request)
         mapping = _parse_mapping(request)
         _, rows = read_workbook(uploaded)
-        return Response(preview_import(entity_key, company, mapping, rows))
+        return Response(preview_import(entity_key, company, mapping, rows, branch=branch_from_request(request)))
 
 
 class ImportRunView(APIView):
@@ -196,7 +196,7 @@ class ImportRunView(APIView):
         _require_import_permissions(request, company, entity_key)
         mapping = _parse_mapping(request)
         _, rows = read_workbook(uploaded)
-        return Response(run_import(entity_key, company, mapping, rows))
+        return Response(run_import(entity_key, company, mapping, rows, branch=branch_from_request(request)))
 
 
 def _xlsx_response(buf, filename):
@@ -216,7 +216,8 @@ class ExportView(APIView):
         entity_key = request.query_params.get("entity") or ""
         entity_def(entity_key)
         _require_entity_permission(request, company, entity_key)
-        buf = export_workbook(entity_key, company)
+        # التصدير داخل نطاق الفرع: مستخدم فرع لا يُنزل بيانات فرع آخر.
+        buf = export_workbook(entity_key, company, branch=branch_from_request(request))
         return _xlsx_response(buf, f"{entity_key}-export.xlsx")
 
 

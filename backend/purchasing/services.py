@@ -913,12 +913,25 @@ def reverse_purchase_invoice(
         )
         return invoice
     for line in lines:
+        # تكلفة الوحدة التي دخل بها المخزون فعلًا: سعر البند محوَّلًا
+        # للعملة الأساسية + نصيب الوحدة من الضريبة غير القابلة
+        # للاسترداد التي رُسملت عليه عند الترحيل. السحب بسعر البند
+        # وحده كان يترك نصيب الضريبة في متوسط التكلفة فيصير دفتر
+        # المخزون أعلى من 1200 بعد عكس الفاتورة.
+        from currency.services import convert_to_base
+
+        unit_cost_base = convert_to_base(line.unit_cost, invoice.exchange_rate)
+        applied_tax = line.nonrec_tax_applied_to_stock or Decimal("0")
+        if applied_tax > 0 and line.quantity > 0:
+            unit_cost_base = (unit_cost_base + applied_tax / line.quantity).quantize(
+                Decimal("0.0001"), rounding=ROUND_HALF_UP
+            )
         remove_receipt_layers(
             company=invoice.company,
             branch=invoice.branch,
             product=line.product,
             quantity=line.quantity,
-            unit_cost=line.unit_cost,
+            unit_cost=unit_cost_base,
             source_type="purchase_invoice_line",
             source_id=str(line.pk),
             created_by=user,

@@ -159,7 +159,7 @@ def line_non_recoverable_tax(line) -> Decimal:
 
 
 @transaction.atomic
-def refresh_order_receipt_status(order: PurchaseOrder) -> None:
+def refresh_order_receipt_status(order: PurchaseOrder, user=None) -> None:
     """حالة الأمر من كميات بنوده المقفلة — نفس قفل مسارات الاستلام.
 
     القفل الموحّد (_lock_purchase_order: الرأس ثم البنود بترتيب pk)
@@ -181,8 +181,24 @@ def refresh_order_receipt_status(order: PurchaseOrder) -> None:
     else:
         status = PurchaseOrder.Status.APPROVED
     if order.status != status:
+        previous_status = order.status
         order.status = status
         order.save(update_fields=["status"])
+        # حالة الأمر تتغيّر من استلام/فاتورة/عكس — تُسجَّل بمن حرّكها
+        # ومن أي حالة إلى أي حالة، لا تُستنتج من كميات البنود لاحقًا.
+        log_action(
+            user=user,
+            company=order.company,
+            action="update",
+            resource_type="purchase_order",
+            object_id=order.pk,
+            label=order.number,
+            details={
+                "event": "receipt_status_refresh",
+                "status_from": previous_status,
+                "status_to": status,
+            },
+        )
 
 
 # ---------------------------------------------------------------- أوامر الشراء
@@ -812,7 +828,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
                 pol = line.purchase_order_line
                 pol.received_quantity += line.quantity
                 pol.save(update_fields=["received_quantity"])
-        refresh_order_receipt_status(invoice.purchase_order)
+        refresh_order_receipt_status(invoice.purchase_order, user=user)
     consume_supplier_advances(invoice, user=user)
     return invoice
 
@@ -982,7 +998,7 @@ def reverse_purchase_invoice(
                 pol.received_quantity -= line.quantity
                 pol.save(update_fields=["received_quantity"])
         invoice.purchase_order = po
-        refresh_order_receipt_status(po)
+        refresh_order_receipt_status(po, user=user)
     return invoice
 
 
@@ -2757,7 +2773,7 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
         pol = line.purchase_order_line
         pol.received_quantity += line.received_quantity
         pol.save(update_fields=["received_quantity"])
-    refresh_order_receipt_status(order)
+    refresh_order_receipt_status(order, user=user)
     log_action(
         user=user,
         company=grn.company,
@@ -2832,7 +2848,7 @@ def reverse_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
         pol = locked_pols.get(line.purchase_order_line_id, line.purchase_order_line)
         pol.received_quantity -= line.received_quantity
         pol.save(update_fields=["received_quantity"])
-    refresh_order_receipt_status(order)
+    refresh_order_receipt_status(order, user=user)
     log_action(
         user=user,
         company=grn.company,
@@ -2980,9 +2996,28 @@ def consume_supplier_advances(invoice, user=None):
                 created_by=user,
             )
         )
+        previous_consumed = advance.consumed_amount
         advance.consumed_amount += take
         advance.status = _supplier_advance_status(advance)
         advance.save(update_fields=["consumed_amount", "status"])
+        log_action(
+            user=user,
+            company=advance.company,
+            action="update",
+            resource_type="supplier_advance",
+            object_id=advance.pk,
+            label=advance.number,
+            details={
+                "event": "consume_on_invoice",
+                "invoice": invoice.pk,
+                "invoice_number": invoice.number,
+                "amount": str(take),
+                "consumed_before": str(previous_consumed),
+                "consumed_after": str(advance.consumed_amount),
+                "status": advance.status,
+                "journal_entry": entry.number,
+            },
+        )
         owed -= take
     return consumptions
 
@@ -2998,15 +3033,39 @@ def reverse_supplier_advance_consumption(consumption, user=None):
         raise ValueError("الدفعة المقدمة معكوسة — لا يمكن عكس استهلاك منها.")
     if consumption.journal_entry_id:
         # reverse_journal يزامن الاستهلاك والدفعة بنفسه.
+        journal_number = consumption.journal_entry.number
         reverse_journal(consumption.journal_entry, created_by=user)
         consumption.refresh_from_db()
+        _log_advance_consumption_reversed(consumption, advance, user, journal_number)
         return consumption
     consumption.reversed = True
     consumption.save(update_fields=["reversed"])
     advance.consumed_amount -= consumption.amount
     advance.status = _supplier_advance_status(advance)
     advance.save(update_fields=["consumed_amount", "status"])
+    _log_advance_consumption_reversed(consumption, advance, user, None)
     return consumption
+
+
+def _log_advance_consumption_reversed(consumption, advance, user, journal_number):
+    """عكس استهلاك دفعة مقدمة: من عكسه، وأي دفعة/فاتورة، وبأي مبلغ."""
+    log_action(
+        user=user,
+        company=advance.company,
+        action="reverse",
+        resource_type="supplier_advance",
+        object_id=advance.pk,
+        label=advance.number,
+        details={
+            "event": "reverse_consumption",
+            "invoice": consumption.invoice_id,
+            "consumption": consumption.pk,
+            "amount": str(consumption.amount),
+            "consumed_after": str(advance.consumed_amount),
+            "status": advance.status,
+            "journal_entry": journal_number,
+        },
+    )
 
 
 def _reverse_invoice_advance_consumptions(invoice, user=None):

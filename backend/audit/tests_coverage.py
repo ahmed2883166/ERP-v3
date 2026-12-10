@@ -18,6 +18,7 @@ from audit.registry import audit_gaps, audited_functions
 # الموديولات التي تحرّك أموالًا أو مستندات مالية.
 AUDITED_MODULES = (
     "contracting.services",
+    "purchasing.services",
     "logistics.services",
     "medical.services",
     "partners.services",
@@ -28,6 +29,9 @@ AUDITED_MODULES = (
 # استثناءات مكتوبة بسبتها — كل سبب يشرح أين يُسجَّل الحدث فعلًا.
 EXEMPT = {
     "contracting.services": {},
+    "purchasing.services": {
+        "apply_invoice_currency_totals": "حساب إجماليات على كائن غير محفوظ — لا يكتب صفًا؛ الحفظ والتسجيل في create/post فاتورة الشراء.",
+    },
     "medical.services": {
         "check_doctor_free": "فحص تعارض مواعيد للقراءة فقط داخل معاملة — لا يغيّر شيئًا.",
     },

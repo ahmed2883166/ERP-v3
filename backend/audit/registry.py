@@ -112,7 +112,8 @@ def _calls_log(node):
             continue
         func = child.func
         name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-        if name in LOG_CALLS:
+        # `_log` وما شابهه (‎_log_x) مساعدات كتابة سجل داخل الموديول نفسه.
+        if name in LOG_CALLS or name.startswith("_log"):
             return True
     return False
 

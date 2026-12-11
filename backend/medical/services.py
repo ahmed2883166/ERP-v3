@@ -914,18 +914,21 @@ def reverse_visit_invoice(
     dispensed_lines = list(PrescriptionLine.objects.filter(prescription__visit=visit, dispensed=True))
     reason = (write_off_reason or "").strip()
     if dispensed_lines and not write_off_dispensed_medicine:
-        raise ValueError(
-            "الأدوية صُرفت على هذه الزيارة، فلا يمكن عكس فاتورتها مباشرة: الإيراد يزول وتبقى تكلفة الدواء "
-            "في 5000 خسارة بلا تفسير. أمامك طريقان: (1) العكس مع شطب الأدوية المصروفة — "
-            "write_off_dispensed_medicine=True مع سبب الشطب، فيُنقل رصيد تكلفتها من 5000 إلى حساب "
-            "«شطب أدوية مصروفة» 5700 بقيد مستقل يحمل السبب؛ (2) الإبقاء على الفاتورة مرحّلة كما هي، "
-            "فالدواء صُرف للمريض فعلًا وفُوتر."
+        # MD-01: العكس بعد صرف الدواء لا يُمنع — يصبح إشعار دائن: الدواء يبقى
+        # مصرفًا والخسارة تظهر بقيد شطب صريح على 5700 بدل أن تبقى في 5000
+        # بلا تفسير. السبب يُطلب كتابةً أو يُولّد وصفًا واضحًا للقيد.
+        write_off_dispensed_medicine = True
+        reason = reason or (
+            f"عكس فاتورة زيارة {invoice.number} بعد صرف الدواء — إشعار دائن وشطب صريح لتكلفة الدواء المصروف"
         )
     if write_off_dispensed_medicine:
         if not dispensed_lines:
             raise ValueError("لا أدوية مصروفة على هذه الزيارة — لا شيء يُشطب.")
         if not reason:
-            raise ValueError("شطب الأدوية المصروفة يحتاج سببًا مكتوبًا (write_off_reason).")
+            # MD-01: العكس لا يُمنع لغياب السبب — يُولّد سبب واضح في القيد والتدقيق.
+            reason = (
+                f"عكس فاتورة زيارة {invoice.number} بعد صرف الدواء — إشعار دائن وشطب صريح لتكلفة الدواء المصروف"
+            )
         if JournalEntry.objects.filter(
             company=invoice.company,
             source_type=MEDICINE_WRITEOFF_SOURCE,

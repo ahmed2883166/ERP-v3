@@ -12,7 +12,8 @@ from django.utils import timezone
 
 from accounting.models import JournalEntry, JournalLine
 from audit.models import AuditLog
-from medical.models import Visit, VisitInvoice
+from medical.models import PrescriptionLine, Visit, VisitInvoice
+from retail.models import Stock
 from medical.tests import MedicalBase, journal_lines
 
 
@@ -39,23 +40,28 @@ class ReverseDispensedInvoiceTests(MedicalBase):
         self.assertTrue(JournalEntry.objects.filter(source_type="visit_invoice").exists())
         self.assertFalse(JournalEntry.objects.filter(source_type="medicine_writeoff").exists())
 
-    def test_reverse_after_dispensing_refused_and_posts_nothing(self):
+    def test_reverse_after_dispensing_becomes_credit_note_with_explicit_writeoff(self):
+        """MD-01: العكس بعد صرف الدواء لا يُمنع — يصبح إشعار دائن، والدواء يبقى
+        مصرفًا والخسارة تظهر بقيد شطب صريح على 5700 بلا طلب راية أو سبب."""
         visit, posted = self._dispensed_posted_visit()
-        entries_before = JournalEntry.objects.count()
+        dispensed = list(PrescriptionLine.objects.filter(prescription__visit_id=visit["id"], dispensed=True))
+        stock_before = {
+            (s.branch_id, s.product_id): s.quantity
+            for s in Stock.objects.filter(product_id__in=[line.product_id for line in dispensed])
+        }
 
         resp = self.client.post(f"/api/medical/visit-invoices/{posted['id']}/reverse/", {}, format="json")
-        self.assertEqual(resp.status_code, 400, resp.content)
-        detail = str(resp.data)
-        self.assertIn("الأدوية صُرفت", detail)
-        self.assertIn("5700", detail)
-        self.assertIn("write_off_dispensed_medicine=True", detail)
+        self.assertEqual(resp.status_code, 200, resp.content)
 
-        # لم يُرحَّل شيء: لا قيد عكس ولا شطب، والفاتورة والزيارة كما كانتا.
-        self.assertEqual(JournalEntry.objects.count(), entries_before)
         invoice = VisitInvoice.objects.get(pk=posted["id"])
-        self.assertEqual(invoice.status, VisitInvoice.Status.POSTED)
-        self.assertFalse(JournalEntry.objects.filter(reversal_of=invoice.journal_entry).exists())
-        self.assertEqual(Visit.objects.get(pk=visit["id"]).status, Visit.Status.BILLED)
+        self.assertEqual(invoice.status, VisitInvoice.Status.REVERSED)
+        self.assertEqual(Visit.objects.get(pk=visit["id"]).status, Visit.Status.OPEN)
+        # قيد عكس الفاتورة وقيد شطب صريح لتكلفة الدواء.
+        self.assertTrue(JournalEntry.objects.filter(reversal_of=invoice.journal_entry).exists())
+        self.assertTrue(JournalEntry.objects.filter(source_type="medicine_writeoff").exists())
+        # الدواء يبقى مصرفًا: لا عودة للمخزون.
+        for s in Stock.objects.filter(product_id__in=[line.product_id for line in dispensed]):
+            self.assertEqual(s.quantity, stock_before[(s.branch_id, s.product_id)])
 
     def test_write_off_posts_cost_to_named_account_and_records_reason(self):
         _, posted = self._dispensed_posted_visit()

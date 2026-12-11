@@ -90,10 +90,16 @@ export default function TrialBalancePage() {
       data?.totals.opening?.credit ?? data?.totals.opening_credit ?? sumRows((row) => row.openingCredit),
     ),
     movementDebit: moneyValue(
-      data?.totals.movement?.debit ?? data?.totals.movement_debit ?? data?.totals.debit,
+      data?.totals.movement?.debit ??
+        data?.totals.movement_debit ??
+        data?.totals.debit ??
+        sumRows((row) => row.movementDebit),
     ),
     movementCredit: moneyValue(
-      data?.totals.movement?.credit ?? data?.totals.movement_credit ?? data?.totals.credit,
+      data?.totals.movement?.credit ??
+        data?.totals.movement_credit ??
+        data?.totals.credit ??
+        sumRows((row) => row.movementCredit),
     ),
     closingDebit: moneyValue(
       data?.totals.closing?.debit ?? data?.totals.closing_debit ?? sumRows((row) => row.closingDebit),

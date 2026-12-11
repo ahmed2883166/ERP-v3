@@ -514,6 +514,38 @@ class WarehouseApiTests(TestCase):
             Stock.objects.get(branch=self.branch, warehouse=wh_b, product=self.product).quantity, Decimal("4")
         )
 
+    def test_post_transfer_insufficient_stock_refused_via_api(self):
+        """S3-03: كمية أكبر من المتاح في مخزن المصدر يرفضها الخادم (400)،
+        ويبقى التحويل مسودة بلا أي حركة مخزون — فلا يمر نصف التحويل."""
+        wh_a = Warehouse.objects.create(
+            company=self.company, branch=self.branch, code="A", name="مخزن أ", is_default=True
+        )
+        wh_b = Warehouse.objects.create(company=self.company, branch=self.branch, code="B", name="مخزن ب")
+        _receive(self.company, self.branch, self.product, 10, 50, warehouse=wh_a)
+        resp = self.client.post(
+            "/api/warehouses/transfers/",
+            {
+                "branch": self.branch.pk,
+                "from_warehouse": wh_a.pk,
+                "to_warehouse": wh_b.pk,
+                "transfer_date": self.today,
+                "lines": [{"product": self.product.pk, "quantity": "25"}],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        transfer_id = resp.data["id"]
+        resp = self.client.post(f"/api/warehouses/transfers/{transfer_id}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("المتاح", str(resp.data["detail"]))
+        transfer = WarehouseTransfer.objects.get(pk=transfer_id)
+        self.assertEqual(transfer.status, "DRAFT")
+        self.assertEqual(
+            Stock.objects.get(branch=self.branch, warehouse=wh_a, product=self.product).quantity,
+            Decimal("10"),
+        )
+        self.assertFalse(Stock.objects.filter(branch=self.branch, warehouse=wh_b, product=self.product).exists())
+
     def test_location_crud_and_hierarchy_via_api(self):
         wh = Warehouse.objects.create(
             company=self.company, branch=self.branch, code="A", name="مخزن أ", is_default=True

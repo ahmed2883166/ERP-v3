@@ -33,6 +33,7 @@ export default function WarehouseTransfersPage() {
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
   const [formError, setFormError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [branch, setBranch] = useState("");
   const [fromWarehouse, setFromWarehouse] = useState("");
@@ -94,6 +95,12 @@ export default function WarehouseTransfersPage() {
     if (qty === undefined || !availabilityProduct) return null;
     return Number(qty).toLocaleString("en-US", { maximumFractionDigits: 3 });
   };
+  // المتاح في مخزن المصدر هو ما يحدد نجاح التحويل: تُعرض الكمية قبل
+  // الإرسال، ويُنبَّه إن كانت المطلوبة أكبر منها (الخادم يرفضها).
+  const sourceAvailable = fromWh ? availableByWarehouse.get(fromWh.id) : undefined;
+  const requestedQty = lines.reduce((sum, l) => sum + (Number(l.quantity) || 0), 0);
+  const shortOnSource =
+    sourceAvailable !== undefined && availabilityProduct !== 0 && requestedQty > Number(sourceAvailable);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -111,9 +118,13 @@ export default function WarehouseTransfersPage() {
       return setFormError("أضف سطرًا واحدًا على الأقل بمنتج وكمية صحيحة.");
     }
     setFormError(null);
+    setNotice(null);
     setSaving(true);
+    // خطوتان منفصلتان: الإنشاء أولًا، ثم الترحيل. فشل الترحيل لا يعني
+    // أن التحويل لم يُحفظ — المسودة موجودة، وإعادة الإدخال تُكرّرها.
+    let created: WarehouseTransfer;
     try {
-      const created = await warehousesApi.createTransfer({
+      created = await warehousesApi.createTransfer({
         company: companyId,
         branch: fromWh ? fromWh.branch : Number(branch),
         from_warehouse: Number(fromWarehouse),
@@ -121,12 +132,27 @@ export default function WarehouseTransfersPage() {
         transfer_date: transferDate,
         lines: valid.map((l) => ({ product: Number(l.product), quantity: l.quantity })),
       });
-      await warehousesApi.postTransfer(created.id);
-      setLines([{ product: "", quantity: 1 }]);
-      await reload();
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : "تعذر إنشاء التحويل.");
+      setFormError(
+        `تعذّر إنشاء التحويل: ${err instanceof Error ? err.message : "خطأ غير متوقع"}`,
+      );
+      setSaving(false);
+      return;
+    }
+    // حُفظت المسودة: يُفرَّغ النموذج فورًا حتى لا يُدخل المستخدم نفس
+    // التحويل مرة أخرى فيتكرر.
+    setLines([{ product: "", quantity: 1 }]);
+    try {
+      await warehousesApi.postTransfer(created.id);
+      setNotice(`أُنشئ التحويل ${created.number ?? created.id} ورُحّل.`);
+    } catch (err) {
+      setFormError(
+        `حُفظ التحويل ${created.number ?? created.id} كمسودة، لكن الترحيل فشل: ` +
+          `${err instanceof Error ? err.message : "خطأ غير متوقع"}. ` +
+          "التحويل موجود في القائمة أدناه — رحّله من هناك بدل إدخاله مرة أخرى.",
+      );
     } finally {
+      await reload();
       setSaving(false);
     }
   };
@@ -199,6 +225,14 @@ export default function WarehouseTransfersPage() {
                 />
               </label>
             </div>
+            {fromWh && availableQty(fromWh.id) !== null && (
+              <p className="muted">
+                المتاح في {fromWh.code} — {fromWh.name}: {availableQty(fromWh.id)} وحدة
+                {shortOnSource
+                  ? " — الكمية المطلوبة أكبر من المتاح، وسيرفض الخادم الترحيل."
+                  : ""}
+              </p>
+            )}
             {toWh && availableQty(toWh.id) !== null && (
               <p className="muted">
                 المتاح في {toWh.code} — {toWh.name}
@@ -255,6 +289,7 @@ export default function WarehouseTransfersPage() {
             >
               + إضافة سطر
             </button>
+            {notice && <div className="success-box">{notice}</div>}
             {formError && <ErrorBox message={formError} />}
             <div>
               <button className="btn btn-primary" type="submit" disabled={saving}>
@@ -318,8 +353,19 @@ export default function WarehouseTransfersPage() {
                               className="btn btn-sm btn-primary"
                               type="button"
                               onClick={async () => {
-                                await warehousesApi.postTransfer(t.id);
-                                await reload();
+                                setFormError(null);
+                                setNotice(null);
+                                try {
+                                  await warehousesApi.postTransfer(t.id);
+                                  setNotice(`تم ترحيل التحويل ${t.number}.`);
+                                } catch (err) {
+                                  setFormError(
+                                    `تعذّر ترحيل التحويل ${t.number}: ` +
+                                      `${err instanceof Error ? err.message : "خطأ غير متوقع"}`,
+                                  );
+                                } finally {
+                                  await reload();
+                                }
                               }}
                             >
                               ترحيل

@@ -125,6 +125,16 @@ export default function LandedCostsPage() {
   };
 
   const doPost = async (d: LandedCostDocument) => {
+    const products = [...new Set((d.allocations ?? []).map((a) => a.product_name).filter(Boolean))];
+    if (
+      !window.confirm(
+        `ترحيل التكاليف الإضافية ${d.number ?? d.id} بمبلغ ${fmtMoney(d.total_amount)}` +
+          (d.invoice_number ? ` على فاتورة الشراء ${d.invoice_number}` : "") +
+          (products.length > 0 ? ` (الأصناف: ${products.join("، ")})` : "") +
+          "؟ ستُوزَّع على بنود الفاتورة وترتفع تكلفة المخزون بقيمتها، ولا يُردّ إلا بقيد عكسي.",
+      )
+    )
+      return;
     try {
       await landedCostAction(d.id, "post");
       setNotice(

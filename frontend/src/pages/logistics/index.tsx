@@ -188,6 +188,7 @@ export function WaybillsPage() {
   const [status, setStatus] = useState(""); const [dateFrom, setDateFrom] = useState(""); const [dateTo, setDateTo] = useState("");
   const [shipperFilter, setShipperFilter] = useState(""); const [delegateFilter, setDelegateFilter] = useState(""); const [ownerFilter, setOwnerFilter] = useState("");
   const [selected, setSelected] = useState<Row | null>(null);
+  const [deliverTreasury, setDeliverTreasury] = useState("");
   const [invoiceIds, setInvoiceIds] = useState<number[]>([]);
   const [invoiceAdjState, setInvoiceAdjState] = useState<{ src: Row[]; map: Record<number, { checked: boolean; amount: string }> }>({ src: EMPTY_ROWS, map: {} });
   const [error, setError] = useState<string | null>(null); const [notice, setNotice] = useState<string | null>(null);
@@ -256,6 +257,11 @@ export function WaybillsPage() {
       setNotice(`تم إنشاء فاتورة مسودة ${invoice.number ?? ""} بإجمالي ${money(invoice.total)}`); setInvoiceIds([]); setInvoiceAdj({});
     }, "تم إنشاء فاتورة الشركة");
   };
+  // مصروفات دفعتها الشركة عن صاحب العربية: التسليم يخرجها من الخزينة فعلًا،
+  // فيلزم اختيار الخزينة بدل فتح التزام لا يُقفل بعد التسوية (LG-04).
+  const ownerExtrasPaidByUs = ((selected?.additions ?? selected?.extra_charges ?? []) as Row[]).filter(
+    (a) => a.bearer === "OWNER" && a.paid_by === "USER",
+  );
   const statuses = [["DRAFT","مسودة"],["CONFIRMED","مؤكدة"],["IN_TRANSIT","في الطريق"],["DELIVERED","مسلمة"],["INVOICED","مفوترة"],["SETTLED","مسوّاة"],["CANCELLED","ملغاة"]].map(([value,label])=>({value,label}));
   return <div>
     <PageHeader title="البوالص" subtitle="اسم الشركة المشحون لها ظاهر بوضوح في كل بوليصة حتى لا تختلط بوالص الشركات." />
@@ -331,7 +337,8 @@ export function WaybillsPage() {
       <div style={{display:"flex",gap:".5rem",flexWrap:"wrap"}}>
         {selected.status==="DRAFT" && <button className="btn btn-sm btn-primary" onClick={()=>{if(!window.confirm(`تأكيد البوليصة ${selected.number}؟ التأكيد يُغلقها ويجعلها قابلة للتحميل والتسليم.`))return;void act(()=>apiPost(`/logistics/waybills/${selected.id}/confirm/`,{}),"تم التأكيد",selected.id);}}>تأكيد</button>}
         {selected.status==="CONFIRMED" && <button className="btn btn-sm btn-primary" onClick={()=>void act(()=>apiPost(`/logistics/waybills/${selected.id}/start-transit/`,{}),"البوليصة في الطريق",selected.id)}>بدء الرحلة</button>}
-        {selected.status==="IN_TRANSIT" && <button className="btn btn-sm btn-success" onClick={()=>{if(!window.confirm(`تسليم البوليصة ${selected.number} بتاريخ ${today()}؟ التسليم يُثبت مستحق صاحب العربية ويفتح البوليصة للفوترة.`))return;void act(()=>apiPost(`/logistics/waybills/${selected.id}/deliver/`,{delivery_date:today()}),"تم التسليم وإثبات مستحق صاحب العربية",selected.id);}}>تسليم</button>}
+        {selected.status==="IN_TRANSIT" && ownerExtrasPaidByUs.length>0 && <Select label="خزينة دفع المصروفات المدفوعة عن صاحب العربية" value={deliverTreasury} onChange={setDeliverTreasury} options={(common.treasury.data??[]).map((t)=>({id:t.id,name:t.name}))}/>}
+        {selected.status==="IN_TRANSIT" && <button className="btn btn-sm btn-success" onClick={()=>{if(ownerExtrasPaidByUs.length>0&&!deliverTreasury){setError("البوليصة فيها مصروفات دفعتها الشركة عن صاحب العربية — اختر خزينة الصرف قبل التسليم.");return;}if(!window.confirm(`تسليم البوليصة ${selected.number} بتاريخ ${today()}؟ التسليم يُثبت مستحق صاحب العربية ويفتح البوليصة للفوترة.`))return;void act(()=>apiPost(`/logistics/waybills/${selected.id}/deliver/`,{delivery_date:today(),...(deliverTreasury?{treasury_account:Number(deliverTreasury)}:{})}),"تم التسليم وإثبات مستحق صاحب العربية",selected.id);}}>تسليم</button>}
         {["DRAFT","CONFIRMED"].includes(selected.status) && <button className="btn btn-sm btn-outline-danger" onClick={()=>{if(!window.confirm("إلغاء البوليصة؟ الملغاة لا تُفوتر ولا تدخل التسويات."))return;void act(()=>apiPost(`/logistics/waybills/${selected.id}/cancel/`,{}),"تم الإلغاء",selected.id);}}>إلغاء</button>}
         {selected.sales_invoice && <button className="btn btn-sm btn-outline-secondary" onClick={()=>void act(()=>apiPost(`/logistics/waybills/${selected.id}/release-invoice/`,{}),"تم فك ربط الفاتورة إن كانت محذوفة/معكوسة",selected.id)}>فك ربط فاتورة {selected.invoice_number}</button>}
       </div>

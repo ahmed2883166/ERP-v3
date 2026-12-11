@@ -305,6 +305,9 @@ class WaybillViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
     @action(detail=True, methods=["post"])
     @_err
     def deliver(self, request, pk=None):
+        # خزينة الصرف مطلوبة فقط لو البوليصة فيها مصروفات دفعتناها عن صاحب
+        # العربية: الحركة النقدية تُقيَّد على الخزينة لا على حساب مصروف مستحق.
+        treasury_id = request.data.get("treasury_account") or None
         return self._response(
             transition_waybill(
                 self.get_object().pk,
@@ -312,6 +315,8 @@ class WaybillViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
                 company=self.get_company(),
                 actor=request.user,
                 delivery_date=_date(request.data.get("delivery_date"), "delivery_date"),
+                treasury_account=treasury_id,
+                confirm_negative_treasury=bool(request.data.get("confirm_negative_treasury")),
             )
         )
 

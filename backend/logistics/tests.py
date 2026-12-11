@@ -156,10 +156,13 @@ class LogisticsBase(TestCase):
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
 
-    def deliver(self, waybill_id):
-        for action in ("confirm", "start-transit", "deliver"):
+    def deliver(self, waybill_id, treasury_account=None):
+        payload = {"treasury_account": treasury_account} if treasury_account else {}
+        for action in ("confirm", "start-transit"):
             resp = self.client.post(f"/api/logistics/waybills/{waybill_id}/{action}/", {}, format="json")
             self.assertEqual(resp.status_code, 200, resp.content)
+        resp = self.client.post(f"/api/logistics/waybills/{waybill_id}/deliver/", payload, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
         return resp.data
 
     def gl(self, code):
@@ -497,13 +500,17 @@ class DeferredCostAndSettlementGuardTests(LogisticsBase):
             resp = self.client.post(f"/api/logistics/waybills/{wb['id']}/{action}/", {}, format="json")
             self.assertEqual(resp.status_code, 200, resp.content)
         resp = self.client.post(
-            f"/api/logistics/waybills/{wb['id']}/deliver/", {"delivery_date": "2026-05-31"}, format="json"
+            f"/api/logistics/waybills/{wb['id']}/deliver/",
+            {"delivery_date": "2026-05-31", "treasury_account": self.treasury.pk},
+            format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         # التسليم يثبت التكلفة والإيراد غير المفوتر في شهر التسليم نفسه.
         self.assertEqual(self.gl("1220"), Decimal("0.00"))
         self.assertEqual(self.gl("6100"), Decimal("9080.00"))
-        self.assertEqual(self.gl("2120"), Decimal("-80.00"))
+        # LG-04: المصروف المدفوع عن صاحب العربية خرج من الخزينة، فلا يُفتح
+        # التزام في 2120 يبقى دائنًا بعد التسوية.
+        self.assertEqual(self.gl("2120"), Decimal("0.00"))
         self.assertEqual(self.gl("1230"), Decimal("10000.00"))
         self.assertEqual(self.gl("4010"), Decimal("-10000.00"))
         may = income_statement(self.company, datetime.date(2026, 5, 1), datetime.date(2026, 5, 31))

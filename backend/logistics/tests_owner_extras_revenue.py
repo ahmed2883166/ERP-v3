@@ -74,10 +74,15 @@ class OwnerBorneExtraTests(LogisticsBase):
         self.route_price(price="10000")
         wb = self.waybill(client_price="10000", owner_price="9000")
         self.add_addition(wb["id"], amount="300", bearer="OWNER", paid_by="USER", reimburse_to="NONE")
-        self.deliver(wb["id"])
-        # دفعناها نحن: التكلفة 9000 + 300 مستحقة للمورد في 2120.
+        self.treasury.refresh_from_db()
+        cash_before = self.treasury.current_balance
+        self.deliver(wb["id"], treasury_account=self.treasury.pk)
+        # دفعناها نحن: خرجت 300 من الخزينة فعلًا، والتكلفة 9000 + 300،
+        # ولا يُفتح التزام في 2120 لأنه لا يوجد ما يُدفع لاحقًا (LG-04).
         self.assertEqual(self.gl("6100"), Decimal("9300.00"))
-        self.assertEqual(self.gl("2120"), Decimal("-300.00"))
+        self.assertEqual(self.gl("2120"), Decimal("0.00"))
+        self.treasury.refresh_from_db()
+        self.assertEqual(self.treasury.current_balance, cash_before - Decimal("300"))
         resp = self.client.post(
             "/api/logistics/owner-settlements/",
             {
@@ -93,4 +98,22 @@ class OwnerBorneExtraTests(LogisticsBase):
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(resp.data["net_paid"], "8700.00")
         self.assertEqual(self.gl("4200"), Decimal("0.00"))
+        # الخصم في التسوية يخفّض التكلفة إلى ما يتحمله هو فعلًا، و2120 يبقى صفرًا.
+        self.assertEqual(self.gl("6100"), Decimal("9000.00"))
+        self.assertEqual(self.gl("2120"), Decimal("0.00"))
+        self.treasury.refresh_from_db()
+        self.assertEqual(self.treasury.current_balance, cash_before - Decimal("9000"))
+
+    def test_delivery_refused_without_treasury_for_extras_we_paid(self):
+        self.route_price(price="10000")
+        wb = self.waybill(client_price="10000", owner_price="9000")
+        self.add_addition(wb["id"], amount="300", bearer="OWNER", paid_by="USER", reimburse_to="NONE")
+        for action in ("confirm", "start-transit"):
+            resp = self.client.post(f"/api/logistics/waybills/{wb['id']}/{action}/", {}, format="json")
+            self.assertEqual(resp.status_code, 200, resp.content)
+        resp = self.client.post(f"/api/logistics/waybills/{wb['id']}/deliver/", {}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        # الرفض قبل أي قيد أو حركة خزينة: لا تكلفة ولا التزام ولا صرف.
+        self.assertEqual(self.gl("6100"), Decimal("0.00"))
+        self.assertEqual(self.gl("2120"), Decimal("0.00"))
         self.assertEqual(self.gl("6100"), Decimal("9000.00"))

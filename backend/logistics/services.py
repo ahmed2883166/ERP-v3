@@ -221,7 +221,16 @@ def next_settlement_number(company) -> str:
 
 
 @transaction.atomic
-def transition_waybill(waybill_id, target, *, company, actor=None, delivery_date=None):
+def transition_waybill(
+    waybill_id,
+    target,
+    *,
+    company,
+    actor=None,
+    delivery_date=None,
+    treasury_account=None,
+    confirm_negative_treasury=False,
+):
     waybill = (
         Waybill.objects.select_for_update(of=("self",))
         .select_related("company", "shipper", "owner")
@@ -254,7 +263,6 @@ def transition_waybill(waybill_id, target, *, company, actor=None, delivery_date
             unbilled_revenue_account = linked_account(waybill.company, "unbilled_revenue_account")
             unbilled_receivable_account = linked_account(waybill.company, "unbilled_receivable_account")
             owner_payable_account = linked_account(waybill.company, "owner_payable_account")
-            accrued_expense_account = linked_account(waybill.company, "accrued_expense_account")
             owner_extras_paid_by_us = sum(
                 (
                     money(charge.amount)
@@ -278,17 +286,32 @@ def transition_waybill(waybill_id, target, *, company, actor=None, delivery_date
                     ]
                 )
             if owner_extras_paid_by_us > 0:
-                journal_lines.extend(
-                    [
-                        {
-                            "account": cost_account,
-                            "debit": owner_extras_paid_by_us,
-                        },
-                        {
-                            "account": accrued_expense_account,
-                            "credit": owner_extras_paid_by_us,
-                        },
-                    ]
+                # LG-04: مصروفات دفعناها نحن عن صاحب العربية خرجت من الخزينة
+                # فعلًا، فتُقيَّد على الخزينة مباشرة. قيدها على حساب مصروف
+                # مستحق كان يفتح التزامًا دائنًا لا يُقفل أبدًا، لأن التسوية
+                # تخصم من حساب التكلفة 6100 لا من الالتزام.
+                if treasury_account is None:
+                    raise ValueError(
+                        f"بوليصة {waybill.number}: فيها مصروفات دفعتها الشركة عن صاحب العربية "
+                        f"بمبلغ {money(owner_extras_paid_by_us)} — اختر خزينة الصرف قبل التسليم."
+                    )
+                extras_treasury = _treasury_for(waybill.company, getattr(treasury_account, "pk", treasury_account))
+                assert_treasury_in_branch(extras_treasury, waybill.branch)
+                post_treasury_transaction(
+                    company=waybill.company,
+                    treasury_account=extras_treasury,
+                    kind="PAYMENT",
+                    amount=owner_extras_paid_by_us,
+                    transaction_date=waybill.delivery_date,
+                    description=(
+                        f"مصروفات على صاحب العربية {waybill.owner.name} — بوليصة {waybill.number} دفعتها الشركة"
+                    ),
+                    counterpart_account=cost_account,
+                    created_by=actor,
+                    confirm_negative_treasury=confirm_negative_treasury,
+                    branch=waybill.branch,
+                    journal_source_type="waybill_extras_payment",
+                    journal_source_id=str(waybill.pk),
                 )
             if journal_lines:
                 waybill.owner_journal = post_journal(

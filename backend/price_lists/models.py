@@ -7,7 +7,9 @@
 
 from decimal import Decimal
 
+from django.core.validators import MinValueValidator
 from django.db import models
+from django.db.models import Q
 
 MONEY = {"max_digits": 14, "decimal_places": 2}
 
@@ -65,12 +67,13 @@ class PriceListLine(models.Model):
         verbose_name="المنتج",
         related_name="price_list_lines",
     )
-    price = models.DecimalField("السعر", **MONEY)
+    price = models.DecimalField("السعر", validators=[MinValueValidator(Decimal("0"))], **MONEY)
     min_quantity = models.DecimalField(
         "الحد الأدنى للكمية",
         max_digits=14,
         decimal_places=3,
         default=Decimal("1"),
+        validators=[MinValueValidator(Decimal("0.001"))],
     )
     valid_from = models.DateField("صالح من", null=True, blank=True)
     valid_to = models.DateField("صالح حتى", null=True, blank=True)
@@ -78,6 +81,10 @@ class PriceListLine(models.Model):
     class Meta:
         verbose_name = "بند قائمة أسعار"
         verbose_name_plural = "بنود قوائم الأسعار"
+        constraints = [
+            models.CheckConstraint(condition=Q(price__gte=0), name="ck_price_list_line_price_nonnegative"),
+            models.CheckConstraint(condition=Q(min_quantity__gt=0), name="ck_price_list_line_min_quantity_positive"),
+        ]
         unique_together = [("price_list", "product", "min_quantity")]
         ordering = ["product__name", "-min_quantity"]
 

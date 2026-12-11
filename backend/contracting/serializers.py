@@ -809,7 +809,10 @@ class ContractingInvoiceAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, se
         read_only_fields = ["billing", "item", "name", "kind", "account", "tax_rate", "created_at", "updated_at"]
 
     def validate(self, attrs):
-        if self.instance is not None and self.instance.billing.status != ProgressBilling.Status.DRAFT:
+        # نفس الفحص على الإنشاء والتعديل: بند جديد على مستخلص معتمد أو
+        # مرحّل يغيّر صافيه ومستحقه للتحصيل بلا أي قيد.
+        billing = attrs.get("billing", getattr(self.instance, "billing", None))
+        if billing is not None and billing.status != ProgressBilling.Status.DRAFT:
             raise serializers.ValidationError("لا يمكن تعديل بند مستخلص غير مسودة.")
         amount = attrs.get("amount", getattr(self.instance, "amount", None))
         if amount is not None and amount < 0:

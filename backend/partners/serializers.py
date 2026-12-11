@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+from django.db import transaction
 from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
@@ -8,10 +9,36 @@ from .models import Customer, PaymentTerm, Supplier
 
 
 class PaymentTermSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """شرط سداد — تعيين «الافتراضي» يلغي القديم داخل معاملة مقفولة.
+
+    القيد الفريد (شركة، افتراضي) كان يرمي IntegrityError 500 عند إنشاء
+    شرط افتراضي ثانٍ بدل أن يلغي الأول.
+    """
+
     class Meta:
         model = PaymentTerm
         fields = ["id", "company", "name", "days", "is_default", "created_at"]
         read_only_fields = ["company", "created_at"]
+        # 100 سنة سقف عملي: قيمة ضخمة كانت تُفجّر due_date_for بـOverflowError.
+        extra_kwargs = {"days": {"max_value": 36500}}
+
+    def create(self, validated_data):
+        return self._save(validated_data, None, validated_data.get("company"))
+
+    def update(self, instance, validated_data):
+        return self._save(validated_data, instance, instance.company)
+
+    def _save(self, validated_data, instance, company):
+        if not validated_data.get("is_default") or company is None:
+            return super().update(instance, validated_data) if instance is not None else super().create(validated_data)
+        with transaction.atomic():
+            list(PaymentTerm.objects.select_for_update().filter(company=company).values_list("pk", flat=True))
+            PaymentTerm.objects.filter(company=company, is_default=True).exclude(
+                pk=getattr(instance, "pk", None)
+            ).update(is_default=False)
+            if instance is not None:
+                return super().update(instance, validated_data)
+            return super().create(validated_data)
 
 
 class _PaymentTermCompanyMixin:
@@ -91,6 +118,13 @@ class CustomerSerializer(
             "created_at",
         ]
         read_only_fields = ["company", "created_at", "outstanding", "credit_status"]
+        # قيود الموديل كانت ترمي IntegrityError 500 على خصم > 100% أو
+        # خصم ثابت/حد ائتمان سالب — الآن 400 من المسلسل.
+        extra_kwargs = {
+            "credit_limit": {"min_value": Decimal("0")},
+            "discount_percent": {"min_value": Decimal("0"), "max_value": Decimal("100")},
+            "discount_fixed": {"min_value": Decimal("0")},
+        }
 
     def get_outstanding(self, obj):
         from retail.services import customer_outstanding

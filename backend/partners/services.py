@@ -6,7 +6,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db import transaction
 from django.utils import timezone
 
-from accounting.services import get_account, get_or_create_account, post_journal
+from accounting.services import get_account, post_journal
 from audit.decorators import audited
 from audit.services import log_action
 from core.models import Company
@@ -25,16 +25,23 @@ DEFAULT_PAYMENT_TERMS = [
 
 
 def ensure_default_payment_terms(company: Company):
-    """إنشاء شروط السداد الافتراضية للشركة إن لم توجد (آمن عند التكرار)."""
+    """إنشاء شروط السداد الافتراضية للشركة إن لم توجد (آمن عند التكرار).
+
+    القفل على صف الشركة داخل معاملة يجعل الإنشاء مرة واحدة: طلبان
+    متزامنان كانا يرميان IntegrityError على قيد الافتراضي الفريد (500)،
+    وفشل جزئي كان يترك الشركة بلا شرط افتراضي إطلاقًا.
+    """
     from .models import PaymentTerm
 
-    existing = PaymentTerm.objects.filter(company=company)
-    if existing.exists():
-        return list(existing)
-    created = []
-    for name, days, is_default in DEFAULT_PAYMENT_TERMS:
-        created.append(PaymentTerm.objects.create(company=company, name=name, days=days, is_default=is_default))
-    return created
+    with transaction.atomic():
+        Company.objects.select_for_update().filter(pk=company.pk).first()
+        existing = PaymentTerm.objects.filter(company=company)
+        if existing.exists():
+            return list(existing)
+        created = []
+        for name, days, is_default in DEFAULT_PAYMENT_TERMS:
+            created.append(PaymentTerm.objects.create(company=company, name=name, days=days, is_default=is_default))
+        return created
 
 
 def default_payment_term(company: Company):
@@ -180,9 +187,13 @@ def _parse_new_opening_balance(value) -> Decimal:
     if value is None or (isinstance(value, str) and not value.strip()):
         raise ValueError("الرصيد الافتتاحي الجديد مطلوب.")
     try:
-        return Decimal(str(value))
+        parsed = Decimal(str(value))
     except Exception as exc:
         raise ValueError("قيمة الرصيد الافتتاحي الجديد غير صحيحة.") from exc
+    # Decimal يقبل NaN وInfinity — وكلاهما يفجّر الحساب لاحقًا بـ500.
+    if not parsed.is_finite():
+        raise ValueError("قيمة الرصيد الافتتاحي الجديد غير صحيحة.")
+    return parsed
 
 
 @transaction.atomic
@@ -206,8 +217,10 @@ def _adjust_opening_balance(*, partner, kind: str, new_opening_balance, reason, 
     diff = (new_balance - old_balance).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     if diff == 0:
         raise ValueError("الرصيد الافتتاحي الجديد يساوي الحالي — لا يوجد فرق لتعديله.")
-    gl_account = get_or_create_account(locked.company, gl_code)
-    opening_account = get_or_create_account(locked.company, "3100")
+    # نفس مسار الإنشاء: الحساب يُقرأ من الدليل (get_account) ولا يُنشأ
+    # هنا بمسار مختلف — وإلا اختلف تصنيف الحساب بين المسارين.
+    gl_account = get_account(locked.company, gl_code)
+    opening_account = get_account(locked.company, "3100")
     magnitude = abs(diff)
     if kind == "customer":
         # زيادة الرصيد: مدين 1100 / دائن 3100 — نقصه: العكس.

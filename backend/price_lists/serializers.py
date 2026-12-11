@@ -9,6 +9,13 @@ from .models import PriceList, PriceListLine
 
 class PriceListLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
+    # سعر سالب أو حد أدنى صفر/سالب كان يمر ويسعّر الفواتير لاحقًا.
+    price = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0"))
+    # القيمة الافتراضية 1 كما في الموديل: الحقل اختياري في الـAPI،
+    # لكن صفرًا أو سالبًا يُرفض بدل أن يمر للفواتير.
+    min_quantity = serializers.DecimalField(
+        max_digits=14, decimal_places=3, min_value=Decimal("0.001"), required=False, default=Decimal("1")
+    )
 
     class Meta:
         model = PriceListLine
@@ -21,6 +28,14 @@ class PriceListLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             "valid_from",
             "valid_to",
         ]
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        valid_from = attrs.get("valid_from", getattr(self.instance, "valid_from", None))
+        valid_to = attrs.get("valid_to", getattr(self.instance, "valid_to", None))
+        if valid_from is not None and valid_to is not None and valid_from > valid_to:
+            raise serializers.ValidationError({"valid_to": "تاريخ النهاية قبل البداية — البند لن يُطبَّق أبدًا."})
+        return attrs
 
 
 class PriceListSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -57,6 +72,10 @@ class PriceListSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
+        valid_from = attrs.get("valid_from", getattr(self.instance, "valid_from", None))
+        valid_to = attrs.get("valid_to", getattr(self.instance, "valid_to", None))
+        if valid_from is not None and valid_to is not None and valid_from > valid_to:
+            raise serializers.ValidationError({"valid_to": "تاريخ النهاية قبل البداية — القائمة لن تُطبَّق أبدًا."})
         lines = attrs.get("lines") or []
         if lines:
             company = self._company_from_attrs(attrs)
@@ -93,9 +112,19 @@ class PriceListSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
                 setattr(instance, attr, value)
             instance.save()
             if lines_data is not None:
-                instance.lines.all().delete()
+                # تحديث بند بند بدل حذف الكل وإعادة إنشائه: الحذف كان
+                # يفقد معرّفات البنود ويكسر أي مرجع لها. المفتاح
+                # (المنتج، الحد الأدنى للكمية).
+                keep_ids = []
                 for line_data in lines_data:
-                    PriceListLine.objects.create(price_list=instance, **line_data)
+                    line, _ = PriceListLine.objects.update_or_create(
+                        price_list=instance,
+                        product=line_data["product"],
+                        min_quantity=line_data.get("min_quantity", Decimal("1")),
+                        defaults=line_data,
+                    )
+                    keep_ids.append(line.pk)
+                instance.lines.exclude(pk__in=keep_ids).delete()
         return instance
 
 

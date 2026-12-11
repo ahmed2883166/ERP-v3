@@ -209,7 +209,14 @@ class PettyCashExpense(models.Model):
         ordering = ["-expense_date", "-id"]
         constraints = [
             models.CheckConstraint(condition=Q(amount__gt=0), name="ck_petty_cash_expense_positive"),
-            models.UniqueConstraint(fields=["fund", "receipt_ref"], name="uq_petty_cash_expense_receipt"),
+            # مرجع الإيصال لا يتكرر داخل الصندوق بين المصروفات القائمة،
+            # والمعكوس مستثنى: محاسب عكس مصروفًا خطأً يجب أن يقدر
+            # يعيد إدخاله بنفس مرجع الإيصال.
+            models.UniqueConstraint(
+                fields=["fund", "receipt_ref"],
+                condition=~Q(status="REVERSED"),
+                name="uq_petty_cash_expense_receipt",
+            ),
         ]
 
     def __str__(self):

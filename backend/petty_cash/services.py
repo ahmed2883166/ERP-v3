@@ -291,9 +291,10 @@ def add_expense(
     if not (receipt_ref or "").strip():
         raise ValidationError("مرجع الإيصال / البيان مطلوب — به يُوثَّق الصرف من الصندوق.")
     receipt_ref = str(receipt_ref).strip()
-    # مرجع الإيصال لا يتكرر داخل الصندوق: نفس الإيصال لو أُرسل مرتين
-    # كان يُسجّل مصروفين ويرحّل قيدين.
-    if locked.expenses.filter(receipt_ref=receipt_ref).exists():
+    # مرجع الإيصال لا يتكرر داخل الصندوق بين المصروفات القائمة: نفس
+    # الإيصال لو أُرسل مرتين كان يُسجّل مصروفين ويرحّل قيدين. المصروف
+    # المعكوس مستثنى — إعادة إدخال مصروف عُكس خطأً بنفس المرجع مسموحة.
+    if locked.expenses.filter(receipt_ref=receipt_ref).exclude(status=PettyCashExpense.Status.REVERSED).exists():
         raise ValidationError(f"مرجع الإيصال «{receipt_ref}» مسجّل بالفعل في هذا الصندوق.")
     expense_date = _parse_date(expense_date) or timezone.localdate()
     if expense_date > timezone.localdate():

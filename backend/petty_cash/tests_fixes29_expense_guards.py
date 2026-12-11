@@ -100,3 +100,39 @@ class PettyCashReceiptRefTests(PettyCashTestBase):
             self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(PettyCashExpense.objects.count(), 2)
         self.assertEqual(Decimal(PettyCashExpense.objects.count()), Decimal("2"))
+
+    def test_reversed_expense_receipt_can_be_entered_again(self):
+        # محاسب عكس مصروفًا خطأً: إعادة إدخاله بنفس مرجع الإيصال مسموحة.
+        fund = self._create_fund(funding="10000")
+        first = self._expense(fund["id"], amount="100", receipt="R-2")
+        self.assertEqual(first.status_code, 201, first.content)
+        reversed_resp = self.client.post(f"/api/petty_cash/expenses/{first.data['id']}/reverse/", {}, format="json")
+        self.assertEqual(reversed_resp.status_code, 200, reversed_resp.content)
+
+        again = self._expense(fund["id"], amount="100", receipt="R-2")
+        self.assertEqual(again.status_code, 201, again.content)
+        self.assertEqual(PettyCashExpense.objects.filter(receipt_ref="R-2").count(), 2)
+        self.assertEqual(PettyCashExpense.objects.filter(receipt_ref="R-2", status="POSTED").count(), 1)
+
+    def test_partial_constraint_ignores_reversed_rows_only(self):
+        fund = self._create_fund(funding="10000")
+        first = self._expense(fund["id"], amount="100", receipt="R-3")
+        self.assertEqual(first.status_code, 201, first.content)
+        PettyCashExpense.objects.filter(pk=first.data["id"]).update(status=PettyCashExpense.Status.REVERSED)
+        # صف معكوس بنفس المرجع + صف قائم جديد: يمر على مستوى قاعدة البيانات.
+        second = self._expense(fund["id"], amount="100", receipt="R-3")
+        self.assertEqual(second.status_code, 201, second.content)
+        # صفان قائمان بنفس المرجع: القيد الجزئي يمنعهما.
+        from django.db import IntegrityError, transaction
+
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            PettyCashExpense.objects.create(
+                fund_id=fund["id"],
+                company=self.company,
+                expense_date=datetime.date(2026, 1, 12),
+                description="مكرر",
+                expense_account_id=PettyCashExpense.objects.get(pk=second.data["id"]).expense_account_id,
+                amount=Decimal("100"),
+                receipt_ref="R-3",
+                status=PettyCashExpense.Status.POSTED,
+            )

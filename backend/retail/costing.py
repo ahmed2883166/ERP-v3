@@ -32,7 +32,7 @@ layer_id (AVG/STD/مخزون قديم) أو بعد حذف الطبقة. التف
 
 from decimal import Decimal, ROUND_HALF_UP
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 
 from .models import Product, Stock, StockCostLayer, StockMovement
 
@@ -134,17 +134,30 @@ def standard_unit_cost(product: Product) -> Decimal:
 def _get_stock(company, branch, product, warehouse=None, lock=True) -> Stock:
     """صف رصيد (فرع، مخزن، منتج) — المخزن هنا محلول سلفًا ودقيق:
     كائن المخزن نفسه أو None للصف القديم بلا مخزن، بلا رجوع
-    للافتراضي (وإلا انحرف رصيد طبقة قديمة بلا مخزن إليه)."""
+    للافتراضي (وإلا انحرف رصيد طبقة قديمة بلا مخزن إليه).
+
+    قيدا `Stock` الفريدان (بحسب وجود المخزن) يمنعان صفين لنفس
+    المفتاح، فسباق get_or_create يرمي IntegrityError بدل تكرار الصف:
+    يُعاد قراءة الصف القائم مقفولًا في نفس المعاملة.
+    """
     qs = Stock.objects
     if lock:
         qs = qs.select_for_update()
-    stock, _ = qs.get_or_create(
-        company=company,
-        branch=branch,
-        warehouse=warehouse,
-        product=product,
-        defaults={"quantity": Decimal("0"), "average_cost": Decimal("0")},
-    )
+    try:
+        with transaction.atomic():
+            stock, _ = qs.get_or_create(
+                company=company,
+                branch=branch,
+                warehouse=warehouse,
+                product=product,
+                defaults={"quantity": Decimal("0"), "average_cost": Decimal("0")},
+            )
+    except IntegrityError:
+        # طلب متزامن أنشأ الصف بعد get وقبل create — الصف الموجود هو الصح.
+        lookup = Stock.objects
+        if lock:
+            lookup = lookup.select_for_update()
+        stock = lookup.get(company=company, branch=branch, warehouse=warehouse, product=product)
     return stock
 
 

@@ -913,12 +913,23 @@ def reverse_purchase_invoice(
                 warehouse=_grn.warehouse,
             )
         # عكس القيد (يُعيد رصيد 2020) وإنقاص المفوتر على بنود
-        # الإذن حتى يمكن فوترة الكمية من جديد.
+        # الإذن حتى يمكن فوترة الكمية من جديد. البند يُقرأ من
+        # locked_grls (الصف المقفل) لا من النسخة المحمّلة مع
+        # الفاتورة، ويُرفض الطرح إن كان المفوتر أقل من كمية العكس
+        # (مرتجع مرحّل أو عكس سابق) حتى لا يصير المفوتر سالبًا.
         for line in lines:
-            if line.goods_receipt_line_id:
-                grl = line.goods_receipt_line
-                grl.invoiced_quantity -= line.quantity
-                grl.save(update_fields=["invoiced_quantity"])
+            if not line.goods_receipt_line_id:
+                continue
+            grl = locked_grls.get(line.goods_receipt_line_id)
+            if grl is None:
+                raise ValueError("بند إذن الاستلام غير موجود — لا يمكن عكس الفاتورة.")
+            if grl.invoiced_quantity < line.quantity:
+                raise ValueError(
+                    f"المفوتر على بند الإذن ({grl.invoiced_quantity}) أقل من كمية العكس ({line.quantity}) — "
+                    "راجع المرتجعات أو العكس السابق على هذا البند."
+                )
+            grl.invoiced_quantity -= line.quantity
+            grl.save(update_fields=["invoiced_quantity"])
         reverse_journal(invoice.journal_entry, created_by=user)
         invoice.status = PurchaseInvoice.Status.REVERSED
         invoice.save(update_fields=["status"])
@@ -978,11 +989,22 @@ def reverse_purchase_invoice(
         elif tracking == "SERIAL":
             serials = list(line.serial_numbers or [])
             if serials:
-                rows = list(ProductSerial.objects.filter(company=invoice.company, serial_number__in=serials))
+                # السيريال يُحدد بمنتجه وفرعه أيضًا لا برقمه وحده: الصف
+                # نفسه ينتقل إلى فرع آخر بتحويل مخزون مستلَم، فعكس فاتورة
+                # قديمة كان يحذف سيريالًا صار ملك فرع آخر. (الرقم فريد
+                # على مستوى الشركة اليوم، والتضييق يحمي لو صار فريدًا
+                # لكل فرع.)
+                scope = {
+                    "company": invoice.company,
+                    "branch": invoice.branch,
+                    "product": line.product,
+                    "serial_number__in": serials,
+                }
+                rows = list(ProductSerial.objects.filter(**scope))
                 sold = [r.serial_number for r in rows if r.status != ProductSerial.Status.AVAILABLE]
                 if sold:
                     raise ValueError(f"السيريال {sold[0]} مباع — لا يمكن عكس فاتورة الشراء.")
-                ProductSerial.objects.filter(company=invoice.company, serial_number__in=serials).delete()
+                ProductSerial.objects.filter(**scope).delete()
     reverse_journal(invoice.journal_entry, created_by=user)
     invoice.status = PurchaseInvoice.Status.REVERSED
     invoice.save(update_fields=["status"])
@@ -2526,6 +2548,10 @@ def award_rfq(rfq: SupplierRFQ, *, quote_id, user=None) -> PurchaseOrder:
     للترسية (مُلغى/مرسّى بالفعل)، أو لم يكن العرض مُرسلًا من المورد
     (مسودة/مرفوض/فائز سابقًا)، أو انتهت صلاحيته.
     """
+    # القفل قبل قراءة الحالة: ترسيتان متزامنتان كانتا تريان
+    # SENT/QUOTED معًا فتنشئان أمرَي شراء لنفس الطلب. الصف المقفل
+    # يجعل الثانية ترى AWARDED فترفض.
+    rfq = SupplierRFQ.objects.select_for_update().get(pk=rfq.pk)
     if rfq.status not in (SupplierRFQ.Status.SENT, SupplierRFQ.Status.QUOTED):
         raise ValueError("لا يمكن الترسية على طلب بهذه الحالة.")
     try:
@@ -2847,11 +2873,19 @@ def reverse_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
         elif tracking == "SERIAL":
             serials = list(line.serial_numbers or [])
             if serials:
-                rows = list(ProductSerial.objects.filter(company=grn.company, serial_number__in=serials))
+                # مثل عكس الفاتورة: السيريال بمنتجه وفرعه، فسيريال انتقل
+                # إلى فرع آخر بتحويل مخزون لا يُحذف بعكس استلام قديم.
+                scope = {
+                    "company": grn.company,
+                    "branch": grn.branch,
+                    "product": line.product,
+                    "serial_number__in": serials,
+                }
+                rows = list(ProductSerial.objects.filter(**scope))
                 not_available = [r.serial_number for r in rows if r.status != ProductSerial.Status.AVAILABLE]
                 if not_available:
                     raise ValueError(f"السيريال {not_available[0]} غير متاح — لا يمكن عكس إذن الاستلام.")
-                ProductSerial.objects.filter(company=grn.company, serial_number__in=serials).delete()
+                ProductSerial.objects.filter(**scope).delete()
     reverse_journal(grn.journal_entry, created_by=user)
     grn.status = GoodsReceiptNote.Status.REVERSED
     grn.save(update_fields=["status"])
@@ -2859,6 +2893,13 @@ def reverse_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
     grn.purchase_order = order
     for line in lines:
         pol = locked_pols.get(line.purchase_order_line_id, line.purchase_order_line)
+        # كفاية قبل الطرح: عكس مزدوج أو استلام مُعدَّل كان ينزل
+        # received_quantity تحت الصفر فيسمح باستلام أكثر من المطلوب.
+        if pol.received_quantity < line.received_quantity:
+            raise ValueError(
+                f"المستلم على بند الأمر ({pol.received_quantity}) أقل من كمية عكس الإذن "
+                f"({line.received_quantity}) — راجع الاستلامات أو العكس السابق."
+            )
         pol.received_quantity -= line.received_quantity
         pol.save(update_fields=["received_quantity"])
     refresh_order_receipt_status(order, user=user)

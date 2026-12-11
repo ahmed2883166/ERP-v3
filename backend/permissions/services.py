@@ -726,7 +726,11 @@ def assert_can_write_role_permissions(actor, company, role, codes):
     if extra:
         raise PermissionEscalation(f"لا يمكنك منح صلاحيات لا تملكها: {'، '.join(extra)}.", missing=extra)
     # فوق قاعدة «لا تمنح ما لا تملك»: الصلاحيات الحساسة يمنحها المدير العام وحده.
-    assert_admin_only_grants(actor, company, codes)
+    # الحارس على **الفرق** لا على كل الأكواد: دور فيه أصلاً reports:view_payroll
+    # (مثل finance_manager) يبقى قابلاً للتعديل وإعادة التسمية من صاحب
+    # permissions:edit؛ الممنوع هو إضافة الصلاحية لدور لا يملكها.
+    previous = role_permission_codes(role) if role is not None and role.pk is not None else set()
+    assert_admin_only_grants(actor, company, [code for code in (codes or []) if code not in previous])
 
 
 def assert_role_unassigned(role):

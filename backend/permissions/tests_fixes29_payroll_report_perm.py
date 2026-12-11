@@ -6,7 +6,7 @@ from rest_framework.test import APIClient
 
 from core.models import User
 from permissions.models import Permission, Role, RolePermission
-from permissions.services import assign_role, seed_default_roles
+from permissions.services import assign_role, role_permission_codes, seed_default_roles
 from purchasing.tests import make_company
 
 PAYROLL_URL = "/api/reports/payroll-tax/"
@@ -121,3 +121,56 @@ class PayrollReportPermissionTests(TestCase):
         self.assertEqual(resp.status_code, 403, resp.content)
         resp = self.client.get(INCOME_URL)
         self.assertEqual(resp.status_code, 200, resp.content)
+
+
+class AdminOnlyGrantDeltaTests(TestCase):
+    """fixes29 (ملحق) — حارس المنح الحساس على **الفرق** لا على كل أكواد الدور.
+
+    دور فيه reports:view_payroll أصلاً (finance_manager) لازم يفضل قابلاً
+    للتعديل وإعادة التسمية من صاحب permissions:edit؛ الممنوع هو إضافة
+    الصلاحية لدور لا يملكها.
+    """
+
+    def setUp(self):
+        self.company, self.branch, self.admin = make_company()
+        self.roles = seed_default_roles(self.company)
+        self.client = APIClient()
+        manager_role = self.roles["finance_manager"]
+        for module_code, action in (("permissions", "view"), ("permissions", "edit"), ("permissions", "create")):
+            RolePermission.objects.get_or_create(
+                role=manager_role, permission=Permission.objects.get(module__code=module_code, action=action)
+            )
+        self.manager_role = manager_role
+        self.manager = User.objects.create_user(
+            username="fin_mgr_delta", password="x", role=User.Role.ACCOUNTANT, company=self.company, branch=self.branch
+        )
+        assign_role(self.manager, manager_role, self.company, self.branch)
+        self.client.force_authenticate(user=self.manager)
+
+    def test_role_that_already_has_payroll_stays_editable_by_non_admin(self):
+        resp = self.client.patch(
+            f"{ROLES_URL}{self.manager_role.pk}/",
+            {"name_ar": "المدير المالي (معدّل)"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.manager_role.refresh_from_db()
+        self.assertEqual(self.manager_role.name_ar, "المدير المالي (معدّل)")
+
+    def test_non_admin_still_cannot_add_payroll_to_another_role(self):
+        # دور مكوّن من صلاحيات يملكها المدير المالي فعلًا، فالحارس الوحيد
+        # اللي يقف في الطريق هو حارس المنح الحساس.
+        target = Role.objects.create(company=self.company, code="plain_reader", name_ar="قارئ")
+        for module_code, action in (("core", "view"), ("reports", "view")):
+            RolePermission.objects.create(
+                role=target, permission=Permission.objects.get(module__code=module_code, action=action)
+            )
+        codes = sorted(role_permission_codes(target)) + ["reports:view_payroll"]
+        resp = self.client.patch(
+            f"{ROLES_URL}{target.pk}/",
+            {"permission_codes": codes},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 403, resp.content)
+        self.assertIn("المدير العام", str(resp.json()["detail"]))
+        self.assertNotIn("reports:view_payroll", role_permission_codes(target))

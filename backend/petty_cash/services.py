@@ -76,24 +76,50 @@ def _parse_date(value):
 
 
 def _petty_cash_account(company):
-    """حساب 1020 «صندوق النثريات» — يُنشأ بالاسم الافتراضي إن لم يوجد."""
+    """حساب 1020 «صندوق النثريات» — يُنشأ بالاسم الافتراضي إن لم يوجد.
+
+    الحساب الموجود مسبقًا يُفحص: لو نوعه ليس أصلًا (مصروف/التزام)
+    أو موقوفًا أو مرتبطًا بحساب خزينة، فاستخدامه يُفسد القيود
+    والتدفقات النقدية بدل أن يُرفض بخطأ واضح.
+    """
     from accounting.models import ChartOfAccount
+
+    from treasury.models import TreasuryAccount
 
     account, _ = ChartOfAccount.objects.get_or_create(
         company=company,
         code=PETTY_CASH_ACCOUNT_CODE,
         defaults={"name_ar": "صندوق النثريات", "kind": ChartOfAccount.Kind.ASSET},
     )
+    if account.kind != ChartOfAccount.Kind.ASSET:
+        raise ValidationError(
+            f"حساب {PETTY_CASH_ACCOUNT_CODE} «{account.name_ar}» نوعه غير أصل — صندوق النثريات يحتاج حساب أصول (نقدية)."
+        )
+    if not account.is_active:
+        raise ValidationError(
+            f"حساب {PETTY_CASH_ACCOUNT_CODE} «{account.name_ar}» موقوف — أعِد تنشيطه أو اربط حسابًا آخر."
+        )
+    if TreasuryAccount.objects.filter(company=company, account=account).exists():
+        raise ValidationError(
+            f"حساب {PETTY_CASH_ACCOUNT_CODE} «{account.name_ar}» مرتبط بحساب خزينة — "
+            "صندوق النثريات يحتاج حسابًا مستقلًا عن حسابات الخزينة."
+        )
     return account
 
 
 def _fund_branch_id(fund):
-    """فرع الصندوق: فرع حساب التمويل الذي جاء منه نقد الصندوق.
+    """فرع الصندوق المحفوظ، وللصناديق القديمة: فرع حساب التمويل.
 
-    لا عمود فرع على الصندوق نفسه، وفرعه لا يُخترع: هو فرع الحساب
-    الذي مُوّل منه — والصندوق يُنشأ بحساب تمويل وأمين على الفرع نفسه.
+    الفرع يُحفظ على الصندوق عند إنشائه؛ الاعتماد على حساب التمويل
+    وحده كان يجعل تغيير فرع الحساب لاحقًا ينقل تاريخ الصندوق كله
+    إلى فرع آخر. الصندوق بلا فرع (قديم) يُقرأ من حساب التمويل كما
+    كان.
     """
-    if fund is None or fund.funding_treasury_account_id is None:
+    if fund is None:
+        return None
+    if fund.branch_id is not None:
+        return fund.branch_id
+    if fund.funding_treasury_account_id is None:
         return None
     return fund.funding_treasury_account.branch_id
 
@@ -105,7 +131,11 @@ def _fund_branch(fund):
     بينما تمويله مسجّل على فرعه، فيفوت ميزان الفرع المصروف كله
     ويظل حساب 1020 في الفرع يزيد بلا مقابل.
     """
-    if fund is None or fund.funding_treasury_account_id is None:
+    if fund is None:
+        return None
+    if fund.branch_id is not None:
+        return fund.branch
+    if fund.funding_treasury_account_id is None:
         return None
     return fund.funding_treasury_account.branch
 
@@ -254,6 +284,7 @@ def create_fund(
         approved_amount=approved,
         initial_funding_amount=funding,
         funding_treasury_account=funding_treasury_account,
+        branch=funding_treasury_account.branch,
         funding_transaction=txn,
         funding_journal=txn.journal_entry,
         created_by=created_by,

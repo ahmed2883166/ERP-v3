@@ -47,6 +47,17 @@ class PettyCashFund(models.Model):
         verbose_name="أمين الصندوق",
         related_name="petty_cash_funds",
     )
+    # فرع الصندوق يُحفظ عند الإنشاء ولا يُشتقّ من حساب التمويل في
+    # كل قراءة: تغيير فرع حساب التمويل لاحقًا كان ينقل تاريخ الصندوق
+    # كله إلى فرع آخر. null لصناديق قديمة (تُقرأ من حساب التمويل).
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="petty_cash_funds",
+    )
     approved_amount = models.DecimalField("المبلغ المعتمد", **MONEY)
     initial_funding_amount = models.DecimalField("التمويل الأولي", **MONEY)
     funding_treasury_account = models.ForeignKey(
@@ -100,7 +111,14 @@ class PettyCashFund(models.Model):
 
     @property
     def replenished_total(self) -> Decimal:
-        """مجموع إعادة التعبئة المرحّلة (تسويات POSTED)."""
+        """مجموع إعادة التعبئة المرحّلة (تسويات POSTED).
+
+        قائمة الصناديق تُمرّر التجميع كـannotation (استعلام واحد)
+        بدل ثلاث تجميعات لكل صندوق.
+        """
+        cached = getattr(self, "_replenished_total", None)
+        if cached is not None:
+            return Decimal(cached)
         return self.settlements.filter(status=PettyCashSettlement.Status.POSTED).aggregate(
             total=Sum("replenishment_amount")
         )["total"] or Decimal("0")
@@ -108,6 +126,9 @@ class PettyCashFund(models.Model):
     @property
     def spent_total(self) -> Decimal:
         """مجموع المصروفات المرحّلة."""
+        cached = getattr(self, "_spent_total", None)
+        if cached is not None:
+            return Decimal(cached)
         return self.expenses.filter(status=PettyCashExpense.Status.POSTED).aggregate(total=Sum("amount"))[
             "total"
         ] or Decimal("0")
@@ -115,6 +136,9 @@ class PettyCashFund(models.Model):
     @property
     def adjustments_total(self) -> Decimal:
         """مجموع فروقات الجرد (موجب = زيادة، سالب = عجز)."""
+        cached = getattr(self, "_adjustments_total", None)
+        if cached is not None:
+            return Decimal(cached)
         return self.counts.aggregate(total=Sum("difference"))["total"] or Decimal("0")
 
     @property

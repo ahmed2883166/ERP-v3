@@ -3,6 +3,8 @@
 import functools
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db.models import DecimalField, OuterRef, Subquery, Sum
+from django.db.models.functions import Coalesce
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
@@ -58,6 +60,14 @@ def _service_error(func):
     return wrapper
 
 
+def _int_param(value, label="المعرّف"):
+    """معرّف رقمي من الـquery string — نص غير رقمي كان يرمي ValueError → 500."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise DRFValidationError({label: "قيمة غير صالحة."}) from None
+
+
 def _get_employee(company, pk):
     try:
         return Employee.objects.get(pk=pk, company=company)
@@ -74,14 +84,14 @@ def _get_treasury(company, pk):
 
 class PettyCashFundViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = PettyCashFund.objects.select_related(
-        "custodian", "funding_treasury_account", "company"
+        "custodian", "funding_treasury_account", "company", "branch"
     ).prefetch_related("expenses__expense_account", "settlements", "counts", "handovers")
     serializer_class = PettyCashFundSerializer
     filter_backends = [SearchFilter]
     search_fields = ["name", "code", "custodian__full_name_ar", "custodian__full_name_en", "custodian__code"]
     http_method_names = ["get", "post", "head", "options"]
-    # لا عمود فرع على الصندوق: فرعه فرع حساب التمويل الذي جاء منه نقد الصندوق.
-    branch_field = "funding_treasury_account__branch"
+    # فرع الصندوق محفوظ عليه من إنشائه (لا يُشتقّ من حساب التمويل في كل قراءة).
+    branch_field = "branch"
     permission_map = {
         "list": READ,
         "retrieve": READ,
@@ -95,9 +105,42 @@ class PettyCashFundViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
 
     def get_queryset(self):
         qs = self.apply_branch_filter(super().get_queryset())
+        # تجميع الرصيد في نفس الاستعلام بدل ثلاث تجميعات لكل صندوق (N+1).
+        qs = qs.annotate(
+            _replenished_total=Coalesce(
+                Subquery(
+                    PettyCashSettlement.objects.filter(fund=OuterRef("pk"), status=PettyCashSettlement.Status.POSTED)
+                    .values("fund")
+                    .annotate(total=Sum("replenishment_amount"))
+                    .values("total")[:1]
+                ),
+                0,
+                output_field=DecimalField(max_digits=15, decimal_places=2),
+            ),
+            _spent_total=Coalesce(
+                Subquery(
+                    PettyCashExpense.objects.filter(fund=OuterRef("pk"), status=PettyCashExpense.Status.POSTED)
+                    .values("fund")
+                    .annotate(total=Sum("amount"))
+                    .values("total")[:1]
+                ),
+                0,
+                output_field=DecimalField(max_digits=15, decimal_places=2),
+            ),
+            _adjustments_total=Coalesce(
+                Subquery(
+                    PettyCashCount.objects.filter(fund=OuterRef("pk"))
+                    .values("fund")
+                    .annotate(total=Sum("difference"))
+                    .values("total")[:1]
+                ),
+                0,
+                output_field=DecimalField(max_digits=15, decimal_places=2),
+            ),
+        )
         custodian = self.request.query_params.get("custodian")
         if custodian:
-            qs = qs.filter(custodian_id=custodian)
+            qs = qs.filter(custodian_id=_int_param(custodian, "custodian"))
         return filter_by_status(qs, self.request)
 
     @_service_error
@@ -246,7 +289,7 @@ class PettyCashExpenseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Re
     filter_backends = [SearchFilter]
     search_fields = ["description", "receipt_ref", "fund__name", "fund__code"]
     # المصروف يتبع فرع صندوقه.
-    branch_field = "fund__funding_treasury_account__branch"
+    branch_field = "fund__branch"
     permission_map = {
         "list": READ,
         "retrieve": READ,
@@ -257,7 +300,7 @@ class PettyCashExpenseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Re
         qs = self.apply_branch_filter(super().get_queryset())
         fund = self.request.query_params.get("fund")
         if fund:
-            qs = qs.filter(fund_id=fund)
+            qs = qs.filter(fund_id=_int_param(fund, "fund"))
         qs = filter_by_status(qs, self.request)
         return filter_by_date_range(qs, self.request, "expense_date")
 
@@ -274,7 +317,7 @@ class PettyCashSettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
     queryset = PettyCashSettlement.objects.select_related("fund", "treasury_account", "company")
     serializer_class = PettyCashSettlementSerializer
     # التسوية تتبع فرع صندوقها.
-    branch_field = "fund__funding_treasury_account__branch"
+    branch_field = "fund__branch"
     permission_map = {
         "list": READ,
         "retrieve": READ,
@@ -285,7 +328,7 @@ class PettyCashSettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
         qs = self.apply_branch_filter(super().get_queryset())
         fund = self.request.query_params.get("fund")
         if fund:
-            qs = qs.filter(fund_id=fund)
+            qs = qs.filter(fund_id=_int_param(fund, "fund"))
         qs = filter_by_status(qs, self.request)
         return filter_by_date_range(qs, self.request, "settlement_date")
 
@@ -304,14 +347,14 @@ class PettyCashCountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Read
     queryset = PettyCashCount.objects.select_related("fund", "company")
     serializer_class = PettyCashCountSerializer
     # الجرد يتبع فرع صندوقه.
-    branch_field = "fund__funding_treasury_account__branch"
+    branch_field = "fund__branch"
     permission_map = {"list": READ, "retrieve": READ}
 
     def get_queryset(self):
         qs = self.apply_branch_filter(super().get_queryset())
         fund = self.request.query_params.get("fund")
         if fund:
-            qs = qs.filter(fund_id=fund)
+            qs = qs.filter(fund_id=_int_param(fund, "fund"))
         return filter_by_date_range(qs, self.request, "count_date")
 
 
@@ -319,12 +362,12 @@ class PettyCashCustodianHandoverViewSet(CompanyScopedMixin, BranchScopedMixin, v
     queryset = PettyCashCustodianHandover.objects.select_related("fund", "from_employee", "to_employee", "company")
     serializer_class = PettyCashCustodianHandoverSerializer
     # التسليم يتبع فرع صندوقه.
-    branch_field = "fund__funding_treasury_account__branch"
+    branch_field = "fund__branch"
     permission_map = {"list": READ, "retrieve": READ}
 
     def get_queryset(self):
         qs = self.apply_branch_filter(super().get_queryset())
         fund = self.request.query_params.get("fund")
         if fund:
-            qs = qs.filter(fund_id=fund)
+            qs = qs.filter(fund_id=_int_param(fund, "fund"))
         return filter_by_date_range(qs, self.request, "handover_date")

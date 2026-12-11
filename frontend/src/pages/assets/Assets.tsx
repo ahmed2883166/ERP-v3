@@ -885,12 +885,19 @@ export default function RegisterPage() {
                             {r.status === "DRAFT" && canPost && (
                               <button
                                 className="btn btn-sm btn-primary"
-                                onClick={() =>
+                                onClick={() => {
+                                  if (
+                                    !window.confirm(
+                                      `ترحيل عكس الاضمحلال للأصل ${r.asset_code ?? r.asset} (${r.event_date})` +
+                                        ` بمبلغ ${fmtMoney(r.reversal_amount)}؟ سيُرحَّل قيد دخل بعكس الاضمحلال.`,
+                                    )
+                                  )
+                                    return;
                                   runAction(
                                     () => impairmentReversalsApi.post(r.id),
                                     "تم ترحيل عكس الاضمحلال وقيد دخله.",
-                                  )
-                                }
+                                  );
+                                }}
                               >
                                 ترحيل
                               </button>
@@ -898,12 +905,21 @@ export default function RegisterPage() {
                             {r.status === "POSTED" && canReverse && (
                               <button
                                 className="btn btn-sm btn-outline-danger"
-                                onClick={() =>
+                                onClick={() => {
+                                  if (
+                                    !window.confirm(
+                                      `إلغاء عكس الاضمحلال للأصل ${r.asset_code ?? r.asset} (${r.event_date})` +
+                                        ` بمبلغ ${fmtMoney(r.reversal_amount)}` +
+                                        (r.reversal_journal_number ? ` — القيد ${r.reversal_journal_number}` : "") +
+                                        "؟ سيُرحَّل قيد عكسي.",
+                                    )
+                                  )
+                                    return;
                                   runAction(
                                     () => impairmentReversalsApi.reverse(r.id),
                                     "أُلغي عكس الاضمحلال بقيد عكسي.",
-                                  )
-                                }
+                                  );
+                                }}
                               >
                                 إلغاء العكس
                               </button>

@@ -287,7 +287,14 @@ export function RequestsPage() {
                             <button
                               className="btn btn-primary"
                               type="button"
-                              onClick={() => act(r.id, "approve", r.document_number)}
+                              onClick={() =>
+                                act(
+                                  r.id,
+                                  "approve",
+                                  `${r.document_number} — ${DOC_TYPE_LABELS[r.doc_type] ?? r.doc_type}` +
+                                    (r.requested_amount ? ` بمبلغ ${fmtMoney(r.requested_amount)}` : ""),
+                                )
+                              }
                             >
                               اعتماد
                             </button>{" "}

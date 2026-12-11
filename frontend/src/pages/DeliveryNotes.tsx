@@ -297,7 +297,7 @@ export default function DeliveryNotesPage() {
                         <button
                           className="btn btn-sm btn-primary"
                           disabled={actions.busy(n.id, "post")}
-                          onClick={() => actions.act(n.id, "post")}
+                          onClick={() => actions.act(n.id, "post", n.number)}
                         >
                           {actions.busy(n.id, "post") ? "…" : "ترحيل"}
                         </button>

@@ -252,12 +252,12 @@ export default function SalesReturnsPage() {
                     {showActions && (
                       <td className="row-actions">
                         {canPost && r.status === "DRAFT" && (
-                          <button className="btn btn-sm btn-outline-secondary" disabled={actions.busy(r.id)} onClick={() => void actions.act(r.id, "post")}>
+                          <button className="btn btn-sm btn-outline-secondary" disabled={actions.busy(r.id)} onClick={() => void actions.act(r.id, "post", r.number)}>
                             ترحيل
                           </button>
                         )}
                         {canReverse && r.status === "POSTED" && (
-                          <button className="btn btn-sm btn-outline-danger" disabled={actions.busy(r.id)} onClick={() => void actions.act(r.id, "reverse")}>
+                          <button className="btn btn-sm btn-outline-danger" disabled={actions.busy(r.id)} onClick={() => void actions.act(r.id, "reverse", r.number)}>
                             عكس
                           </button>
                         )}

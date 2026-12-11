@@ -314,7 +314,7 @@ export default function LandedCostsPage() {
                           <button
                             className="btn btn-sm"
                             disabled={actions.busy(d.id, "reverse")}
-                            onClick={() => actions.act(d.id, "reverse")}
+                            onClick={() => actions.act(d.id, "reverse", d.number)}
                           >
                             عكس
                           </button>

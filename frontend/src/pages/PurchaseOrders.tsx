@@ -211,7 +211,7 @@ export default function PurchaseOrdersPage() {
                     {canApprove && (
                       <td className="row-actions">
                         {o.status === "DRAFT" && (
-                          <button className="btn btn-sm btn-outline-secondary" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "approve")}>
+                          <button className="btn btn-sm btn-outline-secondary" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "approve", o.number)}>
                             اعتماد
                           </button>
                         )}

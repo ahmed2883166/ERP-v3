@@ -286,7 +286,7 @@ export default function CustomerRefundsPage() {
                         <button
                           className="btn btn-sm"
                           disabled={actions.busy(r.id, "reverse")}
-                          onClick={() => actions.act(r.id, "reverse")}
+                          onClick={() => actions.act(r.id, "reverse", r.number)}
                         >
                           عكس
                         </button>

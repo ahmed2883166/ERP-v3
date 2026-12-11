@@ -66,7 +66,7 @@ describe("InventoryNrvPanel — تأكيد الترحيل والعكس", () => {
     await waitFor(() =>
       expect(apiPostNoBody).toHaveBeenCalledWith("/retail/nrv-assessments/3/post/"),
     );
-    expect(vi.mocked(window.confirm).mock.calls[0][0] as string).toContain("100.00");
+    expect(vi.mocked(window.confirm).mock.calls[0][0] as string).toContain("NRV-3");
   }, 30000);
 
   it("لا تعكس عند إلغاء التأكيد وتعكس بعد التأكيد", async () => {

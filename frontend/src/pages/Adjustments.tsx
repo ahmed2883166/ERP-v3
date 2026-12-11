@@ -209,7 +209,7 @@ export default function AdjustmentsPage() {
                     {canPost && (
                       <td className="row-actions">
                         {a.status === "DRAFT" && (
-                          <button className="btn btn-sm btn-outline-secondary" disabled={actions.busy(a.id)} onClick={() => void actions.act(a.id, "post")}>
+                          <button className="btn btn-sm btn-outline-secondary" disabled={actions.busy(a.id)} onClick={() => void actions.act(a.id, "post", a.number)}>
                             ترحيل
                           </button>
                         )}

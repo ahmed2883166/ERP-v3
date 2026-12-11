@@ -324,7 +324,7 @@ export default function GoodsReceiptsPage() {
                           <button
                             className="btn btn-sm btn-outline-secondary"
                             disabled={actions.busy(r.id)}
-                            onClick={() => void actions.act(r.id, "post")}
+                            onClick={() => void actions.act(r.id, "post", r.number)}
                           >
                             ترحيل الاستلام
                           </button>
@@ -333,7 +333,7 @@ export default function GoodsReceiptsPage() {
                           <button
                             className="btn btn-sm btn-outline-secondary"
                             disabled={actions.busy(r.id)}
-                            onClick={() => void actions.act(r.id, "reverse")}
+                            onClick={() => void actions.act(r.id, "reverse", r.number)}
                           >
                             عكس
                           </button>

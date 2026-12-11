@@ -317,12 +317,22 @@ export function QtyLinesEditor({
 }
 
 /** Row action bound to a base path, e.g. "/purchasing/orders". */
+// الإجراءات التي ترحّل قيودًا أو تعكسها أو تعتمد مستندًا: تأكيد مركزي واحد
+// هنا يغطي كل الشاشات التي تستخدم الخطاف، بلا تأكيدات مكرّرة في كل صفحة.
+const DOC_ACTION_QUESTIONS: Record<string, string> = {
+  post: "ترحيل المستند يرحّل قيوده وحركاته المخزنية/الخزينة نهائيًا",
+  reverse: "عكس المستند يرحّل قيدًا عكسيًا ويعيد الآثار كما كانت",
+  approve: "اعتماد المستند يجعله نافذًا للمراحل التالية",
+};
+
 export function useDocAction(basePath: string, reload: () => Promise<void>) {
   const [busyId, setBusyId] = useState<number | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const act = async <T = unknown>(id: number, action: string): Promise<T | null> => {
+  const act = async <T = unknown>(id: number, action: string, label?: string): Promise<T | null> => {
+    const question = DOC_ACTION_QUESTIONS[action];
+    if (question && !window.confirm(`${question} — ${label ?? `#${id}`}. متابعة؟`)) return null;
     setBusyId(id);
     setBusyAction(action);
     setError(null);

@@ -424,12 +424,12 @@ export default function PurchaseInvoicesPage() {
                     {showActions && (
                       <td className="row-actions">
                         {canPost && inv.status === "DRAFT" && (
-                          <button className="btn btn-sm btn-outline-secondary" disabled={actions.busy(inv.id)} onClick={() => void actions.act(inv.id, "post")}>
+                          <button className="btn btn-sm btn-outline-secondary" disabled={actions.busy(inv.id)} onClick={() => void actions.act(inv.id, "post", inv.number)}>
                             ترحيل
                           </button>
                         )}
                         {canReverse && inv.status === "POSTED" && (
-                          <button className="btn btn-sm btn-outline-danger" disabled={actions.busy(inv.id)} onClick={() => void actions.act(inv.id, "reverse")}>
+                          <button className="btn btn-sm btn-outline-danger" disabled={actions.busy(inv.id)} onClick={() => void actions.act(inv.id, "reverse", inv.number)}>
                             عكس
                           </button>
                         )}

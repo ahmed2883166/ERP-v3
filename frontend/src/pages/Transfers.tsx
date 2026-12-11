@@ -255,7 +255,7 @@ export default function TransfersPage() {
                               <button
                                 className="btn btn-sm btn-outline-secondary"
                                 disabled={actions.busy(t.id)}
-                                onClick={() => void actions.act(t.id, "post")}
+                                onClick={() => void actions.act(t.id, "post", t.number)}
                               >
                                 ترحيل (خطوة واحدة)
                               </button>

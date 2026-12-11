@@ -287,7 +287,7 @@ export function RequestsPage() {
                             <button
                               className="btn btn-primary"
                               type="button"
-                              onClick={() => act(r.id, "approve")}
+                              onClick={() => act(r.id, "approve", r.document_number)}
                             >
                               اعتماد
                             </button>{" "}

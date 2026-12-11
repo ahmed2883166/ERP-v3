@@ -72,7 +72,7 @@ export default function StockPage() {
     if (opForm.unit_cost.trim() === "" || !Number.isFinite(cost) || cost < 0) {
       return setOpError("تكلفة الوحدة مطلوبة ولا تكون سالبة.");
     }
-    if (!window.confirm(`فتح رصيد افتتاحي: ${qty} × ${cost}؟ سيُرحَّل قيد مقابل 3100.`)) return;
+    if (!window.confirm(`فتح رصيد افتتاحي: ${qty} × ${cost}؟ سيُرحَّل قيد مقابل حساب الأرصدة الافتتاحية.`)) return;
     try {
       await apiPost("/retail/opening-stock/", { branch: Number(opForm.branch), warehouse: opForm.warehouse ? Number(opForm.warehouse) : null, product: Number(opForm.product), quantity: opForm.quantity, unit_cost: opForm.unit_cost, opening_date: opForm.opening_date, notes: opForm.notes });
       openings.setData(await apiGet<OpeningStockRow[]>(`/retail/opening-stock/?company=${companyId}`));

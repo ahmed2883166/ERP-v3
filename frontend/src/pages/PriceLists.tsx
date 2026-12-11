@@ -85,6 +85,13 @@ export default function PriceListsPage() {
   };
 
   const setDefault = async (id: number) => {
+    const target = (lists.data ?? []).find((l) => l.id === id);
+    if (
+      !window.confirm(
+        `تعيين قائمة «${target?.name ?? id}» كقائمة أسعار افتراضية؟ ستنطبق أسعارها على البيع في كل الفروع حيث لا قائمة أخرى.`,
+      )
+    )
+      return;
     try {
       await apiPostNoBody(`/price_lists/price-lists/${id}/set-default/`);
       await reload();

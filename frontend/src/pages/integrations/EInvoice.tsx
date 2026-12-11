@@ -82,6 +82,13 @@ export function EInvoicePage() {
   };
 
   const queue = async () => {
+    if (
+      !window.confirm(
+        "إضافة الفاتورة إلى صندوق الصادر تُنشئ طلب إرسال جاهزًا لدى الهيئة الضريبية" +
+          " (لا يُرسل الآن — الإرسال خطوة منفصلة من شاشة الصندوق). متابعة؟",
+      )
+    )
+      return;
     setError(null);
     try {
       await apiPost("/integrations/einvoice-records/queue/", { sales_invoice: Number(invoiceId) });

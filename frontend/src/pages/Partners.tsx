@@ -98,6 +98,14 @@ function PartnerSection({
       setFormError("أدخل الرصيد الافتتاحي الجديد وسبب التعديل.");
       return;
     }
+    const party = (list.data ?? []).find((p) => p.id === editingId);
+    if (
+      !window.confirm(
+        `تعديل الرصيد الافتتاحي لـ${party?.name ?? "الشريك"} إلى ${fmtMoney(Number(newOpeningBalance) || 0)}` +
+          ` (كان ${fmtMoney(party?.opening_balance ?? 0)})؟ التعديل يُسجَّل في سجل التدقيق ويؤثر على أرصدة التقارير.`,
+      )
+    )
+      return;
     setFormError(null);
     setAdjusting(true);
     try {

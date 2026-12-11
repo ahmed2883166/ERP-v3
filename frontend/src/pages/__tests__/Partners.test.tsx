@@ -57,6 +57,7 @@ describe("PartnersPage — الرصيد الافتتاحي", () => {
       if (path.includes("/partners/payment-terms/")) return Promise.resolve([]);
       return Promise.reject(new Error(`unexpected ${path}`));
     });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
     vi.mocked(apiPost).mockResolvedValue({ ...customer, opening_balance: 7000 });
     vi.mocked(apiPut).mockResolvedValue(customer);
   });

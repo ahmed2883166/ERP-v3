@@ -78,7 +78,8 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
         "partial_update": ("cheques", "edit"),
         "clear": ("cheques", "post"),
         "bounce": ("cheques", "reverse"),
-        "cancel": ("cheques", "edit"),
+        # CHQ-02: إلغاء الشيك يعكس أثره المحاسبي، فيحتاج صلاحية العكس لا التعديل.
+        "cancel": ("cheques", "reverse"),
     }
 
     def get_queryset(self):

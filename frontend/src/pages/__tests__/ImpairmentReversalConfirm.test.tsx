@@ -109,7 +109,7 @@ describe("AssetsPage — تأكيد عكس الاضمحلال", () => {
 
   it("لا تلغي العكس عند إلغاء التأكيد", async () => {
     vi.mocked(window.confirm).mockReturnValue(false);
-    const button = await openAsset();
+    await openAsset();
     fireEvent.click(screen.getByRole("button", { name: "إلغاء العكس" }));
     expect(apiPostNoBody).not.toHaveBeenCalled();
     const message = vi.mocked(window.confirm).mock.calls[0][0] as string;

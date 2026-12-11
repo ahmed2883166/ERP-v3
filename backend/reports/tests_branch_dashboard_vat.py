@@ -369,6 +369,12 @@ class VatRecoverableSplitTests(TaxReportBase):
         self.assertEqual(self._gl_2100(), Decimal("140.00"))
 
     def test_vat_settlement_journal_carries_treasury_branch(self):
+        # الإقرار لا يُقدَّم عن شهر لم ينتهِ، فهذا الاختبار وحده ينتقل
+        # إلى الشهر السابق المكتمل (بقية الاختبارات على تواريخها).
+        month_end = datetime.date.today().replace(day=1) - datetime.timedelta(days=1)
+        month_start = month_end.replace(day=1)
+        create_fiscal_year(self.company, month_start.year)
+        self.day = month_start.replace(day=15)
         self._buy_mixed()  # صافي الإقرار −140 (دائن مسترد)
         cash = TreasuryAccount.objects.create(
             company=self.company,
@@ -379,9 +385,9 @@ class VatRecoverableSplitTests(TaxReportBase):
             opening_balance=Decimal("0"),
             current_balance=Decimal("0"),
         )
-        vat = create_vat_return(self.company, datetime.date(2027, 1, 1), datetime.date(2027, 1, 31), user=self.user)
+        vat = create_vat_return(self.company, month_start, month_end, user=self.user)
         submit_vat_return(vat, user=self.user)
-        settle_vat_return(vat, treasury_account=cash, settlement_date=datetime.date(2027, 1, 31), user=self.user)
+        settle_vat_return(vat, treasury_account=cash, settlement_date=month_end, user=self.user)
         vat.refresh_from_db()
         entry = vat.settlement_entry
         self.assertIsNotNone(entry)

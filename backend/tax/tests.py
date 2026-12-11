@@ -10,7 +10,7 @@ from rest_framework.test import APIClient
 from accounting.services import get_account, seed_default_chart
 from audit.models import AuditLog
 from core.models import User
-from core.services import create_company_with_setup
+from core.services import create_company_with_setup, create_fiscal_year
 from modules.services import activate_activity, activate_core_modules
 from partners.services import create_supplier_with_opening
 from permissions.services import assign_role, seed_default_roles
@@ -71,7 +71,12 @@ class VatReturnTests(TestCase):
         self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.today = datetime.date.today()
+        # فترة إقرار مكتملة: آخر يوم في الشهر السابق. التقديم مرفوض عن
+        # شهر لم ينتهِ، وتواريخ الفواتير/التسوية تتبع الفترة نفسها فيبقى
+        # كل شيء داخلها. في يناير تقع الفترة في السنة المالية السابقة
+        # فتُنشأ حتى تُفتح فترة ترحيل فواتيرها.
+        self.today = datetime.date.today().replace(day=1) - datetime.timedelta(days=1)
+        create_fiscal_year(self.company, self.today.year)
         self.supplier = create_supplier_with_opening(company=self.company, name="مورّد اختبار", opening_balance=0)
         self.product = Product.objects.create(
             company=self.company,

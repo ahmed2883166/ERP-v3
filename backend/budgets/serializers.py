@@ -55,7 +55,11 @@ class BudgetLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         amount = Decimal(value)
         if not amount.is_finite() or amount < 0:
             raise serializers.ValidationError("المبلغ يجب أن يكون صفرًا أو أكبر.")
-        if amount != amount.quantize(Decimal("0.01")) or amount > MAX_BUDGET_AMOUNT:
+        # الحد الأقصى قبل quantize (نفس ترتيب save_grid): مبلغ بأس كبير
+        # («1e50») يُخرج quantize عن دقة السياق فيرمي InvalidOperation.
+        if amount > MAX_BUDGET_AMOUNT:
+            raise serializers.ValidationError("المبلغ أكبر من المسموح (13 خانة صحيحة وخانتان عشريتان).")
+        if amount != amount.quantize(Decimal("0.01")):
             raise serializers.ValidationError("المبلغ غير صحيح: خانتان عشريتان على الأكثر.")
         return amount
 
@@ -76,6 +80,10 @@ class BudgetLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         fiscal_year = pick("fiscal_year")
         account = pick("account")
         month = pick("month")
+        # سنة مقفلة: أرقامها اعتُمدت، فلا سطر موازنة يُضاف أو يُعدّل فيها.
+        # الفحص هنا يغطي الإنشاء والتعديل (ومنها PATCH) لا شبكة الحفظ وحدها.
+        if fiscal_year is not None and fiscal_year.is_closed:
+            raise serializers.ValidationError("السنة المالية مقفلة — أعد فتحها أولًا لتعديل موازنتها.")
         if company is None or fiscal_year is None or account is None or month is None:
             return attrs
         duplicates = BudgetLine.objects.filter(

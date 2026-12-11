@@ -5,6 +5,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from django.db import transaction
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -18,6 +19,8 @@ from .services import budget_vs_actual
 
 READ = ("budgets", "view")
 MANAGE = ("budgets", "manage")
+# رسالة واحدة لرفض الكتابة في سنة مقفلة: الشبكة وسطورها القياسية.
+CLOSED_YEAR_DETAIL = "السنة المالية مقفلة — أعد فتحها أولًا لتعديل موازنتها."
 
 
 class BudgetLineViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
@@ -40,11 +43,42 @@ class BudgetLineViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.Mode
         self.assert_company_wide_write("تعديل الموازنات")
         serializer.save(company=self.get_company())
 
+    def get_queryset(self):
+        """سطور سنة مالية واحدة: `?fiscal_year=` إلزامي في القائمة.
+
+        شبكة الموازنة مفتاحها (الحساب، الشهر) داخل السنة المالية، فسطور
+        كل السنين في قائمة واحدة تدمج في الواجهة مبالغ سنة بمبالغ سنة
+        أخرى في العمود نفسه؛ والحفظ بعدها يكتب المبلغ المدموج في السنة
+        المختارة، فينتقل رقم سنة إلى سنة. الشركة مقصورة أصلًا في
+        CompanyScopedMixin، والسنة تُقصَر هنا.
+        """
+        queryset = super().get_queryset()
+        fiscal_year = self.request.query_params.get("fiscal_year")
+        if not fiscal_year:
+            if self.action == "list":
+                raise ValidationError({"detail": "السنة المالية مطلوبة لعرض سطور الموازنة: ?fiscal_year=<id>."})
+            return queryset
+        try:
+            fiscal_year_id = int(fiscal_year)
+        except (TypeError, ValueError):
+            raise ValidationError({"detail": "السنة المالية غير صحيحة."})
+        return queryset.filter(fiscal_year_id=fiscal_year_id)
+
+    def perform_destroy(self, instance):
+        # سنة مقفلة: حذف سطر موازنة تعديلٌ لموازنتها المعلنة كإضافة سطر
+        # أو تعديله؛ الحارس في المُسلسل يغطي الإنشاء والتعديل، والحذف
+        # يمر من هنا بلا مُسلسل فلا بد من فحصه.
+        if instance.fiscal_year.is_closed:
+            raise ValidationError({"detail": CLOSED_YEAR_DETAIL})
+        super().perform_destroy(instance)
+
     @action(detail=False, methods=["post"], url_path="save-grid")
     def save_grid(self, request):
         """حفظ شبكة موازنة دفعة واحدة:
         {fiscal_year, lines: [{account (كود أو معرّف), month, amount}]}.
         مبلغ صفر يحذف السطر إن وُجد.
+        الرد: `saved` عدد السطور المكتوبة، و`deleted` عدد المحذوفة (صفوف
+        حقيقية في القاعدة، لا خلايا أُرسلت بصفر).
         """
         # حفظ شبكة الموازنة يكتب موازنة الشركة كلها (بلا حقل فرع) —
         # نفس حارس تعديل الموازنات، لا تكفيه budgets:manage وحدها.
@@ -62,6 +96,11 @@ class BudgetLineViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.Mode
             fiscal_year = FiscalYear.objects.get(pk=fy_id, company=company)
         except (FiscalYear.DoesNotExist, TypeError, ValueError):
             return Response({"detail": "السنة المالية غير موجودة."}, status=status.HTTP_400_BAD_REQUEST)
+        # سنة مقفلة: أرقامها اعتُمدت وأُغلق قيدها، فتعديل موازنتها بعد
+        # الإقفال يغيّر رقابة سنة مقفلة بلا أثر محاسبي مقابل. تُرفض
+        # الدفعة كلها قبل التحقق من الصفوف (نفس نتيجة أي رفض آخر).
+        if fiscal_year.is_closed:
+            return Response({"detail": CLOSED_YEAR_DETAIL}, status=status.HTTP_400_BAD_REQUEST)
         # تحقق كامل من كل الصفوف قبل أي كتابة: صف واحد غير صحيح
         # يرفض الدفعة كلها، فلا حفظ جزئي ولا حذف جزئي.
         from accounting.models import ChartOfAccount
@@ -96,7 +135,14 @@ class BudgetLineViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.Mode
             if not amount.is_finite() or amount < 0:
                 errors.append(f"الصف {index}: المبلغ يجب أن يكون صفرًا أو أكبر.")
                 continue
-            if amount != amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) or amount > MAX_BUDGET_AMOUNT:
+            # الحد الأقصى قبل quantize: مبلغ بأس كبير («1e50») يُخرج quantize
+            # عن دقة سياق Decimal فيرمي InvalidOperation = خطأ 500، والمقارنة
+            # بالحد الأقصى رقم عادي لا ترمي. فحص الخانتين العشرية بعد ذلك
+            # يعمل على مبلغ داخل الحد فأمان.
+            if amount > MAX_BUDGET_AMOUNT:
+                errors.append(f"الصف {index}: المبلغ أكبر من المسموح.")
+                continue
+            if amount != amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP):
                 errors.append(f"الصف {index}: المبلغ غير صحيح.")
                 continue
             if isinstance(account_ref, str):
@@ -123,12 +169,29 @@ class BudgetLineViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.Mode
                 status=status.HTTP_400_BAD_REQUEST,
             )
         saved = 0
+        deleted = 0
+        # ترتيب الكتابة ثابت (حساب ثم شهر) لا ترتيب الطلب: حفظان متزامنان
+        # لنفس السنة بترتيبين مختلفين كانا يقفلان صفوفًا في اتجاهين متعاكسين
+        # فيقتل PostgreSQL أحدهما بجمود (deadlock = خطأ 500).
+        parsed.sort(key=lambda row: (row[0].pk, row[1]))
         with transaction.atomic():
+            # قفل صف السنة المالية قبل أي كتابة: كل كتابة موازنة لهذه السنة
+            # تمر من هنا، فيتسلسل الحفظان المتزامنان بدل أن يتصادما على
+            # unique_together (company, fiscal_year, account, month).
+            # والفحص بعد القفل يغلق نافذة إقفال السنة بين التحقق أعلاه
+            # والكتابة: سنة أُقفلت في هذه اللحظة تُرفض هنا لا تُكتب.
+            fiscal_year = FiscalYear.objects.select_for_update().get(pk=fiscal_year.pk)
+            if fiscal_year.is_closed:
+                return Response({"detail": CLOSED_YEAR_DETAIL}, status=status.HTTP_400_BAD_REQUEST)
             for account, month, amount in parsed:
                 if amount == 0:
-                    BudgetLine.objects.filter(
+                    # المبلغ صفر يحذف سطر الشهر؛ المحذوف يُعدّ وحده ولا يدخل
+                    # في `saved` (صفر يعني «لم يُكتب سطر»): عدّاد واحد يخلط
+                    # الكتابة بالحذف يعطي المستخدم رقمًا لا يطابق ما حدث.
+                    removed, _ = BudgetLine.objects.filter(
                         company=company, fiscal_year=fiscal_year, account=account, month=month
                     ).delete()
+                    deleted += removed
                     continue
                 BudgetLine.objects.update_or_create(
                     company=company,
@@ -138,7 +201,7 @@ class BudgetLineViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.Mode
                     defaults={"amount": amount},
                 )
                 saved += 1
-        return Response({"saved": saved})
+        return Response({"saved": saved, "deleted": deleted})
 
 
 class BudgetReportView(APIView):

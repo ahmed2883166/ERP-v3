@@ -3,6 +3,7 @@
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models import Q
 
 
 class Permission(models.Model):
@@ -129,7 +130,11 @@ class UserRole(models.Model):
     )
     branch = models.ForeignKey(
         "core.Branch",
-        on_delete=models.SET_NULL,
+        # RESTRICT لا SET_NULL: إفراغ فرع الإسناد يحوّله إسنادًا عامًا
+        # على الشركة كلها (انظر _role_ids_for_scope)، فيصير مدير الفرع
+        # بدوره شغّالًا في كل الفروع بصمت. حذف الفرع يبقى مسموحًا حين
+        # تُحذف إسناداته معه في نفس العملية (حذف الشركة)، لا وحده.
+        on_delete=models.RESTRICT,
         null=True,
         blank=True,
         verbose_name="الفرع",
@@ -140,7 +145,22 @@ class UserRole(models.Model):
     class Meta:
         verbose_name = "إسناد دور"
         verbose_name_plural = "إسنادات الأدوار"
-        unique_together = [("user", "role", "company")]
+        # التفرّد بالفرع: إسناد الدور نفسه لفرع آخر إسناد مستقل، فلا
+        # يبتلع get_or_create الفرع الجديد بلا أي خطأ. والفرع NULL
+        # (إسناد عام للشركة) له قيده المستقل، لأن NULL لا يساوي NULL
+        # في قيد عادي فكان يسمح بإسنادات عامة مكررة.
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "role", "company", "branch"],
+                condition=Q(branch__isnull=False),
+                name="uniq_user_role_company_branch",
+            ),
+            models.UniqueConstraint(
+                fields=["user", "role", "company"],
+                condition=Q(branch__isnull=True),
+                name="uniq_user_role_company_nobranch",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.user.username} — {self.role.name_ar} ({self.company.name})"

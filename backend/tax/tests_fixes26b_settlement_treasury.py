@@ -5,13 +5,11 @@
 from decimal import Decimal
 
 from django.test import TestCase
-from rest_framework.test import APIClient
 
 from accounting.models import JournalEntry
 from accounting.services import NegativeTreasuryConfirmationRequired, get_account
 from audit.models import AuditLog
-from core.models import Branch, User
-from permissions.services import assign_role, seed_default_roles
+from core.models import Branch
 from tax.models import VatReturn
 from tax.services import create_vat_return, settle_vat_return, submit_vat_return
 from tax import tests as tax_tests
@@ -147,7 +145,10 @@ class VatSettleTreasuryControlTests(TestCase):
         self.assertIsNotNone(vat.settlement_entry_id)
 
     # -- فرع حساب الخزينة ----------------------------------------------------
-    def test_settle_rejects_treasury_account_of_another_branch(self):
+    def test_settle_rejects_treasury_account_outside_active_branch(self):
+        # التسوية كتابة على الشركة كلها (تشترط نطاق كل الفروع — انظر
+        # tax/tests_fixes26c_vat_guards.py)، والفرع النشط في الطلب يضيّق
+        # خزينة التسوية: خزينة فرع آخر مرفوضة حتى لصاحب كل الفروع.
         branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
         other_bank = TreasuryAccount.objects.create(
             company=self.company,
@@ -158,34 +159,25 @@ class VatSettleTreasuryControlTests(TestCase):
             opening_balance=Decimal("100000"),
             current_balance=Decimal("100000"),
         )
-        roles = seed_default_roles(self.company)
-        accountant = User.objects.create_user(
-            username="acc26b",
-            password="Acc26b123",
-            role=User.Role.ACCOUNTANT,
-            company=self.company,
-            branch=self.branch,
-        )
-        assign_role(accountant, roles["accountant"], self.company, self.branch)
-        client = APIClient()
-        client.force_authenticate(user=accountant)
         vat = self._submitted()
         url = f"/api/tax/vat-returns/{vat.pk}/settle/"
-        resp = client.post(
+        resp = self.client.post(
             url,
             {"treasury_account": other_bank.pk, "settlement_date": str(self.end)},
             format="json",
+            HTTP_X_BRANCH=str(self.branch.pk),
         )
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("فرع آخر", str(resp.data))
         vat.refresh_from_db()
         self.assertIsNone(vat.settlement_entry_id)
         self.assertFalse(TreasuryTransaction.objects.filter(company=self.company).exists())
-        # حساب فرعه نفسه يمر.
-        resp = client.post(
+        # حساب الفرع النشط نفسه يمر.
+        resp = self.client.post(
             url,
             {"treasury_account": self.bank.pk, "settlement_date": str(self.end)},
             format="json",
+            HTTP_X_BRANCH=str(self.branch.pk),
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         vat.refresh_from_db()

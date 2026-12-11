@@ -601,6 +601,14 @@ class BranchViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def perform_destroy(self, instance):
         assert_company_wide_admin(self.request.user, self.get_company(), action="إدارة الفروع")
+        # حارس حذف الفرع: إسنادات الأدوار المرتبطة به تمنع الحذف — حذفه
+        # يجعل أدوار أصحابها عامة على الشركة كلها (فرع الإسناد يصبح NULL).
+        from permissions.services import PermissionEscalation, assert_branch_unassigned
+
+        try:
+            assert_branch_unassigned(instance)
+        except PermissionEscalation as exc:
+            raise PermissionDenied(str(exc)) from None
         # السجل قبل الحذف داخل معاملة الطلب: فشل الحذف يتراجع به،
         # وفشل السجل يمنع الحذف.
         _log_admin_change(

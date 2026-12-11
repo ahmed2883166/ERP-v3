@@ -1299,7 +1299,15 @@ export function ServiceOrdersPage() {
                 </button>
               )}
               {canPost && ["ASSIGNED", "IN_PROGRESS"].includes(selected.status) && selected.materials.some((m) => !m.consumed) && (
-                <button type="button" className="btn btn-outline-warning" onClick={() => void runAction(selected, "consume-materials")}>
+                <button type="button" className="btn btn-outline-warning" onClick={() => {
+                  if (
+                    !window.confirm(
+                      `صرف خامات أمر الشغل «${selected.title}» من المخزون؟ سيُخصم المخزون وتُسجّل تكلفة المواد على الأمر.`,
+                    )
+                  )
+                    return;
+                  void runAction(selected, "consume-materials");
+                }}>
                   صرف الخامات الآن
                 </button>
               )}
@@ -1309,12 +1317,28 @@ export function ServiceOrdersPage() {
                 </button>
               )}
               {canEdit && ["DRAFT", "ASSIGNED", "IN_PROGRESS"].includes(selected.status) && (
-                <button type="button" className="btn btn-outline-danger" onClick={() => void runAction(selected, "cancel")}>
+                <button type="button" className="btn btn-outline-danger" onClick={() => {
+                  if (
+                    !window.confirm(
+                      `إلغاء أمر الشغل «${selected.title}»؟ الأمر الملغى لا يُنفّذ ولا يُفوتر، ولا يمكن إعادته إلا بإعادة فتح.`,
+                    )
+                  )
+                    return;
+                  void runAction(selected, "cancel");
+                }}>
                   إلغاء الأمر
                 </button>
               )}
               {canPost && selected.status === "INVOICED" && (
-                <button type="button" className="btn btn-outline-warning" onClick={() => void runAction(selected, "release-invoice")}>
+                <button type="button" className="btn btn-outline-warning" onClick={() => {
+                  if (
+                    !window.confirm(
+                      `فك فوترة أمر الشغل «${selected.title}»؟ سيعود الأمر غير مفوتر وتُعكس الفاتورة المرتبطة به.`,
+                    )
+                  )
+                    return;
+                  void runAction(selected, "release-invoice");
+                }}>
                   فك الفوترة بعد حذف/عكس الفاتورة
                 </button>
               )}

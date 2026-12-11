@@ -225,11 +225,10 @@ class RevenueAtDeliveryTests(LogisticsBase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["unbilled_revenue_account_code"], "4010")
 
-    def test_delivery_is_refused_when_the_owner_payable_or_accrued_mapping_is_missing(self):
-        for field, label in (
-            ("owner_payable_account", "مستحق صاحب العربية"),
-            ("accrued_expense_account", "المصروفات المستحقة"),
-        ):
+    def test_delivery_is_refused_when_the_owner_payable_mapping_is_missing(self):
+        # المصروفات المستحقة لم تعد تدخل التسليم: مصروفات البوليصة التي
+        # دفعتها الشركة تُقيَّد على الخزينة (LG-04) لا على حساب مستحق.
+        for field, label in (("owner_payable_account", "مستحق صاحب العربية"),):
             with self.subTest(field=field):
                 settings_row = accounting_settings(self.company)
                 original = getattr(settings_row, field)

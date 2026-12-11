@@ -116,4 +116,3 @@ class OwnerBorneExtraTests(LogisticsBase):
         # الرفض قبل أي قيد أو حركة خزينة: لا تكلفة ولا التزام ولا صرف.
         self.assertEqual(self.gl("6100"), Decimal("0.00"))
         self.assertEqual(self.gl("2120"), Decimal("0.00"))
-        self.assertEqual(self.gl("6100"), Decimal("9000.00"))

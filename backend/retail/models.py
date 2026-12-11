@@ -150,7 +150,23 @@ class Stock(models.Model):
     class Meta:
         verbose_name = "مخزون"
         verbose_name_plural = "المخزون"
-        unique_together = [("branch", "warehouse", "product")]
+        # صف واحد فقط لكل (فرع، مخزن، منتج). القيدان الجزئيان بدل
+        # unique_together: Postgres يعتبر كل NULL مختلفًا، فكان
+        # (فرع، منتج، مخزن NULL) يقبل صفين متطابقين — و`_get_stock`
+        # بـget_or_create كان يولّدهما في سباق، ثم يرمي أي `.get()`
+        # بعدها MultipleObjectsReturned.
+        constraints = [
+            models.UniqueConstraint(
+                fields=["branch", "warehouse", "product"],
+                condition=models.Q(warehouse__isnull=False),
+                name="uniq_stock_branch_warehouse_product",
+            ),
+            models.UniqueConstraint(
+                fields=["branch", "product"],
+                condition=models.Q(warehouse__isnull=True),
+                name="uniq_stock_branch_product_no_warehouse",
+            ),
+        ]
         ordering = ["product__name"]
         indexes = [models.Index(fields=["company", "branch", "product"])]
 

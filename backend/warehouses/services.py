@@ -123,12 +123,53 @@ def product_availability(*, company, product):
     return rows
 
 
+def _log_legacy_adoption(*, company, branch, stock, source_stock, product, warehouse, quantity, unit_cost, details):
+    """أثر تبنّي رصيد قديم: حركتا خروج من «بلا مخزن» ودخول للمخزن + حدث تدقيق.
+
+    تعديل الكمية أو حذف الصف بلا أثر يترك سجل الحركات لا يفسر فرق
+    الرصيد — فالحركتان تُسجّلان بمصدر الصف القديم (source_id) فيمكن
+    تتبعهما معًا، والحدث يُنسب للصف الباقي (object_id) ويوثّق ماذا تغيّر.
+    """
+    from retail.models import StockMovement
+
+    # حركة واحدة: دخول الكمية للمخزن الافتراضي من رصيد قديم بلا مخزن.
+    # لا حركة خروج بمخزن NULL: قاعدة المخزون أن كل الحركات القديمة
+    # تُنسب للمخزن الافتراضي، وحركة بمخزن فارغ تبقى معلّقة بلا مخزن.
+    # مصدر الصف القديم في source_id والتفاصيل، والحدث التدقيقي يوثّق
+    # من أين جاءت الكمية.
+    StockMovement.objects.create(
+        company=company,
+        branch=branch,
+        warehouse=warehouse,
+        product=product,
+        kind=StockMovement.Kind.TRANSFER_IN,
+        quantity=quantity,
+        unit_cost=unit_cost,
+        source_type="legacy_adoption",
+        source_id=f"legacy-stock-{source_stock.pk}",
+    )
+    log_action(
+        user=None,
+        company=company,
+        # "update" ضمن إجراءات السجل، ونوع التغيير (adopt/merge) في التفاصيل.
+        action="update",
+        resource_type="stock",
+        object_id=stock.pk,
+        branch=branch,
+        label=f"{product.name} — تبنّي رصيد قديم"[:120],
+        details=details,
+    )
+
+
 def _adopt_legacy_stock(company, branch, warehouse):
     """نقل صفوف المخزون القديمة بلا مخزن (NULL) إلى هذا المخزن الافتراضي.
 
     تُستدعى عند تعيين مخزن افتراضيًا: الأرصدة والطبقات والحركات
     القديمة بلا مخزن تصبح في المخزن الافتراضي، فلا يبقى رصيد
     «بلا مخزن» بعد وجود افتراضي — ويبقى إجمالي الفرع كما هو.
+
+    كل صف يُنقل أو يُدمج يُسجّل له حركتا خروج/دخول وحدث تدقيق: لا
+    تعديل كمية ولا حذف صف بلا أثر في سجل الحركات وسجل التدقيق.
     """
     from retail.models import Stock, StockCostLayer, StockMovement
 
@@ -137,9 +178,31 @@ def _adopt_legacy_stock(company, branch, warehouse):
             company=company, branch=branch, warehouse=warehouse, product=legacy.product
         ).first()
         if target is None:
+            # الصف نفسه ينتقل للمخزن الافتراضي — بلا تغيير كمية.
+            before_quantity = legacy.quantity
             legacy.warehouse = warehouse
             legacy.save(update_fields=["warehouse"])
+            _log_legacy_adoption(
+                company=company,
+                branch=branch,
+                stock=legacy,
+                source_stock=legacy,
+                product=legacy.product,
+                warehouse=warehouse,
+                quantity=before_quantity,
+                unit_cost=legacy.average_cost,
+                details={
+                    "action": "adopt",
+                    "product": legacy.product_id,
+                    "warehouse": warehouse.pk,
+                    "from_warehouse": None,
+                    "quantity": str(before_quantity),
+                    "average_cost": str(legacy.average_cost),
+                },
+            )
             continue
+        before_quantity = legacy.quantity
+        before_average = target.average_cost
         total_qty = target.quantity + legacy.quantity
         if total_qty > 0:
             target.average_cost = (
@@ -147,17 +210,40 @@ def _adopt_legacy_stock(company, branch, warehouse):
             ).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
         target.quantity = total_qty
         target.save(update_fields=["quantity", "average_cost"])
+        _log_legacy_adoption(
+            company=company,
+            branch=branch,
+            stock=target,
+            source_stock=legacy,
+            product=legacy.product,
+            warehouse=warehouse,
+            quantity=before_quantity,
+            unit_cost=legacy.average_cost,
+            details={
+                "action": "merge",
+                "product": legacy.product_id,
+                "warehouse": warehouse.pk,
+                "merged_ids": [legacy.pk],
+                "moved_quantity": str(before_quantity),
+                "quantity_before": str(target.quantity - legacy.quantity),
+                "quantity_after": str(total_qty),
+                "average_cost_before": str(before_average),
+                "average_cost_after": str(target.average_cost),
+            },
+        )
         legacy.delete()
     StockCostLayer.objects.filter(
         company=company,
         branch=branch,
         warehouse__isnull=True,
     ).update(warehouse=warehouse)
+    # الحركات القديمة بلا مخزن تنتقل للمخزن الافتراضي — عدا حركات
+    # التبنّي نفسها: خروجها من «بلا مخزن» هو معناها.
     StockMovement.objects.filter(
         company=company,
         branch=branch,
         warehouse__isnull=True,
-    ).update(warehouse=warehouse)
+    ).exclude(source_type="legacy_adoption").update(warehouse=warehouse)
 
 
 def set_default_warehouse(warehouse: Warehouse) -> Warehouse:

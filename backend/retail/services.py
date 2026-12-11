@@ -3127,6 +3127,16 @@ def create_opening_stock(
         raise ValueError("الفرع والمنتج يجب أن ينتميا إلى الشركة نفسها.")
     if product.is_service:
         raise ValueError("لا رصيد افتتاحي لمنتج خدمي.")
+    # الفترة تُفحص صراحةً قبل أي أثر مخزون: القيد يُرحّل بس لما القيمة
+    # > صفر، وفحص الفترة/الإقرار جوه post_journal — فرصيد بتكلفة صفر
+    # كان يكتب حركة مخزون بتاريخ فترة مقفولة أو إقرار مقدَّم بلا فحص.
+    from accounting.services import FILED_PERIOD_EXEMPT_SOURCES, _check_period_open
+
+    if "opening_stock" not in FILED_PERIOD_EXEMPT_SOURCES:
+        from tax.services import assert_period_not_filed
+
+        assert_period_not_filed(company, opening_date)
+    _check_period_open(company, opening_date)
     entry = OpeningStock.objects.create(
         company=company,
         branch=branch,

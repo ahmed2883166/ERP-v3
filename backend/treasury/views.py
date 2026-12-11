@@ -108,7 +108,17 @@ class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             except TreasuryLinkError as exc:
                 raise ValidationError({exc.field: str(exc)}) from exc
             self._assert_branch_change_allowed(locked, serializer)
-            serializer.save()
+            # الحفظ من الصف المقفل وبالحقول المعدّلة وحدها: الكائن
+            # الذي قرأه المسلسل أقدم من القفل، وupdate في ModelSerializer
+            # بينادي instance.save() بلا update_fields فيكتب
+            # current_balance وis_active من تلك النسخة ويمسح رصيدًا
+            # عدّلته حركة متزامنة (lost update) ولو كان التعديل على
+            # الاسم فقط. الصف مقفل هنا، فالكتابة آمنة.
+            serializer.instance = locked
+            if serializer.validated_data:
+                for name, value in serializer.validated_data.items():
+                    setattr(locked, name, value)
+                locked.save(update_fields=list(serializer.validated_data))
 
     def _assert_branch_change_allowed(self, locked, serializer):
         """فرع حساب الخزينة: لا يُنقل حساب عليه حركات ولا يُفرَّغ منها،

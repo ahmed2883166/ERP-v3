@@ -238,6 +238,11 @@ def post_treasury_transaction(
     counterpart = counterpart_account or get_account(
         company, "4200" if kind == TreasuryTransaction.Kind.RECEIPT else "6000"
     )
+    # الحساب المقابل لا يكون حساب الخزينة نفسه — الفحص قبل إنشاء
+    # الحركة، ويُعاد في _execute_treasury_posting لمسار الحركة القائمة.
+    _assert_counterpart_differs_from_treasury_account(
+        treasury_gl_account=locked.account, counterpart=counterpart, counterpart_lines=counterpart_lines
+    )
     # تُنشأ الحركة أولًا بلا قيد ثم تُرحَّل بدالة الترحيل نفسها،
     # فبوابة الاعتماد داخل الدالة لا على إشارة pre_save. أي فشل
     # (بوابة/رصيد سالب/قيد) يتراجع بالصف كله داخل المعاملة.
@@ -306,6 +311,30 @@ def post_treasury_movement(movement, *, counterpart_lines=None, confirm_negative
     return posted
 
 
+def _assert_counterpart_differs_from_treasury_account(*, treasury_gl_account, counterpart=None, counterpart_lines=None):
+    """الحساب المقابل لا يكون حساب دليل الخزينة نفسه.
+
+    القيد حينها يطلع مدينًا ودائنًا على الحساب نفسه (صافي صفر في
+    الأستاذ) بينما الرصيد التشغيلي للخزينة يتحرك فعليًا — فيبقى فرق
+    دائم في مطابقة الخزينة لا يُصلحه أي قيد لاحق.
+    """
+    if treasury_gl_account is None:
+        return
+    target_pk = treasury_gl_account.pk
+    target_code = treasury_gl_account.code
+    candidates = [counterpart] if counterpart is not None else []
+    candidates += [line.get("account") for line in counterpart_lines or []]
+    for account in candidates:
+        same = getattr(account, "pk", None) == target_pk or (isinstance(account, str) and account == target_code)
+        if not same:
+            continue
+        raise ValueError(
+            f"الحساب المقابل لا يكون حساب الخزينة نفسه ({target_code}) — "
+            "القيد يطلع مدينًا ودائنًا على الحساب نفسه (صافي صفر في الأستاذ) "
+            "بينما رصيد الخزينة التشغيلي يتحرك، فيبقى فرق دائم في المطابقة."
+        )
+
+
 def _execute_treasury_posting(
     txn,
     locked,
@@ -334,6 +363,9 @@ def _execute_treasury_posting(
         assert_approval_gate(txn, FinancialApprovalRequest.DocType.TREASURY_MOVEMENT)
     counterpart = txn.counterpart_account or get_account(
         company, "4200" if kind == TreasuryTransaction.Kind.RECEIPT else "6000"
+    )
+    _assert_counterpart_differs_from_treasury_account(
+        treasury_gl_account=locked.account, counterpart=counterpart, counterpart_lines=counterpart_lines
     )
     if kind == TreasuryTransaction.Kind.RECEIPT:
         lines = [{"account": locked.account, "debit": amount, "credit": Decimal("0")}]

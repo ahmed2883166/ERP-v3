@@ -250,8 +250,11 @@ class ChequeTests(TestCase):
         self.assertIsNotNone(cheque.reversal_entry)
         entry.refresh_from_db()
         self.assertEqual(entry.status, JournalEntry.Status.REVERSED)
-        # إيصال التحصيل حُذف — المستحق عاد كما كان.
-        self.assertFalse(CustomerReceipt.objects.filter(pk=receipt_id).exists())
+        # إيصال التحصيل معكوس لا محذوف (لا شطب صامت) — المستحق عاد كما كان.
+        receipt = CustomerReceipt.objects.get(pk=receipt_id)
+        self.assertEqual(receipt.status, CustomerReceipt.Status.REVERSED)
+        self.assertIsNotNone(receipt.reversal_entry_id)
+        self.assertEqual(receipt.allocations.count(), 0)
         from retail.services import customer_outstanding
 
         self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("5000"))

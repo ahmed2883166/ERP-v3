@@ -10,13 +10,14 @@ import datetime
 import itertools
 from decimal import Decimal
 
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 from rest_framework.test import APIClient
 
 from core.models import Branch, User
 from permissions.services import assign_role, seed_default_roles
 from retail.costing import consume_stock, receive_stock, stock_value
-from retail.models import Product, Stock, StockCostLayer, StockMovement
+from retail.models import Product, ProductBatch, Stock, StockCostLayer, StockMovement
 from retail.services import (
     post_sales_invoice,
     post_sales_return,
@@ -25,8 +26,9 @@ from retail.services import (
     reverse_sales_invoice,
 )
 from retail.tests import make_company
-from warehouses.models import StorageLocation, Warehouse, WarehouseTransfer
+from warehouses.models import StorageLocation, Warehouse, WarehouseTransfer, WarehouseTransferLine
 from warehouses.services import (
+    cancel_warehouse_transfer,
     ensure_default_warehouse,
     get_default_warehouse,
     location_balance,
@@ -461,11 +463,12 @@ class WarehouseApiTests(TestCase):
                 "branch": self.branch.pk,
                 "code": "A",
                 "name": "مخزن أ",
-                "is_default": True,
             },
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
+        # أول مخزن نشط في الفرع يصبح افتراضيه تلقائيًا؛ is_default للقراءة فقط.
+        self.assertTrue(resp.data["is_default"])
         wh_id = resp.data["id"]
         resp = self.client.post(f"/api/warehouses/warehouses/{wh_id}/set-default/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
@@ -926,3 +929,254 @@ class WarehouseBranchIsolationTests(TestCase):
         self.assertIn("branch", resp.data)
         self.wh_other.refresh_from_db()
         self.assertEqual(self.wh_other.branch_id, self.branch2.pk)
+
+
+class WarehouseTransferWriteScopeTests(TestCase):
+    """عزل الفرع في أكشنات الكتابة على تحويل قائم، وحذف المسودة وحدها.
+
+    مستخدم فرع الوجهة يرى التحويل (وجهته في فرعه) لكنه لا يُرحّله ولا
+    يُلغيه ولا يحذفه: المصدر في فرع آخر، فترحيله يُخرج كمية من مخزن لا
+    يملكه. والتحويل المرحّل أو الملغي لا يُحذف أصلًا.
+    """
+
+    def setUp(self):
+        self.company, self.branch, self.admin = make_company()
+        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ", is_main=False)
+        self.wh_a = Warehouse.objects.create(
+            company=self.company, branch=self.branch, code="A", name="مخزن أ", is_default=True
+        )
+        self.wh_a2 = Warehouse.objects.create(company=self.company, branch=self.branch, code="A2", name="مخزن أ ٢")
+        self.wh_b = Warehouse.objects.create(
+            company=self.company, branch=self.branch2, code="B", name="مخزن ب", is_default=True
+        )
+        self.wh_b2 = Warehouse.objects.create(company=self.company, branch=self.branch2, code="B2", name="مخزن ب ٢")
+        self.product = _product(self.company, "W-SCOPE-WRITE")
+        _receive(self.company, self.branch, self.product, 10, 50, warehouse=self.wh_a)
+        _receive(self.company, self.branch2, self.product, 10, 50, warehouse=self.wh_b)
+        roles = seed_default_roles(self.company)
+        # مستخدم فرع الوجهة (الفرع الثاني) — هو من يرى التحويل بوجهته.
+        self.limited = User.objects.create_user(
+            username="branch_wh_write",
+            password="pass12345",
+            role=User.Role.ACCOUNTANT,
+            company=self.company,
+            branch=self.branch2,
+        )
+        assign_role(self.limited, roles["accountant"], self.company, self.branch2)
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(user=self.admin)
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.limited)
+        self.today = str(datetime.date.today())
+
+    def _create_transfer(self, from_wh, to_wh, client=None, quantity="4"):
+        client = client or self.admin_client
+        resp = client.post(
+            "/api/warehouses/transfers/",
+            {
+                "from_warehouse": from_wh.pk,
+                "to_warehouse": to_wh.pk,
+                "transfer_date": self.today,
+                "lines": [{"product": self.product.pk, "quantity": quantity}],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        return resp.data
+
+    def test_post_from_destination_branch_refused(self):
+        # المصدر في الفرع الأول والوجهة في فرعي: مستخدم الفرع الثاني يرى
+        # التحويل ولا يُرحّله.
+        transfer = self._create_transfer(self.wh_a, self.wh_b)
+        self.assertEqual(transfer["branch"], self.branch.pk)
+        resp = self.client.post(f"/api/warehouses/transfers/{transfer['id']}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 403, resp.content)
+        self.assertEqual(WarehouseTransfer.objects.get(pk=transfer["id"]).status, WarehouseTransfer.Status.DRAFT)
+        self.assertEqual(
+            Stock.objects.get(branch=self.branch, warehouse=self.wh_a, product=self.product).quantity,
+            Decimal("10"),
+        )
+
+    def test_cancel_from_destination_branch_refused(self):
+        transfer = self._create_transfer(self.wh_a, self.wh_b)
+        resp = self.client.post(f"/api/warehouses/transfers/{transfer['id']}/cancel/", {}, format="json")
+        self.assertEqual(resp.status_code, 403, resp.content)
+        self.assertEqual(WarehouseTransfer.objects.get(pk=transfer["id"]).status, WarehouseTransfer.Status.DRAFT)
+
+    def test_delete_from_destination_branch_refused(self):
+        transfer = self._create_transfer(self.wh_a, self.wh_b)
+        resp = self.client.delete(f"/api/warehouses/transfers/{transfer['id']}/")
+        self.assertEqual(resp.status_code, 403, resp.content)
+        self.assertTrue(WarehouseTransfer.objects.filter(pk=transfer["id"]).exists())
+
+    def test_post_own_branch_transfer_still_works(self):
+        transfer = self._create_transfer(self.wh_b, self.wh_b2, client=self.client)
+        self.assertEqual(transfer["branch"], self.branch2.pk)
+        resp = self.client.post(f"/api/warehouses/transfers/{transfer['id']}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["status"], WarehouseTransfer.Status.POSTED)
+
+    def test_posted_transfer_cannot_be_deleted(self):
+        transfer = self._create_transfer(self.wh_a, self.wh_a2)
+        resp = self.admin_client.post(f"/api/warehouses/transfers/{transfer['id']}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        resp = self.admin_client.delete(f"/api/warehouses/transfers/{transfer['id']}/")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("مسودة", str(resp.data))
+        self.assertTrue(WarehouseTransfer.objects.filter(pk=transfer["id"]).exists())
+
+    def test_cancelled_transfer_cannot_be_deleted(self):
+        transfer = self._create_transfer(self.wh_a, self.wh_a2)
+        resp = self.admin_client.post(f"/api/warehouses/transfers/{transfer['id']}/cancel/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        resp = self.admin_client.delete(f"/api/warehouses/transfers/{transfer['id']}/")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertTrue(WarehouseTransfer.objects.filter(pk=transfer["id"]).exists())
+
+    def test_draft_delete_still_works(self):
+        transfer = self._create_transfer(self.wh_a, self.wh_a2)
+        resp = self.admin_client.delete(f"/api/warehouses/transfers/{transfer['id']}/")
+        self.assertEqual(resp.status_code, 204, resp.content)
+        self.assertFalse(WarehouseTransfer.objects.filter(pk=transfer["id"]).exists())
+
+    def test_cancel_refuses_a_transfer_posted_by_a_concurrent_request(self):
+        """الإلغاء يقفل صف التحويل ويقرأ حالته الحقيقية: نسخة قديمة (مسودة)
+        بعد ترحيل متزامن تُرفض بدل إلغاء تحويل رُحّل للتو."""
+        transfer = self._create_transfer(self.wh_a, self.wh_a2)
+        stale = WarehouseTransfer.objects.get(pk=transfer["id"])
+        WarehouseTransfer.objects.filter(pk=transfer["id"]).update(status=WarehouseTransfer.Status.POSTED)
+        with self.assertRaisesMessage(ValueError, "المرحّل لا يُلغى"):
+            cancel_warehouse_transfer(stale, created_by=self.admin)
+        self.assertEqual(WarehouseTransfer.objects.get(pk=transfer["id"]).status, WarehouseTransfer.Status.POSTED)
+
+
+class WarehouseDefaultFieldTests(TestCase):
+    """is_default للقراءة فقط: تعيينه بأكشن set-default وحده."""
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.wh_a = Warehouse.objects.create(
+            company=self.company, branch=self.branch, code="A", name="مخزن أ", is_default=True
+        )
+        self.wh_b = Warehouse.objects.create(company=self.company, branch=self.branch, code="B", name="مخزن ب")
+
+    def test_is_default_rejected_on_create(self):
+        # إرسال الحقل للقراءة فقط يُرفض برسالة صريحة (سياسة المسلسلات)
+        # بدل أن يمرّ صامتًا ويعيّن افتراضيًا بلا أكشن set-default.
+        resp = self.client.post(
+            "/api/warehouses/warehouses/",
+            {"code": "C", "name": "مخزن ج", "is_default": True},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("is_default", resp.data)
+        self.assertFalse(Warehouse.objects.filter(company=self.company, code="C").exists())
+        self.wh_a.refresh_from_db()
+        self.assertTrue(self.wh_a.is_default)
+
+    def test_is_default_rejected_on_patch(self):
+        resp = self.client.patch(f"/api/warehouses/warehouses/{self.wh_b.pk}/", {"is_default": True}, format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("is_default", resp.data)
+        self.wh_b.refresh_from_db()
+        self.assertFalse(self.wh_b.is_default)
+        self.wh_a.refresh_from_db()
+        self.assertTrue(self.wh_a.is_default)
+
+    def test_set_default_action_still_sets_the_default(self):
+        resp = self.client.post(f"/api/warehouses/warehouses/{self.wh_b.pk}/set-default/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertTrue(resp.data["is_default"])
+        self.wh_a.refresh_from_db()
+        self.assertFalse(self.wh_a.is_default)
+
+
+class WarehouseTransferLineValidationTests(TestCase):
+    """بند التحويل يُفحص عند حفظ المسودة: كمية موجبة، تشغيلة من نفس
+    الصنف والشركة، وسيريالات بعدد الكمية — لا وقت الترحيل."""
+
+    def setUp(self):
+        self.company, self.branch, self.user = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.wh_a = Warehouse.objects.create(
+            company=self.company, branch=self.branch, code="A", name="مخزن أ", is_default=True
+        )
+        self.wh_b = Warehouse.objects.create(company=self.company, branch=self.branch, code="B", name="مخزن ب")
+        self.product = _product(self.company, "W-LINE")
+        self.other_product = _product(self.company, "W-LINE-2")
+        self.serial_product = Product.objects.create(
+            company=self.company,
+            name="صنف بالسيريال",
+            sku="W-LINE-SER",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
+            tax_rate=Decimal("0"),
+            cost_method="FIFO",
+            tracking_mode=Product.TrackingMode.SERIAL,
+        )
+        self.today = str(datetime.date.today())
+
+    def _post_transfer(self, lines):
+        return self.client.post(
+            "/api/warehouses/transfers/",
+            {
+                "from_warehouse": self.wh_a.pk,
+                "to_warehouse": self.wh_b.pk,
+                "transfer_date": self.today,
+                "lines": lines,
+            },
+            format="json",
+        )
+
+    def test_zero_quantity_refused(self):
+        resp = self._post_transfer([{"product": self.product.pk, "quantity": "0"}])
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertFalse(WarehouseTransfer.objects.filter(company=self.company).exists())
+
+    def test_negative_quantity_refused(self):
+        resp = self._post_transfer([{"product": self.product.pk, "quantity": "-2"}])
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertFalse(WarehouseTransfer.objects.filter(company=self.company).exists())
+
+    def test_batch_of_another_product_refused(self):
+        batch = ProductBatch.objects.create(
+            company=self.company, branch=self.branch, product=self.other_product, batch_number="B-OTHER"
+        )
+        resp = self._post_transfer([{"product": self.product.pk, "quantity": "1", "batch": batch.pk}])
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("batch", resp.data["lines"][0])
+        self.assertFalse(WarehouseTransfer.objects.filter(company=self.company).exists())
+
+    def test_serial_count_must_match_quantity(self):
+        resp = self._post_transfer([{"product": self.serial_product.pk, "quantity": "2", "serial_numbers": ["S-1"]}])
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("serial_numbers", resp.data["lines"][0])
+
+    def test_duplicate_serials_refused(self):
+        resp = self._post_transfer(
+            [{"product": self.serial_product.pk, "quantity": "2", "serial_numbers": ["S-1", "S-1"]}]
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("serial_numbers", resp.data["lines"][0])
+
+    def test_matching_serials_are_accepted(self):
+        resp = self._post_transfer(
+            [{"product": self.serial_product.pk, "quantity": "2", "serial_numbers": ["S-1", "S-2"]}]
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+
+    def test_database_refuses_zero_quantity(self):
+        transfer = WarehouseTransfer.objects.create(
+            company=self.company,
+            branch=self.branch,
+            from_warehouse=self.wh_a,
+            to_warehouse=self.wh_b,
+            number="WT-ZERO",
+            transfer_date=datetime.date.today(),
+        )
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                WarehouseTransferLine.objects.create(transfer=transfer, product=self.product, quantity=Decimal("0"))

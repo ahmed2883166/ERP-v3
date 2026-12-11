@@ -11,17 +11,18 @@
 لا يُحصَّل إلا وفي مقابله دين قائم (فاتورة أو رصيد افتتاحي)، وشيك
 مقدم (دفعة مقدمة بلا دين) يُرفَض تحصيله حتى تُسجَّل الفاتورة أولًا.
 
-الارتداد بعد التحصيل: يُعكَس قيد التحصيل/الصرف (reverse_journal)،
-ويُحذَف إيصال التحصيل/دفعة المورّد المرتبطة (فالمستحق يعود كما كان)،
-ويُعكَس أثر الرصيد الحالي لحساب الخزينة يدويًا — لأن reverse_journal
-لا يمسّ current_balance (لا يمسّه إلا post_treasury_transaction).
+الارتداد بعد التحصيل: يُعكَس المستند نفسه عبر مساره المخصص
+(reverse_customer_receipt / reverse_supplier_payment) — فيُعكَس القيد
+ويردّ reverse_journal رصيد الخزينة التشغيلي، ويبقى الإيصال/الدفعة
+محفوظًا بحالة REVERSED وتخصيصاته للسجل، وكل تقارير الذمم تستبعد
+تخصيص المستند المعكوس فتعود أرصدة الفواتير كما كانت.
 الشيك نفسه + سجل التدقيق يحفظان الأثر كاملًا — لا شطب صامت.
 """
 
 import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from accounting.services import reverse_journal
@@ -32,14 +33,126 @@ from treasury.models import TreasuryAccount
 from .models import Cheque
 
 ZERO = Decimal("0")
+# حدود الحقول النصية في النموذج — تُفحص هنا فتصل الرسالة عربية واضحة
+# بدل خطأ قاعدة بيانات أو قصّ صامت.
+CHEQUE_NUMBER_MAX = 64
+BANK_NAME_MAX = 255
+INVOICE_NUMBER_MAX = 64
+# max_digits=15 وdecimal_places=2: الجزء الصحيح 13 رقمًا كحد أقصى.
+AMOUNT_MAX = Decimal(10) ** 13
 
 
-def _resolve_branch(company, user):
-    """فرع إيصال التحصيل/دفعة المورّد: فرع المستخدم، وإلا الفرع الرئيسي."""
-    branch = getattr(user, "branch", None) if user is not None else None
-    if branch is not None:
-        return branch
-    return company.branches.filter(is_main=True).first()
+def _money(value, *, label="المبلغ"):
+    """مبلغ من الطلب → Decimal بمنزلتين.
+
+    الطلب يصل نصًا أو رقمًا؛ Decimal(str(...)) على نص غير رقمي يرفع
+    InvalidOperation (ليس ValueError) فيصير الرد 500 بدل 400، والقيمة
+    NaN/Infinity تمرّ إلى القاعدة. هنا يُرفض كل ذلك برسالة عربية،
+    ويُرفض ما يزيد عن منزلتين عشريتين بدل تقريبه صامتًا.
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        raise ValueError(f"{label} مطلوب.")
+    try:
+        amount = Decimal(str(value).strip())
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError(f"{label} غير صالح: {value} — أدخل رقمًا.") from None
+    if not amount.is_finite():
+        raise ValueError(f"{label} غير صالح — أدخل رقمًا.")
+    if amount.as_tuple().exponent < -2:
+        raise ValueError(f"{label} بمنزلتين عشريتين على الأكثر.")
+    if abs(amount) >= AMOUNT_MAX:
+        raise ValueError(f"{label} أكبر من الحد المسموح.")
+    return amount
+
+
+def _text(value, *, label, max_length, required=False):
+    """نص الطلب: بلا مسافات طرفية، وبطول داخل حدود الحقل."""
+    text = "" if value is None else str(value).strip()
+    if not text:
+        if required:
+            raise ValueError(f"{label} مطلوب.")
+        return ""
+    if len(text) > max_length:
+        raise ValueError(f"{label} أطول من {max_length} حرفًا.")
+    return text
+
+
+def _invoice_id(value):
+    """معرّف فاتورة من الطلب → عدد صحيح موجب، وإلا رسالة واضحة."""
+    if value in (None, ""):
+        return None
+    try:
+        invoice_id = int(value)
+    except (TypeError, ValueError):
+        raise ValueError("معرّف الفاتورة المرتبطة غير صالح.") from None
+    if invoice_id <= 0:
+        raise ValueError("معرّف الفاتورة المرتبطة غير صالح.")
+    return invoice_id
+
+
+def _cheque_branch(cheque, *, user=None, account=None, active_branch=None):
+    """فرع إيصال التحصيل/دفعة المورّد — فرع الشيك أولًا.
+
+    فرع الشيك هو أساس عزل الشيكات، فالقيد يُرحَّل عليه لا على فرع
+    المستخدم ولا على الفرع الرئيسي (بلا هذا الفحص كان محاسب فرع
+    يحصّل شيك فرع آخر فيُرحَّل قيده في فرعه). الشيك بلا فرع (صف قديم
+    قبل ميزة الفروع) يأخذ فرع حساب البنك، وإلا فرع المستخدم، وإلا
+    الفرع الرئيسي — وكلها بشرط أن تكون من شركة الشيك نفسها.
+    active_branch: نطاق الطلب؛ فرع آخر خارجه يُرفض صراحةً.
+    """
+    company = cheque.company
+    if cheque.branch_id is not None:
+        if cheque.branch.company_id != company.pk:
+            raise ValueError("فرع الشيك لا ينتمي إلى هذه الشركة — راجع بيانات الشيك.")
+        branch = cheque.branch
+    else:
+        branch = None
+        candidates = (
+            getattr(account, "branch", None),
+            getattr(user, "branch", None),
+            company.branches.filter(is_main=True).first(),
+        )
+        for candidate in candidates:
+            if candidate is not None and candidate.company_id == company.pk:
+                branch = candidate
+                break
+        if branch is None:
+            raise ValueError("لا يوجد فرع لإتمام التحصيل/الصرف — عيّن فرعًا للشيك أو لحساب البنك.")
+    if active_branch is not None and branch.pk != active_branch.pk:
+        raise ValueError("الشيك تابع لفرع آخر خارج نطاقك.")
+    return branch
+
+
+def _assert_cheque_in_scope(cheque, active_branch):
+    """نطاق فرع الشيك لإجراء لا يُرحّل في فرع (ارتداد/إلغاء).
+
+    الشيك بلا فرع يبقى ظاهرًا في كل الفروع (اتفاق الصفوف القديمة)، فلا
+    يُرفض؛ أما شيك فرع آخر فلا يُحرَّك من فرع المستخدم.
+    """
+    if active_branch is None:
+        return
+    if cheque.branch_id is not None and cheque.branch_id != active_branch.pk:
+        raise ValueError("الشيك تابع لفرع آخر خارج نطاقك.")
+
+
+def _allocation_rows(allocations):
+    """تخصيصات التحصيل/الصرف من الطلب: قائمة قواميس فيها فاتورة.
+
+    كانت تُقرأ بـfirst.get(...) مباشرةً: طلب يرسل نصًا أو قاموسًا بدل
+    قائمة يُسقط الطلب بـ500 بعد أن تُرحَّل حركة الخزينة.
+    """
+    if allocations in (None, "", []):
+        return None
+    if not isinstance(allocations, (list, tuple)):
+        raise ValueError("تخصيصات الشيك يجب أن تكون قائمة من {invoice, amount}.")
+    rows = []
+    for row in allocations:
+        if not isinstance(row, dict):
+            raise ValueError("تخصيصات الشيك يجب أن تكون قائمة من {invoice, amount}.")
+        if _invoice_id(row.get("invoice") if row.get("invoice") is not None else row.get("invoice_id")) is None:
+            raise ValueError("كل تخصيص يحتاج فاتورة.")
+        rows.append(row)
+    return rows
 
 
 def _require_bank_account(account):
@@ -69,13 +182,14 @@ def create_cheque(
     created_by=None,
 ):
     """تسجيل شيك جديد — بلا أي قيد محاسبي (وعد فقط)."""
-    amount = Decimal(str(amount))
+    amount = _money(amount, label="مبلغ الشيك")
     if amount <= 0:
         raise ValueError("مبلغ الشيك يجب أن يكون أكبر من صفر.")
-    if not cheque_number:
-        raise ValueError("رقم الشيك مطلوب.")
-    if not bank_name:
-        raise ValueError("اسم البنك مطلوب.")
+    cheque_number = _text(cheque_number, label="رقم الشيك", max_length=CHEQUE_NUMBER_MAX, required=True)
+    bank_name = _text(bank_name, label="اسم البنك", max_length=BANK_NAME_MAX, required=True)
+    related_invoice_number = _text(related_invoice_number, label="رقم الفاتورة المرتبطة", max_length=INVOICE_NUMBER_MAX)
+    notes = _text(notes, label="الملاحظات", max_length=4000)
+    related_invoice_id = _invoice_id(related_invoice_id)
     # تواريخ الواجهة تصل نصًا — نحوّلها إلى date قبل الحفظ حتى تبقى
     # خصائص النموذج (مثل is_overdue) صحيحة على النسخة في الذاكرة.
     from django.utils.dateparse import parse_date
@@ -118,23 +232,32 @@ def create_cheque(
         raise ValueError("رقم الشيك مكرر لنفس النوع في هذه الشركة.")
     if related_invoice_id is not None:
         _validate_invoice_link(kind, related_invoice_id, company=company)
-    cheque = Cheque.objects.create(
-        company=company,
-        kind=kind,
-        cheque_number=cheque_number,
-        bank_name=bank_name,
-        amount=amount,
-        issue_date=issue_date,
-        due_date=due_date,
-        customer=customer,
-        supplier=supplier,
-        related_invoice_id=related_invoice_id,
-        related_invoice_number=related_invoice_number or "",
-        treasury_account=treasury_account,
-        notes=notes or "",
-        branch=branch,
-        created_by=created_by,
-    )
+    # فحص التكرار أعلاه ليس حصريًا: طلبان متزامنان يمرّان معًا ثم يرفض
+    # القيد الفريد في القاعدة طلبهما بـIntegrityError (500). النقطة
+    # المحفوظة تحوّل ذلك إلى نفس رسالة التكرار العربية.
+    try:
+        with transaction.atomic():
+            cheque = Cheque.objects.create(
+                company=company,
+                kind=kind,
+                cheque_number=cheque_number,
+                bank_name=bank_name,
+                amount=amount,
+                issue_date=issue_date,
+                due_date=due_date,
+                customer=customer,
+                supplier=supplier,
+                related_invoice_id=related_invoice_id,
+                related_invoice_number=related_invoice_number,
+                treasury_account=treasury_account,
+                notes=notes,
+                branch=branch,
+                created_by=created_by,
+            )
+    except IntegrityError as exc:
+        if Cheque.objects.filter(company=company, kind=kind, cheque_number=cheque_number).exists():
+            raise ValueError("رقم الشيك مكرر لنفس النوع في هذه الشركة.") from exc
+        raise ValueError("تعذّر حفظ الشيك — تحقق من بياناته.") from exc
     log_action(
         user=created_by,
         company=company,
@@ -213,8 +336,11 @@ def clear_cheque(
     # لا الحساب المرسل في الطلب فقط: بلا هذا الفحص كان مستخدم فرع
     # يحصّل/يصرف على حساب فرع آخر بمجرد أنه كان محفوظًا على الشيك.
     assert_treasury_in_branch(account, active_branch)
-    if active_branch is not None and cheque.branch_id is not None and cheque.branch_id != active_branch.pk:
-        raise ValueError("الشيك تابع لفرع آخر خارج نطاقك.")
+    # فرع القيد: فرع الشيك (انظر _cheque_branch) — لا فرع المستخدم ولا
+    # الفرع الرئيسي. وفرع حساب البنك يُفحص دائمًا، حتى الحساب المحفوظ
+    # مسبقًا على الشيك، لا الحساب المرسل في الطلب فقط.
+    branch = _cheque_branch(cheque, user=user, account=account, active_branch=active_branch)
+    allocations = _allocation_rows(allocations)
     clear_date = clear_date or timezone.localdate()
     if isinstance(clear_date, str):
         from django.utils.dateparse import parse_date
@@ -226,9 +352,10 @@ def clear_cheque(
         if parsed is None:
             raise ValueError(f"تاريخ التحصيل/الصرف غير صالح: {clear_date} — أدخل تاريخًا صحيحًا بصيغة YYYY-MM-DD.")
         clear_date = parsed
-    branch = _resolve_branch(cheque.company, user)
-    if branch is None:
-        raise ValueError("لا يوجد فرع لإتمام التحصيل/الصرف.")
+    # تحصيل بتاريخ مستقبلي يرحّل قيدًا في فترة لم تحدث بعد، ويقفل أرصدة
+    # شهر قادم قبل نهايته — يُرفض.
+    if clear_date > timezone.localdate():
+        raise ValueError("تاريخ التحصيل/الصرف لا يمكن أن يكون في المستقبل.")
     if cheque.kind == Cheque.Kind.RECEIVED:
         from retail.services import create_customer_receipt
 
@@ -265,29 +392,36 @@ def clear_cheque(
         cheque.journal_entry = payment.treasury_transaction.journal_entry
     if allocations:
         first = allocations[0]
-        first_id = first.get("invoice") or first.get("invoice_id")
+        first_id = _invoice_id(first.get("invoice") if first.get("invoice") is not None else first.get("invoice_id"))
         cheque.related_invoice_id = first_id
         if cheque.kind == Cheque.Kind.RECEIVED:
             from retail.models import SalesInvoice
 
-            inv = SalesInvoice.objects.filter(pk=first_id).first()
+            inv = SalesInvoice.objects.filter(pk=first_id, company=cheque.company).first()
         else:
             from purchasing.models import PurchaseInvoice
 
-            inv = PurchaseInvoice.objects.filter(pk=first_id).first()
+            inv = PurchaseInvoice.objects.filter(pk=first_id, company=cheque.company).first()
         if inv is not None:
             cheque.related_invoice_number = inv.number
+    # الشيك بلا فرع يُنسب لفرع تحصيله، فالشيكات القديمة تخرج من «بلا فرع»
+    # بلا إجراء يدوي، ولا يبقى منها ما يُرحَّل بلا فرع.
+    if cheque.branch_id is None:
+        cheque.branch = branch
     cheque.treasury_account = account
     cheque.status = Cheque.Status.CLEARED
     cheque.cleared_at = timezone.now()
     cheque.save(
         update_fields=[
             "treasury_account",
+            "branch",
             "status",
             "cleared_at",
             "journal_entry",
             "clearance_receipt_id",
             "clearance_payment_id",
+            "related_invoice_id",
+            "related_invoice_number",
         ]
     )
     log_action(
@@ -307,19 +441,23 @@ def clear_cheque(
 
 
 @transaction.atomic
-def bounce_cheque(cheque, *, user=None):
+def bounce_cheque(cheque, *, user=None, active_branch=None):
     """ارتداد شيك.
 
     - لم يُحصَّل بعد (بانتظار/مستحق): يُعلَّم مرتدًا بلا أي قيد.
-    - محصَّل بالفعل: يُعكَس قيد التحصيل/الصرف، ويُحذَف إيصال التحصيل
-      أو دفعة المورّد المرتبطة (فيعود المستحق كما كان)، ويُعكَس أثر
-      الرصيد الحالي لحساب البنك يدويًا. الشيك + سجل التدقيق يحفظان
-      الأثر — الارتداد لا يشطب دينًا بصمت.
+    - محصَّل بالفعل: يُعكَس مستند التحصيل/الصرف من مساره المخصص
+      (reverse_customer_receipt / reverse_supplier_payment): قيد العكس
+      يلغي القيد ويردّ رصيد الخزينة التشغيلي، والإيصال/الدفعة يبقى
+      محفوظًا بحالة REVERSED وتخصيصاته، فتعود ذمة العميل/المورّد
+      وأرصدة الفواتير وأعمارها كما كانت. الحذف المباشر للمستند كان
+      يمحو التخصيصات بلا أثر ويترك حركة الخزينة بلا مستند يشرحها.
+    الشيك + سجل التدقيق يحفظان الأثر — الارتداد لا يشطب دينًا بصمت.
     """
     # قفل صف الشيك وإعادة قراءته قبل فحص الحالة (نمط clear_cheque):
     # ارتداد متزامن مع تحصيل/ارتداد آخر يتسلسل ويرى الحالة الجديدة.
     Cheque.objects.select_for_update().get(pk=cheque.pk)
     cheque.refresh_from_db()
+    _assert_cheque_in_scope(cheque, active_branch)
     if cheque.status in (Cheque.Status.PENDING, Cheque.Status.DUE):
         cheque.status = Cheque.Status.BOUNCED
         cheque.bounced_at = timezone.now()
@@ -339,39 +477,40 @@ def bounce_cheque(cheque, *, user=None):
     entry = cheque.journal_entry
     if entry is None:
         raise ValueError("الشيك المحصَّل بلا قيد تحصيل — راجع سجل التدقيق.")
-    # reverse_journal يردّ رصيد حساب الخزينة التشغيلي في المعاملة
-    # نفسها (قبض معكوس ينقصه، وصرف معكوس يزيده) — فلا تعديل يدوي
-    # هنا حتى لا يُحدَّث الرصيد مرتين.
-    reversal = reverse_journal(entry, created_by=user)
-    # حذف إيصال التحصيل/دفعة المورّد حتى يعود المستحق كما كان.
-    if cheque.kind == Cheque.Kind.RECEIVED and cheque.clearance_receipt_id:
-        from retail.models import CustomerReceipt
-
-        CustomerReceipt.objects.filter(
-            pk=cheque.clearance_receipt_id,
-            company=cheque.company,
-        ).delete()
-    if cheque.kind == Cheque.Kind.ISSUED and cheque.clearance_payment_id:
-        from purchasing.models import SupplierPayment
-
-        SupplierPayment.objects.filter(
-            pk=cheque.clearance_payment_id,
-            company=cheque.company,
-        ).delete()
+    # الخروج من CLEARED قبل عكس الدفعة: حارس reverse_supplier_payment
+    # يرفض عكس دفعة «صرف شيك محصَّل» ويوجّه إلى ارتداد الشيك — وهو ما
+    # نفعله هنا. الفشل بعدها يتراجع بالمعاملة كاملة.
     cheque.status = Cheque.Status.BOUNCED
     cheque.bounced_at = timezone.now()
+    cheque.save(update_fields=["status", "bounced_at"])
+    # عكس المستند من مساره المخصص — لا reverse_journal + delete يدويًا:
+    # العكس عبر المستند يردّ رصيد الخزينة (reverse_journal داخل المسار)
+    # ويحفظ التخصيصات، فتعود أرصدة الفواتير والذمم كما كانت.
+    reversal = None
+    if cheque.kind == Cheque.Kind.RECEIVED and cheque.clearance_receipt_id:
+        from retail.models import CustomerReceipt
+        from retail.services import reverse_customer_receipt
+
+        receipt = CustomerReceipt.objects.filter(pk=cheque.clearance_receipt_id, company=cheque.company).first()
+        if receipt is None:
+            raise ValueError("إيصال التحصيل المرتبط بالشيك غير موجود — راجع سجل التدقيق.")
+        reversal = reverse_customer_receipt(receipt, created_by=user).reversal_entry
+    elif cheque.kind == Cheque.Kind.ISSUED and cheque.clearance_payment_id:
+        from purchasing.models import SupplierPayment
+        from purchasing.services import reverse_supplier_payment
+
+        payment = SupplierPayment.objects.filter(pk=cheque.clearance_payment_id, company=cheque.company).first()
+        if payment is None:
+            raise ValueError("دفعة المورّد المرتبطة بالشيك غير موجودة — راجع سجل التدقيق.")
+        reversal = reverse_supplier_payment(payment, user=user).reversal_entry
+    else:
+        # شيك محصَّل قديم بلا معرّف المستند (قبل ربط الشيك بالمستند):
+        # العكس على القيد وحده، والمستند غير معروف فلا يُمسّ.
+        reversal = reverse_journal(entry, created_by=user)
+    if reversal is None:
+        raise ValueError("تعذّر عكس مستند الشيك — راجع سجل التدقيق.")
     cheque.reversal_entry = reversal
-    cheque.clearance_receipt_id = None
-    cheque.clearance_payment_id = None
-    cheque.save(
-        update_fields=[
-            "status",
-            "bounced_at",
-            "reversal_entry",
-            "clearance_receipt_id",
-            "clearance_payment_id",
-        ]
-    )
+    cheque.save(update_fields=["reversal_entry"])
     log_action(
         user=user,
         company=cheque.company,
@@ -390,11 +529,12 @@ def bounce_cheque(cheque, *, user=None):
 
 
 @transaction.atomic
-def cancel_cheque(cheque, *, user=None):
+def cancel_cheque(cheque, *, user=None, active_branch=None):
     """إلغاء شيك بانتظار الاستحقاق أو مستحق — بلا أي قيد."""
     # قفل صف الشيك وإعادة قراءته قبل فحص الحالة (نمط clear_cheque).
     Cheque.objects.select_for_update().get(pk=cheque.pk)
     cheque.refresh_from_db()
+    _assert_cheque_in_scope(cheque, active_branch)
     if cheque.status not in (Cheque.Status.PENDING, Cheque.Status.DUE):
         raise ValueError(f"لا يمكن إلغاء شيك حالته {cheque.get_status_display()}.")
     cheque.status = Cheque.Status.CANCELLED

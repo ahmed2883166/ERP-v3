@@ -6,6 +6,7 @@ from django.db import transaction
 
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -37,6 +38,8 @@ from .services import (
 
 READ = ("tax", "view")
 MANAGE = ("tax", "manage")
+# قيم علم التأكيد المقبولة في جسم الطلب — نفس قيم core.confirmations.
+_TRUE_FLAGS = {"1", "true", "yes"}
 
 
 class _CompanyWideSettingsMixin:
@@ -127,7 +130,18 @@ class WithholdingTaxRateViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, v
         return super().list(request, *args, **kwargs)
 
 
-class VatReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+class VatReturnViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """إقرارات القيمة المضافة: قراءة بصلاحية tax:view، وكتابة لصاحب
+    نطاق الشركة كلها.
+
+    الإقرار يخص الشركة كلها (مفتاح الفترة واحد لكل الشركة، وأرقامه من
+    فواتير كل الفروع، وسجل تقديمه يغلق الفترة على المصلحة للشركة)، فلا
+    تكفيه tax:manage وحدها: محاسب فرع واحد بها كان يقدّم/يسوّي/يحذف
+    إقرار الشركة كلها. نفس شرط أكواد الضرائب ونسب الخصم
+    (assert_company_wide_admin): صلاحية كل الفروع أو مدير الشركة.
+    """
+
+    settings_action = "تعديل إقرار القيمة المضافة"
     queryset = VatReturn.objects.select_related("settlement_entry", "filed_record").all()
     serializer_class = VatReturnSerializer
     permission_map = {
@@ -145,6 +159,7 @@ class VatReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def create(self, request, *args, **kwargs):
         """إنشاء إقرار مسودة عن شهر: {period_start, period_end}."""
+        self._assert_company_wide_settings("إنشاء إقرار القيمة المضافة")
         company = self.get_company()
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
@@ -165,7 +180,12 @@ class VatReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         داخل معاملة مع قفل صف الإقرار وإعادة فحص الحالة من الصف
         المقفل: تقديم متزامن سبق التعديل يجعل الحالة SUBMITTED في
         قاعدة البيانات، فلا يعيد التعديلُ الإقرارَ مسودةً ولا يغيّر
-        أرقامه بعد التقديم (الكائن المجلوب قد يكون قديم الحالة)."""
+        أرقامه بعد التقديم (الكائن المجلوب قد يكون قديم الحالة).
+
+        التسوية بلا سبب مرفوضة: السبب هو ما يُسجَّل في التدقيق عند
+        التقديم تفسيرًا لفرق الأرقام، فتسوية صامتة تترك فرقًا بلا
+        تفسير في سجل لا يُعدَّل بعد التقديم."""
+        self._assert_company_wide_settings("تعديل إقرار القيمة المضافة")
         instance = self.get_object()
         allowed = {"adjustment", "adjustment_reason"}
         data = {k: v for k, v in request.data.items() if k in allowed}
@@ -175,12 +195,36 @@ class VatReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 return Response({"detail": "لا يمكن تعديل إقرار مقدَّم."}, status=status.HTTP_400_BAD_REQUEST)
             serializer = self.get_serializer(locked, data=data, partial=True)
             serializer.is_valid(raise_exception=True)
+            # القيم بعد الدمج مع المحفوظ: تسوية سالبة/موجبة قائمة بالفعل
+            # ومسح سببها في الطلب نفسه مرفوض أيضًا، لا إرسال التسوية وحدها.
+            adjustment = serializer.validated_data.get("adjustment", locked.adjustment)
+            reason = serializer.validated_data.get("adjustment_reason", locked.adjustment_reason)
+            if adjustment != 0 and not (reason or "").strip():
+                return Response(
+                    {"detail": "سبب التسوية إلزامي عند وجود مبلغ تسوية."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             serializer.save()
             from .services import _to_cents
 
             locked.net_payable = _to_cents(locked.output_tax - locked.input_tax + locked.adjustment)
             locked.save(update_fields=["net_payable"])
             return Response(self.get_serializer(locked).data)
+
+    def perform_destroy(self, instance):
+        """الحذف للمسودة وحدها.
+
+        الإقرار المقدَّم له سجل تقديم في التقويم الضريبي (يُبقي الفترة
+        مقدَّمة) وقيد تسوية إن سُوّي، وحذفه يترك السجل والقيد معلَّقين
+        بلا مستند يفسّرهما — فلا يُحذف إلا ما لم يُقدَّم. القفل يعيد
+        قراءة الحالة من الصف: تقديم متزامن سبق الحذف يجعل الحالة
+        SUBMITTED فلا يُحذف إقرار قُدّم للتو."""
+        self._assert_company_wide_settings("حذف إقرار القيمة المضافة")
+        with transaction.atomic():
+            locked = VatReturn.objects.select_for_update().get(pk=instance.pk)
+            if locked.status != VatReturn.Status.DRAFT:
+                raise ValidationError({"detail": "لا يمكن حذف إقرار مقدَّم — الحذف للمسودة وحدها."})
+            locked.delete()
 
     @action(detail=False, methods=["get"])
     def preview(self, request):
@@ -198,6 +242,7 @@ class VatReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=["post"])
     def refresh(self, request, pk=None):
         """إعادة ملء مسودة من الفواتير المرحّلة (مع الاحتفاظ بالتسوية)."""
+        self._assert_company_wide_settings("تحديث إقرار القيمة المضافة")
         instance = self.get_object()
         try:
             refresh_vat_return(instance)
@@ -207,6 +252,7 @@ class VatReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     @action(detail=True, methods=["post"])
     def submit(self, request, pk=None):
+        self._assert_company_wide_settings("تقديم إقرار القيمة المضافة")
         instance = self.get_object()
         try:
             submit_vat_return(instance, user=request.user)
@@ -218,6 +264,7 @@ class VatReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def settle(self, request, pk=None):
         """تسوية إقرار مقدَّم: {treasury_account, settlement_date} — دفع
         المستحق أو استرداد الرصيد الدائن بتاريخ التسوية الفعلي."""
+        self._assert_company_wide_settings("تسوية إقرار القيمة المضافة")
         instance = self.get_object()
         raw_date = request.data.get("settlement_date")
         if not raw_date:
@@ -235,7 +282,20 @@ class VatReturnViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         # آخر ولو عرف رقم الحساب. الحساب بلا فرع (قديم) يبقى متاحًا.
         assert_treasury_in_branch(account, branch_from_request(request))
         try:
-            settle_vat_return(instance, treasury_account=account, settlement_date=settlement_date, user=request.user)
+            settle_vat_return(
+                instance,
+                treasury_account=account,
+                settlement_date=settlement_date,
+                user=request.user,
+                # تأكيد الرصيد السالب يُمرَّر من الطلب نفسه (كما في دفع
+                # المورّد): وسيط core.confirmations يقرأ الترويسة أو جسم
+                # JSON وحدهما، فيضيع التأكيد القادم في جسم form-encoded
+                # وتُرفض التسوية برغم موافقة المستخدم الصريحة. غير
+                # المؤكَّد يبقى None فيعمل الوسيط كما هو.
+                confirm_negative_treasury=(
+                    True if str(request.data.get("confirm_negative_treasury")).strip().lower() in _TRUE_FLAGS else None
+                ),
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(instance).data)

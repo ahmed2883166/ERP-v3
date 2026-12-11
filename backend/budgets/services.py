@@ -41,8 +41,11 @@ def _build_row(code, name, kind, budget, actual, has_budget):
     """سطر تقرير واحد: مخطط، فعلي، انحراف، وعلامتا التجاوز والانحراف غير الملائم.
 
     `overrun` حرفيًا: الفعلي أكبر من المخطط (يتجاوز السقف) — صحيح للمصروف،
-    وهو «فوق المستهدف» للإيراد وليس تجاوزًا سيئًا. `unfavorable` هو الانحراف
-    في الاتجاه السيئ حسب طبيعة الحساب، وهو ما يُبرَز في الواجهة.
+    وهو «فوق المستهدف» للإيراد وليس تجاوزًا سيئًا. حساب بلا سطر موازنة ليس
+    له سقف أصلًا فلا تجاوز عليه: `has_budget` شرط فيه كما في `unfavorable`،
+    وإلا ظهر كل حساب بصرف بلا موازنة «متجاوزًا» موازنة صفرية لم يعتمدها أحد.
+    `unfavorable` هو الانحراف في الاتجاه السيئ حسب طبيعة الحساب، وهو ما
+    يُبرَز في الواجهة.
     """
     variance = _to_cents(actual - budget)
     if kind in BAD_WHEN_ABOVE:
@@ -59,7 +62,7 @@ def _build_row(code, name, kind, budget, actual, has_budget):
         "actual": str(actual),
         "variance": str(variance),
         "variance_pct": (str(_to_cents(variance / budget * Decimal("100"))) if budget != 0 else None),
-        "overrun": actual > budget,
+        "overrun": has_budget and actual > budget,
         "unfavorable": unfavorable,
     }
 
@@ -80,6 +83,11 @@ def budget_vs_actual(company, fiscal_year, up_to_month=None) -> dict:
     الإجماليات منفصلة: مصروفات، إيرادات، وصافي = إيرادات − مصروفات، مع
     إجمالي لكل طبيعة حساب أخرى لها سطور موازنة. لا يوجد «إجمالي مخطط»
     واحد يجمع المصروفات والإيرادات معًا.
+
+    `up_to_month` ترتيب الشهر داخل السنة المالية (1 = أول شهر فيها)، وهو
+    نفس معنى `BudgetLine.month` — لا رقم الشهر الميلادي. سنة مالية تبدأ
+    يوليو: الشهر 1 = يوليو والشهر 4 = أكتوبر، ونهاية الفترة تُحسب من
+    `start_date` بنفس الترتيب، فيتطابق فلتر السطور مع مدى القيود الفعلية.
     """
     from .models import BudgetLine
 

@@ -2964,6 +2964,10 @@ def post_stock_transfer(
             raise ValueError(f"المنتج {line.product.name} لا ينتمي إلى شركة التحويل.")
         if line.product.tracking_mode == Product.TrackingMode.SERIAL:
             _validate_transfer_serials(line)
+    # قيد 1200 واحد لكل التحويل بعد اللوب: قيد لكل بند بنفس
+    # source_id كان يولّد عدة قيود لنفس المستند (و.get() بيرمي
+    # MultipleObjectsReturned، والعكس لازم يلمّها كلها).
+    total_all = Decimal("0")
     for line in lines:
         total = transfer_stock(
             company=transfer.company,
@@ -2977,7 +2981,7 @@ def post_stock_transfer(
             from_warehouse=from_warehouse,
             to_warehouse=to_warehouse,
         )
-        _post_transfer_journal(transfer, total, transfer.transfer_date, created_by)
+        total_all += total
         # نقل التشغيلة/السيريال مع الكمية — التشغيلة المحددة أو
         # بأقدم صلاحية أولًا؛ والسيريال إلزامي لمنتج متتبع به.
         from .tracking import consume_batch_fifo, move_serials
@@ -3037,6 +3041,7 @@ def post_stock_transfer(
         line.shipped_quantity = line.quantity
         line.received_quantity = line.quantity
         line.save(update_fields=["unit_cost", "shipped_quantity", "received_quantity"])
+    _post_transfer_journal(transfer, total_all, transfer.transfer_date, created_by)
     transfer.status = StockTransfer.Status.POSTED
     transfer.save(update_fields=["status"])
     # مسار الخطوة الواحدة كان يمرّ بلا أثر (الشحن والاستلام فقط كان
@@ -3240,6 +3245,18 @@ def reverse_opening_stock(entry, *, reason, created_by=None, branch=None):
     return locked
 
 
+def _locked_stock_total(company, branch, product, *, warehouse=None) -> Decimal:
+    """مجموع رصيد منتج بصفوف Stock مقفولة.
+
+    الفحص والمقارنة على أرصدة مقفولة (مثل قفل التشغيلة): تسويتان
+    متزامنتان كانتا تعدّان الفحص نفسه على رصيد لم يتغير بعد.
+    """
+    rows = Stock.objects.select_for_update().filter(company=company, branch=branch, product=product)
+    if warehouse is not None:
+        rows = rows.filter(warehouse=warehouse)
+    return sum((row.quantity for row in rows), Decimal("0"))
+
+
 @transaction.atomic
 def post_stock_adjustment(
     adjustment: StockAdjustment, *, created_by=None, count_session=None, warehouse=None, location=None
@@ -3340,8 +3357,6 @@ def post_stock_adjustment(
         # الرصيد الدفتري: مخزن محدد صراحةً → رصيده فقط؛ بلا مخزن →
         # إجمالي الفرع (جرد/تسوية على مستوى الفرع)، ويُطبَّق الفرق
         # على المخزن الافتراضي.
-        from django.db.models import Sum as _AdjSum
-
         from warehouses.services import resolve_warehouse as _resolve_wh
 
         resolved_wh = explicit_warehouse or _resolve_wh(adjustment.company, adjustment.branch, None)
@@ -3363,21 +3378,19 @@ def post_stock_adjustment(
                     f"({line.system_quantity} ← {locked_batch.quantity}) — أعد الجرد."
                 )
             if explicit_warehouse is not None:
-                current_warehouse_qty = Stock.objects.filter(
-                    company=adjustment.company,
-                    branch=adjustment.branch,
-                    product=line.product,
+                current_warehouse_qty = _locked_stock_total(
+                    adjustment.company,
+                    adjustment.branch,
+                    line.product,
                     warehouse=explicit_warehouse,
-                ).aggregate(total=_AdjSum("quantity"))["total"] or Decimal("0")
+                )
         else:
-            stock_rows = Stock.objects.filter(
-                company=adjustment.company,
-                branch=adjustment.branch,
-                product=line.product,
+            current_qty = _locked_stock_total(
+                adjustment.company,
+                adjustment.branch,
+                line.product,
+                warehouse=explicit_warehouse,
             )
-            if explicit_warehouse is not None:
-                stock_rows = stock_rows.filter(warehouse=explicit_warehouse)
-            current_qty = stock_rows.aggregate(total=_AdjSum("quantity"))["total"] or Decimal("0")
             if explicit_warehouse is not None:
                 current_warehouse_qty = current_qty
             if current_qty != line.system_quantity:
@@ -4359,6 +4372,11 @@ def ship_stock_transfer(transfer: StockTransfer, *, created_by=None, shipped_dat
     التشغيلة تُخصم من المصدر عند الشحن وتُسجَّل على البند؛
     والسيريالات تصبح «في الطريق» فلا تُباع من أي فرع.
     """
+    # قفل صف التحويل قبل فحص الحالة كما في الترحيل والاستلام: شحن
+    # متزامن مع ترحيل يرى الحالة بعد الأول فيُرفض.
+    locked = StockTransfer.objects.select_for_update().get(pk=transfer.pk)
+    transfer.__dict__.update(locked.__dict__)
+    transfer._state.fields_cache.clear()
     if transfer.status != StockTransfer.Status.DRAFT:
         raise ValueError("لا يمكن شحن تحويل ليس مسودة.")
     lines = list(transfer.lines.select_related("product").all())

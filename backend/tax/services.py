@@ -575,6 +575,16 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
     vat_return = _lock_vat_return(vat_return)
     if vat_return.status != VatReturn.Status.DRAFT:
         raise ValueError("هذا الإقرار مقدَّم بالفعل.")
+    # لا تقديم عن فترة لم تنتهِ: الشهر الجاري قد تدخله فواتير بعد التقديم
+    # فلا يعود الإقرار يعبّر عن الفترة كلها، وسجل التقديم في التقويم
+    # الضريبي يغلق الفترة على المصلحة قبل انتهائها. الشرط: آخر يوم في
+    # الفترة مضى فعلًا (نهاية الشهر الماضي أو أقدم).
+    today = timezone.localdate()
+    if vat_return.period_end >= today:
+        raise ValueError(
+            "لا يمكن تقديم إقرار عن فترة لم تنتهِ بعد — آخر يوم فيها "
+            f"{vat_return.period_end} لم يمضِ. قدِّم الإقرار بعد انتهاء الفترة."
+        )
     # A3: أرقام المعاينة/المسودة كما رآها المستخدم قبل التقديم.
     preview_figures = {
         "output_tax": vat_return.output_tax,

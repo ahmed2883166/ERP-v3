@@ -24,7 +24,7 @@ class CountAsOfDateTests(PettyCashTestBase):
             approved_amount=Decimal("10000"),
             initial_funding_amount=Decimal("8000"),
             funding_treasury_account=self.cash,
-            funding_date=datetime.date(2027, 1, 5),
+            funding_date=datetime.date(2026, 1, 5),
             created_by=self.user,
         )
 
@@ -36,16 +36,16 @@ class CountAsOfDateTests(PettyCashTestBase):
             amount=Decimal("2000"),
             description="قرطاسية",
             receipt_ref="إيصال 1",
-            expense_date=datetime.date(2027, 1, 15),
+            expense_date=datetime.date(2026, 1, 15),
             created_by=self.user,
         )
         fund.refresh_from_db()
         self.assertEqual(fund.current_balance, Decimal("6000"))
-        self.assertEqual(fund.balance_as_of(datetime.date(2027, 1, 10)), Decimal("8000"))
+        self.assertEqual(fund.balance_as_of(datetime.date(2026, 1, 10)), Decimal("8000"))
         count = count_fund(
             fund,
             counted_amount=Decimal("8000"),
-            count_date=datetime.date(2027, 1, 10),
+            count_date=datetime.date(2026, 1, 10),
             created_by=self.user,
         )
         self.assertEqual(count.expected_amount, Decimal("8000"))
@@ -62,25 +62,25 @@ class CountAsOfDateTests(PettyCashTestBase):
             amount=Decimal("2000"),
             description="قرطاسية",
             receipt_ref="إيصال 1",
-            expense_date=datetime.date(2027, 1, 15),
+            expense_date=datetime.date(2026, 1, 15),
             created_by=self.user,
         )
         settle_fund(
             fund,
             replenishment_amount=Decimal("2000"),
             treasury_account=self.cash,
-            settlement_date=datetime.date(2027, 1, 20),
+            settlement_date=datetime.date(2026, 1, 20),
             created_by=self.user,
         )
         fund = PettyCashFund.objects.get(pk=fund.pk)
         # 16 يناير: 8000 − 2000 = 6000 (التسوية لم تحدث بعد).
-        self.assertEqual(fund.balance_as_of(datetime.date(2027, 1, 16)), Decimal("6000"))
+        self.assertEqual(fund.balance_as_of(datetime.date(2026, 1, 16)), Decimal("6000"))
         # 21 يناير: 6000 + 2000 = 8000.
-        self.assertEqual(fund.balance_as_of(datetime.date(2027, 1, 21)), Decimal("8000"))
+        self.assertEqual(fund.balance_as_of(datetime.date(2026, 1, 21)), Decimal("8000"))
         count = count_fund(
             fund,
             counted_amount=Decimal("5900"),
-            count_date=datetime.date(2027, 1, 16),
+            count_date=datetime.date(2026, 1, 16),
             created_by=self.user,
         )
         self.assertEqual(count.expected_amount, Decimal("6000"))

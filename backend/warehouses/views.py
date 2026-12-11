@@ -222,7 +222,9 @@ class StorageLocationViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             action=action,
             resource_type="storage_location",
             object_id=location.pk,
-            branch=getattr(location, "branch", None),
+            # فرع الموقع = فرع مخزنه (StorageLocation.audit_branch_field) —
+            # بلا تمريره كان الحدث يسقط على فرع الفاعل.
+            document=location,
             label=f"{location.warehouse.name} — {location.code}",
             details=payload,
         )
@@ -438,7 +440,29 @@ class WarehouseTransferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.M
                 details={"changes": changes},
             )
 
+    def _assert_transfer_branch_scope(self, transfer):
+        """أكشنات الكتابة على تحويل قائم: فرع التحويل (المصدر) هو نطاق
+        المستخدم — وجهة في فرع آخر مشروعة للعرض فقط، فلا يُرحَّل تحويل
+        مصدره فرع آخر ولا يُلغى ولا يُحذف من فرع الوجهة. مدير الشركة/
+        branch:all يمر.
+        """
+        if can_view_all_branches(self.request.user, self.get_company()):
+            return
+        active = self.get_active_branch()
+        if active is None:
+            return
+        if transfer.branch_id != active.pk:
+            raise PermissionDenied("التحويل تابع لفرع آخر خارج نطاقك.")
+
     def perform_destroy(self, instance):
+        self._assert_transfer_branch_scope(instance)
+        # الحذف للمسودة وحدها: المرحّل حرّك كمية وتكلفة (وربما قيدًا بين
+        # فرعين)، وحذفه يمحو المستند ويترك أثره في المخزون بلا مرجع.
+        if instance.status != WarehouseTransfer.Status.DRAFT:
+            raise ValidationError(
+                "لا يمكن حذف تحويل ليس مسودة — احذف المسودة وحدها، "
+                "والمرحّل يُعالج بتحويل عكسي من مخزن الوجهة إلى مخزن المصدر."
+            )
         snapshot = _warehouse_transfer_snapshot(instance)
         transfer_id, company, label = instance.pk, instance.company, instance.number
         result = super().perform_destroy(instance)
@@ -457,6 +481,7 @@ class WarehouseTransferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.M
     def post(self, request, pk=None):
         """ترحيل التحويل: نقل الكمية والتكلفة بين المخزنين."""
         transfer = self.get_object()
+        self._assert_transfer_branch_scope(transfer)
         try:
             post_warehouse_transfer(transfer, created_by=request.user)
         except ValueError as exc:
@@ -467,6 +492,7 @@ class WarehouseTransferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.M
     def cancel(self, request, pk=None):
         """إلغاء تحويل مسودة (المرحّل لا يُلغى)."""
         transfer = self.get_object()
+        self._assert_transfer_branch_scope(transfer)
         try:
             cancel_warehouse_transfer(transfer, created_by=request.user)
         except ValueError as exc:

@@ -105,6 +105,27 @@ export function BudgetsPage() {
   // صفوف محلية لحسابات أُضيفت ولم تُحفظ بعد.
   const [localRows, setLocalRows] = useState<{ account: number; months: Record<number, string> }[]>([]);
 
+  // تعديلات غير محفوظة على الشبكة: مبالغ مكتوبة أو حسابات مضافة.
+  const hasUnsavedEdits = Object.keys(amounts).length > 0 || localRows.length > 0;
+
+  // تبديل السنة المالية: الشبكة المعروضة للسنة الجديدة، فما لم يُحفظ من
+  // تعديلات السنة الحالية يخص سنة أخرى ولا يجوز أن يبقى في الحالة — كان
+  // يبقى فيُحفظ في السنة الجديدة (مبلغ سنة يُكتب في سنة). التبديل
+  // بتعديلات غير محفوظة يسأل أولًا، والرفض يُبقي السنة الحالية.
+  const changeYear = (value: string) => {
+    if (value === fyId) return;
+    if (
+      hasUnsavedEdits &&
+      !window.confirm("فيه تعديلات على الشبكة لم تُحفظ — التبديل يلغيها. أكمل؟")
+    ) {
+      return;
+    }
+    setAmounts({});
+    setLocalRows([]);
+    setFormError(null);
+    setFyId(value);
+  };
+
   const meta = useLoad(async () => {
     const [years, accounts] = await Promise.all([
       apiGet<FiscalYear[]>(`/core/fiscal-years/?company=${companyId}`),
@@ -236,7 +257,7 @@ export function BudgetsPage() {
         <div className="form-grid">
           <label className="field">
             <span>السنة المالية</span>
-            <select value={fyId} onChange={(e) => setFyId(e.target.value)}>
+            <select value={fyId} onChange={(e) => changeYear(e.target.value)}>
               <option value="">اختر سنة مالية…</option>
               {years.map((y) => (
                 <option key={y.id} value={y.id}>

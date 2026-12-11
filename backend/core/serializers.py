@@ -384,9 +384,12 @@ class UserCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         if role is not None:
             # الإسناد هو ما يمنح الصلاحيات فعلًا؛ بدونه كان الدور المخصص
             # يُحفظ على المستخدم ولا يُسند له شيء (فلا صلاحيات).
-            from permissions.services import assign_role
+            from permissions.services import PermissionEscalation, assign_role
 
-            assign_role(user, role, user.company, user.branch, actor=getattr(self, "_creator", None))
+            try:
+                assign_role(user, role, user.company, user.branch, actor=getattr(self, "_creator", None))
+            except PermissionEscalation as exc:
+                raise PermissionDenied(str(exc)) from None
         return user
 
 

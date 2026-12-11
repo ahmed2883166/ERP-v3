@@ -81,6 +81,18 @@ class TreasuryTransactionSerializer(CompanyScopedRelatedFieldsMixin, serializers
         ]
         read_only_fields = ["company", "journal_entry", "created_at"]
 
+    def validate(self, attrs):
+        treasury_account = attrs.get("treasury_account", getattr(self.instance, "treasury_account", None))
+        counterpart = attrs.get("counterpart_account")
+        if treasury_account is not None and counterpart is not None and counterpart.pk == treasury_account.account_id:
+            raise serializers.ValidationError(
+                {
+                    "counterpart_account": "الحساب المقابل لا يكون حساب دليل الخزينة نفسه — "
+                    "القيد يطلع مدينًا ودائنًا على الحساب نفسه بينما الرصيد التشغيلي يتحرك."
+                }
+            )
+        return attrs
+
 
 class TreasuryTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     from_account_name = serializers.CharField(source="from_account.name", read_only=True)

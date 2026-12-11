@@ -125,17 +125,23 @@ def post_treasury_opening(account, *, user=None, entry_date=None):
     """
     from accounting.models import JournalEntry
 
-    opening = Decimal(account.opening_balance or 0)
+    # الصف يُقفل قبل فحص القيد السابق: استدعاءان متزامنان كانا
+    # يريان «لا قيد» معًا فيرحّلان قيدين افتتاحيين. والقفل يجعل
+    # تحديث الرصيد التشغيلي أدناه متسلسلًا مع أي حركة على الحساب.
+    locked = (
+        TreasuryAccount.objects.select_for_update(of=("self",)).select_related("account", "branch").get(pk=account.pk)
+    )
+    opening = Decimal(locked.opening_balance or 0)
     if opening == 0:
         return None
     if JournalEntry.objects.filter(
-        company=account.company, source_type="treasury_opening", source_id=str(account.pk)
+        company=locked.company, source_type="treasury_opening", source_id=str(locked.pk)
     ).exists():
         return None
-    equity = get_account(account.company, "3100")
+    equity = get_account(locked.company, "3100")
     amount = abs(opening)
     cash_line = {
-        "account": account.account,
+        "account": locked.account,
         "debit": amount if opening > 0 else Decimal("0"),
         "credit": amount if opening < 0 else Decimal("0"),
     }
@@ -145,28 +151,35 @@ def post_treasury_opening(account, *, user=None, entry_date=None):
         "credit": amount if opening > 0 else Decimal("0"),
     }
     entry = post_journal(
-        company=account.company,
+        company=locked.company,
         entry_date=entry_date or timezone.localdate(),
-        description=f"رصيد افتتاحي — {account.name}",
+        description=f"رصيد افتتاحي — {locked.name}",
         lines=[cash_line, equity_line],
         source_type="treasury_opening",
-        source_id=str(account.pk),
+        source_id=str(locked.pk),
         created_by=user,
-        branch=account.branch,
+        branch=locked.branch,
         confirm_negative_treasury=True,
     )
+    # الرصيد التشغيلي يُضبط داخل الخدمة لا في الـview: أي استدعاء
+    # تاني كان يرحّل القيد ويسيب الرصيد غلط. لا يُمسّ رصيد حساب
+    # بدأت عليه حركات (ترحيل افتتاحي متأخر لا يصفّر رصيده).
+    has_movements = locked.transactions.exists() or locked.transfers_in.exists() or locked.transfers_out.exists()
+    if not has_movements:
+        locked.current_balance = opening
+        locked.save(update_fields=["current_balance"])
     log_action(
         user=user,
-        company=account.company,
+        company=locked.company,
         action="post",
         resource_type="treasury_account",
-        object_id=account.pk,
-        label=account.name,
+        object_id=locked.pk,
+        label=locked.name,
         details={
             "event": "opening_balance",
-            "opening_balance": str(account.opening_balance or 0),
+            "opening_balance": str(locked.opening_balance or 0),
             "journal_entry": entry.number,
-            "branch": account.branch_id,
+            "branch": locked.branch_id,
         },
     )
     return entry
@@ -238,6 +251,11 @@ def post_treasury_transaction(
     counterpart = counterpart_account or get_account(
         company, "4200" if kind == TreasuryTransaction.Kind.RECEIPT else "6000"
     )
+    # الحساب المقابل لا يكون حساب الخزينة نفسه — الفحص قبل إنشاء
+    # الحركة، ويُعاد في _execute_treasury_posting لمسار الحركة القائمة.
+    _assert_counterpart_differs_from_treasury_account(
+        treasury_gl_account=locked.account, counterpart=counterpart, counterpart_lines=counterpart_lines
+    )
     # تُنشأ الحركة أولًا بلا قيد ثم تُرحَّل بدالة الترحيل نفسها،
     # فبوابة الاعتماد داخل الدالة لا على إشارة pre_save. أي فشل
     # (بوابة/رصيد سالب/قيد) يتراجع بالصف كله داخل المعاملة.
@@ -306,6 +324,30 @@ def post_treasury_movement(movement, *, counterpart_lines=None, confirm_negative
     return posted
 
 
+def _assert_counterpart_differs_from_treasury_account(*, treasury_gl_account, counterpart=None, counterpart_lines=None):
+    """الحساب المقابل لا يكون حساب دليل الخزينة نفسه.
+
+    القيد حينها يطلع مدينًا ودائنًا على الحساب نفسه (صافي صفر في
+    الأستاذ) بينما الرصيد التشغيلي للخزينة يتحرك فعليًا — فيبقى فرق
+    دائم في مطابقة الخزينة لا يُصلحه أي قيد لاحق.
+    """
+    if treasury_gl_account is None:
+        return
+    target_pk = treasury_gl_account.pk
+    target_code = treasury_gl_account.code
+    candidates = [counterpart] if counterpart is not None else []
+    candidates += [line.get("account") for line in counterpart_lines or []]
+    for account in candidates:
+        same = getattr(account, "pk", None) == target_pk or (isinstance(account, str) and account == target_code)
+        if not same:
+            continue
+        raise ValueError(
+            f"الحساب المقابل لا يكون حساب الخزينة نفسه ({target_code}) — "
+            "القيد يطلع مدينًا ودائنًا على الحساب نفسه (صافي صفر في الأستاذ) "
+            "بينما رصيد الخزينة التشغيلي يتحرك، فيبقى فرق دائم في المطابقة."
+        )
+
+
 def _execute_treasury_posting(
     txn,
     locked,
@@ -334,6 +376,9 @@ def _execute_treasury_posting(
         assert_approval_gate(txn, FinancialApprovalRequest.DocType.TREASURY_MOVEMENT)
     counterpart = txn.counterpart_account or get_account(
         company, "4200" if kind == TreasuryTransaction.Kind.RECEIPT else "6000"
+    )
+    _assert_counterpart_differs_from_treasury_account(
+        treasury_gl_account=locked.account, counterpart=counterpart, counterpart_lines=counterpart_lines
     )
     if kind == TreasuryTransaction.Kind.RECEIPT:
         lines = [{"account": locked.account, "debit": amount, "credit": Decimal("0")}]

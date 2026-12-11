@@ -7,10 +7,12 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from audit.models import AuditLog
+from core.models import Branch
 from retail.costing import receive_stock
 from retail.models import Product
 from retail.tests import make_company
-from warehouses.models import Warehouse, WarehouseTransfer
+from warehouses.models import StorageLocation, Warehouse, WarehouseTransfer
+from warehouses.services import create_location
 
 
 class WarehouseTransferAuditTests(TestCase):
@@ -110,3 +112,63 @@ class WarehouseTransferAuditTests(TestCase):
         log = AuditLog.objects.get(resource_type="warehouse_transfer", action="cancel", object_id=transfer["id"])
         self.assertEqual(log.user, self.user)
         self.assertEqual(log.details["from_status"], WarehouseTransfer.Status.DRAFT)
+
+
+class StorageLocationAuditBranchTests(TestCase):
+    """فرع حدث تدقيق موقع التخزين = فرع مخزنه، لا فرع الفاعل.
+
+    موقع التخزين بلا حقل فرع (فرعه فرع مخزنه)، فحدثه يُنسب إلى فرع
+    المخزن — حتى لو أنشأه مدير الشركة من فرع آخر أو من «كل الفروع».
+    """
+
+    def setUp(self):
+        self.company, self.branch, self.admin = make_company()
+        self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ", is_main=False)
+        self.wh_other = Warehouse.objects.create(
+            company=self.company, branch=self.branch2, code="AUD-OTH", name="مخزن الفرع الثاني", is_default=True
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.admin)
+
+    def _log(self, action, object_id):
+        return AuditLog.objects.get(resource_type="storage_location", action=action, object_id=object_id)
+
+    def test_create_in_other_branch_logged_on_warehouse_branch(self):
+        resp = self.client.post(
+            "/api/warehouses/locations/",
+            {"warehouse": self.wh_other.pk, "code": "Z9", "name": "منطقة ٩", "kind": "ZONE"},
+            HTTP_X_BRANCH="all",
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertEqual(self._log("create", resp.data["id"]).branch_id, self.branch2.pk)
+
+    def test_update_and_delete_logged_on_warehouse_branch(self):
+        location = StorageLocation.objects.create(
+            company=self.company,
+            warehouse=self.wh_other,
+            code="Z8",
+            name="منطقة ٨",
+            kind=StorageLocation.Kind.ZONE,
+        )
+        resp = self.client.patch(
+            f"/api/warehouses/locations/{location.pk}/",
+            {"name": "منطقة ٨ معدّلة"},
+            HTTP_X_BRANCH="all",
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(self._log("update", location.pk).branch_id, self.branch2.pk)
+        resp = self.client.delete(f"/api/warehouses/locations/{location.pk}/", HTTP_X_BRANCH="all")
+        self.assertEqual(resp.status_code, 204, resp.content)
+        self.assertEqual(self._log("delete", location.pk).branch_id, self.branch2.pk)
+
+    def test_service_create_logged_on_warehouse_branch(self):
+        location = create_location(
+            company=self.company,
+            warehouse=self.wh_other,
+            code="Z7",
+            name="منطقة ٧",
+            user=self.admin,
+        )
+        self.assertEqual(self._log("create", location.pk).branch_id, self.branch2.pk)

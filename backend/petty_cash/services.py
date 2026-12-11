@@ -16,7 +16,7 @@
 """
 
 import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -41,10 +41,24 @@ ZERO = Decimal("0")
 
 
 def _money(value) -> Decimal:
+    """مبلغ من إدخال المستخدم — بمنزلتين عشريتين، وبلا NaN/Infinity.
+
+    Decimal("NaN") كان يُقبل ثم ترمي أول مقارنة InvalidOperation
+    فتخرج 500، ومبلغ بثلاث منازل عشرية كان يُقرّب صامتًا.
+    """
     try:
-        return Decimal(str(value))
-    except Exception as exc:
+        amount = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError) as exc:
         raise ValidationError("المبلغ غير صحيح.") from exc
+    if not amount.is_finite():
+        raise ValidationError("المبلغ غير صحيح.")
+    try:
+        rounded = amount.quantize(Decimal("0.01"))
+    except InvalidOperation as exc:
+        raise ValidationError("المبلغ غير صحيح.") from exc
+    if rounded != amount:
+        raise ValidationError("المبلغ بمنزلتين عشريتين على الأكثر.")
+    return amount
 
 
 def _parse_date(value):
@@ -62,26 +76,96 @@ def _parse_date(value):
 
 
 def _petty_cash_account(company):
-    """حساب 1020 «صندوق النثريات» — يُنشأ بالاسم الافتراضي إن لم يوجد."""
+    """حساب 1020 «صندوق النثريات» — يُنشأ بالاسم الافتراضي إن لم يوجد.
+
+    الحساب الموجود مسبقًا يُفحص: لو نوعه ليس أصلًا (مصروف/التزام)
+    أو موقوفًا أو مرتبطًا بحساب خزينة، فاستخدامه يُفسد القيود
+    والتدفقات النقدية بدل أن يُرفض بخطأ واضح.
+    """
     from accounting.models import ChartOfAccount
+
+    from treasury.models import TreasuryAccount
 
     account, _ = ChartOfAccount.objects.get_or_create(
         company=company,
         code=PETTY_CASH_ACCOUNT_CODE,
         defaults={"name_ar": "صندوق النثريات", "kind": ChartOfAccount.Kind.ASSET},
     )
+    if account.kind != ChartOfAccount.Kind.ASSET:
+        raise ValidationError(
+            f"حساب {PETTY_CASH_ACCOUNT_CODE} «{account.name_ar}» نوعه غير أصل — صندوق النثريات يحتاج حساب أصول (نقدية)."
+        )
+    if not account.is_active:
+        raise ValidationError(
+            f"حساب {PETTY_CASH_ACCOUNT_CODE} «{account.name_ar}» موقوف — أعِد تنشيطه أو اربط حسابًا آخر."
+        )
+    if TreasuryAccount.objects.filter(company=company, account=account).exists():
+        raise ValidationError(
+            f"حساب {PETTY_CASH_ACCOUNT_CODE} «{account.name_ar}» مرتبط بحساب خزينة — "
+            "صندوق النثريات يحتاج حسابًا مستقلًا عن حسابات الخزينة."
+        )
     return account
 
 
 def _fund_branch_id(fund):
-    """فرع الصندوق: فرع حساب التمويل الذي جاء منه نقد الصندوق.
+    """فرع الصندوق المحفوظ، وللصناديق القديمة: فرع حساب التمويل.
 
-    لا عمود فرع على الصندوق نفسه، وفرعه لا يُخترع: هو فرع الحساب
-    الذي مُوّل منه — والصندوق يُنشأ بحساب تمويل وأمين على الفرع نفسه.
+    الفرع يُحفظ على الصندوق عند إنشائه؛ الاعتماد على حساب التمويل
+    وحده كان يجعل تغيير فرع الحساب لاحقًا ينقل تاريخ الصندوق كله
+    إلى فرع آخر. الصندوق بلا فرع (قديم) يُقرأ من حساب التمويل كما
+    كان.
     """
-    if fund is None or fund.funding_treasury_account_id is None:
+    if fund is None:
+        return None
+    if fund.branch_id is not None:
+        return fund.branch_id
+    if fund.funding_treasury_account_id is None:
         return None
     return fund.funding_treasury_account.branch_id
+
+
+def _fund_branch(fund):
+    """فرع الصندوق ككائن — يُمرَّر لقيد الترحيل (branch=).
+
+    بلا تمريره تُرحَّل حركة الصندوق على مستوى الشركة (branch=NULL)
+    بينما تمويله مسجّل على فرعه، فيفوت ميزان الفرع المصروف كله
+    ويظل حساب 1020 في الفرع يزيد بلا مقابل.
+    """
+    if fund is None:
+        return None
+    if fund.branch_id is not None:
+        return fund.branch
+    if fund.funding_treasury_account_id is None:
+        return None
+    return fund.funding_treasury_account.branch
+
+
+def _assert_count_date_valid(fund, count_date):
+    """تاريخ الجرد داخل عمر الصندوق وبعد آخر جرد — ولا جردين في يوم.
+
+    جرد بتاريخ قبل تمويل الصندوق يجعل المتوقع صفرًا فيتحول المبلغ
+    المعدود كله إلى «زيادة جرد» دائن 4200 (إيراد وهمي)، وجرد بتاريخ
+    قبل آخر جرد يقارن برصيد قديم فيولّد فرقًا وهميًا، وجردان في نفس
+    اليوم يعطيان رصيدين لنفس اللحظة.
+    """
+    funding_date = None
+    if fund.funding_transaction_id is not None:
+        funding_date = fund.funding_transaction.transaction_date
+    if funding_date is None:
+        funding_date = fund.created_at.date()
+    if count_date < funding_date:
+        raise ValidationError(
+            f"تاريخ الجرد ({count_date}) أقدم من تاريخ تمويل الصندوق ({funding_date}) — "
+            "المتوقع في هذا التاريخ صفر فيظهر المبلغ المعدود كله زيادة جرد بلا أساس."
+        )
+    last = fund.counts.order_by("-count_date", "-pk").first()
+    if last is not None and count_date < last.count_date:
+        raise ValidationError(
+            f"تاريخ الجرد ({count_date}) أقدم من آخر جرد للصندوق ({last.count_date}) — "
+            "الجرد يُسجَّل بتسلسل تاريخي حتى لا يُقارن برصيد قديم."
+        )
+    if fund.counts.filter(count_date=count_date).exists():
+        raise ValidationError(f"يوجد جرد للصندوق بتاريخ {count_date} بالفعل — جرد واحد لكل يوم.")
 
 
 def assert_fund_in_branch(fund, branch, label="صندوق النثريات"):
@@ -200,6 +284,7 @@ def create_fund(
         approved_amount=approved,
         initial_funding_amount=funding,
         funding_treasury_account=funding_treasury_account,
+        branch=funding_treasury_account.branch,
         funding_transaction=txn,
         funding_journal=txn.journal_entry,
         created_by=created_by,
@@ -236,11 +321,37 @@ def add_expense(
         raise ValidationError("بيان المصروف مطلوب.")
     if not (receipt_ref or "").strip():
         raise ValidationError("مرجع الإيصال / البيان مطلوب — به يُوثَّق الصرف من الصندوق.")
-    balance = locked.current_balance
+    receipt_ref = str(receipt_ref).strip()
+    # مرجع الإيصال لا يتكرر داخل الصندوق بين المصروفات القائمة: نفس
+    # الإيصال لو أُرسل مرتين كان يُسجّل مصروفين ويرحّل قيدين. المصروف
+    # المعكوس مستثنى — إعادة إدخال مصروف عُكس خطأً بنفس المرجع مسموحة.
+    if locked.expenses.filter(receipt_ref=receipt_ref).exclude(status=PettyCashExpense.Status.REVERSED).exists():
+        raise ValidationError(f"مرجع الإيصال «{receipt_ref}» مسجّل بالفعل في هذا الصندوق.")
+    expense_date = _parse_date(expense_date) or timezone.localdate()
+    if expense_date > timezone.localdate():
+        raise ValidationError("تاريخ المصروف لا يكون في المستقبل.")
+    # كفاية الرصيد على تاريخ المصروف لا على رصيد اليوم: مصروف مؤرخ
+    # قبل التمويل أو قبل إعادة تعبئة لاحقة كان يمر لأن الفحص على
+    # الرصيد الحالي، فيطلع رصيد تاريخه سالبًا.
+    balance = locked.balance_as_of(expense_date)
     if amount > balance:
-        raise ValidationError(f"المصروف ({amount}) يتجاوز رصيد الصندوق ({balance}) — أعد تعبئة الصندوق أولًا.")
-    expense_date = expense_date or timezone.localdate()
-    journal = post_journal(
+        raise ValidationError(
+            f"المصروف ({amount}) يتجاوز رصيد الصندوق في {expense_date} ({balance}) — أعد تعبئة الصندوق أولًا."
+        )
+    # المستند أولًا ثم قيده: source_id يشير للمصروف نفسه (كان يشير
+    # للصندوق فتتشابه كل مصروفات الصندوق في مصدرها)، والقيد يُرحَّل
+    # على فرع الصندوق لا على مستوى الشركة.
+    expense = PettyCashExpense.objects.create(
+        fund=locked,
+        company=locked.company,
+        expense_date=expense_date,
+        description=str(description).strip(),
+        expense_account=expense_account,
+        amount=amount,
+        receipt_ref=receipt_ref,
+        created_by=created_by,
+    )
+    expense.journal = post_journal(
         company=locked.company,
         entry_date=expense_date,
         description=f"مصروف صندوق {locked.name} — {str(description).strip()}",
@@ -254,20 +365,11 @@ def add_expense(
             },
         ],
         source_type="petty_cash_expense",
-        source_id=str(locked.pk),
+        source_id=str(expense.pk),
         created_by=created_by,
+        branch=_fund_branch(locked),
     )
-    expense = PettyCashExpense.objects.create(
-        fund=locked,
-        company=locked.company,
-        expense_date=expense_date,
-        description=str(description).strip(),
-        expense_account=expense_account,
-        amount=amount,
-        receipt_ref=str(receipt_ref).strip(),
-        journal=journal,
-        created_by=created_by,
-    )
+    expense.save(update_fields=["journal"])
     log_action(
         user=created_by,
         company=locked.company,
@@ -437,10 +539,23 @@ def count_fund(fund, *, counted_amount, count_date=None, notes="", created_by=No
         raise ValidationError("المبلغ المعدود لا يمكن أن يكون سالبًا.")
     explicit_date = _parse_date(count_date)
     count_date = explicit_date or timezone.localdate()
+    _assert_count_date_valid(locked, count_date)
     # بتاريخ صريح: المتوقع كما في تاريخ الجرد — حركات بعده لا تدخل
     # المقارنة. بلا تاريخ: المتوقع هو الرصيد الحالي كله.
     expected = locked.balance_as_of(count_date) if explicit_date else locked.current_balance
     difference = counted - expected
+    # المستند أولًا ثم قيده: source_id يشير للجرد نفسه (كان يشير
+    # للصندوق)، والقيد يُرحَّل على فرع الصندوق.
+    count = PettyCashCount.objects.create(
+        fund=locked,
+        company=locked.company,
+        count_date=count_date,
+        counted_amount=counted,
+        expected_amount=expected,
+        difference=difference,
+        notes=(notes or "").strip(),
+        created_by=created_by,
+    )
     adjustment_journal = None
     if difference < 0:
         shortage = -difference
@@ -453,8 +568,9 @@ def count_fund(fund, *, counted_amount, count_date=None, notes="", created_by=No
                 {"account": _petty_cash_account(locked.company), "debit": ZERO, "credit": shortage},
             ],
             source_type="petty_cash_count",
-            source_id=str(locked.pk),
+            source_id=str(count.pk),
             created_by=created_by,
+            branch=_fund_branch(locked),
         )
     elif difference > 0:
         adjustment_journal = post_journal(
@@ -466,20 +582,13 @@ def count_fund(fund, *, counted_amount, count_date=None, notes="", created_by=No
                 {"account": get_account(locked.company, "4200"), "debit": ZERO, "credit": difference},
             ],
             source_type="petty_cash_count",
-            source_id=str(locked.pk),
+            source_id=str(count.pk),
             created_by=created_by,
+            branch=_fund_branch(locked),
         )
-    count = PettyCashCount.objects.create(
-        fund=locked,
-        company=locked.company,
-        count_date=count_date,
-        counted_amount=counted,
-        expected_amount=expected,
-        difference=difference,
-        notes=(notes or "").strip(),
-        adjustment_journal=adjustment_journal,
-        created_by=created_by,
-    )
+    if adjustment_journal is not None:
+        count.adjustment_journal = adjustment_journal
+        count.save(update_fields=["adjustment_journal"])
     log_action(
         user=created_by,
         company=locked.company,

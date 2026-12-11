@@ -1,6 +1,6 @@
 // لوحة النسب المالية (المرحلة 7 — من النواة).
 // سيولة وربحية ومديونية وكفاءة — الحالية مقابل سنة المقارنة، مع صيغة كل نسبة.
-// ملاحظة: الصفحة غير موصولة بالقوائم بعد — التوصيل بعد دفع الطبي.
+// الصفحة موصولة بالخادم عبر /reports/financial-ratios/ (مسار URL مباشر).
 import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";

@@ -116,11 +116,20 @@ export default function ReconciliationPage() {
 
   const addLine = async () => {
     if (!selected || !lineAmount) return;
+    const amount =
+      lineKind === "withdrawal" ? -Math.abs(Number(lineAmount)) : Math.abs(Number(lineAmount));
+    if (
+      !window.confirm(
+        `إضافة بند كشف بتاريخ ${lineDate} بمبلغ ${fmtMoney(Math.abs(amount))}` +
+          ` (${lineKind === "withdrawal" ? "سحب" : "إيداع"})` +
+          (lineDesc ? ` — ${lineDesc}` : "") +
+          "؟",
+      )
+    )
+      return;
     setBusy(true);
     setError(null);
     try {
-      const amount =
-        lineKind === "withdrawal" ? -Math.abs(Number(lineAmount)) : Math.abs(Number(lineAmount));
       await apiPost(
         `/reconciliation/reconciliations/${selected.id}/statement-lines/`,
         { line_date: lineDate, description: lineDesc, amount },
@@ -137,6 +146,15 @@ export default function ReconciliationPage() {
 
   const doMatch = async () => {
     if (!selected || !matchLineId || !matchEntryId) return;
+    const line = (summary?.statement_lines ?? []).find((l) => l.id === matchLineId);
+    if (
+      !window.confirm(
+        `مطابقة بند الكشف ${line?.description ?? matchLineId}` +
+          (line ? ` بمبلغ ${fmtMoney(line.amount)}` : "") +
+          ` مع القيد المختار؟ المطابقة تُقصي البند من فرق الكشف.`,
+      )
+    )
+      return;
     setBusy(true);
     setError(null);
     try {
@@ -156,6 +174,7 @@ export default function ReconciliationPage() {
 
   const doUnmatch = async (lineId: number) => {
     if (!selected) return;
+    if (!window.confirm("فك مطابقة هذا البند؟ سيعود إلى قائمة غير المطابَق.")) return;
     setBusy(true);
     setError(null);
     try {
@@ -188,6 +207,12 @@ export default function ReconciliationPage() {
 
   const doComplete = async () => {
     if (!selected) return;
+    if (
+      !window.confirm(
+        `إكمال المطابقة يقفل الكشف ولا يُضاف بند أو يُطابَق بعده إلا بإعادة فتح. متابعة؟`,
+      )
+    )
+      return;
     setBusy(true);
     setError(null);
     try {

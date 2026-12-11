@@ -116,7 +116,7 @@ export function StatementImportPanel({
       setProposals(r.proposals);
     });
 
-  const confirm = (line: number, allocations: { journal_entry: number; amount: string }[]) =>
+  const confirmMatch = (line: number, allocations: { journal_entry: number; amount: string }[]) =>
     run(async () => {
       await apiPost(`${base}/confirm-match/`, { statement_line: line, allocations });
       setNote("أُكّدت المطابقة.");
@@ -183,7 +183,7 @@ export function StatementImportPanel({
               type="button"
               disabled={!canEdit || busy}
               onClick={() =>
-                confirm(p.statement_line, p.group_proposal!.map((g) => ({ journal_entry: g.journal_entry, amount: g.amount })))
+                confirmMatch(p.statement_line, p.group_proposal!.map((g) => ({ journal_entry: g.journal_entry, amount: g.amount })))
               }
             >
               تأكيد المجموعة: {p.group_proposal.map((g) => `${g.entry_number} (${fmtMoney(g.amount)})`).join(" + ")}
@@ -202,7 +202,7 @@ export function StatementImportPanel({
                         className="btn btn-ghost"
                         type="button"
                         disabled={!canEdit || busy}
-                        onClick={() => confirm(p.statement_line, [{ journal_entry: c.journal_entry, amount: c.proposed_amount }])}
+                        onClick={() => confirmMatch(p.statement_line, [{ journal_entry: c.journal_entry, amount: c.proposed_amount }])}
                       >
                         تأكيد
                       </button>

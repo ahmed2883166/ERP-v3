@@ -73,6 +73,24 @@ export function InvoiceFxRevaluationPanel({
 
   const post = () =>
     run(async () => {
+      // المعاينة أولًا (نقطة قراءة فقط): تُظهر أثر الترحيل قبل كتابة القيد.
+      const fresh =
+        preview && preview.currency === currency && preview.as_of_date === date
+          ? preview
+          : await apiGet<Preview>(`/currency/invoice-revaluation/?currency=${currency}&date=${date}`);
+      setPreview(fresh);
+      if (!fresh.invoices_with_difference) {
+        setNote("لا فرق بهذا السعر — لم يُرحَّل شيء.");
+        return;
+      }
+      if (
+        !window.confirm(
+          `ترحيل إعادة تقييم ${fresh.currency} بسعر ${fresh.rate} في ${fresh.as_of_date}: ` +
+            `${fresh.invoices_with_difference} فاتورة بإجمالي فرق ${fmtMoney(fresh.total_difference)}؟ ` +
+            "سيُرحَّل قيد لكل فاتورة بفرق (4710/5710).",
+        )
+      )
+        return;
       const r = await apiPost<{ posted: number; preview: Preview }>("/currency/invoice-revaluation/", {
         currency,
         date,
@@ -87,6 +105,14 @@ export function InvoiceFxRevaluationPanel({
 
   const reverse = (id: number) =>
     run(async () => {
+      const row = rows.find((r) => r.id === id);
+      if (
+        !window.confirm(
+          `عكس إعادة تقييم ${row?.invoice_number ?? id} بتاريخ ${row?.as_of_date ?? ""} ` +
+            `بفرق ${fmtMoney(row?.difference ?? 0)}؟ سيُعكس قيد الفرق ولا يمكن التراجع عن العكس.`,
+        )
+      )
+        return;
       await apiPost(`/currency/invoice-revaluations/${id}/reverse/`, {});
       setNote("عُكس صف إعادة التقييم.");
       setRows(await apiGet<Row[]>("/currency/invoice-revaluations/"));

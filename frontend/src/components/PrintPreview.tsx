@@ -83,6 +83,13 @@ export function PrintPreview({
   }, [companyId, docType]);
 
   const choose = async (key: string) => {
+    const label = templates.find((t) => t.key === key)?.name_ar ?? key;
+    if (
+      !window.confirm(
+        `تطبيق قالب الطباعة «${label}» على هذا النوع من المستندات في الشركة؟ يُحفظ لكل الشركة ويمكن تغييره لاحقًا.`,
+      )
+    )
+      return;
     setTemplate(key);
     if (!companyId) return;
     try {

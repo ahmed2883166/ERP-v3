@@ -71,6 +71,12 @@ export function DiscountPolicyPage() {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
+    if (
+      !window.confirm(
+        `حفظ سياسة الخصم${isActive ? " (مفعّلة)" : " (موقوفة)"}؟ السياسة تطبّق على كل الشركة وتغيّر حدود الخصم المسموح بها في الفواتير.`,
+      )
+    )
+      return;
     setFormError(null);
     setSaved(false);
     setSaving(true);

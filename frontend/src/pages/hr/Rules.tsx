@@ -12,9 +12,10 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { todayISO } from "../../dates";
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10);
+  return todayISO();
 }
 
 function cfgNum(cfg: Record<string, unknown>, section: string, key: string): string {

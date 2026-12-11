@@ -79,3 +79,48 @@ describe("SupplierPaymentsPage — عكس الدفعة", () => {
     expect(apiPostNoBody).not.toHaveBeenCalled();
   }, 30000);
 });
+
+// S2-09: ترحيل دفعة المورد يحتاج تأكيدًا صريحًا (كالمرآة للعكس).
+const draftPayment = {
+  id: 9,
+  number: "PAY-9",
+  payment_date: "2026-12-02",
+  amount: 1200,
+  supplier_name: "مورد الترحيل",
+  treasury_name: "خزينة المدفوعات",
+  status: "DRAFT",
+  reversal_entry: null,
+  allocations: [],
+};
+
+describe("SupplierPaymentsPage — تأكيد ترحيل الدفعة", () => {
+  beforeEach(() => {
+    vi.mocked(apiGet).mockImplementation((path: string) => {
+      if (path.includes("/purchasing/payments/")) return Promise.resolve([draftPayment]);
+      return Promise.resolve([]);
+    });
+    vi.mocked(apiPostNoBody).mockReset();
+    vi.mocked(apiPostNoBody).mockResolvedValue({ ...draftPayment, status: "POSTED" });
+    vi.spyOn(window, "confirm").mockReturnValue(false);
+  });
+
+  it("لا ترحّل عند إلغاء التأكيد", async () => {
+    render(<SupplierPaymentsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "ترحيل" }));
+    expect(window.confirm).toHaveBeenCalled();
+    expect(apiPostNoBody).not.toHaveBeenCalled();
+  }, 30000);
+
+  it("ترحّل بعد التأكيد ورسالة التأكيد تذكر المبلغ والمورد", async () => {
+    vi.mocked(window.confirm).mockReturnValue(true);
+    render(<SupplierPaymentsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "ترحيل" }));
+    await waitFor(() =>
+      expect(apiPostNoBody).toHaveBeenCalledWith("/purchasing/payments/9/post/"),
+    );
+    const message = vi.mocked(window.confirm).mock.calls[0][0] as string;
+    expect(message).toContain("PAY-9");
+    expect(message).toContain("1,200.00");
+    expect(message).toContain("مورد الترحيل");
+  }, 30000);
+});

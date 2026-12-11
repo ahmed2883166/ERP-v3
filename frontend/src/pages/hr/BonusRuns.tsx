@@ -125,7 +125,12 @@ export default function BonusRunsPage() {
                   <td>
                     {r.status === "draft" && canApprove && (
                       <button className="btn btn-sm btn-primary" disabled={busy}
-                        onClick={() => void run(() => apiPost(`/hr/bonus-runs/${r.id}/approve/`, {}))}>اعتماد</button>
+                        onClick={() => {
+                          if (!window.confirm(
+                            `اعتماد دورة المكافآت «${r.title}» بإجمالي ${fmtMoney(r.total_amount)}؟ المعتمدة تُسحب في أول احتساب مرتبات يشمل الموظف مرة واحدة، ولا تُعدَّل بعد الاعتماد.`,
+                          )) return;
+                          void run(() => apiPost(`/hr/bonus-runs/${r.id}/approve/`, {}));
+                        }}>اعتماد</button>
                     )}{" "}
                     {r.status === "approved" && canCreate && r.lines.some((l) => l.included_cycle && !l.included_at) && (
                       <button className="btn btn-sm" disabled={busy}

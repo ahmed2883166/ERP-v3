@@ -19,9 +19,10 @@ import {
   estimateChangesApi,
   impairmentReversalsApi,
 } from "./api";
+import { todayISO } from "../../dates";
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10);
+  return todayISO();
 }
 
 const STATUS_LABELS: Record<string, string> = {

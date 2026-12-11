@@ -156,6 +156,12 @@ export function VatReturnPage() {
 
   const submitReturn = async () => {
     if (!selected) return;
+    if (
+      !window.confirm(
+        `تقديم إقرار القيمة المضافة ${selected.period_key} إلى المصلحة؟ بعد التقديم لا يُعدَّل الإقرار، ويُسجَّل التقديم في التقويم الضريبي.`,
+      )
+    )
+      return;
     setError(null);
     setBusy(true);
     try {
@@ -174,6 +180,18 @@ export function VatReturnPage() {
 
   const settleReturn = async () => {
     if (!selected || !treasuryId || !settlementDate) return;
+    const account = (treasury.data ?? []).find((a) => String(a.id) === treasuryId);
+    const payable = Number(selected.net_payable);
+    if (
+      !window.confirm(
+        `تسوية إقرار القيمة المضافة ${selected.period_key} بتاريخ ${settlementDate}: ` +
+          (payable > 0
+            ? `دفع ${fmtMoney(selected.net_payable)} من ${account?.name ?? "الخزينة"}`
+            : `استرداد ${fmtMoney(Math.abs(payable))} إلى ${account?.name ?? "الخزينة"}`) +
+          "؟ سيُرحَّل قيد التسوية نهائيًا.",
+      )
+    )
+      return;
     setError(null);
     setBusy(true);
     try {

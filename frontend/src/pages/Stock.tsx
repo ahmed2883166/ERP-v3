@@ -5,6 +5,7 @@ import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, StockStatusBadge, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { InventoryNrvPanel } from "./InventoryNrv";
+import { todayISO } from "../dates";
 
 // صف المخزون مع المخزن (الحقول تأتي من retail/serializers — بلا تعديل على api.ts المركزي).
 type OpeningStockRow = { id: number; product_name: string; branch: number; branch_name?: string; warehouse_name?: string | null; quantity: string; unit_cost: string; value: string; opening_date: string; status: string; reversal_reason?: string };
@@ -59,7 +60,7 @@ export default function StockPage() {
     [companyId],
   );
   const openings = useLoad<OpeningStockRow[]>(() => apiGet<OpeningStockRow[]>(`/retail/opening-stock/?company=${companyId}`), [companyId]);
-  const [opForm, setOpForm] = useState({ branch: "", warehouse: "", product: "", quantity: "", unit_cost: "", opening_date: new Date().toISOString().slice(0, 10), notes: "" });
+  const [opForm, setOpForm] = useState({ branch: "", warehouse: "", product: "", quantity: "", unit_cost: "", opening_date: todayISO(), notes: "" });
   const [opError, setOpError] = useState<string | null>(null);
   const submitOpening = async () => {
     setOpError(null);

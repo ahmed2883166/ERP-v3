@@ -11,6 +11,7 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { todayISO } from "../../dates";
 
 const STATUS_LABELS: Record<string, string> = {
   draft: "مسودة",
@@ -28,7 +29,7 @@ const KIND_LABELS: Record<string, string> = {
 };
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10);
+  return todayISO();
 }
 
 export default function PayrollPage() {

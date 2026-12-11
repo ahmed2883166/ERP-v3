@@ -22,6 +22,7 @@ import {
   useLoad,
 } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
+import { todayISO } from "../../dates";
 
 /**
  * الشيكات الآجلة:
@@ -38,7 +39,7 @@ export default function ChequesPage() {
   const canClear = hasPerm("cheques:post");
   const canBounce = hasPerm("cheques:reverse");
   const companyId = companyIdOf(user);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayISO();
   const [kindFilter, setKindFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [dueFilter, setDueFilter] = useState("");

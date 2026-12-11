@@ -13,6 +13,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
+import { todayISO } from "../../dates";
 
 const STATUS_LABELS: Record<string, string> = {
   ACTIVE: "نشط",
@@ -21,7 +22,7 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10);
+  return todayISO();
 }
 
 function monthName(year: number, month: number): string {

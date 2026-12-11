@@ -316,6 +316,14 @@ export default function InvoicesPage() {
   };
 
   const actOverrideLimit = async (inv: Invoice) => {
+    if (
+      !window.confirm(
+        `تجاوز حد ائتمان العميل وترحيل الفاتورة ${inv.number ?? inv.id}` +
+          (inv.customer_name ? ` للعميل ${inv.customer_name}` : "") +
+          ` بمبلغ ${fmtMoney(inv.total)}؟ سيُرحَّل القيد رغم تجاوز الحد، ويُسجَّل التجاوز في سجل التدقيق.`,
+      )
+    )
+      return;
     setBusyId(inv.id);
     setRowError(null);
     try {

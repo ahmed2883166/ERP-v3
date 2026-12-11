@@ -16,9 +16,10 @@ import {
 import { useAuth } from "../../auth";
 import { useLoad } from "../../components/ui";
 import { useLookups as useCommercialLookups } from "../commercial";
+import { todayISO } from "../../dates";
 
 export function today(): string {
-  return new Date().toISOString().slice(0, 10);
+  return todayISO();
 }
 
 export const PROJECT_STATUS_AR: Record<string, string> = {

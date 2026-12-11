@@ -4,6 +4,7 @@
 import { useState } from "react";
 import { apiGet, apiPost, fmtMoney } from "../../api";
 import { Card, ErrorBox } from "../../components/ui";
+import { todayISO } from "../../dates";
 
 interface Detail {
   invoice_kind: string;
@@ -43,7 +44,7 @@ export function InvoiceFxRevaluationPanel({
   canManage: boolean;
 }) {
   const [currency, setCurrency] = useState("");
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(todayISO());
   const [preview, setPreview] = useState<Preview | null>(null);
   const [rows, setRows] = useState<Row[]>([]);
   const [error, setError] = useState<string | null>(null);

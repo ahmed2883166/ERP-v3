@@ -12,14 +12,14 @@ import {
   type TreasuryAccount,
 } from "../api";
 import { useLoad } from "../components/ui";
+import { monthStartISO, todayISO } from "../dates";
 
 export function today(): string {
-  return new Date().toISOString().slice(0, 10);
+  return todayISO();
 }
 
 export function monthStart(): string {
-  const d = new Date();
-  return new Date(d.getFullYear(), d.getMonth(), 1).toISOString().slice(0, 10);
+  return monthStartISO();
 }
 
 export type LoadResult<T> = ReturnType<typeof useLoad<T>>;

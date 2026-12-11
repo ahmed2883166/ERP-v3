@@ -125,7 +125,13 @@ export function ZakatPage() {
                             {(accounts.data ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                           </select>
                           <button className="btn btn-sm btn-outline-success ms-1" disabled={!treasury}
-                            onClick={() => void act(() => apiPost(`/integrations/zakat-returns/${r.id}/pay/`, { treasury_account: Number(treasury) }))}>سداد</button>
+                            onClick={() => {
+                              const account = (accounts.data ?? []).find((a) => String(a.id) === treasury);
+                              if (!window.confirm(
+                                `سداد الزكاة عن الفترة ${r.period_start} ← ${r.period_end} بمبلغ ${fmtMoney(r.amount)} من ${account?.name ?? "الخزينة"}؟ سيُرحَّل قيد صرف من الخزينة، ولا يُردّ إلا بقيد عكسي.`,
+                              )) return;
+                              void act(() => apiPost(`/integrations/zakat-returns/${r.id}/pay/`, { treasury_account: Number(treasury) }));
+                            }}>سداد</button>
                         </>
                       )}
                     </td>

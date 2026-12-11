@@ -104,6 +104,14 @@ export default function SupplierPaymentsPage() {
   };
 
   const post = async (p: SupplierPayment) => {
+    if (
+      !window.confirm(
+        `ترحيل دفعة المورد ${p.number ?? p.id} بمبلغ ${fmtMoney(p.amount)}` +
+          (p.supplier_name ? ` إلى ${p.supplier_name}` : "") +
+          "؟ سيُرحَّل قيد الصرف من الخزينة ويُخصم من مستحقات الفواتير.",
+      )
+    )
+      return;
     setListError(null);
     setReversingId(p.id);
     try {

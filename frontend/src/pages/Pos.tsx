@@ -237,6 +237,12 @@ export default function PosPage() {
   const closeSession = async () => {
     if (!openSession || !companyId) return;
     if (countedCash === "") return setSessError("أدخل النقدية المعدودة.");
+    if (
+      !window.confirm(
+        `إغلاق وردية نقطة البيع بالنقدية المعدودة ${fmtMoney(Number(countedCash) || 0)}؟ الإغلاق نهائي ولا تُفتح الوردية مرة أخرى.`,
+      )
+    )
+      return;
     setSessError(null);
     try {
       const closed = await apiPost<PosSession>(

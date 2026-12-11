@@ -3,6 +3,7 @@ import { apiGet, apiPost, companyIdOf, fmtMoney, type Employee, type TreasuryAcc
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { todayISO } from "../../dates";
 
 // تسوية نهاية خدمة مسجلة ومُرحَّلة بخطوات صريحة (فجوة HR 7).
 
@@ -37,7 +38,7 @@ export default function EndOfServicePage() {
   const treasury = useLoad<TreasuryAccount[]>(() => apiGet(`/treasury/accounts/?company=${companyId}`), [companyId]);
 
   const [employee, setEmployee] = useState("");
-  const [terminationDate, setTerminationDate] = useState(new Date().toISOString().slice(0, 10));
+  const [terminationDate, setTerminationDate] = useState(todayISO());
   const [reason, setReason] = useState("resignation");
   const [unusedDays, setUnusedDays] = useState("");
   const [treasuryAccount, setTreasuryAccount] = useState("");

@@ -15,6 +15,7 @@ import {
   type CashCommitment,
   type MonthlyPlanning,
 } from "./api";
+import { todayISO } from "../../dates";
 
 const TYPE_LABELS: Record<string, string> = {
   TAX: "ضرائب",
@@ -35,7 +36,7 @@ const MONTH_NAMES = [
 ];
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10);
+  return todayISO();
 }
 
 export default function CashCommitmentsPage() {

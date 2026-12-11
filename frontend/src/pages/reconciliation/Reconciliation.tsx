@@ -10,6 +10,7 @@ import {
   type TreasuryAccount,
 } from "../../api";
 import { useAuth } from "../../auth";
+import { todayISO } from "../../dates";
 import { usePermissions } from "../../permissions";
 import {
   Card,
@@ -47,7 +48,7 @@ export default function ReconciliationPage() {
   const [error, setError] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [lineDate, setLineDate] = useState(today.toISOString().slice(0, 10));
+  const [lineDate, setLineDate] = useState(todayISO());
   const [lineDesc, setLineDesc] = useState("");
   const [lineAmount, setLineAmount] = useState("");
   const [lineKind, setLineKind] = useState<"deposit" | "withdrawal">("deposit");

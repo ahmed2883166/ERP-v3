@@ -16,9 +16,10 @@ import { AttachmentsCard } from "../../components/Attachments";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone } from "../../components/ui";
 import { usePermissions } from "../../permissions";
+import { todayISO } from "../../dates";
 
 type Row = Record<string, any>;
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => todayISO();
 const money = (v: unknown) => Number(v ?? 0).toLocaleString("ar-EG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const asList = (v: unknown): Employee[] => (Array.isArray(v) ? (v as Employee[]) : ((v as { results: Employee[] }).results ?? []));
 const tone = (status: string): BadgeTone =>

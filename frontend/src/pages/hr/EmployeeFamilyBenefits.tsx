@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { apiDelete, apiGet, apiPost, fmtMoney, type Employee } from "../../api";
 import { ErrorBox, Loading, useLoad } from "../../components/ui";
+import { todayISO } from "../../dates";
 
 // أفراد الأسرة + الأحداث التأمينية + المزايا — داخل ملف الموظف (فجوة HR 10).
 
@@ -55,7 +56,7 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
   const [famDependent, setFamDependent] = useState(false);
   const [famNationalId, setFamNationalId] = useState("");
   const [insAction, setInsAction] = useState("enroll");
-  const [insDate, setInsDate] = useState(new Date().toISOString().slice(0, 10));
+  const [insDate, setInsDate] = useState(todayISO());
   const [insWage, setInsWage] = useState("");
   const [benType, setBenType] = useState("medical");
   const [benProvider, setBenProvider] = useState("");

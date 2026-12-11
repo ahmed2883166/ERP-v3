@@ -4,6 +4,7 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
+import { todayISO } from "../dates";
 
 interface DraftLine {
   account: string;
@@ -28,7 +29,7 @@ const JOURNAL_SCREEN_REVERSIBLE_SOURCES = new Set([
 ]);
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10);
+  return todayISO();
 }
 
 const STATUS_OPTIONS = [

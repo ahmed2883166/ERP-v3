@@ -82,7 +82,7 @@ class HrReviewFixesTests(HrTestBase):
             period_start=datetime.date(2027, 12, 1),
             period_end=datetime.date(2027, 12, 31),
             payment_date=datetime.date(2028, 1, 5),
-            status=PayrollCycle.Status.POSTED,
+            status=PayrollCycle.Status.APPROVED,
         )
         for cycle, earnings in ((approved, "33000"), (posted, "64000")):
             PayrollResult.objects.create(
@@ -95,6 +95,9 @@ class HrReviewFixesTests(HrTestBase):
                 net_pay=Decimal(earnings),
                 company_cost=Decimal(earnings),
             )
+        # الدورة تُرحَّل بعد إنشاء نتائجها: نتيجة المرتبات سجل تاريخي لا يُعدَّل بعد الترحيل.
+        posted.status = PayrollCycle.Status.POSTED
+        posted.save(update_fields=["status"])
         component = PayrollComponent.objects.create(
             company=self.company,
             code="BONUS-X",

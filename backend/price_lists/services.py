@@ -35,7 +35,9 @@ def price_from_list(price_list, product, on_date=None, quantity=Decimal("1")):
         return None
     if price_list.valid_to is not None and price_list.valid_to < effective_date:
         return None
-    quantity = Decimal(str(quantity or "1"))
+    # كمية 0 صريحة تُحسب كما هي، لا كأنها 1: `quantity or "1"` كان
+    # يحوّل الصفر إلى واحد فيسعّر بند الكمية الكبيرة بدل الصغيرة.
+    quantity = Decimal("1") if quantity is None else Decimal(str(quantity))
     line = (
         _valid_on(
             PriceListLine.objects.filter(price_list=price_list, product=product, min_quantity__lte=quantity), on_date

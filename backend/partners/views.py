@@ -8,6 +8,7 @@ from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
 from core.permissions import CompanyScopedMixin
+from permissions.services import user_has_permission_in_request
 
 from .models import Customer, PaymentTerm, Supplier
 from .serializers import (
@@ -59,15 +60,36 @@ class PaymentTermViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "create": ("partners", "create"),
         "update": ("partners", "edit"),
         "partial_update": ("partners", "edit"),
-        "destroy": ("partners", "edit"),
+        "destroy": ("partners", "delete"),
     }
 
     def get_queryset(self):
-        # الشروط الافتراضية تُنشأ عند أول قراءة إن لم توجد.
+        # الشروط الافتراضية تُنشأ عند أول قراءة إن لم توجد — بمعاملة
+        # وقفل على صف الشركة (انظر services.ensure_default_payment_terms).
         company = self.get_company()
         if company is not None:
             ensure_default_payment_terms(company)
         return super().get_queryset()
+
+    def destroy(self, request, *args, **kwargs):
+        """منع حذف شرط مستخدم أو افتراضي — الحذف كان يمرّر SET_NULL صامتًا
+        فيتغيّر استحقاق فواتير كل شريك مرتبط به بلا أثر."""
+        term = self.get_object()
+        if term.is_default:
+            return Response(
+                {"detail": "لا يمكن حذف شرط السداد الافتراضي — اجعل شرطًا آخر افتراضيًا أولًا."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        used = term.customers.count() + term.suppliers.count()
+        if used:
+            return Response(
+                {
+                    "detail": f"شرط السداد مستخدم عند {used} شريكًا — انقله إلى شرط آخر قبل حذفه، "
+                    "وإلا يتغيّر استحقاق فواتيرهم بصمت."
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return super().destroy(request, *args, **kwargs)
 
 
 class CustomerViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
@@ -98,6 +120,13 @@ class CustomerViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         الجسم: {"new_opening_balance": 70000, "reason": "..."}.
         """
         customer = self.get_object()
+        # الرصيد الافتتاحي يُرحّل قيدًا في الأستاذ العام: صلاحية الشريك
+        # وحدها لا تكفي — نفس صلاحية ترحيل قيود اليومية في accounting.
+        if not user_has_permission_in_request(request, self.get_company(), "accounting", "post"):
+            return Response(
+                {"detail": "تعديل الرصيد الافتتاحي يرحّل قيدًا محاسبيًا — تحتاج صلاحية ترحيل القيود (accounting:post)."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         try:
             updated = adjust_customer_opening_balance(
                 customer=customer,
@@ -116,19 +145,15 @@ class CustomerViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
+        # كل الحقول المتحقَّق منها تمرّ للخدمة — النقل اليدوي كان يُسقط
+        # is_active وأي حقل جديد بصمت.
+        extra = {key: value for key, value in data.items() if key not in ("name", "opening_balance")}
         try:
             customer = create_customer_with_opening(
                 company=company,
                 name=data["name"],
                 opening_balance=data.get("opening_balance") or 0,
-                phone=data.get("phone") or "",
-                email=data.get("email") or "",
-                address=data.get("address") or "",
-                tax_number=data.get("tax_number") or "",
-                credit_limit=data.get("credit_limit") or 0,
-                discount_percent=data.get("discount_percent") or 0,
-                discount_fixed=data.get("discount_fixed") or 0,
-                payment_term=data.get("payment_term"),
+                **extra,
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -163,6 +188,11 @@ class SupplierViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         الجسم: {"new_opening_balance": 70000, "reason": "..."}.
         """
         supplier = self.get_object()
+        if not user_has_permission_in_request(request, self.get_company(), "accounting", "post"):
+            return Response(
+                {"detail": "تعديل الرصيد الافتتاحي يرحّل قيدًا محاسبيًا — تحتاج صلاحية ترحيل القيود (accounting:post)."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         try:
             updated = adjust_supplier_opening_balance(
                 supplier=supplier,
@@ -181,16 +211,13 @@ class SupplierViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
+        extra = {key: value for key, value in data.items() if key not in ("name", "opening_balance")}
         try:
             supplier = create_supplier_with_opening(
                 company=company,
                 name=data["name"],
                 opening_balance=data.get("opening_balance") or 0,
-                phone=data.get("phone") or "",
-                email=data.get("email") or "",
-                address=data.get("address") or "",
-                tax_number=data.get("tax_number") or "",
-                payment_term=data.get("payment_term"),
+                **extra,
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

@@ -106,6 +106,26 @@ class Custody(models.Model):
     def __str__(self):
         return f"عهدة {self.employee.full_name_ar} — {self.amount} ({self.get_status_display()})"
 
+    def clean(self):
+        """تطابق شركة العهدة مع شركة الموظف وحساب الخزينة.
+
+        الخدمة تفحص ذلك عند الصرف، لكن أي مسار آخر (admin/import/سكربت)
+        كان يمرّ بعهدة على موظف أو خزينة من شركة أخرى.
+        """
+        from django.core.exceptions import ValidationError as DjangoValidationError
+
+        errors = {}
+        if self.employee_id and self.company_id and self.employee.company_id != self.company_id:
+            errors["employee"] = "الموظف من شركة أخرى."
+        if self.treasury_account_id and self.company_id and self.treasury_account.company_id != self.company_id:
+            errors["treasury_account"] = "حساب الخزينة من شركة أخرى."
+        if errors:
+            raise DjangoValidationError(errors)
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        return super().save(*args, **kwargs)
+
     @property
     def covered_amount(self) -> Decimal:
         """ما غطّته التسويات المرحّلة من العهدة (مصروفات مغطاة + مرتجع نقدي)."""
@@ -232,6 +252,9 @@ class CustodySettlementLine(models.Model):
         verbose_name_plural = "سطور تسويات العهد"
         constraints = [
             models.CheckConstraint(condition=Q(amount__gt=0), name="ck_custody_settlement_line_positive"),
+            # نفس مرجع الإيصال لا يتكرر داخل التسوية الواحدة (حماية قاعدة
+            # بيانات؛ الفحص على مستوى الشركة في settle_custody).
+            models.UniqueConstraint(fields=["settlement", "receipt_ref"], name="uq_custody_line_receipt_ref"),
         ]
 
     def __str__(self):

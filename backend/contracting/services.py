@@ -425,6 +425,7 @@ def create_subcontractor_payment(
         counterpart_account=counterpart,
         description=f"دفعة لمقاول الباطن {contract.subcontractor.name} — عقد {contract.number}",
         created_by=user,
+        branch=branch,
     )
     if retention_held > 0:
         accounts = _accounts(company)
@@ -584,12 +585,17 @@ def _executed_qty_other(billing: ProgressBilling, boq_item) -> Decimal:
     label_field="number",
     details=adjustments_applied,
 )
+@transaction.atomic
 def apply_billing_adjustments(billing, adjustments=None):
     """تطبيق بنود العميل على مستخلص مسودة كلقطات.
 
     adjustments=None: البنود الافتراضية النشطة لعميل المشروع.
     قائمة صريحة [{item, amount?}]: المحدد فقط، وفارغة تعني بلا بنود.
+
+    تُقفل صف المستخلص قبل الحذف وإعادة الإنشاء: تعديلان متزامنان
+    كانا يحذفان بنود بعضهما وينتجان لقطات مختلطة.
     """
+    billing = ProgressBilling.objects.select_for_update().get(pk=billing.pk)
     if billing.status != ProgressBilling.Status.DRAFT:
         raise ValueError("لا يمكن تعديل بنود مستخلص غير مسودة.")
     client_id = billing.project.client_id
@@ -947,6 +953,7 @@ def collect_billing(
         description=f"تحصيل مستخلص {billing.number}",
         counterpart_account=get_or_create_account(company, "1100"),
         created_by=user,
+        branch=branch,
     )
     collection = BillingCollection.objects.create(
         company=company,

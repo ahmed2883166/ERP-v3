@@ -59,7 +59,11 @@ class CustodyViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
         qs = self.apply_branch_filter(super().get_queryset())
         employee = self.request.query_params.get("employee")
         if employee:
-            qs = qs.filter(employee_id=employee)
+            try:
+                employee_id = int(employee)
+            except (TypeError, ValueError):
+                raise DRFValidationError({"employee": "قيمة الموظف غير صالحة."}) from None
+            qs = qs.filter(employee_id=employee_id)
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "issue_date")
         return qs

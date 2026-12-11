@@ -234,12 +234,23 @@ class Prepayment(models.Model):
         return _q(self.total_amount / Decimal(self.months))
 
     def amount_for_index(self, index: int) -> Decimal:
-        """قسط الشهر رقم index (صفر-based) — الأخير = الباقي."""
+        """قسط الشهر رقم index (صفر-based) — الأخير = الباقي بحد أدنى صفر.
+
+        مقدم صغير جدًا (0.06 على 12 شهر) مع تقريب القسط لأعلى يجعل
+        مجموع الأشهر السابقة أكبر من الإجمالي، فيخرج قسط الشهر الأخير
+        سالبًا ويُرحّل قيدًا عكسيًا بلا أساس — يُقيَّد بصفر.
+        """
         if index < 0 or index >= self.months:
             raise ValueError("رقم الشهر خارج مدة المصروف المقدم.")
+        monthly = self.monthly_amount
+        remaining = self.total_amount - monthly * index
         if index == self.months - 1:
-            return self.total_amount - self.monthly_amount * (self.months - 1)
-        return self.monthly_amount
+            return remaining if remaining > 0 else Decimal("0")
+        if remaining <= 0:
+            return Decimal("0")
+        # لا يُصرف في شهر أكثر من الباقي فعلًا (تقريب القسط لأعلى
+        # في مقدم صغير جدًا كان يجعل المجموع يتجاوز الإجمالي).
+        return monthly if monthly <= remaining else remaining
 
     def month_at_index(self, index: int):
         """تاريخ أول يوم في الشهر رقم index من البداية."""

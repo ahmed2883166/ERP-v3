@@ -873,6 +873,15 @@ class ContractingInvoiceAdjustmentViewSet(
 
     def perform_create(self, serializer):
         self.assert_scope_branch(serializer.validated_data)
+        # فحص «مسودة» كان على التعديل والحذف فقط: إضافة بند على مستخلص
+        # معتمد/مرحّل كانت تغيّر صافيه ومستحقه للتحصيل بلا أي قيد.
+        billing = serializer.validated_data.get("billing")
+        if billing is None:
+            billing_id = self.request.data.get("billing") if hasattr(self.request.data, "get") else None
+            if billing_id:
+                billing = ProgressBilling.objects.filter(pk=billing_id, company=self.get_company()).first()
+        if billing is not None and billing.status != ProgressBilling.Status.DRAFT:
+            raise DRFValidationError("لا يمكن إضافة بند على مستخلص غير مسودة — صافي المستخلص المعتمد لا يتغيّر.")
         serializer.save(company=self.get_company())
         self.log_audit("create", serializer.instance)
 

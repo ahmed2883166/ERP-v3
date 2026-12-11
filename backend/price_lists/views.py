@@ -59,6 +59,13 @@ class PriceListViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.Model
         self.assert_company_wide_write("تعديل قوائم الأسعار")
         price_list = self.get_object()
         with transaction.atomic():
+            # قفل صفوف نفس النوع: تعيينان متزامنان كانا يتركان صفين
+            # افتراضيين فيرمي القيد الفريد IntegrityError (500).
+            list(
+                PriceList.objects.select_for_update()
+                .filter(company=self.get_company(), kind=price_list.kind)
+                .values_list("pk", flat=True)
+            )
             PriceList.objects.filter(
                 company=self.get_company(),
                 kind=price_list.kind,

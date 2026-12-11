@@ -1,11 +1,30 @@
 """واجهات سجل التدقيق — قراءة فقط (لا إنشاء ولا تعديل ولا حذف)."""
 
+import datetime
+
 from rest_framework import viewsets
+from rest_framework.exceptions import ValidationError as DRFValidationError
 
 from core.permissions import CompanyScopedMixin, branch_read_scope, branch_scope_q
 
 from .models import AuditLog
 from .serializers import AuditLogSerializer
+
+
+def _int_param(value, label):
+    """معرّف رقمي من الـquery string — نص غير رقمي = 400 لا 500."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise DRFValidationError({label: "قيمة غير صالحة."}) from None
+
+
+def _date_param(value, label):
+    """تاريخ ISO من الـquery string — تاريخ غير صالح = 400 لا 500."""
+    try:
+        return datetime.date.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        raise DRFValidationError({label: "تاريخ غير صالح."}) from None
 
 
 class AuditLogViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
@@ -28,7 +47,8 @@ class AuditLogViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
         params = self.request.query_params
         user_id = params.get("user")
         if user_id:
-            qs = qs.filter(user_id=user_id)
+            # معرّف غير رقمي كان يرمي ValueError → 500.
+            qs = qs.filter(user_id=_int_param(user_id, "user"))
         action = params.get("action")
         if action:
             qs = qs.filter(action=action)
@@ -37,11 +57,11 @@ class AuditLogViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
             qs = qs.filter(resource_type=resource_type)
         object_id = params.get("object_id")
         if object_id:
-            qs = qs.filter(object_id=object_id)
+            qs = qs.filter(object_id=_int_param(object_id, "object_id"))
         date_from = params.get("date_from")
         if date_from:
-            qs = qs.filter(created_at__date__gte=date_from)
+            qs = qs.filter(created_at__date__gte=_date_param(date_from, "date_from"))
         date_to = params.get("date_to")
         if date_to:
-            qs = qs.filter(created_at__date__lte=date_to)
+            qs = qs.filter(created_at__date__lte=_date_param(date_to, "date_to"))
         return qs

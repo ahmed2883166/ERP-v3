@@ -327,6 +327,7 @@ class PettyCashCount(models.Model):
         ordering = ["-count_date", "-id"]
         constraints = [
             models.CheckConstraint(condition=Q(counted_amount__gte=0), name="ck_petty_cash_count_nonnegative"),
+            models.UniqueConstraint(fields=["fund", "count_date"], name="uq_petty_cash_count_fund_date"),
         ]
 
     def __str__(self):

@@ -18,6 +18,7 @@ from .models import TreasuryAccount, TreasuryTransaction, TreasuryTransfer
 from .serializers import TreasuryAccountSerializer, TreasuryTransactionSerializer, TreasuryTransferSerializer
 from .services import (
     TreasuryLinkError,
+    _require_date,
     create_treasury_transfer_draft,
     post_existing_treasury_transfer,
     post_treasury_opening,
@@ -94,7 +95,9 @@ class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
     def perform_update(self, serializer):
         # إعادة فحص الربط تحت قفل صف الخزينة: حركة متزامنة قد تبدأ
         # الاستخدام بين تحقق المسلسل والحفظ، فلا يمر تغيير الربط
-        # فوق حركات وُلدت للتو على الحساب القديم.
+        # فوق حركات وُلدت للتو على الحساب القديم. والفرع يُفحص هنا
+        # تحت القفل نفسه: نقله بعد الحركات يترك القيود القديمة على
+        # فرعها وينقل الرصيد التشغيلي للفرع الجديد.
         from django.db import transaction
 
         with transaction.atomic():
@@ -104,7 +107,45 @@ class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
                 validate_treasury_account_relink(instance=locked, account=account)
             except TreasuryLinkError as exc:
                 raise ValidationError({exc.field: str(exc)}) from exc
+            self._assert_branch_change_allowed(locked, serializer)
             serializer.save()
+
+    def _assert_branch_change_allowed(self, locked, serializer):
+        """فرع حساب الخزينة: لا يُنقل حساب عليه حركات ولا يُفرَّغ منها،
+        ومستخدم محدود بفرع لا ينقل حسابًا إلى فرع آخر.
+
+        القيود القديمة تبقى على الفرع القديم بينما ينتقل الرصيد التشغيلي
+        إلى الجديد، فتخرج مطابقة الفرعين بفرق وهمي. البديل: حساب خزينة
+        في الفرع الآخر وتحويل الرصيد إليه بقيد.
+        """
+        if "branch" not in serializer.validated_data:
+            return
+        branch = serializer.validated_data.get("branch")
+        new_branch_id = branch.pk if branch is not None else None
+        if new_branch_id == locked.branch_id:
+            return
+        if locked.has_account_movements():
+            raise ValidationError(
+                {
+                    "branch": "لا يُنقل حساب خزينة عليه حركات أو رصيد افتتاحي إلى فرع آخر ولا يُفرَّغ من فرعه — "
+                    "القيود المسجلة تبقى على فرعها فيظهر فرق وهمي بين الفرعين؛ "
+                    "أنشئ حسابًا في الفرع الآخر وحوّل الرصيد إليه."
+                }
+            )
+        self._assert_branch_in_scope(branch, "نقل")
+
+    def _assert_branch_in_scope(self, branch, action):
+        """مستخدم محدود بفرع: لا إنشاء ولا نقل إلا في فرعه النشط.
+
+        ترويسة الفرع تُضيّق الرؤية لا السلطة؛ صاحب «كل الفروع»
+        (branch:all) يمر دائمًا، وغيره لا يخرج عن فرعه ولا يُنشئ حسابًا
+        بلا فرع (الحساب بلا فرع يظهر في كل الفروع).
+        """
+        if can_view_all_branches(getattr(self.request, "user", None), self.get_company()):
+            return
+        own = self.get_active_branch()
+        if own is None or branch is None or branch.pk != own.pk:
+            raise ValidationError({"branch": f"لا يمكن {action} حساب خزينة في فرع آخر خارج نطاقك."})
 
     def perform_create(self, serializer):
         # الرصيد الحالي يبدأ من الافتتاحي؛ والفرع من النشط (أو فرع
@@ -114,6 +155,10 @@ class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         branch = serializer.validated_data.get("branch") or self.get_branch_for_create()
         if branch is None:
             raise ValidationError({"branch": "اختر الفرع لحساب الخزينة."})
+        # الإنشاء في فرع آخر لمستخدم محدود بفرع مرفوض مثل النقل تمامًا:
+        # الفرع يُقرأ من الطلب، وBranchScopedMixin.fill_branch لا يمر هنا
+        # لأن perform_create مُستبدل.
+        self._assert_branch_in_scope(branch, "إنشاء")
         if company is not None:
             try:
                 validate_treasury_account_links(
@@ -141,10 +186,17 @@ class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             else:
                 account = serializer.save(current_balance=opening, branch=branch)
             try:
+                # التاريخ يُحوَّل هنا قبل الخدمة: فحص فترة الإقرار المقدَّم
+                # (assert_period_not_filed) يسبق تحويل التاريخ داخل
+                # post_journal، فتاريخ غير صالح كان يرمي ValidationError
+                # من استعلام ORM لا تُلتقط كـValueError فتخرج 500 لا 400.
+                opening_date = self.request.data.get("opening_date") or None
+                if opening_date is not None:
+                    opening_date = _require_date(opening_date, "تاريخ الرصيد الافتتاحي")
                 post_treasury_opening(
                     account,
                     user=self.request.user,
-                    entry_date=self.request.data.get("opening_date") or None,
+                    entry_date=opening_date,
                 )
             except ValueError as exc:
                 raise ValidationError({"opening_balance": str(exc)}) from exc
@@ -216,7 +268,7 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
         if counterpart_id:
             try:
                 counterpart = ChartOfAccount.objects.get(pk=counterpart_id, company=company)
-            except (ChartOfAccount.DoesNotExist, ValueError):
+            except (ChartOfAccount.DoesNotExist, ValueError, TypeError):
                 return Response(
                     {"detail": "الحساب المقابل غير موجود."},
                     status=status.HTTP_400_BAD_REQUEST,

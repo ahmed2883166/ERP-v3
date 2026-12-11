@@ -194,7 +194,7 @@ class TreasuryTransfer(models.Model):
     amount = models.DecimalField("المبلغ", max_digits=15, decimal_places=2)
     transfer_date = models.DateField("التاريخ")
     description = models.CharField("البيان", max_length=500, blank=True)
-    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.POSTED)
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
     journal_entry = models.OneToOneField(
         "accounting.JournalEntry",
         on_delete=models.PROTECT,

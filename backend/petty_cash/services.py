@@ -84,6 +84,46 @@ def _fund_branch_id(fund):
     return fund.funding_treasury_account.branch_id
 
 
+def _fund_branch(fund):
+    """فرع الصندوق ككائن — يُمرَّر لقيد الترحيل (branch=).
+
+    بلا تمريره تُرحَّل حركة الصندوق على مستوى الشركة (branch=NULL)
+    بينما تمويله مسجّل على فرعه، فيفوت ميزان الفرع المصروف كله
+    ويظل حساب 1020 في الفرع يزيد بلا مقابل.
+    """
+    if fund is None or fund.funding_treasury_account_id is None:
+        return None
+    return fund.funding_treasury_account.branch
+
+
+def _assert_count_date_valid(fund, count_date):
+    """تاريخ الجرد داخل عمر الصندوق وبعد آخر جرد — ولا جردين في يوم.
+
+    جرد بتاريخ قبل تمويل الصندوق يجعل المتوقع صفرًا فيتحول المبلغ
+    المعدود كله إلى «زيادة جرد» دائن 4200 (إيراد وهمي)، وجرد بتاريخ
+    قبل آخر جرد يقارن برصيد قديم فيولّد فرقًا وهميًا، وجردان في نفس
+    اليوم يعطيان رصيدين لنفس اللحظة.
+    """
+    funding_date = None
+    if fund.funding_transaction_id is not None:
+        funding_date = fund.funding_transaction.transaction_date
+    if funding_date is None:
+        funding_date = fund.created_at.date()
+    if count_date < funding_date:
+        raise ValidationError(
+            f"تاريخ الجرد ({count_date}) أقدم من تاريخ تمويل الصندوق ({funding_date}) — "
+            "المتوقع في هذا التاريخ صفر فيظهر المبلغ المعدود كله زيادة جرد بلا أساس."
+        )
+    last = fund.counts.order_by("-count_date", "-pk").first()
+    if last is not None and count_date < last.count_date:
+        raise ValidationError(
+            f"تاريخ الجرد ({count_date}) أقدم من آخر جرد للصندوق ({last.count_date}) — "
+            "الجرد يُسجَّل بتسلسل تاريخي حتى لا يُقارن برصيد قديم."
+        )
+    if fund.counts.filter(count_date=count_date).exists():
+        raise ValidationError(f"يوجد جرد للصندوق بتاريخ {count_date} بالفعل — جرد واحد لكل يوم.")
+
+
 def assert_fund_in_branch(fund, branch, label="صندوق النثريات"):
     """صندوق فرع آخر خارج نطاق مستخدم محدود بفرع — يُرفض.
 
@@ -240,7 +280,20 @@ def add_expense(
     if amount > balance:
         raise ValidationError(f"المصروف ({amount}) يتجاوز رصيد الصندوق ({balance}) — أعد تعبئة الصندوق أولًا.")
     expense_date = expense_date or timezone.localdate()
-    journal = post_journal(
+    # المستند أولًا ثم قيده: source_id يشير للمصروف نفسه (كان يشير
+    # للصندوق فتتشابه كل مصروفات الصندوق في مصدرها)، والقيد يُرحَّل
+    # على فرع الصندوق لا على مستوى الشركة.
+    expense = PettyCashExpense.objects.create(
+        fund=locked,
+        company=locked.company,
+        expense_date=expense_date,
+        description=str(description).strip(),
+        expense_account=expense_account,
+        amount=amount,
+        receipt_ref=str(receipt_ref).strip(),
+        created_by=created_by,
+    )
+    expense.journal = post_journal(
         company=locked.company,
         entry_date=expense_date,
         description=f"مصروف صندوق {locked.name} — {str(description).strip()}",
@@ -254,20 +307,11 @@ def add_expense(
             },
         ],
         source_type="petty_cash_expense",
-        source_id=str(locked.pk),
+        source_id=str(expense.pk),
         created_by=created_by,
+        branch=_fund_branch(locked),
     )
-    expense = PettyCashExpense.objects.create(
-        fund=locked,
-        company=locked.company,
-        expense_date=expense_date,
-        description=str(description).strip(),
-        expense_account=expense_account,
-        amount=amount,
-        receipt_ref=str(receipt_ref).strip(),
-        journal=journal,
-        created_by=created_by,
-    )
+    expense.save(update_fields=["journal"])
     log_action(
         user=created_by,
         company=locked.company,
@@ -437,10 +481,23 @@ def count_fund(fund, *, counted_amount, count_date=None, notes="", created_by=No
         raise ValidationError("المبلغ المعدود لا يمكن أن يكون سالبًا.")
     explicit_date = _parse_date(count_date)
     count_date = explicit_date or timezone.localdate()
+    _assert_count_date_valid(locked, count_date)
     # بتاريخ صريح: المتوقع كما في تاريخ الجرد — حركات بعده لا تدخل
     # المقارنة. بلا تاريخ: المتوقع هو الرصيد الحالي كله.
     expected = locked.balance_as_of(count_date) if explicit_date else locked.current_balance
     difference = counted - expected
+    # المستند أولًا ثم قيده: source_id يشير للجرد نفسه (كان يشير
+    # للصندوق)، والقيد يُرحَّل على فرع الصندوق.
+    count = PettyCashCount.objects.create(
+        fund=locked,
+        company=locked.company,
+        count_date=count_date,
+        counted_amount=counted,
+        expected_amount=expected,
+        difference=difference,
+        notes=(notes or "").strip(),
+        created_by=created_by,
+    )
     adjustment_journal = None
     if difference < 0:
         shortage = -difference
@@ -453,8 +510,9 @@ def count_fund(fund, *, counted_amount, count_date=None, notes="", created_by=No
                 {"account": _petty_cash_account(locked.company), "debit": ZERO, "credit": shortage},
             ],
             source_type="petty_cash_count",
-            source_id=str(locked.pk),
+            source_id=str(count.pk),
             created_by=created_by,
+            branch=_fund_branch(locked),
         )
     elif difference > 0:
         adjustment_journal = post_journal(
@@ -466,20 +524,13 @@ def count_fund(fund, *, counted_amount, count_date=None, notes="", created_by=No
                 {"account": get_account(locked.company, "4200"), "debit": ZERO, "credit": difference},
             ],
             source_type="petty_cash_count",
-            source_id=str(locked.pk),
+            source_id=str(count.pk),
             created_by=created_by,
+            branch=_fund_branch(locked),
         )
-    count = PettyCashCount.objects.create(
-        fund=locked,
-        company=locked.company,
-        count_date=count_date,
-        counted_amount=counted,
-        expected_amount=expected,
-        difference=difference,
-        notes=(notes or "").strip(),
-        adjustment_journal=adjustment_journal,
-        created_by=created_by,
-    )
+    if adjustment_journal is not None:
+        count.adjustment_journal = adjustment_journal
+        count.save(update_fields=["adjustment_journal"])
     log_action(
         user=created_by,
         company=locked.company,

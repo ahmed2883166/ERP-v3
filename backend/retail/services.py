@@ -2839,6 +2839,10 @@ def create_customer_receipt(
         counterpart_lines=counterpart_lines,
         created_by=created_by,
         confirm_negative_treasury=confirm_negative_treasury,
+        # قيد القبض لفرع الإيصال لا فرع الخزينة (نمط الدفعة المقدمة أدناه):
+        # خزينة عامة بلا فرع كانت تترك مدين البنك بلا فرع ودائن 1100
+        # بلا فرع أيضًا، فلا يظهر تحصيل الفرع في ميزانه.
+        branch=branch,
     )
     receipt = CustomerReceipt.objects.create(
         company=company,

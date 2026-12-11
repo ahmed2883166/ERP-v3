@@ -2343,6 +2343,9 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
         description=f"دفعة للمورّد {supplier.name}",
         created_by=user,
         confirm_negative_treasury=confirm_negative_treasury,
+        # قيد الصرف لفرع الدفعة لا فرع الخزينة: خزينة عامة بلا فرع كانت
+        # تترك طرفي القيد بلا فرع، فلا يظهر صرف الفرع في ميزانه.
+        branch=payment.branch,
     )
     for alloc, (_invoice, _alloc_amount, fx) in zip(payment.allocations.all(), checked_allocations, strict=True):
         alloc.amount_fc = fx["fc_settled"] if fx else alloc.amount_fc
@@ -2928,6 +2931,9 @@ def create_supplier_advance(
         counterpart_account=get_or_create_account(company, SUPPLIER_ADVANCE_CODE),
         created_by=user,
         confirm_negative_treasury=confirm_negative_treasury,
+        # نظير الدفعة المقدمة من العميل: قيد الصرف لفرع الدفعة لا فرع الخزينة،
+        # وإلا بقي مدين 1190 بلا فرع مع دائن الخزينة بلا فرع في خزينة عامة.
+        branch=branch,
     )
     advance = SupplierAdvance.objects.create(
         company=company,

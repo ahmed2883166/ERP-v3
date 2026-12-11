@@ -862,6 +862,13 @@ class EmployeeBonusSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
         fields = ["id", "employee", "bonus_date", "amount", "reason", "created_by", "created_at"]
         read_only_fields = ["created_by", "created_at"]
 
+    def validate_amount(self, value):
+        # S5-02: المكافأة السالبة أو الصفرية لا معنى لها، وقيد النموذج
+        # كان يردّها بخطأ قاعدة بيانات (500) بدل رسالة تحقق واضحة.
+        if value is None or value <= 0:
+            raise serializers.ValidationError("مبلغ المكافأة يجب أن يكون أكبر من صفر.")
+        return value
+
     def validate(self, attrs):
         company = self.context.get("company")
         employee = attrs.get("employee", getattr(self.instance, "employee", None))

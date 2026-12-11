@@ -117,7 +117,17 @@ export default function BusinessTripsPage() {
                   <td>
                     {t.status === "draft" && Number(t.advance_amount) > 0 && canPost && (
                       <button className="btn btn-sm" disabled={busy || !treasuryAccount}
-                        onClick={() => void run(() => apiPost(`/hr/business-trips/${t.id}/pay-advance/`, { treasury_account: Number(treasuryAccount) }))}>
+                        onClick={() => {
+                          const account = (treasury.data ?? []).find((x) => String(x.id) === treasuryAccount);
+                          if (
+                            !window.confirm(
+                              `صرف سلفة مهمة ${t.employee_name} — ${t.destination} بمبلغ ${fmtMoney(t.advance_amount)}` +
+                                ` من ${account?.name ?? "الخزينة"}؟ سيُرحَّل صرف من الخزينة على عهدة الموظف.`,
+                            )
+                          )
+                            return;
+                          void run(() => apiPost(`/hr/business-trips/${t.id}/pay-advance/`, { treasury_account: Number(treasuryAccount) }));
+                        }}>
                         صرف السلفة
                       </button>
                     )}{" "}
@@ -127,16 +137,43 @@ export default function BusinessTripsPage() {
                           value={actualByTrip[t.id] ?? ""} style={{ width: 130 }}
                           onChange={(e) => setActualByTrip({ ...actualByTrip, [t.id]: e.target.value })} />{" "}
                         <button className="btn btn-sm btn-primary" disabled={busy}
-                          onClick={() => void run(() => apiPost(`/hr/business-trips/${t.id}/settle/`, {
-                            actual_amount: actualByTrip[t.id] === undefined || actualByTrip[t.id] === "" ? null : Number(actualByTrip[t.id]),
-                          }))}>
+                          onClick={() => {
+                            const raw = actualByTrip[t.id];
+                            const actual = raw === undefined || raw === "" ? null : Number(raw);
+                            if (
+                              !window.confirm(
+                                `تسوية مهمة ${t.employee_name} — ${t.destination} بالفعلي ` +
+                                  (actual === null
+                                    ? `${fmtMoney(t.allowance_total)} ${t.currency_code} (إجمالي البدل المستحق)`
+                                    : `${fmtMoney(actual)} ${t.currency_code}`) +
+                                  "؟ تُقفل بها مرحلة السلفة ويُحسب الفرق على عهدة الموظف.",
+                              )
+                            )
+                              return;
+                            void run(() => apiPost(`/hr/business-trips/${t.id}/settle/`, {
+                              actual_amount: actual,
+                            }));
+                          }}>
                           تسوية
                         </button>
                       </>
                     )}{" "}
                     {t.status === "settled" && canPost && (
                       <button className="btn btn-sm btn-primary" disabled={busy || !treasuryAccount}
-                        onClick={() => void run(() => apiPost(`/hr/business-trips/${t.id}/settle-difference/`, { treasury_account: Number(treasuryAccount) }))}>
+                        onClick={() => {
+                          const account = (treasury.data ?? []).find((x) => String(x.id) === treasuryAccount);
+                          const diff = Number(t.difference_amount);
+                          if (
+                            !window.confirm(
+                              (diff > 0
+                                ? `صرف فرق مهمة ${t.employee_name} بمبلغ ${fmtMoney(Math.abs(diff))} له من ${account?.name ?? "الخزينة"}`
+                                : `استلام رد فرق مهمة ${t.employee_name} بمبلغ ${fmtMoney(Math.abs(diff))} إلى ${account?.name ?? "الخزينة"}`) +
+                                "؟ سيُرحَّل حركة خزينة نهائية.",
+                            )
+                          )
+                            return;
+                          void run(() => apiPost(`/hr/business-trips/${t.id}/settle-difference/`, { treasury_account: Number(treasuryAccount) }));
+                        }}>
                         {Number(t.difference_amount) > 0 ? "صرف الفرق للموظف" : "استلام رد الفرق"}
                       </button>
                     )}{" "}

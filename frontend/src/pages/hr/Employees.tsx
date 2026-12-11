@@ -959,7 +959,7 @@ const LEAVE_KIND_LABELS: Record<string, string> = {
 };
 
 /** رصيد الإجازات + مكافأة نهاية الخدمة + مكافآت وجزاءات الموظف المختار. */
-function EmployeeExtras({ employee, canEdit }: { employee: Employee; canEdit: boolean }) {
+export function EmployeeExtras({ employee, canEdit }: { employee: Employee; canEdit: boolean }) {
   const [reloadKey, setReloadKey] = useState(0);
   const balance = useLoad<LeaveBalance>(
     () => apiGet<LeaveBalance>(`/hr/employees/${employee.id}/leave_balance/`),
@@ -1009,6 +1009,16 @@ function EmployeeExtras({ employee, canEdit }: { employee: Employee; canEdit: bo
 
   const submitDisciplinary = async (e: FormEvent) => {
     e.preventDefault();
+    const actionLabel =
+      { warning: "إنذار", deduction: "خصم", suspension: "إيقاف", termination: "فصل" }[discType] ?? discType;
+    if (
+      !window.confirm(
+        `تسجيل جزاء «${actionLabel}» على الموظف ${employee.full_name_ar} بتاريخ ${discDate}` +
+          (discReason ? ` — السبب: ${discReason}` : "") +
+          "؟ الجزاء يُحفظ في ملف الموظف ولا يُحذف.",
+      )
+    )
+      return;
     setError(null);
     setBusy(true);
     try {

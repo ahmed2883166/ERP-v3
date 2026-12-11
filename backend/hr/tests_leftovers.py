@@ -229,6 +229,24 @@ class BonusDisciplinaryTests(TestCase):
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertTrue(EmployeeDisciplinary.objects.filter(employee=self.employee).exists())
 
+    def test_bonus_amount_must_be_positive(self):
+        # S5-02: مكافأة سالبة أو صفرية تُرفض برسالة تحقق واضحة (400)،
+        # لا بخطأ قيد قاعدة البيانات (500).
+        for bad_amount in ("-500", "0"):
+            resp = self.client.post(
+                "/api/hr/employee-bonuses/",
+                {
+                    "employee": self.employee.pk,
+                    "bonus_date": "2026-12-01",
+                    "amount": bad_amount,
+                    "reason": "اختبار",
+                },
+                format="json",
+            )
+            self.assertEqual(resp.status_code, 400, resp.content)
+            self.assertIn("amount", resp.data)
+            self.assertFalse(EmployeeBonus.objects.filter(employee=self.employee).exists())
+
     def test_leave_balance_endpoint(self):
         resp = self.client.get(f"/api/hr/employees/{self.employee.pk}/leave_balance/")
         self.assertEqual(resp.status_code, 200, resp.content)

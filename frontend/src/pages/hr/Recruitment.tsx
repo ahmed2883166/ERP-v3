@@ -79,8 +79,13 @@ export default function RecruitmentPage() {
 
   const submitRequest = (e: FormEvent) => {
     e.preventDefault();
+    const count = Number(headcount);
+    if (!Number.isInteger(count) || count < 1) {
+      setError("العدد المطلوب يجب أن يكون عددًا صحيحًا 1 فأكثر.");
+      return;
+    }
     void run(async () => {
-      await apiPost("/hr/recruitment-requests/", { title, headcount: Number(headcount), justification });
+      await apiPost("/hr/recruitment-requests/", { title, headcount: count, justification });
       setTitle(""); setJustification(""); setHeadcount("1");
     });
   };
@@ -221,6 +226,14 @@ export default function RecruitmentPage() {
           {canCreate && (
             <form className="form-grid" onSubmit={(e) => {
               e.preventDefault();
+              const branchName = (branches.data ?? []).find((b) => String(b.id) === offerBranch)?.name ?? "الفرع";
+              if (
+                !window.confirm(
+                  `إصدار عرض للمرشح براتب ${fmtMoney(Number(offerSalary) || 0)}` +
+                    ` يبدأ في ${offerStart} في ${branchName}؟ العرض يثبّت الراتب المقترح، وقبوله يُنشئ ملف موظف.`,
+                )
+              )
+                return;
               void run(async () => {
                 await apiPost(`/hr/recruitment-candidates/${selectedCandidate}/create-offer/`, {
                   salary: Number(offerSalary), start_date: offerStart, branch: Number(offerBranch),

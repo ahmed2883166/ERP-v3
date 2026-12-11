@@ -1472,7 +1472,7 @@ export function ServiceReportsPage() {
     <div>
       <PageHeader
         title="تقارير الخدمات"
-        subtitle="الإيراد من فواتير مبيعات مرحّلة فقط — المسودات والمعكوسة لا تدخل الإيراد"
+        subtitle="الإيراد قبل الضريبة من فواتير مبيعات مرحّلة فقط — المسودات والمعكوسة لا تدخل الإيراد"
       />
       <Card title="فترة التقرير">
         <div className="d-flex flex-wrap gap-2 align-items-end">
@@ -1499,19 +1499,19 @@ export function ServiceReportsPage() {
       ) : data ? (
         <>
           <div className="row g-3 mb-3">
-            <div className="col-md-4"><Card title="إيراد الخدمات المرحّل"><strong className="fs-4">{money(data.total_revenue)}</strong></Card></div>
+            <div className="col-md-4"><Card title="إيراد الخدمات المرحّل قبل الضريبة"><strong className="fs-4">{money(data.total_revenue)}</strong></Card></div>
             <div className="col-md-4"><Card title="أوامر منفذة غير مفوترة"><strong className="fs-4">{money(data.unbilled_total)}</strong><div className="muted">{data.unbilled_done.length} أمر</div></Card></div>
             <div className="col-md-4"><Card title="أوامر مفتوحة بلا فني"><strong className="fs-4">{data.unassigned_open}</strong></Card></div>
           </div>
 
           <Card title="الإيراد حسب العقد">
-            <ReportRows rows={data.revenue_by_contract.map((row) => [row.name, money(row.revenue), String(row.invoices)])} headers={["العقد", "الإيراد", "فواتير"]} />
+            <ReportRows rows={data.revenue_by_contract.map((row) => [row.name, money(row.revenue), String(row.invoices)])} headers={["العقد", "الإيراد قبل الضريبة", "فواتير"]} />
           </Card>
           <Card title="الإيراد حسب العميل">
-            <ReportRows rows={data.revenue_by_customer.map((row) => [row.name, money(row.revenue), String(row.invoices)])} headers={["العميل", "الإيراد", "فواتير"]} />
+            <ReportRows rows={data.revenue_by_customer.map((row) => [row.name, money(row.revenue), String(row.invoices)])} headers={["العميل", "الإيراد قبل الضريبة", "فواتير"]} />
           </Card>
           <Card title="الإيراد حسب الفترة">
-            <ReportRows rows={data.revenue_by_period.map((row) => [row.period, money(row.revenue)])} headers={["الشهر", "الإيراد"]} />
+            <ReportRows rows={data.revenue_by_period.map((row) => [row.period, money(row.revenue)])} headers={["الشهر", "الإيراد قبل الضريبة"]} />
           </Card>
           <Card title="الأوامر المفتوحة حسب الفني">
             <ReportRows

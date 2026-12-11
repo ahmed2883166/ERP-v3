@@ -215,6 +215,24 @@ def settle_custody(
             raise ValidationError("مرجع الإيصال / البيان مطلوب لكل سطر مصروف — به يُوثَّق الصرف.")
         parsed_lines.append((account, amount, receipt_ref))
         total_expenses += amount
+
+    refs = [receipt_ref for _, _, receipt_ref in parsed_lines]
+    if len(refs) != len(set(refs)):
+        raise ValidationError("مرجع الإيصال مكرر داخل نفس التسوية — كل سطر بمرجع إيصال مختلف.")
+    if refs:
+        # نفس الإيصال لا يُصرف مرتين: الفحص على مستوى الشركة في التسويات
+        # المرحّلة (المعكوسة لا تمنع إعادة التسجيل بعد عكسها).
+        duplicate = (
+            CustodySettlementLine.objects.filter(
+                settlement__company=locked.company,
+                settlement__status=CustodySettlement.Status.POSTED,
+                receipt_ref__in=refs,
+            )
+            .values_list("receipt_ref", flat=True)
+            .first()
+        )
+        if duplicate is not None:
+            raise ValidationError(f"مرجع الإيصال «{duplicate}» مسجّل في تسوية أخرى — لا يُصرف مرتين.")
     if total_expenses == 0 and returned == 0:
         raise ValidationError("التسوية فارغة — أدخل سطور مصروفات أو مبلغًا مرتجعًا.")
 
@@ -388,8 +406,10 @@ def reverse_issue(custody_id, *, actor=None, reversal_date=None, branch=None) ->
         raise ValidationError("صرف هذه العهدة معكوس بالفعل.")
     if custody.status != Custody.Status.OPEN:
         raise ValidationError("لا يمكن عكس صرف عهدة بدأت تسويتها.")
-    if custody.settlements.exists():
-        raise ValidationError("للعهدة تسويات — اعكس التسويات أولًا.")
+    # التسويات المعكوسة لا تمنع العكس: بعد عكس كل التسويات كانت العهدة
+    # ترجع OPEN ومع ذلك يظل العكس مرفوضًا (طريق مسدود).
+    if custody.settlements.filter(status=CustodySettlement.Status.POSTED).exists():
+        raise ValidationError("للعهدة تسويات مرحّلة — اعكس التسويات أولًا.")
     txn = custody.issue_transaction
     if txn is None or txn.journal_entry is None:
         raise ValidationError("العهدة بلا حركة صرف مرحّلة؛ راجع المستندات.")

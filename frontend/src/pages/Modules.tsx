@@ -16,6 +16,13 @@ export default function ModulesPage() {
 
   const toggle = async (m: ModuleInfo) => {
     if (!companyId || m.is_core) return;
+    if (
+      m.is_active &&
+      !window.confirm(
+        `إيقاف وحدة «${m.name_ar ?? m.code}»؟ شاشاتها ووظائفها ستختفي من الشركة حتى إعادة تفعيلها.`,
+      )
+    )
+      return;
     setBusyCode(m.code);
     setError(null);
     try {

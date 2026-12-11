@@ -210,6 +210,15 @@ export default function UsersPage() {
   };
 
   const toggleActive = async (u: ManagedUser) => {
+    const nextActive = !u.is_active;
+    if (
+      !window.confirm(
+        nextActive
+          ? `تفعيل المستخدم ${u.username}؟ سيستطيع الدخول مرة أخرى بصلاحياته الحالية.`
+          : `إيقاف المستخدم ${u.username}؟ سيُقطع دخوله فورًا ولا يستطيع العمل حتى يُعاد تفعيله.`,
+      )
+    )
+      return;
     setBusyId(u.id);
     try {
       await apiPatch(`/core/users/${u.id}/`, { is_active: !u.is_active });
@@ -226,6 +235,12 @@ export default function UsersPage() {
       setFormError("كلمة المرور المؤقتة 6 أحرف فأكثر.");
       return;
     }
+    if (
+      !window.confirm(
+        `تعيين كلمة مرور مؤقتة للمستخدم ${u.username}؟ ستصبح كلمة مروره الحالية غير صالحة، ويجب إبلاغه بها خارج النظام.`,
+      )
+    )
+      return;
     setBusyId(u.id);
     try {
       await apiPost(`/core/users/${u.id}/reset-password/`, { password: tempPassword });

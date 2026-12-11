@@ -141,6 +141,20 @@ class Branch(models.Model):
     def __str__(self):
         return f"{self.company.name} — {self.name}"
 
+    def delete(self, *args, **kwargs):
+        """حارس المصدر: لا يُحذف فرع له إسنادات أدوار.
+
+        إسناد الدور بلا فرع إسناد عام على الشركة كلها، فحذف الفرع كان
+        يحوّل أدوار من فيه إلى أدوار على كل الفروع بصمت. الحارس هنا يغلق
+        بقية المسارات (لوحة الإدارة، أي استدعاء مباشر)؛ والـAPI يترجمه
+        إلى 403 برسالة واضحة، وقيد RESTRICT على UserRole.branch يمنع
+        حتى الحذف الجماعي (queryset.delete).
+        """
+        from permissions.services import assert_branch_unassigned
+
+        assert_branch_unassigned(self)
+        return super().delete(*args, **kwargs)
+
 
 class User(AbstractUser):
     """مستخدم النظام — بدور وشركة وفرع."""

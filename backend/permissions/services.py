@@ -294,11 +294,15 @@ def assign_role(user, role, company, branch=None, *, actor=None):
         raise ValueError("الفرع من شركة أخرى — لا يُسند داخل هذه الشركة.")
     if actor is not None:
         assert_can_assign_role(actor, user, role, company)
+        assert_branch_within_actor(actor, company, branch)
+    # الفرع جزء من مفتاح التفرّد: إسناد الدور نفسه لفرع آخر يُنشئ إسنادًا
+    # جديدًا لذلك الفرع. بـdefaults={"branch": branch} كان يرجّع الإسناد
+    # القديم ويكمل بلا خطأ، فيُهمل الفرع الجديد بصمت.
     obj, _ = UserRole.objects.get_or_create(
         user=user,
         role=role,
         company=company,
-        defaults={"branch": branch},
+        branch=branch,
     )
     return obj
 
@@ -562,6 +566,59 @@ def assert_can_assign_role(actor, user, role, company):
     """حارس الإسناد: بلا تعديل ذاتي، وبلا دور أعلى من المُسنِد."""
     assert_not_own_assignment(actor, user)
     assert_role_within_actor(actor, company, role, verb="إسناد")
+
+
+def assert_branch_within_actor(actor, company, branch, *, verb="إسناد"):
+    """فرع الإسناد داخل نطاق الفاعل، والإسناد بلا فرع يحتاج صلاحية كل الفروع.
+
+    الإسناد بلا فرع إسناد عام: أدواره تُحتسب في كل فروع الشركة (انظر
+    _role_ids_for_scope)، فمن يسنده يمنح صلاحيات في فروع لا يديرها.
+    والقاعدة نفسها على فرع آخر: فرع الفاعل وحده، ما لم يكن يملك
+    «كل الفروع» (core:branch_all) فيسند في أي فرع أو بلا فرع.
+
+    actor=None استدعاء داخلي (بذر/سكربتات) بلا مستخدم طالب — لا حارس حينها،
+    كبقية حراس التصعيد في هذا الملف.
+    """
+    if actor is None or not getattr(actor, "is_authenticated", False):
+        return
+    if getattr(actor, "is_superuser", False):
+        return
+    if company is None:
+        raise PermissionEscalation("لا شركة محددة للطلب — لا يمكن التحقق من نطاق فرع الإسناد.")
+    from core.permissions import can_view_all_branches
+
+    if can_view_all_branches(actor, company):
+        return
+    if branch is None:
+        raise PermissionEscalation(
+            f"{verb} بلا فرع إسناد عام على الشركة كلها — يحتاج صلاحية كل الفروع (core:branch_all)."
+        )
+    if getattr(actor, "branch_id", None) != branch.pk:
+        raise PermissionEscalation(
+            f"لا يمكنك {verb} دور في فرع خارج فرعك — {verb} أدوار فرع آخر يحتاج صلاحية كل الفروع (core:branch_all)."
+        )
+
+
+def assert_branch_unassigned(branch):
+    """لا يُحذف فرع له إسنادات أدوار.
+
+    إسناد الدور بلا فرع إسناد عام على الشركة كلها. فلو حُذف الفرع
+    وصار فرع إسناداته NULL (SET_NULL سابقًا) لتحوّل مدير الفرع إلى
+    مدير على كل الفروع بصمت — بلا خطأ ولا أثر. الحذف ممنوع حتى تُنقل
+    الإسنادات إلى فرع آخر أو تُزال صراحةً.
+    """
+    if branch is None or branch.pk is None:
+        return
+    assigned = UserRole.objects.filter(branch=branch)
+    count = assigned.count()
+    if not count:
+        return
+    usernames = list(assigned.order_by("user__username").values_list("user__username", flat=True)[:3])
+    more = " وآخرون" if count > len(usernames) else ""
+    raise PermissionEscalation(
+        f"الفرع مسند إليه {count} إسناد دور ({'، '.join(usernames)}{more}) — انقل هذه الإسنادات إلى فرع آخر "
+        "أو أزلها أولًا؛ حذف الفرع الآن يجعل أدوارهم عامة على الشركة كلها."
+    )
 
 
 def assert_can_touch_admin_role(actor, company, role):

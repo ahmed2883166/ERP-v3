@@ -6,6 +6,7 @@ from core.serializers import CompanyScopedRelatedFieldsMixin
 from .models import Permission, Role, RolePermission, UserRole
 from .services import (
     PermissionEscalation,
+    assert_branch_within_actor,
     assert_can_assign_role,
     assert_can_write_role_permissions,
     role_permission_codes,
@@ -146,9 +147,27 @@ class UserRoleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
                 raise serializers.ValidationError({"user": "المستخدم من شركة أخرى — لا يُسند له دور داخل هذه الشركة."})
             if branch is not None and branch.company_id != company.pk:
                 raise serializers.ValidationError({"branch": "الفرع من شركة أخرى — لا يُسند داخل هذه الشركة."})
-        # حارس التصعيد: لا إسناد لدور أعلى من المُسنِد، ولا تعديل ذاتي.
+        # حارس التصعيد: لا إسناد لدور أعلى من المُسنِد، ولا تعديل ذاتي،
+        # ولا إسناد خارج فروع المُسنِد — فرع غيره أو إسناد بلا فرع
+        # (= كل الفروع) يمنح صلاحيات في فروع لا يديرها.
+        actor = _actor_of(self)
         try:
-            assert_can_assign_role(_actor_of(self), user, role, company)
+            assert_can_assign_role(actor, user, role, company)
+            assert_branch_within_actor(actor, company, branch)
         except PermissionEscalation as exc:
             raise PermissionDenied(str(exc)) from None
+        # إسناد مكرر لنفس المستخدم في نفس الفرع: 400 صريح بدل قيد
+        # التفرّد (500) أو ابتلاع صامت.
+        if company is not None and user is not None and role is not None:
+            duplicates = UserRole.objects.filter(user=user, role=role, company=company, branch=branch)
+            if self.instance is not None:
+                duplicates = duplicates.exclude(pk=self.instance.pk)
+            if duplicates.exists():
+                where = branch.name if branch is not None else "بلا فرع (كل الفروع)"
+                raise serializers.ValidationError(
+                    {
+                        "branch": f"هذا الدور مسند بالفعل لهذا المستخدم في «{where}» — "
+                        "عدّل الإسناد القائم بدل إنشاء واحد جديد."
+                    }
+                )
         return attrs

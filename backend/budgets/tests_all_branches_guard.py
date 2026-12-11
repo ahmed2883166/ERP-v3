@@ -71,7 +71,9 @@ class BudgetAllBranchesGuardTests(TestCase):
 
     def test_branch_accountant_can_read_budget_lines(self):
         self.client.force_authenticate(user=self.accountant)
-        resp = self.client.get(LINES_URL)
+        # القائمة صارت تطلب السنة المالية (سطور سنة واحدة)؛ المقصود هنا
+        # صلاحية القراءة لمدير فرع، فتُطلب سنة الشركة نفسها.
+        resp = self.client.get(f"{LINES_URL}?fiscal_year={self.fiscal_year.pk}")
         self.assertEqual(resp.status_code, 200, resp.content)
 
     def test_branch_accountant_cannot_create_budget_line(self):

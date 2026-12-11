@@ -237,6 +237,8 @@ export function ServiceContractsPage() {
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // حماية من الضغط المزدوج: مفتاح الإجراء الجاري، فلا يُرسل مرتين.
+  const [pending, setPending] = useState<string | null>(null);
   const [editing, setEditing] = useState<ServiceContract | null>(null);
   const [selected, setSelected] = useState<ServiceContract | null>(null);
   const [cyclePeriod, setCyclePeriod] = useState(today());
@@ -374,14 +376,40 @@ export function ServiceContractsPage() {
     }
   };
 
+  const actionLabels: Record<string, { question: string; done: string }> = {
+    activate: {
+      question: "تفعيل العقد يجعله جاريًا وتصبح أوامر الشغل والفوترة تحته ممكنة.",
+      done: "تم تفعيل العقد.",
+    },
+    complete: {
+      question: "إكمال العقد ينهيه: لا أوامر شغل جديدة ولا دورات فوترة بعده.",
+      done: "تم إكمال العقد.",
+    },
+    cancel: {
+      question: "إلغاء العقد يوقفه نهائيًا ولا يمكن التراجع عنه.",
+      done: "تم إلغاء العقد.",
+    },
+  };
+
   const action = async (contract: ServiceContract, name: string) => {
+    const label = actionLabels[name];
+    if (
+      label &&
+      !window.confirm(`«${contract.title}» — ${label.question} متابعة؟`)
+    )
+      return;
+    if (pending) return;
+    setPending(`${contract.id}:${name}`);
     setError(null);
     setMessage(null);
     try {
       await apiPost(`/services/contracts/${contract.id}/${name}/`, {});
       await refresh();
+      if (label) setMessage(label.done);
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّر تنفيذ الإجراء");
+    } finally {
+      setPending(null);
     }
   };
 
@@ -706,6 +734,8 @@ export function ServiceOrdersPage() {
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // حماية من الضغط المزدوج: مفتاح الإجراء الجاري، فلا يُرسل مرتين.
+  const [pending, setPending] = useState<string | null>(null);
   const [editing, setEditing] = useState<ServiceOrder | null>(null);
   const [selected, setSelected] = useState<ServiceOrder | null>(null);
   const [invoiceSelection, setInvoiceSelection] = useState<number[]>([]);
@@ -851,6 +881,8 @@ export function ServiceOrdersPage() {
     name: string,
     body: Record<string, unknown> = {},
   ) => {
+    if (pending) return;
+    setPending(`${order.id}:${name}`);
     setError(null);
     setMessage(null);
     try {
@@ -858,6 +890,8 @@ export function ServiceOrdersPage() {
       await refresh(order.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّر تنفيذ الإجراء");
+    } finally {
+      setPending(null);
     }
   };
 
@@ -920,7 +954,23 @@ export function ServiceOrdersPage() {
   };
 
   const createInvoice = async () => {
-    if (!invoiceSelection.length) return;
+    if (!invoiceSelection.length || pending) return;
+    const selectedOrders = (orders.data ?? []).filter((order) =>
+      invoiceSelection.includes(order.id),
+    );
+    const total = selectedOrders.reduce(
+      (sum, order) => sum + (Number(order.billable_amount) || 0),
+      0,
+    );
+    if (
+      !window.confirm(
+        `إنشاء فاتورة مبيعات مسودة لعدد ${selectedOrders.length} أمر شغل` +
+          ` بإجمالي ${money(String(total))}؟` +
+          " الفاتورة مسودة تُراجع وتُعتمد من فواتير المبيعات.",
+      )
+    )
+      return;
+    setPending("create-invoice");
     setError(null);
     setMessage(null);
     try {
@@ -933,6 +983,8 @@ export function ServiceOrdersPage() {
       setMessage(`تم إنشاء فاتورة مبيعات مسودة ${invoice.number} بإجمالي ${money(invoice.total)}. راجعها واعتمدها من فواتير المبيعات.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّر إنشاء الفاتورة");
+    } finally {
+      setPending(null);
     }
   };
 
@@ -1077,7 +1129,12 @@ export function ServiceOrdersPage() {
         />
         {canPost && invoiceSelection.length > 0 && (
           <div className="d-flex flex-wrap gap-2 align-items-center mb-3">
-            <button type="button" className="btn btn-primary" onClick={() => void createInvoice()}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={pending === "create-invoice"}
+              onClick={() => void createInvoice()}
+            >
               إنشاء فاتورة مسودة للأوامر المحددة ({invoiceSelection.length})
             </button>
             <span className="muted">أوامر الاشتراك الشهري تُفوتر من دورة العقد، لا من هنا.</span>

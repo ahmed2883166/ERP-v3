@@ -187,7 +187,17 @@ export function InventoryNrvPanel() {
                           <button
                             className="btn btn-sm btn-outline-secondary"
                             disabled={actions.busy(a.id)}
-                            onClick={() => void actions.act(a.id, "post")}
+                            onClick={() => {
+                              if (
+                                !window.confirm(
+                                  `ترحيل تقييم NRV ${a.number ?? a.id} يخفّض قيمة مخزون ${a.product_name ?? "الصنف"}` +
+                                    ` في ${a.branch_name ?? "الفرع"} بمبلغ ${fmtMoney(Number(a.adjustment_amount))}` +
+                                    " ويرحّل قيدًا مدين 5200 / دائن 1200. متابعة؟",
+                                )
+                              )
+                                return;
+                              void actions.act(a.id, "post");
+                            }}
                           >
                             ترحيل
                           </button>
@@ -196,7 +206,17 @@ export function InventoryNrvPanel() {
                           <button
                             className="btn btn-sm btn-outline-secondary"
                             disabled={actions.busy(a.id)}
-                            onClick={() => void actions.act(a.id, "reverse")}
+                            onClick={() => {
+                              if (
+                                !window.confirm(
+                                  `عكس تقييم NRV ${a.number ?? a.id} يعيد قيمة المخزون كما كانت بقيد عكسي` +
+                                    (a.journal_number ? ` (القيد ${a.journal_number})` : "") +
+                                    "، ويُرفض إن صُرف جزء من الكمية بعد التخفيض. متابعة؟",
+                                )
+                              )
+                                return;
+                              void actions.act(a.id, "reverse");
+                            }}
                           >
                             عكس
                           </button>

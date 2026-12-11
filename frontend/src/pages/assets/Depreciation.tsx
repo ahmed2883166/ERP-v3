@@ -34,6 +34,13 @@ export default function DepreciationPage() {
 
   const run = async (e: FormEvent) => {
     e.preventDefault();
+    if (
+      !window.confirm(
+        `تشغيل إهلاك شهر ${month}/${year} يرحّل قيدًا لكل أصل نشط مقتنى` +
+          " (مصروف الإهلاك / مجمع الإهلاك). الوحدات المرحّلة سابقًا تُتخطّى. متابعة؟",
+      )
+    )
+      return;
     setRunError(null);
     setResult(null);
     setRunning(true);

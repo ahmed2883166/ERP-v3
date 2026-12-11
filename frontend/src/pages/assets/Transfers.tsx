@@ -299,7 +299,18 @@ export default function TransfersPage() {
                       <button onClick={() => doAction(m, "complete")}>
                         إكمال النقل
                       </button>{" "}
-                      <button onClick={() => doAction(m, "cancel")}>
+                      <button
+                        onClick={() => {
+                          if (
+                            !window.confirm(
+                              `إلغاء نقل الأصل ${m.asset_code} — ${m.asset_name} (${m.document_number})؟` +
+                                " النقل الملغى لا يُطبَّق على الأصل ولا يمكن إعادته.",
+                            )
+                          )
+                            return;
+                          void doAction(m, "cancel");
+                        }}
+                      >
                         إلغاء
                       </button>
                     </>

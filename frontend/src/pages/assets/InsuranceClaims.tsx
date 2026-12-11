@@ -193,15 +193,23 @@ export default function InsuranceClaimsPage() {
               </label>
               <button
                 className="btn btn-success"
-                onClick={() =>
+                onClick={() => {
+                  if (
+                    !window.confirm(
+                      `اعتماد تعويض تأمين بمبلغ ${fmtMoney(Number(approvedAmount) || 0)}` +
+                        ` على مطالبة الأصل ${selected.asset_code} بتاريخ ${approvalDate}؟` +
+                        " سيُثبت الاستحقاق بقيد محاسبي ويصبح قابلًا للتحصيل.",
+                    )
+                  )
+                    return;
                   void run(
                     () => insuranceClaimsApi.approve(selected.id, {
                       approved_amount: Number(approvedAmount),
                       approval_date: approvalDate,
                     }),
                     "اعتُمد التعويض وأُثبت استحقاقه",
-                  )
-                }
+                  );
+                }}
               >
                 اعتماد التعويض
               </button>
@@ -252,12 +260,19 @@ export default function InsuranceClaimsPage() {
           {selected.status === "APPROVED" && (
             <button
               className="btn btn-outline-danger"
-              onClick={() =>
+              onClick={() => {
+                if (
+                  !window.confirm(
+                    `عكس اعتماد التعويض ${fmtMoney(Number(selected.approved_amount) || 0)}` +
+                      ` للأصل ${selected.asset_code}؟ سيُعكس قيد الاستحقاق وتعود المطالبة «مقدمة».`,
+                  )
+                )
+                  return;
                 void run(
                   () => insuranceClaimsApi.reverseApproval(selected.id),
                   "عُكس اعتماد التعويض وعادت المطالبة مقدمة",
-                )
-              }
+                );
+              }}
             >
               عكس الاعتماد
             </button>
@@ -274,12 +289,20 @@ export default function InsuranceClaimsPage() {
                     ) : (
                       <button
                         className="btn btn-sm btn-outline-danger"
-                        onClick={() =>
+                        onClick={() => {
+                          if (
+                            !window.confirm(
+                              `عكس تحصيل ${fmtMoney(Number(x.amount) || 0)} بتاريخ ${x.collection_date}` +
+                                (x.treasury_name ? ` من ${x.treasury_name}` : "") +
+                                "؟ سيُرد المبلغ من الخزينة ويعود المتبقي على المطالبة.",
+                            )
+                          )
+                            return;
                           void run(
                             () => insuranceClaimsApi.reverseCollection(selected.id, x.id),
                             "عُكس التحصيل ورُدّ للخزينة والذمة",
-                          )
-                        }
+                          );
+                        }}
                       >
                         عكس التحصيل
                       </button>

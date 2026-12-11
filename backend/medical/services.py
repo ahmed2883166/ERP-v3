@@ -926,9 +926,7 @@ def reverse_visit_invoice(
             raise ValueError("لا أدوية مصروفة على هذه الزيارة — لا شيء يُشطب.")
         if not reason:
             # MD-01: العكس لا يُمنع لغياب السبب — يُولّد سبب واضح في القيد والتدقيق.
-            reason = (
-                f"عكس فاتورة زيارة {invoice.number} بعد صرف الدواء — إشعار دائن وشطب صريح لتكلفة الدواء المصروف"
-            )
+            reason = f"عكس فاتورة زيارة {invoice.number} بعد صرف الدواء — إشعار دائن وشطب صريح لتكلفة الدواء المصروف"
         if JournalEntry.objects.filter(
             company=invoice.company,
             source_type=MEDICINE_WRITEOFF_SOURCE,

@@ -74,7 +74,7 @@ class PettyCashTestBase(TestCase):
             treasury_account=self.cash,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=Decimal(amount),
-            transaction_date=datetime.date(2027, 1, 1),
+            transaction_date=datetime.date(2026, 1, 1),
             description="تمويل الصندوق",
         )
 
@@ -93,7 +93,7 @@ class PettyCashTestBase(TestCase):
         assign_default_components(employee)
         return employee
 
-    def _create_fund(self, approved="10000", funding="10000", code="PC-01", custodian=None, date="2027-01-05"):
+    def _create_fund(self, approved="10000", funding="10000", code="PC-01", custodian=None, date="2026-01-05"):
         body = {
             "name": "صندوق المكتب",
             "code": code,
@@ -107,23 +107,25 @@ class PettyCashTestBase(TestCase):
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
 
-    def _expense(self, fund_id, amount="1000", account="6000", date="2027-01-10"):
+    def _expense(self, fund_id, amount="1000", account="6000", date="2026-01-10", receipt=None):
+        # مرجع إيصال فريد لكل مصروف: مرجع الإيصال لا يتكرر داخل الصندوق.
+        self._receipt_seq = getattr(self, "_receipt_seq", 0) + 1
         body = {
             "expense_account": get_account(self.company, account).pk,
             "amount": amount,
             "description": "قرطاسية",
-            "receipt_ref": "إيصال 1",
+            "receipt_ref": receipt or f"إيصال {self._receipt_seq}",
             "expense_date": date,
         }
         return self.client.post(f"/api/petty_cash/funds/{fund_id}/expense/", body, format="json")
 
-    def _settle(self, fund_id, amount=None, date="2027-01-20"):
+    def _settle(self, fund_id, amount=None, date="2026-01-20"):
         body = {"treasury_account": self.cash.pk, "settlement_date": date}
         if amount is not None:
             body["replenishment_amount"] = amount
         return self.client.post(f"/api/petty_cash/funds/{fund_id}/settle/", body, format="json")
 
-    def _count(self, fund_id, counted, date="2027-01-25"):
+    def _count(self, fund_id, counted, date="2026-01-25"):
         body = {"counted_amount": counted, "count_date": date}
         return self.client.post(f"/api/petty_cash/funds/{fund_id}/count/", body, format="json")
 
@@ -311,7 +313,7 @@ class PettyCashHandoverTests(PettyCashTestBase):
     def test_handover_moves_custody(self):
         fund = self._create_fund()
         self._expense(fund["id"], amount="1000")
-        body = {"to_employee": self.emp2.pk, "counted_amount": "9000", "handover_date": "2027-01-28", "notes": "تسليم"}
+        body = {"to_employee": self.emp2.pk, "counted_amount": "9000", "handover_date": "2026-01-28", "notes": "تسليم"}
         resp = self.client.post(f"/api/petty_cash/funds/{fund['id']}/handover/", body, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(resp.data["from_employee"], self.emp.pk)

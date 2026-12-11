@@ -65,7 +65,7 @@ class PettyCashBranchScopeTests(TestCase):
             treasury_account=account,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=Decimal("100000"),
-            transaction_date=datetime.date(2027, 1, 1),
+            transaction_date=datetime.date(2026, 1, 1),
             description="تمويل الخزينة",
         )
         return account
@@ -94,7 +94,7 @@ class PettyCashBranchScopeTests(TestCase):
             approved_amount="10000",
             initial_funding_amount="10000",
             funding_treasury_account=treasury,
-            funding_date=datetime.date(2027, 1, 5),
+            funding_date=datetime.date(2026, 1, 5),
             created_by=self.admin,
             branch=branch,
         )
@@ -106,7 +106,7 @@ class PettyCashBranchScopeTests(TestCase):
             amount=amount,
             description="مشتريات مكتبية",
             receipt_ref="إيصال 1",
-            expense_date=datetime.date(2027, 1, 10),
+            expense_date=datetime.date(2026, 1, 10),
             created_by=self.admin,
             branch=branch,
         )
@@ -119,7 +119,7 @@ class PettyCashBranchScopeTests(TestCase):
             "approved_amount": "5000",
             "initial_funding_amount": "5000",
             "funding_treasury_account": treasury.pk,
-            "funding_date": "2027-02-01",
+            "funding_date": "2026-02-01",
         }
 
     def _as_branch_user(self):
@@ -150,7 +150,7 @@ class PettyCashBranchScopeTests(TestCase):
         settle_fund(
             self.fund_second,
             treasury_account=self.cash_second,
-            settlement_date=datetime.date(2027, 1, 15),
+            settlement_date=datetime.date(2026, 1, 15),
             created_by=self.admin,
         )
         self._as_branch_user()
@@ -177,7 +177,7 @@ class PettyCashBranchScopeTests(TestCase):
             "amount": "1000",
             "description": "محاولة",
             "receipt_ref": "إيصال",
-            "expense_date": "2027-01-11",
+            "expense_date": "2026-01-11",
         }
         resp = self.client.post(f"/api/petty_cash/funds/{self.fund_second.pk}/expense/", body, format="json")
         self.assertEqual(resp.status_code, 404, resp.content)
@@ -187,7 +187,7 @@ class PettyCashBranchScopeTests(TestCase):
         self._as_branch_user()
         resp = self.client.post(
             f"/api/petty_cash/funds/{self.fund_second.pk}/count/",
-            {"counted_amount": "10000", "count_date": "2027-01-12"},
+            {"counted_amount": "10000", "count_date": "2026-01-12"},
             format="json",
         )
         self.assertEqual(resp.status_code, 404, resp.content)
@@ -199,7 +199,7 @@ class PettyCashBranchScopeTests(TestCase):
         self._as_branch_user()
         resp = self.client.post(
             f"/api/petty_cash/funds/{self.fund_second.pk}/settle/",
-            {"treasury_account": self.cash_main.pk, "settlement_date": "2027-01-15"},
+            {"treasury_account": self.cash_main.pk, "settlement_date": "2026-01-15"},
             format="json",
         )
         self.assertEqual(resp.status_code, 404, resp.content)
@@ -209,7 +209,7 @@ class PettyCashBranchScopeTests(TestCase):
         self._as_branch_user()
         resp = self.client.post(
             f"/api/petty_cash/funds/{self.fund_second.pk}/handover/",
-            {"to_employee": self.emp_main2.pk, "counted_amount": "10000", "handover_date": "2027-01-18"},
+            {"to_employee": self.emp_main2.pk, "counted_amount": "10000", "handover_date": "2026-01-18"},
             format="json",
         )
         self.assertEqual(resp.status_code, 404, resp.content)
@@ -239,7 +239,7 @@ class PettyCashBranchScopeTests(TestCase):
         settlement = settle_fund(
             self.fund_second,
             treasury_account=self.cash_second,
-            settlement_date=datetime.date(2027, 1, 15),
+            settlement_date=datetime.date(2026, 1, 15),
             created_by=self.admin,
         )
         self._as_branch_user()
@@ -271,7 +271,7 @@ class PettyCashBranchScopeTests(TestCase):
         self.client.force_authenticate(user=self.admin)
         resp = self.client.post(
             f"/api/petty_cash/funds/{self.fund_main.pk}/handover/",
-            {"to_employee": self.emp_second.pk, "counted_amount": "10000", "handover_date": "2027-01-18"},
+            {"to_employee": self.emp_second.pk, "counted_amount": "10000", "handover_date": "2026-01-18"},
             format="json",
             HTTP_X_BRANCH="all",
         )
@@ -283,7 +283,7 @@ class PettyCashBranchScopeTests(TestCase):
         self._expense(self.fund_main)
         resp = self.client.post(
             f"/api/petty_cash/funds/{self.fund_main.pk}/settle/",
-            {"treasury_account": self.cash_second.pk, "settlement_date": "2027-01-15"},
+            {"treasury_account": self.cash_second.pk, "settlement_date": "2026-01-15"},
             format="json",
             HTTP_X_BRANCH="all",
         )
@@ -311,25 +311,25 @@ class PettyCashBranchScopeTests(TestCase):
             "amount": "2000",
             "description": "أدوات مكتبية",
             "receipt_ref": "إيصال 9",
-            "expense_date": "2027-01-10",
+            "expense_date": "2026-01-10",
         }
         resp = self.client.post(f"/api/petty_cash/funds/{self.fund_main.pk}/expense/", expense, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
         resp = self.client.post(
             f"/api/petty_cash/funds/{self.fund_main.pk}/count/",
-            {"counted_amount": "8000", "count_date": "2027-01-11"},
+            {"counted_amount": "8000", "count_date": "2026-01-11"},
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
         resp = self.client.post(
             f"/api/petty_cash/funds/{self.fund_main.pk}/settle/",
-            {"treasury_account": self.cash_main.pk, "settlement_date": "2027-01-15"},
+            {"treasury_account": self.cash_main.pk, "settlement_date": "2026-01-15"},
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
         resp = self.client.post(
             f"/api/petty_cash/funds/{self.fund_main.pk}/handover/",
-            {"to_employee": self.emp_main2.pk, "counted_amount": "10000", "handover_date": "2027-01-18"},
+            {"to_employee": self.emp_main2.pk, "counted_amount": "10000", "handover_date": "2026-01-18"},
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
@@ -370,7 +370,7 @@ class PettyCashBranchScopeTests(TestCase):
                 "amount": "100",
                 "description": "x",
                 "receipt_ref": "y",
-                "expense_date": "2027-01-11",
+                "expense_date": "2026-01-11",
             },
             format="json",
         )

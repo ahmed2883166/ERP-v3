@@ -42,7 +42,7 @@ class PettyCashBranchJournalTests(PettyCashTestBase):
             treasury_account=self.branch_cash,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=Decimal("50000"),
-            transaction_date=datetime.date(2027, 1, 1),
+            transaction_date=datetime.date(2026, 1, 1),
             counterpart_account=get_account(self.company, "4000"),
             created_by=self.user,
         )
@@ -56,13 +56,13 @@ class PettyCashBranchJournalTests(PettyCashTestBase):
             "approved_amount": funding,
             "initial_funding_amount": funding,
             "funding_treasury_account": self.branch_cash.pk,
-            "funding_date": "2027-01-05",
+            "funding_date": "2026-01-05",
         }
         resp = self.client.post("/api/petty_cash/funds/", body, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
 
-    def _expense_doc(self, amount="1000", date="2027-01-10"):
+    def _expense_doc(self, amount="1000", date="2026-01-10"):
         resp = self._expense(self.fund["id"], amount=amount, date=date)
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
@@ -79,7 +79,7 @@ class PettyCashBranchJournalTests(PettyCashTestBase):
 
     def test_count_shortage_journal_on_fund_branch(self):
         self._expense_doc()
-        resp = self._count(self.fund["id"], counted="3500", date="2027-01-25")
+        resp = self._count(self.fund["id"], counted="3500", date="2026-01-25")
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(Decimal(resp.data["difference"]), Decimal("-500"))
         entry = JournalEntry.objects.get(pk=resp.data["adjustment_journal"])
@@ -88,7 +88,7 @@ class PettyCashBranchJournalTests(PettyCashTestBase):
 
     def test_count_addition_journal_on_fund_branch(self):
         self._expense_doc()
-        resp = self._count(self.fund["id"], counted="4500", date="2027-01-25")
+        resp = self._count(self.fund["id"], counted="4500", date="2026-01-25")
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(Decimal(resp.data["difference"]), Decimal("500"))
         entry = JournalEntry.objects.get(pk=resp.data["adjustment_journal"])
@@ -103,14 +103,14 @@ class PettyCashBranchJournalTests(PettyCashTestBase):
 
     def test_count_source_id_is_the_count_itself(self):
         self._expense_doc()
-        resp = self._count(self.fund["id"], counted="3500", date="2027-01-25")
+        resp = self._count(self.fund["id"], counted="3500", date="2026-01-25")
         entry = JournalEntry.objects.get(pk=resp.data["adjustment_journal"])
         self.assertEqual(entry.source_type, "petty_cash_count")
         self.assertEqual(entry.source_id, str(resp.data["id"]))
 
     def test_two_expenses_of_one_fund_have_distinct_sources(self):
         first = self._expense_doc()
-        second = self._expense_doc(amount="500", date="2027-01-11")
+        second = self._expense_doc(amount="500", date="2026-01-11")
         sources = {
             JournalEntry.objects.get(pk=first["journal"]).source_id,
             JournalEntry.objects.get(pk=second["journal"]).source_id,
@@ -125,30 +125,30 @@ class PettyCashCountDateTests(PettyCashTestBase):
         super().setUp()
         self.fund = self._create_fund(funding="10000")
 
-    def _expense_doc(self, amount="1000", date="2027-01-10"):
+    def _expense_doc(self, amount="1000", date="2026-01-10"):
         resp = self._expense(self.fund["id"], amount=amount, date=date)
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
 
     def test_count_before_funding_date_refused(self):
-        # التمويل 2027-01-05 — جرد بتاريخ أقدم كان المتوقع فيه صفرًا
+        # التمويل 2026-01-05 — جرد بتاريخ أقدم كان المتوقع فيه صفرًا
         # فيتحول المبلغ كله إلى «زيادة جرد» دائن 4200.
-        resp = self._count(self.fund["id"], counted="5000", date="2027-01-01")
+        resp = self._count(self.fund["id"], counted="5000", date="2026-01-01")
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertEqual(PettyCashCount.objects.count(), 0)
         self.assertFalse(JournalEntry.objects.filter(source_type="petty_cash_count").exists())
 
     def test_count_before_last_count_refused(self):
-        first = self._count(self.fund["id"], counted="10000", date="2027-01-25")
+        first = self._count(self.fund["id"], counted="10000", date="2026-01-25")
         self.assertEqual(first.status_code, 201, first.content)
-        second = self._count(self.fund["id"], counted="9000", date="2027-01-20")
+        second = self._count(self.fund["id"], counted="9000", date="2026-01-20")
         self.assertEqual(second.status_code, 400, second.content)
         self.assertEqual(PettyCashCount.objects.count(), 1)
 
     def test_duplicate_count_date_refused(self):
-        first = self._count(self.fund["id"], counted="10000", date="2027-01-25")
+        first = self._count(self.fund["id"], counted="10000", date="2026-01-25")
         self.assertEqual(first.status_code, 201, first.content)
-        second = self._count(self.fund["id"], counted="9500", date="2027-01-25")
+        second = self._count(self.fund["id"], counted="9500", date="2026-01-25")
         self.assertEqual(second.status_code, 400, second.content)
         self.assertEqual(PettyCashCount.objects.count(), 1)
 
@@ -156,23 +156,23 @@ class PettyCashCountDateTests(PettyCashTestBase):
         count_fund(
             self._fund_instance(),
             counted_amount=Decimal("10000"),
-            count_date=datetime.date(2027, 1, 25),
+            count_date=datetime.date(2026, 1, 25),
             created_by=self.user,
         )
         with self.assertRaises(IntegrityError), transaction.atomic():
             PettyCashCount.objects.create(
                 fund=self._fund_instance(),
                 company=self.company,
-                count_date=datetime.date(2027, 1, 25),
+                count_date=datetime.date(2026, 1, 25),
                 counted_amount=Decimal("10000"),
                 expected_amount=Decimal("10000"),
                 difference=Decimal("0"),
             )
 
     def test_count_after_funding_and_after_last_count_allowed(self):
-        first = self._count(self.fund["id"], counted="10000", date="2027-01-25")
+        first = self._count(self.fund["id"], counted="10000", date="2026-01-25")
         self.assertEqual(first.status_code, 201, first.content)
-        second = self._count(self.fund["id"], counted="10000", date="2027-01-26")
+        second = self._count(self.fund["id"], counted="10000", date="2026-01-26")
         self.assertEqual(second.status_code, 201, second.content)
 
     def _fund_instance(self):

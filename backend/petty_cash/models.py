@@ -209,6 +209,7 @@ class PettyCashExpense(models.Model):
         ordering = ["-expense_date", "-id"]
         constraints = [
             models.CheckConstraint(condition=Q(amount__gt=0), name="ck_petty_cash_expense_positive"),
+            models.UniqueConstraint(fields=["fund", "receipt_ref"], name="uq_petty_cash_expense_receipt"),
         ]
 
     def __str__(self):

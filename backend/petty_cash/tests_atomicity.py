@@ -44,7 +44,7 @@ class PettyCashAtomicityTests(TransactionTestCase):
             treasury_account=self.cash,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=Decimal("100000"),
-            transaction_date=datetime.date(2027, 1, 1),
+            transaction_date=datetime.date(2026, 1, 1),
             description="تمويل الخزينة",
         )
         self.emp = self._employee("E001")
@@ -70,7 +70,7 @@ class PettyCashAtomicityTests(TransactionTestCase):
             approved_amount="10000",
             initial_funding_amount="10000",
             funding_treasury_account=self.cash,
-            funding_date=datetime.date(2027, 1, 5),
+            funding_date=datetime.date(2026, 1, 5),
             created_by=self.user,
         )
 
@@ -87,7 +87,7 @@ class PettyCashAtomicityTests(TransactionTestCase):
             amount="2500",
             description="قرطاسية",
             receipt_ref="إيصال 1",
-            expense_date=datetime.date(2027, 1, 10),
+            expense_date=datetime.date(2026, 1, 10),
             created_by=self.user,
         )
         self.assertEqual(expense.amount, Decimal("2500"))
@@ -100,7 +100,7 @@ class PettyCashAtomicityTests(TransactionTestCase):
             fund,
             to_employee=self.emp2,
             counted_amount="7500",
-            handover_date=datetime.date(2027, 1, 28),
+            handover_date=datetime.date(2026, 1, 28),
             created_by=self.user,
         )
         self.assertEqual(handover.difference, Decimal("0"))
@@ -137,7 +137,7 @@ class PettyCashAtomicityTests(TransactionTestCase):
                 amount="2500",
                 description="قرطاسية",
                 receipt_ref="إيصال 1",
-                expense_date=datetime.date(2027, 1, 10),
+                expense_date=datetime.date(2026, 1, 10),
                 created_by=self.user,
             )
         self.assertEqual(PettyCashExpense.objects.count(), 0)
@@ -156,7 +156,7 @@ class PettyCashAtomicityTests(TransactionTestCase):
                 fund,
                 to_employee=self.emp2,
                 counted_amount="10000",
-                handover_date=datetime.date(2027, 1, 28),
+                handover_date=datetime.date(2026, 1, 28),
                 created_by=self.user,
             )
         self.assertEqual(PettyCashCustodianHandover.objects.count(), 0)

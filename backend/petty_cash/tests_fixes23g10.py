@@ -18,7 +18,7 @@ class ReverseSettlementBalanceGuardTests(PettyCashTestBase):
         self._expense(fund["id"], amount="4000")
         settlement = self._settle(fund["id"]).data
         self.assertEqual(Decimal(settlement["replenishment_amount"]), Decimal("4000"))
-        expense2 = self._expense(fund["id"], amount="7000").data
+        expense2 = self._expense(fund["id"], amount="7000", date="2026-01-21").data
 
         resp = self.client.post(f"/api/petty_cash/settlements/{settlement['id']}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)

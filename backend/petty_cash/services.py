@@ -16,7 +16,7 @@
 """
 
 import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -41,10 +41,24 @@ ZERO = Decimal("0")
 
 
 def _money(value) -> Decimal:
+    """مبلغ من إدخال المستخدم — بمنزلتين عشريتين، وبلا NaN/Infinity.
+
+    Decimal("NaN") كان يُقبل ثم ترمي أول مقارنة InvalidOperation
+    فتخرج 500، ومبلغ بثلاث منازل عشرية كان يُقرّب صامتًا.
+    """
     try:
-        return Decimal(str(value))
-    except Exception as exc:
+        amount = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError) as exc:
         raise ValidationError("المبلغ غير صحيح.") from exc
+    if not amount.is_finite():
+        raise ValidationError("المبلغ غير صحيح.")
+    try:
+        rounded = amount.quantize(Decimal("0.01"))
+    except InvalidOperation as exc:
+        raise ValidationError("المبلغ غير صحيح.") from exc
+    if rounded != amount:
+        raise ValidationError("المبلغ بمنزلتين عشريتين على الأكثر.")
+    return amount
 
 
 def _parse_date(value):
@@ -276,10 +290,22 @@ def add_expense(
         raise ValidationError("بيان المصروف مطلوب.")
     if not (receipt_ref or "").strip():
         raise ValidationError("مرجع الإيصال / البيان مطلوب — به يُوثَّق الصرف من الصندوق.")
-    balance = locked.current_balance
+    receipt_ref = str(receipt_ref).strip()
+    # مرجع الإيصال لا يتكرر داخل الصندوق: نفس الإيصال لو أُرسل مرتين
+    # كان يُسجّل مصروفين ويرحّل قيدين.
+    if locked.expenses.filter(receipt_ref=receipt_ref).exists():
+        raise ValidationError(f"مرجع الإيصال «{receipt_ref}» مسجّل بالفعل في هذا الصندوق.")
+    expense_date = _parse_date(expense_date) or timezone.localdate()
+    if expense_date > timezone.localdate():
+        raise ValidationError("تاريخ المصروف لا يكون في المستقبل.")
+    # كفاية الرصيد على تاريخ المصروف لا على رصيد اليوم: مصروف مؤرخ
+    # قبل التمويل أو قبل إعادة تعبئة لاحقة كان يمر لأن الفحص على
+    # الرصيد الحالي، فيطلع رصيد تاريخه سالبًا.
+    balance = locked.balance_as_of(expense_date)
     if amount > balance:
-        raise ValidationError(f"المصروف ({amount}) يتجاوز رصيد الصندوق ({balance}) — أعد تعبئة الصندوق أولًا.")
-    expense_date = expense_date or timezone.localdate()
+        raise ValidationError(
+            f"المصروف ({amount}) يتجاوز رصيد الصندوق في {expense_date} ({balance}) — أعد تعبئة الصندوق أولًا."
+        )
     # المستند أولًا ثم قيده: source_id يشير للمصروف نفسه (كان يشير
     # للصندوق فتتشابه كل مصروفات الصندوق في مصدرها)، والقيد يُرحَّل
     # على فرع الصندوق لا على مستوى الشركة.
@@ -290,7 +316,7 @@ def add_expense(
         description=str(description).strip(),
         expense_account=expense_account,
         amount=amount,
-        receipt_ref=str(receipt_ref).strip(),
+        receipt_ref=receipt_ref,
         created_by=created_by,
     )
     expense.journal = post_journal(

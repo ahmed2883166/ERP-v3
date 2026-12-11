@@ -60,6 +60,20 @@ export default function ClaimsPage() {
         return;
       }
     }
+    const decisionLabels: Record<string, string> = {
+      APPROVED: "قبول كامل",
+      PARTIALLY_APPROVED: "قبول جزئي",
+      REJECTED: "رفض",
+    };
+    if (
+      !window.confirm(
+        `قرار مطالبة ${selected.number || `#${selected.id}`}: ${decisionLabels[decision] ?? decision}` +
+          (decision === "PARTIALLY_APPROVED" ? ` بمبلغ ${fmtMoney(Number(approvedAmount) || 0)}` : "") +
+          (decision === "REJECTED" ? " — المرفوض يرجع على حساب المريض" : " — يُثبت حصة التأمين") +
+          "؟ القرار نهائي ولا يُعاد إلا بقرار جديد مسجّل.",
+      )
+    )
+      return;
     await wrap(() =>
       medicalApi.claims.decide(selected.id, {
         decision,

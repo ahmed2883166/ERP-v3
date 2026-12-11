@@ -120,22 +120,52 @@ export default function InvoicesPage() {
           )}
           <div className="form-actions">
             {canPost && selected.status === "DRAFT" && (
-              <button type="button" className="btn btn-primary" onClick={() => void wrap(() => medicalApi.invoices.post(selected.id))} disabled={busy}>
+              <button type="button" className="btn btn-primary" onClick={() => {
+                if (
+                  !window.confirm(
+                    `ترحيل فاتورة الطبيب ${selected.number ?? selected.id}` +
+                      (selected.patient_name ? ` للعميل ${selected.patient_name}` : "") +
+                      ` بإجمالي ${fmtMoney(selected.total_amount ?? 0)}؟ الترحيل يُثبت الإيراد ويستهلك المخزون المرتبط.`,
+                  )
+                )
+                  return;
+                void wrap(() => medicalApi.invoices.post(selected.id));
+              }} disabled={busy}>
                 ترحيل الفاتورة
               </button>
             )}
             {canReverse && selected.status === "POSTED" && (
-              <button type="button" className="btn btn-outline-danger" onClick={() => void wrap(() => medicalApi.invoices.reverse(selected.id))} disabled={busy}>
+              <button type="button" className="btn btn-outline-danger" onClick={() => {
+                if (
+                  !window.confirm(
+                    `عكس فاتورة الطبيب ${selected.number ?? selected.id}؟ سيُرحَّل قيد عكسي، والأدوية المصروفة تبقى هالكة ولا تعود للمخزون.`,
+                  )
+                )
+                  return;
+                void wrap(() => medicalApi.invoices.reverse(selected.id));
+              }} disabled={busy}>
                 عكس الفاتورة
               </button>
             )}
             {canPost && selected.status === "POSTED" && Number(selected.insurance_share) > 0 && (
-              <button type="button" className="btn btn-outline-primary" onClick={() => void wrap(() => medicalApi.invoices.submitClaim(selected.id))} disabled={busy}>
+              <button type="button" className="btn btn-outline-primary" onClick={() => {
+                if (
+                  !window.confirm(
+                    `تقديم مطالبة تأمين على فاتورة ${selected.number ?? selected.id}` +
+                      ` بحصة تأمين ${fmtMoney(selected.insurance_share ?? 0)}؟ المطالبة تُرسل لشركة التأمين وتنتظر قرارها.`,
+                  )
+                )
+                  return;
+                void wrap(() => medicalApi.invoices.submitClaim(selected.id));
+              }} disabled={busy}>
                 تقديم مطالبة تأمين
               </button>
             )}
             {canDelete && selected.status === "DRAFT" && (
-              <button type="button" className="btn btn-outline-danger" onClick={() => void wrap(() => medicalApi.invoices.remove(selected.id))} disabled={busy}>
+              <button type="button" className="btn btn-outline-danger" onClick={() => {
+                if (!window.confirm(`حذف مسودة الفاتورة ${selected.number ?? selected.id}؟ لا يمكن التراجع.`)) return;
+                void wrap(() => medicalApi.invoices.remove(selected.id));
+              }} disabled={busy}>
                 حذف المسودة
               </button>
             )}

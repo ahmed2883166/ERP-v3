@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   apiGet,
+  fmtMoney,
   medicalApi,
   type LabOrder,
   type MedicalVisit,
@@ -502,7 +503,10 @@ function VisitDetail({
               إضافة سطر للروشتة
             </button>
             {rx && rx.status === "DRAFT" && (
-              <button type="button" className="btn btn-primary" onClick={() => void wrap(() => medicalApi.prescriptions.dispense(rx.id))} disabled={busy}>
+              <button type="button" className="btn btn-primary" onClick={() => {
+                if (!window.confirm("صرف الوصفة من المخزون؟ سيُخصم الدواء من رصيد المخزن ويُسجَّل صرفه على الزيارة.")) return;
+                void wrap(() => medicalApi.prescriptions.dispense(rx.id));
+              }} disabled={busy}>
                 صرف الروشتة من المخزون
               </button>
             )}
@@ -536,7 +540,10 @@ function VisitDetail({
                         }}>
                           تسجيل النتيجة
                         </button>{" "}
-                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => void wrap(() => medicalApi.labOrders.cancel(l.id))} disabled={busy}>
+                        <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => {
+                          if (!window.confirm("إلغاء طلب الفحص؟ لن يُسجَّل له نتيجة بعد الإلغاء.")) return;
+                          void wrap(() => medicalApi.labOrders.cancel(l.id));
+                        }} disabled={busy}>
                           إلغاء
                         </button>
                       </>
@@ -581,10 +588,34 @@ function VisitDetail({
           </label>
           <AdjustmentSelection items={adjustmentSelection.items} selected={adjustmentSelection.selected} setSelected={adjustmentSelection.setSelected} />
           <div className="form-actions">
-            <button type="button" className="btn btn-primary" onClick={() => void wrap(async () => {
-              const inv = await medicalApi.visits.createInvoice(visit.id, { examination_fee: Number(examFee), adjustments: adjustmentSelection.payload });
-              await medicalApi.invoices.post(inv.id);
-            })} disabled={busy}>
+            <button type="button" className="btn btn-primary" onClick={() => {
+              const total = Number(examFee) || 0;
+              if (
+                !window.confirm(
+                  `إنشاء فاتورة الزيارة بمبلغ ${fmtMoney(total)} (رسوم كشف) وترحيلها فورًا؟` +
+                    " الترحيل يُثبت الإيراد، ولا تُعدّل بعد الترحيل إلا بالعكس.",
+                )
+              )
+                return;
+              void wrap(async () => {
+                let inv: { id: number } | null = null;
+                try {
+                  inv = await medicalApi.visits.createInvoice(visit.id, { examination_fee: Number(examFee), adjustments: adjustmentSelection.payload });
+                } catch (err) {
+                  throw err;
+                }
+                try {
+                  await medicalApi.invoices.post(inv.id);
+                } catch (err) {
+                  // الفاتورة أُنشئت مسودة والترحيل فشل: الرسالة تقول ذلك
+                  // بوضوح بدل ما يُعاد الإنشاء فيُرفض بتكرار الفاتورة.
+                  throw new Error(
+                    `أُنشئت الفاتورة كمسودة، لكن ترحيلها فشل: ${err instanceof Error ? err.message : "خطأ غير متوقع"}.` +
+                      " رحّلها من شاشة فواتير الطبيب — لا تُعِد إنشاءها.",
+                  );
+                }
+              });
+            }} disabled={busy}>
               إنشاء الفاتورة وترحيلها
             </button>
           </div>

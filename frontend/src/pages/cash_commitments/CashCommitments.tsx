@@ -164,6 +164,15 @@ export default function CashCommitmentsPage() {
   const submitPay = async (e: FormEvent) => {
     e.preventDefault();
     if (selectedId === null) return;
+    const account = (treasuryAccounts.data ?? []).find((t) => String(t.id) === payTreasury);
+    if (
+      !window.confirm(
+        `ترحيل دفعة ${fmtMoney(Number(payAmount) || 0)}` +
+          (selected ? ` ${selected.currency_code} على التزام «${selected.title}»` : "") +
+          ` من ${account?.name ?? "الخزينة"}؟ ستُرحّل حركة خزينة وقيد مدين الحساب المستحق.`,
+      )
+    )
+      return;
     setFormError(null);
     setSuccess(null);
     setSaving(true);

@@ -79,6 +79,16 @@ export default function MaterialIssuesPage() {
   };
 
   const act = async (it: MaterialIssue, action: "post" | "reverse") => {
+    if (
+      !window.confirm(
+        action === "post"
+          ? `ترحيل الصرفية ${it.number ?? it.id}: ${it.product_name ?? "الصنف"} × ${it.quantity}` +
+              (it.project_name ? ` على مشروع ${it.project_name}` : "") +
+              "؟ الترحيل يخصم المخزون ويسجل التكلفة على المشروع."
+          : `عكس الصرفية ${it.number ?? it.id}؟ سيعود المخزون وتُعكس تكلفتها على المشروع بقيد عكسي.`,
+      )
+    )
+      return;
     setActionError(null);
     setBusyId(it.id);
     setBusyAction(action);

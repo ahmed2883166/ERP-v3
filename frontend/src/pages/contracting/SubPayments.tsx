@@ -43,6 +43,15 @@ export default function SubPaymentsPage() {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
+    const account = (treasury.data ?? []).find((t) => String(t.id) === treasuryAccount);
+    if (
+      !window.confirm(
+        `تسجيل دفعة ${fmtMoney(Number(amount) || 0)} لمقاول الباطن` +
+          (selectedContract ? ` ${selectedContract.subcontractor_name ?? ""} (عقد ${selectedContract.number})` : "") +
+          ` من ${account?.name ?? "الخزينة"}؟ الدفعة تكتب حركة خزينة وقيدًا فورًا.`,
+      )
+    )
+      return;
     setFormError(null);
     setSaving(true);
     try {

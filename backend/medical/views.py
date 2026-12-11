@@ -76,6 +76,14 @@ EDIT = {
 }
 
 
+def _int_param(value, field):
+    """معرّف رقمي من query params — نص غير رقمي يرد 400 لا 500."""
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise DRFValidationError({field: "قيمة غير صالحة."}) from exc
+
+
 def _flag(value) -> bool:
     """قيمة منطقية من جسم الطلب: تقبل true و"true" و"1"."""
     if isinstance(value, str):
@@ -409,7 +417,7 @@ class MedicalInvoiceAdjustmentItemViewSet(CompanyScopedMixin, viewsets.ModelView
     def get_queryset(self):
         qs = scope_patients(super().get_queryset(), self.request, prefix="patient__")
         patient = self.request.query_params.get("patient")
-        return qs.filter(patient_id=patient) if patient else qs
+        return qs.filter(patient_id=_int_param(patient, "patient")) if patient else qs
 
     def perform_create(self, serializer):
         serializer.save(company=self.get_company())
@@ -436,7 +444,7 @@ class MedicalInvoiceAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, vie
     def get_queryset(self):
         qs = self.apply_branch_filter(super().get_queryset())
         invoice = self.request.query_params.get("invoice")
-        return qs.filter(invoice_id=invoice) if invoice else qs
+        return qs.filter(invoice_id=_int_param(invoice, "invoice")) if invoice else qs
 
     def _recompute(self, invoice):
         refresh_visit_invoice_totals(invoice)

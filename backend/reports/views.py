@@ -286,7 +286,13 @@ class DashboardSummaryView(_ReportView):
 
 
 class PayrollTaxView(_ReportView):
-    """تقرير ضريبة كسب العمل حسب البلد — من دورات معتمدة فقط."""
+    """تقرير ضريبة كسب العمل حسب البلد — من دورات معتمدة فقط.
+
+    صلاحية منفصلة `reports:view_payroll`: بيانات مرتبات أفراد، فلا
+    يكفي `reports:view` العام (محاسب/مشاهد/مبيعات).
+    """
+
+    permission_map = {"get": ("reports", "view_payroll")}
 
     def get(self, request):
         company, err = _get_company(request)
@@ -299,7 +305,12 @@ class PayrollTaxView(_ReportView):
 
 
 class SocialInsuranceView(_ReportView):
-    """تقرير التأمينات الاجتماعية / GOSI حسب البلد — من دورات معتمدة فقط."""
+    """تقرير التأمينات الاجتماعية / GOSI حسب البلد — من دورات معتمدة فقط.
+
+    نفس صلاحية الرواتب `reports:view_payroll` (أجور واشتراكات أفراد).
+    """
+
+    permission_map = {"get": ("reports", "view_payroll")}
 
     def get(self, request):
         company, err = _get_company(request)

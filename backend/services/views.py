@@ -12,7 +12,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.permissions import BranchScopedMixin, CompanyScopedMixin, branch_from_request
+from core.permissions import BranchScopedMixin, CompanyScopedMixin, branch_from_request, write_branch_from_request
 from hr.models import Employee
 from retail.serializers import SalesInvoiceSerializer
 
@@ -69,6 +69,14 @@ def _service_error(func):
     return wrapper
 
 
+def _int_param(value, field):
+    """معرّف رقمي من query params — نص غير رقمي يرد 400 لا 500."""
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise DRFValidationError({field: "قيمة غير صالحة."}) from exc
+
+
 def _parse_date(value, field):
     if value in (None, ""):
         return None
@@ -106,7 +114,7 @@ class ServiceContractViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         qs = filter_by_date_range(qs, self.request, "start_date")
         customer = self.request.query_params.get("customer")
         if customer:
-            qs = qs.filter(customer_id=customer)
+            qs = qs.filter(customer_id=_int_param(customer, "customer"))
         billing_mode = self.request.query_params.get("billing_mode")
         if billing_mode:
             qs = qs.filter(billing_mode=billing_mode)
@@ -169,7 +177,9 @@ class ServiceContractViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
         as_of = _parse_date(request.data.get("as_of"), "as_of")
-        result = generate_due_invoices(company=company, as_of=as_of, actor=request.user)
+        result = generate_due_invoices(
+            company=company, as_of=as_of, actor=request.user, branch=write_branch_from_request(request)
+        )
         return Response(result)
 
 
@@ -202,11 +212,13 @@ class ServiceOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
             ("customer", "customer_id"),
             ("contract", "contract_id"),
             ("technician", "technician_id"),
-            ("priority", "priority"),
         ):
             value = self.request.query_params.get(param)
             if value:
-                qs = qs.filter(**{field: value})
+                qs = qs.filter(**{field: _int_param(value, param)})
+        priority = self.request.query_params.get("priority")
+        if priority:
+            qs = qs.filter(priority=priority)
         return qs
 
     def perform_create(self, serializer):
@@ -279,6 +291,7 @@ class ServiceOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
             order_ids=request.data.get("order_ids") or request.data.get("orders"),
             invoice_date=_parse_date(request.data.get("invoice_date"), "invoice_date"),
             actor=request.user,
+            branch=write_branch_from_request(request),
         )
         return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
 
@@ -301,7 +314,7 @@ class ServiceWorkOrderMaterialViewSet(CompanyScopedMixin, BranchScopedMixin, vie
         qs = self.apply_branch_filter(super().get_queryset())
         order = self.request.query_params.get("order")
         if order:
-            qs = qs.filter(order_id=order)
+            qs = qs.filter(order_id=_int_param(order, "order"))
         return qs
 
     def perform_create(self, serializer):
@@ -331,7 +344,7 @@ class ServiceBillingCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
         qs = filter_by_date_range(qs, self.request, "period_start")
         contract = self.request.query_params.get("contract")
         if contract:
-            qs = qs.filter(contract_id=contract)
+            qs = qs.filter(contract_id=_int_param(contract, "contract"))
         return qs
 
     @action(detail=True, methods=["post"])

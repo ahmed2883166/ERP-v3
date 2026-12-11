@@ -124,6 +124,11 @@ def convert_requisition_to_rfq(req: PurchaseRequisition, user=None, title: str =
     لا يملك دالة خدمة مستقلة — مسلسل purchasing ينشئه بالطريقة نفسها)."""
     from purchasing.models import SupplierRFQ, SupplierRFQLine
 
+    # قفل طلب الشراء وإعادة قراءته: طلبان متزامنان كانا يفحصان حالة
+    # نسخة قديمة فيعديان الفحص وينشئان RFQ مكررًا من نفس الطلب.
+    locked = PurchaseRequisition.objects.select_for_update().get(pk=req.pk)
+    req.__dict__.update(locked.__dict__)
+    req._state.fields_cache.clear()
     if req.status != PurchaseRequisition.Status.REVIEWED:
         raise ValueError("لا يمكن تحويل طلب لم يُراجَع بعد.")
     lines = list(req.lines.select_related("product").all())
@@ -162,6 +167,10 @@ def convert_requisition_to_order(req: PurchaseRequisition, supplier, user=None):
     لبنود الطلب تصبح تكلفة بنود الأمر، ونسبة الضريبة من المنتج."""
     from purchasing.models import PurchaseOrder, PurchaseOrderLine
 
+    # نفس قفل RFQ: أمر شراء مكرر من نفس الطلب كان ممكنًا بتزامن.
+    locked = PurchaseRequisition.objects.select_for_update().get(pk=req.pk)
+    req.__dict__.update(locked.__dict__)
+    req._state.fields_cache.clear()
     if req.status != PurchaseRequisition.Status.REVIEWED:
         raise ValueError("لا يمكن تحويل طلب لم يُراجَع بعد.")
     if supplier.company_id != req.company_id:
@@ -800,6 +809,13 @@ def post_supplier_refund(ref, user=None):
     ref._state.fields_cache.clear()
     if ref.status != ref.Status.DRAFT:
         raise ValueError("الاسترداد ليس في حالة مسودة.")
+    # قفل مرتجع الشراء قبل حساب المتبقي: استردادان متزامنان على نفس
+    # المرتجع كانا يقرآن نفس الإجمالي فيتجاوزا قيمته (نفس نمط
+    # post_customer_refund مع إيصال التحصيل).
+    from purchasing.models import PurchaseReturn
+
+    purchase_return = PurchaseReturn.objects.select_for_update().get(pk=ref.purchase_return_id)
+    ref.purchase_return = purchase_return
     if ref.purchase_return.supplier_id != ref.supplier_id:
         raise ValueError("مرتجع المورّد لا يخص هذا المورّد.")
     if ref.purchase_return.status != ref.purchase_return.Status.POSTED:

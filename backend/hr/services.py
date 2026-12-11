@@ -1217,7 +1217,7 @@ def post_payroll_cycle(cycle_id, actor=None):
 
 
 @transaction.atomic
-def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None):
+def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None, branch_scope=None):
     """صرف صافي مرتبات الدورة من الخزينة — يرفض إن لم يكفِ الرصيد."""
     cycle = PayrollCycle.objects.select_for_update().select_related("company").get(pk=cycle_id)
     if cycle.status != PayrollCycle.Status.POSTED:
@@ -1238,6 +1238,14 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None):
         raise ValidationError("حساب الخزينة المحدد غير موجود أو أن رقمه غير صالح.") from None
     if treasury_account.company_id != cycle.company_id or not treasury_account.is_active:
         raise ValidationError("حساب الخزينة غير نشط أو لا يتبع الشركة.")
+    # نطاق الفرع: مستخدم محدود بفرع لا يصرف دورة من خزينة فرع آخر
+    # (نفس حارس السلف/العهد؛ كان مفقودًا هنا وحده).
+    _assert_branch_scope(branch_scope, treasury_account=treasury_account)
+    # قفل حساب التزام المرتبات (2200) قبل قراءة رصيده: دورتان
+    # متزامنتان كانتا تقرآن نفس الرصيد وتعتمدان عليه فتُصرف نفس
+    # الالتزام مرتين.
+    liability_account = get_or_create_account(cycle.company, "2200")
+    ChartOfAccount.objects.select_for_update().filter(pk=liability_account.pk).first()
     # HR-01: لا يُصرف صافي الدورة إذا استهلكت تسوية التزام أو صرف سابق
     # رصيد 2200؛ بدونه يُخرج الصرف النقد مرتين لنفس الصافي.
     due = money(sum((row.net_pay for row in cycle.results.all()), Decimal("0")))
@@ -2680,6 +2688,10 @@ def recalculate_eos_settlement(
     termination_date = settlement.termination_date if termination_date is _EOS_UNSET else termination_date
     reason = settlement.reason if reason is _EOS_UNSET else reason
     leave_days = settlement.unused_leave_days if unused_leave_days is _EOS_UNSET else unused_leave_days
+    # الموظف الجديد لازم يتبع شركة التسوية: تغييره لموظف شركة أخرى كان
+    # يترك المستند على شركة الموظف القديم ويحتسب له مبلغًا من قواعد أخرى.
+    if employee.company_id != settlement.company_id:
+        raise ValidationError("موظف تسوية نهاية الخدمة يجب أن يتبع نفس شركة التسوية.")
     assert_no_pending_payroll_loan_deduction(employee)
     snapshot = eos_settlement_snapshot(
         employee,

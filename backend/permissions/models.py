@@ -19,6 +19,9 @@ class Permission(models.Model):
         APPROVE = "approve", "اعتماد"
         MANAGE = "manage", "إدارة"
         BRANCH_ALL = "branch_all", "كل الفروع (branch:all)"
+        # إجراء مستقل لتقارير الرواتب/التأمينات: بيانات أفراد، لا تُمنح
+        # مع reports:view العام.
+        VIEW_PAYROLL = "view_payroll", "عرض بيانات الرواتب"
 
     module = models.ForeignKey(
         "modules.Module",

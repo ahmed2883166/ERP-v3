@@ -899,7 +899,12 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         treasury_account_id = request.data.get("treasury_account")
         if not treasury_account_id:
             raise DRFValidationError("treasury_account مطلوب.")
-        result = pay_payroll_cycle(cycle.pk, treasury_account_id, actor=request.user)
+        result = pay_payroll_cycle(
+            cycle.pk,
+            treasury_account_id,
+            actor=request.user,
+            branch_scope=_document_branch(request, self.get_company()),
+        )
         return Response(result)
 
     @_service_error

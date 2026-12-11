@@ -79,14 +79,18 @@ export default function WarehousesPage() {
     setFormError(null);
     setSaving(true);
     try {
-      await warehousesApi.create({
+      // is_default للقراءة فقط في الـAPI: يُعيَّن بأكشن set-default
+      // بعد الإنشاء، لا بحقل يُرسل مع الطلب.
+      const created = await warehousesApi.create({
         company: companyId,
         branch: Number(branch),
         code: code.trim(),
         name: name.trim(),
         is_transit: isTransit,
-        is_default: isDefault,
       });
+      if (isDefault && created?.id) {
+        await warehousesApi.setDefault(created.id);
+      }
       setCode("");
       setName("");
       setIsTransit(false);

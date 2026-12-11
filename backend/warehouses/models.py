@@ -70,6 +70,11 @@ class Warehouse(models.Model):
 class StorageLocation(models.Model):
     """موقع تخزين هرمي داخل مخزن: منطقة ← رف ← خانة (Bin)."""
 
+    # فرع الموقع هو فرع مخزنه (لا حقل فرع على النموذج): بلا هذا المسار
+    # يسقط حدث تدقيقه على فرع الفاعل فيظهر في فرع لا يملك الموقع ويغيب
+    # عن الفرع الذي يملكه.
+    audit_branch_field = "warehouse__branch"
+
     class Kind(models.TextChoices):
         ZONE = "ZONE", "منطقة"
         SHELF = "SHELF", "رف"
@@ -234,6 +239,14 @@ class WarehouseTransferLine(models.Model):
     class Meta:
         verbose_name = "بند تحويل مخازن"
         verbose_name_plural = "بنود تحويلات المخازن"
+        # كمية البند موجبة دائمًا — القيد في قاعدة البيانات نفسها فلا
+        # تُحفظ مسودة (أو بند) بكمية صفر أو سالبة من أي مسار.
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(quantity__gt=0),
+                name="ck_wh_transfer_line_quantity_positive",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.product.name} × {self.quantity}"

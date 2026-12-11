@@ -1554,11 +1554,17 @@ class StockAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             adjustment = StockAdjustment.objects.create(number=number, **validated_data)
             for line_data in lines_data:
                 product = line_data["product"]
-                stock = Stock.objects.filter(company=company, branch=adjustment.branch, product=product).first()
+                # الدفتري = مجموع أرصدة الفرع (نفس نطاق مقارنة الترحيل في
+                # الخدمة) لا صف Stock واحد: منتج له رصيد في أكثر من مخزن
+                # كان أول صف أصغر من المجموع فيُرفض الترحيل دائمًا برسالة
+                # «تغيّر الرصيد الدفتري منذ الجرد».
+                system_quantity = Stock.objects.filter(
+                    company=company, branch=adjustment.branch, product=product
+                ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
                 StockAdjustmentLine.objects.create(
                     adjustment=adjustment,
                     product=product,
-                    system_quantity=stock.quantity if stock else Decimal("0"),
+                    system_quantity=system_quantity,
                     counted_quantity=line_data["counted_quantity"],
                     batch=line_data.get("batch"),
                 )

@@ -195,6 +195,8 @@ def create_location(*, company, warehouse, code, name, kind="SHELF", parent=None
         action="create",
         resource_type="storage_location",
         object_id=location.pk,
+        # فرع الموقع = فرع مخزنه (StorageLocation.audit_branch_field).
+        document=location,
         label=f"{warehouse.name} — {location.code}",
         details={
             "warehouse": warehouse.pk,
@@ -426,6 +428,12 @@ def cancel_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -
     المرحّل لا يُلغى: طبقات التكلفة المنقولة قد تكون صُرفت جزئيًا
     بعد النقل، فعكسها الدقيق غير مضمون — أنشئ تحويلًا عكسيًا بدلًا منه.
     """
+    # قفل صف التحويل قبل فحص الحالة كما في الترحيل: إلغاء متزامن مع
+    # ترحيل (أو ترحيلان) يرى الحالة بعد الأول فيُرفض بدل إلغاء تحويل
+    # رُحّل للتو — والفحص على نسخة قديمة يمرّ على حالة لم تعد قائمة.
+    locked = WarehouseTransfer.objects.select_for_update().get(pk=transfer.pk)
+    transfer.__dict__.update(locked.__dict__)
+    transfer._state.fields_cache.clear()
     if transfer.status == WarehouseTransfer.Status.CANCELLED:
         raise ValueError("التحويل ملغي بالفعل.")
     if transfer.status == WarehouseTransfer.Status.POSTED:

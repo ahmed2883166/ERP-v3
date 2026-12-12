@@ -1,7 +1,6 @@
 """مجموعة قواعد المرتبات الافتراضية تغطي الشهر الجاري (لا تبدأ من اليوم)."""
 
 import datetime
-from decimal import Decimal
 
 from django.test import TestCase
 from django.utils import timezone
@@ -21,7 +20,11 @@ class DefaultRuleSetPeriodTests(TestCase):
         roles = seed_default_roles(self.company)
         branch = self.company.branches.filter(is_main=True).first()
         self.user = User.objects.create_user(
-            username="hr-admin", password="pass1234", role=User.Role.ADMIN, company=self.company, branch=branch,
+            username="hr-admin",
+            password="pass1234",
+            role=User.Role.ADMIN,
+            company=self.company,
+            branch=branch,
         )
         assign_role(self.user, roles["admin"], self.company, branch)
         self.client = APIClient()
@@ -31,8 +34,11 @@ class DefaultRuleSetPeriodTests(TestCase):
         ruleset, created = seed_default_ruleset(self.company)
         self.assertTrue(created)
         today = timezone.localdate()
-        self.assertLessEqual(ruleset.effective_from, today.replace(day=1),
-                             "مجموعة القواعد الافتراضية يجب أن تسري من بداية الفترة لا من تاريخ البذر")
+        self.assertLessEqual(
+            ruleset.effective_from,
+            today.replace(day=1),
+            "مجموعة القواعد الافتراضية يجب أن تسري من بداية الفترة لا من تاريخ البذر",
+        )
 
     def test_payroll_cycle_for_current_month_can_be_created(self):
         seed_default_ruleset(self.company)

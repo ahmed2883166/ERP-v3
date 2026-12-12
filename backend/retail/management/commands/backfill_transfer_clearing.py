@@ -17,7 +17,7 @@ from decimal import Decimal
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
-from accounting.models import ChartOfAccount, JournalEntry, JournalLine
+from accounting.models import JournalEntry, JournalLine
 from accounting.services import get_or_create_account, post_journal
 
 CLEARING_CODE = "1900"
@@ -66,9 +66,7 @@ class Command(BaseCommand):
             total_src = sum(amount for _, amount in sources)
             total_dst = sum(amount for _, amount in destinations)
             if total_src != total_dst:
-                self.stdout.write(
-                    f"تخطي القيد {entry.number}: مجموع المصدر {total_src} لا يساوي الوجهة {total_dst}."
-                )
+                self.stdout.write(f"تخطي القيد {entry.number}: مجموع المصدر {total_src} لا يساوي الوجهة {total_dst}.")
                 skipped += 1
                 continue
             if options["dry_run"]:

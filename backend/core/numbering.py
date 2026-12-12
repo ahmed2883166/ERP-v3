@@ -65,9 +65,7 @@ def assign_number(instance, counter_field: str, prefix: str, *, field: str = "nu
     return number
 
 
-def assert_not_before_last_numbered(
-    company, model, date_field: str, value, *, label: str, exclude_pk=None
-) -> None:
+def assert_not_before_last_numbered(company, model, date_field: str, value, *, label: str, exclude_pk=None) -> None:
     """يمنع ترحيل مستند بتاريخ أقدم من آخر مستند مُرقَّم من النوع نفسه.
 
     آخر مستند مُرقَّم = مستند له رقم (خارج المسودة). الرسالة تذكر أقدم
@@ -75,7 +73,11 @@ def assert_not_before_last_numbered(
     """
     if value is None:
         return
-    qs = model.objects.filter(company=company).exclude(**{f"{date_field}__isnull": True}).exclude(**{f"{date_field}": None})
+    qs = (
+        model.objects.filter(company=company)
+        .exclude(**{f"{date_field}__isnull": True})
+        .exclude(**{f"{date_field}": None})
+    )
     qs = qs.exclude(number="")
     if exclude_pk is not None:
         qs = qs.exclude(pk=exclude_pk)

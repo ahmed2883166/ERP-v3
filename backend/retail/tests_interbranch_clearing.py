@@ -18,8 +18,12 @@ class InterBranchTransferClearingTests(TestCase):
         self.client.force_authenticate(user=self.user)
         self.branch2 = self.company.branches.create(name="فرع 2")
         self.product = Product.objects.create(
-            company=self.company, name="صنف أ", sku="A1",
-            purchase_price=Decimal("50"), sale_price=Decimal("100"), cost_method="FIFO",
+            company=self.company,
+            name="صنف أ",
+            sku="A1",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
+            cost_method="FIFO",
         )
         Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=Decimal("10"))
         self.today = str(datetime.date.today())
@@ -38,9 +42,10 @@ class InterBranchTransferClearingTests(TestCase):
         self.assertEqual(resp.status_code, 201, resp.content)
         posted = self.client.post(f"/api/retail/transfers/{resp.data['id']}/post/")
         self.assertEqual(posted.status_code, 200, posted.content)
-        return JournalEntry.objects.get(pk=posted.data.get("journal_entry") or
-                                        JournalEntry.objects.filter(
-                                            company=self.company, source_type="stock_transfer").latest("id").pk)
+        return JournalEntry.objects.get(
+            pk=posted.data.get("journal_entry")
+            or JournalEntry.objects.filter(company=self.company, source_type="stock_transfer").latest("id").pk
+        )
 
     def test_transfer_posts_interbranch_clearing_and_keeps_each_branch_balanced(self):
         entry = self._post_transfer()
@@ -55,13 +60,12 @@ class InterBranchTransferClearingTests(TestCase):
         for branch in (self.branch, self.branch2):
             branch_lines = [l for l in lines if l.branch_id == branch.pk]
             self.assertEqual(
-                sum(l.debit for l in branch_lines), sum(l.credit for l in branch_lines),
+                sum(l.debit for l in branch_lines),
+                sum(l.credit for l in branch_lines),
                 f"قيد التحويل يترك فرع {branch.name} غير متوازن",
             )
         # الفرع المرسل: خرج المخزون بقيمته وقابله مستحق على الفرع المستلم
-        self.assertEqual(
-            sum(l.debit for l in clearing if l.branch_id == self.branch.pk), Decimal("200.00")
-        )
+        self.assertEqual(sum(l.debit for l in clearing if l.branch_id == self.branch.pk), Decimal("200.00"))
 
     def test_same_branch_transfer_posts_no_journal(self):
         before = JournalEntry.objects.filter(company=self.company).count()
@@ -71,8 +75,10 @@ class InterBranchTransferClearingTests(TestCase):
         resp = self.client.post(
             "/api/retail/transfers/",
             {
-                "from_branch": self.branch.pk, "to_branch": self.branch.pk,
-                "from_warehouse": w1.pk, "to_warehouse": w2.pk,
+                "from_branch": self.branch.pk,
+                "to_branch": self.branch.pk,
+                "from_warehouse": w1.pk,
+                "to_warehouse": w2.pk,
                 "transfer_date": self.today,
                 "lines": [{"product": self.product.pk, "quantity": "1"}],
             },
@@ -98,14 +104,22 @@ class TransferClearingBackfillTests(TestCase):
         self.client.force_authenticate(user=self.user)
         self.branch2 = self.company.branches.create(name="فرع 2")
         self.product = Product.objects.create(
-            company=self.company, name="صنف أ", sku="A1",
-            purchase_price=Decimal("50"), sale_price=Decimal("100"), cost_method="FIFO",
+            company=self.company,
+            name="صنف أ",
+            sku="A1",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
+            cost_method="FIFO",
         )
         Stock.objects.create(company=self.company, branch=self.branch, product=self.product, quantity=Decimal("10"))
         resp = self.client.post(
             "/api/retail/transfers/",
-            {"from_branch": self.branch.pk, "to_branch": self.branch2.pk, "transfer_date": str(datetime.date.today()),
-             "lines": [{"product": self.product.pk, "quantity": "4"}]},
+            {
+                "from_branch": self.branch.pk,
+                "to_branch": self.branch2.pk,
+                "transfer_date": str(datetime.date.today()),
+                "lines": [{"product": self.product.pk, "quantity": "4"}],
+            },
             format="json",
         )
         self.client.post(f"/api/retail/transfers/{resp.data['id']}/post/")
@@ -134,10 +148,7 @@ class TransferClearingBackfillTests(TestCase):
         # كل فرع توازن بعد التصحيح: صافي 1200 الأصلي + صافي 1900 = صفر.
         # (طرفا 1900 نفسيهما متعاكسان بالتصميم — كل فرع يحمل طرفًا واحدًا.)
         for branch in (self.branch, self.branch2):
-            original = [
-                l
-                for l in self.legacy.lines.filter(account__code="1200", branch=branch).all()
-            ]
+            original = [l for l in self.legacy.lines.filter(account__code="1200", branch=branch).all()]
             fix_lines = [l for l in lines if l.branch_id == branch.pk]
             net = sum(l.debit - l.credit for l in original) + sum(l.debit - l.credit for l in fix_lines)
             self.assertEqual(net, Decimal("0"), f"الفرع {branch.pk} غير متوازن")

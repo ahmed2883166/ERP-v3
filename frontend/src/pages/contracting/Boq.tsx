@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   contractingApi,
   fmtMoney,
@@ -30,6 +31,9 @@ export default function BoqPage() {
   const canEdit = hasPerm("contracting:edit");
   const canDelete = hasPerm("contracting:delete");
   const { companyId, projects } = useContractingLookups();
+  // شاشتان: قائمة البنود ومسار الإنشاء (التعديل يفضل في القائمة من صف الجدول).
+  const isNew = Boolean(useMatch("/contracting/boq/new"));
+  const navigate = useNavigate();
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -98,6 +102,8 @@ export default function BoqPage() {
       setForm(EMPTY_FORM);
       setEditing(null);
       await refresh();
+      // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
+      navigate("/contracting/boq");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ البند");
     } finally {
@@ -117,7 +123,15 @@ export default function BoqPage() {
 
   return (
     <div>
-      <PageHeader title="بنود المقايسة (BOQ)" subtitle="بنود مقايسة كل مشروع — الكميات والأسعار والإجمالي" />
+      <PageHeader
+        title={isNew ? "بند مقايسة جديد" : "بنود المقايسة (BOQ)"}
+        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "بنود مقايسة كل مشروع — الكميات والأسعار والإجمالي"}
+      />
+      {isNew && (
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-outline-secondary" to="/contracting/boq">← رجوع للقائمة</Link>
+        </div>
+      )}
 
       <Card title="اختر المشروع">
         <form className="form-grid" onSubmit={(e) => e.preventDefault()}>
@@ -131,15 +145,17 @@ export default function BoqPage() {
             </select>
           </label>
         </form>
-        {projectId && (
+        {projectId ? (
           <p className="muted">
             إجمالي المقايسة: <strong>{fmtMoney(projectTotal)}</strong>
           </p>
+        ) : (
+          isNew && <p className="muted">اختر المشروع أولًا لإدخال بند مقايسة.</p>
         )}
       </Card>
 
-      {projectId && (canCreate || canEdit) && (
-        <Card title={editing ? `تعديل البند ${editing.code}` : "إضافة بند مقايسة"}>
+      {projectId && (isNew || editing) && (canCreate || canEdit) && (
+        <Card title={editing ? `تعديل البند ${editing.code}` : "بيانات البند"}>
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
               <span>كود البند *</span>
@@ -165,6 +181,7 @@ export default function BoqPage() {
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ البند"}
               </button>
+              <Link className="btn btn-outline-secondary" to="/contracting/boq">رجوع للقائمة</Link>
               {editing && (
                 <button type="button" className="btn btn-outline-secondary" onClick={startCreate}>
                   إلغاء التعديل
@@ -176,7 +193,12 @@ export default function BoqPage() {
         </Card>
       )}
 
+      {!isNew && (
+        <>
       <Card title="بنود المقايسة">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <Link className="btn btn-primary" to="/contracting/boq/new">+ بند مقايسة جديد</Link>
+        </div>
         {!projectId ? (
           <p className="muted">اختر مشروعًا أولًا لعرض بنود مقايسته.</p>
         ) : items.loading ? (
@@ -234,6 +256,8 @@ export default function BoqPage() {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }

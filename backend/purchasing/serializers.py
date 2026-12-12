@@ -53,6 +53,16 @@ def _check_purchase_policy(company, branch, supplier):
         raise serializers.ValidationError(str(exc)) from exc
 
 
+
+class DocumentNumberMixin:
+    """رقم المستند في الواجهة: الرقم الفعلي، وللمسودة «مسودة #<المعرّف>»."""
+
+    def get_number(self, obj) -> str:
+        from core.numbering import display_number
+
+        return display_number(obj)
+
+
 class PurchaseOrderLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
 
@@ -73,7 +83,8 @@ class PurchaseOrderLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
         extra_kwargs = {"unit_cost": {"required": False}}
 
 
-class PurchaseOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class PurchaseOrderSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = PurchaseOrderLineSerializer(many=True)
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
@@ -108,7 +119,6 @@ class PurchaseOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
 
         _check_purchase_policy(validated_data["company"], validated_data.get("branch"), validated_data.get("supplier"))
         lines_data = validated_data.pop("lines")
-        validated_data["number"] = next_number(validated_data["company"], "purchase_order_counter", "PO")
         order = PurchaseOrder.objects.create(**validated_data)
         lines = []
         for d in lines_data:
@@ -239,7 +249,8 @@ def _line_duplicate_signature(line):
     )
 
 
-class PurchaseInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = PurchaseInvoiceLineSerializer(many=True)
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
@@ -293,7 +304,6 @@ class PurchaseInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         ]
         read_only_fields = [
             "company",
-            "number",
             "status",
             "subtotal",
             "tax_total",
@@ -375,7 +385,6 @@ class PurchaseInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     def create(self, validated_data):
         _check_purchase_policy(validated_data["company"], validated_data.get("branch"), validated_data.get("supplier"))
         lines_data = validated_data.pop("lines")
-        validated_data["number"] = next_number(validated_data["company"], "purchase_invoice_counter", "PI")
         # تاريخ الاستحقاق من شرط سداد المورّد إن لم يُرسل صراحةً.
         if "due_date" not in validated_data:
             from partners.services import due_date_for
@@ -487,7 +496,8 @@ class PurchaseReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.
         read_only_fields = ["line_total", "removed_cost"]
 
 
-class PurchaseReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class PurchaseReturnSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = PurchaseReturnLineSerializer(many=True)
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
@@ -517,7 +527,6 @@ class PurchaseReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
         ]
         read_only_fields = [
             "company",
-            "number",
             "status",
             "subtotal",
             "tax_total",
@@ -560,7 +569,6 @@ class PurchaseReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
     def create(self, validated_data):
         lines_data = validated_data.pop("lines")
-        validated_data["number"] = next_number(validated_data["company"], "purchase_return_counter", "PR")
         pr = PurchaseReturn.objects.create(**validated_data)
         lines = [PurchaseReturnLine(purchase_return=pr, **d) for d in lines_data]
         for line in lines:
@@ -606,7 +614,8 @@ class PaymentAllocationSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
         read_only_fields = ["payment"]
 
 
-class SupplierPaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class SupplierPaymentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     treasury_name = serializers.CharField(source="treasury_account.name", read_only=True)
@@ -697,7 +706,8 @@ class SupplierRFQLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         read_only_fields = ["rfq"]
 
 
-class SupplierRFQSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class SupplierRFQSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = SupplierRFQLineSerializer(many=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     quotes_count = serializers.IntegerField(source="quotes.count", read_only=True)
@@ -733,7 +743,6 @@ class SupplierRFQSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
         lines_data = validated_data.pop("lines", [])
         if not lines_data:
             raise serializers.ValidationError("الطلب يحتاج بندًا واحدًا على الأقل.")
-        validated_data["number"] = next_number(validated_data["company"], "rfq_counter", "RFQ")
         rfq = SupplierRFQ.objects.create(**validated_data)
         for d in lines_data:
             SupplierRFQLine.objects.create(rfq=rfq, **d)
@@ -874,7 +883,8 @@ class GoodsReceiptLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
         extra_kwargs = {"product": {"required": False}, "unit_cost": {"required": False}}
 
 
-class GoodsReceiptNoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class GoodsReceiptNoteSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = GoodsReceiptLineSerializer(many=True)
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
@@ -949,9 +959,8 @@ class GoodsReceiptNoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
         lines_data = validated_data.pop("lines")
         if not lines_data:
             raise serializers.ValidationError("إذن الاستلام يحتاج بندًا واحدًا على الأقل.")
-        grn = GoodsReceiptNote.objects.create(number="", **validated_data)
-        grn.number = f"GRN-{grn.pk:05d}"
-        grn.save(update_fields=["number"])
+        # الرقم يُمنح عند الترحيل لا عند الإنشاء (core.numbering).
+        grn = GoodsReceiptNote.objects.create(**validated_data)
         self._create_lines(grn, lines_data)
         return grn
 

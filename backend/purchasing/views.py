@@ -400,8 +400,12 @@ class SupplierRFQViewSet(PurchaseAuditMixin, BranchScopedMixin, CompanyScopedMix
         if not rfq.lines.exists():
             return Response({"detail": "الطلب بلا بنود."}, status=status.HTTP_400_BAD_REQUEST)
         previous_status = rfq.status
+        # رقم الطلب يُمنح عند الإرسال (أول خروج من المسودة).
+        from core.numbering import assign_number
+
+        assign_number(rfq, "rfq_counter", "RFQ")
         rfq.status = SupplierRFQ.Status.SENT
-        rfq.save(update_fields=["status"])
+        rfq.save(update_fields=["number", "status"])
         self.log_status_change(rfq, "submit", from_status=previous_status)
         return Response(self.get_serializer(rfq).data)
 

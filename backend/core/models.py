@@ -39,6 +39,11 @@ class Company(models.Model):
 
     name = models.CharField("اسم الشركة", max_length=255)
     name_en = models.CharField("الاسم بالإنجليزية", max_length=255, blank=True)
+    # شعار الشركة: يُطبع في ترويسة كل مستند وتقرير (انظر printing/documents.py).
+    # FileField لا ImageField: التحقق من الصورة يجري في مسار الرفع نفسه
+    # (core/views.py) بلا إضافة Pillow إلى المتطلبات، والملف يُقرأ ويُرسل
+    # base64 داخل ورقة الطباعة فلا يحتاج رابط /media/ عامًا.
+    logo = models.FileField("شعار الشركة", upload_to="company-logos/", blank=True)
     tax_number = models.CharField("الرقم الضريبي", max_length=64, blank=True)
     phone = models.CharField("الهاتف", max_length=32, blank=True)
     email = models.EmailField("البريد الإلكتروني", blank=True)

@@ -22,6 +22,7 @@ import {
   useLookups,
   type PricedLineDraft,
 } from "./commercial";
+import { PrintDocumentButton } from "../components/PrintDocumentButton";
 
 export default function QuotationsPage() {
   const { user } = useAuth();
@@ -167,7 +168,7 @@ export default function QuotationsPage() {
                 <tr>
                   <th>الرقم</th><th>التاريخ</th><th>العميل</th><th>الحالة</th>
                   <th>البنود</th><th>الإجمالي</th>
-                  {showActions && <th>إجراءات</th>}
+                  <th>طباعة</th>{showActions && <th>إجراءات</th>}
                 </tr>
               </thead>
               <tbody>
@@ -179,6 +180,7 @@ export default function QuotationsPage() {
                     <td>{statusAr(q.status)}</td>
                     <td>{linesSummary(q.lines ?? [])}</td>
                     <td>{fmtMoney(q.total ?? 0)}</td>
+                    <td><PrintDocumentButton docType="sales_quotation" id={q.id} /></td>
                     {showActions && (
                       <td className="row-actions">
                         {canEdit && (q.status === "DRAFT") && (

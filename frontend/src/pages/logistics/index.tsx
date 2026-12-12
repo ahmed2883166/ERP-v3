@@ -17,6 +17,7 @@ import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone } from "../../components/ui";
 import { usePermissions } from "../../permissions";
 import { todayISO } from "../../dates";
+import { PrintDocumentButton } from "../../components/PrintDocumentButton";
 
 type Row = Record<string, any>;
 const today = () => todayISO();
@@ -322,13 +323,13 @@ export function WaybillsPage() {
               </>}
         <button className="btn btn-primary" disabled={invoiceShipperIds.length > 1 || (allSelectedVisible && (adj.loading || Boolean(adj.error)))} onClick={createInvoice}>فوترة البوالص المختارة لشركة واحدة ({invoiceIds.length})</button>
       </div>}
-      {list.loading ? <Loading /> : <div className="table-wrap"><table><thead><tr><th>فوترة</th><th>البوليصة</th><th>الشركة المشحون لها</th><th>المندوب</th><th>صاحب العربية</th><th>الخط</th><th>سعر الشركة</th><th>مجموع الإضافات</th><th>الإجمالي</th><th>الربح</th><th>الحالة</th><th></th></tr></thead><tbody>
+      {list.loading ? <Loading /> : <div className="table-wrap"><table className="table"><thead><tr><th>فوترة</th><th>البوليصة</th><th>الشركة المشحون لها</th><th>المندوب</th><th>صاحب العربية</th><th>الخط</th><th>سعر الشركة</th><th>مجموع الإضافات</th><th>الإجمالي</th><th>الربح</th><th>الحالة</th><th></th></tr></thead><tbody>
         {(list.data ?? []).map((w)=><tr key={w.id}>
           <td>{!w.sales_invoice && ["DELIVERED","SETTLED"].includes(w.status) && <input type="checkbox" checked={invoiceIds.includes(w.id)} onChange={(e)=>setInvoiceIds(e.target.checked?[...invoiceIds,w.id]:invoiceIds.filter((id)=>id!==w.id))} />}</td>
           <td>{w.number}</td><td><strong style={{fontSize:"1.05rem"}}>{w.shipper_name}</strong></td><td>{w.delegate_name || "—"}</td><td>{w.owner_name}</td><td>{w.origin} ← {w.destination}</td>
           <td>{money(w.client_price)}{w.price_overridden ? " (معدّل يدويًا)" : ""}</td><td>{money(w.additions_subtotal)}</td><td><strong>{money(w.grand_total)}</strong></td><td>{money(w.profit_amount)}</td>
           <td><StatusBadge tone={tone(w.status)}>{w.status_display}</StatusBadge></td>
-          <td><button className="btn btn-sm btn-outline-primary" onClick={()=>setSelected(w)}>فتح</button></td></tr>)}
+          <td><PrintDocumentButton docType="waybill" id={w.id} /> <button className="btn btn-sm btn-outline-primary" onClick={()=>setSelected(w)}>فتح</button></td></tr>)}
       </tbody></table></div>}
     </Card>
     {selected && <Card title={`بوليصة ${selected.number} — ${selected.shipper_name}`}>

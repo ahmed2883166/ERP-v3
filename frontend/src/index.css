@@ -1407,6 +1407,145 @@ textarea:focus {
   font-size: 0.8rem;
   color: #777;
 }
+/* ترويسة المستند: اسم الشركة ومعه الفرع، وسطر العملة، ورمز QR للفاتورة
+   الإلكترونية، وسطر «المبلغ بالحروف» أسفل الإجماليات. */
+/* شعار الشركة في الترويسة: يحفظ نسبته ولا يتشوه ولا يتجاوز سطر الترويسة. */
+.print-logo {
+  display: block;
+  max-height: 64px;
+  max-width: 190px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  margin-bottom: 0.25rem;
+}
+.print-company-name {
+  display: block;
+}
+/* العنوان والتاريخ لا يتكسران في الترويسة (الالتفاف مسموح للبيانات فقط). */
+.print-title {
+  flex: 1 1 auto;
+  white-space: nowrap;
+}
+.print-date {
+  white-space: nowrap;
+}
+.print-area.paper-roll80 .print-title,
+.print-area.paper-roll80 .print-date {
+  white-space: normal;
+}
+/* بيانات التواصل: سطر صغير يلتف، وكل حقل يظهر فقط لو معبّى. */
+.print-contact {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.9rem;
+  margin-top: 0.2rem;
+  font-size: 0.72rem;
+  font-weight: 400;
+  color: #444;
+}
+/* ---- مقاسات الورق: A4 افتراضي، A5 للمستندات الصغيرة، 80mm للكاشير ---- */
+@page {
+  size: A4 portrait;
+  margin: 12mm;
+}
+.print-area.paper-a5 {
+  width: 148mm;
+  font-size: 0.82rem;
+}
+.print-area.paper-roll80 {
+  width: 72mm;
+  padding: 0.4rem 0.5rem;
+  font-size: 0.72rem;
+}
+.print-area.paper-a5 .print-logo {
+  max-height: 48px;
+  max-width: 140px;
+}
+.print-area.paper-roll80 .print-logo {
+  max-height: 34px;
+  max-width: 60mm;
+  margin-inline: auto;
+}
+.print-area.paper-roll80 .print-head {
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 0.2rem;
+}
+.print-area.paper-roll80 .print-totals {
+  width: 100%;
+}
+.print-area.paper-roll80 .print-meta {
+  gap: 0.1rem 0.5rem;
+  font-size: 0.7rem;
+}
+.print-area.paper-roll80 table {
+  font-size: 0.68rem;
+}
+.print-area.paper-roll80 .print-foot,
+.print-area.paper-roll80 .print-page-foot {
+  display: none;
+}
+@media print {
+  /* الورقة الضيقة تُطبع بعرضها الكامل بلا هوامش إضافية ولا قطع. */
+  .print-area.paper-roll80 {
+    width: 74mm;
+    border: 0;
+  }
+  .print-area.paper-a5 {
+    width: auto;
+    border: 0;
+  }
+}
+.print-branch {
+  display: block;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #444;
+}
+.print-branch-address {
+  display: block;
+  font-size: 0.72rem;
+  font-weight: 400;
+  color: #666;
+}
+.print-currency {
+  font-size: 0.82rem;
+  color: #444;
+  margin-bottom: 0.5rem;
+}
+.print-qr {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15rem;
+  font-size: 0.65rem;
+  color: #555;
+  text-align: center;
+}
+.print-qr img {
+  display: block;
+  width: 84px;
+  height: 84px;
+}
+.print-words {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.9rem;
+  padding: 0.45rem 0.6rem;
+  border: 1px dashed #999;
+  border-radius: var(--radius-sm);
+  font-size: 0.85rem;
+}
+.print-words-label {
+  font-weight: 700;
+  white-space: nowrap;
+}
+.print-row-strong td {
+  font-weight: 700;
+}
+
 /* القالب العصري: بلا حدود ثقيلة، عنوان كبير، تذييل مختصر. */
 .print-modern .print-head {
   border-bottom: 1px solid #ddd;

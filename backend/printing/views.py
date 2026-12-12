@@ -1,11 +1,14 @@
 """واجهات قوالب الطباعة: القوالب المتاحة + إعدادات الشركة."""
 
+from django.http import Http404
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
-from core.permissions import CompanyScopedMixin
+from core.permissions import CompanyScopedMixin, branch_read_scope, company_from_request
 
+from .documents import DOCUMENTS, company_block, document_payload, fetch_document
 from .models import PrintTemplateSetting
 from .serializers import PrintTemplateSettingSerializer
 from .services import (
@@ -13,6 +16,7 @@ from .services import (
     available_templates,
     doc_type_labels,
     set_all_templates,
+    template_for,
 )
 
 READ = ("printing", "view")
@@ -66,3 +70,52 @@ class PrintTemplateSettingViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response({"settings": saved})
+
+
+class PrintDocumentView(APIView):
+    """بيانات ورقة مستند واحد: الترويسة والبنود والإجماليات والمبلغ بالحروف.
+
+    الصلاحية المطلوبة صلاحية عرض موديول المستند نفسه (retail/purchasing/
+    cheques/contracting/logistics)، والنطاق شركة المستخدم وفرعه: مستند
+    خارج نطاق الفرع يُرد 404 كأنه غير موجود.
+    """
+
+    def initial(self, request, *args, **kwargs):
+        # الصلاحية تُحدَّد من نوع المستند قبل فحص الصلاحيات في DRF.
+        spec = DOCUMENTS.get(kwargs.get("doc_type"))
+        self.required_permission = spec.permission if spec is not None else ("printing", "view")
+        super().initial(request, *args, **kwargs)
+
+    def get(self, request, doc_type, pk):
+        spec = DOCUMENTS.get(doc_type)
+        if spec is None:
+            raise Http404("نوع مستند غير معروف.")
+        company = company_from_request(request)
+        if company is None:
+            raise Http404("لا توجد شركة نشطة.")
+        document = fetch_document(doc_type, company, pk)
+        if document is None:
+            raise Http404("المستند غير موجود.")
+        branch = branch_read_scope(request)
+        document_branch = spec.branch_of(document)
+        if branch is not None and document_branch is not None and document_branch.pk != branch.pk:
+            raise Http404("المستند غير موجود.")
+        payload = document_payload(doc_type, document, company, template_for(company, doc_type))
+        return Response(payload)
+
+
+class CompanyHeaderView(APIView):
+    """ترويسة الشركة لأوراق التقارير: الشعار وبيانات التواصل.
+
+    التقارير تُبنى في الواجهة (لا ورقة خادم كاملة)، فتحتاج ترويسة واحدة
+    من مصدر واحد: نفس company_block المستخدم في أوراق المستندات، ومنه
+    الشعار كـdata URI — فلا رابط /media/ عام ولا نسخة ثانية من الترويسة.
+    """
+
+    required_permission = ("printing", "view")
+
+    def get(self, request):
+        company = company_from_request(request)
+        if company is None:
+            raise Http404("لا توجد شركة نشطة.")
+        return Response(company_block(company))

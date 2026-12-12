@@ -13,6 +13,7 @@ import { usePermissions } from "../permissions";
 import { Card, DocumentStatusBadge, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
+import { PrintDocumentButton } from "../components/PrintDocumentButton";
 
 export default function SupplierPaymentsPage() {
   const { user } = useAuth();
@@ -378,7 +379,7 @@ export default function SupplierPaymentsPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>المورد</th><th>حساب الخزينة</th><th>المبلغ</th><th>الحالة</th><th>الفواتير المسددة</th><th>ملاحظات</th>{canReverse && <th>إجراءات</th>}
+                  <th>الرقم</th><th>التاريخ</th><th>المورد</th><th>حساب الخزينة</th><th>المبلغ</th><th>الحالة</th><th>الفواتير المسددة</th><th>ملاحظات</th><th>طباعة</th>{canReverse && <th>إجراءات</th>}
                 </tr>
               </thead>
               <tbody>
@@ -398,6 +399,7 @@ export default function SupplierPaymentsPage() {
                         : "—"}
                     </td>
                     <td>{p.notes ?? "—"}</td>
+                    <td><PrintDocumentButton docType="supplier_payment" id={p.id} /></td>
                     {canReverse && (
                       <td>
                         {p.status === "DRAFT" && (

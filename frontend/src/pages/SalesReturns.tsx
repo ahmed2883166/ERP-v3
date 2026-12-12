@@ -21,6 +21,7 @@ import {
   useLookups,
   type PricedLineDraft,
 } from "./commercial";
+import { PrintDocumentButton } from "../components/PrintDocumentButton";
 
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -237,7 +238,7 @@ export default function SalesReturnsPage() {
                 <tr>
                   <th>الرقم</th><th>التاريخ</th><th>العميل</th><th>الحالة</th>
                   <th>البنود</th><th>الإجمالي</th>
-                  {showActions && <th>إجراءات</th>}
+                  <th>طباعة</th>{showActions && <th>إجراءات</th>}
                 </tr>
               </thead>
               <tbody>
@@ -249,6 +250,7 @@ export default function SalesReturnsPage() {
                     <td><DocumentStatusBadge status={r.status} /></td>
                     <td>{linesSummary(r.lines ?? [])}</td>
                     <td>{fmtMoney(r.total ?? 0)}</td>
+<td><PrintDocumentButton docType="sales_return" id={r.id} /></td>
                     {showActions && (
                       <td className="row-actions">
                         {canPost && r.status === "DRAFT" && (

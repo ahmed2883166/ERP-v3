@@ -23,6 +23,7 @@ import {
 } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { todayISO } from "../../dates";
+import { PrintDocumentButton } from "../../components/PrintDocumentButton";
 
 /**
  * الشيكات الآجلة:
@@ -530,6 +531,7 @@ export default function ChequesPage() {
                     </td>
                     <td>{c.journal_entry_number ?? "—"}</td>
                     <td className="row-actions">
+                      <PrintDocumentButton docType="cheque" id={c.id} />{" "}
                       {(c.status === "PENDING" || c.status === "DUE") && (
                         <>
                           <button

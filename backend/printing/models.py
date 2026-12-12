@@ -16,6 +16,21 @@ from django.db import models
 DOC_TYPES = [
     ("sales_invoice", "فاتورة مبيعات"),
     ("purchase_invoice", "فاتورة شراء"),
+    # مستندات التشغيل: عرض سعر وأوامر بيع وشراء وأذون الاستلام والمردودات
+    # والسندات والشيكات والمستخلصات وبوالص النقل — لكل منها قالب ورقة
+    # مستقل يُحفظ للشركة مثل الفواتير.
+    ("sales_quotation", "عرض سعر"),
+    ("sales_order", "أمر بيع"),
+    ("purchase_order", "أمر شراء"),
+    ("goods_receipt", "إذن استلام"),
+    ("sales_return", "مردود بيع"),
+    ("purchase_return", "مردود شراء"),
+    ("customer_receipt", "سند قبض"),
+    ("supplier_payment", "سند صرف"),
+    ("cheque", "شيك"),
+    ("subcontractor_certificate", "مستخلص مقاول"),
+    ("waybill", "بوليصة نقل"),
+    ("payslip", "قسيمة راتب"),
     ("trial_balance", "ميزان المراجعة"),
     ("income_statement", "قائمة الدخل"),
     ("balance_sheet", "الميزانية العمومية"),

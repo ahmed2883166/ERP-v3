@@ -20,6 +20,78 @@ export function Card({ title, children }: { title?: string; children: ReactNode 
   );
 }
 
+/**
+ * جدول موحّد على معيار البرنامج (انظر قسم «المعيار الموحد للجداول» في look.css).
+ *
+ * الاستخدام:
+ *   <DataTable
+ *     columns={[
+ *       { key: "number", header: "الرقم" },
+ *       { key: "total", header: "الإجمالي", numeric: true, render: (r) => fmtMoney(r.total) },
+ *     ]}
+ *     rows={rows}
+ *     rowKey={(r) => r.id}
+ *     footer={<tr><td>الإجمالي</td><td className="num">{fmtMoney(total)}</td></tr>}
+ *   />
+ *
+ * - الأرقام: العمود numeric يضع className="num" على الخلية (محاذاة واحدة وأرقام جدولية).
+ * - الفارغ: يُعرض «—» بدل خلية خالية.
+ * - بلا صفوف: رسالة «لا توجد بيانات بعد.» بدل جدول فارغ.
+ */
+export interface DataTableColumn<T> {
+  key: string;
+  header: string;
+  numeric?: boolean;
+  render?: (row: T) => ReactNode;
+}
+
+export function DataTable<T>({
+  columns,
+  rows,
+  rowKey,
+  footer,
+  emptyMessage = "لا توجد بيانات بعد.",
+}: {
+  columns: DataTableColumn<T>[];
+  rows: T[];
+  rowKey?: (row: T, index: number) => string | number;
+  footer?: ReactNode;
+  emptyMessage?: string;
+}) {
+  if (!rows || rows.length === 0) {
+    return <p className="table-empty">{emptyMessage}</p>;
+  }
+  return (
+    <div className="table-wrap">
+      <table className="table">
+        <thead>
+          <tr>
+            {columns.map((column) => (
+              <th key={column.key} className={column.numeric ? "num" : undefined}>
+                {column.header}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, index) => (
+            <tr key={rowKey ? rowKey(row, index) : index}>
+              {columns.map((column) => (
+                <td key={column.key} className={column.numeric ? "num" : undefined}>
+                  {column.render
+                    ? column.render(row)
+                    : (((row as Record<string, unknown>)[column.key] as ReactNode) ?? "—")}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+        {footer ? <tfoot>{footer}</tfoot> : null}
+      </table>
+    </div>
+  );
+}
+
 export function ErrorBox({ message }: { message: string | null }) {
   if (!message) return null;
   return <div className="error-box">{message}</div>;

@@ -12,6 +12,7 @@ import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
+import { PrintDocumentButton } from "../components/PrintDocumentButton";
 
 export default function CustomerReceiptsPage() {
   const { user } = useAuth();
@@ -278,7 +279,7 @@ export default function CustomerReceiptsPage() {
             <table className="table">
               <thead>
                 <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>العميل</th><th>حساب الخزينة</th><th>المبلغ</th><th>الفواتير المسددة</th><th>ملاحظات</th>
+                  <th>الرقم</th><th>التاريخ</th><th>العميل</th><th>حساب الخزينة</th><th>المبلغ</th><th>الفواتير المسددة</th><th>ملاحظات</th><th>طباعة</th>
                 </tr>
               </thead>
               <tbody>
@@ -297,6 +298,7 @@ export default function CustomerReceiptsPage() {
                         : "—"}
                     </td>
                     <td>{r.notes ?? "—"}</td>
+                    <td><PrintDocumentButton docType="customer_receipt" id={r.id} /></td>
                   </tr>
                 ))}
               </tbody>

@@ -22,6 +22,7 @@ import {
   useLookups,
   type PricedLineDraft,
 } from "./commercial";
+import { PrintDocumentButton } from "../components/PrintDocumentButton";
 
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -223,7 +224,7 @@ export default function PurchaseReturnsPage() {
                 <tr>
                   <th>الرقم</th><th>التاريخ</th><th>المورد</th><th>الحالة</th>
                   <th>البنود</th><th>الإجمالي</th><th>رقم القيد</th>
-                  {showActions && <th>إجراءات</th>}
+                  <th>طباعة</th>{showActions && <th>إجراءات</th>}
                 </tr>
               </thead>
               <tbody>
@@ -236,6 +237,7 @@ export default function PurchaseReturnsPage() {
                     <td>{linesSummary(r.lines ?? [])}</td>
                     <td>{fmtMoney(r.total ?? 0)}</td>
                     <td>{r.journal_number ?? "—"}</td>
+<td><PrintDocumentButton docType="purchase_return" id={r.id} /></td>
                     {showActions && (
                       <td className="row-actions">
                         {canPost && r.status === "DRAFT" && (

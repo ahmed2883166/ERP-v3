@@ -288,6 +288,79 @@ table.table,
   background: var(--surface-hover);
 }
 
+
+/* ==========================================================================
+   المعيار الموحد للجداول — المصدر الوحيد لشكل أي جدول في البرنامج.
+   أي جدول جديد: <div className="table-wrap"><table className="table">،
+   أو مكوّن DataTable في components/ui.tsx (يغلّف نفس البنية).
+   لا نمط خاص بأي شاشة: الخصائص هنا تُطبَّق على كل الجداول.
+   --------------------------------------------------------------------------
+   - رأس ثابت، والجدول لا يطول أكثر من 70vh ثم يمرر عموديًا.
+   - عنوان العمود يلتف على سطرين (لا nowrap) وبعرض أدنى 7rem.
+   - الأعمدة الكثيرة: عرض الجدول max-content مع min-width 100%، والتمرير
+     الأفقي داخل table-wrap — لا ضغط أعمدة ولا نص مقطوع.
+   - فاصل صف واحد، hover، وإجماليات في tfoot بخلفية surface-muted، بلا zebra.
+   - خلية رقمية: className="num" (أرقام جدولية، محاذاة من بداية الخلية).
+   - خلية نصية: بحد أقصى 24rem مع كسر الكلمات الطويلة بلا قص.
+   - جداول الطباعة (.print-area) مستثناة من التمرير والارتفاع المحدود.
+   ========================================================================== */
+.table-wrap {
+  max-height: 70vh;
+  overflow: auto;
+}
+.table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  vertical-align: bottom;
+  min-width: 7rem;
+}
+.table tbody td {
+  max-width: 24rem;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--border);
+}
+.table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.table td.num,
+.table th.num {
+  font-variant-numeric: tabular-nums;
+  text-align: start;
+  white-space: nowrap;
+}
+.table tfoot td {
+  background: var(--surface-muted);
+  font-weight: 700;
+}
+.table tbody tr:nth-child(even) td {
+  background: transparent;
+}
+.table-empty {
+  padding: 1.5rem 1rem;
+  text-align: center;
+  color: var(--muted);
+}
+/* جداول الطباعة: الورقة تُطبع كاملة بلا تمرير ولا ارتفاع محدد. */
+.print-area .table,
+.print-area table {
+  width: 100%;
+  min-width: 0;
+}
+.print-area .table thead th,
+.print-area table th {
+  position: static;
+  white-space: normal;
+}
+
 /* ---------- النماذج ---------- */
 .field {
   display: flex;

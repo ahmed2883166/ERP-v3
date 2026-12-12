@@ -150,9 +150,10 @@ class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "country",
             "activities",
             "prevent_self_approval",
+            "logo",
             "created_at",
         ]
-        read_only_fields = ["id", "created_at"]
+        read_only_fields = ["id", "created_at", "logo"]
 
     def validate(self, attrs):
         self._validate_self_approval(attrs)

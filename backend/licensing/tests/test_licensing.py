@@ -190,7 +190,9 @@ class EvaluateTests(SimpleTestCase):
 
     def test_other_machine_blocks(self):
         info = verify_document(_document(self.private), self.public)
-        evaluation = evaluate(info, today=_local_today(), current_parts={"uuid": "111111111111", "board": "222222222222"})
+        evaluation = evaluate(
+            info, today=_local_today(), current_parts={"uuid": "111111111111", "board": "222222222222"}
+        )
         self.assertFalse(evaluation.ok)
         self.assertEqual(evaluation.reason, "fingerprint")
 

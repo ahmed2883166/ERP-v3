@@ -1997,6 +1997,8 @@ export const hrApi = {
   payrollComponents: {
     list: (company: number) =>
       apiGet<PayrollComponent[]>(`/hr/payroll-components/${qs({ company })}`),
+    get: (id: number) =>
+      apiGet<PayrollComponent>(`/hr/payroll-components/${id}/`),
     create: (body: unknown) => apiPost<PayrollComponent>("/hr/payroll-components/", body),
     update: (id: number, body: unknown) =>
       apiPut<PayrollComponent>(`/hr/payroll-components/${id}/`, body),

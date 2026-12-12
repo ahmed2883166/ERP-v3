@@ -16,6 +16,12 @@ MODULE_META = {
         {"key": "loans", "label_ar": "السلف", "path": "/hr/loans", "icon": "loan"},
         {"key": "payroll", "label_ar": "دورات المرتبات", "path": "/hr/payroll", "icon": "payroll"},
         {
+            "key": "payroll-components",
+            "label_ar": "بنود المرتب",
+            "path": "/hr/payroll-components",
+            "icon": "rules",
+        },
+        {
             "key": "payslips",
             "label_ar": "قسائم الرواتب والتحويل البنكي",
             "path": "/hr/payslips",

@@ -9,6 +9,7 @@ from audit.models import AuditLog
 from audit.serializers import AuditLogSerializer
 from audit.services import audit_values, log_action, log_model_change
 from core.list_filters import filter_by_date_range, filter_by_status
+from core.numbering import assign_number, display_number
 from core.models import Branch
 from core.permissions import (
     BranchScopedMixin,
@@ -596,7 +597,7 @@ class SalesInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
             resource_type="sales_invoice",
             object_id=invoice.pk,
             branch=getattr(invoice, "branch", None),
-            label=invoice.number,
+            label=display_number(invoice),
             details={"total": str(invoice.total)},
         )
 
@@ -622,7 +623,7 @@ class SalesInvoiceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
                 resource_type="sales_invoice",
                 object_id=invoice.pk,
                 branch=getattr(invoice, "branch", None),
-                label=invoice.number,
+                label=display_number(invoice),
                 details={"changes": changes},
             )
 
@@ -869,7 +870,7 @@ class AuditedDocumentMixin:
             user=user or self.request.user,
             company=obj.company,
             object_id=object_id,
-            label=label if label is not None else obj.number,
+            label=label if label is not None else display_number(obj),
             before=before,
             details=details,
         )
@@ -887,6 +888,12 @@ class AuditedDocumentMixin:
         self.audit_document_log(obj, "update", before=before)
 
     def perform_destroy(self, instance):
+        # بعد الترحيل لا حذف: التصحيح بالعكس أو الإلغاء (قرار المالك ١٢/٢٠٢٦).
+        # المستند اللي لم يُرقَّم بعد (مسودة أو مرفوض قبل الإرسال) يُحذف بحرية.
+        if (getattr(instance, "number", "") or "").strip():
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError("لا يمكن حذف مستند بعد ترحيله — اعكسه أو ألغِه بدل الحذف.")
         self.audit_document_log(instance, "delete")
         super().perform_destroy(instance)
 
@@ -939,8 +946,10 @@ class SalesQuotationViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScop
                 status=status.HTTP_400_BAD_REQUEST,
             )
         previous = quotation.status
+        # رقم العرض يُمنح عند الإرسال (أول خروج من المسودة).
+        assign_number(quotation, "quotation_counter", "QUOT")
         quotation.status = SalesQuotation.Status.SENT
-        quotation.save(update_fields=["status"])
+        quotation.save(update_fields=["number", "status"])
         self.audit_status_change(quotation, "send", previous)
         return Response(self.get_serializer(quotation).data)
 
@@ -1046,8 +1055,10 @@ class SalesOrderViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScopedMi
                 status=status.HTTP_400_BAD_REQUEST,
             )
         previous = order.status
+        # رقم الأمر يُمنح عند التأكيد (أول خروج من المسودة).
+        assign_number(order, "sales_order_counter", "SO")
         order.status = SalesOrder.Status.CONFIRMED
-        order.save(update_fields=["status"])
+        order.save(update_fields=["number", "status"])
         self.audit_status_change(order, "confirm", previous)
         return Response(self.get_serializer(order).data)
 
@@ -1176,7 +1187,7 @@ class CustomerReceiptViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
             resource_type="customer_receipt",
             object_id=receipt.pk,
             branch=getattr(receipt, "branch", None),
-            label=receipt.number,
+            label=display_number(receipt),
             details={"amount": str(receipt.amount), "customer": receipt.customer.name if receipt.customer_id else ""},
         )
 
@@ -1397,7 +1408,7 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
             action="create",
             resource_type="stock_transfer",
             user=self.request.user,
-            label=transfer.number,
+            label=display_number(transfer),
             details={"lines": _transfer_snapshot(transfer)["lines"]},
         )
 
@@ -1421,7 +1432,7 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
                 resource_type="stock_transfer",
                 object_id=transfer.pk,
                 branch=getattr(transfer, "branch", None),
-                label=transfer.number,
+                label=display_number(transfer),
                 details={"changes": changes},
             )
 
@@ -1430,7 +1441,7 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
             raise ValueError("لا يمكن حذف تحويل بعد ترحيله أو شحنه.")
         # اللقطة قبل الحذف: البنود تُحذف معه، والحدث يبقى بعدها.
         snapshot = _transfer_snapshot(instance)
-        transfer_id, company, label = instance.pk, instance.company, instance.number
+        transfer_id, company, label = instance.pk, instance.company, display_number(instance)
         result = super().perform_destroy(instance)
         log_action(
             user=self.request.user,
@@ -1577,7 +1588,7 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
             action="create",
             resource_type="stock_adjustment",
             user=self.request.user,
-            label=adjustment.number,
+            label=display_number(adjustment),
             details={"lines": _adjustment_snapshot(adjustment)["lines"]},
         )
 
@@ -1599,13 +1610,13 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
                 resource_type="stock_adjustment",
                 object_id=adjustment.pk,
                 branch=getattr(adjustment, "branch", None),
-                label=adjustment.number,
+                label=display_number(adjustment),
                 details={"changes": changes},
             )
 
     def perform_destroy(self, instance):
         snapshot = _adjustment_snapshot(instance)
-        adjustment_id, company, label = instance.pk, instance.company, instance.number
+        adjustment_id, company, label = instance.pk, instance.company, display_number(instance)
         result = super().perform_destroy(instance)
         log_action(
             user=self.request.user,
@@ -1807,6 +1818,13 @@ class DeliveryNoteViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
         fill_branch(serializer, self)
         serializer.save(company=self.get_company())
 
+    def perform_destroy(self, instance):
+        if instance.status != DeliveryNote.Status.DRAFT:
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError("لا يمكن حذف إذن تسليم مرحّل أو ملغى — التصحيح بالعكس.")
+        return super().perform_destroy(instance)
+
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
         note = self.get_object()
@@ -1866,7 +1884,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
             action="create",
             resource_type="stock_count_session",
             user=self.request.user,
-            label=session.number,
+            label=display_number(session),
             details={"lines": _count_session_snapshot(session)["lines"]},
         )
 
@@ -1888,13 +1906,17 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
                 resource_type="stock_count_session",
                 object_id=session.pk,
                 branch=getattr(session, "branch", None),
-                label=session.number,
+                label=display_number(session),
                 details={"changes": changes},
             )
 
     def perform_destroy(self, instance):
+        if instance.status != StockCountSession.Status.DRAFT:
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError("لا يمكن حذف جلسة جرد بعد بدء العدّ — ألغِها بدل حذفها.")
         snapshot = _count_session_snapshot(instance)
-        session_id, company, label = instance.pk, instance.company, instance.number
+        session_id, company, label = instance.pk, instance.company, display_number(instance)
         result = super().perform_destroy(instance)
         log_action(
             user=self.request.user,
@@ -1951,7 +1973,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
             resource_type="stock_count_session",
             object_id=session.pk,
             branch=getattr(session, "branch", None),
-            label=session.number,
+            label=display_number(session),
             details={
                 "changes": [
                     {
@@ -2054,7 +2076,9 @@ class InventoryValuationAssessmentViewSet(CompanyScopedMixin, BranchScopedMixin,
 
     def perform_destroy(self, instance):
         if instance.status != InventoryValuationAssessment.Status.DRAFT:
-            raise ValueError("لا يمكن حذف تقييم NRV بعد ترحيله — اعكسه بدلًا من ذلك.")
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError("لا يمكن حذف تقييم NRV بعد ترحيله — اعكسه بدلًا من ذلك.")
         return super().perform_destroy(instance)
 
     @action(detail=True, methods=["post"])
@@ -2112,7 +2136,7 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
             resource_type="customer_advance",
             object_id=advance.pk,
             branch=getattr(advance, "branch", None),
-            label=advance.number,
+            label=display_number(advance),
             details={"amount": str(advance.amount), "customer": advance.customer.name},
         )
 

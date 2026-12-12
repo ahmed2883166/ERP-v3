@@ -450,7 +450,7 @@ class SalesInvoice(models.Model):
         verbose_name="أمر البيع",
         related_name="invoices",
     )
-    number = models.CharField("رقم الفاتورة", max_length=32)
+    number = models.CharField("رقم الفاتورة", max_length=32, blank=True, default="")
     invoice_date = models.DateField("التاريخ")
     # تاريخ الاستحقاق — من شرط سداد العميل عند الإنشاء (قابل للتجاوز).
     due_date = models.DateField("تاريخ الاستحقاق", null=True, blank=True)
@@ -550,7 +550,14 @@ class SalesInvoice(models.Model):
     class Meta:
         verbose_name = "فاتورة مبيعات"
         verbose_name_plural = "فواتير المبيعات"
-        unique_together = [("company", "number")]
+        constraints = [
+            # المسودة بلا رقم: الفهرس الجزئي يحمي التسلسل ويسمح بعدة مسودات.
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uq_retail_salesinvoice_company_number",
+            ),
+        ]
         ordering = ["-invoice_date", "-id"]
         indexes = [models.Index(fields=["company", "branch", "invoice_date"])]
 
@@ -705,7 +712,7 @@ class SalesQuotation(models.Model):
         verbose_name="العميل",
         related_name="sales_quotations",
     )
-    number = models.CharField("رقم العرض", max_length=32)
+    number = models.CharField("رقم العرض", max_length=32, blank=True, default="")
     quotation_date = models.DateField("التاريخ")
     valid_until = models.DateField("صالح حتى", null=True, blank=True)
     price_list = models.ForeignKey(
@@ -739,7 +746,14 @@ class SalesQuotation(models.Model):
     class Meta:
         verbose_name = "عرض سعر"
         verbose_name_plural = "عروض الأسعار"
-        unique_together = [("company", "number")]
+        constraints = [
+            # المسودة بلا رقم: الفهرس الجزئي يحمي التسلسل ويسمح بعدة مسودات.
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uq_retail_salesquotation_company_number",
+            ),
+        ]
         ordering = ["-quotation_date", "-id"]
 
     def __str__(self):
@@ -814,7 +828,7 @@ class SalesOrder(models.Model):
         verbose_name="عرض السعر",
         related_name="orders",
     )
-    number = models.CharField("رقم الأمر", max_length=32)
+    number = models.CharField("رقم الأمر", max_length=32, blank=True, default="")
     order_date = models.DateField("التاريخ")
     price_list = models.ForeignKey(
         "price_lists.PriceList",
@@ -847,7 +861,14 @@ class SalesOrder(models.Model):
     class Meta:
         verbose_name = "أمر بيع"
         verbose_name_plural = "أوامر البيع"
-        unique_together = [("company", "number")]
+        constraints = [
+            # المسودة بلا رقم: الفهرس الجزئي يحمي التسلسل ويسمح بعدة مسودات.
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uq_retail_salesorder_company_number",
+            ),
+        ]
         ordering = ["-order_date", "-id"]
 
     def __str__(self):
@@ -938,7 +959,7 @@ class SalesReturn(models.Model):
         verbose_name="حساب رد المبلغ",
         related_name="sales_returns",
     )
-    number = models.CharField("رقم المرتجع", max_length=32)
+    number = models.CharField("رقم المرتجع", max_length=32, blank=True, default="")
     return_date = models.DateField("التاريخ")
     status = models.CharField(
         "الحالة",
@@ -976,7 +997,14 @@ class SalesReturn(models.Model):
     class Meta:
         verbose_name = "مرتجع مبيعات"
         verbose_name_plural = "مرتجعات المبيعات"
-        unique_together = [("company", "number")]
+        constraints = [
+            # المسودة بلا رقم: الفهرس الجزئي يحمي التسلسل ويسمح بعدة مسودات.
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uq_retail_salesreturn_company_number",
+            ),
+        ]
         ordering = ["-return_date", "-id"]
 
     def __str__(self):
@@ -1162,7 +1190,7 @@ class StockTransfer(models.Model):
         verbose_name="إلى فرع",
         related_name="transfers_in",
     )
-    number = models.CharField("رقم التحويل", max_length=32)
+    number = models.CharField("رقم التحويل", max_length=32, blank=True, default="")
     transfer_date = models.DateField("التاريخ")
     status = models.CharField(
         "الحالة",
@@ -1216,7 +1244,14 @@ class StockTransfer(models.Model):
     class Meta:
         verbose_name = "تحويل مخزون"
         verbose_name_plural = "تحويلات المخزون"
-        unique_together = [("company", "number")]
+        constraints = [
+            # المسودة بلا رقم: الفهرس الجزئي يحمي التسلسل ويسمح بعدة مسودات.
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uq_retail_stocktransfer_company_number",
+            ),
+        ]
         ordering = ["-transfer_date", "-id"]
 
     def __str__(self):
@@ -1300,7 +1335,7 @@ class StockAdjustment(models.Model):
         related_name="stock_adjustments",
     )
     kind = models.CharField("النوع", max_length=12, choices=Kind.choices, default=Kind.COUNT)
-    number = models.CharField("رقم التسوية", max_length=32)
+    number = models.CharField("رقم التسوية", max_length=32, blank=True, default="")
     adjustment_date = models.DateField("التاريخ")
     status = models.CharField(
         "الحالة",
@@ -1329,7 +1364,14 @@ class StockAdjustment(models.Model):
     class Meta:
         verbose_name = "تسوية مخزون"
         verbose_name_plural = "تسويات المخزون"
-        unique_together = [("company", "number")]
+        constraints = [
+            # المسودة بلا رقم: الفهرس الجزئي يحمي التسلسل ويسمح بعدة مسودات.
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uq_retail_stockadjustment_company_number",
+            ),
+        ]
         ordering = ["-adjustment_date", "-id"]
 
     def __str__(self):
@@ -1627,7 +1669,7 @@ class DeliveryNote(models.Model):
         verbose_name="مستودع الصرف",
         related_name="delivery_notes",
     )
-    number = models.CharField("رقم الإذن", max_length=32)
+    number = models.CharField("رقم الإذن", max_length=32, blank=True, default="")
     delivery_date = models.DateField("التاريخ")
     status = models.CharField(
         "الحالة",
@@ -1656,7 +1698,14 @@ class DeliveryNote(models.Model):
     class Meta:
         verbose_name = "إذن تسليم"
         verbose_name_plural = "أذونات التسليم"
-        unique_together = [("company", "number")]
+        constraints = [
+            # المسودة بلا رقم: الفهرس الجزئي يحمي التسلسل ويسمح بعدة مسودات.
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uq_retail_deliverynote_company_number",
+            ),
+        ]
         ordering = ["-delivery_date", "-id"]
 
     def __str__(self):
@@ -1745,7 +1794,7 @@ class StockCountSession(models.Model):
         verbose_name="الفرع",
         related_name="stock_count_sessions",
     )
-    number = models.CharField("رقم الجلسة", max_length=32)
+    number = models.CharField("رقم الجلسة", max_length=32, blank=True, default="")
     count_date = models.DateField("التاريخ")
     status = models.CharField(
         "الحالة",
@@ -1774,7 +1823,14 @@ class StockCountSession(models.Model):
     class Meta:
         verbose_name = "جلسة جرد"
         verbose_name_plural = "جلسات الجرد"
-        unique_together = [("company", "number")]
+        constraints = [
+            # المسودة بلا رقم: الفهرس الجزئي يحمي التسلسل ويسمح بعدة مسودات.
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uq_retail_stockcountsession_company_number",
+            ),
+        ]
         ordering = ["-count_date", "-id"]
 
     def __str__(self):
@@ -1909,7 +1965,7 @@ class InventoryValuationAssessment(models.Model):
         verbose_name="المنتج",
         related_name="nrv_assessments",
     )
-    number = models.CharField("رقم التقييم", max_length=32)
+    number = models.CharField("رقم التقييم", max_length=32, blank=True, default="")
     assessment_date = models.DateField("تاريخ التقييم")
     nrv_per_unit = models.DecimalField("صافي القيمة البيعية للوحدة", max_digits=14, decimal_places=4)
     # لقطة الترحيل: الكمية والقيمة الدفترية قبل/بعد ومبلغ التخفيض.
@@ -1949,7 +2005,14 @@ class InventoryValuationAssessment(models.Model):
     class Meta:
         verbose_name = "تقييم مخزون (NRV)"
         verbose_name_plural = "تقييمات المخزون (NRV)"
-        unique_together = [("company", "number")]
+        constraints = [
+            # المسودة بلا رقم: الفهرس الجزئي يحمي التسلسل ويسمح بعدة مسودات.
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uq_retail_nrv_company_number",
+            ),
+        ]
         ordering = ["-assessment_date", "-id"]
 
     def __str__(self):

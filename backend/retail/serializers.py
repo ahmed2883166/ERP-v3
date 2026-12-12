@@ -62,6 +62,20 @@ def _price_from_list(company, customer, price_list, product, on_date):
     return price if price is not None else product.sale_price
 
 
+
+class DocumentNumberMixin:
+    """رقم المستند في الواجهة: الرقم الفعلي، وللمسودة «مسودة #<المعرّف>».
+
+    الرقم لا يُمنح إلا عند الترحيل (core.numbering)، فلا يظهر حقل فارغ
+    في أي شاشة أو مستند مطبوع قبل الترحيل.
+    """
+
+    def get_number(self, obj) -> str:
+        from core.numbering import display_number
+
+        return display_number(obj)
+
+
 class CategorySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = Category
@@ -444,7 +458,8 @@ class SalesInvoiceAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, serializ
         return attrs
 
 
-class SalesInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class SalesInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = SalesInvoiceLineSerializer(many=True)
     payments = SalesPaymentSerializer(many=True, required=False)
     adjustments = serializers.ListField(child=serializers.DictField(), required=False, write_only=True)
@@ -513,7 +528,6 @@ class SalesInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
         ]
         read_only_fields = [
             "company",
-            "number",
             "status",
             "subtotal",
             "tax_total",
@@ -714,8 +728,8 @@ class SalesInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             validated_data["exchange_rate"] = Decimal("1")
         with transaction.atomic():
             company = validated_data["company"]
-            number = next_number(company, "invoice_counter", "INV")
-            invoice = SalesInvoice.objects.create(number=number, **validated_data)
+            # الرقم يُمنح عند الترحيل لا عند الإنشاء (core.numbering).
+            invoice = SalesInvoice.objects.create(**validated_data)
             if discount_input is not None:
                 invoice.discount_total_fc = Decimal(str(discount_input))
             for line_data in lines_data:
@@ -878,7 +892,8 @@ class SalesQuotationLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.
         read_only_fields = ["line_total"]
 
 
-class SalesQuotationSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class SalesQuotationSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = SalesQuotationLineSerializer(many=True)
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
@@ -908,7 +923,6 @@ class SalesQuotationSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
         ]
         read_only_fields = [
             "company",
-            "number",
             "status",
             "subtotal",
             "tax_total",
@@ -930,8 +944,7 @@ class SalesQuotationSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
         validated_data.setdefault("quotation_date", timezone.localdate())
         with transaction.atomic():
             company = validated_data["company"]
-            number = _next_number(company, "quotation_counter", "QUOT")
-            quotation = SalesQuotation.objects.create(number=number, **validated_data)
+            quotation = SalesQuotation.objects.create(**validated_data)
             for line_data in lines_data:
                 product = line_data["product"]
                 SalesQuotationLine.objects.create(
@@ -1009,7 +1022,8 @@ class SalesOrderLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
         ]
 
 
-class SalesOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class SalesOrderSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = SalesOrderLineSerializer(many=True)
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
@@ -1039,7 +1053,6 @@ class SalesOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         ]
         read_only_fields = [
             "company",
-            "number",
             "status",
             "subtotal",
             "tax_total",
@@ -1065,8 +1078,7 @@ class SalesOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         validated_data.setdefault("order_date", timezone.localdate())
         with transaction.atomic():
             company = validated_data["company"]
-            number = _next_number(company, "sales_order_counter", "SO")
-            order = SalesOrder.objects.create(number=number, **validated_data)
+            order = SalesOrder.objects.create(**validated_data)
             for line_data in lines_data:
                 product = line_data["product"]
                 SalesOrderLine.objects.create(
@@ -1148,7 +1160,8 @@ class SalesReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         read_only_fields = ["line_total", "unit_cost", "cogs_amount"]
 
 
-class SalesReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class SalesReturnSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = SalesReturnLineSerializer(many=True)
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
@@ -1181,7 +1194,6 @@ class SalesReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
         ]
         read_only_fields = [
             "company",
-            "number",
             "status",
             "subtotal",
             "adjustments_total",
@@ -1227,8 +1239,7 @@ class SalesReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
         validated_data.setdefault("return_date", timezone.localdate())
         with transaction.atomic():
             company = validated_data["company"]
-            number = _next_number(company, "sales_return_counter", "SR")
-            sales_return = SalesReturn.objects.create(number=number, **validated_data)
+            sales_return = SalesReturn.objects.create(**validated_data)
             for line_data in lines_data:
                 product = line_data["product"]
                 invoice_line = line_data.get("invoice_line")
@@ -1412,7 +1423,8 @@ class StockTransferLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
         ]
 
 
-class StockTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class StockTransferSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = StockTransferLineSerializer(many=True)
     from_branch_name = serializers.CharField(source="from_branch.name", read_only=True)
     to_branch_name = serializers.CharField(source="to_branch.name", read_only=True)
@@ -1446,7 +1458,6 @@ class StockTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
         ]
         read_only_fields = [
             "company",
-            "number",
             "status",
             "transit_warehouse",
             "shipped_date",
@@ -1493,8 +1504,7 @@ class StockTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
         validated_data.setdefault("transfer_date", timezone.localdate())
         with transaction.atomic():
             company = validated_data["company"]
-            number = _next_number(company, "transfer_counter", "TRF")
-            transfer = StockTransfer.objects.create(number=number, **validated_data)
+            transfer = StockTransfer.objects.create(**validated_data)
             for line_data in lines_data:
                 StockTransferLine.objects.create(transfer=transfer, **line_data)
         return transfer
@@ -1519,7 +1529,8 @@ class StockAdjustmentLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
         read_only_fields = ["system_quantity", "unit_cost", "difference", "difference_value"]
 
 
-class StockAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class StockAdjustmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = StockAdjustmentLineSerializer(many=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
 
@@ -1550,8 +1561,7 @@ class StockAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         validated_data.setdefault("adjustment_date", timezone.localdate())
         with transaction.atomic():
             company = validated_data["company"]
-            number = _next_number(company, "adjustment_counter", "ADJ")
-            adjustment = StockAdjustment.objects.create(number=number, **validated_data)
+            adjustment = StockAdjustment.objects.create(**validated_data)
             for line_data in lines_data:
                 product = line_data["product"]
                 # الدفتري = مجموع أرصدة الفرع (نفس نطاق مقارنة الترحيل في
@@ -1699,7 +1709,8 @@ class DeliveryNoteLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
         return attrs
 
 
-class DeliveryNoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class DeliveryNoteSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     lines = DeliveryNoteLineSerializer(many=True)
     sales_order_number = serializers.CharField(source="sales_order.number", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
@@ -1776,8 +1787,7 @@ class DeliveryNoteSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
         validated_data.setdefault("delivery_date", timezone.localdate())
         with transaction.atomic():
             company = validated_data["company"]
-            number = _next_number(company, "delivery_counter", "DN")
-            note = DeliveryNote.objects.create(number=number, **validated_data)
+            note = DeliveryNote.objects.create(**validated_data)
             for line_data in lines_data:
                 order_line = line_data["order_line"]
                 DeliveryNoteLine.objects.create(
@@ -1830,7 +1840,8 @@ class StockCountLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
         return data
 
 
-class StockCountSessionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class StockCountSessionSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     # البنود قابلة للإرسال عند الإنشاء/التعديل (كانت read_only
     # فتُهمل بصمت وتبقى الجلسة بلا بنود لا يمكن إكمالها).
     lines = StockCountLineSerializer(many=True, required=False)
@@ -1910,8 +1921,7 @@ class StockCountSessionSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
         validated_data.setdefault("count_date", timezone.localdate())
         with transaction.atomic():
             company = validated_data["company"]
-            number = _next_number(company, "count_counter", "CNT")
-            session = StockCountSession.objects.create(number=number, **validated_data)
+            session = StockCountSession.objects.create(**validated_data)
             self._create_lines(session, lines_data, products_data)
         return session
 
@@ -1933,7 +1943,8 @@ class StockCountSessionSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
 # ---------------------------------------------------------------------------
 
 
-class InventoryValuationAssessmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class InventoryValuationAssessmentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    number = serializers.SerializerMethodField()
     product_name = serializers.CharField(source="product.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
@@ -1966,7 +1977,6 @@ class InventoryValuationAssessmentSerializer(CompanyScopedRelatedFieldsMixin, se
         ]
         read_only_fields = [
             "company",
-            "number",
             "quantity",
             "book_value_before",
             "book_value_after",
@@ -1993,10 +2003,8 @@ class InventoryValuationAssessmentSerializer(CompanyScopedRelatedFieldsMixin, se
 
     def create(self, validated_data):
         validated_data.setdefault("assessment_date", timezone.localdate())
-        assessment = InventoryValuationAssessment.objects.create(number="", **validated_data)
-        assessment.number = f"NRV-{assessment.pk:05d}"
-        assessment.save(update_fields=["number"])
-        return assessment
+        # الرقم يُمنح عند الترحيل — لا رقم لمسودة تقييم.
+        return InventoryValuationAssessment.objects.create(**validated_data)
 
     def update(self, instance, validated_data):
         if instance.status != InventoryValuationAssessment.Status.DRAFT:

@@ -289,8 +289,10 @@ class PettyCashCountTests(PettyCashTestBase):
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(Decimal(resp.data["difference"]), Decimal("-500"))
         self.assertIsNotNone(resp.data["adjustment_journal"])
-        # مدين 5200 / دائن 1020؛ الرصيد أصبح المعدود.
-        self.assertEqual(gl_balance(self.company, "5200"), Decimal("500"))
+        # مدين 5790 فروقات جرد النقدية / دائن 1020؛ الرصيد أصبح المعدود.
+        # (كان 5200 فروقات جرد المخزون — عجز نقدي لا علاقة له بالمخزون.)
+        self.assertEqual(gl_balance(self.company, "5790"), Decimal("500"))
+        self.assertEqual(gl_balance(self.company, "5200"), Decimal("0"))
         self.assertEqual(gl_balance(self.company, "1020"), Decimal("7500"))
         detail = self.client.get(f"/api/petty_cash/funds/{fund['id']}/").data
         self.assertEqual(Decimal(detail["current_balance"]), Decimal("7500"))
@@ -301,9 +303,10 @@ class PettyCashCountTests(PettyCashTestBase):
         resp = self._count(fund["id"], "8500")
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(Decimal(resp.data["difference"]), Decimal("500"))
-        # دائن 4200 بمبلغ الزيادة 500 — فوق −100000 من إيصال تمويل
-        # الخزينة (المقابل الافتراضي للقبض هو 4200).
-        self.assertEqual(gl_balance(self.company, "4200"), Decimal("-100500"))
+        # الزيادة تُقيَّد دائن 5790 فروقات جرد النقدية (لا 4200 إيرادات
+        # أخرى)؛ و4200 يبقى على −100000 من إيصال تمويل الخزينة وحده.
+        self.assertEqual(gl_balance(self.company, "5790"), Decimal("-500"))
+        self.assertEqual(gl_balance(self.company, "4200"), Decimal("-100000"))
         self.assertEqual(gl_balance(self.company, "1020"), Decimal("8500"))
         detail = self.client.get(f"/api/petty_cash/funds/{fund['id']}/").data
         self.assertEqual(Decimal(detail["current_balance"]), Decimal("8500"))

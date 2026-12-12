@@ -24,6 +24,7 @@ import {
   type BadgeTone,
 } from "../../components/ui";
 import { usePermissions } from "../../permissions";
+import { ReportExport } from "../../components/ReportExport";
 
 type Money = string | number | null | undefined;
 
@@ -1489,6 +1490,13 @@ export function ServiceReportsPage() {
               كل الفترات
             </button>
           )}
+          <div className="form-actions">
+            <ReportExport
+              path={reportUrl.split("?")[0]}
+              query={reportUrl.split("?")[1] ?? ""}
+              disabled={!data}
+            />
+          </div>
         </div>
       </Card>
 

@@ -15,6 +15,7 @@ from rest_framework.views import APIView
 
 from audit.services import audit_values, log_model_change
 from core.list_filters import filter_by_date_range, filter_by_status
+from reports.exporting import export_response
 from core.permissions import (
     BranchScopedMixin,
     CompanyScopedMixin,
@@ -887,7 +888,10 @@ class RegisterReportView(APIView):
         company = getattr(request.user, "company", None)
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(register_report(company, branch=branch_read_scope(request)))
+        branch = branch_read_scope(request)
+        payload = register_report(company, branch=branch)
+        exported = export_response(request, payload, "asset-register", company=company, branch=branch)
+        return exported if exported is not None else Response(payload)
 
 
 class AssetMovementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):

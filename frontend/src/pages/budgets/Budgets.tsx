@@ -15,6 +15,7 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { ReportExport } from "../../components/ReportExport";
 
 interface BudgetRow {
   account_code: string;
@@ -253,6 +254,13 @@ export function BudgetsPage() {
         title="موازنات الشركة"
         subtitle="مبلغ مخطط لكل حساب ولكل شهر من السنة المالية — ترحيل يتجاوز موازنة شهره يوقف حتى تأكيد صريح"
       />
+      <div className="form-actions">
+        <ReportExport
+          path="/budgets/report/"
+          query={`company=${companyId}&fiscal_year=${fyId}${upToMonth ? `&month=${upToMonth}` : ""}`}
+          disabled={!report.data}
+        />
+      </div>
       <Card title="السنة المالية">
         <div className="form-grid">
           <label className="field">

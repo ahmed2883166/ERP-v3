@@ -12,6 +12,7 @@ import {
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { monthStart, today } from "../commercial";
+import { ReportExport } from "../../components/ReportExport";
 
 interface TaxMonth {
   month: string;
@@ -91,6 +92,11 @@ export function SalesTaxPage() {
             <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
           </label>
           <div className="form-actions">
+            <ReportExport
+              path="/reports/sales-tax/"
+              query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}`}
+              disabled={!report}
+            />
             <button
               className="btn btn-primary"
               type="button"

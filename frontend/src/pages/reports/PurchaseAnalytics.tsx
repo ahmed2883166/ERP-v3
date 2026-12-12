@@ -11,6 +11,7 @@ import {
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { monthStart, today } from "../commercial";
+import { ReportExport } from "../../components/ReportExport";
 
 type Tab = "supplier" | "product" | "variance" | "ontime" | "top";
 
@@ -56,7 +57,14 @@ export default function PurchaseAnalyticsPage() {
             <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
           </label>
         </div>
+
         <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginTop: "0.75rem" }}>
+          <ReportExport
+            path={`/reports/${path}/`}
+            query={`company=${companyId}&date_from=${dateFrom}&date_to=${dateTo}`}
+            disabled={!data.data}
+          />
+        </div><div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginTop: "0.75rem" }}>
           {TABS.map((t) => (
             <button
               key={t.key}

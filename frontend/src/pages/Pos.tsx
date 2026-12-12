@@ -21,6 +21,7 @@ import {
   normalizeQuantity,
   type PosCartLine,
 } from "./posCart";
+import { ReportExport } from "../components/ReportExport";
 
 type CartLine = PosCartLine & { product: Product };
 
@@ -698,24 +699,31 @@ export default function PosPage() {
             <button className="btn btn-outline-secondary" type="button" onClick={() => void loadZ()} disabled={zLoading}>
               {zLoading ? "جارٍ التحميل…" : "عرض التقرير"}
             </button>
+            <ReportExport
+              path="/retail/z-report/"
+              query={`company=${companyId}&branch=${
+                zBranch || (openSession ? String(openSession.branch) : "")
+              }&date=${zDate}`}
+              disabled={!zReport}
+            />
           </div>
         </div>
         <ErrorBox message={zError} />
         {zReport && (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table table--compact">
               <tbody>
-                <tr><td>عدد فواتير البيع</td><td>{zReport.sales_count}</td></tr>
-                <tr><td>إجمالي المبيعات</td><td>{fmtMoney(zReport.sales_total)}</td></tr>
-                <tr><td>الخصم</td><td>{fmtMoney(zReport.discount_total)}</td></tr>
-                <tr><td>الضريبة</td><td>{fmtMoney(zReport.tax_total)}</td></tr>
-                <tr><td>النقدية</td><td>{fmtMoney(zReport.cash_total)}</td></tr>
-                <tr><td>البنك</td><td>{fmtMoney(zReport.bank_total)}</td></tr>
-                <tr><td>عدد المرتجعات</td><td>{zReport.returns_count}</td></tr>
-                <tr><td>إجمالي المرتجعات</td><td>{fmtMoney(zReport.returns_total)}</td></tr>
-                <tr><td>مرتجعات نقدية</td><td>{fmtMoney(zReport.cash_returns)}</td></tr>
-                <tr><td>صافي النقدية</td><td><strong>{fmtMoney(zReport.net_cash)}</strong></td></tr>
-                <tr><td>صافي الإجمالي</td><td><strong>{fmtMoney(zReport.net_total)}</strong></td></tr>
+                <tr><td>عدد فواتير البيع</td><td className="num col-pin-end">{zReport.sales_count}</td></tr>
+                <tr><td>إجمالي المبيعات</td><td className="num col-pin-end">{fmtMoney(zReport.sales_total)}</td></tr>
+                <tr><td>الخصم</td><td className="num col-pin-end">{fmtMoney(zReport.discount_total)}</td></tr>
+                <tr><td>الضريبة</td><td className="num col-pin-end">{fmtMoney(zReport.tax_total)}</td></tr>
+                <tr><td>النقدية</td><td className="num col-pin-end">{fmtMoney(zReport.cash_total)}</td></tr>
+                <tr><td>البنك</td><td className="num col-pin-end">{fmtMoney(zReport.bank_total)}</td></tr>
+                <tr><td>عدد المرتجعات</td><td className="num col-pin-end">{zReport.returns_count}</td></tr>
+                <tr><td>إجمالي المرتجعات</td><td className="num col-pin-end">{fmtMoney(zReport.returns_total)}</td></tr>
+                <tr><td>مرتجعات نقدية</td><td className="num col-pin-end">{fmtMoney(zReport.cash_returns)}</td></tr>
+                <tr><td>صافي النقدية</td><td className="num col-pin-end"><strong>{fmtMoney(zReport.net_cash)}</strong></td></tr>
+                <tr><td>صافي الإجمالي</td><td className="num col-pin-end"><strong>{fmtMoney(zReport.net_total)}</strong></td></tr>
               </tbody>
             </table>
           </div>

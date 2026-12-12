@@ -14,6 +14,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { monthStart, today } from "../commercial";
+import { ReportExport } from "../../components/ReportExport";
 
 interface WhtRate {
   id: number;
@@ -115,6 +116,13 @@ export function WithholdingPage() {
         title="خصم المنبع"
         subtitle="نسبة على الصافي قبل الضريبة — تُخصم من المستحق للمورّد (2130)، ويخصمها العميل منا في البيع الآجل (1140)"
       />
+      <div className="form-actions">
+        <ReportExport
+          path="/tax/wht-report/"
+          query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}`}
+          disabled={!report.data}
+        />
+      </div>
       <Card title="نسب خصم المنبع">
         {rates.loading ? (
           <Loading />

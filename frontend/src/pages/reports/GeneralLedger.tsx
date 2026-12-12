@@ -11,6 +11,7 @@ import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { PrintPreview } from "../../components/PrintPreview";
 import { monthStart, today } from "../commercial";
+import { ReportExport } from "../../components/ReportExport";
 
 interface LedgerLine {
   date: string;
@@ -175,6 +176,7 @@ export function GeneralLedgerPage() {
             />
           </label>
           <div className="form-actions">
+            <ReportExport path="/reports/general-ledger/" query={periodQuery} disabled={!report} />
             <button
               className="btn btn-primary"
               type="button"

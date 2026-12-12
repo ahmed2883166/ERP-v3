@@ -12,6 +12,7 @@ import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { PrintPreview } from "../../components/PrintPreview";
 import { monthStart, today } from "../commercial";
+import { ReportExport } from "../../components/ReportExport";
 
 function StatementTable({ lines }: { lines: StatementLine[] }) {
   return (
@@ -157,6 +158,11 @@ export function PartnerStatementPage() {
             />
           </label>
           <div className="form-actions">
+            <ReportExport
+              path="/reports/partner-statement/"
+              query={`company=${companyId}&partner_type=${applied.type}&partner=${applied.partner}&date_from=${applied.from}&date_to=${applied.to}`}
+              disabled={!report}
+            />
             <button
               className="btn btn-primary"
               type="button"

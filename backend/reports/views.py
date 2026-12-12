@@ -12,6 +12,7 @@ from core.permissions import company_from_request, report_branch_from_request
 # permission_map على كل View لفرض (الموديول:الإجراء).
 
 from . import services
+from .exporting import export_response, requested_format
 from django.utils import timezone
 
 
@@ -48,6 +49,16 @@ def _parse_date(value, default):
 
 class _ReportView(APIView):
     permission_map = {"get": ("reports", "view")}
+
+    def _respond(self, request, key, payload):
+        """التقرير كما تعرضه الشاشة، أو ملف تصديره إن طُلب ?export=xlsx|csv.
+
+        التصدير يُبنى من نفس النتيجة المعروضة — بعد نفس الفلاتر ونفس
+        نطاق الفرع ونفس الصلاحية — فلا يخرج رقم في الملف ليس في الشاشة،
+        ولا يقرأ مستخدم محدود بفرع بيانات فرع آخر من مسار التصدير.
+        """
+        exported = export_response(request, payload, key, branch=self._branch(request))
+        return exported if exported is not None else Response(payload)
 
     def _branch(self, request):
         """نطاق فرع التقرير — الاختيار الصريح (X-Branch أو ?branch=)،
@@ -101,12 +112,12 @@ class IncomeStatementView(_ReportView):
         if err:
             return err
         if compare_year is not None:
-            return Response(
-                services.income_statement_comparison(
-                    company, date_from, date_to, compare_year, branch=self._branch(request)
-                )
+            payload = services.income_statement_comparison(
+                company, date_from, date_to, compare_year, branch=self._branch(request)
             )
-        return Response(services.income_statement(company, date_from, date_to, branch=self._branch(request)))
+        else:
+            payload = services.income_statement(company, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "income-statement", payload)
 
 
 class BalanceSheetView(_ReportView):
@@ -121,10 +132,10 @@ class BalanceSheetView(_ReportView):
         if err:
             return err
         if compare_year is not None:
-            return Response(
-                services.balance_sheet_comparison(company, as_of, compare_year, branch=self._branch(request))
-            )
-        return Response(services.balance_sheet(company, as_of, branch=self._branch(request)))
+            payload = services.balance_sheet_comparison(company, as_of, compare_year, branch=self._branch(request))
+        else:
+            payload = services.balance_sheet(company, as_of, branch=self._branch(request))
+        return self._respond(request, "balance-sheet", payload)
 
 
 class EquityStatementView(_ReportView):
@@ -137,7 +148,8 @@ class EquityStatementView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        return Response(services.equity_statement(company, date_from, date_to, branch=self._branch(request)))
+        payload = services.equity_statement(company, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "equity-statement", payload)
 
 
 class TrialBalanceComparisonView(_ReportView):
@@ -158,9 +170,10 @@ class TrialBalanceComparisonView(_ReportView):
             return err
         if compare_year is None:
             compare_year = date_to.year - 1
-        return Response(
-            services.trial_balance_comparison(company, date_from, date_to, compare_year, branch=self._branch(request))
+        payload = services.trial_balance_comparison(
+            company, date_from, date_to, compare_year, branch=self._branch(request)
         )
+        return self._respond(request, "trial-balance", payload)
 
 
 class CashFlowView(_ReportView):
@@ -177,10 +190,12 @@ class CashFlowView(_ReportView):
         if err:
             return err
         if compare_year is not None:
-            return Response(
-                services.cash_flow_comparison(company, date_from, date_to, compare_year, branch=self._branch(request))
+            payload = services.cash_flow_comparison(
+                company, date_from, date_to, compare_year, branch=self._branch(request)
             )
-        return Response(services.cash_flow(company, date_from, date_to, branch=self._branch(request)))
+        else:
+            payload = services.cash_flow(company, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "cash-flow", payload)
 
 
 class RatiosView(_ReportView):
@@ -198,9 +213,8 @@ class RatiosView(_ReportView):
             return err
         if compare_year is None:
             compare_year = date_from.year - 1
-        return Response(
-            services.financial_ratios(company, date_from, date_to, compare_year, branch=self._branch(request))
-        )
+        payload = services.financial_ratios(company, date_from, date_to, compare_year, branch=self._branch(request))
+        return self._respond(request, "ratios", payload)
 
 
 class ArAgingView(_ReportView):
@@ -211,7 +225,8 @@ class ArAgingView(_ReportView):
         as_of = _parse_date(request.query_params.get("as_of"), timezone.localdate())
         if as_of is None:
             return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(services.ar_aging(company, as_of, branch=self._branch(request)))
+        payload = services.ar_aging(company, as_of, branch=self._branch(request))
+        return self._respond(request, "ar-aging", payload)
 
 
 class ApAgingView(_ReportView):
@@ -224,7 +239,8 @@ class ApAgingView(_ReportView):
         as_of = _parse_date(request.query_params.get("as_of"), timezone.localdate())
         if as_of is None:
             return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(services.ap_aging(company, as_of, branch=self._branch(request)))
+        payload = services.ap_aging(company, as_of, branch=self._branch(request))
+        return self._respond(request, "ap-aging", payload)
 
 
 class SalesByProductView(_ReportView):
@@ -235,7 +251,8 @@ class SalesByProductView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        return Response(services.sales_by_product(company, date_from, date_to, branch=self._branch(request)))
+        payload = services.sales_by_product(company, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "sales-by-product", payload)
 
 
 class SalesByCustomerView(_ReportView):
@@ -246,7 +263,8 @@ class SalesByCustomerView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        return Response(services.sales_by_customer(company, date_from, date_to, branch=self._branch(request)))
+        payload = services.sales_by_customer(company, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "sales-by-customer", payload)
 
 
 class SalesByPeriodView(_ReportView):
@@ -260,9 +278,8 @@ class SalesByPeriodView(_ReportView):
         group = request.query_params.get("group", "month")
         if group not in ("day", "month"):
             return Response({"detail": "group يجب أن تكون day أو month."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(
-            services.sales_by_period(company, date_from, date_to, group=group, branch=self._branch(request))
-        )
+        payload = services.sales_by_period(company, date_from, date_to, group=group, branch=self._branch(request))
+        return self._respond(request, "sales-by-period", payload)
 
 
 class StockReportView(_ReportView):
@@ -271,7 +288,8 @@ class StockReportView(_ReportView):
         if err:
             return err
         branch = self._branch(request)
-        return Response(services.stock_report(company, branch_id=branch.pk if branch else None))
+        payload = services.stock_report(company, branch_id=branch.pk if branch else None)
+        return self._respond(request, "stock", payload)
 
 
 class DashboardSummaryView(_ReportView):
@@ -282,7 +300,8 @@ class DashboardSummaryView(_ReportView):
         company, err = _get_company(request)
         if err:
             return err
-        return Response(services.dashboard_summary(company, branch=self._branch(request)))
+        payload = services.dashboard_summary(company, branch=self._branch(request))
+        return self._respond(request, "dashboard-summary", payload)
 
 
 class PayrollTaxView(_ReportView):
@@ -301,7 +320,8 @@ class PayrollTaxView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        return Response(services.payroll_tax(company, date_from, date_to, branch=self._branch(request)))
+        payload = services.payroll_tax(company, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "payroll-tax", payload)
 
 
 class SocialInsuranceView(_ReportView):
@@ -319,7 +339,8 @@ class SocialInsuranceView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        return Response(services.social_insurance(company, date_from, date_to, branch=self._branch(request)))
+        payload = services.social_insurance(company, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "social-insurance", payload)
 
 
 class SalesTaxView(_ReportView):
@@ -332,7 +353,8 @@ class SalesTaxView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        return Response(services.sales_tax(company, date_from, date_to, branch=self._branch(request)))
+        payload = services.sales_tax(company, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "sales-tax", payload)
 
 
 class GeneralLedgerView(_ReportView):
@@ -353,8 +375,11 @@ class GeneralLedgerView(_ReportView):
         account = ChartOfAccount.objects.filter(company=company, code=code).first()
         if account is None:
             return Response({"detail": "الحساب غير موجود."}, status=status.HTTP_404_NOT_FOUND)
-        page = request.query_params.get("page")
-        page_size = request.query_params.get("page_size")
+        # التصدير ملف كامل: الترقيم عرض للشاشة فقط، فلا يُمرَّر مع التصدير
+        # وإلا خرج الملف بصفحة واحدة بينما يطلب المستخدم التقرير كله.
+        exporting = requested_format(request) is not None
+        page = None if exporting else request.query_params.get("page")
+        page_size = None if exporting else request.query_params.get("page_size")
         try:
             page = int(page) if page not in (None, "") else None
             page_size = int(page_size) if page_size not in (None, "") else None
@@ -370,17 +395,16 @@ class GeneralLedgerView(_ReportView):
                 {"detail": "page_size لازم يكون 1 على الأقل."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        return Response(
-            services.general_ledger(
-                company,
-                account,
-                date_from,
-                date_to,
-                branch=self._branch(request),
-                page=page,
-                page_size=page_size,
-            )
+        payload = services.general_ledger(
+            company,
+            account,
+            date_from,
+            date_to,
+            branch=self._branch(request),
+            page=page,
+            page_size=page_size,
         )
+        return self._respond(request, "general-ledger", payload)
 
 
 class PartnerStatementView(_ReportView):
@@ -408,9 +432,10 @@ class PartnerStatementView(_ReportView):
         partner = model.objects.filter(company=company, pk=partner_id).first()
         if partner is None:
             return Response({"detail": "الشريك غير موجود."}, status=status.HTTP_404_NOT_FOUND)
-        return Response(
-            services.partner_statement(company, partner_type, partner, date_from, date_to, branch=self._branch(request))
+        payload = services.partner_statement(
+            company, partner_type, partner, date_from, date_to, branch=self._branch(request)
         )
+        return self._respond(request, "partner-statement", payload)
 
 
 class AnalyticalExpensesView(_ReportView):
@@ -441,11 +466,10 @@ class AnalyticalExpensesView(_ReportView):
             cost_center = CostCenter.objects.filter(company=company, pk=cost_center_id).first()
             if cost_center is None:
                 return Response({"detail": "مركز التكلفة غير موجود."}, status=status.HTTP_404_NOT_FOUND)
-        return Response(
-            services.analytical_expenses(
-                company, date_from, date_to, cost_center=cost_center, branch=self._branch(request)
-            )
+        payload = services.analytical_expenses(
+            company, date_from, date_to, cost_center=cost_center, branch=self._branch(request)
         )
+        return self._respond(request, "analytical-expenses", payload)
 
 
 # ---------------------------------------------------------------------------
@@ -461,7 +485,8 @@ class PurchaseBySupplierView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        return Response(services.purchase_by_supplier(company, date_from, date_to, branch=self._branch(request)))
+        payload = services.purchase_by_supplier(company, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "purchase-by-supplier", payload)
 
 
 class PurchaseByProductView(_ReportView):
@@ -472,7 +497,8 @@ class PurchaseByProductView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        return Response(services.purchase_by_product(company, date_from, date_to, branch=self._branch(request)))
+        payload = services.purchase_by_product(company, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "purchase-by-product", payload)
 
 
 class PurchasePriceVarianceView(_ReportView):
@@ -483,7 +509,8 @@ class PurchasePriceVarianceView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        return Response(services.purchase_price_variance(company, date_from, date_to, branch=self._branch(request)))
+        payload = services.purchase_price_variance(company, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "purchase-price-variance", payload)
 
 
 class PurchaseOnTimeDeliveryView(_ReportView):
@@ -494,7 +521,8 @@ class PurchaseOnTimeDeliveryView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        return Response(services.purchase_on_time_delivery(company, date_from, date_to, branch=self._branch(request)))
+        payload = services.purchase_on_time_delivery(company, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "purchase-on-time-delivery", payload)
 
 
 class TopSuppliersView(_ReportView):
@@ -509,8 +537,7 @@ class TopSuppliersView(_ReportView):
             limit = int(request.query_params.get("limit") or 10)
         except ValueError:
             limit = 10
-        return Response(
-            services.top_suppliers(
-                company, date_from, date_to, limit=max(1, min(limit, 50)), branch=self._branch(request)
-            )
+        payload = services.top_suppliers(
+            company, date_from, date_to, limit=max(1, min(limit, 50)), branch=self._branch(request)
         )
+        return self._respond(request, "top-suppliers", payload)

@@ -17,6 +17,7 @@ import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { useLookups } from "./commercial";
+import { DateInput } from "../components/DateInput";
 
 export default function PriceListsPage() {
   const { user } = useAuth();
@@ -347,19 +348,11 @@ export default function PriceListsPage() {
                               </label>
                               <label className="field">
                                 <span>صالح من</span>
-                                <input
-                                  type="date"
-                                  value={lineValidFrom}
-                                  onChange={(e) => setLineValidFrom(e.target.value)}
-                                />
+                                <DateInput value={lineValidFrom} onChange={(v) => setLineValidFrom(v)} />
                               </label>
                               <label className="field">
                                 <span>صالح حتى</span>
-                                <input
-                                  type="date"
-                                  value={lineValidTo}
-                                  onChange={(e) => setLineValidTo(e.target.value)}
-                                />
+                                <DateInput value={lineValidTo} onChange={(v) => setLineValidTo(v)} />
                               </label>
                               <div className="field">
                                 <span>&nbsp;</span>

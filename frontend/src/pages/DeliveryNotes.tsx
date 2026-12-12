@@ -18,6 +18,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { linesSummary, statusAr, today, useDocAction, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
+import { DateInput } from "../components/DateInput";
 
 interface NoteLineDraft {
   order_line: string;
@@ -182,7 +183,7 @@ export default function DeliveryNotesPage() {
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input type="date" value={deliveryDate} onChange={(e) => setDeliveryDate(e.target.value)} required />
+                <DateInput value={deliveryDate} onChange={(v) => setDeliveryDate(v)} required />
               </label>
               <label className="field">
                 <span>ملاحظات</span>

@@ -52,8 +52,8 @@ describe("ListFilters", () => {
       />,
     );
     expect(screen.getByText("عدد النتائج: 7")).toBeInTheDocument();
-    const from = screen.getByDisplayValue("2026-01-01");
-    fireEvent.change(from, { target: { value: "2026-02-01" } });
+    const from = screen.getByDisplayValue("01/01/2026");
+    fireEvent.change(from, { target: { value: "01/02/2026" } });
     expect(onDateFromChange).toHaveBeenCalledWith("2026-02-01");
   });
 

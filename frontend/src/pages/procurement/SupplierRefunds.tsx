@@ -22,6 +22,7 @@ import {
   supplierRefundAction,
   type SupplierRefund,
 } from "./api";
+import { DateInput } from "../../components/DateInput";
 
 export default function SupplierRefundsPage() {
   const { user } = useAuth();
@@ -217,7 +218,7 @@ export default function SupplierRefundsPage() {
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input type="date" value={refundDate} onChange={(e) => setRefundDate(e.target.value)} required />
+                <DateInput value={refundDate} onChange={(v) => setRefundDate(v)} required />
               </label>
               <label className="field">
                 <span>المبلغ *</span>

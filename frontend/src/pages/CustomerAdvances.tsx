@@ -14,6 +14,7 @@ import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTo
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
+import { DateInput } from "../components/DateInput";
 
 const STATUS_BADGE: Record<CustomerAdvance["status"], { label: string; tone: BadgeTone }> = {
   OPEN: { label: "مفتوحة", tone: "blue" },
@@ -201,7 +202,7 @@ export default function CustomerAdvancesPage() {
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input type="date" value={advanceDate} onChange={(e) => setAdvanceDate(e.target.value)} required />
+                <DateInput value={advanceDate} onChange={(v) => setAdvanceDate(v)} required />
               </label>
               <label className="field">
                 <span>المبلغ *</span>
@@ -306,7 +307,7 @@ export default function CustomerAdvancesPage() {
                               </label>
                               <label className="field">
                                 <span>تاريخ الاعتراف</span>
-                                <input type="date" value={recDate} onChange={(e) => setRecDate(e.target.value)} />
+                                <DateInput value={recDate} onChange={(v) => setRecDate(v)} />
                               </label>
                               <label className="field">
                                 <span>حساب الإيراد</span>

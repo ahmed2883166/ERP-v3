@@ -17,6 +17,7 @@ import {
   useDocAction,
   useLookups,
 } from "./commercial";
+import { DateInput } from "../components/DateInput";
 
 interface AdjLineDraft {
   product: string;
@@ -131,7 +132,7 @@ export default function AdjustmentsPage() {
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input type="date" value={adjustmentDate} onChange={(e) => setAdjustmentDate(e.target.value)} required />
+                <DateInput value={adjustmentDate} onChange={(v) => setAdjustmentDate(v)} required />
               </label>
             </div>
             <h3 className="sub-title">البنود</h3>

@@ -6,6 +6,7 @@ import { usePermissions } from "../permissions";
 import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone } from "../components/ui";
 import { today, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
+import { DateInput } from "../components/DateInput";
 
 const STATUS_BADGE: Record<SupplierAdvance["status"], { label: string; tone: BadgeTone }> = {
   OPEN: { label: "مفتوحة", tone: "blue" },
@@ -131,7 +132,7 @@ export default function SupplierAdvancesPage() {
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input type="date" value={advanceDate} onChange={(e) => setAdvanceDate(e.target.value)} required />
+                <DateInput value={advanceDate} onChange={(v) => setAdvanceDate(v)} required />
               </label>
               <label className="field">
                 <span>المبلغ *</span>

@@ -25,6 +25,7 @@ import {
 } from "./commercial";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { fmtDateDMY } from "../dates";
+import { DateInput } from "../components/DateInput";
 
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -206,12 +207,7 @@ export default function PurchaseReturnsPage() {
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input
-                  type="date"
-                  value={returnDate}
-                  onChange={(e) => setReturnDate(e.target.value)}
-                  required
-                />
+                <DateInput value={returnDate} onChange={(v) => setReturnDate(v)} required />
               </label>
             </div>
             <h3 className="sub-title">البنود</h3>

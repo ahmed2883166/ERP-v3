@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { fmtDateDMY } from "../dates";
+import { DateInput } from "./DateInput";
 
 export interface StatusOption {
   value: string;
@@ -62,27 +62,21 @@ export function ListFilters(props: ListFiltersProps) {
           <>
             <label style={{ display: "flex", gap: "0.25rem", alignItems: "center" }}>
               من
-              <input
-                type="date"
+              <DateInput
+                className="date-input-compact"
                 value={dateFrom}
-                onChange={(e) => onDateFromChange?.(e.target.value)}
+                onChange={(value) => onDateFromChange?.(value)}
+                ariaLabel="من تاريخ"
               />
             </label>
             <label style={{ display: "flex", gap: "0.25rem", alignItems: "center" }}>
               إلى
-              <input
-                type="date"
+              <DateInput
+                className="date-input-compact"
                 value={dateTo}
-                onChange={(e) => onDateToChange?.(e.target.value)}
+                onChange={(value) => onDateToChange?.(value)}
+                ariaLabel="إلى تاريخ"
               />
-              {/* المتصفح يعرض خانة التاريخ بصيغة لغته؛ نورّي الصيغة المعتمدة بجوارها. */}
-              <span
-                className="muted"
-                style={{ fontSize: "0.7rem", whiteSpace: "nowrap" }}
-                data-testid="date-hint"
-              >
-                {dateTo ? fmtDateDMY(dateTo) : "dd/mm/yyyy"}
-              </span>
             </label>
           </>
         )}

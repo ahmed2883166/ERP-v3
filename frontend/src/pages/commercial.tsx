@@ -13,6 +13,7 @@ import {
 } from "../api";
 import { useLoad } from "../components/ui";
 import { monthStartISO, todayISO } from "../dates";
+import { DateInput } from "../components/DateInput";
 
 export function today(): string {
   return todayISO();
@@ -266,13 +267,7 @@ export function PricedLinesEditor({
                     </label>
                     <label className="line-field">
                       <span>تاريخ الصلاحية</span>
-                      <input
-                        type="date"
-                        value={l.expiry_date ?? ""}
-                        onChange={(e) =>
-                          setLine(i, { expiry_date: e.target.value })
-                        }
-                      />
+                      <DateInput value={l.expiry_date ?? ""} onChange={(v) => setLine(i, { expiry_date: v })} />
                     </label>
                   </>
                 );

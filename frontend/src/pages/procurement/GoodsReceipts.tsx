@@ -8,6 +8,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { statusAr, today, useDocAction } from "../commercial";
 import { PrintDocumentButton } from "../../components/PrintDocumentButton";
 import { fmtDateDMY } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 // إذن استلام بضاعة (GRN) مرتبط بأمر شراء: الترحيل يستلم البضاعة في
 // المخزون مقابل حساب 2020 «بضاعة مستلمة لم تُفوتر» — بلا ذمم مورّد
@@ -195,12 +196,7 @@ export default function GoodsReceiptsPage() {
               </label>
               <label className="field">
                 <span>تاريخ الاستلام *</span>
-                <input
-                  type="date"
-                  value={receiptDate}
-                  onChange={(e) => setReceiptDate(e.target.value)}
-                  required
-                />
+                <DateInput value={receiptDate} onChange={(v) => setReceiptDate(v)} required />
               </label>
               <label className="field">
                 <span>اسم المستلِم</span>
@@ -249,15 +245,11 @@ export default function GoodsReceiptsPage() {
                                 setDraftLines(next);
                               }}
                             />
-                            <input
-                              type="date"
-                              value={l.expiry_date}
-                              onChange={(e) => {
+                            <DateInput value={l.expiry_date} onChange={(v) => {
                                 const next = [...draftLines];
-                                next[i] = { ...l, expiry_date: e.target.value };
+                                next[i] = { ...l, expiry_date: v };
                                 setDraftLines(next);
-                              }}
-                            />
+                              }} />
                           </td>
                           <td>
                             <input

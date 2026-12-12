@@ -188,7 +188,7 @@ class PayrollComponentApiTests(HrTestBase):
         )
         self.assertEqual(complete.status_code, 201, complete.content)
 
-    def test_create_ignores_company_from_payload(self):
+    def test_company_field_is_read_only_in_payload(self):
         other_company, _branch, _admin, _roles = make_company(username="admin-b")
         resp = self.client.post(
             self.url,
@@ -203,8 +203,9 @@ class PayrollComponentApiTests(HrTestBase):
             },
             format="json",
         )
-        self.assertEqual(resp.status_code, 201, resp.content)
-        self.assertEqual(resp.data["company"], self.company.pk)
+        # شركة البند تأتي من جلسة المستخدم لا من الحمولة: إرسال company مرفوض.
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("company", resp.data)
         self.assertFalse(PayrollComponent.objects.filter(company=other_company, code="HIJACK").exists())
 
     def test_account_from_another_company_rejected(self):
@@ -239,7 +240,11 @@ class PayrollComponentApiTests(HrTestBase):
             format="json",
         )
         self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn("code", resp.data)
+        # خطأ القيد الفريد يصل من full_clean تحت __all__ (أو تحت code).
+        self.assertTrue("code" in resp.data or "__all__" in resp.data, resp.data)
+        self.assertEqual(
+            PayrollComponent.objects.filter(company=self.company, code="TAX").count(), 1
+        )
 
     def test_create_requires_hr_create_permission(self):
         viewer = make_user(self.company, self.branch, "viewer-only", "viewer", self.roles)

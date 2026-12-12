@@ -226,9 +226,16 @@ class Visit(NumberedDocumentMixin, models.Model):
         verbose_name = "زيارة"
         verbose_name_plural = "الزيارات"
         ordering = ["-visit_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"),
+                condition=~models.Q(number=""),
+                name="uq_medical_visit_number",
+            ),
+        ]
 
     def __str__(self):
-        return f"{self.number or self.pk} — {self.patient} — {self.visit_date}"
+        return f"{self.number or f'مسودة #{self.pk}'} — {self.patient} — {self.visit_date}"
 
 
 class Prescription(models.Model):
@@ -446,9 +453,18 @@ class VisitInvoice(NumberedDocumentMixin, models.Model):
         verbose_name = "فاتورة زيارة"
         verbose_name_plural = "فواتير الزيارات"
         ordering = ["-id"]
+        constraints = [
+            # فهرس جزئي: كل المسودات برقم فارغ، والمرحّلة وحدها تتنافس
+            # على الرقم داخل الشركة.
+            models.UniqueConstraint(
+                fields=("company", "number"),
+                condition=~models.Q(number=""),
+                name="uq_medical_visit_invoice_number",
+            ),
+        ]
 
     def __str__(self):
-        return f"{self.number or self.pk} — {self.total_amount}"
+        return f"{self.number or f'مسودة #{self.pk}'} — {self.total_amount}"
 
 
 class VisitInvoiceLine(models.Model):
@@ -658,6 +674,13 @@ class InsuranceClaim(NumberedDocumentMixin, models.Model):
         verbose_name = "مطالبة تأمين"
         verbose_name_plural = "مطالبات التأمين"
         ordering = ["-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "number"),
+                condition=~models.Q(number=""),
+                name="uq_medical_insurance_claim_number",
+            ),
+        ]
 
     def save(self, *args, **kwargs):
         update_fields = kwargs.get("update_fields")
@@ -668,7 +691,7 @@ class InsuranceClaim(NumberedDocumentMixin, models.Model):
         return super().save(*args, **kwargs)
 
     def __str__(self):
-        return f"{self.number or self.pk} — {self.get_status_display()}"
+        return f"{self.number or f'مسودة #{self.pk}'} — {self.get_status_display()}"
 
 
 class MedicalInvoiceAdjustmentItem(models.Model):

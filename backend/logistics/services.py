@@ -54,6 +54,11 @@ from accounting.services import (
     reverse_journal,
 )
 from audit.services import log_action
+from core.document_numbers import (
+    assert_posting_date_not_backdated,
+    assign_document_number,
+    document_reference,
+)
 from core.permissions import assert_treasury_in_branch
 from core.services import assert_not_self_approval, next_number
 from retail.models import Product, SalesInvoice, SalesReturn
@@ -251,6 +256,26 @@ def transition_waybill(
     }
     if target not in allowed.get(waybill.status, set()):
         raise ValueError(f"لا يمكن نقل البوليصة من {waybill.get_status_display()} إلى {target}.")
+    if target == Waybill.Status.CONFIRMED:
+        # الرقم يُمنح عند أول خروج من المسودة (التأكيد) لا عند الإنشاء:
+        # بوليصة تُلغى أو تُحذف وهي مسودة لا تستهلك رقمًا.
+        assert_posting_date_not_backdated(
+            model=Waybill,
+            company=waybill.company,
+            date_field="pickup_date",
+            posting_date=waybill.pickup_date,
+            document_label="بوليصة",
+            status_field="status",
+            posted_values=(
+                Waybill.Status.CONFIRMED,
+                Waybill.Status.IN_TRANSIT,
+                Waybill.Status.DELIVERED,
+                Waybill.Status.INVOICED,
+                Waybill.Status.SETTLED,
+            ),
+            exclude_pk=waybill.pk,
+        )
+        assign_document_number(waybill, counter_field="waybill_counter", prefix="WB")
     if target in (Waybill.Status.CONFIRMED, Waybill.Status.DELIVERED):
         if waybill.client_price <= 0 or waybill.owner_price <= 0:
             raise ValueError("سعر الشركة وسعر صاحب العربية يجب أن يكونا أكبر من صفر قبل التأكيد/التسليم.")
@@ -349,7 +374,7 @@ def transition_waybill(
                 )
     waybill.status = target
     waybill.save()
-    _log(actor, waybill.company, "update", "waybill", waybill, waybill.number, {"status": target})
+    _log(actor, waybill.company, "update", "waybill", waybill, document_reference(waybill), {"status": target})
     return waybill
 
 
@@ -1130,6 +1155,17 @@ def create_owner_settlement(
     if net_paid > 0 and treasury_account is None:
         raise ValueError("اختر حساب الخزينة لصرف صافي التسوية.")
     assert_treasury_in_branch(treasury_account, branch)
+    # التسوية تُرحَّل لحظة إنشائها: لا تُقبل بتاريخ أقدم من آخر تسوية
+    # مرحّلة، فلا تُدسّ تسوية قديمة بين تسويات أحدث.
+    assert_posting_date_not_backdated(
+        model=OwnerSettlement,
+        company=company,
+        date_field="settlement_date",
+        posting_date=settlement_date,
+        document_label="تسوية صاحب عربية",
+        status_field="status",
+        posted_values=(OwnerSettlement.Status.POSTED,),
+    )
 
     settlement = OwnerSettlement.objects.create(
         company=company,

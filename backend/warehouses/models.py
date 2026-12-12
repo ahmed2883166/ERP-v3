@@ -174,7 +174,9 @@ class WarehouseTransfer(NumberedDocumentMixin, models.Model):
         verbose_name="إلى مخزن",
         related_name="transfers_in",
     )
-    number = models.CharField("رقم التحويل", max_length=32)
+    # الرقم يُمنح لحظة الترحيل لا لحظة الإنشاء: المسودة بلا رقم،
+    # والفهرس الفريد الجزئي أدناه لا يقيّد إلا المرحّلة.
+    number = models.CharField("رقم التحويل", max_length=32, blank=True)
     transfer_date = models.DateField("التاريخ")
     status = models.CharField(
         "الحالة",
@@ -195,11 +197,19 @@ class WarehouseTransfer(NumberedDocumentMixin, models.Model):
     class Meta:
         verbose_name = "تحويل مخازن"
         verbose_name_plural = "تحويلات المخازن"
-        unique_together = [("company", "number")]
         ordering = ["-transfer_date", "-id"]
+        constraints = [
+            # فهرس جزئي: المسودات كلها برقم فارغ ولا تتصادم، والمرحّلة
+            # وحدها تتنافس على الرقم داخل الشركة.
+            models.UniqueConstraint(
+                fields=("company", "number"),
+                condition=~models.Q(number=""),
+                name="uq_warehouse_transfer_number",
+            ),
+        ]
 
     def __str__(self):
-        return f"{self.number} — {self.from_warehouse.code} ← {self.to_warehouse.code}"
+        return f"{self.number or f'مسودة #{self.pk}'} — {self.from_warehouse.code} ← {self.to_warehouse.code}"
 
 
 class WarehouseTransferLine(models.Model):

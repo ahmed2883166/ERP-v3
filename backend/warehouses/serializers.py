@@ -229,9 +229,8 @@ class WarehouseTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
 
     def create(self, validated_data):
         lines_data = validated_data.pop("lines", [])
+        # بلا رقم: الرقم يُمنح لحظة الترحيل (warehouses.services.post_warehouse_transfer).
         transfer = WarehouseTransfer.objects.create(number="", **validated_data)
-        transfer.number = f"WT-{transfer.pk:05d}"
-        transfer.save(update_fields=["number"])
         for line_data in lines_data:
             WarehouseTransferLine.objects.create(transfer=transfer, **line_data)
         return transfer

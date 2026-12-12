@@ -13,6 +13,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 function today(): string {
   return todayISO();
@@ -152,7 +153,7 @@ export default function SettlementsPage() {
             </label>
             <label className="field">
               <span>تاريخ التسوية *</span>
-              <input type="date" value={settlementDate} onChange={(e) => setSettlementDate(e.target.value)} required />
+              <DateInput value={settlementDate} onChange={(v) => setSettlementDate(v)} required />
             </label>
             <label className="field">
               <span>البيان</span>

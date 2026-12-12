@@ -13,6 +13,7 @@ import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { monthStart, today } from "../commercial";
 import { ReportExport } from "../../components/ReportExport";
+import { DateInput } from "../../components/DateInput";
 
 interface TaxVersion {
   code: string;
@@ -89,11 +90,11 @@ export function PayrollTaxPage() {
         <div className="form-grid">
           <label className="field">
             <span>من</span>
-            <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
+            <DateInput value={dateFrom} onChange={setDateFrom} />
           </label>
           <label className="field">
             <span>إلى</span>
-            <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
+            <DateInput value={dateTo} onChange={setDateTo} />
           </label>
           <div className="form-actions">
             <ReportExport

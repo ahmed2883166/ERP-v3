@@ -13,6 +13,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 const STATUS_LABELS: Record<string, string> = {
   draft: "مسودة",
@@ -158,15 +159,15 @@ export default function PayrollPage() {
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
               <span>بداية الفترة *</span>
-              <input type="date" value={periodStart} onChange={(e) => setPeriodStart(e.target.value)} required />
+              <DateInput value={periodStart} onChange={(v) => setPeriodStart(v)} required />
             </label>
             <label className="field">
               <span>نهاية الفترة *</span>
-              <input type="date" value={periodEnd} onChange={(e) => setPeriodEnd(e.target.value)} required />
+              <DateInput value={periodEnd} onChange={(v) => setPeriodEnd(v)} required />
             </label>
             <label className="field">
               <span>تاريخ الصرف *</span>
-              <input type="date" value={paymentDate} onChange={(e) => setPaymentDate(e.target.value)} required />
+              <DateInput value={paymentDate} onChange={(v) => setPaymentDate(v)} required />
             </label>
             <label className="field">
               <span>مجموعة القواعد</span>

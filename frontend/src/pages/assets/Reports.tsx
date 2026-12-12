@@ -13,6 +13,12 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { ReportExport } from "../../components/ReportExport";
 import { fmtDateDMY } from "../../dates";
 
+/** شهر من الخادم بصيغة YYYY-MM يُعرض MM/YYYY — نفس صيغة التواريخ في البرنامج. */
+const fmtMonthMY = (value: string) => {
+  const match = /^(\d{4})-(\d{2})$/.exec(String(value ?? ""));
+  return match ? `${match[2]}/${match[1]}` : String(value ?? "—");
+};
+
 const SOURCE_LABELS: Record<string, string> = {
   CASH: "نقدي",
   SUPPLIER_INVOICE: "فاتورة مورّد",
@@ -201,7 +207,7 @@ export default function ReportsPage() {
                       <tbody>
                         {u.projection.slice(0, 24).map((p) => (
                           <tr key={p.period}>
-                            <td>{p.period}</td>
+                            <td>{fmtMonthMY(p.period)}</td>
                             <td>{fmtMoney(p.amount)}</td>
                           </tr>
                         ))}

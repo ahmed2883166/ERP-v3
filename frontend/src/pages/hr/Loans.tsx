@@ -14,6 +14,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 const STATUS_LABELS: Record<string, string> = {
   active: "نشطة",
@@ -172,7 +173,7 @@ export default function LoansPage() {
             </label>
             <label className="field">
               <span>تاريخ الصرف *</span>
-              <input type="date" value={issueDate} onChange={(e) => setIssueDate(e.target.value)} required />
+              <DateInput value={issueDate} onChange={(v) => setIssueDate(v)} required />
             </label>
             <label className="field">
               <span>أصل السلفة *</span>

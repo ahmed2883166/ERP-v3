@@ -31,6 +31,7 @@ import {
 } from "./commercial";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { fmtDateDMY } from "../dates";
+import { DateInput } from "../components/DateInput";
 
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -183,12 +184,7 @@ export default function SalesOrdersPage() {
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input
-                  type="date"
-                  value={orderDate}
-                  onChange={(e) => setOrderDate(e.target.value)}
-                  required
-                />
+                <DateInput value={orderDate} onChange={(v) => setOrderDate(v)} required />
               </label>
               <label className="field">
                 <span>قائمة الأسعار (اختياري)</span>

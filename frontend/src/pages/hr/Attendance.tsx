@@ -10,6 +10,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 // ملاحظة: حالات الحضور في النظام هي حضور / غياب / إجازة / إجازة بدون راتب /
 // عطلة — ولا توجد حالة «متأخر» مستقلة؛ التأخير يُسجَّل في «دقائق التأخير».
@@ -142,7 +143,7 @@ export default function AttendancePage() {
             </label>
             <label className="field">
               <span>التاريخ *</span>
-              <input type="date" value={workDate} onChange={(e) => setWorkDate(e.target.value)} required />
+              <DateInput value={workDate} onChange={(v) => setWorkDate(v)} required />
             </label>
             <label className="field">
               <span>الحالة *</span>
@@ -209,11 +210,11 @@ export default function AttendancePage() {
           </label>
           <label className="field">
             <span>من تاريخ</span>
-            <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
+            <DateInput value={dateFrom} onChange={(v) => setDateFrom(v)} />
           </label>
           <label className="field">
             <span>إلى تاريخ</span>
-            <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
+            <DateInput value={dateTo} onChange={(v) => setDateTo(v)} />
           </label>
           <div className="form-actions">
             <button className="btn btn-primary" type="submit">تصفية</button>

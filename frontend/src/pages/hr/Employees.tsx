@@ -34,6 +34,7 @@ import {
 } from "../../components/ui";
 import EmployeeFamilyBenefits from "./EmployeeFamilyBenefits";
 import { todayISO, fmtDateDMY } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 const EMP_STATUS_LABELS: Record<string, string> = {
   active: "نشط",
@@ -551,12 +552,7 @@ export default function EmployeesPage() {
             </label>
             <label className="field">
               <span>تاريخ التعيين *</span>
-              <input
-                type="date"
-                value={form.hire_date}
-                onChange={(e) => setF("hire_date", e.target.value)}
-                required
-              />
+              <DateInput value={form.hire_date} onChange={(v) => setF("hire_date", v)} required />
             </label>
             {editing ? (
               <label className="field">
@@ -842,12 +838,7 @@ export default function EmployeesPage() {
               </label>
               <label className="field">
                 <span>تاريخ السريان *</span>
-                <input
-                  type="date"
-                  value={salaryDate}
-                  onChange={(e) => setSalaryDate(e.target.value)}
-                  required
-                />
+                <DateInput value={salaryDate} onChange={(v) => setSalaryDate(v)} required />
               </label>
               <label className="field">
                 <span>نوع التغيير *</span>
@@ -956,20 +947,11 @@ export default function EmployeesPage() {
               </label>
               <label className="field">
                 <span>سارٍ من *</span>
-                <input
-                  type="date"
-                  value={compFrom}
-                  onChange={(e) => setCompFrom(e.target.value)}
-                  required
-                />
+                <DateInput value={compFrom} onChange={(v) => setCompFrom(v)} required />
               </label>
               <label className="field">
                 <span>سارٍ حتى</span>
-                <input
-                  type="date"
-                  value={compTo}
-                  onChange={(e) => setCompTo(e.target.value)}
-                />
+                <DateInput value={compTo} onChange={(v) => setCompTo(v)} />
               </label>
               <div className="form-actions">
                 <button
@@ -1065,20 +1047,11 @@ export default function EmployeesPage() {
               </label>
               <label className="field">
                 <span>بداية العقد *</span>
-                <input
-                  type="date"
-                  value={contractStart}
-                  onChange={(e) => setContractStart(e.target.value)}
-                  required
-                />
+                <DateInput value={contractStart} onChange={(v) => setContractStart(v)} required />
               </label>
               <label className="field">
                 <span>نهاية العقد</span>
-                <input
-                  type="date"
-                  value={contractEnd}
-                  onChange={(e) => setContractEnd(e.target.value)}
-                />
+                <DateInput value={contractEnd} onChange={(v) => setContractEnd(v)} />
               </label>
               <label className="field">
                 <span>الراتب المتعاقد عليه *</span>
@@ -1462,12 +1435,7 @@ export function EmployeeExtras({
             </label>
             <label className="field">
               <span>التاريخ *</span>
-              <input
-                type="date"
-                value={bonusDate}
-                onChange={(e) => setBonusDate(e.target.value)}
-                required
-              />
+              <DateInput value={bonusDate} onChange={(v) => setBonusDate(v)} required />
             </label>
             <label className="field">
               <span>السبب</span>
@@ -1486,12 +1454,7 @@ export function EmployeeExtras({
             <h3 className="card-subtitle">تسجيل جزاء</h3>
             <label className="field">
               <span>التاريخ *</span>
-              <input
-                type="date"
-                value={discDate}
-                onChange={(e) => setDiscDate(e.target.value)}
-                required
-              />
+              <DateInput value={discDate} onChange={(v) => setDiscDate(v)} required />
             </label>
             <label className="field">
               <span>الإجراء *</span>

@@ -15,6 +15,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/u
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { AccrualInstallmentsPanel } from "./AccrualInstallmentsPanel";
 import { todayISO, fmtDateDMY } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 const STATUS_LABELS: Record<string, string> = {
   OPEN: "مفتوح",
@@ -211,13 +212,11 @@ export default function AccrualsPage() {
             </label>
             <label>
               تاريخ الاستحقاق
-              <input type="date" value={dueDate}
-                onChange={(e) => setDueDate(e.target.value)} required />
+              <DateInput value={dueDate} onChange={setDueDate} required />
             </label>
             <label>
               تاريخ التسجيل
-              <input type="date" value={recordDate}
-                onChange={(e) => setRecordDate(e.target.value)} required />
+              <DateInput value={recordDate} onChange={setRecordDate} required />
             </label>
             <div className="form-actions">
               <button type="submit" className="btn-primary" disabled={saving}>
@@ -332,8 +331,7 @@ export default function AccrualsPage() {
             </label>
             <label>
               تاريخ الدفع
-              <input type="date" value={payDate}
-                onChange={(e) => setPayDate(e.target.value)} required />
+              <DateInput value={payDate} onChange={setPayDate} required />
             </label>
             <button type="submit" className="btn-primary" disabled={paying}>
               {paying ? "جارٍ الدفع…" : "دفع"}

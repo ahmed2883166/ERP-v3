@@ -22,6 +22,7 @@ import {
 } from "./api";
 import { readInput } from "../commercial";
 import { fmtDateDMY } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 interface ReqLineDraft {
   product: string;
@@ -180,7 +181,7 @@ export default function RequisitionsPage() {
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input type="date" value={reqDate} onChange={(e) => setReqDate(e.target.value)} required />
+                <DateInput value={reqDate} onChange={(v) => setReqDate(v)} required />
               </label>
               <label className="field">
                 <span>القسم *</span>

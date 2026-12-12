@@ -5,6 +5,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 // تسوية نهاية خدمة مسجلة ومُرحَّلة بخطوات صريحة (فجوة HR 7).
 
@@ -91,7 +92,7 @@ export default function EndOfServicePage() {
                   <option key={emp.id} value={String(emp.id)}>{emp.full_name_ar} ({emp.code})</option>
                 ))}
               </select></label>
-            <label className="field"><span>تاريخ انتهاء الخدمة *</span><input type="date" value={terminationDate} onChange={(e) => setTerminationDate(e.target.value)} required /></label>
+            <label className="field"><span>تاريخ انتهاء الخدمة *</span><DateInput value={terminationDate} onChange={(v) => setTerminationDate(v)} required /></label>
             <label className="field"><span>السبب</span>
               <select value={reason} onChange={(e) => setReason(e.target.value)}>
                 {Object.entries(REASONS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}

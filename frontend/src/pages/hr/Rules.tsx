@@ -14,6 +14,7 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { fmtDateDMY, todayISO } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 function today(): string {
   return todayISO();
@@ -244,11 +245,11 @@ export default function RulesPage() {
             </label>
             <label className="field">
               <span>سارية من *</span>
-              <input type="date" value={effectiveFrom} onChange={(e) => setEffectiveFrom(e.target.value)} required />
+              <DateInput value={effectiveFrom} onChange={(v) => setEffectiveFrom(v)} required />
             </label>
             <label className="field">
               <span>سارية حتى (فارغ = ما زالت سارية)</span>
-              <input type="date" value={effectiveTo} onChange={(e) => setEffectiveTo(e.target.value)} />
+              <DateInput value={effectiveTo} onChange={(v) => setEffectiveTo(v)} />
             </label>
             <label className="field">
               <span>سن التقاعد *</span>
@@ -447,11 +448,11 @@ export default function RulesPage() {
             </label>
             <label className="field">
               <span>سارٍ من *</span>
-              <input type="date" value={taxFrom} onChange={(e) => setTaxFrom(e.target.value)} required />
+              <DateInput value={taxFrom} onChange={(v) => setTaxFrom(v)} required />
             </label>
             <label className="field">
               <span>سارٍ حتى (فارغ = ما زال ساريًا)</span>
-              <input type="date" value={taxTo} onChange={(e) => setTaxTo(e.target.value)} />
+              <DateInput value={taxTo} onChange={(v) => setTaxTo(v)} />
             </label>
             <label className="field">
               <span>الإعفاء الشخصي السنوي *</span>

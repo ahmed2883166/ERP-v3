@@ -47,3 +47,67 @@ export function fmtDateTimeDMY(value: string | null | undefined): string {
   if (!match) return fmtDateDMY(raw);
   return `${match[3]}/${match[2]}/${match[1]} ${match[4]}:${match[5]}`;
 }
+
+/** الأرقام الهندية/الفارسية → لاتينية. المستخدم قد يكتب ١٥/١٢/٢٠٢٦ بلوحة عربية. */
+export function toLatinDigits(value: string): string {
+  return String(value ?? "").replace(/[٠-٩۰-۹]/g, (digit) => {
+    const code = digit.charCodeAt(0);
+    const base = code >= 0x06f0 ? 0x06f0 : 0x0660;
+    return String(code - base);
+  });
+}
+
+/** تاريخ ISO (YYYY-MM-DD) بصيغة خانة الإدخال DD/MM/YYYY، والفارغ يبقى "". */
+export function isoToDMYInput(value: string | null | undefined): string {
+  if (!value) return "";
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value));
+  if (!match) return "";
+  return `${match[3]}/${match[2]}/${match[1]}`;
+}
+
+/**
+ * يقرأ ما كُتب في خانة التاريخ ويرجع ISO (YYYY-MM-DD)، أو null لما ليس تاريخًا.
+ * يقبل: 15/12/2026 — 15-12-2026 — 15.12.2026 — 5/12/2026 — 15/12/26 —
+ * 15122026 — 2026-12-15، وأرقامًا هندية. ويرفض ما ليس تاريخًا حقيقيًا
+ * (31/02/2026) بدل أن يزحف به إلى الشهر التالي.
+ */
+export function parseDateInput(raw: string | null | undefined): string | null {
+  const text = toLatinDigits(String(raw ?? ""))
+    .replace(/[\u200c-\u200f\u061c]/g, "")
+    .trim();
+  if (!text) return null;
+  let year: number;
+  let month: number;
+  let day: number;
+  let match = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec(text);
+  if (match) {
+    year = Number(match[1]);
+    month = Number(match[2]);
+    day = Number(match[3]);
+  } else if ((match = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/.exec(text))) {
+    day = Number(match[1]);
+    month = Number(match[2]);
+    year = Number(match[3]);
+  } else if ((match = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2})$/.exec(text))) {
+    day = Number(match[1]);
+    month = Number(match[2]);
+    year = 2000 + Number(match[3]);
+  } else if ((match = /^(\d{2})(\d{2})(\d{4})$/.exec(text))) {
+    day = Number(match[1]);
+    month = Number(match[2]);
+    year = Number(match[3]);
+  } else {
+    return null;
+  }
+  if (year < 1900 || year > 2199 || month < 1 || month > 12) return null;
+  if (day < 1 || day > 31) return null;
+  const probe = new Date(year, month - 1, day);
+  if (
+    probe.getFullYear() !== year ||
+    probe.getMonth() !== month - 1 ||
+    probe.getDate() !== day
+  ) {
+    return null;
+  }
+  return `${year}-${pad2(month)}-${pad2(day)}`;
+}

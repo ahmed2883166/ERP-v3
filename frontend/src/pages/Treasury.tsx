@@ -16,6 +16,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { todayISO, fmtDateDMY } from "../dates";
 import { TREASURY_KIND_AR, labelOf } from "../labels";
+import { DateInput } from "../components/DateInput";
 
 function today(): string {
   return todayISO();
@@ -435,12 +436,7 @@ export default function TreasuryPage() {
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input
-                  type="date"
-                  value={txDate}
-                  onChange={(e) => setTxDate(e.target.value)}
-                  required
-                />
+                <DateInput value={txDate} onChange={(v) => setTxDate(v)} required />
               </label>
               <label className="field">
                 <span>الحساب المقابل (دفتر الأستاذ)</span>
@@ -529,12 +525,7 @@ export default function TreasuryPage() {
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input
-                  type="date"
-                  value={trDate}
-                  onChange={(e) => setTrDate(e.target.value)}
-                  required
-                />
+                <DateInput value={trDate} onChange={(v) => setTrDate(v)} required />
               </label>
               <label className="field">
                 <span>البيان</span>

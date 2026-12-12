@@ -23,6 +23,7 @@ import {
   today,
   useContractingLookups,
 } from "./shared";
+import { DateInput } from "../../components/DateInput";
 
 interface BillingLineDraft {
   boq_item: string;
@@ -340,7 +341,7 @@ export default function BillingsPage() {
             </label>
             <label className="field">
               <span>تاريخ المستخلص *</span>
-              <input type="date" value={billingDate} onChange={(e) => setBillingDate(e.target.value)} required />
+              <DateInput value={billingDate} onChange={(v) => setBillingDate(v)} required />
             </label>
             <label className="field">
               <span>نسبة محجوز الضمان %</span>
@@ -589,7 +590,7 @@ export default function BillingsPage() {
                 </label>
                 <label className="field">
                   <span>التاريخ *</span>
-                  <input type="date" value={collectDate} onChange={(e) => setCollectDate(e.target.value)} required />
+                  <DateInput value={collectDate} onChange={(v) => setCollectDate(v)} required />
                 </label>
                 <label className="field">
                   <span>المبلغ * (المستحق {fmtMoney(selected.outstanding)})</span>
@@ -614,7 +615,7 @@ export default function BillingsPage() {
                 </label>
                 <label className="field">
                   <span>التاريخ</span>
-                  <input type="date" value={releaseDate} onChange={(e) => setReleaseDate(e.target.value)} />
+                  <DateInput value={releaseDate} onChange={(v) => setReleaseDate(v)} />
                 </label>
                 <div className="form-actions">
                   <button className="btn btn-primary" type="submit" disabled={busy(selected.id, "release")}>

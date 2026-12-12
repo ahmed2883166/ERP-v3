@@ -21,6 +21,7 @@ import {
   procStatusAr,
   type CustomerRefund,
 } from "./api";
+import { DateInput } from "../../components/DateInput";
 
 export default function CustomerRefundsPage() {
   const { user } = useAuth();
@@ -198,7 +199,7 @@ export default function CustomerRefundsPage() {
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input type="date" value={refundDate} onChange={(e) => setRefundDate(e.target.value)} required />
+                <DateInput value={refundDate} onChange={(v) => setRefundDate(v)} required />
               </label>
               <label className="field">
                 <span>المبلغ *</span>

@@ -746,3 +746,61 @@ textarea:focus,
   background: var(--surface);
   border-top: 1px solid var(--border);
 }
+
+/* ---------- خانة التاريخ الموحّدة (src/components/DateInput.tsx) ----------
+   العرض والإدخال dd/mm/yyyy بأرقام لاتينية. الاتجاه داخل الخانة ltr ليبقى
+   ترتيب الأرقام صحيحًا، والمحاذاة يمين مثل باقي الحقول، والأرقام جدولية. */
+.date-input {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 100%;
+}
+.date-input-field {
+  direction: ltr;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  width: 100%;
+  padding-inline-end: 2rem;
+}
+.date-input-invalid .date-input-field {
+  border-color: var(--danger, #c0392b);
+}
+.date-input-native {
+  position: absolute;
+  inset-inline-end: 0;
+  width: 0;
+  height: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.date-input-picker {
+  position: absolute;
+  inset-inline-end: 0.3rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.date-input-picker:hover {
+  background: var(--surface-hover);
+  color: var(--accent, var(--text));
+}
+.date-input-picker:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+/* في شريط الفلاتر: عرض ثابت بدل التمدد على عرض الشاشة. */
+.date-input.date-input-compact {
+  width: 9.5rem;
+}

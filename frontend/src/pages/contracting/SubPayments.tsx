@@ -13,6 +13,7 @@ import {
   today,
   useContractingLookups,
 } from "./shared";
+import { DateInput } from "../../components/DateInput";
 
 export default function SubPaymentsPage() {
   const { hasPerm } = usePermissions();
@@ -136,7 +137,7 @@ export default function SubPaymentsPage() {
             </label>
             <label className="field">
               <span>التاريخ *</span>
-              <input type="date" value={paymentDate} onChange={(e) => setPaymentDate(e.target.value)} required />
+              <DateInput value={paymentDate} onChange={(v) => setPaymentDate(v)} required />
             </label>
             <label className="field">
               <span>المبلغ المدفوع نقدًا *</span>

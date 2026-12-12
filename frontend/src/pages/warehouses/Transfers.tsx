@@ -23,6 +23,7 @@ import {
   type WarehouseLookupRow,
   type WarehouseTransfer,
 } from "./api";
+import { DateInput } from "../../components/DateInput";
 
 export default function WarehouseTransfersPage() {
   const { user } = useAuth();
@@ -230,11 +231,7 @@ export default function WarehouseTransfersPage() {
               </label>
               <label className="field">
                 <span>التاريخ</span>
-                <input
-                  type="date"
-                  value={transferDate}
-                  onChange={(e) => setTransferDate(e.target.value)}
-                />
+                <DateInput value={transferDate} onChange={setTransferDate} />
               </label>
             </div>
             {fromWh && availableQty(fromWh.id) !== null && (

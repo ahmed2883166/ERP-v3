@@ -30,6 +30,7 @@ import {
 import { fmtDateDMY } from "../../dates";
 import { usePermissions } from "../../permissions";
 import { ReportExport } from "../../components/ReportExport";
+import { DateInput } from "../../components/DateInput";
 
 type Money = string | number | null | undefined;
 
@@ -153,6 +154,20 @@ interface ServiceReport {
     subscription_covered: boolean;
   }[];
   unbilled_total: string;
+  fixed_under_subscription_label: string;
+  fixed_under_subscription: {
+    id: number;
+    title: string;
+    customer_name: string | null;
+    contract: number | null;
+    contract_title: string;
+    amount: string;
+    completed_at: string | null;
+    period: string;
+    period_start: string;
+    period_end: string;
+  }[];
+  fixed_under_subscription_total: string;
 }
 
 interface WarehouseOption {
@@ -447,7 +462,7 @@ export function ServiceContractsPage() {
       );
       await refresh();
       setMessage(
-        `دورة ${cycle.period_start} إلى ${cycle.period_end}: فاتورة مسودة ${cycle.invoice_number || ""} بإجمالي ${money(cycle.invoice_total)}.`,
+        `دورة ${fmtDateDMY(cycle.period_start)} إلى ${fmtDateDMY(cycle.period_end)}: فاتورة مسودة ${cycle.invoice_number || ""} بإجمالي ${money(cycle.invoice_total)}.`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّر توليد دورة الفوترة");
@@ -543,11 +558,11 @@ export function ServiceContractsPage() {
             </label>
             <label className="field">
               <span>تاريخ البدء</span>
-              <input type="date" value={form.start_date} onChange={(e) => setF("start_date", e.target.value)} />
+              <DateInput value={form.start_date} onChange={(v) => setF("start_date", v)} />
             </label>
             <label className="field">
               <span>تاريخ الانتهاء</span>
-              <input type="date" value={form.end_date} onChange={(e) => setF("end_date", e.target.value)} />
+              <DateInput value={form.end_date} onChange={(v) => setF("end_date", v)} />
             </label>
             {form.billing_mode === "MONTHLY" && (
               <label className="field">
@@ -585,7 +600,7 @@ export function ServiceContractsPage() {
           <div className="d-flex flex-wrap gap-2 align-items-end">
             <label className="field">
               <span>حتى تاريخ</span>
-              <input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
+              <DateInput value={dueDate} onChange={(v) => setDueDate(v)} />
             </label>
             <button type="button" className="btn btn-primary" onClick={() => void generateDue()}>
               توليد الفواتير المستحقة
@@ -642,7 +657,7 @@ export function ServiceContractsPage() {
                     <td>{contract.branch_name || "—"}</td>
                     <td>{contract.billing_mode_display}</td>
                     <td>{money(contract.price)}</td>
-                    <td>{contract.start_date || "—"} ← {contract.end_date || "مفتوح"}</td>
+                    <td>{fmtDateDMY(contract.start_date)} ← {contract.end_date ? fmtDateDMY(contract.end_date) : "مفتوح"}</td>
                     <td>{contract.open_orders_count}</td>
                     <td>{contract.cycles_count}</td>
                     <td><ServiceStatus status={contract.status} label={contract.status_display} /></td>
@@ -693,7 +708,7 @@ export function ServiceContractsPage() {
               <div className="d-flex flex-wrap gap-2 align-items-end mb-3">
                 <label className="field">
                   <span>أي يوم داخل شهر الدورة</span>
-                  <input type="date" value={cyclePeriod} onChange={(e) => setCyclePeriod(e.target.value)} />
+                  <DateInput value={cyclePeriod} onChange={(v) => setCyclePeriod(v)} />
                 </label>
                 <button type="button" className="btn btn-primary" onClick={() => void generateCycle()}>
                   توليد دورة الشهر
@@ -713,7 +728,7 @@ export function ServiceContractsPage() {
                   <tbody>
                     {(cycles.data ?? []).map((cycle) => (
                       <tr key={cycle.id}>
-                        <td>{cycle.period_start} ← {cycle.period_end}</td>
+                        <td>{fmtDateDMY(cycle.period_start)} ← {fmtDateDMY(cycle.period_end)}</td>
                         <td>{money(cycle.amount)}</td>
                         <td>{cycle.invoice_number || "—"}</td>
                         <td>{money(cycle.invoice_total)}</td>
@@ -1097,7 +1112,7 @@ export function ServiceOrdersPage() {
             </label>
             <label className="field">
               <span>تاريخ التنفيذ المخطط</span>
-              <input type="date" value={form.scheduled_date} onChange={(e) => setF("scheduled_date", e.target.value)} />
+              <DateInput value={form.scheduled_date} onChange={(v) => setF("scheduled_date", v)} />
             </label>
             <label className="field">
               <span>الأولوية</span>
@@ -1222,7 +1237,7 @@ export function ServiceOrdersPage() {
                       <td>{order.title}<div className="muted">{order.branch_name || ""}</div></td>
                       <td>{order.customer_name || "—"}<div className="muted">{order.contract_title || "مستقل"}</div></td>
                       <td>{order.technician_name || "—"}</td>
-                      <td>{order.scheduled_date || "—"}</td>
+                      <td>{fmtDateDMY(order.scheduled_date)}</td>
                       <td>{order.priority_display}</td>
                       <td>{order.actual_hours}</td>
                       <td>{money(order.billable_amount)}</td>
@@ -1607,6 +1622,31 @@ export function ServiceReportsPage() {
     { key: "completed_at", header: "تاريخ التنفيذ", render: (row) => fmtDateDMY(row.completed_at) },
     { key: "estimated_amount", header: "القيمة التقديرية", numeric: true, render: (row) => money(row.estimated_amount) },
   ];
+  const fixedUnderSubscriptionColumns: DataTableColumn<
+    ServiceReport["fixed_under_subscription"][number]
+  >[] = [
+    {
+      key: "title",
+      header: "أمر الشغل",
+      text: true,
+      render: (row) => <div style={TEXT_CELL_STYLE}>{row.title || "—"}</div>,
+    },
+    {
+      key: "customer_name",
+      header: "العميل",
+      text: true,
+      render: (row) => (
+        <div style={TEXT_CELL_STYLE}>
+          {row.customer_name || "—"}
+          <div className="muted small">{row.contract_title || "—"}</div>
+        </div>
+      ),
+    },
+    { key: "period", header: "الفترة", numeric: true, render: (row) => monthLabel(row.period) },
+    { key: "period_start", header: "من", render: (row) => fmtDateDMY(row.period_start) },
+    { key: "period_end", header: "إلى", render: (row) => fmtDateDMY(row.period_end) },
+    { key: "amount", header: "القيمة الثابتة", numeric: true, render: (row) => money(row.amount) },
+  ];
 
   return (
     <div>
@@ -1618,11 +1658,11 @@ export function ServiceReportsPage() {
         <div className="form-grid">
           <label className="field">
             <span>من</span>
-            <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
+            <DateInput value={dateFrom} onChange={(v) => setDateFrom(v)} />
           </label>
           <label className="field">
             <span>إلى</span>
-            <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
+            <DateInput value={dateTo} onChange={(v) => setDateTo(v)} />
           </label>
         </div>
         <div className="form-actions">
@@ -1742,6 +1782,23 @@ export function ServiceReportsPage() {
                   <td>الإجمالي</td>
                   <td colSpan={3}>{fmtCount(unbilled.length)} أمر</td>
                   <td className="num">{money(unbilledAmount)}</td>
+                </tr>
+              }
+            />
+          </Card>
+
+          <Card title="فواتير ثابتة تحت الاشتراك">
+            <p className="muted">{data.fixed_under_subscription_label}</p>
+            <DataTable
+              columns={fixedUnderSubscriptionColumns}
+              rows={data.fixed_under_subscription}
+              rowKey={(row) => row.id}
+              emptyMessage="لا توجد أوامر ثابتة معلّقة تحت اشتراك شهري."
+              footer={
+                <tr>
+                  <td>إجمالي المعلّق تحت الاشتراك</td>
+                  <td colSpan={4}>{fmtCount(data.fixed_under_subscription.length)} أمر</td>
+                  <td className="num">{money(data.fixed_under_subscription_total)}</td>
                 </tr>
               }
             />

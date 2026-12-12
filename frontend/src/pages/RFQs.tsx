@@ -25,6 +25,7 @@ import {
   useDocAction,
   useLookups,
 } from "./commercial";
+import { DateInput } from "../components/DateInput";
 
 interface RfqLineDraft {
   product: string;
@@ -232,7 +233,7 @@ export default function RFQsPage() {
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input type="date" value={rfqDate} onChange={(e) => setRfqDate(e.target.value)} required />
+                <DateInput value={rfqDate} onChange={(v) => setRfqDate(v)} required />
               </label>
               <label className="field">
                 <span>عنوان الطلب</span>
@@ -245,7 +246,7 @@ export default function RFQsPage() {
               </label>
               <label className="field">
                 <span>مطلوب قبل</span>
-                <input type="date" value={neededBy} onChange={(e) => setNeededBy(e.target.value)} />
+                <DateInput value={neededBy} onChange={(v) => setNeededBy(v)} />
               </label>
               <label className="field">
                 <span>ملاحظات</span>
@@ -430,11 +431,7 @@ export default function RFQsPage() {
                                 </label>
                                 <label className="field">
                                   <span>صالح حتى</span>
-                                  <input
-                                    type="date"
-                                    value={quoteValidUntil}
-                                    onChange={(e) => setQuoteValidUntil(e.target.value)}
-                                  />
+                                  <DateInput value={quoteValidUntil} onChange={(v) => setQuoteValidUntil(v)} />
                                 </label>
                               </div>
                               {(r.lines ?? []).map((l, i) => (

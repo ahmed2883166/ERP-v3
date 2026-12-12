@@ -5,7 +5,7 @@
 // المسجّل بالمصروفات المرحّلة فقط.
 import { useState, type FormEvent } from "react";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type Account, type TreasuryAccount } from "../../api";
-import { todayISO } from "../../dates";
+import { fmtDateDMY, todayISO } from "../../dates";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { AttachmentsCard } from "../../components/Attachments";
@@ -20,6 +20,7 @@ import {
   type BadgeTone,
   type DataTableColumn,
 } from "../../components/ui";
+import { DateInput } from "../../components/DateInput";
 
 type Row = Record<string, unknown>;
 const asRows = (v: unknown): Row[] => (Array.isArray(v) ? (v as Row[]) : (((v as { results?: Row[] } | null)?.results) ?? []));
@@ -104,6 +105,9 @@ function Field({
     </label>
   );
 }
+function DateField({ label, value, onChange, required }: { label: string; value: string; onChange: (v: string) => void; required?: boolean }) {
+  return <label>{label}<DateInput value={value} onChange={onChange} required={required} /></label>;
+}
 
 /** أدوات مشتركة: الشركة والمركبات والسائقون والخزائن والتنبيهات. */
 function useTripData() {
@@ -122,7 +126,7 @@ function useTripData() {
 
 /* ---- أعمدة الجداول (كل الأرقام عبر money/pct أي fmtMoney) ---- */
 const TRIP_COLUMNS = (onSelect: (row: Row) => void): DataTableColumn<Row>[] => [
-  { key: "trip_date", label: "التاريخ" },
+  { key: "trip_date", label: "التاريخ", render: (r) => fmtDateDMY(r.trip_date as string) },
   { key: "vehicle_plate", label: "المركبة" },
   {
     key: "route",
@@ -155,7 +159,7 @@ const EXPENSE_COLUMNS = (
   canReverse: boolean,
   onReverse: (row: Row) => void,
 ): DataTableColumn<Row>[] => [
-  { key: "expense_date", label: "التاريخ" },
+  { key: "expense_date", label: "التاريخ", render: (r) => fmtDateDMY(r.expense_date as string) },
   { key: "kind_display", label: "النوع", wrap: true },
   { key: "description", label: "البيان", wrap: true },
   { key: "amount", label: "المبلغ", num: true, render: (row) => money(row.amount) },
@@ -205,7 +209,7 @@ const TOTAL_COLUMNS: DataTableColumn<Row>[] = [
 ];
 
 const BY_TRIP_COLUMNS: DataTableColumn<Row>[] = [
-  { key: "trip_date", label: "التاريخ" },
+  { key: "trip_date", label: "التاريخ", render: (r) => fmtDateDMY(r.trip_date as string) },
   {
     key: "vehicle_plate",
     label: "المركبة والخط",
@@ -456,9 +460,8 @@ export function TripsPage() {
               value={tripForm.destination}
               onChange={(v) => setTripForm({ ...tripForm, destination: v })}
             />
-            <Field
+            <DateField
               label="تاريخ الرحلة"
-              type="date"
               value={tripForm.trip_date}
               onChange={(v) => setTripForm({ ...tripForm, trip_date: v })}
             />
@@ -527,9 +530,8 @@ export function TripsPage() {
                 value={expenseForm.amount}
                 onChange={(v) => setExpenseForm({ ...expenseForm, amount: v })}
               />
-              <Field
+              <DateField
                 label="التاريخ"
-                type="date"
                 value={expenseForm.expense_date}
                 onChange={(v) => setExpenseForm({ ...expenseForm, expense_date: v })}
               />
@@ -624,8 +626,8 @@ export function TripProfitabilityPage() {
       />
       <Card title="الفترة">
         <div className="form-grid">
-          <Field label="من" type="date" value={dateFrom} onChange={setDateFrom} />
-          <Field label="إلى" type="date" value={dateTo} onChange={setDateTo} />
+          <DateField label="من" value={dateFrom} onChange={setDateFrom} />
+          <DateField label="إلى" value={dateTo} onChange={setDateTo} />
         </div>
       </Card>
       {report.loading ? (

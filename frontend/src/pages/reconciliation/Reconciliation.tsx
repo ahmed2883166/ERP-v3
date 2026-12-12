@@ -21,6 +21,7 @@ import {
   useLoad,
 } from "../../components/ui";
 import { StatementImportPanel } from "./StatementImportPanel";
+import { DateInput } from "../../components/DateInput";
 
 /**
  * مطابقة البنك:
@@ -511,11 +512,7 @@ export default function ReconciliationPage() {
               <div className="form-grid">
                 <label>
                   التاريخ
-                  <input
-                    type="date"
-                    value={lineDate}
-                    onChange={(e) => setLineDate(e.target.value)}
-                  />
+                  <DateInput value={lineDate} onChange={setLineDate} />
                 </label>
                 <label>
                   البيان

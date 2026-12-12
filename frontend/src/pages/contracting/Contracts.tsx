@@ -12,6 +12,8 @@ import {
   today,
   useContractingLookups,
 } from "./shared";
+import { fmtDateDMY } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 interface ContractForm {
   project: string;
@@ -160,11 +162,11 @@ export default function ContractsPage() {
             </label>
             <label className="field">
               <span>تاريخ البداية</span>
-              <input type="date" value={form.start_date} onChange={(e) => setF("start_date", e.target.value)} />
+              <DateInput value={form.start_date} onChange={(v) => setF("start_date", v)} />
             </label>
             <label className="field">
               <span>تاريخ النهاية</span>
-              <input type="date" value={form.end_date} onChange={(e) => setF("end_date", e.target.value)} />
+              <DateInput value={form.end_date} onChange={(v) => setF("end_date", v)} />
             </label>
             <label className="field">
               <span>الحالة *</span>
@@ -237,8 +239,8 @@ export default function ContractsPage() {
                     <td>{c.project_name ?? "—"}</td>
                     <td>{fmtMoney(c.amount)}</td>
                     <td>{Number(c.retention_rate ?? 0)}%</td>
-                    <td>{c.start_date ?? "—"}</td>
-                    <td>{c.end_date ?? "—"}</td>
+                    <td>{fmtDateDMY(c.start_date)}</td>
+                    <td>{fmtDateDMY(c.end_date)}</td>
                     <td><StatusPill status={c.status} labels={CONTRACT_STATUS_AR} /></td>
                     <td>
                       {canEdit && (

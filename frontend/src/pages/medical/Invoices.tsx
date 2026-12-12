@@ -15,6 +15,7 @@ import {
   today,
   useMedicalLookups,
 } from "./shared";
+import { DateInput } from "../../components/DateInput";
 
 export default function InvoicesPage() {
   const { hasPerm } = usePermissions();
@@ -196,7 +197,7 @@ export default function InvoicesPage() {
               </label>
               <label className="field">
                 <span>تاريخ التحصيل</span>
-                <input type="date" value={collectDate} onChange={(e) => setCollectDate(e.target.value)} />
+                <DateInput value={collectDate} onChange={(v) => setCollectDate(v)} />
               </label>
               <div className="form-actions">
                 <button className="btn btn-primary" type="submit" disabled={busy}>

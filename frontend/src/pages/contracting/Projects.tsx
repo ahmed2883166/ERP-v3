@@ -13,6 +13,8 @@ import {
   today,
   useContractingLookups,
 } from "./shared";
+import { fmtDateDMY } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 interface ProjectForm {
   name: string;
@@ -154,11 +156,11 @@ export default function ProjectsPage() {
             </label>
             <label className="field">
               <span>تاريخ البداية</span>
-              <input type="date" value={form.start_date} onChange={(e) => setF("start_date", e.target.value)} />
+              <DateInput value={form.start_date} onChange={(v) => setF("start_date", v)} />
             </label>
             <label className="field">
               <span>تاريخ النهاية</span>
-              <input type="date" value={form.end_date} onChange={(e) => setF("end_date", e.target.value)} />
+              <DateInput value={form.end_date} onChange={(v) => setF("end_date", v)} />
             </label>
             <label className="field">
               <span>الميزانية</span>
@@ -215,8 +217,8 @@ export default function ProjectsPage() {
                     <td>{p.name}</td>
                     <td>{p.client_name ?? "—"}</td>
                     <td>{p.location || "—"}</td>
-                    <td>{p.start_date ?? "—"}</td>
-                    <td>{p.end_date ?? "—"}</td>
+                    <td>{fmtDateDMY(p.start_date)}</td>
+                    <td>{fmtDateDMY(p.end_date)}</td>
                     <td>{fmtMoney(p.budget)}</td>
                     <td><StatusPill status={p.status} labels={PROJECT_STATUS_AR} /></td>
                     <td>

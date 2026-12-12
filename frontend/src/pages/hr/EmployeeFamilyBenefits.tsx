@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { apiDelete, apiGet, apiPost, fmtMoney, type Employee } from "../../api";
 import { ErrorBox, Loading, useLoad } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 // أفراد الأسرة + الأحداث التأمينية + المزايا — داخل ملف الموظف (فجوة HR 10).
 
@@ -133,7 +134,7 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
             <select value={famRel} onChange={(e) => setFamRel(e.target.value)}>
               {Object.entries(RELATIONSHIPS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select></label>
-          <label className="field"><span>تاريخ الميلاد</span><input type="date" value={famBirth} onChange={(e) => setFamBirth(e.target.value)} /></label>
+          <label className="field"><span>تاريخ الميلاد</span><DateInput value={famBirth} onChange={(v) => setFamBirth(v)} /></label>
           <label className="field"><span>الرقم القومي</span><input value={famNationalId} onChange={(e) => setFamNationalId(e.target.value)} /></label>
           <label className="field"><span>معال</span><input type="checkbox" checked={famDependent} onChange={(e) => setFamDependent(e.target.checked)} /></label>
           <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إضافة فرد أسرة</button></div>
@@ -157,7 +158,7 @@ export default function EmployeeFamilyBenefits({ employee, canEdit }: { employee
             <select value={insAction} onChange={(e) => setInsAction(e.target.value)}>
               {Object.entries(INSURANCE_ACTIONS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select></label>
-          <label className="field"><span>التاريخ *</span><input type="date" value={insDate} onChange={(e) => setInsDate(e.target.value)} required /></label>
+          <label className="field"><span>التاريخ *</span><DateInput value={insDate} onChange={(v) => setInsDate(v)} required /></label>
           <label className="field"><span>الأجر التأميني (فارغ = الحالي)</span><input type="number" step="0.01" min="0" value={insWage} onChange={(e) => setInsWage(e.target.value)} /></label>
           <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>تسجيل حدث تأميني</button></div>
         </form>

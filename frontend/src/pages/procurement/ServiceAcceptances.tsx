@@ -22,6 +22,7 @@ import {
 } from "./api";
 import { readInput } from "../commercial";
 import { fmtDateDMY } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 interface AccLineDraft {
   purchase_order_line: string;
@@ -210,7 +211,7 @@ export default function ServiceAcceptancesPage() {
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input type="date" value={accDate} onChange={(e) => setAccDate(e.target.value)} required />
+                <DateInput value={accDate} onChange={(v) => setAccDate(v)} required />
               </label>
               <label className="field">
                 <span>ملاحظات</span>

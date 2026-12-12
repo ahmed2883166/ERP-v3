@@ -16,6 +16,7 @@ import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { fmtDateDMY } from "../dates";
+import { DateInput } from "../components/DateInput";
 
 export default function SupplierPaymentsPage() {
   const { user } = useAuth();
@@ -252,7 +253,7 @@ export default function SupplierPaymentsPage() {
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input type="date" value={paymentDate} onChange={(e) => setPaymentDate(e.target.value)} required />
+                <DateInput value={paymentDate} onChange={(v) => setPaymentDate(v)} required />
               </label>
               <label className="field">
                 <span>المبلغ *</span>

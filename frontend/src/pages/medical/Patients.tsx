@@ -10,6 +10,7 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { BLOOD_TYPES, useMedicalLookups } from "./shared";
+import { DateInput } from "../../components/DateInput";
 
 interface PatientForm {
   name: string;
@@ -183,7 +184,7 @@ export default function PatientsPage() {
             </label>
             <label className="field">
               <span>تاريخ الميلاد</span>
-              <input type="date" value={form.date_of_birth} onChange={(e) => setF("date_of_birth", e.target.value)} />
+              <DateInput value={form.date_of_birth} onChange={(v) => setF("date_of_birth", v)} />
             </label>
             <label className="field">
               <span>العمر</span>

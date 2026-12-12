@@ -24,6 +24,7 @@ import {
 } from "./commercial";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { fmtDateDMY } from "../dates";
+import { DateInput } from "../components/DateInput";
 
 export default function QuotationsPage() {
   const { user } = useAuth();
@@ -160,20 +161,11 @@ export default function QuotationsPage() {
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input
-                  type="date"
-                  value={quotationDate}
-                  onChange={(e) => setQuotationDate(e.target.value)}
-                  required
-                />
+                <DateInput value={quotationDate} onChange={(v) => setQuotationDate(v)} required />
               </label>
               <label className="field">
                 <span>صالح حتى</span>
-                <input
-                  type="date"
-                  value={validUntil}
-                  onChange={(e) => setValidUntil(e.target.value)}
-                />
+                <DateInput value={validUntil} onChange={(v) => setValidUntil(v)} />
               </label>
               <label className="field">
                 <span>قائمة الأسعار (اختياري)</span>

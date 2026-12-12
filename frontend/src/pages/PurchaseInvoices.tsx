@@ -33,6 +33,7 @@ import {
   useLookups,
   type PricedLineDraft,
 } from "./commercial";
+import { DateInput } from "../components/DateInput";
 
 // إذن استلام مرحّل يمكن ربط الفاتورة به (بلا استلام مخزون ثانٍ).
 interface GoodsReceiptOption {
@@ -341,12 +342,7 @@ export default function PurchaseInvoicesPage() {
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input
-                  type="date"
-                  value={invoiceDate}
-                  onChange={(e) => setInvoiceDate(e.target.value)}
-                  required
-                />
+                <DateInput value={invoiceDate} onChange={(v) => setInvoiceDate(v)} required />
               </label>
               <label className="field">
                 <span>العملة</span>
@@ -600,9 +596,9 @@ export default function PurchaseInvoicesPage() {
             typeof user?.company === "object" ? user.company?.name : ""
           }
           meta={[
-            { label: "التاريخ", value: printInvoice.invoice_date },
+            { label: "التاريخ", value: fmtDateDMY(printInvoice.invoice_date) },
             { label: "المورد", value: printInvoice.supplier_name ?? "—" },
-            { label: "تاريخ الاستحقاق", value: printInvoice.due_date ?? "—" },
+            { label: "تاريخ الاستحقاق", value: fmtDateDMY(printInvoice.due_date) },
             { label: "رقم القيد", value: printInvoice.journal_number ?? "—" },
           ]}
           totals={[

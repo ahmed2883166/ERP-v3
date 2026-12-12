@@ -22,6 +22,7 @@ import {
   type PosCartLine,
 } from "./posCart";
 import { ReportExport } from "../components/ReportExport";
+import { DateInput } from "../components/DateInput";
 
 type CartLine = PosCartLine & { product: Product };
 
@@ -693,7 +694,7 @@ export default function PosPage() {
           </label>
           <label className="field">
             <span>التاريخ</span>
-            <input type="date" value={zDate} onChange={(e) => setZDate(e.target.value)} />
+            <DateInput value={zDate} onChange={(v) => setZDate(v)} />
           </label>
           <div className="form-actions">
             <button className="btn btn-outline-secondary" type="button" onClick={() => void loadZ()} disabled={zLoading}>

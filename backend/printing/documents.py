@@ -62,7 +62,11 @@ def payment_method_label(invoice) -> str:
 
 
 def _date(value) -> str:
-    return value.isoformat() if value else "—"
+    """تاريخ المستند المطبوع بصيغة يوم/شهر/سنة (dd/mm/yyyy) بأرقام لاتينية.
+
+    الورقة تُطبع للعميل، وisoformat كان يطبع 2026-12-01 — صيغة غير مصرية.
+    """
+    return value.strftime("%d/%m/%Y") if value else "—"
 
 
 def _text(value, empty="—") -> str:

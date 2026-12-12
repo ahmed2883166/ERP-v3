@@ -16,6 +16,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { statusAr, today, useDocAction, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
+import { DateInput } from "../components/DateInput";
 
 interface CountDraft {
   product: string;
@@ -183,7 +184,7 @@ export default function StockCountsPage() {
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input type="date" value={countDate} onChange={(e) => setCountDate(e.target.value)} required />
+                <DateInput value={countDate} onChange={(v) => setCountDate(v)} required />
               </label>
               <label className="field">
                 <span>ملاحظات</span>
@@ -212,7 +213,7 @@ export default function StockCountsPage() {
                         .filter((b) => String(b.product) === it.product)
                         .map((b) => (
                           <option key={b.id} value={String(b.id)}>
-                            {b.batch_number} (تنتهي {b.expiry_date ?? "—"})
+                            {b.batch_number} (تنتهي {fmtDateDMY(b.expiry_date)})
                           </option>
                         ))}
                     </select>

@@ -15,6 +15,7 @@ import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { fmtDateDMY } from "../dates";
+import { DateInput } from "../components/DateInput";
 
 export default function CustomerReceiptsPage() {
   const { user } = useAuth();
@@ -170,7 +171,7 @@ export default function CustomerReceiptsPage() {
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input type="date" value={receiptDate} onChange={(e) => setReceiptDate(e.target.value)} required />
+                <DateInput value={receiptDate} onChange={(v) => setReceiptDate(v)} required />
               </label>
               <label className="field">
                 <span>المبلغ *</span>

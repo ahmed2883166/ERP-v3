@@ -19,6 +19,7 @@ import {
 } from "./commercial";
 import { inputValue, readInput } from "./commercial";
 import { fmtDateDMY } from "../dates";
+import { DateInput } from "../components/DateInput";
 
 // تحويل مخزون: خطوة واحدة (ترحيل مباشر) أو خطوتان — شحن إلى مخزن
 // عابر «في الطريق» ثم تأكيد استلام الوجهة كليًا أو جزئيًا؛ النقص
@@ -211,7 +212,7 @@ export default function TransfersPage() {
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input type="date" value={transferDate} onChange={(e) => setTransferDate(e.target.value)} required />
+                <DateInput value={transferDate} onChange={(v) => setTransferDate(v)} required />
               </label>
             </div>
             <h3 className="sub-title">البنود</h3>

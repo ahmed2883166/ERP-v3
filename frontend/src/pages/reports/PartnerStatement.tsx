@@ -15,6 +15,7 @@ import { monthStart, today } from "../commercial";
 import { ReportExport } from "../../components/ReportExport";
 import { fmtDateDMY } from "../../dates";
 import { DOC_TYPE_AR, labelOf } from "../../labels";
+import { DateInput } from "../../components/DateInput";
 
 function StatementTable({ lines }: { lines: StatementLine[] }) {
   return (
@@ -145,19 +146,11 @@ export function PartnerStatementPage() {
           </label>
           <label className="field">
             <span>من</span>
-            <input
-              type="date"
-              value={dateFrom}
-              onChange={(e) => setDateFrom(e.target.value)}
-            />
+            <DateInput value={dateFrom} onChange={setDateFrom} />
           </label>
           <label className="field">
             <span>إلى</span>
-            <input
-              type="date"
-              value={dateTo}
-              onChange={(e) => setDateTo(e.target.value)}
-            />
+            <DateInput value={dateTo} onChange={setDateTo} />
           </label>
           <div className="form-actions">
             <ReportExport

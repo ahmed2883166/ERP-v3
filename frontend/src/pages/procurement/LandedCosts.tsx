@@ -25,6 +25,7 @@ import {
 import { readInput } from "../commercial";
 import { fmtDateDMY } from "../../dates";
 import { COST_METHOD_AR, labelOf } from "../../labels";
+import { DateInput } from "../../components/DateInput";
 
 interface CostLineDraft {
   kind: string;
@@ -198,7 +199,7 @@ export default function LandedCostsPage() {
               </label>
               <label className="field">
                 <span>التاريخ *</span>
-                <input type="date" value={docDate} onChange={(e) => setDocDate(e.target.value)} required />
+                <DateInput value={docDate} onChange={(v) => setDocDate(v)} required />
               </label>
               <label className="field">
                 <span>أساس التوزيع *</span>

@@ -19,6 +19,7 @@ import {
   assetMovementsApi,
   type AssetMovement,
 } from "./api";
+import { DateInput } from "../../components/DateInput";
 
 export default function TransfersPage() {
   const { user } = useAuth();
@@ -183,12 +184,7 @@ export default function TransfersPage() {
               </label>
               <label>
                 تاريخ النقل
-                <input
-                  type="date"
-                  value={moveDate}
-                  onChange={(e) => setMoveDate(e.target.value)}
-                  style={{ width: "100%" }}
-                />
+                <DateInput value={moveDate} onChange={setMoveDate} />
               </label>
               <label>
                 فرع الوجهة

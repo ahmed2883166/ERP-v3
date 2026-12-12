@@ -5,6 +5,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { fmtDateDMY, fmtDateTimeDMY } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 // التوظيف: طلب ← مرشح ← مقابلة ← عرض ← تعيين (فجوة HR 5).
 
@@ -265,7 +266,7 @@ export default function RecruitmentPage() {
               });
             }}>
               <label className="field"><span>الراتب المعروض *</span><input type="number" step="0.01" min="0" value={offerSalary} onChange={(e) => setOfferSalary(e.target.value)} required /></label>
-              <label className="field"><span>تاريخ بدء العمل *</span><input type="date" value={offerStart} onChange={(e) => setOfferStart(e.target.value)} required /></label>
+              <label className="field"><span>تاريخ بدء العمل *</span><DateInput value={offerStart} onChange={(v) => setOfferStart(v)} required /></label>
               <label className="field"><span>الفرع *</span>
                 <select value={offerBranch} onChange={(e) => setOfferBranch(e.target.value)} required>
                   <option value="">— اختر الفرع —</option>

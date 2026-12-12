@@ -8,6 +8,7 @@ import {
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { fmtDateTimeDMY } from "../../dates";
+import { DateInput } from "../../components/DateInput";
 
 const ACTIONS = [
   { value: "create", label: "إنشاء" },
@@ -149,11 +150,11 @@ export default function AuditLogPage() {
           </label>
           <label className="field">
             <span>من تاريخ</span>
-            <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
+            <DateInput value={dateFrom} onChange={setDateFrom} />
           </label>
           <label className="field">
             <span>إلى تاريخ</span>
-            <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
+            <DateInput value={dateTo} onChange={setDateTo} />
           </label>
         </div>
         <div className="form-actions">
